@@ -39,7 +39,7 @@ import { utcMinute } from "./when.js";
 import { parseProtectedPaths, rulesSummary } from "./approval-policy.js";
 import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, type LedgerExport } from "./evidence-pack.js";
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
-import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport } from "./storage.js";
+import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport, storageSizes } from "./storage.js";
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
 import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
@@ -48,7 +48,8 @@ import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse }
 import { cleanLandedBacklog, gitOf, landedBacklog, reconcileLanded, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
-import { RemoteMains } from "./remote-main.js";
+import { RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
+import { startLoopLag, type LoopLag } from "./loop-lag.js";
 import { checkoutPlan, cleanCheckouts, discardCheckout, finishedCheckouts, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
@@ -3898,169 +3899,11 @@ async function reconcileCommand(
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
-  const { store, write, json, clock } = context;
-  const demoFence = refuseDemo(context, "reconcile");
-  if (demoFence !== null) return demoFence;
-  const repo = repoFrom(flags);
-  const pool = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
-
-  // External trackers sync at reconcile cadence — the daemon inherits it
-  // (watch runs reconcile periodically), and a FAILED pass is reported,
-  // never swallowed: stale mirrors refuse dispatch on their own clock.
-  const syncReports = [];
-  for (const dispatchGrant of store.listGrants().filter(one => one.dispatch === true && one.remoteRepo != null && one.repo === repo)) {
-    syncReports.push(await syncPass(store, dispatchGrant, context.dispatchAdapter ?? ghDispatchAdapter(), clock));
-  }
-  for (const report of syncReports) {
-    if (report.outcome === "failed" || report.outcome === "blocked") {
-      // Episodic and stamped (arc 3 findings 14/23): one open episode per
-      // remote nags, a clean pass closes it, a recurrence pages again.
-      store.enqueueEpisode(
-        `sync:${report.remoteRepo}`,
-        {
-          source: { project: repo },
-          kind: "sync-failed",
-          pushClass: "attention",
-          link: "/system",
-          subject: `syncing ${report.remoteRepo} ${report.outcome === "blocked" ? "is blocked" : "failed"}`,
-          body: `${report.detail ?? "the pass did not finish"} — external work keeps its last verified state and stops dispatching past its freshness window.`,
-        },
-        clock().toISOString(),
-        clock(),
-      );
-    } else {
-      store.resolveEpisodes(`sync:${report.remoteRepo}`, clock());
-    }
-  }
-
-  const recovered = recoverDead(store, clock());
-  // A run that ended, whatever its outcome, leaves nothing running: what is still in its process groups is stopped
-  // (SIGTERM, then SIGKILL after 10 s) and the ledger names it. Never the live service.
-  const closedRuns = await closeOutRuns(store, clock, { repo });
-  // A finished run's processes that have since gone get their exits recorded,
-  // so its task stops waiting on a person by itself.
-  store.recordFinishedRunExits(clock());
-  // A witness reserved for a spawn that never made a process (a crash or a
-  // thrown spawn) settles once its run's process groups are proven gone.
-  store.settleUnspawnedWitnesses(clock());
-  // What no record proves stopped, Toolroll proves itself from this computer's processes (stop-proof.ts): nobody is
-  // asked to confirm a build stopped, so a release waiting on its check moves on by itself.
-  await proveFinishedRunsStopped(store, clock);
-  store.settleQuiescentStops(clock());
-  // A model pick kept for when its run ended (or stopped) applies now, as the person who picked it (local-owner-acts.ts).
-  applyPendingAgentChanges(store, clock());
-  // A vanished build whose old process is now proven stopped gets its retry decision (vanished-retry.ts).
-  retryVanishedWhenStopped(store, clock());
-  // A fast start that didn't start in time goes back to the ordinary Approve plan (fast-start.ts).
-  expireFastStarts(store, clock());
-  // A plan from before agent routing gets its route and one Approve (route-change.ts).
-  routeLegacyPlans(store, clock());
-  // An update whose updater ended while letting work finish must not leave new work paused.
-  try { releaseStalledUpdate(dirname(context.databaseFile), clock()); } catch { /* status and the console say it */ }
-  for (const one of recovered) {
-    for (const leaseId of one.claims) {
-      // Lease ids are unique forever, so each recovery is its own episode.
-      store.enqueueNotification(
-        {
-          source: { taskRef: Number(store.handle.prepare("SELECT task_ref FROM claim WHERE lease_id = ?").get(leaseId)?.["task_ref"] ?? -1) },
-          dedupeKey: `recover:${leaseId}`,
-          kind: "runner-recovered",
-          subject: `${one.runner} went dead holding work`,
-          body: `Its claims were requeued and its worktrees handed back unverified. Lease ${leaseId}.`,
-        },
-        clock(),
-      );
-    }
-    for (const runId of one.runs) {
-      // Run ids are unique forever too (P0.1a): an attempt the dead machine
-      // left open — its lease possibly long released — is finished as
-      // interrupted exactly once, and said so exactly once.
-      store.enqueueNotification(
-        {
-          source: { run: runId },
-          dedupeKey: `recover-run:${runId}`,
-          kind: "runner-recovered",
-          subject: `${one.runner} went dead mid-attempt`,
-          body: `Run #${runId} was still open with no live lease; it is now finished as interrupted. Check this task's current state in the console.`,
-          link: `/r/${runId}`,
-        },
-        clock(),
-      );
-    }
-  }
-  const reaped = reap(store, clock());
-
-  // Live-window display files age out here (arc 1): finalized runs after a
-  // day, orphans on mtime, active runs untouchable. Never evidence, never
-  // load-bearing — a sweep that finds nothing is the common case.
-  const liveSwept = sweepLiveLogs(store, context.evidenceRoot, clock());
-  // What each agent did last goes by the same rules, from its own row.
-  try { store.sweepRunActivity(clock(), LIVE_RETAIN_MS, LIVE_FILE_BOUND); } catch { /* display state: the next pass sweeps */ }
-
-  const worktrees = new WorktreePool(store, {
-    root: pool,
-    ...(context.gitRunner === undefined ? {} : { runner: context.gitRunner }),
-  });
-  const adoption = await worktrees.adopt(repo, clock());
-  if (adoption.ok) {
-    const now = clock();
-    const notice = worktreeAdoptionNotice(repo, adoption.adopted, now);
-    if (notice !== null) store.enqueueNotification(notice, now);
-  }
-  if (!adoption.ok) {
-    // The claim and lease work above is real and stands; only the worktree
-    // half could not be trusted, and the exit code says the sweep is not done.
-    return fail(write, json, "reconcile", "git", adoption.message, EXIT.failed, {
-      recovered,
-      reaped: reaped.map(claim => claim.leaseId),
-    });
-  }
-
-  // Landed work (landed-cleanup.ts): finish teardowns a crash cut short, then mark newly landed results complete (a
-  // ledger entry says why) and remove their clean checkouts and local build and plan branches.
-  let landed: Awaited<ReturnType<typeof reconcileLanded>> = { completed: [], steps: [] };
-  // Completion trusts only the recorded remote's main, fetched by this process into a private folder it removes after.
-  const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
-  try { landed = await reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock); } catch { /* the next pass tries again */ } finally { remotes.close(); }
-  const landedGone = landed.steps.filter(one => one.outcome === "removed");
-
-  // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
-  // notices main has fixed are put away, at most a bounded number a pass, each with its reason in the ledger.
-  let tidied: TidyItem[] = [];
-  try { tidied = runTidy(store, clock(), releaseFactsFor(context.databaseFile), TIDY_PASS_LIMIT, { principal: "operator", repos: [repo], includeUnplaced: false }); } catch { /* the next pass tries again */ }
-
-  // Result records (results-routing.md, slice 1): each finished family's record is evaluated again from its rows —
-  // a completion, a follow-up check, a revision, a proof, a merge or the task ending each change what it says.
-  try { reevaluateResultRecords(store, canonicalProject(repo) ?? resolve(repo), context.evidenceRoot, clock()); } catch { /* the next pass tries again */ }
-  // Earned rules (results-routing.md, slice 2): each live rule checked against its sealed terms on the records just
-  // evaluated; tasks approved under one that switched itself off are held for a new approval.
-  try { routeRulesPass(store, canonicalProject(repo) ?? resolve(repo), clock()); } catch { /* the next pass tries again */ }
-
-  // Checkout cleanup (Settings → Storage): finished work's clean checkouts go as the setting says (by default when
-  // the task is complete or cancelled); their branches stay. Each removal is in the ledger.
-  // Completing or cancelling a task stops anything still running from its checkout first.
-  const closedCheckouts = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
-  const pruned = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
-  // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
-  const slimmed = await slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo });
-
-  // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
-  let retention: RetentionSweep | null = null;
-  try { retention = dailyRetention(store, context.evidenceRoot, clock()); } catch { retention = null; /* the next pass tries again */ }
-  const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
-
-  // The storage sweep (storage-sweep.ts): stale test temp folders, orphans Toolroll left running, finished
-  // checkouts, extra staged runtimes and dependency installs unused for a week; saved for Settings → Storage.
-  // Only the long-lived service (its watch passes `sweepOwner`) starts one, once due and while nothing is running or
-  // waiting (storage-sweep-schedule.ts). A one-shot reconcile would exit and lose the claimed sweep, so it leaves it.
-  // Launch only: report a result here only if it already completed. Later results save independently.
-  let storageSwept: SweepRecord | null = null;
-  if (context.sweepOwner !== undefined) {
-    try {
-      storageSwept = idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner }, clock);
-    } catch { storageSwept = null; /* the next pass tries again */ }
-  }
-  const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);
+  const gated = await reconcileGatePart(flags, context);
+  if (!gated.ok) return gated.code;
+  const { write, json } = context;
+  const { recovered, closedRuns, reaped, liveSwept, adoption } = gated.gate;
+  const { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained, storageSwept, swept } = await reconcileAfterPart(gated.gate, context);
 
   const nothing =
     retained.length === 0 &&
@@ -7246,6 +7089,7 @@ async function runWatchLoop(args: {
   let reconciliationReady = false;
   let reconciliationFailure: string | null = null;
   let reconciliationBusy = false;
+  let afterFailure: string | null = null;
   const paused = (): boolean => custodyUnknown || !reconciliationReady || updateAdmissionPaused(store.raw()) || context.shouldPauseAdmission?.() === true;
   const admissionStopped = (): boolean => stopping() || paused();
   const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused };
@@ -7257,6 +7101,9 @@ async function runWatchLoop(args: {
   let ticks = 0;
   let built = 0;
   let brokeCount = 0;
+
+  // Event-loop lag monitor: logs any block over 1 s together with the labelled work active at the time.
+  const loopLag = startLoopLag({ say: line => progress(`watch: ${line}`) });
 
   // Reconciliation has its own cadence and sink. Sharing tick's sink would
   // interleave envelopes while a build awaits its provider or project check.
@@ -7278,14 +7125,26 @@ async function runWatchLoop(args: {
       const maintenanceLines: string[] = [];
       const maintenanceContext: Context = { ...quietContext, ...(runFor === null ? { sweepOwner } : {}), write: line => maintenanceLines.push(line) };
       if (runFor !== null) delete maintenanceContext.sweepOwner;
-      const code = await reconcileCommand(passFlags(), maintenanceContext);
-      if (code !== EXIT.ok) throw new Error(maintenanceLines.join(" "));
+      // Recovery, close-out and worktree adoption precede any claim; only they decide whether new work may start.
+      const gated = await loopLag.during("reconcile:gate", () => reconcileGatePart(passFlags(), maintenanceContext));
+      if (!gated.ok) throw new Error(maintenanceLines.join(" "));
       if (reconciliationFailure !== null) progress("watch: reconciliation recovered — new work may resume");
       const recovered = !reconciliationReady;
       reconciliationFailure = null;
       reconciliationReady = true;
       // Admission resumes now: a loop dozing while paused looks again at once.
       if (recovered) wakes.poke();
+      // The rest (landed work and its remote fetch, cleanup, retention) runs while the lanes build; it never gates a
+      // claim, so its failure is said and never pauses new work.
+      try {
+        await reconcileAfterPart(gated.gate, maintenanceContext, loopLag.during);
+        if (afterFailure !== null) progress("watch: reconciliation cleanup recovered");
+        afterFailure = null;
+      } catch (error) {
+        const detail = describe(error);
+        if (detail !== afterFailure) progress(`watch: reconciliation cleanup failed — ${detail}; new work continues and the next pass tries again`);
+        afterFailure = detail;
+      }
       // Flexible Ships (flexible-ship.ts): settle interrupted imports, then complete each armed result once its check
       // passed on the exact candidate and merge it. An armed merge waits while interactive agent threads are off.
       if (!stopping()) {
@@ -7539,7 +7398,7 @@ async function runWatchLoop(args: {
           laneLines.length = 0;
           let code: number = EXIT.failed;
           try {
-            code = await tickCommand(passFlags({ "builds-only": "1" }), laneContext);
+            code = await loopLag.during("launch", () => tickCommand(passFlags({ "builds-only": "1" }), laneContext));
           } catch (error) {
             laneLines.push(JSON.stringify({ dispatched: [{ id: "?", outcome: "failed", reason: "lane", detail: describe(error) }] }));
           }
@@ -7583,8 +7442,9 @@ async function runWatchLoop(args: {
   };
 
   try {
-    // Startup recovery still precedes the first dispatch.
-    await maintenance.runNow();
+    // Startup recovery still precedes the first dispatch: admission stays paused until its gate part succeeds, and the
+    // rest of the pass (a remote fetch, cleanup walks) no longer holds the first dispatch back.
+    void maintenance.runNow();
     while (!stopping() && (deadline === null || Date.now() < deadline)) {
       if (paused()) {
         // Paused: look again when the wake moves (pause and resume bump it), when reconciliation recovers (a poke),
@@ -7605,7 +7465,7 @@ async function runWatchLoop(args: {
       {
         lastTick = now;
         quiet.length = 0;
-        const code = await tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext);
+        const code = await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext));
         ticks++;
         lastPassAt = new Date().toISOString();
         if (code === EXIT.failed) {
@@ -7706,6 +7566,7 @@ async function runWatchLoop(args: {
     await step("the model check", () => modelWatch.stop());
     await step("deliveries and fast CI", () => leaveServiceBeats());
     stopHeartbeat();
+    loopLag.stop();
     followController.abort();
     if (follower !== null) await step("the Telegram follower", () => follower);
     await step("the Slack follower", () => slackFollower);
@@ -12625,7 +12486,7 @@ async function retentionCommand(positional: readonly string[], flags: Map<string
     ]);
   }
   if (action === "preview") {
-    const plan = retentionPlan(store, context.evidenceRoot, context.clock());
+    const plan = await retentionPlan(store, context.evidenceRoot, context.clock());
     const kept = plan.counts.filter(one => one.days === null).map(one => one.kind);
     // The fixed rule (notification-retention.ts) runs whatever the periods.
     const fixed = notificationLifecyclePreview(store, context.clock());
@@ -12821,9 +12682,9 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
  * checkouts and local branches go; so do Toolroll's own branches no task uses whose work landed. A preview changes
  * nothing; --yes takes an instance operator, records every teardown first, then carries it out. */
 async function landedCommand(yes: boolean, operator: () => Promise<string | null>, refused: (what: string) => number, pool: WorktreePool, context: Context): Promise<number> {
-  // Completion trusts only the recorded remote's main, fetched by this process into a private folder it removes after.
+  // Completion trusts only the recorded remote's main, fetched by this process into the project's own private folder.
   const remotes = new RemoteMains(context.store, context.gitRunner, context.evidenceRoot);
-  try { return await landedCommandWith(remotes, yes, operator, refused, pool, context); } finally { remotes.close(); }
+  try { return await landedCommandWith(remotes, yes, operator, refused, pool, context); } finally { await remotes.close(); }
 }
 
 async function landedCommandWith(remotes: RemoteMains, yes: boolean, operator: () => Promise<string | null>, refused: (what: string) => number, pool: WorktreePool, context: Context): Promise<number> {
@@ -17060,4 +16921,227 @@ function validatePluginCommand(file: string, folder: string, write: Write, json:
 function shellRunsUnderAgent(options: Pick<OperateOptions, "underAgent">): boolean {
   return (options.underAgent ?? underAgent(process.env)) || envValue(process.env, "LEAD_TOKEN") !== undefined
     || ["TOOLROLL_SKILLS_DIR", "TOOLROLL_REMOTE_TOKEN", "TOOLROLL_SESSION_SECRET"].some(name => (process.env[name] ?? "") !== "");
+}
+
+/** What the part of a reconcile pass that precedes any claim found (reconcileGatePart). */
+type ReconcileGate = {
+  repo: string;
+  recovered: ReturnType<typeof recoverDead>;
+  closedRuns: Awaited<ReturnType<typeof closeOutRuns>>;
+  reaped: ReturnType<typeof reap>;
+  liveSwept: ReturnType<typeof sweepLiveLogs>;
+  worktrees: WorktreePool;
+  adoption: Extract<Awaited<ReturnType<WorktreePool["adopt"]>>, { ok: true }>;
+};
+/** This process's start: a leftover private folder older than it was made by an earlier one. */
+const WORKER_STARTED = new Date(Date.now() - Math.round(process.uptime() * 1000));
+/** How many leftover private folders one pass removes. */
+const LEFTOVER_SWEEP_LIMIT = 8;
+
+/**
+ * The part of a reconcile pass that must finish before any claim: dead-run recovery, run close-out,
+ * reaping, the live-log sweep, result-record re-evaluation and earned-rule enforcement, and worktree adoption.
+ * A failure here is the pass's failure (new work stays paused).
+ */
+async function reconcileGatePart(
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<{ ok: true; gate: ReconcileGate } | { ok: false; code: number }> {
+  const { store, write, json, clock } = context;
+  const demoFence = refuseDemo(context, "reconcile");
+  if (demoFence !== null) return { ok: false, code: demoFence };
+  const repo = repoFrom(flags);
+  const pool = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
+
+  const recovered = recoverDead(store, clock());
+  // A run that ended, whatever its outcome, leaves nothing running: what is still in its process groups is stopped
+  // (SIGTERM, then SIGKILL after 10 s) and the ledger names it. Never the live service.
+  const closedRuns = await closeOutRuns(store, clock, { repo });
+  // A finished run's processes that have since gone get their exits recorded,
+  // so its task stops waiting on a person by itself.
+  store.recordFinishedRunExits(clock());
+  // A witness reserved for a spawn that never made a process (a crash or a
+  // thrown spawn) settles once its run's process groups are proven gone.
+  store.settleUnspawnedWitnesses(clock());
+  // What no record proves stopped, Toolroll proves itself from this computer's processes (stop-proof.ts): nobody is
+  // asked to confirm a build stopped, so a release waiting on its check moves on by itself.
+  await proveFinishedRunsStopped(store, clock);
+  store.settleQuiescentStops(clock());
+  // A model pick kept for when its run ended (or stopped) applies now, as the person who picked it (local-owner-acts.ts).
+  applyPendingAgentChanges(store, clock());
+  // A vanished build whose old process is now proven stopped gets its retry decision (vanished-retry.ts).
+  retryVanishedWhenStopped(store, clock());
+  // A fast start that didn't start in time goes back to the ordinary Approve plan (fast-start.ts).
+  expireFastStarts(store, clock());
+  // A plan from before agent routing gets its route and one Approve (route-change.ts).
+  routeLegacyPlans(store, clock());
+  // An update whose updater ended while letting work finish must not leave new work paused.
+  try { releaseStalledUpdate(dirname(context.databaseFile), clock()); } catch { /* status and the console say it */ }
+  for (const one of recovered) {
+    for (const leaseId of one.claims) {
+      // Lease ids are unique forever, so each recovery is its own episode.
+      store.enqueueNotification(
+        {
+          source: { taskRef: Number(store.handle.prepare("SELECT task_ref FROM claim WHERE lease_id = ?").get(leaseId)?.["task_ref"] ?? -1) },
+          dedupeKey: `recover:${leaseId}`,
+          kind: "runner-recovered",
+          subject: `${one.runner} went dead holding work`,
+          body: `Its claims were requeued and its worktrees handed back unverified. Lease ${leaseId}.`,
+        },
+        clock(),
+      );
+    }
+    for (const runId of one.runs) {
+      // Run ids are unique forever too (P0.1a): an attempt the dead machine
+      // left open — its lease possibly long released — is finished as
+      // interrupted exactly once, and said so exactly once.
+      store.enqueueNotification(
+        {
+          source: { run: runId },
+          dedupeKey: `recover-run:${runId}`,
+          kind: "runner-recovered",
+          subject: `${one.runner} went dead mid-attempt`,
+          body: `Run #${runId} was still open with no live lease; it is now finished as interrupted. Check this task's current state in the console.`,
+          link: `/r/${runId}`,
+        },
+        clock(),
+      );
+    }
+  }
+  const reaped = reap(store, clock());
+
+  // Live-window display files age out here (arc 1): finalized runs after a
+  // day, orphans on mtime, active runs untouchable. Never evidence, never
+  // load-bearing — a sweep that finds nothing is the common case.
+  const liveSwept = sweepLiveLogs(store, context.evidenceRoot, clock());
+  // What each agent did last goes by the same rules, from its own row.
+  try { store.sweepRunActivity(clock(), LIVE_RETAIN_MS, LIVE_FILE_BOUND); } catch { /* display state: the next pass sweeps */ }
+
+  // Result records and earned rules (results-routing.md): re-evaluate finished families, switch off any rule whose
+  // sealed trigger has fired, and hold tasks approved under it before worktree adoption and before admission opens
+  // so no lane can claim one. Any throw fails the gate and keeps admission paused until a pass succeeds.
+  const project = canonicalProject(repo) ?? resolve(repo);
+  reevaluateResultRecords(store, project, context.evidenceRoot, clock());
+  routeRulesPass(store, project, clock());
+
+  const worktrees = new WorktreePool(store, {
+    root: pool,
+    ...(context.gitRunner === undefined ? {} : { runner: context.gitRunner }),
+  });
+  const adoption = await worktrees.adopt(repo, clock());
+  if (adoption.ok) {
+    const now = clock();
+    const notice = worktreeAdoptionNotice(repo, adoption.adopted, now);
+    if (notice !== null) store.enqueueNotification(notice, now);
+  }
+  if (!adoption.ok) {
+    // The claim and lease work above is real and stands; only the worktree
+    // half could not be trusted, and the exit code says the sweep is not done.
+    return { ok: false, code: fail(write, json, "reconcile", "git", adoption.message, EXIT.failed, {
+      recovered,
+      reaped: reaped.map(claim => claim.leaseId),
+    }) };
+  }
+  return { ok: true, gate: { repo, recovered, closedRuns, reaped, liveSwept, worktrees, adoption } };
+}
+
+/**
+ * The rest of a reconcile pass, which never gates a claim: tracker sync, leftover private folders, landed work, tidy,
+ * result records, earned rules, checkout cleanup and slimming, retention and the storage sweep. The watch runs it while
+ * its build lanes work; nothing here holds the event loop on a disk walk.
+ */
+async function reconcileAfterPart(gate: ReconcileGate, context: Context, during: LoopLag["during"] = (_label, fn) => fn()) {
+  const { store, clock } = context;
+  const { repo, worktrees } = gate;
+
+  // External trackers sync at reconcile cadence — the daemon inherits it
+  // (watch runs reconcile periodically), and a FAILED pass is reported,
+  // never swallowed: stale mirrors refuse dispatch on their own clock.
+  await during("reconcile:sync", async () => {
+    const syncReports = [];
+    for (const dispatchGrant of store.listGrants().filter(one => one.dispatch === true && one.remoteRepo != null && one.repo === repo)) {
+      syncReports.push(await syncPass(store, dispatchGrant, context.dispatchAdapter ?? ghDispatchAdapter(), clock));
+    }
+    for (const report of syncReports) {
+      if (report.outcome === "failed" || report.outcome === "blocked") {
+        // Episodic and stamped (arc 3 findings 14/23): one open episode per
+        // remote nags, a clean pass closes it, a recurrence pages again.
+        store.enqueueEpisode(
+          `sync:${report.remoteRepo}`,
+          {
+            source: { project: repo },
+            kind: "sync-failed",
+            pushClass: "attention",
+            link: "/system",
+            subject: `syncing ${report.remoteRepo} ${report.outcome === "blocked" ? "is blocked" : "failed"}`,
+            body: `${report.detail ?? "the pass did not finish"} — external work keeps its last verified state and stops dispatching past its freshness window.`,
+          },
+          clock().toISOString(),
+          clock(),
+        );
+      } else {
+        store.resolveEpisodes(`sync:${report.remoteRepo}`, clock());
+      }
+    }
+  });
+
+  // Per-pass private folders from before the kept ones (remote-main.ts): a few go each pass, never one this process made.
+  try { await during("reconcile:leftovers", () => sweepRemoteMainLeftovers(context.evidenceRoot, WORKER_STARTED, LEFTOVER_SWEEP_LIMIT)); } catch { /* the next pass tries again */ }
+
+  // Landed work (landed-cleanup.ts): finish teardowns a crash cut short, then mark newly landed results complete (a
+  // ledger entry says why) and remove their clean checkouts and local build and plan branches.
+  let landed: Awaited<ReturnType<typeof reconcileLanded>> = { completed: [], steps: [] };
+  // Completion trusts only the recorded remote's main, fetched by this process into the project's own private folder
+  // (kept between passes, checked before each use).
+  const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
+  try { landed = await during("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
+  const landedGone = landed.steps.filter(one => one.outcome === "removed");
+
+  // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
+  // notices main has fixed are put away, at most a bounded number a pass, each with its reason in the ledger.
+  let tidied: TidyItem[] = [];
+  try { tidied = runTidy(store, clock(), releaseFactsFor(context.databaseFile), TIDY_PASS_LIMIT, { principal: "operator", repos: [repo], includeUnplaced: false }); } catch { /* the next pass tries again */ }
+
+  // Result records (results-routing.md, slice 1): each finished family's record is evaluated again from its rows —
+  // a completion, a follow-up check, a revision, a proof, a merge or the task ending each change what it says.
+  try { reevaluateResultRecords(store, canonicalProject(repo) ?? resolve(repo), context.evidenceRoot, clock()); } catch { /* the next pass tries again */ }
+  // Earned rules (results-routing.md, slice 2): each live rule checked against its sealed terms on the records just
+  // evaluated; tasks approved under one that switched itself off are held for a new approval.
+  try { routeRulesPass(store, canonicalProject(repo) ?? resolve(repo), clock()); } catch { /* the next pass tries again */ }
+
+  // Refresh checkout sizes in the background (single-flight, at most every 5 min); never awaited here or at launch.
+  storageSizes.want(store.listWorktrees().map(one => one.path));
+  void storageSizes.refresh();
+
+  // Checkout cleanup (Settings → Storage): finished work's clean checkouts go as the setting says (by default when
+  // the task is complete or cancelled); their branches stay. Each removal is in the ledger.
+  // Completing or cancelling a task stops anything still running from its checkout first.
+  const { closedCheckouts, pruned } = await during("reconcile:cleanup", async () => {
+    const closedCheckouts = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
+    const pruned = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
+    return { closedCheckouts, pruned };
+  });
+  // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
+  const slimmed = await during("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo }));
+
+  // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
+  let retention: RetentionSweep | null = null;
+  try { retention = await during("reconcile:retention", () => dailyRetention(store, context.evidenceRoot, clock())); } catch { retention = null; /* the next pass tries again */ }
+  const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
+
+  // The storage sweep (storage-sweep.ts): stale test temp folders, orphans Toolroll left running, finished
+  // checkouts, extra staged runtimes and dependency installs unused for a week; saved for Settings → Storage.
+  // Only the long-lived service (its watch passes `sweepOwner`) starts one, once due and while nothing is running or
+  // waiting (storage-sweep-schedule.ts). A one-shot reconcile would exit and lose the claimed sweep, so it leaves it.
+  // Launch only: report a result here only if it already completed. Later results save independently.
+  let storageSwept: SweepRecord | null = null;
+  if (context.sweepOwner !== undefined) {
+    try {
+      storageSwept = during("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
+    } catch { storageSwept = null; /* the next pass tries again */ }
+  }
+  const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);
+
+
+  return { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained, storageSwept, swept };
 }

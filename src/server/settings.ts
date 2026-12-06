@@ -690,7 +690,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     browserCaller(ctx.who);
     const periods = store.retentionPeriods();
     const chosen = Object.keys(store.retentionChosen()) as RetentionKind[];
-    const plan = retentionPlan(store, evidenceRoot, now);
+    const plan = await retentionPlan(store, evidenceRoot, now);
     const lastSweep = lastSweepAt(store);
     return areaScreen(ctx, "Retention", { group: "system", lead: "How long each kind of data is kept.", sections: buildRetentionSections(periods, chosen, plan.counts, lastSweep) });
   }

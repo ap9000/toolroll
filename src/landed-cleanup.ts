@@ -647,6 +647,7 @@ async function deleteBranch(store: Store, git: Git, remotes: RemoteMains, item: 
  * complete and tear them down.
  */
 export async function reconcileLanded(store: Store, pool: WorktreePool, git: Git, remotes: RemoteMains, repo: string, root: string, now: () => Date): Promise<{ completed: string[]; steps: LandedStep[] }> {
+  if (!hasLandedBacklog(store, repo)) return { completed: [], steps: [] };
   const steps = await finishLanded(store, pool, git, remotes, now, { repo, limit: AUTO_ITEMS });
   const { found } = await landedResults(store, git, remotes, repo, root, now(), { limit: AUTO_LOOKS, memo: true });
   const completed: string[] = [];
@@ -751,4 +752,11 @@ export async function cleanLandedBacklog(store: Store, pool: WorktreePool, git: 
   for (const id of earlier) ids.add(id);
   const steps = await finishLanded(store, pool, git, remotes, now, { only: ids });
   return { completed, steps, refused };
+}
+
+/** Whether a project has any pending landed teardown or any settled result without a landed-cleanup record (DB only). */
+export function hasLandedBacklog(store: Store, repo: string): boolean {
+  const pending = store.handle.prepare("SELECT 1 FROM landed_cleanup_item WHERE state = 'pending' AND repo = ? LIMIT 1").get(repo);
+  if (pending !== undefined) return true;
+  return settledResults(store, repo).length > 0;
 }
