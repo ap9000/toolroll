@@ -387,6 +387,8 @@ export function renewingSignIn<T>(repo: string, tool: string, state: string | un
     // cannot hold every later build and the worker's own pass behind it. Past the deadline the lock is released, so
     // the abandoned work may save nothing (`held`) and a token it still gets is revoked (`wanted`).
     return withSecretLockAsync(folder, `${repoHash(repo)}.${toolName(tool)}.renew`, () => new Promise<T>((resolve, reject) => {
+      // The caller may have stopped waiting while another process held the lock: the turn ends without renewing.
+      if (!wanted) { reject(new RenewalLate(`${tool}'s sign-in renewal was no longer wanted`)); return; }
       const late = new AbortController();
       const timer = setTimeout(() => { late.abort(); reject(new RenewalLate(`${tool}'s sign-in renewal didn't finish within ${Math.round(deadlineMs / 1000)} s`)); }, deadlineMs);
       work({ signal: late.signal, held: () => !late.signal.aborted, wanted: () => wanted && !late.signal.aborted }).then(resolve, reject).finally(() => clearTimeout(timer));
