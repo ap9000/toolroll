@@ -116,13 +116,21 @@ private final class ScriptedApprovals: CompanionDataSource, @unchecked Sendable 
     func watchChat(thread: ChatThread) async throws -> AsyncThrowingStream<ChatWatchRecord, Error> { throw CancellationError() }
 }
 
-private func releaseCardFixture(digest: String) -> ReleaseCard {
+private func releaseCardFixture(digest: String, stopped: String? = nil) -> ReleaseCard {
     ReleaseCard(
         taskId: "release-0.9.144", version: "0.9.144", pr: 563, branch: "release-0.9.144", commit: "abc1234def5678abc1234def5678abc1234def56",
         ci: .init(words: "GitHub CI passed on abc1234.", state: "passed"), changes: .init(heading: "Pull request #563's commits (1):", commits: [.init(sha: "abc1234def", subject: "Release 0.9.144")]),
         consequence: ["Approving runs the release check on abc1234, then deploys, merges, tags and publishes once GitHub CI and the check pass."],
-        stopped: nil, refusal: nil, approved: nil, digest: digest
+        stopped: stopped, refusal: nil, approved: nil, digest: digest
     )
+}
+
+@Test("a stopped release's approval says to start it again on the Mac, never that the check starts")
+func releaseConfirmationWhenStopped() {
+    let approved = TaskApproveResponse(ok: true, approved: true)
+    let stopped = releaseCardFixture(digest: "card-1", stopped: "The release isn't running (it stopped at check). After you approve, start it again on your Mac.")
+    #expect(ReleaseApprovalCopy.confirmation(approved, card: stopped) == "Release approved · start it again on your Mac")
+    #expect(ReleaseApprovalCopy.confirmation(approved, card: releaseCardFixture(digest: "card-1")) == "Release approved · the release check starts")
 }
 
 @Test("a release: challenge for the card digest, then the passkey, then release.approve with the same digest; never task.approve")
