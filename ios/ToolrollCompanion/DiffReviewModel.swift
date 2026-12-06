@@ -44,7 +44,8 @@ enum WorkWriteVerdict: Equatable {
 }
 
 /// One result's review on this phone: its files as they arrive part by part, the unchanged lines read on request, and
-/// the comments drafted on its lines. Drafts live in memory only (never on disk) and go to the Mac only on a tap.
+/// the comments drafted on its lines. Drafts are kept on this phone per pairing, task and run (CompanionDiffDraftStore,
+/// as the Lead tab keeps its drafts), so they survive iOS closing the app; they go to the Mac only on a tap.
 @MainActor
 @Observable
 final class DiffReview {
@@ -72,28 +73,51 @@ final class DiffReview {
         var id: DiffLineKey { key }
     }
 
+    /// Where one pairing's drafts are kept (nil: memory only, as in the demo).
+    struct DraftsFile {
+        let store: CompanionDiffDraftStore
+        let machineId: String
+        let deviceId: String
+    }
+
     let task: String
     let run: Int
     private(set) var files: [Int: FileState] = [:]
     private(set) var drafts: [Draft] = []
-    var overallNote = ""
+    var overallNote = "" {
+        didSet { if overallNote != oldValue { save() } }
+    }
     private(set) var sending = false
     private(set) var sendProblem: String?
-    /// The last send whose outcome isn't known: an unchanged retry reuses its key.
+    /// The last send whose outcome isn't known: an unchanged retry reuses its key (kept on disk with the drafts, so a
+    /// retry after a restart can't file a second revision).
     @ObservationIgnored private var pending: TaskReviseRequest?
     @ObservationIgnored private var rowCache: [Int: (version: Int, rows: [DiffRow])] = [:]
 
-    /// The Mac (pairing) this review belongs to, taken on its first read: every read and the send back go there only.
-    @ObservationIgnored private var scope: String?
+    /// The Mac (pairing) this review belongs to: every read and the send back go there only.
+    @ObservationIgnored private let scope: String?
+    @ObservationIgnored private let file: DraftsFile?
 
-    private func bound(_ app: CompanionAppState) -> String? {
-        if scope == nil { scope = app.chatScope }
-        return scope
-    }
+    private func bound(_ app: CompanionAppState) -> String? { scope }
 
-    init(task: String, run: Int) {
+    init(task: String, run: Int, scope: String?, file: DraftsFile?) {
         self.task = task
         self.run = run
+        self.scope = scope
+        self.file = file
+        if let file, let saved = file.store.entry(machineId: file.machineId, deviceId: file.deviceId, task: task, run: run) {
+            drafts = saved.comments.map { Draft(key: $0.key, note: $0.note, quote: $0.quote) }
+            overallNote = saved.note
+            pending = saved.pending
+        }
+    }
+
+    /// Writes this result's drafts to its pairing's file (an empty review removes them).
+    private func save() {
+        guard let file else { return }
+        let entry = DiffDraftEntry(comments: drafts.map { DiffDraftComment(key: $0.key, note: $0.note, quote: $0.quote) },
+                                   note: overallNote, pending: pending, savedAt: Date())
+        try? file.store.update(machineId: file.machineId, deviceId: file.deviceId, task: task, run: run, entry: entry)
     }
 
     func state(_ file: Int) -> FileState { files[file] ?? FileState() }
@@ -190,11 +214,13 @@ final class DiffReview {
             drafts.append(Draft(key: key, note: trimmed, quote: quote))
         }
         sendProblem = nil
+        save()
     }
 
     func removeComment(_ key: DiffLineKey) {
         drafts.removeAll { $0.key == key }
         sendProblem = nil
+        save()
     }
 
     /// Sends the comments back as one revision; the revision's task on success. A send that may have reached the Mac
@@ -216,6 +242,7 @@ final class DiffReview {
             pending = nil
             drafts = []
             overallNote = ""
+            save()
             return result
         } catch {
             switch WorkWriteVerdict.of(error) {
@@ -226,26 +253,33 @@ final class DiffReview {
                 pending = nil
                 sendProblem = reason
             }
+            save()
             return nil
         }
     }
 }
 
-/// The reviews open in this app session, one per result (comments survive moving between files and back).
+/// The reviews open in this app session, one per pairing and result (comments survive moving between files and back).
+/// Their drafts are on disk too: a review made again (after a restart, or back on this Mac) starts from them.
 @MainActor
 final class DiffReviews {
     static let shared = DiffReviews()
     private var reviews: [String: DiffReview] = [:]
+    private let store = CompanionDiffDraftStore.standard()
 
-    func review(task: String, run: Int) -> DiffReview {
-        let key = "\(task)#\(run)"
+    func review(task: String, run: Int, app: CompanionAppState) -> DiffReview {
+        let scope = app.chatScope
+        let key = "\(scope ?? "-")\u{0}\(task)#\(run)"
         if let found = reviews[key] { return found }
-        let made = DiffReview(task: task, run: run)
+        // The demo (and a DEBUG frozen state) keeps drafts in memory only, as its Lead tab does; a pairing keeps its own file.
+        let file = app.usesDemoData ? nil : app.pairedRecord.map { DiffReview.DraftsFile(store: store, machineId: $0.machineId, deviceId: $0.deviceId) }
+        let made = DiffReview(task: task, run: run, scope: scope, file: file)
         if reviews.count > 12 { reviews = reviews.filter { $0.value.hasSomethingToSend } }
         reviews[key] = made
         return made
     }
 
-    /// Forgets every draft (the pairing went away).
+    /// Forgets the reviews held in memory (another Mac, or the pairing was refused). Drafts on disk stay with their
+    /// pairing until it is forgotten (CompanionAppState.dropData deletes them).
     func clear() { reviews.removeAll() }
 }

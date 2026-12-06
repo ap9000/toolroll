@@ -256,6 +256,8 @@ final class CompanionAppState {
     @ObservationIgnored private var debugFrozen = false
     /// DEBUG-only: JSON fields laid over a task's step cards (protected work, an exception), keyed by task.
     @ObservationIgnored private var debugPatches: [String: [String: Any]] = [:]
+    /// DEBUG-only: demo results shown with a failing check (`failed-check:<task>`), for journeys and screenshots.
+    @ObservationIgnored private var debugFailedChecks: Set<String> = []
     #endif
 
     private var isDebugFrozen: Bool {
@@ -505,6 +507,7 @@ final class CompanionAppState {
         }
         snapshots.delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CompanionChatBookStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
+        CompanionDiffDraftStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CanvasImageCache.standard().delete(scope: mac.scope)
         macSnapshots[mac.id] = nil
         publishSurfaces()
@@ -798,6 +801,7 @@ final class CompanionAppState {
         }
         leadChat.forget()
         DiffReviews.shared.clear()
+        ResultImages.shared.clear()
         liveCache = CompanionCache()
         lastUpdated = nil
         connection = state
@@ -1032,6 +1036,24 @@ final class CompanionAppState {
     /// Whether this Mac supports Wave 2 task controls (`decision.answer`, `task.unhold`, `task.requeue`, `task.plan`, `task.steer`, `task.stop`).
     var supportsWorkV2: Bool {
         isDemoMode || isDebugFrozen || macFeatures?.contains(WorkFeature.v2Flag) == true
+    }
+
+    /// Whether this Mac sends a result's screenshots and check output (`work.result.v1`); an older Mac shows nothing new.
+    var supportsResultEvidence: Bool {
+        usesDemoData || macFeatures?.contains(ResultEvidenceFeature.flag) == true
+    }
+
+    /// `task.result` for the review on screen, from the Mac `scope` names (refused once another Mac is on screen).
+    func resultEvidence(task: String, run: Int?, scope: String?) async throws -> TaskResultEvidence {
+        #if DEBUG
+        if isDebugFrozen, debugFailedChecks.contains(task) { return try CompanionDemoResult.evidence(task: task, failedCheck: true) }
+        #endif
+        return try await chatFetch(scope: scope) { try await $0.taskResult(task: task, run: run) }
+    }
+
+    /// One screenshot's bytes (`task.result.image`, in pieces checked against its digest), from the same Mac.
+    func resultImage(task: String, run: Int, artifact: Int, scope: String?) async throws -> Data {
+        try await chatFetch(scope: scope) { try await $0.taskResultImage(task: task, run: run, artifact: artifact) }
     }
 
     /// Whether this Mac supports confirming/dismissing allowlisted Lead chat cards (`chat.cards.v1`).
@@ -2176,6 +2198,7 @@ final class CompanionAppState {
         connectTask = nil
         retire(mac)
         DiffReviews.shared.clear()
+        ResultImages.shared.clear()
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
@@ -2262,6 +2285,7 @@ final class CompanionAppState {
         preparedFinishes = []
         preparedCards = []
         DiffReviews.shared.clear()
+        ResultImages.shared.clear()
         liveCache = CompanionCache()
         lastUpdated = nil
         localNetworkDenied = false
@@ -2537,6 +2561,14 @@ final class CompanionAppState {
                 taskNotices[task] = TaskNotice(kind: .changed, text: ApprovalCopy.changedMessage(.approve), shownTerms: shown)
             default:
                 taskNotices[task] = TaskNotice(kind: .failed, text: "Your Mac couldn't verify that passkey. Try again, or add a new passkey in Settings.")
+            }
+        case "failed-check" where parts.count >= 2:
+            // failed-check:<task> — the demo result with a failing check, its Checks step saying so too.
+            debugFailedChecks.insert(parts[1])
+            if let steps = try? CompanionDemoFixtures.steps(task: parts[1]), let data = try? JSONEncoder().encode(steps),
+               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], var cards = object["cards"] as? [[String: Any]] {
+                for index in cards.indices where cards[index]["key"] as? String == "checks" { cards[index]["sentence"] = "1 of 42 checks failed" }
+                debugPatches[parts[1], default: [:]]["cards"] = cards
             }
         case "protected" where parts.count >= 2:
             debugPatches[parts[1], default: [:]]["passkey"] = [

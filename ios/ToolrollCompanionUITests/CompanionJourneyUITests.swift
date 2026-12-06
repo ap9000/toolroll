@@ -383,4 +383,60 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Studio A", timeout: 20)
         shot("41-other-mac-still-paired")
     }
+
+    /// A result's evidence on the phone (its proof screenshots and its failed check's output, from the Mac's saved
+    /// evidence), then a line comment drafted on its diff that is still there after the app is closed and opened again.
+    func test17ResultEvidenceAndDraftSurvivesRestart() throws {
+        launchLocked()
+        openTask("Show totals in the payouts list")
+        let first = waitFor("Screenshot: evidence/payouts-before.png", timeout: 30)
+        XCTAssertTrue(element(containing: "Screenshot: evidence/payouts-after.png").exists, "both screenshots are listed")
+        let check = waitFor("Check failed · exit 1")
+        shot("42-result-evidence")
+        check.tap()
+        waitFor("$ npm test")
+        waitFor("Exit 1")
+        waitFor("AssertionError: expected '$1,204.04' to be '$1,204.05'")
+        shot("43-check-output-open")
+        first.tap()
+        waitFor("Done")
+        shot("44-screenshot-full-screen")
+        tap("Done")
+
+        // A comment on a changed line, kept on this phone only (nothing is sent).
+        let file = element(containing: "totals.ts")
+        file.scrollIntoViewIfNeeded(in: app)
+        file.tap()
+        let line = element(containing: "Added, line 2")
+        XCTAssertTrue(line.waitForExistence(timeout: 20))
+        line.tap()
+        let field = app.textFields["Comment"].exists ? app.textFields["Comment"] : app.textViews["Comment"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.typeText("Round each payout to cents before adding, as the test expects.")
+        tap("Save")
+        waitFor("Your comment, not sent yet: Round each payout to cents")
+        shot("45-draft-comment")
+
+        // iOS closes the app; opened again, the draft is where it was.
+        app.terminate()
+        launchLocked()
+        openTask("Show totals in the payouts list")
+        let again = element(containing: "totals.ts")
+        again.scrollIntoViewIfNeeded(in: app)
+        again.tap()
+        waitFor("Your comment, not sent yet: Round each payout to cents", timeout: 20)
+        shot("46-draft-after-restart")
+
+        // A passing check (the demo result) is said once, and still opens to its command.
+        launch(["--demo"])
+        waitFor("Needs you", timeout: 30)
+        openTask("Cap message size and pace large replies")
+        let passed = button("All 42 checks passed")
+        XCTAssertTrue(passed.waitForExistence(timeout: 20), "the passed line is the check's openable row")
+        passed.scrollIntoViewIfNeeded(in: app)
+        passed.tap()
+        waitFor("$ npm test")
+        waitFor("Exit 0")
+        shot("47-passed-check-open")
+    }
 }
