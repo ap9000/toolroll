@@ -7928,7 +7928,8 @@ export class Store {
       const live = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       const liveLead = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       if (live !== undefined || liveLead !== undefined) return { ok: false as const, reason: "concurrent" as const };
-      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
+      // A direct API provider never runs uncapped: a 0 (or invalid) cap passed here still means its 50-turn default.
+      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), resolveChatDailyTurns(args.provider, args.dailyTurns))) return { ok: false as const, reason: "daily-cap" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
       const inserted = this.runSql(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.credentialKey, args.provider, args.model, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
@@ -11194,7 +11195,9 @@ export class Store {
       const row = this.getOne("SELECT * FROM lead_thread WHERE id = ?", Number(inserted.lastInsertRowid));
       const thread = readLeadThread(row as Record<string, unknown>);
       // Lead plan approvals made while no lead thread was open: their one-line notes, once (lead-plan-approval.ts).
+      // A task's own thread catches up on that task's approval only.
       if (scope.kind === "lead") deliverPendingLeadPlanNotes(this, approver, thread.id, now);
+      else if (scope.kind === "task") deliverPendingLeadPlanNotes(this, approver, thread.id, now, scope.key);
       return { thread, ceilingChanged };
     });
   }
@@ -12849,15 +12852,18 @@ export class Store {
   }
 
   /**
-   * THE STOP REQUEST (v52): one exact, still-open attempt, recorded
-   * durably with who asked and when BEFORE any process is signalled. The
-   * transaction proves the run is this task's, is still open, holds the
-   * task's CURRENT live claim (a reviewer's synthetic lease counts through
-   * its open outcome alone), and has admitted no publication — an external request
-   * in flight is never recalled by a stop, and the words say so. The
-   * stop's hold rides the same write, owned by this run, so nothing
-   * automatic retries the task while it is paused; a repeated request
-   * finds its own row and answers the same, never a second stop.
+   * THE STOP REQUEST (v52): records a PERSON'S stop only (never a service
+   * stop or worker restart — those hand back via `sealHandBack` or recover via
+   * `settleVanished`, writing neither `run_stop` nor an `ownerKind: "stop"`
+   * hold, so only a person's stop ever reads as "Paused by a person").
+   * One exact, still-open attempt, recorded durably with who asked and when
+   * BEFORE any process is signalled. The transaction proves the run is this
+   * task's, is still open, holds the task's CURRENT live claim (a reviewer's
+   * synthetic lease counts through its open outcome alone), and has admitted
+   * no publication — an external request in flight is never recalled by a stop,
+   * and the words say so. The stop's hold rides the same write, owned by this
+   * run, so nothing automatic retries the task while it is paused; a repeated
+   * request finds its own row and answers the same, never a second stop.
    */
   requestRunStop(args: { runId: number; taskRef: number; by: string; via: StopVia }, now: Date,): | { ok: true; stop: RunStop; repeated: boolean } | { ok: false; reason: "no-run" | "wrong-task" | "finished" | "not-live" | "publication"; detail: string } {
     return this.transact(() => {

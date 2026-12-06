@@ -126,6 +126,20 @@ test("terminal-remote scoped API tokens read work rows, task steps, lead chat, a
   });
   expect(liveStatus).toBe(200);
 
+  // A terminal's pinned panels each keep their run's room on the one stream (up to four runs); a fifth is a bad ask.
+  const runs = [1, 2, 3, 4, 5].map(n => store.startRun({ taskRef: store.refFor("built-in", "t-allowed", "ours").id, leaseId: `l${n}`, runner: "r", branch: "x", worktree: "/w", now: now(),
+    route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } }));
+  const liveWith = (rooms: string[]) => new Promise<number>((resolve, reject) => {
+    const req = httpRequest({
+      host: "127.0.0.1", port, path: `/live?${rooms.map(room => `room=${encodeURIComponent(room)}`).join("&")}`, method: "GET",
+      headers: ["Host", `127.0.0.1:${port}`, "Authorization", `Bearer ${scopedToken.token}`, "x-toolroll-client", "terminal-remote", "Accept", "text/event-stream", ...pinned],
+    }, res => { resolve(res.statusCode!); req.destroy(); });
+    req.on("error", reject);
+    req.end();
+  });
+  expect(await liveWith(["workspace", ...runs.slice(0, 4).map(run => `agent:${run}`)])).toBe(200);
+  expect(await liveWith(runs.map(run => `agent:${run}`))).toBe(400);
+
   // Lead chat readable remotely as read-only for an approver token.
   const aliceToken = mint("alice", "read", "api", null);
   const chat = await get(port, aliceToken.token, pinned, "/engine/chat");

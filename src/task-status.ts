@@ -454,7 +454,7 @@ export function assignmentStageOf(assignment: Pick<AssignmentSnapshot, "state" |
     case "cancelled": return { stage: "stopped" };
     case "complete": return { stage: "complete" };
     case "ready-to-check": return { stage: "finished" };
-    case "checking": return { stage: assignment.review?.state === "pending" ? "reviewing" : "checking" };
+    case "checking": return assignment.review?.state === "pending" ? { stage: "waiting", wait: "review" } : { stage: "checking" };
     case "working": {
       const token = work?.token ?? "running";
       const read = stageOfCode(token, { needsPerson: work?.views?.includes("needs-you") ?? false, planning });
@@ -619,6 +619,8 @@ export function assignmentStatusFacts(assignment: AssignmentSnapshot, options: {
 } = {}): TaskStatusFacts {
   const { stage, need, wait } = assignmentStageOf(assignment, options.work ?? null, options.planning ?? false);
   const build = assignment.need?.build ?? null;
+  const reviewer = assignment.review?.state === "pending" ? assignment.review.reviewer ?? null : null;
+  const needContext: NeedContext = { ...(build === null ? {} : { build }), ...(reviewer === null ? {} : { reviewer }) };
   const receipt = assignment.receipt;
   const finished = stage === "finished" || stage === "complete";
   // A saved result's rows show whenever it is the reason a person is needed, too.
@@ -634,7 +636,7 @@ export function assignmentStatusFacts(assignment: AssignmentSnapshot, options: {
     ? stage === "stopped" && assignment.state === "cancelled" ? REPLACED.test(assignment.detail) ? assignment.detail : "Cancelled. Nothing else will run." : plainReasonOf(stage, options.work?.token ?? "", options.work?.detail ?? assignment.detail)
     : null;
   return {
-    stage, ...(need === undefined ? {} : { need }), ...(wait === undefined ? {} : { wait }), ...(build === null ? {} : { needContext: { build } }), reason, report,
+    stage, ...(need === undefined ? {} : { need }), ...(wait === undefined ? {} : { wait }), ...(Object.keys(needContext).length === 0 ? {} : { needContext }), reason, report,
     checks,
     pullRequest: withResult ? pullRequest : null,
     requirements: withResult ? unverifiedWhenRefuted(requirementsOf(receipt?.proof?.matrix, checkBackingOf(checks)), assignment.readiness?.verdict ?? receipt?.proof?.verdict) : null,
@@ -705,7 +707,7 @@ export const STATUS_MORE = "More";
  * a refuted result whose project check failed is Failed. */
 export function stageOfDispatch(d: { code: string; condition: string; action: string | null; role?: string | null; detail?: string },
   options: { completed?: boolean } = {}): { stage: TaskStage; need?: TaskStatusFacts["need"]; wait?: WaitKey } {
-  if (d.code === "reviewing") return { stage: "reviewing" };
+  if (d.code === "reviewing" || d.code === "review-pending") return { stage: "waiting", wait: "review" };
   if (d.code === "complete" || d.code.startsWith("review-")) return { stage: options.completed ? "complete" : "finished" };
   if (d.code === "proof-refuted") return /approved check failed|checks failed/i.test(d.detail ?? "") ? { stage: "failed" } : { stage: "needs-you", need: "review-result" };
   if (d.code === "needs-verification") return { stage: "needs-you", need: "review-result" };

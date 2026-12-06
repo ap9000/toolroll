@@ -1,0 +1,154 @@
+import Foundation
+import Testing
+@testable import ToolrollCompanionCore
+import ToolrollShared
+
+/// What the loop said, in order (the events loop runs off the main actor).
+private actor Seen {
+    var refreshes: [LiveRefreshTarget] = []
+    var states: [Bool] = []
+    var opens = 0
+    func refresh(_ target: LiveRefreshTarget) { refreshes.append(target) }
+    func state(_ up: Bool) { states.append(up) }
+    func opened() -> Int { opens += 1; return opens }
+}
+
+@Test("workspace.events records decode to a room and what happened; unknown kinds and missing rooms are skipped")
+func liveRoomEventDecode() {
+    #expect(LiveRoomEvent.decode(Data(#"{"k":"change","room":"task:t-1"}"#.utf8)) == .change(room: "task:t-1"))
+    #expect(LiveRoomEvent.decode(Data(#"{"k":"gone","room":"workspace"}"#.utf8)) == .gone(room: "workspace"))
+    #expect(LiveRoomEvent.decode(Data(#"{"k":"reload"}"#.utf8)) == .reload)
+    #expect(LiveRoomEvent.decode(Data(#"{"k":"tick"}"#.utf8)) == .tick)
+    #expect(LiveRoomEvent.decode(Data(#"{"k":"change"}"#.utf8)) == .other)
+    #expect(LiveRoomEvent.decode(Data(#"{"k":"here","room":"task:t-1"}"#.utf8)) == .other)
+    #expect(LiveRoomEvent.decode(Data("not json".utf8)) == .other)
+}
+
+@Test("each event reads again only what it names; the rooms are the workspace, the task on screen and the lead chat")
+func liveRefreshTargets() {
+    #expect(LiveEventsPolicy.refresh(for: .change(room: "workspace")) == .work)
+    #expect(LiveEventsPolicy.refresh(for: .change(room: "summary")) == .work)
+    #expect(LiveEventsPolicy.refresh(for: .change(room: "task:t-1")) == .task("t-1"))
+    #expect(LiveEventsPolicy.refresh(for: .gone(room: "task:t-1")) == .task("t-1"))
+    #expect(LiveEventsPolicy.refresh(for: .change(room: "agent:42")) == .run(42))
+    #expect(LiveEventsPolicy.refresh(for: .change(room: "chat")) == .chat(task: nil))
+    #expect(LiveEventsPolicy.refresh(for: .change(room: "chat?task=t-2")) == .chat(task: "t-2"))
+    #expect(LiveEventsPolicy.refresh(for: .reload) == .everything)
+    #expect(LiveEventsPolicy.refresh(for: .tick) == nil)
+    #expect(LiveEventsPolicy.rooms(task: nil, chat: false) == ["workspace"])
+    #expect(LiveEventsPolicy.rooms(task: "t-1", chat: true) == ["workspace", "task:t-1", "chat"])
+    #expect(LiveEventsPolicy.reconnectDelay(attempt: 0) == .seconds(1))
+    #expect(LiveEventsPolicy.reconnectDelay(attempt: 99) == .seconds(30))
+}
+
+@Test("a run watch carrying both logs says which each record came from")
+func taggedLiveRecords() {
+    #expect(TaggedLiveRecord.decode(Data(#"{"k":"say","t":["hi"],"file":"sub"}"#.utf8))?.file == .sub)
+    #expect(TaggedLiveRecord.decode(Data(#"{"k":"say","t":["hi"]}"#.utf8))?.file == .main)
+    #expect(TaggedLiveRecord.decode(Data(#"{"k":"nonsense-kind"}"#.utf8)) == nil)
+}
+
+@Test("a pushed change is read again within 2 s with no poll and no timer; the join's own changes read nothing on the first stream")
+func pushedChangeReadsAgain() async throws {
+    let seen = Seen()
+    let (stream, push) = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
+    let loop = LiveEventsLoop(rooms: ["workspace", "task:t-1"], open: { rooms in
+        #expect(rooms == ["workspace", "task:t-1"])
+        _ = await seen.opened()
+        return stream
+    }, tickTimeout: .seconds(600), onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
+    let running = Task { await loop.run() }
+    defer { running.cancel() }
+    try await waitUntil("the stream is up", timeout: .seconds(2)) { await seen.states == [true] }
+    push.yield(.change(room: "workspace"))
+    push.yield(.change(room: "task:t-1"))
+    push.yield(.tick)
+    // A write on the Mac: the task's room changes again.
+    push.yield(.change(room: "task:t-1"))
+    try await waitUntil("the task is read again", timeout: .seconds(2)) { await seen.refreshes == [.task("t-1")] }
+    push.yield(.change(room: "workspace"))
+    try await waitUntil("the work list is read again", timeout: .seconds(2)) { await seen.refreshes == [.task("t-1"), .work] }
+    #expect(await seen.opens == 1)
+}
+
+@Test("a stream that goes quiet past the tick timeout is opened again, and that stream's join reads what changed meanwhile")
+func quietStreamReopens() async throws {
+    let seen = Seen()
+    let second = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
+    let loop = LiveEventsLoop(rooms: ["workspace"], open: { _ in
+        if await seen.opened() == 1 { return AsyncThrowingStream { _ in } } // silent: never ticks
+        return second.stream
+    }, tickTimeout: .milliseconds(150), delay: { _ in .milliseconds(10) },
+       onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
+    let running = Task { await loop.run() }
+    defer { running.cancel() }
+    try await waitUntil("opened again", timeout: .seconds(2)) { await seen.opens == 2 }
+    second.continuation.yield(.change(room: "workspace"))
+    try await waitUntil("the work list is read after the reconnect", timeout: .seconds(2)) { await seen.refreshes == [.work] }
+    #expect(await seen.states == [true, false, true])
+}
+
+@Test("a Mac without the room stream stops the loop for good: screens keep their slow poll")
+func unsupportedStops() async {
+    let seen = Seen()
+    let loop = LiveEventsLoop(rooms: ["workspace"], open: { _ in
+        _ = await seen.opened()
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live updates.")
+    }, onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
+    await loop.run()
+    #expect(await seen.opens == 1)
+    #expect(await seen.states == [false])
+}
+
+/// The rooms each open asked for, in order.
+private actor Asked {
+    var sets: [[String]] = []
+    func ask(_ rooms: [String]) -> Int { sets.append(rooms); return sets.count }
+}
+
+@Test("running runs join as agent rooms after the workspace, task and chat, deduplicated and capped at six rooms and four runs")
+func liveRoomsCap() {
+    #expect(LiveEventsPolicy.rooms(task: nil, runs: [7, 7, 8], chat: false) == ["workspace", "agent:7", "agent:8"])
+    #expect(LiveEventsPolicy.rooms(task: nil, runs: [1, 2, 3, 4, 5], chat: false) == ["workspace", "agent:1", "agent:2", "agent:3", "agent:4"])
+    let full = LiveEventsPolicy.rooms(task: "t-1", runs: [1, 2, 3, 4, 5], chat: true)
+    #expect(full == ["workspace", "task:t-1", "chat", "agent:1", "agent:2", "agent:3"])
+    #expect(full.count <= LiveEventsPolicy.maxRooms)
+    #expect(LiveEventsPolicy.essential(full) == ["workspace", "chat"])
+}
+
+@Test("a room the Mac says is gone is left out when the stream opens again; the workspace keeps streaming meanwhile")
+func goneRoomDroppedOnReopen() async throws {
+    let seen = Seen(), asked = Asked()
+    let first = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
+    let second = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
+    let loop = LiveEventsLoop(rooms: ["workspace", "task:t-deleted", "agent:9"], open: { rooms in
+        await asked.ask(rooms) == 1 ? first.stream : second.stream
+    }, tickTimeout: .seconds(600), delay: { _ in .milliseconds(10) },
+       onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
+    let running = Task { await loop.run() }
+    defer { running.cancel() }
+    try await waitUntil("the stream is up", timeout: .seconds(2)) { await seen.states == [true] }
+    first.continuation.yield(.gone(room: "task:t-deleted"))
+    first.continuation.yield(.change(room: "workspace"))
+    first.continuation.yield(.change(room: "workspace"))
+    // The task screen reads again (and shows the task is gone); the workspace still arrives.
+    try await waitUntil("gone task read, then the work list", timeout: .seconds(2)) { await seen.refreshes == [.task("t-deleted"), .work] }
+    first.continuation.finish()
+    try await waitUntil("opened again", timeout: .seconds(2)) { await asked.sets.count == 2 }
+    #expect(await asked.sets[1] == ["workspace", "agent:9"])
+}
+
+@Test("an older Mac that refuses the whole set as not_found is asked again for only the workspace and chat")
+func notFoundFallsBack() async throws {
+    let seen = Seen(), asked = Asked()
+    let (stream, _) = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
+    let loop = LiveEventsLoop(rooms: ["workspace", "task:t-deleted", "chat", "agent:3"], open: { rooms in
+        if await asked.ask(rooms) == 1 { throw CompanionRPCError(code: CompanionRPCError.notFound, message: "No such task.") }
+        return stream
+    }, tickTimeout: .seconds(600), delay: { _ in .milliseconds(10) },
+       onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
+    let running = Task { await loop.run() }
+    defer { running.cancel() }
+    try await waitUntil("the stream is up", timeout: .seconds(2)) { await seen.states == [false, true] }
+    #expect(await asked.sets == [["workspace", "task:t-deleted", "chat", "agent:3"], ["workspace", "chat"]])
+}

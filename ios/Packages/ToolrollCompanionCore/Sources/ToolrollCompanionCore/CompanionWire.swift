@@ -17,9 +17,10 @@ public enum CompanionWire {
     /// `pair.ready` carries a name of at most this many characters (the Mac sanitizes it again).
     public static let maxDeviceNameLength = 48
 
-    /// The Mac's concurrency caps (src/companion/framing.ts): 8 open streams, 2 of them watches.
+    /// The Mac's concurrency caps (src/companion/framing.ts): 8 open streams, 4 of them watches (a build, the lead
+    /// conversation and the room stream fit together). An older Mac allows 2 and refuses a third itself.
     public static let maxStreams = 8
-    public static let maxWatches = 2
+    public static let maxWatches = 4
     /// Credit is granted back in batches of this many chunks (half the Mac's initial window of 16), so the phone sends
     /// one CREDIT per 8 records instead of one per record. The Mac never runs dry: it always holds ≥ 9 credits.
     public static let creditBatch: UInt32 = CompanionFramingConstants.initialStreamCredit / 2

@@ -136,10 +136,16 @@ async fn live_signals_name_the_room_that_changed() {
         c2.live(&["workspace".into(), format!("agent:{LIVE_RUN}")], tx)
             .await
     });
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // The stream says hello first: it is up, so the workbench stops reading on its timers.
+    let up = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(up, LiveSignal::Up);
     engine.change("elsewhere");
     engine.change("workspace");
-    let got = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+    // A write reaches the terminal within 2 s, pushed: nothing here polls.
+    let got = tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
         .unwrap()
         .unwrap();

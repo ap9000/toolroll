@@ -6,7 +6,7 @@
  *   room=flow:<id>?card=&editing=  the flow changed; who else is on it, and on which card
  *   room=chat[?task=|?project=] the reader's own lead reply, as it runs (the only room that carries content)
  *   room=team[?conversation=]   the team conversation's cursor moved
- *   room=agent:<run>            one agent on the Agents board changed; while open, this person watches it (no pings)
+ *   room=agent:<run>            one agent on the Agents board changed, its log included (up to four per stream); while open, this person watches it (no pings)
  *   room=summary                the reader's project states (the sidebar): each change carries the snapshot; never watching or seeing
  *
  * Every room is validated before anything is looked up, and admitted with
@@ -17,7 +17,7 @@
  * EventSource reconnects (live-bus.ts).
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { boardRunOf } from "../agent-board.js";
 import { agentRunFingerprint } from "../agents-board.js";
 import { createLiveRooms, KEEP_ALIVE_MS, LiveConnection, liveOrderAfter, type LiveBus, type LiveViewer } from "../live-bus.js";
@@ -36,10 +36,11 @@ import type { EdgeContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { respond } from "./http.js";
 import { adapterPolicy } from "./route-policy.js";
+import { LIVE_DEVICE_ROOMS, LiveDeviceSink, type LiveDevice, type LiveDeviceRecord } from "../live-device.js";
 import { requestContext } from "./request-context.js";
 import type { ServerRuntime } from "./runtime.js";
 import type { Who } from "./session.js";
-import { createAgentsLiveRooms } from "./agents-live-room.js";
+import { createAgentsLiveRooms, fileMark } from "./agents-live-room.js";
 import { leadTilesFor } from "./agents-live-lead.js";
 
 /** A reader that sends this header (browser/live-supervisor.ts LIVE_FRAMES_HEADER) as `1` gets a `hello` first and named
@@ -85,6 +86,11 @@ const LIVE_ROOMS_PER_PAGE = 6;
 const ROOM_NAME = /^(workspace|task|flow|chat|team|agent|summary|agents-live|direct-chat)(?::([^?]{1,400}))?(?:\?([^#]{0,600}))?$/;
 /** At most one workspace nudge a second: a burst of writes is one re-read, the first heard at once. */
 const WORKSPACE_SETTLE_MS = 1_000;
+/** How often a watched agent room looks at its run's log files: a log that grows with no database write is heard
+ * within this (plus the stream's own delivery), by every surface that joined the room. Only rooms with viewers look. */
+const AGENT_LOOK_MS = 1_000;
+/** Agent rooms one stream may hold, within LIVE_ROOMS_PER_PAGE: a terminal's pinned panels, a phone's Running runs. */
+const AGENT_ROOMS_PER_STREAM = 4;
 /** A running reply's preview: at most one snapshot every 80 ms; the last one always goes out. */
 const TURN_SETTLE_MS = 80;
 /** A summary room's `change`: the snapshot (`at`, as ever) and every project's Needs-you count (`needsYou`). */
@@ -201,8 +207,16 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     return cursor === null ? null : String(cursor);
   }, null, { bus: live.bus });
   const chatViewers = new Set<ChatViewer>();
-  // One agent's open view (Agents board): what it shows, keyed by the exact run.
-  const agentRooms = createLiveRooms<number, Viewer>(run => agentRunFingerprint(store, run), null, { bus: live.bus });
+  // One agent's open view (Agents board): what it shows, keyed by the exact run. A run's log is a file the worker
+  // appends to without a database write, so the room also looks at its main and helper logs (identity and size, through
+  // the checked opener; a missing file is just that) every AGENT_LOOK_MS while someone watches. The marks go into the
+  // fingerprint only as a digest: a page hears that the run moved, never a size or a file identity.
+  const agentRooms = createLiveRooms<number, Viewer>(run => {
+    const row = agentRunFingerprint(store, run);
+    if (row === null) return null;
+    const logs = createHash("sha256").update(`${fileMark(runtime.evidenceRoot, `${run}.jsonl`)}\n${fileMark(runtime.evidenceRoot, `${run}.sub.jsonl`)}`).digest("hex").slice(0, 16);
+    return `${row}|${logs}`;
+  }, null, { bus: live.bus, safetyNetMs: AGENT_LOOK_MS });
   const directChatRooms = createLiveRooms<string, Viewer>(threadId => {
     const row = store.handle.prepare(`
       SELECT th.updated_at AS updated_at,
@@ -217,6 +231,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   // Each Live page's own lead tiles, read as its viewer's saved session now (a page's room key carries the page).
   const liveLeads = new Map<string, () => unknown>();
   const liveTokenProjects = new Map<string, readonly string[] | null>();
+  // A paired phone's lead conversation (deviceStream): keyed by account and thread, read as the phone's chat watch reads it.
+  const deviceChats = new Map<string, () => string | null>();
+  const deviceChatRooms = createLiveRooms<string, Viewer>(key => deviceChats.get(key)?.() ?? null, null,
+    { bus: live.bus, onEmpty: key => { deviceChats.delete(key as string); } });
   const agentsLive = createAgentsLiveRooms<Viewer>({ store, bus: live.bus, evidenceRoot: runtime.evidenceRoot, localRunner: runtime.options.localRunner, clock, visible,
     leads: key => liveLeads.get(key)?.() ?? null,
     tokenProjects: key => liveTokenProjects.get(key) ?? null,
@@ -314,7 +332,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     const names = url.searchParams.getAll("room");
     if ([...url.searchParams.keys()].some(key => key !== "room") || names.length === 0 || names.length > LIVE_ROOMS_PER_PAGE || new Set(names).size !== names.length) return json(response, 400, { error: "room" });
     const rooms = names.map(name => ({ name, room: parseLiveRoom(name) }));
-    if (rooms.some(one => one.room === null) || rooms.filter(one => one.room?.kind === "agent").length > 1 || rooms.filter(one => one.room?.kind === "workspace").length > 1 || rooms.filter(one => one.room?.kind === "chat").length > 1 || rooms.filter(one => one.room?.kind === "team").length > 1 || rooms.filter(one => one.room?.kind === "summary").length > 1 || rooms.filter(one => one.room?.kind === "agents-live").length > 1) return json(response, 400, { error: "room" });
+    if (rooms.some(one => one.room === null) || rooms.filter(one => one.room?.kind === "agent").length > AGENT_ROOMS_PER_STREAM || rooms.filter(one => one.room?.kind === "workspace").length > 1 || rooms.filter(one => one.room?.kind === "chat").length > 1 || rooms.filter(one => one.room?.kind === "team").length > 1 || rooms.filter(one => one.room?.kind === "summary").length > 1 || rooms.filter(one => one.room?.kind === "agents-live").length > 1) return json(response, 400, { error: "room" });
 
     // Admit every room before the stream opens, with the answers each page's own stream gave.
     const remoteTerminal = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
@@ -534,12 +552,74 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     response.end();
   }
 
+  /**
+   * A paired phone's room stream (companion workspace.events): the same rooms, fingerprints and settling as GET /live,
+   * admitted with the same checks a page's are, proved by the device's own standing instead of a session. Each room is
+   * re-proved on every signal and keep-alive; a phone that no longer passes hears `gone`. What goes out is only the
+   * room and what happened (live-device.ts): never a snapshot, never presence. A lead conversation is a phone room of
+   * its own (its thread's fingerprint, as the phone's chat watch reads it), since the page's chat room carries content.
+   * A task, run or task conversation the phone can't have (deleted, or not this account's to see) doesn't refuse the
+   * rest: the stream opens with the rooms that pass and says `gone` for each one that doesn't, exactly as a room that
+   * stops passing later says it, with no content. Bad names, repeats, too many rooms and lost standing still refuse.
+   */
+  function deviceStream(device: LiveDevice, names: readonly string[], onRecord: (record: LiveDeviceRecord) => void, onEnd: () => void):
+    { ok: true; close: () => void } | { ok: false; code: "invalid_params" | "not_found" | "not_approver" | "standing_revoked"; message: string } {
+    if (names.length === 0 || names.length > LIVE_ROOMS_PER_PAGE || new Set(names).size !== names.length) return { ok: false, code: "invalid_params", message: `Ask for 1 to ${LIVE_ROOMS_PER_PAGE} different rooms.` };
+    const rooms = names.map(name => ({ name, room: parseLiveRoom(name) }));
+    if (rooms.some(one => one.room === null || !LIVE_DEVICE_ROOMS.has(one.room.kind))) return { ok: false, code: "invalid_params", message: "Unknown room." };
+    for (const kind of ["workspace", "summary", "chat"]) if (rooms.filter(one => one.room?.kind === kind).length > 1) return { ok: false, code: "invalid_params", message: "Ask for each room once." };
+    if (rooms.filter(one => one.room?.kind === "agent").length > AGENT_ROOMS_PER_STREAM) return { ok: false, code: "invalid_params", message: `Ask for at most ${AGENT_ROOMS_PER_STREAM} runs.` };
+    if (!device.stands()) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
+    const seesRepo = (repo: string | null): boolean => device.as(() => visible(repo) && rowVisible(liveCeiling(), repo) && store.accountCanAccess(device.name, repo));
+    const joins: Array<(connection: LiveConnection) => void> = [];
+    /** Rooms asked for that this phone can't have now: each hears `gone` once the stream opens. */
+    const gone: string[] = [];
+    for (const { name, room } of rooms as Array<{ name: string; room: LiveRoom }>) {
+      if (room.kind === "workspace") {
+        joins.push(connection => workspaceRooms.join("workspace", { name: device.name, room: name, connection, valid: device.stands }));
+      } else if (room.kind === "summary") {
+        const scope = live.projectScopeFor(device.name);
+        if (scope === null) return { ok: false, code: "not_found", message: "No such account." };
+        joins.push(connection => summaryRooms.join(summaryKey(device.name, scope), { name: device.name, room: name, connection,
+          valid: () => device.stands() && live.projectScopeFor(device.name) === scope }));
+      } else if (room.kind === "task") {
+        const family = device.as(() => familyOf(room.task));
+        if (family === null || family.problem !== null || !seesRepo(family.root.repo)) { gone.push(name); continue; }
+        const repo = family.root.repo, root = family.root.id;
+        joins.push(connection => taskRooms.join(root, { name: device.name, room: name, connection, valid: () => device.stands() && seesRepo(repo) }));
+      } else if (room.kind === "agent") {
+        const run = store.getRun(room.run);
+        const repo = run === null ? null : store.refForId(run.taskRef)?.repo ?? null;
+        if (run === null || repo === null || !seesRepo(repo)) { gone.push(name); continue; }
+        const runId = boardRunOf(store, run.id);
+        joins.push(connection => agentRooms.join(runId, { name: device.name, room: name, connection, valid: () => device.stands() && seesRepo(repo) }));
+      } else if (room.kind === "chat") {
+        if (room.project !== null) return { ok: false, code: "invalid_params", message: "Project conversations aren't on the phone." };
+        const chat = device.chat?.(room.task) ?? null;
+        if (chat === null && device.chat !== undefined && room.task !== null) { gone.push(name); continue; }
+        if (chat === null) return { ok: false, code: device.chat === undefined ? "invalid_params" : room.task === null ? "not_approver" : "not_found", message: "Can't watch that conversation." };
+        const key = JSON.stringify([device.name, chat.key]);
+        joins.push(connection => {
+          deviceChats.set(key, chat.fingerprint);
+          deviceChatRooms.join(key, { name: device.name, room: name, connection, valid: () => device.stands() && chat.valid() });
+        });
+      }
+    }
+    if (joins.length === 0) return { ok: false, code: "not_found", message: "None of those rooms is here." };
+    const sink = new LiveDeviceSink(onRecord, onEnd);
+    const connection = new LiveConnection(sink);
+    for (const name of gone) connection.send(name, "gone");
+    for (const join of joins) if (connection.open) join(connection);
+    return { ok: true, close: () => sink.close() };
+  }
+
   const detachChat = live.bus.subscribe(() => {
     for (const viewer of [...chatViewers]) admitted(viewer);
   });
   return {
     registrations: handlersOf("live", {}, { live: liveStream, "live.ping": livePing }),
     turnStarted,
+    deviceStream,
     close(): void {
       detachChat();
       workspaceRooms.close();
@@ -547,6 +627,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       teamRooms.close();
       agentRooms.close();
       directChatRooms.close();
+      deviceChatRooms.close();
       agentsLive.rooms.close();
       for (const viewer of [...chatViewers]) viewer.connection.close();
     },

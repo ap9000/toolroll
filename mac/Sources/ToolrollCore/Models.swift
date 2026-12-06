@@ -1994,8 +1994,60 @@ public enum LiveSignal: Sendable, Equatable {
     case change(room: String)
     case turn(room: String)
     case leadTurn(room: String, turn: LiveLeadTurn)
+    /// This reader can no longer see the room (signed out, narrowed, or the thing is gone): it hears nothing more of it.
+    case gone(room: String)
+    /// The stream's first frame (GET /live with `x-toolroll-live: 1`): the server run it is, and how often it ticks.
+    case hello
+    /// A keep-alive after every room proved this reader again; three missed ticks mean the stream is dead.
+    case tick
     case reload
     case ended
+}
+
+/// What one room event asks the workbench to read again: only what it names (GET /live, src/server/live.ts).
+public enum LiveRoomRoute: Sendable, Equatable, Hashable {
+    /// The work lists, the lead's state and pending agent requests (any meaningful write to the workspace).
+    case workList
+    /// One task's details (and its row).
+    case task(String)
+    /// One run's live window.
+    case run(Int)
+    /// The lead conversation.
+    case leadChat
+    /// The Agents board's Live grid.
+    case fleet
+    /// One direct chat thread.
+    case directChat(String)
+    /// Everything (the stream fell behind).
+    case everything
+
+    public static func of(_ signal: LiveSignal) -> LiveRoomRoute? {
+        switch signal {
+        case .change(let room), .turn(let room), .gone(let room): return of(room: room)
+        case .reload: return .everything
+        case .leadTurn, .hello, .tick, .ended: return nil
+        }
+    }
+
+    public static func of(room: String) -> LiveRoomRoute? {
+        if room == "workspace" || room == "home" { return .workList }
+        if room == "agents-live" { return .fleet }
+        if room == "chat" || room.hasPrefix("chat?") { return .leadChat }
+        if room.hasPrefix("agent:") { return Int(room.dropFirst("agent:".count)).map { .run($0) } }
+        if room.hasPrefix("direct-chat:") { return .directChat(String(room.dropFirst("direct-chat:".count))) }
+        if room.hasPrefix("task:") { return .task(String(room.dropFirst("task:".count))) }
+        return nil
+    }
+}
+
+/// How the workbench keeps current: pushed room events while GET /live is up, slow reads only while it is down.
+public enum LiveStreamPolicy {
+    /// The server ticks every 15 s; this long without any frame means the stream is dead and is opened again.
+    public static let tickTimeout: TimeInterval = 45
+    /// A running lead reply is read this often only while the stream is down (the chat room pushes it otherwise).
+    public static let leadBusyFallback: Duration = .seconds(10)
+    /// Pending agent requests are read this often only while the stream is down (workspace changes re-read them).
+    public static let agentRequestFallback: Duration = .seconds(10)
 }
 
 extension NamedPath: @retroactive Identifiable, @retroactive Hashable {

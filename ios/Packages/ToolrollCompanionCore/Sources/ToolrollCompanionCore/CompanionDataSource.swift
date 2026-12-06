@@ -18,6 +18,10 @@ public protocol CompanionDataSource: Sendable {
     func watchRun(run: Int, cursor: String?) async throws -> AsyncThrowingStream<LiveRecord, Error>
     /// Live records for `file` (`main` or `sub`).
     func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error>
+    /// The main log and the helpers' on one watch (`file: "all"`, Macs that list `watches.v2`): each record says which.
+    func watchRunAll(run: Int, cursor: String?, subCursor: String?) async throws -> AsyncThrowingStream<TaggedLiveRecord, Error>
+    /// `workspace.events` (Macs that list `workspace.events.v1`): the console's room stream, one event per room change.
+    func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error>
 
     // MARK: Multi-Agent Live Fleet & In-Flight Inspection (`agents.live`, `run.diff`, `task.pause` / `task.resume`)
     func agentsLive() async throws -> LiveFleetResponse
@@ -184,6 +188,14 @@ public extension CompanionDataSource {
 
     func agentsLive() async throws -> LiveFleetResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live fleet status.")
+    }
+
+    func watchRunAll(run: Int, cursor: String?, subCursor: String?) async throws -> AsyncThrowingStream<TaggedLiveRecord, Error> {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to watch helpers on one stream.")
+    }
+
+    func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live updates.")
     }
 
     func liveRunDiff(runId: Int) async throws -> LiveRunDiff {
@@ -360,6 +372,25 @@ public struct LiveCompanionSource: CompanionDataSource {
     public func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
         let raw = try await client.watch(method: "run.watch.subscribe", params: Self.runStreamParams(run: run, cursor: cursor, file: file))
         return Self.decodeRecords(raw)
+    }
+
+    private struct RunAllParams: Encodable, Sendable {
+        let run: String
+        let file = "all"
+        let cursor: String?
+        let subCursor: String?
+    }
+
+    public func watchRunAll(run: Int, cursor: String?, subCursor: String?) async throws -> AsyncThrowingStream<TaggedLiveRecord, Error> {
+        let raw = try await client.watch(method: "run.watch.subscribe", params: RunAllParams(run: String(run), cursor: cursor, subCursor: subCursor))
+        return TaggedLiveRecord.decodeStream(raw)
+    }
+
+    private struct RoomsParams: Encodable, Sendable { let rooms: [String] }
+
+    public func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
+        let raw = try await client.watch(method: "workspace.events", params: RoomsParams(rooms: rooms))
+        return LiveRoomEvent.decodeStream(raw)
     }
 
     public func agentsLive() async throws -> LiveFleetResponse {

@@ -183,6 +183,7 @@ REQUEST_TOKEN,
 RESULT_REVIEW_SCRIPT
 } from "./result-review.js";
 import { buildReviewOf } from "./review-switch.js";
+import { reviewAgentName } from "./agentconfig.js";
 import { isAlive as runnerAlive } from "./runner.js";
 import {
 FRESH_WINDOW_MS,
@@ -1476,8 +1477,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       if (agent !== null && localModeOn(store)) fillDefaultRouting(store, agent, "toolroll", { kind: "first-start" }, now);
     });
   }
-  // One-time upgrade: lift the old 50-turn automatic default on a subscription lead to no limit (0).
-  if (!store.isDemo()) liftOldSubscriptionTurnDefault(store, clock());
+  // One-time upgrade: lift the old 50-turn automatic default on a subscription lead to no limit (0). A kept demo
+  // database upgrades too, so its lead row and action ledger match a real installation.
+  liftOldSubscriptionTurnDefault(store, clock());
   // Look once at start, so the lead is on by the time the browser opens.
   if (options.leadByDefault === true && !store.isDemo() && store.getChatConfig() === null) void checkLocalAgents();
   /** What the lead runs on, in words for one line ("your Claude Code sign-in"); null for a direct API or no lead. */
@@ -2219,11 +2221,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * fixes, finding 4): the store's bounded retry projection plus the live
    * reviewer's own liveness — read per run, so an older selected result
    * never wears a newer run's review. */
-  const reviewFactsFor = (runId: number): ReviewFacts | null =>
-    reviewFactsOf(store.reviewRetryStateOf(runId), runner => {
+  const reviewFactsFor = (runId: number): ReviewFacts | null => {
+    const autoReview = buildReviewOf(store, runId);
+    const automaticPending = autoReview?.state === "pending";
+    const run = automaticPending ? store.getRun(runId) : null;
+    const ref = run === null ? null : store.refForId(run.taskRef);
+    const reviewer = automaticPending && ref !== null ? reviewAgentName(store, ref.externalId, ref.repo, autoReview?.reviewerRun) : null;
+    return reviewFactsOf(store.reviewRetryStateOf(runId), runner => {
       const one = store.getRunner(runner)?.runner;
       return one !== undefined && runnerAlive(one, clock());
-    }, buildReviewOf(store, runId)?.state === "pending");
+    }, automaticPending, reviewer);
+  };
 
 
   // ---- the live peek (A2; three review rounds' findings are the spec) ----
@@ -2482,7 +2490,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // Phone access (the Toolroll iPhone app): off until an approver turns it on in Settings → Phone. Its reads are the
   // Engine API's own, for the paired device's account, in this process (companion/reads.ts).
   // The Canvas reads & pin actions (companion/canvas.ts) ride along under the same account & approver checks.
+  // The phone's room stream (workspace.events) joins GET /live's own rooms; its chat room is the phone chat's thread.
+  let liveHandlersRef: ReturnType<typeof createLiveHandlers> | null = null;
+  let companionChatRef: ReturnType<typeof createCompanionChat> | null = null;
   const companionReads = withCompanionCanvas(createCompanionReads({ runtime: handlerRuntime, readWorkRows: pagesHandlers.readWorkRows, subscribeBus: listener => liveBus.subscribe(() => listener()),
+    joinLive: (principal, device, rooms, onRecord, onEnd) => liveHandlersRef === null
+      ? { ok: false, code: 'unsupported', message: 'Live updates are starting. Try again.' }
+      : liveHandlersRef.deviceStream({ ...device, ...(companionChatRef === null ? {} : { chat: (task: string | null) => companionChatRef!.liveRoomOf(principal, task) }) }, rooms, onRecord, onEnd),
     workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
     capture: { consoleUrl: () => servedPort() === null ? null : `http://127.0.0.1:${servedPort()}` } });
@@ -2496,6 +2510,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // Attachments (Slice 2) are kept beside the database; result images are re-verified from the evidence folder.
     attachmentsRoot: chatAttachmentsRoot, ...(evidenceRoot === undefined ? {} : { evidenceRoot }),
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  companionChatRef = companionChat;
   // New task, send-back, and Wave 2 task controls from the iPhone (companion/work.ts).
   const companionWork = createCompanionWork({ runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
@@ -2563,6 +2578,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get terminalHost() { return () => terminals.host; },
   };
   const liveHandlers = createLiveHandlers(handlerRuntime, { bus: liveBus, workspaceRevision, chatProjectOf: chatHandlers.chatProjectOf, projectSummaryFor, projectScopeFor });
+  liveHandlersRef = liveHandlers;
   // A reply starts: the console's open pages and the iPhone's watches both follow it.
   liveTurnStarted = thread => { liveHandlers.turnStarted(thread); companionChat.turnStarted(thread); };
   // The one upgrade this server takes is a terminal's socket (terminals.ts listens); anything else is dropped.

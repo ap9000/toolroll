@@ -364,6 +364,8 @@ public final class WorkbenchStore {
     private(set) var client: ToolrollClient?
     private var sseTask: Task<Void, Never>?
     private var sseRooms: [String] = []
+    /// When the live stream last said anything (a frame, a tick): silence past LiveStreamPolicy.tickTimeout reopens it.
+    private var lastLiveFrameAt = Date.distantPast
     private var demoApprovedTasks: Set<String> = []
 
     public init(profileStore: ProfileStore = ProfileStore()) {
@@ -3159,6 +3161,34 @@ public final class WorkbenchStore {
         }
     }
 
+    /// A workspace write (GET /live's workspace room): the lists it shows, the lead's state, terminals and pending agent
+    /// requests, read again. Models, agents, projects and the selected task's details are not: they have their own rooms
+    /// or change only when opened (refreshAll).
+    private func refreshWorkList() async {
+        refreshAgentRequests(notifyNew: true)
+        guard !activeProfile.isDemo, let client else { await refreshAll(); return }
+        let order = needsOrder
+        async let rowsReq = client.fetchWorkRows(order: order)
+        async let archivedReq = client.fetchWorkRows(view: "archived")
+        async let leadReq = client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
+        async let termsReq = client.fetchTerminals()
+        async let fleetReq = client.fetchAgentsLive()
+        if let rows = try? await rowsReq, order == needsOrder {
+            workRowsResponse = rows
+            processTaskNotifications(rows.rows)
+        }
+        if let archived = try? await archivedReq { archivedRows = archived.rows }
+        if let chat = try? await leadReq {
+            leadChat = chat
+            if !chat.busy { leadBusyPollTask?.cancel() }
+        }
+        if let terms = try? await termsReq { terminalsResponse = terms }
+        if let fleet = try? await fleetReq { applyLiveFleetResponse(fleet) }
+        automations = try? await client.fetchAutomations()
+        // A run that started or finished changes which rooms the stream should be in.
+        restartSSE()
+    }
+
     public func selectTask(_ taskId: String, recordHistory: Bool = true) async {
         workspaceMode = .workbench
         if recordHistory && (selectedTaskId != taskId || isComposingNewWork) {
@@ -4703,10 +4733,12 @@ public final class WorkbenchStore {
         guard leadChat.busy, let client, !activeProfile.isDemo else { return }
         let project = selectedProject
         leadBusyPollTask = Task { [weak self] in
-            for _ in 0..<90 {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            // The chat room pushes the running reply and its end; this reads only while that stream is down.
+            for _ in 0..<360 {
+                try? await Task.sleep(for: LiveStreamPolicy.leadBusyFallback)
                 if Task.isCancelled { return }
                 guard let self else { return }
+                if self.sseConnected { continue }
                 if let refreshed = try? await client.fetchLeadChat(project: project) {
                     self.leadChat = refreshed
                     if !refreshed.busy { return }
@@ -5165,9 +5197,12 @@ public final class WorkbenchStore {
     private func startAgentRequestPolling() {
         agentRequestPollTask?.cancel()
         agentRequestPollTask = Task { [weak self] in
+            // A new agent request is a workspace write: the workspace room re-reads them (refreshWorkList). This reads
+            // only while that stream is down.
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(for: LiveStreamPolicy.agentRequestFallback)
                 guard !Task.isCancelled, let self else { return }
+                if self.sseConnected { continue }
                 self.refreshAgentRequests(notifyNew: true)
             }
         }
@@ -5431,25 +5466,49 @@ public final class WorkbenchStore {
             while !Task.isCancelled {
                 guard let self else { return }
                 let stream = await client.streamLive(rooms: rooms)
-                self.sseConnected = true
-                backoffSeconds = 1
-                for await signal in stream {
-                    if Task.isCancelled { return }
-                    switch signal {
-                    case .change(let room), .turn(let room):
-                        await self.handleLiveSignal(room: room)
-                    case .leadTurn(let room, let turn):
-                        await self.handleLiveLeadTurn(room: room, turn: turn)
-                    case .reload:
-                        await self.refreshAll()
-                    case .ended:
-                        self.sseConnected = false
+                self.lastLiveFrameAt = Date()
+                // Read the stream until it ends, or until it has been silent past the tick timeout (a dead socket after
+                // sleep or a network change): then it is opened again.
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { @MainActor [weak self] in
+                        for await signal in stream {
+                            guard let self, !Task.isCancelled else { return }
+                            self.lastLiveFrameAt = Date()
+                            await self.handleLiveStreamSignal(signal)
+                        }
                     }
+                    group.addTask { @MainActor [weak self] in
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(15))
+                            guard let self else { return }
+                            if Date().timeIntervalSince(self.lastLiveFrameAt) > LiveStreamPolicy.tickTimeout { return }
+                        }
+                    }
+                    await group.next()
+                    group.cancelAll()
                 }
+                if Task.isCancelled { return }
+                if self.sseConnected { backoffSeconds = 1 }
                 self.sseConnected = false
                 try? await Task.sleep(nanoseconds: backoffSeconds * 1_000_000_000)
                 backoffSeconds = min(backoffSeconds * 2, 16)
             }
+        }
+    }
+
+    private func handleLiveStreamSignal(_ signal: LiveSignal) async {
+        switch signal {
+        case .hello:
+            // The server admitted every room: the stream is up, so the slow fallbacks stand down.
+            sseConnected = true
+        case .tick:
+            sseConnected = true
+        case .leadTurn(let room, let turn):
+            await handleLiveLeadTurn(room: room, turn: turn)
+        case .ended:
+            sseConnected = false
+        case .change, .turn, .gone, .reload:
+            if let route = LiveRoomRoute.of(signal) { await handleLiveRoute(route) }
         }
     }
 
@@ -5474,17 +5533,19 @@ public final class WorkbenchStore {
         }
     }
 
-    private func handleLiveSignal(room: String) async {
-        if room == "workspace" || room == "home" {
+    /// One room event: read again only what it names.
+    private func handleLiveRoute(_ route: LiveRoomRoute) async {
+        switch route {
+        case .everything:
             await refreshAll()
-        } else if room == "agents-live" {
+        case .workList:
+            await refreshWorkList()
+        case .fleet:
             await refreshLiveFleet()
-        } else if room.hasPrefix("agent:") {
-            let rawId = String(room.dropFirst("agent:".count))
-            if let runId = Int(rawId) {
-                await pollLiveRunIncremental(runId: runId, includeDiff: true)
-            }
-        } else if room == "chat" || room.hasPrefix("chat?"), let client {
+        case .run(let runId):
+            await pollLiveRunIncremental(runId: runId, includeDiff: true)
+        case .leadChat:
+            guard let client else { return }
             if let chat = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = chat
                 if !chat.busy {
@@ -5492,11 +5553,9 @@ public final class WorkbenchStore {
                     liveLeadTurn = nil
                 }
             }
-        } else if room.hasPrefix("direct-chat:") {
-            let chatId = String(room.dropFirst("direct-chat:".count))
+        case .directChat(let chatId):
             await refreshDirectChatDetail(threadId: chatId)
-        } else if room.hasPrefix("task:") {
-            let taskId = String(room.dropFirst(5))
+        case .task(let taskId):
             if taskId == selectedTaskId {
                 await loadSelectedTaskDetails(taskId: taskId)
             }

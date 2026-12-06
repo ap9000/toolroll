@@ -249,27 +249,29 @@ const LEAD_PLAN_NOTE_LIMIT = 20;
 
 /**
  * Durable delivery of lead-thread notes: the `lead plan approval` / `lead-for-owner` ledger row is the outbox.
- * Called when `owner`'s general lead thread opens; appends one line to `threadId` for each recent approval
- * (newest 20, last 14 days) whose `lead-approved:<task>:<digest>` note is in none of that owner's lead threads.
- * Bounded, deduped, and never throws. Returns how many notes it appended.
+ * Called when one of `owner`'s lead threads opens (the general thread, or a task's thread with `taskId` set);
+ * appends one line to `threadId` for each approval in the last 14 days whose `lead-approved:<task>:<digest>` note
+ * is in none of that owner's lead threads — the newest 20 still undelivered, so earlier deliveries never hide an
+ * older one. Bounded, deduped, and never throws. Returns how many notes it appended.
  */
-export function deliverPendingLeadPlanNotes(store: Store, owner: string, threadId: number, now: Date): number {
+export function deliverPendingLeadPlanNotes(store: Store, owner: string, threadId: number, now: Date, taskId?: string): number {
   try {
     const since = new Date(now.getTime() - LEAD_PLAN_NOTE_WINDOW_MS).toISOString();
     const rows = store.handle
       .prepare(
         `SELECT task_id, detail FROM action_ledger
           WHERE action = ? AND outcome = 'lead-for-owner' AND actor = ? AND task_id IS NOT NULL AND at >= ?
-          ORDER BY id DESC LIMIT ?`,
+            AND (? IS NULL OR task_id = ?)
+          ORDER BY id DESC`,
       )
-      .all(LEAD_PLAN_APPROVED_ACTION, owner, since, LEAD_PLAN_NOTE_LIMIT);
+      .all(LEAD_PLAN_APPROVED_ACTION, owner, since, taskId ?? null, taskId ?? null);
     const seen = store.handle.prepare(
       `SELECT 1 AS hit FROM lead_message JOIN lead_thread ON lead_thread.id = lead_message.thread
         WHERE lead_thread.approver = ? AND lead_message.activity = ? LIMIT 1`,
     );
-    let appended = 0;
-    // Oldest first, so the thread reads in the order the approvals happened.
-    for (const row of rows.reverse()) {
+    // Newest first, skipping notes already delivered, until 20 are pending.
+    const pending: Array<{ taskId: string; tag: string }> = [];
+    for (const row of rows) {
       let digest: unknown;
       try {
         const detail = JSON.parse(String(row["detail"])) as Record<string, unknown> | null;
@@ -279,13 +281,17 @@ export function deliverPendingLeadPlanNotes(store: Store, owner: string, threadI
         continue;
       }
       if (typeof digest !== "string" || digest === "") continue;
-      const taskId = String(row["task_id"]);
-      const tag = `lead-approved:${taskId}:${digest}`;
-      if (seen.get(owner, tag) !== undefined) continue;
-      store.appendLeadMessage({ thread: threadId, turn: null, role: "assistant", text: leadPlanNoteText(store, taskId), activity: tag }, now);
-      appended += 1;
+      const rowTask = String(row["task_id"]);
+      const tag = `lead-approved:${rowTask}:${digest}`;
+      if (pending.some(one => one.tag === tag) || seen.get(owner, tag) !== undefined) continue;
+      pending.push({ taskId: rowTask, tag });
+      if (pending.length >= LEAD_PLAN_NOTE_LIMIT) break;
     }
-    return appended;
+    // Oldest first, so the thread reads in the order the approvals happened.
+    for (const one of pending.reverse()) {
+      store.appendLeadMessage({ thread: threadId, turn: null, role: "assistant", text: leadPlanNoteText(store, one.taskId), activity: one.tag }, now);
+    }
+    return pending.length;
   } catch {
     return 0;
   }

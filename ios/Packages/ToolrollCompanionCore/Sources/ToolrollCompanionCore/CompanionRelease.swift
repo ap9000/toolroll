@@ -76,11 +76,13 @@ public enum ReleaseApprovalCopy {
     public static let changed = "This release changed while you were reading it."
     public static let action = "Approve release"
 
-    /// What the dock says once the Mac took the yes (a second approver's vote says so instead).
-    public static func confirmation(_ response: TaskApproveResponse) -> String {
+    /// What the dock says once the Mac took the yes (a second approver's vote says so instead). A stopped release
+    /// doesn't start on its own, so the person is told to start it again on the Mac, as the card says.
+    public static func confirmation(_ response: TaskApproveResponse, card: ReleaseCard) -> String {
         if response.secondApprover == true || !response.approved {
             return ApprovalCopy.confirmation(.approved(response, usedPasskey: true))
         }
+        if card.stopped != nil { return "Release approved · start it again on your Mac" }
         return "Release approved · the release check starts"
     }
 }

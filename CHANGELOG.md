@@ -4,6 +4,26 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.146 — 2026-12-07
+
+Restarts no longer drop work: builds stopped by a worker restart pick up where they left off.
+
+### New
+- Work stopped by a worker restart or update resumes on its own after the restart, instead of waiting as "stopped
+  unexpectedly" for you to retry it.
+- Live updates reach the phone and the terminal app from the console's one room stream; they fall back to slow reads
+  only while the stream is down.
+
+### Changed
+- New plan and build checkouts start from the current trusted main on the remote, not from the project's local main,
+  so a merged release is the base right away. Your own checkout and local main are never written.
+- Results still waiting for their automatic review show as "Waiting for review", not "Needs you".
+
+### Fixed
+- Phone release approval, lead-approved plans and the chat turn limit: review follow-ups from 0.9.145.
+
+0.9.145 was not published; its changes, listed below, ship in this release.
+
 ## 0.9.145 — 2026-12-06
 
 Restarts get going in about a minute, the lead approves routine plans for you, and the iPhone catches up with the web.

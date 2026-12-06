@@ -87,6 +87,20 @@ final class CompanionAppState {
     private(set) var lastUpdated: Date?
     /// Bumped after a quiet reconnect so visible screens reload.
     private(set) var refreshTick = 0
+    /// The room stream (`workspace.events`) is open: screens read on its events and don't poll.
+    private(set) var liveStreamUp = false
+    /// Bumped when a pushed event says the Work lists changed: Work re-reads them quietly.
+    private(set) var liveWorkTick = 0
+    /// Bumped per task when its room changed: that task's screen re-reads it quietly.
+    private(set) var liveTaskTicks: [String: Int] = [:]
+    /// The task on screen, whose room the stream joins.
+    @ObservationIgnored private var liveFocusTask: String?
+    /// The running runs (Running), whose rooms the stream joins: a run's log grows with no workspace write.
+    @ObservationIgnored private var liveRuns: [Int] = []
+    /// A pushed run change reads the fleet once at a time: changes heard meanwhile are one more read after it.
+    @ObservationIgnored private var liveFleetReading = false
+    @ObservationIgnored private var liveFleetAgain: Set<Int> = []
+    @ObservationIgnored private var liveEventsTask: Task<Void, Never>?
     var pairingError: String?
     /// The title over `pairingError`: each way a pairing can end reads differently.
     private(set) var pairingErrorTitle = "Pairing didn't finish"
@@ -782,6 +796,7 @@ final class CompanionAppState {
         consoleUrl = hello.consoleUrl
         macFeatures = hello.features ?? []
         connection = .connected
+        restartLiveEvents()
         Task { await self.refreshPasskeyStatus() }
         if macFeatures?.contains(PushFeature.registerFlag) == true {
             CompanionPushCoordinator.shared.requestAuthorizationAndRegister()
@@ -793,6 +808,7 @@ final class CompanionAppState {
     /// theirs.
     private func becomeTerminal(_ state: CompanionConnectionState) {
         cancelRetry()
+        stopLiveEvents()
         connectTask = nil
         connectedPath = nil
         if let id = activeMacID, let mac = pairings.mac(id) {
@@ -903,12 +919,14 @@ final class CompanionAppState {
         // A lock still owed from leaving. Covered: the unlock sends it first.
         if lockState == .open { await payOwedLock() }
         refreshOtherMacs()
+        if liveEventsTask == nil { restartLiveEvents() }
     }
 
     /// Keep everything on screen; end the approvals window at once and close the socket after a short grace. The next
     /// foreground finds it open, or reconnects quietly.
     func handleBackground() async {
         isActive = false
+        stopLiveEvents()
         lifecycle += 1
         leadChat.background()
         cancelRetry()
@@ -1105,7 +1123,7 @@ final class CompanionAppState {
             guard isCurrent(ticket, session) else { return false }
             switch outcome {
             case .approved(let response):
-                setNotice(.init(kind: .confirmed, text: ReleaseApprovalCopy.confirmation(response), at: Date()), for: task, clearAfter: .seconds(8))
+                setNotice(.init(kind: .confirmed, text: ReleaseApprovalCopy.confirmation(response, card: card), at: Date()), for: task, clearAfter: .seconds(8))
                 await refreshAfterAction(task)
                 await loadReleaseCard(task)
                 return true
@@ -1278,6 +1296,124 @@ final class CompanionAppState {
         return ((window.window.records ?? []).filter { $0.kind != .other }, stream)
     }
 
+    /// Whether this Mac carries a run's main log and its helpers' on one watch (`watches.v2`).
+    var supportsCombinedWatch: Bool {
+        !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.watchesFlag) == true
+    }
+
+    /// The run's recent records from both logs and one live stream after them (`file: "all"`): watching a build takes
+    /// one of the Mac's watches, so the Lead tab's chat watch fits beside it.
+    func openWatchAll(run: Int) async throws -> (main: [LiveRecord], sub: [LiveRecord], stream: AsyncThrowingStream<TaggedLiveRecord, Error>) {
+        guard let ticket = sessions.ticket() else { throw OfflineError() }
+        let main = try await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil, file: .main) }
+        // A run without helpers (or one on another computer) has no helpers' window: the watch still opens.
+        let sub = try? await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil, file: .sub) }
+        let mainCursor = main.window.cursor, subCursor = sub?.window.cursor
+        let stream = try await fetch(ticket) { try await $0.watchRunAll(run: run, cursor: mainCursor, subCursor: subCursor) }
+        return ((main.window.records ?? []).filter { $0.kind != .other }, (sub?.window.records ?? []).filter { $0.kind != .other }, stream)
+    }
+
+    // MARK: Live updates (workspace.events)
+
+    /// Whether this Mac pushes room events (`workspace.events.v1`). Without them, screens keep their own timers.
+    var supportsLiveEvents: Bool {
+        !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.flag) == true
+    }
+
+    /// How long a screen waits between timed reads: slowly where the Mac pushes changes (the timer only runs while the
+    /// stream is down), as before where it doesn't.
+    func fallbackPoll(legacy seconds: Double) -> Duration {
+        supportsLiveEvents ? LiveEventsPolicy.fallbackPoll : .seconds(seconds)
+    }
+
+    /// Whether a screen's timed read should run now: never while the room stream is up.
+    var needsTimedRefresh: Bool { canAutoRefresh && !liveStreamUp }
+
+    /// The task screen on show (nil when it closes): the stream joins its room, so its changes are pushed.
+    func focusLiveTask(_ task: String?) {
+        guard liveFocusTask != task else { return }
+        liveFocusTask = task
+        if liveEventsTask != nil || task != nil { restartLiveEvents() }
+    }
+
+    /// A task screen closed: its room is left, unless another task's screen took over meanwhile.
+    func unfocusLiveTask(_ task: String) {
+        if liveFocusTask == task { focusLiveTask(nil) }
+    }
+
+    /// One stream for the Mac on screen, opened again whenever its rooms change; none while in the background, in the
+    /// demo, or on a Mac that doesn't push.
+    private func restartLiveEvents() {
+        stopLiveEvents()
+        guard supportsLiveEvents, isActive, isConnectedState, let ticket = sessions.ticket() else { return }
+        let gen = epoch
+        // The Lead tab follows its conversation on its own chat watch; the stream carries the workspace and the task.
+        let loop = LiveEventsLoop(
+            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false),
+            open: { [weak self] rooms in
+                guard let self else { throw CancellationError() }
+                return try await self.openLiveEvents(ticket: ticket, rooms: rooms, gen: gen)
+            },
+            onState: { [weak self] up in await self?.liveStateChanged(up, gen: gen) },
+            onRefresh: { [weak self] target in await self?.liveRefresh(target, gen: gen) })
+        liveEventsTask = Task { await loop.run() }
+    }
+
+    private func stopLiveEvents() {
+        liveEventsTask?.cancel()
+        liveEventsTask = nil
+        liveStreamUp = false
+    }
+
+    private func openLiveEvents(ticket: MacSessions.Ticket, rooms: [String], gen: Int) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
+        guard gen == epoch, isActive, isConnectedState else { throw OfflineError() }
+        return try await fetch(ticket) { try await $0.workspaceEvents(rooms: rooms) }
+    }
+
+    private func liveStateChanged(_ up: Bool, gen: Int) {
+        guard gen == epoch, liveEventsTask != nil else { return }
+        liveStreamUp = up
+    }
+
+    /// A pushed event: read again only what it names.
+    private func liveRefresh(_ target: LiveRefreshTarget, gen: Int) {
+        guard gen == epoch, isActive else { return }
+        switch target {
+        case .work: liveWorkTick += 1
+        case .run(let id): Task { [weak self] in await self?.readLiveRun(id) }
+        case .task(let id): liveTaskTicks[id, default: 0] += 1
+        case .chat: break // The Lead tab's chat watch already follows its conversation.
+        case .everything: refreshTick += 1
+        }
+    }
+
+    /// The running runs changed (a fleet read): the stream opens again with their rooms (the newest that fit), only when
+    /// that set differs.
+    private func noteLiveRuns(_ tiles: [LiveFleetTile]) {
+        let runs = Array(Set(tiles.filter { $0.isActive && $0.runId > 0 }.map(\.runId)).sorted(by: >).prefix(LiveEventsPolicy.maxRunRooms))
+        guard runs != liveRuns else { return }
+        liveRuns = runs
+        if liveEventsTask != nil { restartLiveEvents() }
+    }
+
+    /// A run's room changed: read the fleet (and that run's live diff, if one is on show), not the Work lists.
+    private func readLiveRun(_ run: Int) async {
+        guard !liveFleetReading else { liveFleetAgain.insert(run); return }
+        liveFleetReading = true
+        defer { liveFleetReading = false }
+        var runs: Set<Int> = [run]
+        while !runs.isEmpty {
+            let gen = epoch
+            await loadLiveFleet(quiet: true)
+            guard gen == epoch else { liveFleetAgain = []; return }
+            for one in runs where cache.liveRunDiffs[one]?.value != nil {
+                if let task = cache.liveFleet.first(where: { $0.runId == one })?.taskId { await loadLiveRunDiff(runId: one, taskId: task, quiet: true) }
+            }
+            runs = liveFleetAgain
+            liveFleetAgain = []
+        }
+    }
+
     /// Loads `agents.live` fleet tiles for Running cards and Long-Press Peek (gracefully ignored on older Macs).
     func loadLiveFleet(quiet: Bool = true) async {
         guard !isOffline else { return }
@@ -1293,6 +1429,7 @@ final class CompanionAppState {
                 byTask[tile.taskId] = tile
             }
             cache.liveFleetByTask = byTask
+            noteLiveRuns(response.tiles)
             noteSuccess()
         } catch {
             if !quiet { /* Fall back gracefully to work.rows */ }
@@ -2270,6 +2407,7 @@ final class CompanionAppState {
         cancelRetry()
         connectTask = nil
         sessions.activate(mac)
+        stopLiveEvents()
         activeMacID = mac.id
         pairings.setActive(mac.id)
         syncMacs()

@@ -40,6 +40,7 @@ import { recentGitReads } from "../task-base.js";
 import { phoneFinishOf } from "./finish.js";
 import { releaseApprovalCard, releaseCardView } from "../release-approval.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
+import type { LiveDevice, LiveDeviceRecord } from "../live-device.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
 const CompanionReadError = EngineError;
@@ -58,6 +59,9 @@ export interface CompanionReadDeps {
   toolrollVersion: string;
   /** How often a watch re-reads a run with no bus wake-up (ms). */
   watchPollMs?: number;
+  /** The console's room stream (server/live.ts deviceStream) for workspace.events; absent: the route is unsupported. */
+  joinLive?: (principal: PairedDevicePrincipal, device: LiveDevice, rooms: readonly string[], onRecord: (record: LiveDeviceRecord) => void, onEnd: () => void) =>
+    { ok: true; close: () => void } | { ok: false; code: string; message: string };
 }
 
 const RUN_ID = /^[1-9][0-9]{0,14}$/;
@@ -517,13 +521,23 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
 
     runWatchSubscribe: (principal, params, emit, end) => {
       // Admitted once now; every tick re-proves the device, the account and the run before anything is emitted.
-      let cursor: string | null;
+      // `file: "all"`: the main log and the helpers' on one watch (each record names its `file`), so watching a build
+      // takes one of the phone's watches, not two; `cursor` is the main log's, `subCursor` the helpers'.
       let runParam: string | null;
-      let file: "main" | "sub";
+      let files: Array<{ file: "main" | "sub"; cursor: string | null }>;
+      let tagged = false;
       try {
         runParam = runIdParam(params, "run");
-        cursor = stringParam(params, "cursor");
-        file = liveFileParam(params);
+        const cursor = stringParam(params, "cursor");
+        if (params["file"] === "all") {
+          const subCursor = stringParam(params, "subCursor");
+          if (subCursor !== null && subCursor.length > MAX_CURSOR) refuse("invalid_cursor", "Start again.");
+          files = [{ file: "main", cursor }, { file: "sub", cursor: subCursor }];
+          tagged = true;
+        } else {
+          if (params["subCursor"] !== undefined) refuse("invalid_params", "subCursor needs file all");
+          files = [{ file: liveFileParam(params), cursor }];
+        }
         if (!stands(principal)) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
         inContext(principal, () => runInView(runParam));
       } catch (error) {
@@ -536,28 +550,35 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         if (reading) { again = true; return; }
         reading = true;
         try {
-          // Lost standing or sight of the run: the watch ends as refused, and nothing it queued is sent.
-          if (!stands(principal)) { stop(); end?.("denied"); return; }
-          const read = inContext(principal, () => {
-            try { return runWindowOf(runParam, file, cursor); } catch { return null; }
-          });
-          if (read === null) { stop(); end?.("denied"); return; }
-          const window = read.window;
-          if (window !== null && window.ok) {
-            cursor = window.cursor;
-            for (const record of window.records) {
-              if (closed) return;
-              if (!stands(principal)) { stop(); end?.("denied"); return; }
-              emit(Buffer.from(JSON.stringify(record), "utf8"));
+          let finished = false, drained = true;
+          for (const one of files) {
+            // Lost standing or sight of the run: the watch ends as refused, and nothing it queued is sent.
+            if (!stands(principal)) { stop(); end?.("denied"); return; }
+            const read = inContext(principal, () => {
+              try { return runWindowOf(runParam, one.file, one.cursor); } catch { return null; }
+            });
+            if (read === null) { stop(); end?.("denied"); return; }
+            const window = read.window;
+            if (window !== null && window.ok) {
+              one.cursor = window.cursor;
+              for (const record of window.records) {
+                if (closed) return;
+                if (!stands(principal)) { stop(); end?.("denied"); return; }
+                emit(Buffer.from(JSON.stringify(tagged ? { ...record, file: one.file } : record), "utf8"));
+              }
+              if (window.more) drained = false;
             }
+            finished = read.run.finishedAt !== null;
           }
           // The run is over and everything it wrote has been sent: END, then stop.
-          if (read.run.finishedAt !== null && (window === null || !window.ok || !window.more)) { stop(); end?.(); }
+          if (finished && drained) { stop(); end?.(); }
         } finally {
           reading = false;
           if (again && !closed) { again = false; queueMicrotask(tick); }
         }
       };
+      // A run's log is a file the worker appends to, not a database write: the bus wakes this on every write (a step,
+      // a finish), and the poll is what hears the log grow between them.
       const timer = setInterval(tick, deps.watchPollMs ?? 2_000);
       timer.unref?.();
       const unsubscribeBus = deps.subscribeBus?.(() => tick()) ?? (() => {});
@@ -569,6 +590,31 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       }
       queueMicrotask(tick);
       return { ok: true, unsubscribe: stop };
+    },
+
+    /** The room stream (server/live.ts deviceStream): `{ rooms: ["workspace", "task:<id>", "agent:<run>", "summary",
+     * "chat" | "chat?task=<id>"] }`, admitted as GET /live admits a page's rooms, for this device's account. Records
+     * name a room and what happened (`change`, `gone`), or say `reload` / `tick`; never content. */
+    workspaceEvents: (principal, params, emit, end) => {
+      if (deps.joinLive === undefined) return { ok: false, code: "unsupported", message: "Live updates aren't available on this Mac." };
+      const rooms = params["rooms"];
+      if (Object.keys(params).some(key => key !== "rooms") || !Array.isArray(rooms) || !rooms.every(one => typeof one === "string" && one.length <= 1_024)) {
+        return { ok: false, code: "invalid_params", message: "rooms must be a list of room names" };
+      }
+      if (!stands(principal)) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
+      let joined: { close: () => void } | null = null, ended = false;
+      const device: LiveDevice = { name: principal.accountName, stands: () => stands(principal), as: read => inContext(principal, read) };
+      const result = deps.joinLive(principal, device, rooms as string[], record => {
+        if (!ended) emit(Buffer.from(JSON.stringify(record), "utf8"));
+      }, () => {
+        if (ended) return;
+        ended = true;
+        // Every room went (a lost standing says `gone` first): the phone hears END once those went out.
+        end?.();
+      });
+      if (!result.ok) return result;
+      joined = result;
+      return { ok: true, unsubscribe: () => { ended = true; joined?.close(); } };
     },
   };
 }

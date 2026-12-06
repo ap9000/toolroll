@@ -446,9 +446,14 @@ pub fn check_hello(hello: &Hello) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveSignal {
     Change(String),
-    Turn { room: String, turn: LiveTurn },
+    Turn {
+        room: String,
+        turn: LiveTurn,
+    },
     Gone(String),
     Reload,
+    /// The stream is up: its `hello`, or a `tick` after every room proved this reader again (`x-toolroll-live: 1`).
+    Up,
     Ended,
 }
 
@@ -2302,6 +2307,7 @@ fn signal_of(ev: &SseEvent) -> Option<LiveSignal> {
         }
         "gone" => room().map(LiveSignal::Gone),
         "reload" => Some(LiveSignal::Reload),
+        "hello" | "tick" => Some(LiveSignal::Up),
         _ => None,
     }
 }

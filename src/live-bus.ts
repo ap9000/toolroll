@@ -141,10 +141,18 @@ export const KEEP_ALIVE_MS = 15_000;
 /** What a page's stream may hold unsent before it is "behind". */
 export const STREAM_LIMIT_BYTES = 32 * 1024;
 
+/** Where a live stream writes: an HTTP response (GET /live), or any reader that takes the same SSE frames (a paired
+ * phone's workspace.events, live-device.ts). Only what the stream and its connection use. */
+export type LiveSink = Pick<ServerResponse, "writableLength" | "writableEnded" | "destroyed"> & {
+  write(chunk: string): unknown;
+  end(chunk?: string): unknown;
+  once(event: "close", listener: () => void): unknown;
+};
+
 /** One page's stream, bounded. Overflow is terminal, even below Node's drain threshold. */
 export class LiveStream {
   private ended = false;
-  constructor(readonly response: ServerResponse, private readonly limit = STREAM_LIMIT_BYTES, private readonly onOverflow: () => void = () => {}) {}
+  constructor(readonly response: LiveSink, private readonly limit = STREAM_LIMIT_BYTES, private readonly onOverflow: () => void = () => {}) {}
 
   get open(): boolean { return !this.ended && !this.response.writableEnded && !this.response.destroyed; }
 
@@ -204,7 +212,7 @@ export class LiveConnection {
   private syncHolds = 0;
   private syncWanted = false;
   private syncSent = false;
-  constructor(readonly response: ServerResponse, options: { limitBytes?: number; keepAliveMs?: number; frames?: boolean; conn?: string } = {}) {
+  constructor(readonly response: LiveSink, options: { limitBytes?: number; keepAliveMs?: number; frames?: boolean; conn?: string } = {}) {
     this.frames = options.frames === true;
     this.conn = this.frames ? options.conn ?? null : null;
     this.stream = new LiveStream(response, options.limitBytes, () => this.close());
