@@ -1566,10 +1566,16 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 25 });
   });
 
-  test("server startup lifts an existing subscription lead at the old default 50 to 0 once (and skips demo stores)", () => {
+  test("server startup lifts a pre-release subscription lead at the old default 50 to 0 once, skips demo stores, and preserves a typed Settings 50 across restarts", async () => {
+    const seedOldSubscription50 = (target: Store) => {
+      target.handle
+        .prepare("INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, 'claude-subscription', 'default', 50, 0, 0, 0, ?, 'alex')")
+        .run(T0.toISOString());
+    };
+
     const upgraded = openStore(":memory:");
     try {
-      upgraded.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+      seedOldSubscription50(upgraded);
       const s = createDecisionServer({
         store: upgraded,
         evidenceRoot,
@@ -1588,7 +1594,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const demo = openStore(":memory:");
     try {
       demo.recordInstallationFact("demo", "1", T0);
-      demo.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+      seedOldSubscription50(demo);
       const s = createDecisionServer({
         store: demo,
         evidenceRoot,
@@ -1599,7 +1605,56 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
       });
       s.close();
       expect(demo.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 50 });
+      expect(demo.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
     } finally { demo.close(); }
+
+    const fresh = openStore(":memory:");
+    try {
+      const added = addApprover(fresh, "alex", T0);
+      if (!added.ok) throw new Error("bootstrap failed");
+      const first = createDecisionServer({
+        store: fresh,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      await new Promise<void>(resolve => first.listen(0, "127.0.0.1", resolve));
+      const addr = first.address();
+      if (typeof addr !== "object" || addr === null) throw new Error("no address");
+      const freshBase = `http://127.0.0.1:${addr.port}`;
+      try {
+        const signedIn = await fetch(`${freshBase}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: added.token }), redirect: "manual" });
+        expect(signedIn.status).toBe(303);
+        const freshCookie = (signedIn.headers.get("set-cookie") ?? "").split(";")[0] as string;
+        const settingsHtml = await (await fetch(`${freshBase}/settings/lead`, { headers: { cookie: freshCookie } })).text();
+        const freshCsrf = csrfFrom(settingsHtml);
+        const saved = await fetch(`${freshBase}/chat/config`, {
+          method: "POST",
+          headers: { cookie: freshCookie, origin: freshBase },
+          body: new URLSearchParams({ csrf: freshCsrf, provider: "claude-subscription", model: "default", "daily-turns": "50", token: added.token }),
+          redirect: "manual",
+        });
+        expect(saved.status).toBe(303);
+        expect(fresh.getChatConfig()).toMatchObject({ provider: "claude-subscription", model: "default", dailyTurns: 50 });
+      } finally {
+        first.closeAllConnections();
+        await new Promise<void>(resolve => first.close(() => resolve()));
+      }
+
+      const restarted = createDecisionServer({
+        store: fresh,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      restarted.close();
+      expect(fresh.getChatConfig()).toMatchObject({ provider: "claude-subscription", model: "default", dailyTurns: 50 });
+      expect(fresh.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
+    } finally { fresh.close(); }
   });
 
   test("lead chat: a direct confirm POST is refused mid-turn and without chat enabled, with the card's words, then confirms", async () => {

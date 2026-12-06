@@ -7813,6 +7813,9 @@ export class Store {
     });
   }
 
+  /** Save the lead's chat provider and limits. Every write by this release records
+   * `LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT` (INSERT OR IGNORE) so a cap saved by this release counts as a recorded
+   * choice and settles the one-time upgrade lift. */
   setChatConfig(config: { provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
     const direct = config.provider === "anthropic-api" || config.provider === "openrouter-api";
     if (!Number.isInteger(config.dailyTurns) || config.dailyTurns < 0) {
@@ -7821,9 +7824,12 @@ export class Store {
     if (direct && config.dailyTurns === 0) {
       throw new Error(`chat_config.daily_turns must be positive for direct API provider ${config.provider}`);
     }
-    this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
-                (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
-                excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
+    this.transact(() => {
+      this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
+                  (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
+                  excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
+      this.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, "saved-by-this-release", now);
+    });
   }
 
   getChatConfig(): ChatConfig | null {
@@ -17213,9 +17219,11 @@ export function carriedChatDailyTurns(target: ChatProviderId, current: { provide
 /** Installation fact recording that the one-time upgrade lift of the old 50-turn subscription default has run. */
 export const LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT = "subscription-turn-default-lifted";
 
-/** One-time upgrade: lift an existing subscription lead chat_config row whose daily_turns is the old automatic default
- * (50) to 0 (no limit), leaving any other subscription value and every direct API row untouched. Appended to keep
- * ordinals stable. */
+/** One-time upgrade: lift an existing subscription lead chat_config row saved before this release whose daily_turns is
+ * the old automatic default (50) to 0 (no limit), leaving any other subscription value and every direct API row
+ * untouched. Every chat_config write by this release goes through `Store.setChatConfig`, which counts as a recorded
+ * choice and settles the step via `LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT` (so an explicit 50 saved before the first
+ * start is never erased). Appended to keep ordinals stable. */
 export function liftOldSubscriptionTurnDefault(store: Store, now: Date): boolean {
   return store.transact(() => {
     if (store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT) !== null) return false;

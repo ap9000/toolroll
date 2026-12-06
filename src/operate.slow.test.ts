@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { createCliWorld, cliApprover } from "../test/cli-world.js";
 import { liveBuild } from "../test/live-steer-fixture.js";
-import { openStore } from "./store.js";
+import { liftOldSubscriptionTurnDefault, openStore } from "./store.js";
 import { presetTerms, modeTermsJson, modeDigestOf } from "./modes.js";
 import { DEFAULT_LIVENESS_MS, register } from "./runner.js";
 import { finalize } from "./claim.js";
@@ -2238,6 +2238,20 @@ describe("explainable phase routing from the command line (v47)", () => {
     {
       const store = openStore(db);
       expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000 });
+      store.close();
+    }
+  });
+
+  test("config set chat --daily-turns 50 on a fresh install survives the first serve startup lift", async () => {
+    expect(await run(["config", "set", "chat", "--provider", "claude-subscription", "--daily-turns", "50", "--as", "alex", "--token", token])).toBe(0);
+    expect(text()).toContain("at most 50 turns/day");
+    const store = openStore(db);
+    try {
+      expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 50 });
+      expect(liftOldSubscriptionTurnDefault(store, T0)).toBe(false);
+      expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 50 });
+      expect(store.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
+    } finally {
       store.close();
     }
   });

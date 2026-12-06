@@ -1885,12 +1885,21 @@ describe("restarting planning when a scope is rewritten (v119)", () => {
     } finally { store.close(); }
   });
 
-  test("liftOldSubscriptionTurnDefault lifts a subscription row at 50 once with one ledger entry and leaves other caps and direct API rows alone", () => {
-    // 1. Subscription row with old default 50 -> 0 with one ledger entry; second run after re-setting 50 is a no-op.
+  test("liftOldSubscriptionTurnDefault lifts a pre-release subscription row at 50 once with one ledger entry and never erases a cap saved by this release", () => {
+    const seedOldChatConfig = (
+      store: Store,
+      row: { provider: string; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number },
+    ) => {
+      store.handle
+        .prepare("INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(row.provider, row.model, row.dailyTurns, row.weeklyCeilingMicrousd, row.priceInMicrousd, row.priceOutMicrousd, T0.toISOString(), "alex");
+    };
+
+    // 1. Pre-release subscription row with old default 50 -> 0 with one ledger entry; second run after re-setting 50 is a no-op.
     for (const provider of ["claude-subscription", "codex-subscription", "gemini-subscription", "grok-subscription"] as const) {
       const store = openStore(":memory:");
       try {
-        store.setChatConfig({ provider, model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+        seedOldChatConfig(store, { provider, model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 });
         expect(liftOldSubscriptionTurnDefault(store, T0)).toBe(true);
         expect(store.getChatConfig()).toMatchObject({ provider, model: "default", dailyTurns: 0, weeklyCeilingMicrousd: 0 });
         expect(store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).toBe(provider);
@@ -1911,26 +1920,26 @@ describe("restarting planning when a scope is rewritten (v119)", () => {
       } finally { store.close(); }
     }
 
-    // 2. Subscription row with another explicit cap (1000) stays untouched and records the fact.
+    // 2. Pre-release subscription row with another cap (1000) stays untouched and records the fact.
     {
       const store = openStore(":memory:");
       try {
-        store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 1000, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+        seedOldChatConfig(store, { provider: "claude-subscription", model: "default", dailyTurns: 1000, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 });
         expect(liftOldSubscriptionTurnDefault(store, T0)).toBe(false);
         expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 1000 });
-        expect(store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).not.toBeNull();
+        expect(store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).toBe("unchanged");
         expect(store.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
       } finally { store.close(); }
     }
 
-    // 3. Direct API rows (anthropic-api, openrouter-api) with 50 stay untouched and record the fact.
+    // 3. Pre-release direct API rows (anthropic-api, openrouter-api) with 50 stay untouched and record the fact.
     for (const provider of ["anthropic-api", "openrouter-api"] as const) {
       const store = openStore(":memory:");
       try {
-        store.setChatConfig({ provider, model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+        seedOldChatConfig(store, { provider, model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 });
         expect(liftOldSubscriptionTurnDefault(store, T0)).toBe(false);
         expect(store.getChatConfig()).toMatchObject({ provider, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000 });
-        expect(store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).not.toBeNull();
+        expect(store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).toBe("unchanged");
         expect(store.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
       } finally { store.close(); }
     }
@@ -1941,11 +1950,23 @@ describe("restarting planning when a scope is rewritten (v119)", () => {
       try {
         expect(liftOldSubscriptionTurnDefault(store, T0)).toBe(false);
         expect(store.getChatConfig()).toBeNull();
-        expect(store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).not.toBeNull();
+        expect(store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).toBe("unchanged");
         expect(store.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
         store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
         expect(liftOldSubscriptionTurnDefault(store, T0)).toBe(false);
         expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 50 });
+      } finally { store.close(); }
+    }
+
+    // 5. Fresh store saving 50 through setChatConfig (this release) settles the step so the lift never erases it.
+    {
+      const store = openStore(":memory:");
+      try {
+        store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+        expect(store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).toBe("saved-by-this-release");
+        expect(liftOldSubscriptionTurnDefault(store, T0)).toBe(false);
+        expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 50 });
+        expect(store.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
       } finally { store.close(); }
     }
   });
