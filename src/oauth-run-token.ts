@@ -80,6 +80,23 @@ export function withinDeadline<T>(work: Promise<T>, ms: number, what: string): P
 
 type Fetch = typeof fetch;
 
+/** Whether a sign-in says how to revoke its tokens: a revoke address Toolroll will send one to, and its client. */
+const revokes = (values: Readonly<Record<string, string>>): boolean => signInAddress(values[REVOKE_URL]) && (values[CLIENT] ?? "") !== "";
+
+/**
+ * Revoke an access token at the sign-in's revoke address, when it saved one (else it runs out at its own expiry).
+ * Sent only there, in the request body, within ten seconds; never fails, and never repeats the service's answer.
+ */
+export async function revokeAccessToken(values: Readonly<Record<string, string>>, access: string, options: { fetcher?: Fetch } = {}): Promise<void> {
+  if (!revokes(values) || access === "") return;
+  const fetcher = options.fetcher ?? fetch;
+  try {
+    const answer = await fetcher(values[REVOKE_URL]!, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded" }, signal: AbortSignal.timeout(10_000),
+      body: new URLSearchParams({ token: access, token_type_hint: "access_token", client_id: values[CLIENT]!, ...(values[CLIENT_SECRET] ? { client_secret: values[CLIENT_SECRET] } : {}) }) });
+    await answer.body?.cancel();
+  } catch { /* it runs out at its own expiry */ }
+}
+
 /** A run's token: the access token alone, its expiry, a rotated refresh token to keep, and how to revoke it. */
 export type RunToken = { access: string; expires: string | null; rotated: string | null; revoke: (() => Promise<void>) | null };
 
@@ -111,14 +128,7 @@ export async function mintRunToken(values: Readonly<Record<string, string>>, opt
     const body = answered.body!;
     const expires = body.expires_in === undefined ? null : new Date(options.now.getTime() + body.expires_in * 1000).toISOString();
     const rotated = typeof body.refresh_token === "string" && body.refresh_token !== "" && body.refresh_token !== refresh ? body.refresh_token : null;
-    const revokeUrl = values[REVOKE_URL];
-    const revoke = signInAddress(revokeUrl) ? async () => {
-      try {
-        const answer = await fetcher(revokeUrl, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded" }, signal: AbortSignal.timeout(10_000),
-          body: new URLSearchParams({ token: access, token_type_hint: "access_token", client_id: client, ...(values[CLIENT_SECRET] ? { client_secret: values[CLIENT_SECRET] } : {}) }) });
-        await answer.body?.cancel();
-      } catch { /* it runs out at its own expiry */ }
-    } : null;
+    const revoke = revokes(values) ? () => revokeAccessToken(values, access, { fetcher }) : null;
     return { ok: true, token: { access, expires, rotated, revoke } };
   } catch {
     return { ok: false, reason: "its service couldn't be reached to sign this run in" };

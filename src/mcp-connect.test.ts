@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
-import { addToolTo, catalogTool, prepareRunTools, projectToolsOf, readToolSecrets, removeToolFrom, secretToolRefusal, setToolSecrets } from "./project-tools.js";
+import { addToolTo, catalogTool, prepareRunTools, projectToolsOf, readToolSecrets, removeToolFrom, secretToolRefusal, setToolSecrets, setToolSecretsAsync } from "./project-tools.js";
 import { CONNECT_CALLBACK, ONE_CLICK, connectedSpec, connectionsOf, discoverSignIn, finishConnect, grantOf, oneClickServices, readOnlyGrant, refreshConnections, readsOnly, researchToolsOf, scopeList, startConnect } from "./mcp-connect.js";
 import { scoutProxyEnv } from "./scout.js";
 
@@ -665,4 +665,50 @@ test("an answer that arrives after its deadline saves nothing over the sign-in, 
   expect(revoked).toEqual(["late-access"]);
   // The answer came after the turn's deadline, when the lock was no longer its own: the saved sign-in is untouched.
   expect(readToolSecrets(repo, "mobbin", dir).OAUTH_REFRESH_TOKEN).toBe("refresh-0");
+});
+
+test("the worker's renewal answered after its deadline saves nothing and revokes that access token at the sign-in's revoke address", async () => {
+  expect(addToolTo(store, repo, connectedSpec("mobbin")!, "connected by signing in", "alex", T0, { home: dir })).toMatchObject({ ok: true });
+  setToolSecrets(repo, "mobbin", { OAUTH_ACCESS_TOKEN: "access", OAUTH_REFRESH_TOKEN: "refresh-0", OAUTH_CLIENT_ID: "client", OAUTH_EXPIRES_AT: T0.toISOString(),
+    OAUTH_TOKEN_URL: "https://api.mobbin.com/oauth/token", OAUTH_REVOKE_URL: "https://api.mobbin.com/oauth/revoke" }, dir);
+  const revoked: { url: string; form: Record<string, string> }[] = [];
+  const slow = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith("/revoke")) { revoked.push({ url: String(input), form: Object.fromEntries(new URLSearchParams(String(init?.body ?? ""))) }); return new Response("{}", { status: 200 }); }
+    // A server that ignores the abort: it answers only once the turn's deadline has aborted the request.
+    const signal = init?.signal;
+    if (signal && !signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    return new Response(JSON.stringify({ access_token: "late-access", refresh_token: "refresh-late", expires_in: 3600 }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  expect(await refreshConnections(store, [repo], T0, { fetcher: slow, home: dir, signInWaitMs: 100 })).toEqual({ refreshed: 0, problems: ["mobbin: its sign-in didn't renew in time; it is tried again on a later pass"] });
+  await vi.waitFor(() => { if (revoked.length === 0) throw new Error("not revoked yet"); }, { timeout: 3_000, interval: 20 });
+  expect(revoked).toEqual([{ url: "https://api.mobbin.com/oauth/revoke", form: { token: "late-access", token_type_hint: "access_token", client_id: "client" } }]);
+  expect(readToolSecrets(repo, "mobbin", dir)).toMatchObject({ OAUTH_ACCESS_TOKEN: "access", OAUTH_REFRESH_TOKEN: "refresh-0" });
+});
+
+test("a reconnection during a slow renewal waits for it and is what's saved: a renewal of the earlier sign-in never lands over it", async () => {
+  const first = stripe(() => ({ access_token: "access-1", refresh_token: "refresh-1", expires_in: 300 }));
+  const visit = async (fetcher: typeof fetch) => { const started = await startConnect({ service: "stripe", repo, by: "alex", origin: "http://127.0.0.1:4180" }, fetcher, T0.getTime()); if (!started.ok) throw new Error(started.said); return started.visit; };
+  await finishConnect(store, await visit(first.fetcher), "code-1", T0, { fetcher: first.fetcher, home: dir, test: false });
+  // The worker's renewal reaches a token endpoint that holds its answer until released.
+  let release!: () => void, asked!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; }), renewalAsked = new Promise<void>(resolve => { asked = resolve; });
+  const slow = (async () => { asked(); await held; return new Response(JSON.stringify({ access_token: "access-renewed", refresh_token: "refresh-renewed", expires_in: 3600 }), { status: 200, headers: { "content-type": "application/json" } }); }) as unknown as typeof fetch;
+  const renewing = refreshConnections(store, [repo], T0, { fetcher: slow, home: dir });
+  await renewalAsked;
+  // Connected again meanwhile, with another grant.
+  const again = stripe(() => ({ access_token: "access-2", refresh_token: "refresh-2", expires_in: 3600, scope: "accounts:read" }));
+  let settled = false;
+  const connecting = finishConnect(store, await visit(again.fetcher), "code-2", T0, { fetcher: again.fetcher, home: dir, test: false }).finally(() => { settled = true; });
+  await vi.waitFor(() => { if (!again.seen.some(one => one.url.endsWith("/oauth2/token"))) throw new Error("code not traded yet"); }, { timeout: 3_000, interval: 5 });
+  await new Promise(resolve => setTimeout(resolve, 100)); // guard: bound a reconnection not held behind the renewal saves within a few ticks
+  // The code is traded at once; the save waits for the renewal in flight.
+  expect(settled).toBe(false);
+  expect(readToolSecrets(repo, "stripe", dir).OAUTH_ACCESS_TOKEN).toBe("access-1");
+  release();
+  expect(await renewing).toEqual({ refreshed: 1, problems: [] });
+  expect(await connecting).toEqual({ ok: true, said: "Stripe is connected to shop." });
+  expect(readToolSecrets(repo, "stripe", dir)).toMatchObject({ OAUTH_ACCESS_TOKEN: "access-2", OAUTH_REFRESH_TOKEN: "refresh-2", OAUTH_GRANTED_SCOPE: "accounts:read", OAUTH_EXPIRES_AT: "2026-09-27T00:00:00.000Z" });
+  // A renewal's save that outlives its turn is made only over the refresh token it spent: after the reconnection, nothing.
+  expect(await setToolSecretsAsync(repo, "stripe", { OAUTH_ACCESS_TOKEN: "access-stale", OAUTH_REFRESH_TOKEN: "refresh-stale" }, dir, { expectRefresh: "refresh-1" })).toBe("superseded");
+  expect(readToolSecrets(repo, "stripe", dir)).toMatchObject({ OAUTH_ACCESS_TOKEN: "access-2", OAUTH_REFRESH_TOKEN: "refresh-2" });
 });
