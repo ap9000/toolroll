@@ -623,6 +623,31 @@ export function agentPresetChange(agent: DefaultAgent): ModelChange[] {
     return { slot, to: model === null || model === undefined ? null : { provider: agent, model } };
   });
 }
+/** The agents the detected door fills for: every first-run CLI (first-run-detect.ts FIRST_RUN_TIER1_IDS). */
+export type FillAgent = DefaultAgent | "gemini" | AcpFillAgent;
+type AcpFillAgent = "grok" | "copilot" | "kiro" | "amp" | "droid";
+const ACP_FILL_AGENTS: ReadonlySet<string> = new Set<AcpFillAgent>(["grok", "copilot", "kiro", "amp", "droid"]);
+export const isFillAgent = (id: string): id is FillAgent => id === "claude" || id === "codex" || id === "gemini" || ACP_FILL_AGENTS.has(id);
+/** The models each ACP agent offered at a passing conformance check here (welcome-facts.ts acpModelsHere); null when none stands. */
+export type AcpOfferedModels = (provider: AcpFillAgent) => readonly string[] | null;
+/**
+ * A first-run agent's default routing as a change, and its words for the ledger; null when it can't be routed (an ACP
+ * agent with no model offered at a passing check). Claude Code and Codex: their presets. Gemini CLI plans and builds on
+ * Gemini 4 Neon (no review row: an unset reviewer follows the planner). An ACP agent builds only, on the first exact
+ * model it offered when it passed its check; planning and review stay unset (an ACP agent builds and repairs only).
+ */
+function fillChangeOf(agent: FillAgent, acpModels: AcpOfferedModels | undefined): { change: ModelChange[]; label: string } | null {
+  if (agent === "claude" || agent === "codex") return { change: agentPresetChange(agent), label: AGENT_PRESETS[agent].label };
+  const rows: Partial<Record<string, { provider: string; model: string }>> = {};
+  if (agent === "gemini") {
+    for (const key of ["plan", "plan-strong", "build-light", "build", "build-strong"]) rows[key] = { provider: "gemini", model: GEMINI_NEON };
+  } else {
+    const model = (acpModels?.(agent) ?? []).find(one => exactModelId(one) && validateSpec({ provider: agent, model: one }).ok);
+    if (model === undefined) return null;
+    for (const key of ["build-light", "build", "build-strong"]) rows[key] = { provider: agent, model };
+  }
+  return { change: ALL_SLOTS.map(slot => ({ slot, to: rows[slotKey(slot)] ?? null })), label: agent === "gemini" ? "Gemini 4 Neon plans and builds" : "builds on the model it offered at its check" };
+}
 /** The chat provider a lead runs on, as the agent whose preset it brings; null for a direct API. */
 export function defaultAgentOf(provider: string): DefaultAgent | null {
   return provider === "claude-subscription" ? "claude" : provider === "codex-subscription" ? "codex" : null;
@@ -647,7 +672,7 @@ export type DefaultRoutingResult = { filled: true; rows: number } | { filled: fa
  * Checked and written in one transaction (the caller's, when it has one: the lead's own write rides with it), each row
  * ledgered, the result checked like any apply; a refusal writes nothing.
  */
-export function fillDefaultRouting(store: Store, agent: DefaultAgent, actor: string, door: DefaultRoutingDoor, now: Date): DefaultRoutingResult {
+export function fillDefaultRouting(store: Store, agent: FillAgent, actor: string, door: DefaultRoutingDoor, now: Date, options: { acpModels?: AcpOfferedModels } = {}): DefaultRoutingResult {
   const refused = (reason: "authority" | "already-set" | "invalid", problem: string): DefaultRoutingResult => ({ filled: false, reason, problem });
   return store.transact(() => {
     const local = currentLocalOwner();
@@ -668,21 +693,27 @@ export function fillDefaultRouting(store: Store, agent: DefaultAgent, actor: str
     if (door.kind !== "local-owner" && store.handle.prepare("SELECT 1 FROM models_generation LIMIT 1").get() !== undefined) {
       return refused("already-set", "Models were chosen here before.");
     }
+    // An ACP agent is routed only to a model it offered at a passing check; with none, nothing is written.
+    const fill = fillChangeOf(agent, options.acpModels);
+    if (fill === null) return refused("invalid", "This agent offered no model at a passing check here yet.");
     store.handle.exec("SAVEPOINT default_routing");
     try {
       let rows = 0;
-      for (const { slot, to } of agentPresetChange(agent)) {
+      for (const { slot, to } of fill.change) {
         if (to === null) continue;
         if (slot.tier === "routine") store.setPhaseConfig(INSTALLATION_SCOPE, slot.phase, to.provider, to.model, actor, now);
         else store.setPhaseTierConfig(INSTALLATION_SCOPE, slot.phase, slot.tier, to.provider, to.model, actor, now);
         store.recordAction({ at: now.toISOString(), actor, repo: null, taskId: null, runId: null, action: ACTION_OF(slot), outcome: "changed", source: "policy",
-          detail: `not set → ${pairWords(to)} (${AGENT_PRESETS[agent].label}, ${door.kind === "detected" ? "the default for the agent found signed in on this computer" : "the default for the agent chosen"})` });
+          detail: `not set → ${pairWords(to)} (${fill.label}, ${door.kind === "detected" ? "the default for the agent found signed in on this computer" : "the default for the agent chosen"})` });
         rows++;
       }
       // Recorded once: which agent this install's first task went to, found by the sign-in check.
       if (door.kind === "detected") store.recordInstallationFact(FIRST_TASK_AGENT_FACT, agent, now);
       const checked = checkScope(store, null);
-      if (checked.kind !== "ok") {
+      // An ACP agent builds only, so its planner stays unchosen: incomplete (saved, like the editor saves it) is its
+      // expected result; every other preset must resolve whole. Invalid never saves.
+      const acceptable = checked.kind === "ok" || (checked.kind === "incomplete" && ACP_FILL_AGENTS.has(agent));
+      if (!acceptable) {
         store.handle.exec("ROLLBACK TO default_routing");
         store.handle.exec("RELEASE default_routing");
         return refused("invalid", checked.problem);

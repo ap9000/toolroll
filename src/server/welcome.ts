@@ -10,7 +10,7 @@
 import { resolvePhaseAgent } from "../agentconfig.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { builderReadyFor, firstRunBuilderRepo } from "../dispatch.js";
-import { firstTaskSuggestions, SAMPLE_FIRST_TASKS, SAMPLE_PROJECT_NAME, welcomeModel, withBuilderStep, type WelcomeAgentId } from "../first-run.js";
+import { firstTaskSuggestions, leadAgentOf, SAMPLE_FIRST_TASKS, SAMPLE_PROJECT_NAME, welcomeModel, withBuilderStep } from "../first-run.js";
 import { html } from "../html.js";
 import { START_BUILDER_HREF } from "../needs-you.js";
 import { addSampleProject } from "../sample-project.js";
@@ -49,7 +49,6 @@ export function agentInventoryOf(who: Who, store: Pick<Store, "isInstanceOperato
   return store.isInstanceOperator(who.name) ? "full" : "summary";
 }
 
-const AGENT_OF: Readonly<Record<string, WelcomeAgentId>> = { "claude-subscription": "claude", "codex-subscription": "codex" };
 
 export function welcomeViewData(
   model: ReturnType<typeof welcomeModel>,
@@ -78,7 +77,7 @@ export function welcomeViewData(
       firstTask: model.agent.firstTask,
       noAgentYet: NO_AGENT_YET,
       agents: model.agent.agents.map(one => ({ id: one.id, name: one.name, state: one.state, command: one.command, inUse: one.inUse, canUse: one.canUse })),
-      others: model.agent.others.map(one => ({ id: one.id, name: one.name, state: one.state, signIn: one.signIn, next: one.next })),
+      others: model.agent.others.map(one => ({ id: one.id, name: one.name, state: one.state, signIn: one.signIn, next: one.next, inUse: one.inUse })),
     },
     project: {
       done: model.project.done,
@@ -121,7 +120,7 @@ export function createWelcomeHandlers(runtime: ServerRuntime) {
       agents: { claude: states?.claude ?? null, codex: states?.codex ?? null },
       // Every other agent the last detection found on this computer (agent-detect.ts), and who the first task goes to.
       others: runtime.localAgents?.agents ?? null, routed,
-      inUse: AGENT_OF[store.getChatConfig()?.provider ?? ""] ?? null,
+      inUse: leadAgentOf(store.getChatConfig()?.provider),
       buildsOn: build.ok ? build.spec.provider : null,
       canChoose: approver,
       projects, projectRoot: root,

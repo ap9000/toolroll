@@ -876,7 +876,7 @@ export type BrowserWelcomeView = {
     firstTask: string | null;
     noAgentYet: string;
     agents: { id: string; name: string; state: string; command: string | null; inUse: boolean; canUse: boolean }[];
-    others: { id: string; name: string; state: string; signIn: string | null; next: string | null }[];
+    others: { id: string; name: string; state: string; signIn: string | null; next: string | null; inUse?: boolean }[];
   };
   project: {
     done: boolean;

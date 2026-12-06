@@ -266,6 +266,116 @@ describe("detectFirstRunAgents", () => {
     }
   });
 
+  test("c2: every one of the 8 CLIs is auto-routed through the detected door; an ACP agent only onto a model it offered at a passing check", async () => {
+    const { ALL_SLOTS, checkScope, GEMINI_NEON, rowAt, slotKey } = await import("./model-choices.js");
+    const { INSTALLATION_SCOPE } = await import("./agentconfig.js");
+    const at = new Date("2026-12-06T10:00:00Z");
+    const only = (pick: (typeof FIRST_RUN_TIER1_IDS)[number]) => ({ recommendedDefault: pick } as Parameters<typeof autoSelectFirstRunDefault>[1]);
+    const withStore = (body: (store: ReturnType<typeof openStore>) => void) => {
+      const dir = mkdtempSync(join(tmpdir(), "so-first-run-fill-"));
+      const store = openStore(join(dir, "orders.db"));
+      try { body(store); } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+    };
+    const rows = (store: ReturnType<typeof openStore>) => Object.fromEntries(ALL_SLOTS.map(slot => [slotKey(slot), rowAt(store, INSTALLATION_SCOPE, slot)]));
+    const ledgered = (store: ReturnType<typeof openStore>) => store.actionLedger({ repos: null, instance: true, limit: 100 })
+      .filter(one => /agent for .* changed/.test(one.action) && one.actor === "toolroll" && one.detail.includes("found signed in on this computer"));
+
+    // Gemini CLI the only ready agent: plans and builds on an exact Gemini model, no reviewer row (it follows the planner).
+    withStore(store => {
+      const detection = { ...only("gemini"), agents: [], readyAgents: [] } as unknown as Parameters<typeof autoSelectFirstRunDefault>[1];
+      expect(autoSelectFirstRunDefault(store, detection, at, () => null)).toEqual({ selected: "gemini", applied: true });
+      expect(rows(store)).toMatchObject({ plan: { provider: "gemini", model: GEMINI_NEON }, build: { provider: "gemini", model: GEMINI_NEON },
+        "build-light": { provider: "gemini", model: GEMINI_NEON }, "build-strong": { provider: "gemini", model: GEMINI_NEON }, review: null, "review-strong": null, repair: null });
+      expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBe("gemini");
+      expect(ledgered(store).length).toBe(5);
+      expect(checkScope(store, null)).toEqual({ kind: "ok" });
+      // Never overwritten: a later detection of Claude Code changes nothing.
+      expect(autoSelectFirstRunDefault(store, only("claude"), at, () => null)).toEqual({ selected: "claude", applied: false });
+      expect(rows(store)["build"]).toEqual({ provider: "gemini", model: GEMINI_NEON });
+    });
+    // The console's sign-in check (serve.ts) picks Gemini CLI when it is the only one signed in, Claude Code when it is.
+    const { detectedFillPick } = await import("./first-run-detect.js");
+    const seen = (id: string, state: "signed-in" | "signed-out" | "unknown" | "not-installed") => ({ id, name: id, state, how: null, signIn: null, ready: false, next: null }) as never;
+    expect(detectedFillPick({ firstTask: null, agents: [seen("claude", "not-installed"), seen("codex", "signed-out"), seen("gemini", "signed-in")] })).toBe("gemini");
+    expect(detectedFillPick({ firstTask: "claude", agents: [seen("claude", "signed-in"), seen("gemini", "signed-in")] })).toBe("claude");
+    expect(detectedFillPick({ firstTask: null, agents: [seen("gemini", "signed-out"), seen("grok", "signed-out")] })).toBeNull();
+    // An existing choice is never overwritten.
+    withStore(store => {
+      store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", "claude-sonnet-5-5", "alex", at);
+      const before = rows(store);
+      expect(autoSelectFirstRunDefault(store, only("gemini"), at, () => null)).toEqual({ selected: "gemini", applied: false });
+      expect(rows(store)).toEqual(before);
+      expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBeNull();
+    });
+    for (const acp of ["grok", "copilot", "kiro", "amp", "droid"] as const) {
+      // No passing check (nothing offered): nothing written, no fact.
+      withStore(store => {
+        expect(autoSelectFirstRunDefault(store, only(acp), at, () => null)).toEqual({ selected: acp, applied: false });
+        expect(Object.values(rows(store)).every(one => one === null)).toBe(true);
+        expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBeNull();
+      });
+      // A passing check offered models: the builder tiers use the first exact one it offered, for that agent only.
+      withStore(store => {
+        const offered = (provider: string) => provider === acp ? ["offered-model-1", "offered-model-2"] : null;
+        expect(autoSelectFirstRunDefault(store, only(acp), at, offered)).toEqual({ selected: acp, applied: true });
+        const now = rows(store);
+        for (const key of ["build-light", "build", "build-strong"]) expect(now[key], `${acp} ${key}`).toEqual({ provider: acp, model: "offered-model-1" });
+        for (const key of ["plan", "plan-strong", "review", "review-strong", "repair", "repair-strong"]) expect(now[key], `${acp} ${key}`).toBeNull();
+        expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBe(acp);
+      });
+    }
+  });
+
+  test("c2 (finding 109): Grok installed but unverified and Copilot passed with an offered model routes Copilot, once, through both doors", async () => {
+    const { ALL_SLOTS, rowAt, slotKey } = await import("./model-choices.js");
+    const { INSTALLATION_SCOPE } = await import("./agentconfig.js");
+    const { detectedFillPicks, fillFirstDetected } = await import("./first-run-detect.js");
+    const at = new Date("2026-12-06T10:00:00Z");
+    const offered = (provider: string) => provider === "copilot" ? ["copilot-model-1"] : null;
+    const withStore = (body: (store: ReturnType<typeof openStore>) => void) => {
+      const dir = mkdtempSync(join(tmpdir(), "so-first-run-picks-"));
+      const store = openStore(join(dir, "orders.db"));
+      try { body(store); } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+    };
+    const routed = (store: ReturnType<typeof openStore>) => ALL_SLOTS.map(slot => rowAt(store, INSTALLATION_SCOPE, slot)).filter(one => one !== null);
+    const ledgered = (store: ReturnType<typeof openStore>) => store.actionLedger({ repos: null, instance: true, limit: 100 })
+      .filter(one => /agent for .* changed/.test(one.action) && one.actor === "toolroll");
+    const expectCopilotOnly = (store: ReturnType<typeof openStore>) => {
+      expect(routed(store).length).toBeGreaterThan(0);
+      expect(routed(store).every(one => one!.provider === "copilot" && one!.model === "copilot-model-1")).toBe(true);
+      expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBe("copilot");
+      expect(ledgered(store).length).toBe(routed(store).length + 1);
+      expect(ledgered(store).some(one => /grok/i.test(`${one.action} ${one.detail}`))).toBe(false);
+    };
+
+    // The console's sign-in check (serve.ts): Grok comes first, Copilot is still tried after Grok's refusal.
+    const seen = (id: string, state: "signed-in" | "signed-out" | "unknown" | "not-installed") => ({ id, name: id, state, how: null, signIn: null, ready: false, next: null }) as never;
+    const picks = detectedFillPicks({ firstTask: null, agents: [seen("claude", "not-installed"), seen("grok", "unknown"), seen("copilot", "unknown")] });
+    expect(picks).toEqual(["grok", "copilot"]);
+    withStore(store => {
+      expect(fillFirstDetected(store, picks, at, offered)).toEqual({ selected: "copilot", applied: true });
+      expectCopilotOnly(store);
+      // Models now chosen: a later pass stops at the first refusal and writes nothing more.
+      const before = ledgered(store).length;
+      expect(fillFirstDetected(store, ["gemini", "copilot"], at, offered)).toEqual({ selected: "gemini", applied: false });
+      expect(ledgered(store).length).toBe(before);
+    });
+    // The first-run CLI's auto-select: Grok recommended (first ready), Copilot ready too.
+    withStore(store => {
+      const detection = { recommendedDefault: "grok", agents: [{ id: "grok", status: "ready" }, { id: "copilot", status: "ready" }] } as unknown as Parameters<typeof autoSelectFirstRunDefault>[1];
+      expect(autoSelectFirstRunDefault(store, detection, at, offered)).toEqual({ selected: "copilot", applied: true });
+      expectCopilotOnly(store);
+    });
+    // Neither offered a model: nothing is written.
+    withStore(store => {
+      expect(fillFirstDetected(store, picks, at, () => null)).toEqual({ selected: "copilot", applied: false });
+      expect(routed(store)).toEqual([]);
+      expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBeNull();
+    });
+    // A check that picked an agent outside the 8 is left to stand.
+    expect(detectedFillPicks({ firstTask: "ollama", agents: [seen("gemini", "signed-in")] })).toEqual([]);
+  });
+
   test("browserFirstRunAgentsFromCache derives readiness summary without running probes", () => {
     const fromCache = browserFirstRunAgentsFromCache(
       {

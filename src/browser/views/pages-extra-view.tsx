@@ -2454,6 +2454,7 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
                       ) : OTHER_WORDS[o.state]}
                     </span>
                   </div>
+                  {o.inUse && <div className="k-srec-a"><KChip word="In use" dot={false} /></div>}
                 </div>
               ))}
             </div>
