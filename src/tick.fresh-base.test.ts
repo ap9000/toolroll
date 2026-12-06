@@ -189,9 +189,31 @@ describe("fresh base, against real git", () => {
     await tick(runnerToken, agent, new Date(T0.getTime() + 60_000), mappedGit);
     expect(lsRemoteCalls).toBe(0);
 
-    // When local main diverges from remote main, tick falls back to local main and says why in both text and JSON.
+    // Finding #121 regression: when the primary checkout is on a feature branch with its own commits and tick runs
+    // without --base, new checkouts still start at the trusted remote main (leaving local main and the feature branch untouched).
+    await git(["checkout", "-qb", "feature/wip"]);
+    await writeFile(join(repo, "feature.md"), "wip\n");
+    await git(["add", "feature.md"]);
+    await git(["commit", "-qm", "feature work"]);
+    const featureSha = await git(["rev-parse", "feature/wip"]);
+    await run(["task", "add", "t-on-feature", "--id", "t-on-feature", "--repo", repo]);
+    await run(["task", "scope", "t-on-feature", "--goal", "start from trusted main on feature checkout", "--acceptance", "Verified.|manual-review"]);
+    await run(["task", "approve", "t-on-feature", "--json"]);
+    await run(["task", "approve", "t-on-feature", "--yes", "--digest", payload().scope.digest as string, ...termsArgs(db, "t-on-feature"), "--as", "alex", "--token", approverToken]);
+    agentHeads = [];
+    await tick(runnerToken, agent, new Date(T0.getTime() + 90_000), mappedGit);
+    expect(payload().dispatched).toMatchObject([{ id: "t-on-feature", outcome: "built", committed: true }]);
+    expect(payload().remoteStartSkipped).toBeUndefined();
+    expect(agentHeads).toEqual([remoteSha]);
+    expect(await git(["rev-parse", "toolroll/t-on-feature^"])).toBe(remoteSha);
+    expect(await git(["rev-parse", "main"])).toBe(localMain);
+    expect(await git(["rev-parse", "feature/wip"])).toBe(featureSha);
+    expect(await git(["symbolic-ref", "--short", "HEAD"])).toBe("feature/wip");
+
+    // When local main diverges from remote main, tick falls back to the checked-out base and says why in both text and JSON.
+    await git(["checkout", "-q", "main"]);
     const divergedLocal = await commitOnMain("local-only.md");
-    for (const id of ["t-skip-text", "t-skip-json"]) {
+    for (const id of ["t-skip-text", "t-skip-json", "t-feature-fallback"]) {
       await run(["task", "add", id, "--id", id, "--repo", repo]);
       await run(["task", "scope", id, "--goal", "check fallback", "--acceptance", "Verified.|manual-review"]);
       await run(["task", "approve", id, "--json"]);
@@ -206,5 +228,12 @@ describe("fresh base, against real git", () => {
     await tick(runnerToken, agent, new Date(T0.getTime() + 180_000), mappedGit);
     expect(payload().remoteStartSkipped).toEqual({ branch: "main", why: "local main and remote main have diverged" });
     expect(agentHeads).toEqual([divergedLocal]);
+
+    // On a feature branch when local main has diverged, fallback names and starts from the feature branch.
+    await git(["checkout", "-q", "feature/wip"]);
+    agentHeads = [];
+    await tick(runnerToken, agent, new Date(T0.getTime() + 240_000), mappedGit);
+    expect(payload().remoteStartSkipped).toEqual({ branch: "feature/wip", why: "local main and remote main have diverged" });
+    expect(agentHeads).toEqual([featureSha]);
   });
 });

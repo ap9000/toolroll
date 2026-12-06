@@ -102,7 +102,8 @@ test("remote ahead returns the trusted remote SHA and never touches local main o
 
   expect(snapshot()).toEqual(before);
   expect(sh(repo, ["rev-parse", "--verify", `${remoteSha}^{commit}`])).toBe(remoteSha);
-  expect(sh(repo, ["rev-parse", REMOTE_MAIN_REF])).toBe(remoteSha);
+  // No ref is written in the shared project repository.
+  expect(sh(repo, ["for-each-ref", REMOTE_MAIN_REF])).toBe("");
 });
 
 test("remote equal to local main returns the trusted SHA with no skip reason", async () => {
@@ -210,8 +211,8 @@ test("unreadable remote, redirected remote and no recorded remote fall back to l
   expect(snapshot()).toEqual(before);
 });
 
-test("trust boundary: a tampered refs/toolroll/remote-main is ignored, and tampered repo config fails closed to local main", async () => {
-  const { repo, runner, remotes, pushToOrigin, snapshot } = fixture();
+test("trust boundary: a tampered or symbolic refs/toolroll/remote-main is ignored, and tampered repo config fails closed to local fallback", async () => {
+  const { repo, runner, remotes, pushToOrigin, commitLocally, snapshot } = fixture();
   const remoteSha = pushToOrigin("release.txt", "0.9.145\n", "release 0.9.145");
   // Simulate a build planting a decoy commit at refs/toolroll/remote-main inside the shared .git.
   sh(repo, ["checkout", "-qb", "decoy"]);
@@ -232,6 +233,44 @@ test("trust boundary: a tampered refs/toolroll/remote-main is ignored, and tampe
     await rm.close();
   }
   expect(snapshot()).toEqual(before);
+  expect(sh(repo, ["rev-parse", REMOTE_MAIN_REF])).toBe(decoySha);
+
+  // Finding #120 regression: a previous build makes refs/toolroll/remote-main a symbolic ref to refs/heads/main
+  // while the primary checkout is dirty and remote main advances further (requiring an actual object fetch).
+  // Fetching with a source-only refspec must never follow the symref or move main.
+  const remoteSha2 = pushToOrigin("release2.txt", "0.9.146\n", "release 0.9.146");
+  sh(repo, ["symbolic-ref", REMOTE_MAIN_REF, "refs/heads/main"]);
+  writeFileSync(join(repo, "a.txt"), "dirty edit\n");
+  writeFileSync(join(repo, "wip.txt"), "untracked\n");
+  const beforeSymrefBehind = snapshot();
+  const rmSymBehind = remotes();
+  try {
+    const start = await startCommitFor(rmSymBehind, runner, repo, "main");
+    expect(start).toEqual({ commit: remoteSha2, from: "remote", why: null });
+  } finally {
+    await rmSymBehind.close();
+  }
+  expect(snapshot()).toEqual(beforeSymrefBehind);
+  expect(sh(repo, ["symbolic-ref", REMOTE_MAIN_REF])).toBe("refs/heads/main");
+
+  // Same symref attack when local main has diverged (still dirty) and remote advances again: main, working tree
+  // and symref stay untouched, and startCommitFor falls back to the caller's fallback branch with the local-main reason.
+  pushToOrigin("release3.txt", "0.9.147\n", "release 0.9.147");
+  commitLocally("local-only.txt", "diverged\n", "local commit");
+  const beforeSymrefDiverged = snapshot();
+  const rmSymDiverged = remotes();
+  try {
+    const start = await startCommitFor(rmSymDiverged, runner, repo, "main", { fallback: "feature/wip" });
+    expect(start).toEqual({
+      commit: "feature/wip",
+      from: "local",
+      why: "local main and remote main have diverged",
+    });
+  } finally {
+    await rmSymDiverged.close();
+  }
+  expect(snapshot()).toEqual(beforeSymrefDiverged);
+  expect(sh(repo, ["symbolic-ref", REMOTE_MAIN_REF])).toBe("refs/heads/main");
 
   // Tamper the project's git config with an include: teardownGit must refuse and startCommitFor must fail closed.
   appendFileSync(join(repo, ".git", "config"), `[include]\n\tpath = ${join(dir, "extra.cfg")}\n`);

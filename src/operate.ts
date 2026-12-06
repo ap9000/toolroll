@@ -2708,8 +2708,11 @@ async function tickCommand(
       return startResolved;
     }
     const remoteRepo = store.projectRemote(repo) !== null ? repo : (canonicalProject(repo) ?? repo);
-    const startOptions = watchOwner !== undefined ? { waitMs: WATCH_REMOTE_START_WAIT_MS } : {};
-    startResolved = startCommitFor(remotes, git, remoteRepo, base, startOptions).then(resolved => {
+    const startOptions = {
+      fallback: base,
+      ...(watchOwner !== undefined ? { waitMs: WATCH_REMOTE_START_WAIT_MS } : {}),
+    };
+    startResolved = startCommitFor(remotes, git, remoteRepo, "main", startOptions).then(resolved => {
       if (resolved.from === "local" && resolved.why !== null && resolved.why !== NO_RECORDED_REMOTE) {
         startSkipped = resolved.why;
         if (!json) write(`new checkouts start from local ${base}: ${resolved.why}`);
