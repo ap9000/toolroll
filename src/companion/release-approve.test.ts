@@ -6,13 +6,14 @@
  * approve road says "Approve this release on your Mac." instead of a changed-plan loop.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { EngineWire, PairingPhone, PhoneSession } from "../../test/companion-phone.js";
 import { releaseFixture, type ReleaseFixture } from "../../test/release-fixture.js";
 import { assertionPayload, enrollAndUnlock, simulatedPasskey, type SimulatedPasskey } from "../../test/webauthn-test-support.js";
 import { recordReleaseCi, releaseApprovalCard } from "../release-approval.js";
 import { approvalOf, personApprovalOf } from "../scope.js";
 import type { Store } from "../store.js";
 import { createCompanionActions, RELEASE_ON_MAC, type CompanionActionHandlers } from "./actions.js";
-import type { PairedDevicePrincipal } from "./daemon.js";
+import { CompanionDaemonEngine, type CompanionReadHandlers, type PairedDevicePrincipal } from "./daemon.js";
 import { createCompanionReads, type CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, getPasskeyChallenge, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
@@ -25,6 +26,7 @@ let phone: PairedDevicePrincipal;
 let actions: CompanionActionHandlers;
 let key: SimulatedPasskey;
 let readCard: (params: Record<string, unknown>) => Promise<unknown>;
+let reads: CompanionReadHandlers;
 
 /** A merged earlier release on the plane's record, so the change list reads Git only (release-approval.test.ts). */
 function recordMergedRelease(store: Store, repo: string, mergeCommit: string): void {
@@ -54,7 +56,7 @@ beforeEach(async () => {
     liveCeiling: () => ({ repos: [f.repo], roots: [f.repo] }), managedRepos: () => [f.repo],
   } as unknown as CompanionReadRuntime;
   actions = createCompanionActions({ runtime, workspaceLabel: () => "Shop" });
-  const reads = createCompanionReads({ runtime, readWorkRows: async () => null, workspaceLabel: () => "Shop", toolrollVersion: "test" });
+  reads = createCompanionReads({ runtime, readWorkRows: async () => null, workspaceLabel: () => "Shop", toolrollVersion: "test" });
   readCard = async params => reads.releaseCard!(phone, params);
   const identity = store.workspaceIdentity();
   savePendingDevice(store.handle, { deviceId: DEVICE, accountName: "alex", deviceName: "iPhone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
@@ -84,6 +86,39 @@ describe("release.card and release.approve", () => {
     expect(done).toMatchObject({ ok: true, approved: true, task: f.taskId });
     expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "passkey" });
     expect(getPasskeyChallenge(f.store.handle, asked.challenge)?.consumedAt).not.toBeNull();
+  });
+
+  test("over the paired-device wire: hello lists release.v1, and release.card → approval.challenge → release.approve seals it (review finding)", async () => {
+    const engine = new CompanionDaemonEngine({ store: f.store, handlers: reads, actions, paths: () => [{ kind: "direct", url: "ws://192.168.1.20:4199/v1/direct" }] });
+    try {
+      const qr = engine.startPairing("alex", "alex:s", f.store.accountOf("alex")!.generation);
+      if (!qr.ok) throw new Error(qr.error);
+      const pairing = await PairingPhone.scan(qr.qr, EngineWire.open(engine, "pair", qr.qr.pairSessionId));
+      await pairing.ready();
+      await engine.confirmPairing(qr.qr.pairSessionId, "alex:s");
+      const outcome = await pairing.answer(1);
+      if (outcome === null || !outcome.ok) throw new Error("no pairing outcome");
+      const paired = pairing.paired(outcome.result);
+      await pairing.done(paired.deviceId);
+      await pairing.answer(3);
+      const s = await PhoneSession.connect(paired, EngineWire.open(engine, "device", paired.deviceId));
+      const hello = await s.call("device.hello");
+      expect(hello).toMatchObject({ ok: true });
+      expect((hello as { result: { features: string[] } }).result.features).toContain("release.v1");
+      // The passkey belongs to the account (enrolled in beforeEach), so it signs for this newly paired phone too.
+
+      const read = await s.call("release.card", { task: f.taskId }) as { ok: true; result: { card: { digest: string } } };
+      expect(read).toMatchObject({ ok: true });
+      expect(read.result.card.digest).toBe(sheetDigest());
+      const asked = await s.call("approval.challenge", { verb: "approve", task: f.taskId, cardDigest: read.result.card.digest }) as { ok: true; result: { challenge: string } };
+      expect(asked).toMatchObject({ ok: true });
+      const done = await s.call("release.approve", { task: f.taskId, cardDigest: read.result.card.digest, challenge: asked.result.challenge,
+        assertion: assertionPayload(key, asked.result.challenge, handle()), idempotencyKey: fresh() });
+      expect(done).toMatchObject({ ok: true, result: { ok: true, approved: true, task: f.taskId } });
+      expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "passkey" });
+    } finally {
+      engine.handleRelayDisconnected();
+    }
   });
 
   test("a stale card digest is refused as changed: nothing sealed, the passkey not consumed", async () => {

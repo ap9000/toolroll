@@ -1105,7 +1105,7 @@ final class CompanionAppState {
             guard isCurrent(ticket, session) else { return false }
             switch outcome {
             case .approved(let response):
-                setNotice(.init(kind: .confirmed, text: ReleaseApprovalCopy.confirmation(response), at: Date()), for: task, clearAfter: .seconds(8))
+                setNotice(.init(kind: .confirmed, text: ReleaseApprovalCopy.confirmation(response, card: card), at: Date()), for: task, clearAfter: .seconds(8))
                 await refreshAfterAction(task)
                 await loadReleaseCard(task)
                 return true
