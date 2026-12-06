@@ -26,6 +26,7 @@ import { diagnoseTaskDispatch } from "./dispatch.js";
 import { workIndexTask } from "./work-index.js";
 import { requestTaskStop } from "./task-control.js";
 import { vanishedStopOf } from "./vanished-retry.js";
+import { parseReport, REPORT_LIMITS } from "./scout-report.js";
 import { routeDigestOf } from "./phase-routing.js";
 import { cliApprover } from "../test/cli-world.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
@@ -641,6 +642,205 @@ describe("worker restart auto-resume on no-budget tasks", () => {
     } finally {
       doneStore.close();
     }
+  }, 20_000);
+
+  test("scout service-stop during report shortening hands back with zero strikes or run_stop rows and finishes on the next tick", async () => {
+    const { runnerToken, approverToken } = await initWorld();
+    const ref = await queueNoBudgetApproved("t-scout-shorten", approverToken, "report");
+
+    // Over-limit summary that also contains a blank line: live parseReport stops at
+    // summary-too-long (so the shorten turn runs), while stored parseReport drops the
+    // byte cap and refuses summary-paragraphs (so keeping the raw report whole fails).
+    const overLimitUnstored = {
+      version: 1,
+      title: "Research findings",
+      summary: `First paragraph.\n\n${"x".repeat(REPORT_LIMITS.summary)}`,
+      report: "## Findings\nEverything checked out.",
+      followUps: [],
+      items: [],
+      images: [],
+    };
+    const rawOverLimit = JSON.stringify(overLimitUnstored);
+    const liveParsed = parseReport(rawOverLimit);
+    expect(liveParsed.ok).toBe(false);
+    expect(!liveParsed.ok && liveParsed.problems.length > 0 && liveParsed.problems.every(p => p.reason.endsWith("-too-long"))).toBe(true);
+    expect(parseReport(rawOverLimit, { stored: true }).ok).toBe(false);
+
+    let stopping = false;
+    const calls: string[][] = [];
+    const stopDuringShorten: Runner = async (_file, args) => {
+      calls.push([...args]);
+      if (calls.length === 1) {
+        return {
+          ...TICK_OK,
+          stdout: JSON.stringify({
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            result: "Done.",
+            structured_output: { kind: "report", report: overLimitUnstored },
+            session_id: "scout-shorten-1",
+          }),
+        };
+      }
+      stopping = true;
+      return { ...TICK_OK, code: 143, stdout: JSON.stringify({ type: "system", subtype: "init" }) };
+    };
+
+    const first = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { agentRunner: stopDuringShorten, shouldStop: () => stopping },
+    );
+    expect(first, lines.join("\n")).toBe(EXIT.refused);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]![calls[1]!.indexOf("--resume") + 1]).toBe("scout-shorten-1");
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-scout-shorten", outcome: "stopped", reason: "service-stop" })]),
+    );
+
+    const mid = openStore(db);
+    try {
+      const checkAt = new Date(BASE_TIME.getTime() + 5_000);
+      expect(mid.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+      expect(mid.refForId(ref)?.strikes).toBe(0);
+      expect(mid.activeHolds(ref, checkAt)).toHaveLength(0);
+      expect(mid.getTask("t-scout-shorten")?.state).toBe("queued");
+      expect(mid.openIncidents().some(one => one.kind === "malformed-report")).toBe(false);
+      expect(diagnoseTaskDispatch(mid, "t-scout-shorten", checkAt).code).not.toBe("stopped");
+      const row = workIndexTask(mid, "t-scout-shorten", checkAt, { principal: "operator", repos: null, includeUnplaced: true });
+      expect(row).not.toBeNull();
+      expect(row?.status.label).not.toBe("Stopped");
+      expect(row?.status.detail).not.toContain("Paused by a person");
+    } finally {
+      mid.close();
+    }
+
+    const finishingScout: Runner = async () => ({
+      ...TICK_OK,
+      stdout: JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: "Done.",
+        structured_output: {
+          kind: "report",
+          report: {
+            version: 1,
+            title: "Research findings",
+            summary: "Clear findings.",
+            report: "## Findings\nEverything checked out.",
+            followUps: [],
+            items: [],
+            images: [],
+          },
+        },
+        session_id: "scout-shorten-2",
+      }),
+    });
+
+    const second = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { now: new Date(BASE_TIME.getTime() + 10_000), agentRunner: finishingScout, shouldStop: () => false },
+    );
+    expect(second, lines.join("\n")).toBe(EXIT.ok);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-scout-shorten", outcome: "reported" })]),
+    );
+    const doneStore = openStore(db);
+    try {
+      expect(doneStore.getTask("t-scout-shorten")?.state).toBe("done");
+      expect(doneStore.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+    } finally {
+      doneStore.close();
+    }
+  }, 20_000);
+
+  test("a person's stop during scout report shortening still records a run_stop and shows Paused by a person", async () => {
+    const { runnerToken, approverToken } = await initWorld();
+    const ref = await queueNoBudgetApproved("t-scout-person", approverToken, "report");
+
+    const overLimitUnstored = {
+      version: 1,
+      title: "Research findings",
+      summary: `First paragraph.\n\n${"x".repeat(REPORT_LIMITS.summary)}`,
+      report: "## Findings\nEverything checked out.",
+      followUps: [],
+      items: [],
+      images: [],
+    };
+    expect(parseReport(JSON.stringify(overLimitUnstored), { stored: true }).ok).toBe(false);
+
+    let stopping = false;
+    let stoppedRunId = 0;
+    const calls: string[][] = [];
+    const personStoppedDuringShorten: Runner = async (_file, args) => {
+      calls.push([...args]);
+      if (calls.length === 1) {
+        return {
+          ...TICK_OK,
+          stdout: JSON.stringify({
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            result: "Done.",
+            structured_output: { kind: "report", report: overLimitUnstored },
+            session_id: "scout-shorten-person",
+          }),
+        };
+      }
+      const mid = openStore(db);
+      try {
+        const openRun = mid.runsFor(ref).find(one => one.outcome === null);
+        if (openRun === undefined) throw new Error("expected an open run");
+        stoppedRunId = openRun.id;
+        expect(requestTaskStop(mid, { taskId: "t-scout-person", runId: openRun.id, by: "alex", via: "web" }, new Date(BASE_TIME.getTime() + 1_000)).ok).toBe(true);
+      } finally {
+        mid.close();
+      }
+      stopping = true;
+      return { ...TICK_OK, code: 143, stdout: JSON.stringify({ type: "system", subtype: "init" }) };
+    };
+
+    const first = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { agentRunner: personStoppedDuringShorten, shouldStop: () => stopping },
+    );
+    expect(first, lines.join("\n")).toBe(EXIT.refused);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]![calls[1]!.indexOf("--resume") + 1]).toBe("scout-shorten-person");
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-scout-person", outcome: "stopped", reason: `stop:${stoppedRunId}` })]),
+    );
+
+    const after = openStore(db);
+    try {
+      const checkAt = new Date(BASE_TIME.getTime() + 5_000);
+      after.raw().prepare("INSERT INTO run_process_summary (run, witnesses, process_groups, first_observed_at, last_observed_at, last_exited_at, settled_at) VALUES (?, 1, 1, ?, ?, ?, ?)").run(
+        stoppedRunId, BASE_TIME.toISOString(), checkAt.toISOString(), checkAt.toISOString(), checkAt.toISOString(),
+      );
+      expect(after.settleRunStop(stoppedRunId, "interrupted", checkAt)).toBe(true);
+      expect(after.stopOf(stoppedRunId)).toMatchObject({ settlement: "interrupted", requestedBy: "alex" });
+      expect(after.refForId(ref)?.strikes).toBe(0);
+      expect(after.openIncidents().some(one => one.kind === "malformed-report")).toBe(false);
+      expect(after.activeHolds(ref, checkAt)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ ownerKind: "stop", ownerId: String(stoppedRunId) })]),
+      );
+      expect(diagnoseTaskDispatch(after, "t-scout-person", checkAt)).toMatchObject({ code: "stopped", action: "resume-run" });
+      const row = workIndexTask(after, "t-scout-person", checkAt, { principal: "operator", repos: null, includeUnplaced: true });
+      expect(row?.status).toMatchObject({
+        label: "Stopped",
+        detail: "Paused by a person. The work so far is kept.",
+      });
+    } finally {
+      after.close();
+    }
+
+    const next = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { now: new Date(BASE_TIME.getTime() + 10_000), agentRunner: async () => { throw new Error("must not run while paused by person"); } },
+    );
+    expect(next).toBe(EXIT.refused);
+    expect(payload()).toMatchObject({ ok: false, reason: "empty" });
   }, 20_000);
 
   test("boot reconcile sweep requeues a pre-upgrade no-budget failed task with zero run_stop rows and the next tick finishes it", async () => {

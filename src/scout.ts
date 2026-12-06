@@ -442,16 +442,22 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
   let proxy: Awaited<ReturnType<typeof startScoutProxy>> | null = null;
   let browserServer: browserCheck.ScoutBrowserServer | null = null;
   let browserProblem: string | null = null;
+  const stoppedOutcome = (): ScoutOutcome => ({
+    ok: false,
+    kind: "failure",
+    reason: "stopped",
+    message: stopWords(
+      store,
+      request.runId,
+      worktree,
+      "Toolroll stopped while this task was researching — the task is back in the queue and will continue on the next pass.",
+    ),
+  });
   let invoked;
   try {
     if (stopRequestedFor(store, request.runId, request.shouldStop)) {
       cleanup(worktree, [mailbox, reportFile]);
-      return {
-        ok: false,
-        kind: "failure",
-        reason: "stopped",
-        message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was researching — the task is back in the queue and will continue on the next pass."),
-      };
+      return stoppedOutcome();
     }
     proxy = await startScoutProxy({ demoUrl }).catch(() => null);
     const launch = proxy === null || !structured ? null : scoutBrowserLaunch(browserTool, imageFolder, proxy.url);
@@ -522,12 +528,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
 
   if (stopRequestedFor(store, request.runId, request.shouldStop)) {
     quarantineMailboxes(worktree, root, request.runId);
-    return {
-      ok: false,
-      kind: "failure",
-      reason: "stopped",
-      message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was researching — the task is back in the queue and will continue on the next pass."),
-    };
+    return stoppedOutcome();
   }
 
   if (invoked.kind === "refused") {
@@ -664,6 +665,9 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
       const longOnly = again !== null && !again.ok && again.problems.every(one => one.reason.endsWith("-too-long"));
       const whole = parseReport(longOnly ? shortened! : written, { stored: true });
       if (whole.ok) return deliver(whole.report);
+      if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+        return stoppedOutcome();
+      }
     }
     return {
       ok: false,
