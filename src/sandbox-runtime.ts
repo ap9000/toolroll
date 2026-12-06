@@ -428,6 +428,9 @@ export function srtMacosCommand(file: string, args: readonly string[], terms: Sr
   const network = terms.network;
   const params = {
     command: shellQuote([file, ...args]),
+    // Always invoke macOS's SIP-protected /bin/bash rather than resolving `bash` on PATH (under test/setup-state.ts,
+    // PATH points to a wrapper inside TMPDIR, which an outer so-cmd-* deny would otherwise make unexecutable).
+    binShell: "/bin/bash",
     needsNetworkRestriction: network.kind === "proxy",
     ...(network.kind === "proxy" ? {
       httpProxyPort: network.httpPort,

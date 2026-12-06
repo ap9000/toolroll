@@ -217,7 +217,7 @@ export type ParsedEnvelope = {
     /** Typed conversation failure kind (e.g. "resume-unsupported"), when one occurred. */
     failureKind?: string | null;
     /** The plane's isolation probes for a check's first step (invoke.ts), when it ran them. */
-    isolation?: { fileDenied: boolean; envClear: boolean } };
+    isolation?: { fileDenied: boolean; envClear: boolean; envCode?: number; envStderr?: string } };
 };
 
 type Adapter = {

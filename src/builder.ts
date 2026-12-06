@@ -602,6 +602,50 @@ function commandRunner(store: Store, runId: number, profile: ExecutionProfile, i
   return fencedCommands(store, runId, launchWritesOf(profile), inner, undefined, access, network ?? undefined, launchSandboxOf(profile), customEvidenceRoot);
 }
 
+export type InlineCheckLaunch = {
+  store: Store;
+  runId: number;
+  profile: ExecutionProfile;
+  runner: Runner;
+  file: string;
+  args: readonly string[];
+  cwd: string;
+  timeoutMs: number;
+  taskBase: string;
+  now?: () => Date;
+  evidenceRoot?: string | null;
+  envAllowlist?: readonly string[];
+  env?: Readonly<Record<string, string | undefined>>;
+  stdin?: string;
+  beforeSpawn?: () => boolean;
+  onSpawn?: (pid: number) => void;
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+};
+
+/**
+ * Run one inline build verification command through the exact runner, fence, isolated database, process custody,
+ * and environment policy `runVerification` uses (exported so harness tests exercise the real inline-check launch).
+ */
+export function launchInlineCheck(launch: InlineCheckLaunch): Promise<ExecResult> {
+  const clock = launch.now ?? (() => new Date());
+  const runner = witnessedRunner(launch.store, launch.runId, clock, commandRunner(launch.store, launch.runId, launch.profile, launch.runner, launch.evidenceRoot ?? null));
+  return runWithIsolatedDatabase(runner, launch.file, launch.args, {
+    cwd: launch.cwd,
+    timeoutMs: launch.timeoutMs,
+    processGroup: true,
+    owner: runOwnerTag(launch.store, launch.runId),
+    ...(launch.beforeSpawn === undefined ? {} : { beforeSpawn: launch.beforeSpawn }),
+    ...(launch.onSpawn === undefined ? {} : { onSpawn: launch.onSpawn }),
+    envAllowlist: launch.envAllowlist ?? setupEnvAllowlistFor(launch.store),
+    env: { ...(launch.env ?? {}), TOOLROLL_TASK_BASE: launch.taskBase },
+    omitEnv: SETUP_ENV_DENYLIST,
+    ...(launch.stdin === undefined ? {} : { stdin: launch.stdin }),
+    ...(launch.onStdout === undefined ? {} : { onStdout: launch.onStdout }),
+    ...(launch.onStderr === undefined ? {} : { onStderr: launch.onStderr }),
+  });
+}
+
 /** A build's checks' level and network: its approval's level as this platform can give it (sign-ins sealed before
  * run sandboxed while sign-ins are off, and the run is stamped with that, what actually ran), and under sign-ins the network its
  * approval sealed less its agent's own provider hosts (never its checks'). */
@@ -2911,23 +2955,28 @@ async function settleProof(
       // The check runs under the stop watch (v52), owned by this run.
       const result: ExecResult = missing !== null
         ? { code: 127, stdout: "", stderr: `Toolroll did not start the check: ${missing} wasn't found.`, timedOut: false, notFound: false }
-        : await underStopWatch(store, runId, () => { loadWatch?.attemptStarted(); return runWithIsolatedDatabase(witnessedRunner(store, runId, now, commandRunner(store, runId, captured.effective.profile, verifyRunner, root)), verifyShell.file, verifyShell.args, {
-        cwd: worktree,
-        timeoutMs: loadWatch?.limitMs ?? configured.timeoutMs,
-        processGroup: true,
-        owner: runOwnerTag(store, runId),
-        beforeSpawn: () => !stopRequestedFor(store, runId, request.shouldStop),
-        onSpawn: pid => {
-          request.onProviderSpawn?.(pid);
-          if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
-        },
-        envAllowlist: checkEnvAllowlist,
-        env: { TOOLROLL_TASK_BASE: wholeChangeBaseOf(store, request.taskRef, captured.branch) ?? captured.baseRevision },
-        omitEnv: SETUP_ENV_DENYLIST,
-        ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
-        onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
-        onStderr: chunk => { streamed.stderr = true; checkProgress.feed(chunk, "stderr"); },
-      }).finally(() => loadWatch?.attemptEnded()); });
+        : await underStopWatch(store, runId, () => { loadWatch?.attemptStarted(); return launchInlineCheck({
+          store,
+          runId,
+          profile: captured.effective.profile,
+          runner: verifyRunner,
+          file: verifyShell.file,
+          args: verifyShell.args,
+          cwd: worktree,
+          timeoutMs: loadWatch?.limitMs ?? configured.timeoutMs,
+          taskBase: wholeChangeBaseOf(store, request.taskRef, captured.branch) ?? captured.baseRevision,
+          now,
+          evidenceRoot: root,
+          envAllowlist: checkEnvAllowlist,
+          beforeSpawn: () => !stopRequestedFor(store, runId, request.shouldStop),
+          onSpawn: pid => {
+            request.onProviderSpawn?.(pid);
+            if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
+          },
+          ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
+          onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
+          onStderr: chunk => { streamed.stderr = true; checkProgress.feed(chunk, "stderr"); },
+        }).finally(() => loadWatch?.attemptEnded()); });
       if (missing !== null) unstartedChecks.set(result, missing);
       if (!streamed.stdout) checkProgress.feed(result.stdout, "stdout");
       if (!streamed.stderr) checkProgress.feed(result.stderr, "stderr");
