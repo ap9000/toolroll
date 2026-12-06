@@ -239,20 +239,6 @@ pub fn places(layout: Layout, area: Rect, ratio_x: u16, ratio_y: u16) -> Vec<Rec
 }
 
 impl App {
-    /// The rooms that say when a watched panel's task changed.
-    pub fn watch_rooms(&self) -> Vec<String> {
-        let mut rooms = vec![];
-        for w in self.panes.watches() {
-            if let Some(steps) = &w.steps {
-                rooms.push(steps.room.clone());
-            }
-            if let Some(run) = w.transcript.run {
-                rooms.push(format!("agent:{run}"));
-            }
-        }
-        rooms
-    }
-
     /// The next layout (focused → side by side → grid of four → focused).
     pub fn next_layout(&mut self) -> Vec<Effect> {
         let next = self.panes.layout.next();
@@ -572,11 +558,23 @@ impl App {
     /// Read on in every watched panel's live build (one read at a time each); a finished one is read no more.
     /// When `with_sub` is true, also polls `file: "sub"` so unfocused split panes surface subagent activity.
     pub fn poll_watches(&mut self, with_sub: bool) -> Vec<Effect> {
+        self.poll_watches_of(None, with_sub)
+    }
+
+    /// One run's room changed: the panels showing it read both logs on at once (a run already being read is left be).
+    pub fn poll_watch(&mut self, run: i64) -> Vec<Effect> {
+        self.poll_watches_of(Some(run), true)
+    }
+
+    fn poll_watches_of(&mut self, only: Option<i64>, with_sub: bool) -> Vec<Effect> {
         let mut fx = vec![];
         for w in self.panes.slots.iter_mut().flatten() {
             let Some(run) = w.transcript.run else {
                 continue;
             };
+            if only.is_some_and(|only| only != run) {
+                continue;
+            }
             let finished = !w.transcript.live && w.transcript.cursor_main.is_some();
             if finished {
                 continue;

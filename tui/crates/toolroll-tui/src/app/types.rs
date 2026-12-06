@@ -717,6 +717,10 @@ pub const SETTINGS_EVERY: u64 = 4;
 /// While the live stream is up, watched panels are read on this many ticks (4 s): their rooms push changes, this is the
 /// safety net for a log that grew between two of them.
 pub const LIVE_UP_WATCH_EVERY: u64 = 16;
+/// Rooms one live stream may ask for (the server's LIVE_ROOMS_PER_PAGE), and runs among them (AGENT_ROOMS_PER_STREAM).
+/// The workspace room is a stream of its own.
+pub const LIVE_ROOMS_PER_STREAM: usize = 6;
+pub const LIVE_AGENT_ROOMS: usize = 4;
 
 /// What says tui.toml changed: its length, modification time (nanoseconds), device and inode; zeros when it isn't there.
 pub type SettingsSig = (u64, i128, u64, u64);

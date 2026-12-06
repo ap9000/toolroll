@@ -95,6 +95,11 @@ final class CompanionAppState {
     private(set) var liveTaskTicks: [String: Int] = [:]
     /// The task on screen, whose room the stream joins.
     @ObservationIgnored private var liveFocusTask: String?
+    /// The running runs (Running), whose rooms the stream joins: a run's log grows with no workspace write.
+    @ObservationIgnored private var liveRuns: [Int] = []
+    /// A pushed run change reads the fleet once at a time: changes heard meanwhile are one more read after it.
+    @ObservationIgnored private var liveFleetReading = false
+    @ObservationIgnored private var liveFleetAgain: Set<Int> = []
     @ObservationIgnored private var liveEventsTask: Task<Void, Never>?
     var pairingError: String?
     /// The title over `pairingError`: each way a pairing can end reads differently.
@@ -1205,7 +1210,7 @@ final class CompanionAppState {
         let gen = epoch
         // The Lead tab follows its conversation on its own chat watch; the stream carries the workspace and the task.
         let loop = LiveEventsLoop(
-            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, chat: false),
+            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false),
             open: { [weak self] rooms in
                 guard let self else { throw CancellationError() }
                 return try await self.openLiveEvents(ticket: ticket, rooms: rooms, gen: gen)
@@ -1235,10 +1240,38 @@ final class CompanionAppState {
     private func liveRefresh(_ target: LiveRefreshTarget, gen: Int) {
         guard gen == epoch, isActive else { return }
         switch target {
-        case .work, .run: liveWorkTick += 1
+        case .work: liveWorkTick += 1
+        case .run(let id): Task { [weak self] in await self?.readLiveRun(id) }
         case .task(let id): liveTaskTicks[id, default: 0] += 1
         case .chat: break // The Lead tab's chat watch already follows its conversation.
         case .everything: refreshTick += 1
+        }
+    }
+
+    /// The running runs changed (a fleet read): the stream opens again with their rooms (the newest that fit), only when
+    /// that set differs.
+    private func noteLiveRuns(_ tiles: [LiveFleetTile]) {
+        let runs = Array(Set(tiles.filter { $0.isActive && $0.runId > 0 }.map(\.runId)).sorted(by: >).prefix(LiveEventsPolicy.maxRunRooms))
+        guard runs != liveRuns else { return }
+        liveRuns = runs
+        if liveEventsTask != nil { restartLiveEvents() }
+    }
+
+    /// A run's room changed: read the fleet (and that run's live diff, if one is on show), not the Work lists.
+    private func readLiveRun(_ run: Int) async {
+        guard !liveFleetReading else { liveFleetAgain.insert(run); return }
+        liveFleetReading = true
+        defer { liveFleetReading = false }
+        var runs: Set<Int> = [run]
+        while !runs.isEmpty {
+            let gen = epoch
+            await loadLiveFleet(quiet: true)
+            guard gen == epoch else { liveFleetAgain = []; return }
+            for one in runs where cache.liveRunDiffs[one]?.value != nil {
+                if let task = cache.liveFleet.first(where: { $0.runId == one })?.taskId { await loadLiveRunDiff(runId: one, taskId: task, quiet: true) }
+            }
+            runs = liveFleetAgain
+            liveFleetAgain = []
         }
     }
 
@@ -1257,6 +1290,7 @@ final class CompanionAppState {
                 byTask[tile.taskId] = tile
             }
             cache.liveFleetByTask = byTask
+            noteLiveRuns(response.tiles)
             noteSuccess()
         } catch {
             if !quiet { /* Fall back gracefully to work.rows */ }

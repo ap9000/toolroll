@@ -6,7 +6,8 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { liveDir, liveLogPath, liveSubLogPath } from "../live.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -264,6 +265,35 @@ describe("workspace.events: the console's room stream for the phone", () => {
     expect(watch.ends).toEqual(["done"]);
     // And a retired phone can't open one.
     expect(reads.workspaceEvents!(principal, { rooms: ["workspace"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "standing_revoked" });
+  });
+
+  test("a task the phone can't have says gone for that room only: the rest of the stream opens and a later write still arrives", async () => {
+    const watch = listen(["workspace", "task:t-deleted", "task:t-hidden"]);
+    expect(watch.sub.ok).toBe(true);
+    await watch.until(() => watch.records.some(one => one.k === "change" && one.room === "workspace"));
+    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort()).toEqual(["task:t-deleted", "task:t-hidden"]);
+    const before = watch.records.length;
+    store.createTask({ id: "t-later", title: "Later" }, new Date());
+    await watch.until(() => watch.records.slice(before).some(one => one.k === "change" && one.room === "workspace"));
+    expect(watch.ends).toEqual([]);
+    if (watch.sub.ok) watch.sub.unsubscribe();
+    // More runs than a phone streams at once is a bad ask, not a gone.
+    expect(reads.workspaceEvents!(principal, { rooms: ["agent:1", "agent:2", "agent:3", "agent:4", "agent:5"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+  });
+
+  test("a run's log that grows with no store write reaches every agent room within 2 s, several runs on one stream", async () => {
+    const second = runOf(place("t-second", repo), "c");
+    const watch = listen(["workspace", `agent:${visibleRun}`, `agent:${second}`]);
+    expect(watch.sub.ok).toBe(true);
+    await watch.until(() => watch.records.filter(one => one.k === "change").length >= 3);
+    mkdirSync(liveDir(evidenceRoot), { recursive: true, mode: 0o700 });
+    const before = watch.records.length;
+    appendFileSync(liveLogPath(evidenceRoot, second), `${JSON.stringify({ k: "say", t: ["building"] })}\n`);
+    await watch.until(() => watch.records.slice(before).some(one => one.k === "change" && one.room === `agent:${second}`));
+    const helpers = watch.records.length;
+    appendFileSync(liveSubLogPath(evidenceRoot, visibleRun), `${JSON.stringify({ k: "say", t: ["helping"] })}\n`);
+    await watch.until(() => watch.records.slice(helpers).some(one => one.k === "change" && one.room === `agent:${visibleRun}`));
+    if (watch.sub.ok) watch.sub.unsubscribe();
   });
 
   test("one run watch carries the main log and the helpers' (file: all); a helper cursor alone is refused", () => {

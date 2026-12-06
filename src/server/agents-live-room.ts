@@ -21,7 +21,7 @@ const LIVE_POLL_MS = 2_000;
 const LIVE_WATCHED_RUNS = 24;
 
 /** One file as the room sees it: its identity and size, or that it is missing or unavailable. Never its contents. */
-function fileMark(root: string, name: string): string {
+export function fileMark(root: string, name: string): string {
   const opened = openLiveTrusted(root, name);
   if (typeof opened === "string") return opened;
   try { return `${opened.gen}/${opened.size}`; } finally { closeSync(opened.fd); }

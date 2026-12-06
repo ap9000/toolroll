@@ -112,15 +112,32 @@ public enum LiveEventsPolicy {
         reconnectDelays[min(max(attempt, 0), reconnectDelays.count - 1)]
     }
 
-    /// The rooms the phone joins: the workspace always, the task on screen, and the lead conversation for an approver.
+    /// Rooms one stream may ask for (the Mac's LIVE_ROOMS_PER_PAGE), and run rooms among them (DEVICE_AGENT_ROOMS).
+    public static let maxRooms = 6
+    public static let maxRunRooms = 4
+
+    /// The rooms the phone joins: the workspace always, the task on screen, the lead conversation for an approver, then
+    /// the running runs (Running), as many as fit. A run's room hears its log grow, which no workspace write says.
     /// The project summary is the web's sidebar; the phone's Work lists already follow `workspace`.
-    public static func rooms(task: String?, chat: Bool) -> [String] {
+    public static func rooms(task: String?, runs: [Int] = [], chat: Bool) -> [String] {
         var rooms = ["workspace"]
         if let task, !task.isEmpty, let encoded = task.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~"))) {
             rooms.append("task:\(encoded)")
         }
         if chat { rooms.append("chat") }
+        var added = Set<Int>()
+        let fit = min(maxRunRooms, maxRooms - rooms.count)
+        for run in runs where run > 0 && added.count < fit && !added.contains(run) {
+            added.insert(run)
+            rooms.append("agent:\(run)")
+        }
         return rooms
+    }
+
+    /// What an older Mac (one that refuses a whole set when one room is missing) is asked for instead: the rooms that
+    /// can't be missing.
+    public static func essential(_ rooms: [String]) -> [String] {
+        rooms.filter { $0 == "workspace" || $0 == "chat" }
     }
 
     /// What to read again for one event, or nil (a tick reads nothing).
@@ -144,7 +161,9 @@ public enum LiveEventsPolicy {
 
 /// The phone's one room stream: opens `workspace.events`, hands each event's read-again target on, and reopens the
 /// stream (with backoff) when it ends, fails, or goes quiet past the tick timeout. `onState(true)` once a stream is
-/// open, `onState(false)` while it is down: screens poll slowly only then.
+/// open, `onState(false)` while it is down: screens poll slowly only then. A room the Mac says is `gone` (a deleted
+/// task, a run this phone can't see) is left out when the stream opens again, so one stale room never costs the rest;
+/// an older Mac that refuses the whole set (`not_found`) is asked again for only the essential rooms.
 public struct LiveEventsLoop: Sendable {
     public typealias Open = @Sendable ([String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error>
     let rooms: [String]
@@ -167,6 +186,16 @@ public struct LiveEventsLoop: Sendable {
 
     private struct Quiet: Error {}
 
+    /// The rooms the next open asks for: the first set, less any the Mac said are gone.
+    private actor RoomSet {
+        private var rooms: [String]
+        init(_ rooms: [String]) { self.rooms = rooms }
+        func current() -> [String] { rooms }
+        /// The workspace stays: its `gone` means this phone lost standing, which the next open hears as a refusal.
+        func drop(_ room: String) { if room != "workspace" { rooms.removeAll { $0 == room } } }
+        func narrow() { rooms = LiveEventsPolicy.essential(rooms) }
+    }
+
     private actor Heard {
         private var at = ContinuousClock.now
         func touch() { at = .now }
@@ -177,24 +206,27 @@ public struct LiveEventsLoop: Sendable {
     /// it: the screens keep their slow poll.
     public func run() async {
         var attempt = 0
+        let rooms = RoomSet(self.rooms)
         // Each room's first `change` on a stream says where it stands. On the loop's first stream the screens have just
         // read for themselves, so it reads nothing; after a reconnect it is how what changed meanwhile gets read.
         var firstStream = true
         while !Task.isCancelled {
             var opened = false
             do {
-                let stream = try await open(rooms)
+                let stream = try await open(await rooms.current())
                 opened = true
                 attempt = 0
                 await onState(true)
                 let heard = Heard()
                 let (timeout, onRefresh, skipJoin) = (tickTimeout, onRefresh, firstStream)
+                let kept = rooms
                 firstStream = false
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     group.addTask {
                         var joined = Set<String>()
                         for try await event in stream {
                             await heard.touch()
+                            if case .gone(let room) = event { await kept.drop(room) }
                             if case .change(let room) = event, !joined.contains(room) {
                                 joined.insert(room)
                                 if skipJoin { continue }
@@ -215,6 +247,8 @@ public struct LiveEventsLoop: Sendable {
             } catch let error as CompanionRPCError where [CompanionRPCError.unsupported, "standing_revoked", "invalid_params"].contains(error.code) {
                 await onState(false)
                 return
+            } catch let error as CompanionRPCError where error.code == CompanionRPCError.notFound && !opened {
+                await rooms.narrow()
             } catch {
                 // Ended, failed or went quiet: open it again below.
             }
