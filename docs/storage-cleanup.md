@@ -12,6 +12,28 @@ itself; the code is `src/checkout-cleanup.ts`, the daily sweep `src/storage-swee
 Both choices are in Settings → Storage, take an instance operator, and land in the ledger. Automatic cleanup set to
 `never` turns idle cleanup off too.
 
+## The rule
+
+A task folder stays only while its task can still use it:
+
+1. It's in use: leased, a run open in it, or a process working there.
+2. Its task, or a revision of it that's under way, isn't finished: queued, running, failed, stopped or on hold.
+3. Its result is Ready and not Complete (waiting for review), or Complete but its pull request hasn't gone out yet
+   (waiting to land).
+4. It has uncommitted changes or commits on no branch.
+
+Anything else goes: a done task whose result is Complete, and a cancelled one. Only the folder goes; its branch stays.
+Rules 2 and 3 last until the folder is idle (below). Release check folders have their own rule (`src/checkout-cleanup.ts`).
+
+Complete is judged for the whole task: Toolroll records it once, on the first version, against the current version's
+result. Every done version reads it, including the versions in between. In 0.9.144 and earlier those in-between versions read
+"waiting for review" forever and kept the first version's folder with them.
+
+`toolroll storage discard <path> --yes` removes the folder with everything in it, `.gitignore`d files included. When
+git won't remove it (a large scratch folder, or one holding something that looks like a repository), Toolroll checks
+the folder is its own, moves it aside inside the pool, deletes it, and drops only that folder's git entry. Anything
+left over goes with the next cleanup.
+
 ## Idle cleanup
 
 Idle means nothing touched the task or any version of it for that long: no run, no open lease, and no act (a note, a

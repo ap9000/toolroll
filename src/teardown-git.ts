@@ -468,6 +468,15 @@ export function recordedCommonDir(repo: string): string {
   return boundDirs(repo, { repo }).common;
 }
 
+/** A linked checkout's own git folder (`<repo>/.git/worktrees/<id>`, a real path), proven as boundDirs proves it against
+ * the recorded project: what a confirmed discard drops when git won't remove the checkout (worktree.ts). Throws with the
+ * reason otherwise, and for a project's main checkout. */
+export function recordedWorktreeGitDir(checkout: string, repo: string): string {
+  const dirs = boundDirs(checkout, { repo });
+  if (!dirs.linked) throw new Error("the checkout's .git is a repository's own, not a linked checkout's");
+  return dirs.gitdir;
+}
+
 /**
  * A private view of a checkout's repository for one git command on a checkout an agent writes (security review of
  * 0.9.75, its follow-up for the plane's writes, and the Codex review of e48e9d8d): git reads the repository's config
