@@ -548,11 +548,14 @@ export function withSecretLock<T>(folder: SecretFolder, name: string, work: () =
   try { return work(); } finally { held.delete(lock); rmSync(lock, { force: true }); }
 }
 
+/** Another process held a renewal's lock past the wait: the caller goes on without that sign-in. */
+export class SecretLockBusy extends SecretStoreError {}
+
 /** The same, for work that waits on the network (renewing a sign-in): other processes wait for it, up to `waitMs`. */
 export async function withSecretLockAsync<T>(folder: SecretFolder, name: string, work: () => Promise<T>, options: { staleMs?: number; waitMs?: number } = {}): Promise<T> {
   const lock = lockFile(folder, name), started = Date.now();
   while (!takeLock(lock, options.staleMs ?? 120_000)) {
-    if (Date.now() - started > (options.waitMs ?? 120_000)) throw new SecretStoreError("A sign-in is being renewed elsewhere. Try again in a moment.");
+    if (Date.now() - started > (options.waitMs ?? 120_000)) throw new SecretLockBusy("A sign-in is being renewed elsewhere. Try again in a moment.");
     await sleep(25);
   }
   try { return await work(); } finally { rmSync(lock, { force: true }); }

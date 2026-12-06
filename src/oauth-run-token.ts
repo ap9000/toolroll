@@ -65,6 +65,19 @@ export function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
   return ran;
 }
 
+/** A sign-in renewal that ran past its deadline. The run goes on without that tool; the renewal never holds the line. */
+export class RenewalLate extends Error {}
+
+/**
+ * `work`, or RenewalLate once `ms` pass: whatever a renewal waits on (a service, the keychain, a lock), the caller
+ * and the one-at-a-time line behind it move on. A late answer is still handled, so it never surfaces unhandled.
+ */
+export function withinDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new RenewalLate(`${what} didn't finish within ${Math.round(ms / 1000)} s`)), ms); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 type Fetch = typeof fetch;
 
 /** A run's token: the access token alone, its expiry, a rotated refresh token to keep, and how to revoke it. */

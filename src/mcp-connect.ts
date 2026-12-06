@@ -19,7 +19,8 @@ import { LOCAL_APPS, addToolTo, catalogTool, localAppOf, projectToolsOf, readToo
 import type { Store } from "./store.js";
 import { envValue } from "./names.js";
 import { readAuthorizationServer, readProtectedResource, readRegistration, readTokenResponse, type TokenResponse } from "./contracts/integration-metadata.js";
-import { ACCESS, CLIENT, CLIENT_SECRET, EXPIRES, GRANTED, REFRESH, RESOURCE, REVOKE_URL, TOKEN_URL, readScope, scopeList } from "./oauth-run-token.js";
+import { ACCESS, CLIENT, CLIENT_SECRET, EXPIRES, GRANTED, REFRESH, RESOURCE, REVOKE_URL, RenewalLate, TOKEN_URL, readScope, scopeList } from "./oauth-run-token.js";
+import { SecretLockBusy } from "./tool-secret-store.js";
 
 export { readScope, scopeList };
 
@@ -389,7 +390,9 @@ export async function refreshConnections(store: Store, repos: readonly string[],
     if (now.getTime() - (renewTried.get(key) ?? 0) < RENEW_RETRY_MS) continue;
     renewTried.set(key, now.getTime());
     // Renewed one at a time with a run's own sign-in, across Toolroll's processes: a rotated refresh token is never used twice.
-    const problem = await renewingSignIn(repo, tool.name, home, async () => {
+    let problem: string | false | null;
+    try {
+    problem = await renewingSignIn(repo, tool.name, home, async () => {
       const latest = readToolSecrets(repo, tool.name, home);
       if (!latest[REFRESH] || !latest[TOKEN_URL] || !latest[CLIENT]) return null;
       try {
@@ -409,6 +412,11 @@ export async function refreshConnections(store: Store, repos: readonly string[],
         return `${tool.name}: couldn't reach it to renew its sign-in`;
       }
     });
+    } catch (error) {
+      // A renewal past its deadline, or another process's lock held too long: said, and the pass goes on.
+      if (!(error instanceof RenewalLate) && !(error instanceof SecretLockBusy)) throw error;
+      problem = `${tool.name}: its sign-in didn't renew in time; it is tried again on a later pass`;
+    }
     if (typeof problem === "string") { report.problems.push(problem); continue; }
     if (problem === false) { renewTried.delete(key); report.refreshed++; }
   }
