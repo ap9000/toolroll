@@ -1,10 +1,18 @@
 /** Advisory guard contracts. Each rule has a violating and a repaired candidate, with fixes in its diagnostic. */
 import { describe, expect, test } from "vitest";
-import { addedLines, checkFiles, FIXES, lex, LINE_MAX, printedGuards, readGuardInput } from "../scripts/guard-checks.mjs";
+import { addedLines, checkFiles, FIXES, lex, LINE_MAX, migrationRegistrations, migrationStepDefinitions, printedGuards, readGuardInput, schemaVersionOf } from "../scripts/guard-checks.mjs";
+import { collectSchemaClaims, formatSchemaClaims, readSchemaClaims } from "../scripts/schema-claims.mjs";
 
 type File = { path: string; before: string; after: string; added: Set<number> };
 const file = (path: string, after: string, before = ""): File => ({ path, before, after, added: new Set(after.split("\n").map((_, at) => at + 1)) });
-const check = (one: File, messages: string[] = [], all = false) => checkFiles({ files: [one], messages, all });
+const check = (
+  one: File,
+  messages: string[] = [],
+  all = false,
+  mainSchemaVersion: number | null = null,
+  mainStore: string | null = null,
+  mainFiles: Record<string, string> | null = null,
+) => checkFiles({ files: [one], messages, all, mainSchemaVersion, mainStore, mainFiles });
 const withTrailer = (path: string) => `Explain the change\n\nGate-change: ${path} — intentional budget tradeoff\nCo-Authored-By: Example <example@example.com>`;
 const flaky = "wait on a fact (state, event, file), never a fixed sleep — see AGENTS.md flaky-test rule";
 const rustTest = (body: string) => `#[cfg(test)]\nmod tests {\n#[test]\nfn works() {\n${body}\n}\n}`;
@@ -18,19 +26,23 @@ const cases = [
   { rule: 6, path: "test/perf/wire-ceilings.json", before: '{"page":{"bytes":100}}', bad: '{"page":{"bytes":101}}', good: '{"page":{"bytes":99}}', fix: "lower the ceiling or disclose the increase" },
   { rule: 7, path: "src/store.ts", before: "function first() {}\nfunction last() {}", bad: "function first() {}\nfunction added() {}\nfunction last() {}", good: "function first() {}\nfunction last() {}\nfunction added() {}", fix: "append new top-level functions at the END" },
   { rule: 8, path: "scripts/ci-example.mjs", bad: "console.log(candidate);", good: "console.log(printed(verdict));", fix: "existing stop-commands wrapper" },
+  { rule: 9, path: "src/usage-fixes-schema.ts", before: 'export const V200_STEPS = Object.freeze(["usage-fixes"] as const);', bad: 'export const V200_STEPS = Object.freeze(["usage-fixes", "extra-step"] as const);', good: 'export const V200_STEPS = Object.freeze(["usage-fixes"] as const);\nexport const V201_STEPS = Object.freeze(["extra-step"] as const);', mainSchemaVersion: 200, fix: "v200 is already used on main (v200); take v201" },
+  { rule: 9, path: "src/store.ts", before: 'import { V200_STEPS } from "./usage-fixes-schema.js";\nexport const SCHEMA_VERSION = 200;', bad: 'import { V200_STEPS } from "./wait-on-parent-schema.js";\nexport const SCHEMA_VERSION = 200;', good: 'import { V200_STEPS } from "./usage-fixes-schema.js";\nimport { V201_STEPS } from "./wait-on-parent-schema.js";\nexport const SCHEMA_VERSION = 201;', mainStore: 'import { V200_STEPS } from "./usage-fixes-schema.js";\nexport const SCHEMA_VERSION = 200;', fix: "v200 is already used on main (v200); take v201" },
 ] as const;
 
 describe("guard rules and root-cause fixes", () => {
   test.each(cases)("rule $rule rejects the violation and accepts its repair", row => {
     const before = "before" in row ? row.before : "";
-    const bad = check(file(row.path, row.bad, before));
+    const mainSchemaVersion = "mainSchemaVersion" in row ? row.mainSchemaVersion : null;
+    const mainStore = "mainStore" in row ? row.mainStore : null;
+    const bad = check(file(row.path, row.bad, before), [], false, mainSchemaVersion, mainStore);
     const hits = bad.findings.filter((one: { rule: number }) => one.rule === row.rule);
     expect(hits).toHaveLength(1);
     expect(hits[0]!.message).toContain(row.fix);
     expect(hits[0]!.message).toContain(FIXES[row.rule]);
     expect(hits[0]!.severity).toBe(row.rule === 8 ? "warning" : "error");
     expect(bad.ok).toBe(row.rule === 8);
-    expect(check(file(row.path, row.good, before)).findings).toEqual([]);
+    expect(check(file(row.path, row.good, before), [], false, mainSchemaVersion, mainStore).findings).toEqual([]);
   });
 
   test.each([
@@ -147,7 +159,9 @@ describe("diff, bounded matching, and trusted rule loading", () => {
 
   test.each(cases)("--all reports rule $rule without failing", row => {
     const before = "before" in row ? row.before : "";
-    const result = check(file(row.path, row.bad, before), [], true);
+    const mainSchemaVersion = "mainSchemaVersion" in row ? row.mainSchemaVersion : null;
+    const mainStore = "mainStore" in row ? row.mainStore : null;
+    const result = check(file(row.path, row.bad, before), [], true, mainSchemaVersion, mainStore);
     expect(result.ok).toBe(true);
     expect(result.findings.some((one: { rule: number; severity: string }) => one.rule === row.rule && one.severity === "report")).toBe(true);
   });
@@ -197,5 +211,481 @@ describe("diff, bounded matching, and trusted rule loading", () => {
     expect(log.startsWith("::stop-commands::known-test-token\n")).toBe(true);
     expect(log.endsWith("\n::known-test-token::\n")).toBe(true);
     expect(log.indexOf("::error::injected")).toBeGreaterThan(log.indexOf("::stop-commands::"));
+  });
+});
+
+describe("rule 9 schema version collision guard and open-branch claims", () => {
+  test("schemaVersionOf, migrationRegistrations, and migrationStepDefinitions read only unambiguous top-level code", () => {
+    expect(schemaVersionOf("export const SCHEMA_VERSION = 199;")).toBe(199);
+    expect(schemaVersionOf('// export const SCHEMA_VERSION = 999;\nconst s = "export const SCHEMA_VERSION = 888;";\nexport const SCHEMA_VERSION = 200;')).toBe(200);
+    expect(schemaVersionOf("export const SCHEMA_VERSION = 199 + 1;")).toBeNull();
+    expect(schemaVersionOf("export const SCHEMA_VERSION = BASE;")).toBeNull();
+    expect(schemaVersionOf("export const SCHEMA_VERSION = 199;\nexport const SCHEMA_VERSION = 200;")).toBeNull();
+    expect(schemaVersionOf("const SCHEMA_VERSION = 199;")).toBeNull();
+    expect(schemaVersionOf("")).toBeNull();
+
+    const sample = [
+      '// import { V190_STEPS } from "./commented.js";',
+      'const s = \'import { V191_STEPS } from "./string.js";\';',
+      'import type { V192_STEPS } from "./type-only.js";',
+      'import { type V193_STEPS, adoptFoo, V199_STEPS } from "./fast-owner-schema.js";',
+      'import { V200_STEPS as WAIT_STEPS, OTHER as V201_STEPS } from \'./wait-on-parent-schema.js\';',
+      'function nested() { import { V202_STEPS } from "./nested.js"; }',
+    ].join("\n");
+    expect(migrationRegistrations(sample)).toEqual([
+      { version: 199, module: "./fast-owner-schema.js", line: 4 },
+      { version: 200, module: "./wait-on-parent-schema.js", line: 5 },
+    ]);
+    expect(migrationRegistrations('import { V200_STEPS from "./broken.js";')).toEqual([]);
+    expect(migrationRegistrations("")).toEqual([]);
+
+    const stepSample = [
+      '// export const V190_STEPS = Object.freeze(["commented"] as const);',
+      'const s = \'export const V191_STEPS = ["string"];\';',
+      'export const V199_STEPS = Object.freeze(["fast-owner"] as const);',
+      "export const V200_STEPS = [\n  'usage-fixes',\n  \"extra-step\",\n] as const;",
+      'export const V201_STEPS: readonly string[] = ["plain"];',
+      'function nested() { export const V202_STEPS = ["nested"]; }',
+    ].join("\n");
+    expect(migrationStepDefinitions(stepSample)).toEqual([
+      { version: 199, steps: ["fast-owner"], line: 3 },
+      { version: 200, steps: ["usage-fixes", "extra-step"], line: 4 },
+      { version: 201, steps: ["plain"], line: 8 },
+    ]);
+    // Non-literal elements keep the definition and get opaque, source-text keys instead of dropping it.
+    expect(migrationStepDefinitions('export const V200_STEPS = [...OLD, "extra"];')).toEqual([
+      { version: 200, steps: ["\0expr:. . . OLD", "extra"], line: 1 },
+    ]);
+    expect(migrationStepDefinitions("export const V200_STEPS = Object.freeze([STEP_NAME] as const);")).toEqual([
+      { version: 200, steps: ["\0expr:STEP_NAME"], line: 1 },
+    ]);
+    // Nested delimiters stay inside one element and a trailing comma adds no element.
+    expect(migrationStepDefinitions("export const V200_STEPS = [f(a, [b, c]), { x: 1 }, A.B,];")).toEqual([
+      { version: 200, steps: ["\0expr:f ( a , [ b , c ] )", "\0expr:{ x : 1 }", "\0expr:A . B"], line: 1 },
+    ]);
+    // A hole skips only that definition; later definitions are still read.
+    expect(migrationStepDefinitions('export const V200_STEPS = ["a",, "b"];\nexport const V201_STEPS = ["c"];')).toEqual([
+      { version: 201, steps: ["c"], line: 2 },
+    ]);
+    expect(migrationStepDefinitions('export const V200_STEPS = Object.freeze(["a"]).concat(["b"]);')).toEqual([]);
+    expect(migrationStepDefinitions('export const V200_STEPS = ["unclosed')).toEqual([]);
+    expect(migrationStepDefinitions("")).toEqual([]);
+  });
+
+  const oldMain = "1".repeat(40);
+  const branchA = "2".repeat(40);
+  const branchB = "3".repeat(40);
+  const newMain = "4".repeat(40);
+  const branchB201 = "5".repeat(40);
+  const mainMissingStore = "6".repeat(40);
+  const mainUnparseable = "7".repeat(40);
+  const branchBRebased = "8".repeat(40);
+  const branchBRebasedAliased = "9".repeat(40);
+  const branchBUnrebased201 = "a".repeat(40);
+  const branchExtraV200Steps = "b".repeat(40);
+  const branchExtraV200StepsMultiline = "c".repeat(40);
+  const branchUntouchedV200Steps = "d".repeat(40);
+
+  const mainV200Store = 'import { V199_STEPS } from "./fast-owner-schema.js";\nimport { V200_STEPS } from "./usage-fixes-schema.js";\nexport const SCHEMA_VERSION = 200;\n';
+  const mainV200UsageSchema = 'export const V200_STEPS = Object.freeze(["usage-fixes"] as const);\n';
+  const mainV200UsageMultiline = 'export const V200_STEPS = Object.freeze([\n  "usage-fixes",\n] as const);\n';
+  const newMainMultiline = "e".repeat(40);
+
+  const repoBlobs: Record<string, Record<string, string>> = {
+    [oldMain]: {
+      "src/store.ts": 'import { V199_STEPS } from "./fast-owner-schema.js";\nexport const SCHEMA_VERSION = 199;\n',
+    },
+    [branchA]: {
+      "src/store.ts": mainV200Store,
+      "src/usage-fixes-schema.ts": mainV200UsageSchema,
+    },
+    [branchB]: {
+      "src/store.ts": 'import { V199_STEPS } from "./fast-owner-schema.js";\nimport { V200_STEPS } from "./wait-on-parent-schema.js";\nexport const SCHEMA_VERSION = 200;\n',
+    },
+    [newMain]: {
+      "src/store.ts": mainV200Store,
+      "src/usage-fixes-schema.ts": mainV200UsageSchema,
+    },
+    [newMainMultiline]: {
+      "src/store.ts": mainV200Store,
+      "src/usage-fixes-schema.ts": mainV200UsageMultiline,
+    },
+    [branchBRebased]: {
+      "src/store.ts": 'import { V199_STEPS } from "./fast-owner-schema.js";\nimport { V200_STEPS } from "./wait-on-parent-schema.js";\nexport const SCHEMA_VERSION = 200;\n',
+      "src/usage-fixes-schema.ts": mainV200UsageSchema,
+    },
+    [branchBRebasedAliased]: {
+      "src/store.ts": 'import { V199_STEPS } from "./fast-owner-schema.js";\nimport { V200_STEPS } from "./usage-fixes-schema.js";\nimport { V200_STEPS as WAIT_STEPS } from "./wait-on-parent-schema.js";\nexport const SCHEMA_VERSION = 200;\n',
+      "src/usage-fixes-schema.ts": mainV200UsageSchema,
+    },
+    [branchB201]: {
+      "src/store.ts": 'import { V199_STEPS } from "./fast-owner-schema.js";\nimport { V200_STEPS } from "./usage-fixes-schema.js";\nimport { V201_STEPS } from "./wait-on-parent-schema.js";\nexport const SCHEMA_VERSION = 201;\n',
+      "src/usage-fixes-schema.ts": mainV200UsageSchema,
+    },
+    [branchBUnrebased201]: {
+      "src/store.ts": 'import { V199_STEPS } from "./fast-owner-schema.js";\nimport { V201_STEPS } from "./wait-on-parent-schema.js";\nexport const SCHEMA_VERSION = 201;\n',
+      "src/wait-on-parent-schema.ts": 'export const V201_STEPS = Object.freeze(["wait-on-parent"] as const);\n',
+    },
+    [branchExtraV200Steps]: {
+      "src/store.ts": mainV200Store,
+      "src/usage-fixes-schema.ts": 'export const V200_STEPS = Object.freeze(["usage-fixes", "extra-step"] as const);\n',
+    },
+    [branchExtraV200StepsMultiline]: {
+      "src/store.ts": mainV200Store,
+      "src/usage-fixes-schema.ts": 'export const V200_STEPS = Object.freeze([\n  "usage-fixes",\n  "extra-step",\n] as const);\n',
+    },
+    [branchUntouchedV200Steps]: {
+      "src/store.ts": mainV200Store,
+      "src/usage-fixes-schema.ts": '// note\nexport const V200_STEPS = Object.freeze(["usage-fixes"] as const);\n',
+    },
+    [mainMissingStore]: {},
+    [mainUnparseable]: {
+      "src/store.ts": "export const SCHEMA_VERSION = NEXT_VERSION;\n",
+    },
+  };
+
+  const mergeBaseByHead: Record<string, string> = {
+    [branchBRebased]: newMain,
+    [branchBRebasedAliased]: newMain,
+    [branchB201]: newMain,
+    [branchExtraV200Steps]: newMain,
+    [branchExtraV200StepsMultiline]: newMainMultiline,
+    [branchUntouchedV200Steps]: newMain,
+  };
+
+  const unifiedZeroDiff = (fromText: string, headText: string): string => {
+    const oldLines = new Set(fromText.split("\n").filter(Boolean));
+    const hunks = headText.split("\n").flatMap((line, at) => (line !== "" && !oldLines.has(line) ? [`@@ -1,0 +${at + 1},1 @@`, `+${line}`] : []));
+    return hunks.length ? `${hunks.join("\n")}\n` : "";
+  };
+
+  const makeFakeGit = (showCalls: string[] = []) => (args: string[]) => {
+    if (args[0] === "merge-base") {
+      if (args[1] === args[2]) return `${args[1]}\n`;
+      return `${mergeBaseByHead[args[2]!] ?? oldMain}\n`;
+    }
+    if (args.includes("--name-status")) {
+      const from = args[args.indexOf("--") - 2]!;
+      const head = args[args.indexOf("--") - 1]!;
+      if (from === head) return "";
+      const fromFiles = repoBlobs[from] ?? {};
+      const headFiles = repoBlobs[head] ?? {};
+      const entries: string[] = [];
+      for (const [path, text] of Object.entries(headFiles)) {
+        if (!Object.hasOwn(fromFiles, path)) entries.push(`A\0${path}\0`);
+        else if (fromFiles[path] !== text) entries.push(`M\0${path}\0`);
+      }
+      return entries.join("");
+    }
+    if (args.includes("ls-tree")) {
+      const rev = args[args.indexOf("--name-only") + 1]!;
+      const revFiles = repoBlobs[rev] ?? {};
+      if (args.includes("--")) {
+        const path = args.at(-1)!;
+        return Object.hasOwn(revFiles, path) ? `${path}\0` : "";
+      }
+      return Object.keys(revFiles).map(path => `${path}\0`).join("");
+    }
+    if (args[0] === "show") {
+      const spec = args.at(-1)!;
+      showCalls.push(spec);
+      const sep = spec.indexOf(":");
+      const rev = spec.slice(0, sep);
+      const path = spec.slice(sep + 1);
+      const text = repoBlobs[rev]?.[path];
+      if (text == null) throw new Error(`missing blob ${spec}`);
+      return text;
+    }
+    if (args.includes("--unified=0")) {
+      const dash = args.indexOf("--");
+      const from = args[dash - 2]!;
+      const head = args[dash - 1]!;
+      const path = args[dash + 1]!;
+      return unifiedZeroDiff(repoBlobs[from]?.[path] ?? "", repoBlobs[head]?.[path] ?? "");
+    }
+    if (args[0] === "log") return "Add migration\0";
+    throw new Error(`unexpected git read: ${JSON.stringify(args)}`);
+  };
+
+  test("two fake branches colliding on v200: non-rebased and rebased B fail after A merges to main, A and renumbered B pass", () => {
+    let showCalls: string[] = [];
+    const fakeGit = makeFakeGit(showCalls);
+
+    // After A merges, main is at v200; B (still v200, branched from oldMain v199) fails rule 9.
+    showCalls.length = 0;
+    const bVsNewMain = checkFiles(readGuardInput("/fake", newMain, branchB, false, fakeGit));
+    expect(bVsNewMain.ok).toBe(false);
+    const rule9 = bVsNewMain.findings.filter((one: { rule: number }) => one.rule === 9);
+    expect(rule9).toHaveLength(1);
+    expect(rule9[0]!.line).toBe(2);
+    expect(rule9[0]!.message).toContain("v200 is already used on main (v200); take v201");
+    expect(showCalls.filter(spec => spec === `${newMain}:src/store.ts`)).toHaveLength(1);
+
+    // Branch B rebased onto newMain (merge base = newMain) but still registering V200_STEPS fails rule 9.
+    showCalls.length = 0;
+    const rebased = checkFiles(readGuardInput("/fake", newMain, branchBRebased, false, fakeGit));
+    expect(rebased.ok).toBe(false);
+    const rebasedRule9 = rebased.findings.filter((one: { rule: number }) => one.rule === 9);
+    expect(rebasedRule9).toHaveLength(1);
+    expect(rebasedRule9[0]!.line).toBe(2);
+    expect(rebasedRule9[0]!.message).toContain("v200 is already used on main (v200); take v201");
+    expect(showCalls.filter(spec => spec === `${newMain}:src/store.ts`)).toHaveLength(1);
+
+    // Same rebase with main's import kept and B's aliased (V200_STEPS as WAIT_STEPS) also fails rule 9.
+    const rebasedAliased = checkFiles(readGuardInput("/fake", newMain, branchBRebasedAliased, false, fakeGit));
+    expect(rebasedAliased.ok).toBe(false);
+    const aliasedRule9 = rebasedAliased.findings.filter((one: { rule: number }) => one.rule === 9);
+    expect(aliasedRule9).toHaveLength(1);
+    expect(aliasedRule9[0]!.line).toBe(3);
+    expect(aliasedRule9[0]!.message).toContain("v200 is already used on main (v200); take v201");
+
+    // Branch B rebased onto new main (v200) and renumbered to V201_STEPS / v201 passes.
+    expect(checkFiles(readGuardInput("/fake", newMain, branchB201, false, fakeGit)).findings).toEqual([]);
+
+    // Branch A checked against old main (v199) passes.
+    expect(checkFiles(readGuardInput("/fake", oldMain, branchA, false, fakeGit)).findings).toEqual([]);
+
+    // Main's own commit (head == base) passes, including in --all inventory mode.
+    expect(checkFiles(readGuardInput("/fake", newMain, newMain, false, fakeGit)).findings).toEqual([]);
+    expect(checkFiles(readGuardInput("/fake", newMain, newMain, true, fakeGit)).findings).toEqual([]);
+
+    // Missing or unparseable main src/store.ts stays silent (no rule-9 finding).
+    expect(checkFiles(readGuardInput("/fake", mainMissingStore, branchB, false, fakeGit)).findings).toEqual([]);
+    expect(checkFiles(readGuardInput("/fake", mainUnparseable, branchB, false, fakeGit)).findings).toEqual([]);
+  });
+
+  test("rule 9 allows a non-rebased branch forked at v199 whose only new registration is V201_STEPS after main reaches v200", () => {
+    const verdict = checkFiles(readGuardInput("/fake", newMain, branchBUnrebased201, false, makeFakeGit()));
+    expect(verdict.ok).toBe(true);
+    expect(verdict.findings).toEqual([]);
+  });
+
+  test("rule 9 rejects a branch that adds new steps under V200_STEPS while main is at v200 and names v201", () => {
+    const showCalls: string[] = [];
+    const fakeGit = makeFakeGit(showCalls);
+
+    const verdict = checkFiles(readGuardInput("/fake", newMain, branchExtraV200Steps, false, fakeGit));
+    expect(verdict.ok).toBe(false);
+    const rule9 = verdict.findings.filter((one: { rule: number }) => one.rule === 9);
+    expect(rule9).toHaveLength(1);
+    expect(rule9[0]).toMatchObject({ path: "src/usage-fixes-schema.ts", line: 1, severity: "error" });
+    expect(rule9[0]!.message).toContain("v200 is already used on main (v200); take v201");
+    expect(showCalls.filter(spec => spec === `${newMain}:src/store.ts`)).toHaveLength(1);
+    expect(showCalls.filter(spec => spec === `${newMain}:src/usage-fixes-schema.ts`)).toHaveLength(1);
+
+    // Multiline append where only the new step line is added in the diff still emits rule 9 on that line.
+    const multiline = checkFiles(readGuardInput("/fake", newMainMultiline, branchExtraV200StepsMultiline, false, makeFakeGit()));
+    expect(multiline.ok).toBe(false);
+    expect(multiline.findings).toHaveLength(1);
+    expect(multiline.findings[0]).toMatchObject({ rule: 9, path: "src/usage-fixes-schema.ts", line: 3 });
+    expect(multiline.findings[0]!.message).toContain("v200 is already used on main (v200); take v201");
+
+    // Touching the same schema module without adding a step stays silent.
+    expect(checkFiles(readGuardInput("/fake", newMain, branchUntouchedV200Steps, false, makeFakeGit())).findings).toEqual([]);
+  });
+
+  test("rule 9 judges non-literal steps (constants, spreads) a branch adds under V200_STEPS while main is at v200", () => {
+    const path = "src/usage-fixes-schema.ts";
+    const main = 'const STEP_A = "usage-fixes";\nexport const V200_STEPS = Object.freeze([STEP_A] as const);\n';
+    const mainFiles = { [path]: main };
+    const run = (after: string, before = main) => check(file(path, after, before), [], false, 200, null, mainFiles);
+
+    const constant = run('const STEP_A = "usage-fixes";\nexport const V200_STEPS = Object.freeze([\n  STEP_A,\n  STEP_X,\n] as const);\n');
+    expect(constant.ok).toBe(false);
+    expect(constant.findings).toHaveLength(1);
+    expect(constant.findings[0]).toMatchObject({ rule: 9, path, line: 4, severity: "error" });
+    expect(constant.findings[0]!.message).toContain("v200 is already used on main (v200); take v201");
+
+    const spread = run('const STEP_A = "usage-fixes";\nexport const V200_STEPS = Object.freeze([STEP_A, ...EXTRA] as const);\n');
+    expect(spread.ok).toBe(false);
+    expect(spread.findings.filter((one: { rule: number }) => one.rule === 9)).toHaveLength(1);
+    expect(spread.findings[0]!.message).toContain("take v201");
+
+    // The same non-literal elements already on main, or in the before version, stay silent.
+    const withExtra = 'const STEP_A = "usage-fixes";\nexport const V200_STEPS = Object.freeze([STEP_A, STEP_X, ...EXTRA] as const);\n';
+    expect(check(file(path, withExtra + "// note\n", main), [], false, 200, null, { [path]: withExtra }).findings).toEqual([]);
+    expect(run(withExtra + "// note\n", withExtra).findings).toEqual([]);
+    expect(run(main + "// note\n").findings).toEqual([]);
+  });
+
+  test("rule 9 reports a version range for multi-migration branches and stays silent when main moved lower", () => {
+    const beforeV199 = 'import { V199_STEPS } from "./fast-owner-schema.js";\nexport const SCHEMA_VERSION = 199;\n';
+    const twoAdded = 'import { V199_STEPS } from "./fast-owner-schema.js";\nimport { V200_STEPS } from "./b.js";\nimport { V201_STEPS } from "./c.js";\nexport const SCHEMA_VERSION = 201;\n';
+
+    const multi = check(file("src/store.ts", twoAdded, beforeV199), [], false, 201);
+    expect(multi.ok).toBe(false);
+    expect(multi.findings[0]!.message).toContain("v200 is already used on main (v201)");
+    expect(multi.findings[0]!.message).toContain("take v202..v203");
+
+    // Partial overlap: branch adds v200 and v201 from v199 while main shipped v200.
+    const partialOverlap = check(file("src/store.ts", twoAdded, beforeV199), [], false, 200);
+    expect(partialOverlap.ok).toBe(false);
+    expect(partialOverlap.findings[0]!.message).toContain("v200 is already used on main (v200)");
+    expect(partialOverlap.findings[0]!.message).toContain("take v201..v202");
+
+    // Multiple colliding registrations on one line report a range and do not duplicate findings on that line.
+    const mainAt201 = 'import { V200_STEPS } from "./a.js";\nimport { V201_STEPS } from "./b.js";\nexport const SCHEMA_VERSION = 201;\n';
+    const rebasedMulti = check(
+      file("src/store.ts", 'import { V200_STEPS, V201_STEPS } from "./c.js";\nexport const SCHEMA_VERSION = 201;\n', mainAt201),
+      [], false, null, mainAt201,
+    );
+    expect(rebasedMulti.ok).toBe(false);
+    expect(rebasedMulti.findings).toHaveLength(1);
+    expect(rebasedMulti.findings[0]!.line).toBe(1);
+    expect(rebasedMulti.findings[0]!.message).toContain("v200 is already used on main (v201); take v202..v203");
+
+    const revertedMain = check(
+      file("src/store.ts", 'import { V199_STEPS } from "./fast-owner-schema.js";\nimport { V200_STEPS } from "./b.js";\nexport const SCHEMA_VERSION = 200;\n', beforeV199),
+      [], false, 198,
+    );
+    expect(revertedMain.findings).toEqual([]);
+  });
+
+  test("schema-claims pure logic names main v199, claims v200 by branches A and B, and says take v201", () => {
+    const diff200 = "@@ -1 +1 @@\n-export const SCHEMA_VERSION = 199;\n+export const SCHEMA_VERSION = 200;\n";
+    const result = collectSchemaClaims(199, [
+      { name: "branch-b", after: "export const SCHEMA_VERSION = 200;\n", diff: diff200 },
+      { name: "branch-a", after: "export const SCHEMA_VERSION = 200;\n", diff: diff200 },
+      // Untouched SCHEMA_VERSION line or older version must not be claimed.
+      { name: "unrelated", after: "export const SCHEMA_VERSION = 200;\n// note\n", diff: "@@ -2,0 +2 @@\n+// note\n" },
+      { name: "stale", after: "export const SCHEMA_VERSION = 198;\n", diff: "@@ -1 +1 @@\n-export const SCHEMA_VERSION = 197;\n+export const SCHEMA_VERSION = 198;\n" },
+    ]);
+    expect(result).toEqual({
+      mainVersion: 199,
+      claims: [{ version: 200, branches: ["branch-a", "branch-b"] }],
+      nextFree: 201,
+    });
+    const line = formatSchemaClaims(result);
+    expect(line).toBe('main is at v199; open branches claim v200 ("branch-a", "branch-b"); take v201');
+    expect(formatSchemaClaims(collectSchemaClaims(199, []))).toBe("main is at v199; no open branches claim a newer version; take v200");
+    // Untrusted branch names are JSON-quoted so quotes/newlines cannot break the one-line format.
+    const quoted = formatSchemaClaims(collectSchemaClaims(199, [{ name: 'feat/"weird"\n::error::x', after: "export const SCHEMA_VERSION = 200;\n", diff: diff200 }]));
+    expect(quoted).toBe('main is at v199; open branches claim v200 ("feat/\\"weird\\"\\n::error::x"); take v201');
+    expect(quoted).not.toContain("\n");
+  });
+
+  test("readSchemaClaims reads main and open local/origin branches through the injected git boundary", () => {
+    const mainSha = "1".repeat(40), shaA = "2".repeat(40), shaB = "3".repeat(40), shaOld = "4".repeat(40);
+    const git = (args: string[]) => {
+      if (args[0] === "rev-parse") return `${mainSha}\n`;
+      if (args.includes("ls-tree")) return "src/store.ts\0";
+      if (args[0] === "for-each-ref") {
+        return [
+          `refs/heads/branch-a\t${shaA}`,
+          `refs/remotes/origin/branch-a\t${shaA}`,
+          `refs/remotes/origin/branch-b\t${shaB}`,
+          `refs/remotes/origin/HEAD\t${mainSha}`,
+          `refs/heads/old-branch\t${shaOld}`,
+        ].join("\n") + "\n";
+      }
+      if (args[0] === "grep") {
+        return [
+          `${shaA}:src/store.ts:export const SCHEMA_VERSION = 200;`,
+          `${shaB}:src/store.ts:export const SCHEMA_VERSION = 200;`,
+          `${shaOld}:src/store.ts:export const SCHEMA_VERSION = 195;`,
+        ].join("\n") + "\n";
+      }
+      if (args.includes("--unified=0")) return "@@ -1 +1 @@\n-export const SCHEMA_VERSION = 199;\n+export const SCHEMA_VERSION = 200;\n";
+      if (args[0] === "show") {
+        if (args.at(-1) === `${mainSha}:src/store.ts`) return "export const SCHEMA_VERSION = 199;\n";
+        return "export const SCHEMA_VERSION = 200;\n";
+      }
+      throw new Error(`unexpected git read: ${JSON.stringify(args)}`);
+    };
+    const result = readSchemaClaims("/fake", "main", git);
+    expect(result).toEqual({
+      mainVersion: 199,
+      claims: [{ version: 200, branches: ["branch-a", "origin/branch-b"] }],
+      nextFree: 201,
+    });
+    expect(formatSchemaClaims(result)).toBe('main is at v199; open branches claim v200 ("branch-a", "origin/branch-b"); take v201');
+  });
+
+  test("readSchemaClaims never drops a branch batch: a failed grep checks every branch, and unreadable branches are named", () => {
+    const mainSha = "1".repeat(40), sha201 = "2".repeat(40), shaPlain = "3".repeat(40), shaDeleted = "4".repeat(40), shaBroken = "5".repeat(40);
+    const diff201 = "@@ -1 +1 @@\n-export const SCHEMA_VERSION = 200;\n+export const SCHEMA_VERSION = 201;\n";
+    const makeGit = (brokenStep: "diff" | "show") => (args: string[]) => {
+      if (args[0] === "rev-parse") return `${mainSha}\n`;
+      if (args.includes("ls-tree")) return "src/store.ts\0";
+      if (args[0] === "for-each-ref") {
+        return [
+          `refs/heads/claims-201\t${sha201}`,
+          `refs/heads/plain\t${shaPlain}`,
+          `refs/heads/drops-store\t${shaDeleted}`,
+          `refs/remotes/origin/broken\t${shaBroken}`,
+        ].join("\n") + "\n";
+      }
+      // The scan of the whole batch times out.
+      if (args[0] === "grep") throw new Error("git grep failed: timed out");
+      if (args.includes("--unified=0")) {
+        const range = args.find(one => one.includes("..."));
+        if (range === `${mainSha}...${sha201}`) return diff201;
+        if (range === `${mainSha}...${shaPlain}`) return "";
+        if (range === `${mainSha}...${shaDeleted}`) return "diff --git a/src/store.ts b/src/store.ts\ndeleted file mode 100644\n--- a/src/store.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-export const SCHEMA_VERSION = 200;\n";
+        if (range === `${mainSha}...${shaBroken}`) {
+          if (brokenStep === "diff") throw new Error("git diff failed: bad object");
+          return diff201;
+        }
+      }
+      if (args[0] === "show") {
+        const spec = args.at(-1);
+        if (spec === `${mainSha}:src/store.ts`) return "export const SCHEMA_VERSION = 200;\n";
+        if (spec === `${sha201}:src/store.ts`) return "export const SCHEMA_VERSION = 201;\n";
+        if (spec === `${shaBroken}:src/store.ts`) throw new Error("git show failed: cannot read object");
+      }
+      throw new Error(`unexpected git read: ${JSON.stringify(args)}`);
+    };
+    for (const step of ["diff", "show"] as const) {
+      const result = readSchemaClaims("/fake", "main", makeGit(step));
+      expect(result).toEqual({
+        mainVersion: 200,
+        claims: [{ version: 201, branches: ["claims-201"] }],
+        nextFree: 202,
+        unreadable: ["origin/broken"],
+      });
+      expect(formatSchemaClaims(result)).toBe('main is at v200; open branches claim v201 ("claims-201"); take v202; warning: could not read branch "origin/broken", so v202 may already be claimed');
+    }
+    expect(formatSchemaClaims(collectSchemaClaims(200, [], ["b\n", "a", "a"]))).toBe('main is at v200; no open branches claim a newer version; take v201; warning: could not read branches "a", "b\\n", so v201 may already be claimed');
+  });
+
+  test("readSchemaClaims defaults to origin/main when present (falling back to main) so stale local main does not misreport merged claims", () => {
+    const localMainSha = "1".repeat(40), originMainSha = "2".repeat(40), mergedSha = "3".repeat(40);
+    const makeGit = (hasOriginMain: boolean) => (args: string[]) => {
+      if (args[0] === "rev-parse") {
+        const ref = args.at(-1);
+        if (ref === "origin/main^{commit}") {
+          if (!hasOriginMain) throw new Error("fatal: Needed a single revision");
+          return `${originMainSha}\n`;
+        }
+        if (ref === "main^{commit}") return `${localMainSha}\n`;
+      }
+      if (args.includes("ls-tree")) return "src/store.ts\0";
+      if (args[0] === "for-each-ref") {
+        const noMerged = args.find(one => one.startsWith("--no-merged="));
+        // Merged v200 branch is only unmerged relative to stale local main, not origin/main.
+        if (noMerged === `--no-merged=${originMainSha}`) return "";
+        if (noMerged === `--no-merged=${localMainSha}`) {
+          return `refs/remotes/origin/merged-v200\t${mergedSha}\n`;
+        }
+      }
+      if (args[0] === "grep") return `${mergedSha}:src/store.ts:export const SCHEMA_VERSION = 200;\n`;
+      if (args.includes("--unified=0")) return "@@ -1 +1 @@\n-export const SCHEMA_VERSION = 199;\n+export const SCHEMA_VERSION = 200;\n";
+      if (args[0] === "show") {
+        if (args.at(-1) === `${localMainSha}:src/store.ts`) return "export const SCHEMA_VERSION = 199;\n";
+        return "export const SCHEMA_VERSION = 200;\n";
+      }
+      throw new Error(`unexpected git read: ${JSON.stringify(args)}`);
+    };
+
+    const withOrigin = readSchemaClaims("/fake", undefined, makeGit(true));
+    expect(withOrigin).toEqual({ mainVersion: 200, claims: [], nextFree: 201 });
+    expect(formatSchemaClaims(withOrigin)).toBe("main is at v200; no open branches claim a newer version; take v201");
+
+    const withoutOrigin = readSchemaClaims("/fake", undefined, makeGit(false));
+    expect(withoutOrigin).toEqual({
+      mainVersion: 199,
+      claims: [{ version: 200, branches: ["origin/merged-v200"] }],
+      nextFree: 201,
+    });
   });
 });

@@ -41,6 +41,7 @@ No new features on flows, AI teammates (subagents), starter kits, email inboxes 
 - Lower budget ceilings or disclose increases with a Gate-change trailer so reviewers see the tradeoff; enforced by scripts/guard-checks.mjs rule 6 (disclosure is not approval).
 - Append top-level functions in src/store.ts, src/operate.ts and src/server/tasks.ts because src/password-freshness.test.ts pins ordinals; enforced by scripts/guard-checks.mjs rule 7.
 - Print CI values through the existing stop-commands wrapper so untrusted text cannot become workflow commands; enforced by scripts/guard-checks.mjs rule 8 (warning only).
+- Never claim a schema version already used on main; enforced by scripts/guard-checks.mjs rule 9 (see Database migrations below).
 - Files that judge other changes (scripts/gate-files.json: check lists, ceilings, inventories, workflows) change only with a `Gate-change: <file or glob> — <reason>` trailer in the commit's trailer block (its last paragraph). The trailer discloses the change to the reviewer; it approves nothing. The gate-changes check reads its rules from the base branch.
 - Add only the unit tests docs/testing.md keeps: security rules, migrations, data integrity and contracts. No tests for wording, markup or CSS. A review finding adds one case to its rule's table, not a new test; a file over about ten seconds is a `*.slow.test.ts`.
 - For UI work, use one end-to-end journey at desktop and one phone viewport: open the result, inspect changes, leave feedback, and create a revision. Include affected empty, long-content, and failure states. Add other viewport checks only for a concrete risk or explicit acceptance requirement.
@@ -50,6 +51,17 @@ No new features on flows, AI teammates (subagents), starter kits, email inboxes 
 - A release's later commits that change only tests, docs or the changelog carry its person's approval, and its later checks re-run only what failed at its last full check (docs/plans/release-once.md). Coverage trusts test code by Alex's explicit decision (2026-10-25): the rule below against build-writable data is set aside for that coverage decision only, never for who may release or deploy. A nightly full check of main runs at 03:00; its failures hold composed releases until a full check passes.
 - Report the checks actually run, the exact candidate they cover, and any remaining gaps. Broaden checks only for a specific uncovered risk; say why.
 - Screenshots and journey output go in the run's evidence folder, `evidence/` (ignored by Git), never anywhere else in the working tree. Never commit them: the handoff leaves images added under `evidence/` out of the commit and says so.
+
+## Database migrations
+
+- Before adding a schema migration, fetch first (`git fetch origin` so `origin/*` is current; the script only sees branches present in the local clone), run `node scripts/schema-claims.mjs`, and take the next free version number it names.
+- If `scripts/guard-checks.mjs` rule 9 fails because `main` already claimed your migration number, renumber to the next free version (or range) it names:
+  1. Rebase onto `main`.
+  2. In `src/store.ts`, bump `SCHEMA_VERSION`, add the new version to `UPDATE_SAFE_MIGRATIONS`, update the `V<N>_STEPS` names/imports/exports, and update the `MigrationStep` union.
+  3. In `src/store-baseline.ts`, update `BASELINE_SCHEMA_VERSION`, `BASELINE_SHAPE_SHA256`, and the DDL.
+  4. In `test/schema-history.ts`, add the previous version's schema helper (and its shape SHA-256).
+  5. Rename the `V<N>` / `v<N>` references in the migration tests and schema modules (and `src/central-recovery-stage.ts` if affected).
+  6. Run the focused tests (`src/store-baseline.slow.test.ts`, `src/update-safe-migrations.test.ts`, and the migration's own test file).
 
 ## Trust boundary (security work)
 
