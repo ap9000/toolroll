@@ -16,7 +16,8 @@ import { publicChatText } from './chat-display.js';
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
 import { updateAdmissionPaused } from './update-gate.js';
 import { checkLeadCommitments, commitmentMetLine, getCommitment, type Commitment } from './lead-commitments.js';
-import { commitObserved, moveSweepCursor, sweepIfMoved } from './sweep-gate.js';
+import { commitObserved, moveSweepCursor, sweepIfMovedAsync } from './sweep-gate.js';
+import { loopSlicer } from './loop-yield.js';
 
 const CONFIG = 'lead follow configured';
 /** What follow status reads while nothing is waiting on the lead. */
@@ -127,14 +128,17 @@ function dispatchStallOverride(store: Store, a: AssignmentSnapshot, grant: Grant
 /** Observe bounded pages; first sight of work that has not moved since follow
  * was enabled is only a baseline (unless dispatch reads it as stalled or skipped), recorded so the next change is compared to it. Every later transition — cancellation too —
  * becomes an immutable status event in the grant's own inbox. */
-function observe(store: Store, grant: Grant, now: Date, root: string): void {
+async function observe(store: Store, grant: Grant, now: Date, root: string): Promise<void> {
   const cursor = `lead:${grant.id}:scan`;
   const roots = store.handle.prepare(`SELECT id,external_id FROM task_ref WHERE backend='built-in' AND revision_of IS NULL
     AND repo IN (SELECT value FROM json_each(?)) AND id>? ORDER BY id LIMIT 50`).all(JSON.stringify(grant.repos), store.serviceCursor(cursor));
   // Each root is projected before any write lock (its artifact and folder checks included) and written in a short
   // transaction of its own only when its status changed (sweep-gate.ts commitObserved). The whole page in one
   // transaction held the write lock 1-7 s every 5 s on the live service, and the worker's writes waited behind it.
+  // The console's one event loop gets a turn between roots (a page of projections is seconds of synchronous reads).
+  const slice = loopSlicer();
   for (const row of roots) {
+    await slice();
     commitObserved(store, () => observation(store, grant, now, root, String(row['external_id'])),
       seen => noteFollowStatus(store, grant.id, seen.assignment, now, seen.action, seen.override),
       seen => followStatusCurrent(store, grant.id, seen.assignment, seen.override));
@@ -296,7 +300,7 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   const access = authorized(store, grant, input.repos());
   if (!access || updateAdmissionPaused(store.raw())) return false;
   const now = clock();
-  sweepIfMoved(store, `lead:${grant.id}:scan`, now, () => observe(store, grant, now, input.evidenceRoot));
+  await sweepIfMovedAsync(store, `lead:${grant.id}:scan`, now, () => observe(store, grant, now, input.evidenceRoot));
   // A burst of one sweep's updates waits (bounded) so it lands on one page.
   if (holdForSweeps(store, grant, clock())) return true;
   const page = leadFollowInbox(store, grant, { consumer: CONSUMER, limit: PAGE }, clock());

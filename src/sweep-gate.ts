@@ -12,17 +12,33 @@ const cycles = new WeakMap<Store, Map<string, { seq: number; at: number }>>();
 
 /** Runs `sweep` unless the cycle under `cursorKey` would see what its last start saw. Returns whether it ran. */
 export function sweepIfMoved(store: Store, cursorKey: string, now: Date, sweep: () => void): boolean {
+  const cycle = cycleStart(store, cursorKey, now);
+  if (cycle === null) return false;
+  sweep();
+  // Recorded only once the pass returns: a pass that threw is retried next time.
+  cycle.record();
+  return true;
+}
+
+/** sweepIfMoved for a sweep that gives its event loop turns between roots (the console's lead follow scan). */
+export async function sweepIfMovedAsync(store: Store, cursorKey: string, now: Date, sweep: () => Promise<void>): Promise<boolean> {
+  const cycle = cycleStart(store, cursorKey, now);
+  if (cycle === null) return false;
+  await sweep();
+  cycle.record();
+  return true;
+}
+
+/** Whether the cycle under `cursorKey` runs now (null: it would see what its last start saw), and how to record it. */
+function cycleStart(store: Store, cursorKey: string, now: Date): { record: () => void } | null {
   const seq = store.wakeSeq();
   const startsCycle = store.serviceCursor(cursorKey) === 0;
   const seen = cycles.get(store) ?? new Map<string, { seq: number; at: number }>();
   cycles.set(store, seen);
   const last = seen.get(cursorKey);
   const elapsed = last === undefined ? Infinity : now.getTime() - last.at;
-  if (startsCycle && last?.seq === seq && elapsed >= 0 && elapsed < SWEEP_FALLBACK_MS) return false;
-  sweep();
-  // Recorded only once the pass returns: a pass that threw is retried next time.
-  if (startsCycle) seen.set(cursorKey, { seq, at: now.getTime() });
-  return true;
+  if (startsCycle && last?.seq === seq && elapsed >= 0 && elapsed < SWEEP_FALLBACK_MS) return null;
+  return { record: () => { if (startsCycle) seen.set(cursorKey, { seq, at: now.getTime() }); } };
 }
 
 /**
@@ -35,14 +51,25 @@ export function sweepIfMoved(store: Store, cursorKey: string, now: Date, sweep: 
  * assignment.ts syncAssignmentHandoffs), and every other process's writes waited behind it.
  */
 export function commitObserved<T>(store: Store, read: () => T | null, write: (value: T) => void, unchanged: (value: T) => boolean = () => false): void {
-  const revision = store.serviceCursor(WORKSPACE_REVISION_KEY);
-  const seen = read();
-  if (seen === null || unchanged(seen)) return;
-  store.transact(() => {
-    const current = store.serviceCursor(WORKSPACE_REVISION_KEY) === revision ? seen : read();
-    if (current !== null) write(current);
-  });
+  // A commit that landed between the read and the lock sends the read round again, outside the lock (a busy database
+  // moves the revision often); only the last round reads inside the transaction.
+  for (let round = 1; ; round++) {
+    const revision = store.serviceCursor(WORKSPACE_REVISION_KEY);
+    const seen = read();
+    if (seen === null || unchanged(seen)) return;
+    const last = round >= OBSERVE_ROUNDS;
+    const written = store.transact(() => {
+      if (store.serviceCursor(WORKSPACE_REVISION_KEY) === revision) { write(seen); return true; }
+      if (!last) return false;
+      const current = read();
+      if (current !== null) write(current);
+      return true;
+    });
+    if (written) return;
+  }
 }
+/** How many times commitObserved reads a root outside the write lock before it reads it inside. */
+const OBSERVE_ROUNDS = 3;
 
 /** Moves a sweep's page cursor, in a write transaction of its own and only when it changes. */
 export function moveSweepCursor(store: Store, key: string, value: number, now: Date): void {

@@ -210,13 +210,36 @@ function registerOwned(owner: string | undefined, child: import("node:child_proc
     ownedChildren.set(owner, set);
   }
   set.add(child);
+  ownedChanged(owner);
   child.once("close", () => {
     const owned = ownedChildren.get(owner);
     if (owned === undefined) return;
     owned.delete(child);
     if (owned.size === 0) ownedChildren.delete(owner);
+    ownedChanged(owner);
   });
 }
+
+/** Who hears each change in an owner tag's live children: the housekeeping thread's mirror (housekeeper.ts). */
+const ownedListeners = new Set<(owner: string, count: number) => void>();
+function ownedChanged(owner: string): void {
+  const count = ownedChildren.get(owner)?.size ?? 0;
+  for (const listener of ownedListeners) { try { listener(owner, count); } catch { /* a listener never fails a spawn */ } }
+}
+/** Hear each change in how many live children an owner tag has; the return value stops listening. */
+export function onOwnedChange(listener: (owner: string, count: number) => void): () => void {
+  ownedListeners.add(listener);
+  return () => { ownedListeners.delete(listener); };
+}
+/** Every owner tag with live children now, and how many. */
+export function ownedSnapshot(): [string, number][] {
+  return [...ownedChildren].map(([owner, set]) => [owner, set.size]);
+}
+/** In the housekeeping thread: the worker's own children by owner tag, as its control loop reports them. */
+let ownedMirror: ((owner: string) => number) | null = null;
+/** The housekeeping thread reads the control loop's registry through `read` (ownedProcessCount counts both): a run whose
+ * builder still holds a child is "still tracked here" on that thread exactly as it is on the loop. */
+export function mirrorOwnedProcesses(read: (owner: string) => number): void { ownedMirror = read; }
 
 /** The native OS object behind a live child, when it has one. */
 const containers = new WeakMap<import("node:child_process").ChildProcess, Container>();
@@ -462,7 +485,7 @@ export function runOwnerTag(store: Store, runId: number): string {
 // Zero is local to this process registry. Recovery must also inspect durable
 // witnesses and its authenticated OS census; this count is not an absence proof.
 export function ownedProcessCount(owner: string): number {
-  return ownedChildren.get(owner)?.size ?? 0;
+  return (ownedChildren.get(owner)?.size ?? 0) + (ownedMirror?.(owner) ?? 0);
 }
 
 /**
