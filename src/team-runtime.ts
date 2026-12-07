@@ -1,7 +1,7 @@
 /** Central shared-conversation execution. Queue delivery is independent from
  * task completion; idle passes never call a model. */
 import { createHash, randomUUID } from 'node:crypto';
-import { chatDailyCapReached, resolveChatDailyTurns, type Store, type SubscriptionChatProviderId } from './store.js';
+import { briefly, chatDailyCapReached, resolveChatDailyTurns, type Store, type SubscriptionChatProviderId } from './store.js';
 import { deliverTeamUpdates, startTeamUpdates } from './team-updates.js';
 import type { WorkspaceRevision } from './workspace-revision.js';
 import { workIndexPage } from './work-index.js';
@@ -157,17 +157,19 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     if (closed || passing || store.isDemo() || updateAdmissionPaused(store.raw())) return;
     passing = true;
     try {
-      domain.reconcileFinished(clock());
+      // Timer-driven (500ms beat): cap SQLite lock waits with briefly() so a busy database never freezes the console's
+      // main event loop for CONCURRENT_WRITER_WAIT_MS (15s) or chains into the next 500ms tick.
+      briefly(store, () => domain.reconcileFinished(clock()), 200);
       if(!options.provider())return;
       if(clock().getTime()-lastDelivery>=5000){
-        deliverTeamUpdates(store,domain,(actor,id)=>admission(actor,id).ok,clock());
+        briefly(store, () => deliverTeamUpdates(store,domain,(actor,id)=>admission(actor,id).ok,clock()), 200);
         lastDelivery=clock().getTime();
       }
       while (active.size < capacity) {
-        const claim = domain.claimNext(runner, clock(),candidate=>{
+        const claim = briefly(store, () => domain.claimNext(runner, clock(),candidate=>{
           const state=admission(candidate.actor,candidate.conversationId);
           return state.ok&&waiting.get(candidate.messageId)!==state.stamp;
-        });
+        }), 200);
         if (!claim) break;
         waiting.delete(claim.messageId);
         const work = run(claim);

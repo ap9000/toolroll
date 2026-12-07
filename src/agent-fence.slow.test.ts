@@ -245,12 +245,15 @@ describe("the agent fence", () => {
     const views = [join(home, ".toolroll"), join(home, ".toolroll", "git-views"), ...(process.platform === "linux" ? [] : [join(home, ".codex")])];
     // Flexible threads' folder (flexible-thread.ts): made first, then denied whole, on every platform.
     const threads = (folder: string) => [join(folder, "threads")];
+    const update = (folder: string) => [join(folder, "staged-upgrades"), join(folder, "toolroll-update.json"), join(folder, "toolroll-update.last.json"), join(folder, "worker-adoption.json")];
     expect(fence).toEqual([...threads(state),
       join(home, ".standing-orders"), ...views,
       join(state, "backups"), join(state, "code-map-delivery"), join(state, "codex-sessions"), join(state, "pi-sessions"), join(state, "coding-context"), join(state, "evidence"), join(state, "orders.db"), join(state, "orders.db-wal"),
       // The journal and shared memory by name, there or not.
       join(state, "orders.db-journal"), join(state, "orders.db-shm"),
-      join(state, "repos.json"), join(state, ".toolroll-run"), join(state, ".toolroll-secrets"), join(state, "runner-token"), join(state, "runner-processes"), join(state, "up-login.txt"), ...(process.platform === "darwin" ? [join(state, "lead.token")] : []),
+      join(state, "repos.json"), join(state, ".toolroll-run"), join(state, ".toolroll-secrets"), join(state, "run-hosts"), join(state, "runner-token"), join(state, "runner-processes"), join(state, "up-login.txt"), ...(process.platform === "darwin" ? [join(state, "lead.token")] : []),
+      // The update's control paths: made first and denied by name, so an agent alive across an update can't write them.
+      ...update(state),
     ].sort());
     expect(fence.some(path => worktree.startsWith(path))).toBe(false);
     // A repository in the folder — the build's own, named by its worktree's git metadata, or any other — is work, never fenced.
@@ -264,9 +267,25 @@ describe("the agent fence", () => {
     const shared = join(dir, "repo");
     mkdirSync(join(shared, ".git"), { recursive: true });
     for (const file of ["orders.db", "up-login.txt", "package.json", "deploy.token"]) writeFileSync(join(shared, file), "x");
-    expect(withoutStorage(agentFence({ databaseFile: join(shared, "orders.db"), worktree: null, home }))).toEqual([join(home, ".standing-orders"), ...views, join(shared, "backups"), join(shared, "code-map-delivery"), join(shared, "codex-sessions"), join(shared, "pi-sessions"), join(shared, "coding-context"), ...(process.platform === "darwin" ? [join(shared, "evidence"), join(shared, "lead.token")] : []), join(shared, "deploy.token"), join(shared, "orders.db"), join(shared, "orders.db-journal"), join(shared, "orders.db-shm"), join(shared, "orders.db-wal"), join(shared, ".toolroll-run"), join(shared, ".toolroll-secrets"), join(shared, "runner-processes"), join(shared, "up-login.txt"), ...threads(shared)].sort());
+    expect(withoutStorage(agentFence({ databaseFile: join(shared, "orders.db"), worktree: null, home }))).toEqual([join(home, ".standing-orders"), ...views, join(shared, "backups"), join(shared, "code-map-delivery"), join(shared, "codex-sessions"), join(shared, "pi-sessions"), join(shared, "coding-context"), ...(process.platform === "darwin" ? [join(shared, "evidence"), join(shared, "lead.token")] : []), join(shared, "deploy.token"), join(shared, "orders.db"), join(shared, "orders.db-journal"), join(shared, "orders.db-shm"), join(shared, "orders.db-wal"), join(shared, ".toolroll-run"), join(shared, ".toolroll-secrets"), join(shared, "run-hosts"), join(shared, "runner-processes"), join(shared, "up-login.txt"), ...threads(shared), ...update(shared)].sort());
     // No database file: only ~/.standing-orders, the git views and the operator's Codex home.
     expect(withoutStorage(agentFence({ databaseFile: null, worktree: null, home }))).toEqual([join(home, ".standing-orders"), ...views].sort());
+  });
+
+  test("e6: the update's control paths are made owner-only before any launch and denied by their exact names", () => {
+    const fenced = agentFence({ databaseFile: join(state, "orders.db"), worktree, home });
+    for (const name of ["run-hosts", "staged-upgrades", "toolroll-update.json", "toolroll-update.last.json", "worker-adoption.json"]) expect(fenced).toContain(join(state, name));
+    for (const name of ["run-hosts", "staged-upgrades"]) {
+      const held = lstatSync(join(state, name));
+      expect(held.isDirectory() && !held.isSymbolicLink()).toBe(true);
+      expect(held.mode & 0o777).toBe(0o700);
+    }
+    for (const name of ["toolroll-update.json", "toolroll-update.last.json", "worker-adoption.json"]) {
+      const held = lstatSync(join(state, name));
+      expect(held.isFile() && held.size === 0 && (held.mode & 0o077) === 0).toBe(true);
+    }
+    // A record written by the updater later replaces the placeholder: an empty file reads as no record meanwhile.
+    expect(readFileSync(join(state, "toolroll-update.json"), "utf8")).toBe("");
   });
 
   describe("a build's task boundary", () => {

@@ -320,6 +320,8 @@ export function planDaemon(args: {
   // too; `systemctl --user stop` / `disable --now` (explicit stop) does
   // not trigger a restart. Whether the user manager itself survives logout
   // is linger (`loginctl enable-linger`) — documented, not assumed.
+  // KillMode=process: a stop signals `toolroll up` alone, which stops its own children; a running agent's detached
+  // run host (run-host.ts) keeps running for the next worker to adopt.
   const unitContent = `[Unit]
 Description=toolroll watch — ${repo}
 
@@ -329,6 +331,7 @@ ExecStart=${command.map(systemdEscape).join(" ")}
 WorkingDirectory=${systemdEscape(repo)}
 Restart=always
 RestartSec=15
+KillMode=process
 
 StandardOutput=append:${logPath}
 StandardError=append:${logPath}

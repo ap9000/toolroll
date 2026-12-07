@@ -18,6 +18,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
+import { dirname } from "node:path";
 import { boardRunOf } from "../agent-board.js";
 import { agentRunFingerprint } from "../agents-board.js";
 import { createLiveRooms, KEEP_ALIVE_MS, LiveConnection, liveOrderAfter, type LiveBus, type LiveViewer } from "../live-bus.js";
@@ -38,6 +39,10 @@ import { respond } from "./http.js";
 import { adapterPolicy } from "./route-policy.js";
 import { LIVE_DEVICE_ROOMS, LiveDeviceSink, type LiveDevice, type LiveDeviceRecord } from "../live-device.js";
 import { requestContext } from "./request-context.js";
+import { checkUpdateResponse, type UpdateStatusRead } from "../contracts/engine-api.js";
+import { updateStatus } from "../update-status.js";
+import { PACKAGE_VERSION } from "../version.js";
+import { updateChangeKey } from "./engine-api.js";
 import type { ServerRuntime } from "./runtime.js";
 import type { Who } from "./session.js";
 import { createAgentsLiveRooms, fileMark } from "./agents-live-room.js";
@@ -91,6 +96,8 @@ const WORKSPACE_SETTLE_MS = 1_000;
 const AGENT_LOOK_MS = 1_000;
 /** Agent rooms one stream may hold, within LIVE_ROOMS_PER_PAGE: a terminal's pinned panels, a phone's Running runs. */
 const AGENT_ROOMS_PER_STREAM = 4;
+/** How often an operator's stream re-reads the update status for `update.changed` (a change goes within this). */
+const UPDATE_POLL_MS = 2_000;
 /** A running reply's preview: at most one snapshot every 80 ms; the last one always goes out. */
 const TURN_SETTLE_MS = 80;
 /** A summary room's `change`: the snapshot (`at`, as ever) and every project's Needs-you count (`needsYou`). */
@@ -246,6 +253,48 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   const conns = new Map<string, { connection: LiveConnection; name: string; generation: number; lastPing: number }>();
   const connKey = (sessionHash: string, conn: string): string => `${sessionHash}\u0000${conn}`;
   const pingBudget = new PingBudget();
+
+  // Toolroll's own update (docs/update-experience.md section A): an instance operator's stream hears `update.changed`
+  // carrying the status GET /engine/update reads, once on opening and then whenever what a person sees changes. One read
+  // per poll serves every stream; nothing runs while no operator watches.
+  type UpdateWatcher = { connection: LiveConnection; valid: () => boolean };
+  const updateWatchers = new Set<UpdateWatcher>();
+  let updateTimer: NodeJS.Timeout | null = null;
+  let updateKey: string | null = null;
+  const updateNow = (): UpdateStatusRead | null => {
+    const file = store.databaseFile();
+    if (file === null || file === "" || file === ":memory:") return null;
+    try { return updateStatus({ stateDir: dirname(file), current: runtime.options.updates?.current ?? PACKAGE_VERSION, now: clock() }); } catch { return null; }
+  };
+  const sendUpdate = (watcher: UpdateWatcher, status: UpdateStatusRead): void => {
+    if (watcher.connection.open) watcher.connection.stream.send("update.changed", checkUpdateResponse("updateChanged", { event: "update.changed" as const, status }));
+  };
+  const pollUpdate = (): void => {
+    for (const watcher of [...updateWatchers]) {
+      let valid = false;
+      try { valid = watcher.connection.open && watcher.valid(); } catch { /* a failed proof stops this watch */ }
+      if (!valid) updateWatchers.delete(watcher);
+    }
+    if (updateWatchers.size === 0) { if (updateTimer !== null) clearInterval(updateTimer); updateTimer = null; updateKey = null; return; }
+    const status = updateNow();
+    if (status === null) return;
+    const key = updateChangeKey(status);
+    if (key === updateKey) return;
+    updateKey = key;
+    for (const watcher of updateWatchers) sendUpdate(watcher, status);
+  };
+  const watchUpdate = (connection: LiveConnection, valid: () => boolean): void => {
+    const watcher: UpdateWatcher = { connection, valid };
+    updateWatchers.add(watcher);
+    connection.onEnd(() => { updateWatchers.delete(watcher); });
+    const status = updateNow();
+    if (status !== null) sendUpdate(watcher, status);
+    if (updateTimer === null) {
+      updateKey = status === null ? null : updateChangeKey(status);
+      updateTimer = setInterval(pollUpdate, UPDATE_POLL_MS);
+      updateTimer.unref();
+    }
+  };
 
   const readBrowser = (request: IncomingMessage, who: Who & { via: "cookie" }) => rereadBrowser(runtime, request, who);
   const sameBrowser = (request: IncomingMessage, who: Who & { via: "cookie" }) => () => readBrowser(request, who) !== null;
@@ -508,6 +557,8 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     connection.hello({ incarnation: INCARNATION, tick: KEEP_ALIVE_MS });
     // Each join below adds its room before the next speaks; a chat room alone keeps the stream open too.
     for (const join of joins) if (connection.open) join(connection);
+    // An instance operator's stream also carries the update's status (never a remote terminal's, never anyone else's).
+    if (connection.open && !remoteTerminal && store.isInstanceOperator(who.name)) watchUpdate(connection, () => store.isInstanceOperator(who.name));
     // A page whose only room was refused at its join ends now (`ended`), its keep-alive stopped, not left open.
     if (refusedJoin && connection.rooms === 0) connection.refuse(() => connection.close());
     // Every room has said where it stands (a running reply's first snapshot included): a page handing over from an older

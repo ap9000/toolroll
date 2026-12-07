@@ -24,15 +24,15 @@ function oldFile(): string {
   raw.close(); return file;
 }
 
-test("v200 is update-safe, and a fresh file is created at v200 with the table and no migration", () => {
-  expect(SCHEMA_VERSION).toBe(200);
+test("v200 is update-safe, and a fresh file is created at the current version with the table and no migration", () => {
+  expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(200);
   expect(UPDATE_SAFE_MIGRATIONS).toContain(200);
   expect(updateSafeSchema(199)).toBe(true);
   const steps: string[] = [];
   const store = openStore(join(scratch(), "fresh.db"), { migrationStep: step => steps.push(step) });
   try {
     expect(steps).toEqual([]);
-    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 200 });
+    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
     expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
     expect(providerLimitSamples(store, "claude", "five_hour", new Date(0))).toEqual([]);
   } finally { store.close(); }
@@ -42,7 +42,7 @@ test("v199 migrates to v200 keeping provider_limit, and reopening runs nothing a
   const file = oldFile(), steps: string[] = [];
   const store = openStore(file, { migrationStep: step => steps.push(step) });
   try {
-    expect(steps.at(-1)).toBe("limit-samples");
+    expect(steps).toContain("limit-samples");
     expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
     expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
     expect(store.providerLimits()).toEqual([{ provider: "claude", window: "five_hour", usedPercent: 42, windowMinutes: 300, resetsAt: null, reached: false, plan: "max", observedAt: "2026-12-05T00:00:00.000Z" }]);

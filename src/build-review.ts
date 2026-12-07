@@ -25,11 +25,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_ONE_SHOT_CACHE_ENV } from "./claude-print.js";
-import { nightlyTaskRef, releaseTaskRef, type Run, type Store } from "./store.js";
+import { handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, type Run, type Store } from "./store.js";
 import type { Runner } from "./builder.js";
 import { resolvePhaseAgent } from "./agentconfig.js";
 import { legOf } from "./phase-routing.js";
-import { invokeAgent } from "./invoke.js";
+import { invokeAgent, RunHostHandedOff } from "./invoke.js";
+import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
+import type { ProcessProbe } from "./runner-process.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
@@ -359,8 +361,10 @@ function reviewBrief(
 type ReviewOutcome = { ok: true; findings: BuildFinding[] } | { ok: false; outcome: "failed" | "refused"; reason: string; words: string };
 
 async function runReviewer(store: Store, options: {
-  reviewerRunId: number; sourceRunId: number; taskId: string; provider: string; model: string | null; root: string;
+  reviewerRunId: number; sourceRunId: number; requestId: number; taskId: string; provider: string; model: string | null; root: string;
   runner: string; token: string; clock: () => Date; agent?: Runner; idleTimeoutMs?: number; timeoutMs?: number; maxTurns?: number;
+  shouldHandoff?: () => boolean; hostProbe?: ProcessProbe;
+  adoptRunHost?: { record: RunHostRecord; context: RunAdoptionContext | null };
 }): Promise<ReviewOutcome> {
   const fail = (reason: string, words: string, outcome: "failed" | "refused" = "failed"): ReviewOutcome => ({ ok: false, outcome, reason, words });
   const diffArtifact = store.artifactsFor(options.sourceRunId).find(one => one.kind === "terminal-diff");
@@ -373,11 +377,13 @@ async function runReviewer(store: Store, options: {
   const prepared = prepareReviewDiff(read.content.toString("utf8"), INLINE_DIFF_BYTES);
   const brief = reviewBrief(title, scope, prepared.diff, prepared.cut, prepared.skipped, standingDirections);
   const scratch = mkdtempSync(join(tmpdir(), "toolroll-review-"));
+  let handedOff = false;
   // Keep the worker visibly alive while its reviewer runs.
   const pulse = setInterval(() => { try { runnerHeartbeat(store, options.runner, options.token, options.clock()); } catch { /* the next pass settles it */ } }, 60_000);
   pulse.unref?.();
   try {
     writeFileSync(join(scratch, REVIEW_PATCH_NAME), read.content, { mode: 0o600 });
+    const reviewerRun = store.getRun(options.reviewerRunId);
     const invoked = await invokeAgent(store, options.reviewerRunId, { provider: options.provider as never, model: options.model }, {
       phase: "review", brief, maxTurns: options.maxTurns ?? CLAUDE_LIMITS.maxTurns,
       permissionMode: "plan", skipPermissions: false, resumeSession: null,
@@ -385,6 +391,27 @@ async function runReviewer(store: Store, options: {
       cwd: scratch, idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       ...(options.provider === "claude" ? { env: { ...CLAUDE_ONE_SHOT_CACHE_ENV } } : {}),
       omitEnv: [...TELEGRAM_TOKEN_ENVS], clock: options.clock, ...(options.agent === undefined ? {} : { runner: options.agent }),
+      ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+      ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),
+      ...(options.adoptRunHost === undefined ? {} : { adoptHost: options.adoptRunHost }),
+      adoptionContext: {
+        runId: options.reviewerRunId,
+        role: "reviewer",
+        taskId: options.taskId,
+        taskRef: reviewerRun?.taskRef ?? 0,
+        leaseId: reviewerRun?.leaseId ?? "",
+        runner: options.runner,
+        provider: options.provider,
+        model: options.model,
+        branch: null,
+        worktree: null,
+        baseRevision: null,
+        reviewer: {
+          requestId: options.requestId,
+          sourceRunId: options.sourceRunId,
+          evidenceRoot: options.root,
+        },
+      },
     });
     if (invoked.kind === "refused") return fail(invoked.reason, invoked.diagnostic ?? `the reviewer could not start (${invoked.reason})`, "refused");
     const result = invoked.outcome;
@@ -395,10 +422,14 @@ async function runReviewer(store: Store, options: {
     const parsed = parseBuildFindings(result.finalMessage);
     return parsed.ok ? parsed : fail("malformed", `the reviewer's reply was unusable (${parsed.problem})`);
   } catch (error) {
+    if (error instanceof RunHostHandedOff) {
+      handedOff = true;
+      throw error;
+    }
     return fail("error", `the reviewer failed (${error instanceof Error ? error.message.slice(0, 200) : "unknown error"})`);
   } finally {
     clearInterval(pulse);
-    rmSync(scratch, { recursive: true, force: true });
+    if (!handedOff) rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -416,6 +447,8 @@ export type BuildReviewOptions = {
   watchIncarnation?: string;
   agent?: Runner;
   shouldStop?: () => boolean;
+  shouldHandoff?: () => boolean;
+  hostProbe?: ProcessProbe;
   idleTimeoutMs?: number;
   timeoutMs?: number;
   maxTurns?: number;
@@ -514,15 +547,21 @@ async function runAdmittedReview(
   const { clock } = options;
   try {
     const reviewed = await runReviewer(store, {
-      reviewerRunId: admitted.reviewerRunId, sourceRunId: request.run, taskId: request.taskId,
+      reviewerRunId: admitted.reviewerRunId, sourceRunId: request.run, requestId: request.id, taskId: request.taskId,
       provider: admitted.spec.provider, model: admitted.spec.model,
       root: options.root, runner: options.runner, token: options.token, clock,
       ...(options.agent === undefined ? {} : { agent: options.agent }),
+      ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+      ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),
       ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       ...(options.maxTurns === undefined ? {} : { maxTurns: options.maxTurns }),
     });
     if (!reviewed.ok) {
+      if (options.shouldStop?.() === true && store.applicableStopFor(admitted.reviewerRunId) === null) {
+        handBackServiceStoppedReview(store, admitted.reviewerRunId, request.id, request.run, clock());
+        return { run: request.run, outcome: "not-reviewed", detail: "Toolroll stopped during review; it will rerun after restart" };
+      }
       store.transact(() => {
         store.finishRun(admitted.reviewerRunId, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
         settle(store, request.run, "not-reviewed", { reason: reviewed.words }, clock());
@@ -550,6 +589,79 @@ async function runAdmittedReview(
       ? { run: request.run, outcome: "reviewed", detail }
       : { run: request.run, outcome: "sent-back", detail: `${counted}; sent back as ${settled.sentBackAs}` };
   } catch (error) {
+    if (error instanceof RunHostHandedOff) {
+      return { run: request.run, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };
+    }
+    return settleUnexpectedError(store, request, clock, error);
+  }
+}
+
+/** Adopt an already-running (or exited) detached reviewer run host after a worker restart and settle its findings. */
+export async function adoptReviewHost(
+  store: Store,
+  adopt: { record: RunHostRecord; context: RunAdoptionContext | null },
+  options: Omit<BuildReviewOptions, "repos">,
+): Promise<BuildReviewReport | null> {
+  const rev = adopt.context?.reviewer;
+  if (rev === undefined) return null;
+  const run = store.getRun(adopt.record.runId);
+  if (run === null || run.outcome !== null || run.role !== "reviewer") return null;
+  const repo = store.lookupRef(adopt.record.taskId)?.repo ?? "";
+  const request: OpenReviewRequest = {
+    id: rev.requestId,
+    run: rev.sourceRunId,
+    requestedBy: AUTOMATIC_REVIEWER,
+    basis: "mode",
+    origin: "automatic",
+    modeDigest: null,
+    requestedAt: run.startedAt,
+    taskRef: run.taskRef,
+    taskId: adopt.record.taskId,
+    repo: repo || null,
+  };
+  const { clock } = options;
+  try {
+    const reviewed = await runReviewer(store, {
+      reviewerRunId: run.id,
+      sourceRunId: rev.sourceRunId,
+      requestId: rev.requestId,
+      taskId: adopt.record.taskId,
+      provider: run.provider,
+      model: run.model,
+      root: rev.evidenceRoot ?? options.root,
+      runner: options.runner,
+      token: options.token,
+      clock,
+      ...(options.agent === undefined ? {} : { agent: options.agent }),
+      ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+      ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),
+      adoptRunHost: adopt,
+    });
+    if (!reviewed.ok) {
+      store.transact(() => {
+        store.finishRun(run.id, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
+        settle(store, rev.sourceRunId, "not-reviewed", { reason: reviewed.words }, clock());
+      });
+      return { run: rev.sourceRunId, outcome: "not-reviewed", detail: reviewed.words };
+    }
+    const high = reviewed.findings.filter(one => one.severity === "HIGH");
+    const findings = reviewed.findings;
+    const settled = store.transact(() => {
+      store.finishRun(run.id, { outcome: "no-change", reason: "reviewed", now: clock() });
+      const sent = high.length > 0 && mayResend(store, adopt.record.taskId) ? sendBack(store, rev.evidenceRoot ?? options.root, rev.sourceRunId, adopt.record.taskId, repo, high, clock()) : null;
+      const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
+      settle(store, rev.sourceRunId, "reviewed", { findings, sentBackAs: sent?.ok ? sent.id : null, ...(problem === null ? {} : { reason: problem }) }, clock());
+      recordReviewFindings(store, { run: rev.sourceRunId, taskId: adopt.record.taskId, sentBackAs: sent?.ok ? sent.id : null, high }, clock());
+      return { sentBackAs: sent?.ok ? sent.id : null, problem };
+    });
+    const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
+    return settled.sentBackAs === null
+      ? { run: rev.sourceRunId, outcome: "reviewed", detail: settled.problem === null ? counted : `${counted}; ${settled.problem}` }
+      : { run: rev.sourceRunId, outcome: "sent-back", detail: `${counted}; sent back as ${settled.sentBackAs}` };
+  } catch (error) {
+    if (error instanceof RunHostHandedOff) {
+      return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };
+    }
     return settleUnexpectedError(store, request, clock, error);
   }
 }

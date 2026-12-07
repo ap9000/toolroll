@@ -32,8 +32,10 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
-import { clearWords, durableJson, LINGERING_LIMIT_MS, lingeringRun, lingeringWords, settleLeftoverRecords, sqliteLock, lockHeld, stoppedWaitingWords, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
-import { activeUpdateWork, freezeUpdateGate, installUpdateGate, removeUpdateGate, updateAdmissionPaused, updateGateOwned } from "./update-gate.js";
+import { adoptionCoversRepos, durableJson, isSqliteBusy, readWorkerAdoptionMarker, retrySqliteBusy, retrySqliteBusyAsync, settleLeftoverRecords, settleProcesslessUpdateClaims, sqliteLock, lockHeld, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
+import { activeUpdateWork } from "./update-gate.js";
+import { distSupportsAdopt, inspectRunHost, listRunHostRecords, liveRunHostPids, liveRunHostRuntimes, pruneClosedRunHostRecords, removeRunHostRecord, writeRunHostStop } from "./run-host.js";
+import { handBackRunForSwitch, Store, updateSafeSchema } from "./store.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
 import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
@@ -42,7 +44,6 @@ import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitFlag } from "./laptop-serv
 import { processGone, readRunnerProcessRecord, realProcessProbe, recordStandsFor, RUNNER_PROCESS_DIR, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
 import type { Runner } from "./runner.js";
 import { NAME, withoutLeadTokenEnv } from "./names.js";
-import { updateSafeSchema } from "./store.js";
 import { isNewer, REGISTRY } from "./releases.js";
 import { markNeverIndex } from "./never-index.js";
 import { protectTree } from "./trust-repair.js";
@@ -66,10 +67,12 @@ export const UPDATE_STEPS = RUNTIME_UPDATE_STEPS;
 export type UpdateStep = typeof UPDATE_STEPS[number];
 export type RuntimePhase = typeof RUNTIME_PHASES[number];
 export const STEP_WORDS: Record<UpdateStep, string> = {
-  verifying: "Verify the package", draining: "Let running work finish", "backing-up": "Stop and back up",
+  verifying: "Verify the package", "backing-up": "Stop worker and back up",
   rehearsing: "Rehearse the migration", switching: "Switch to the new version", restarting: "Restart", health: "Health check",
 };
 export type When = "now" | "when-idle" | "at";
+/** Default expected restart time (seconds) when no completed update timings exist yet. */
+export const DEFAULT_RESTART_SECONDS = 60;
 export type RuntimeRef = { version: string; dist: string };
 /** How many release-* runtimes stay on disk: the running one and the one before it. */
 export const KEEP_RUNTIMES = 2;
@@ -103,8 +106,11 @@ export type UpdateSystem = {
   /** npm's own Sigstore verifier: the bundle's certificate chains to Sigstore, its signature is in the transparency
    * log, and the certificate names exactly this identity. */
   sigstore: (bundle: unknown, identity: { issuer: string; identity: string }) => Promise<void>;
-  /** The processes the service runs now. */
-  servicePids: (unit: string) => Promise<number[]>;
+  /** The processes the service runs now. `keep`: live detached run hosts this update hands over (their pids, by
+   * recorded identity): each, and every process under it, is left out, so the stop never waits on a running agent. */
+  servicePids: (unit: string, keep?: ReadonlySet<number>) => Promise<number[]>;
+  /** Every process under `pid` (pgrep -P, bounded), for leaving a kept run host's whole tree out of a recorded list. */
+  descendants?: (pid: number) => Promise<number[]>;
   /** Whether launchd has the service loaded now. */
   serviceLoaded: (unit: string) => Promise<boolean>;
   /** Unload the service; resolves once launchd no longer has it. */
@@ -116,6 +122,10 @@ export type UpdateSystem = {
   healthTimeoutMs?: number;
   /** How long stopped service processes may take to exit. */
   exitTimeoutMs?: number;
+  /** Grace age before a claimed-but-unstarted run is released during startup/backup (default PROCESSLESS_CLAIM_GRACE_MS). */
+  processlessGraceMs?: number;
+  /** Optional process probe seam for live run-host inspection (tests). */
+  hostProbe?: ProcessProbe;
   /** Bytes free for this user in the folder `dir` is on. */
   freeBytes?: (dir: string) => number;
   /** Fault injection for state-machine tests, never selectable by a flag. `kept-aside`: the live database was just
@@ -131,6 +141,8 @@ const journalFile = (stateDir: string) => join(stateDir, "toolroll-update.json")
 /** The last completed update, kept apart from the journal: what `--rollback` returns from. */
 const lastUpdateFile = (stateDir: string) => join(stateDir, "toolroll-update.last.json");
 const cancelFile = (j: RuntimeUpdateJournal) => join(j.stageDir, "cancel-request.json");
+/** A person asked for Update now while the update was scheduled or waiting for idle (the updater holds the journal). */
+const escalateFile = (j: RuntimeUpdateJournal) => join(j.stageDir, "escalate-request.json");
 /** An updater on its way to this update before it holds the lock: the console's job once launched (launchd may not
  * have started it yet), or a resume about to drive it. */
 const startingFile = (j: RuntimeUpdateJournal) => join(j.stageDir, "updater-starting.json");
@@ -153,8 +165,12 @@ const quote = (s: string) => '"' + s.replaceAll('"', '""') + '"';
 const codingFile = (databaseFile: string) => `${databaseFile}.coding.sqlite`;
 class Refusal extends Error {}
 
+/** A saved record there: an empty file is the placeholder the agent fence makes before any launch (agent-fence.ts),
+ * not a record. */
+const hasRecord = (file: string): boolean => { try { const stat = lstatSync(file); return !stat.isFile() || stat.size > 0; } catch { return false; } };
+
 export function readRuntimeUpdate(stateDir: string, file = journalFile(stateDir)): RuntimeUpdateJournal | null {
-  if (!existsSync(file)) return null;
+  if (!hasRecord(file)) return null;
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink()) throw Error("The saved update record is not a regular file. Nothing was changed.");
   const read = readRuntimeUpdateJournal(JSON.parse(readFileSync(file, "utf8")));
@@ -167,7 +183,7 @@ export function readRuntimeUpdate(stateDir: string, file = journalFile(stateDir)
 
 /** The update `--rollback` returns from: the last one that completed, whatever was attempted since. */
 export function lastCompletedUpdate(stateDir: string): RuntimeUpdateJournal | null {
-  const kept = existsSync(lastUpdateFile(stateDir)) ? readRuntimeUpdate(stateDir, lastUpdateFile(stateDir)) : readRuntimeUpdate(stateDir);
+  const kept = hasRecord(lastUpdateFile(stateDir)) ? readRuntimeUpdate(stateDir, lastUpdateFile(stateDir)) : readRuntimeUpdate(stateDir);
   return kept?.kind === "update" && kept.phase === "complete" ? kept : null;
 }
 
@@ -177,7 +193,7 @@ export function lastCompletedUpdate(stateDir: string): RuntimeUpdateJournal | nu
 function keepCompletedUpdate(stateDir: string): void {
   const saved = readRuntimeUpdate(stateDir);
   if (saved?.kind !== "update" || saved.phase !== "complete") return;
-  const kept = existsSync(lastUpdateFile(stateDir)) ? readRuntimeUpdate(stateDir, lastUpdateFile(stateDir)) : null;
+  const kept = hasRecord(lastUpdateFile(stateDir)) ? readRuntimeUpdate(stateDir, lastUpdateFile(stateDir)) : null;
   if (kept && (kept.finishedAt ?? "") >= (saved.finishedAt ?? "")) return;
   durableJson(lastUpdateFile(stateDir), saved);
 }
@@ -201,9 +217,11 @@ function ledger(databaseFile: string, now: Date, actor: string, action: string, 
   if (!existsSync(databaseFile)) throw Error("The database is not in place.");
   const db = new (sqlite().DatabaseSync)(databaseFile);
   try {
-    db.exec("PRAGMA busy_timeout=5000");
-    db.prepare("INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source,detail) VALUES (?,?,NULL,NULL,NULL,?,?,'policy',?)")
-      .run(now.toISOString(), actor, action, outcome, detail.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300));
+    db.exec("PRAGMA busy_timeout=250");
+    retrySqliteBusy(() => {
+      db.prepare("INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source,detail) VALUES (?,?,NULL,NULL,NULL,?,?,'policy',?)")
+        .run(now.toISOString(), actor, action, outcome, detail.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300));
+    }, { attempts: 5, baseMs: 50 });
   } finally { db.close(); }
 }
 
@@ -515,9 +533,12 @@ function moveBack(moved: readonly { from: string; to: string }[]): void {
 
 /** Every process under `pid`, level by level (`pgrep -P`), bounded: the service's tree is controller -> `up` -> its
  * role children, and the one that owns the coding catalog is a grandchild. Only its direct children were recorded once,
- * so a console that didn't release its record read as "not one this update stopped" and every update refused. */
+ * so a console that didn't release its record read as "not one this update stopped" and every update refused.
+ * `exclude`: live run hosts an update hands over. A detached host keeps the worker as its parent until the worker
+ * exits, so without this its pid and its agent's would be recorded as the service's and the stop would wait on them;
+ * each excluded pid is skipped and nothing under it is walked. */
 export async function descendantsOf(pid: number, supervise: (file: string, args: readonly string[]) => Promise<{ code: number | null; stdout: string }>,
-  limits: { depth: number; count: number } = { depth: 6, count: 256 }): Promise<number[]> {
+  limits: { depth: number; count: number } = { depth: 6, count: 256 }, exclude: ReadonlySet<number> = new Set()): Promise<number[]> {
   const found: number[] = [];
   let level = [pid];
   for (let depth = 0; depth < limits.depth && level.length > 0 && found.length < limits.count; depth++) {
@@ -526,12 +547,21 @@ export async function descendantsOf(pid: number, supervise: (file: string, args:
       const children = await supervise("pgrep", ["-P", String(parent)]);
       if (children.code !== 0) continue;
       for (const one of children.stdout.trim().split(/\s+/).map(Number)) {
+        if (exclude.has(one)) continue;
         if (Number.isSafeInteger(one) && one > 1 && one !== pid && !found.includes(one) && found.length < limits.count) { found.push(one); next.push(one); }
       }
     }
     level = next;
   }
   return found;
+}
+
+/** The service's processes from its main pid: it and every process under it, less each kept run host's whole tree (an
+ * update hands those over). launchd's and systemd's servicePids both answer this, from the pid each reports. */
+export async function serviceTreePids(pid: number, supervise: (file: string, args: readonly string[]) => Promise<{ code: number | null; stdout: string }>,
+  keep: ReadonlySet<number> = new Set()): Promise<number[]> {
+  if (keep.has(pid)) return [];
+  return [pid, ...await descendantsOf(pid, supervise, undefined, keep)];
 }
 
 // ---- the service: stop, and see it gone -------------------------------------
@@ -549,7 +579,13 @@ const loadedWatches = (j: RuntimeUpdateJournal, watches: readonly string[]) => w
  * a file they write be replaced. */
 async function stopServices(j: RuntimeUpdateJournal, system: UpdateSystem, main: string | null, watches: readonly string[]): Promise<void> {
   if (!main && watches.length === 0) return;
-  const pidsOf = async (unit: string, earlier: number[]) => [...new Set([...earlier, ...await system.servicePids(unit)])];
+  // Handing live runs over: each live run host (proved by its recorded pid, start time and protocol) and every process
+  // under it stays out of what the stop waits on. Everything else under the service is still waited on.
+  const kept = j.handoff === true ? await keptRunHostTrees(j, system) : new Set<number>();
+  // The updater itself may run under the service (an update started from the console, /engine/update): it never
+  // waits for its own exit.
+  kept.add(process.pid);
+  const pidsOf = async (unit: string, earlier: number[]) => [...new Set([...earlier.filter(pid => !kept.has(pid)), ...await system.servicePids(unit, kept)])].filter(pid => !kept.has(pid));
   if (main) j.service = { unit: main, pids: await pidsOf(main, j.service?.unit === main ? j.service.pids : []) };
   const watching: { unit: string; pids: number[]; loaded: boolean }[] = [];
   for (const unit of watches) {
@@ -561,7 +597,7 @@ async function stopServices(j: RuntimeUpdateJournal, system: UpdateSystem, main:
   if (watching.length > 0) j.watches = watching;
   save(j, null, j.detail, system.now());
   for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.stopService(unit);
-  const pids = [...(main ? j.service!.pids : []), ...watching.flatMap(w => w.pids)];
+  const pids = [...(main ? j.service!.pids : []), ...watching.flatMap(w => w.pids)].filter(pid => !kept.has(pid));
   const deadline = system.now().getTime() + (system.exitTimeoutMs ?? 60_000);
   for (;;) {
     const alive = pids.filter(pid => system.processAlive(pid));
@@ -636,7 +672,7 @@ async function switchRuntime(j: RuntimeUpdateJournal, system: UpdateSystem): Pro
     await stopServices(j, system, main, watches);
     refuseWhileWatching(j, system, true);
     assertRestorable(j, j.restoreFrom, system);
-    restoreDatabase(j, j.restoreFrom); gate(j);
+    restoreDatabase(j, j.restoreFrom);
     j.switched.databaseRestored = true; save(j, "switching", j.detail, system.now());
   }
   for (const one of [j.switched.unit, ...j.switched.watches ?? []]) if (one) writeFileDurably(one.path, pointUnitAt(readFileSync(one.saved, "utf8"), j.from.dist, j.to.dist), 0o644);
@@ -656,19 +692,13 @@ function revertSwitch(j: RuntimeUpdateJournal): string[] {
   return stuck;
 }
 
-function gate(j: RuntimeUpdateJournal): void {
-  const db = new (sqlite().DatabaseSync)(j.databaseFile);
-  try { db.exec("PRAGMA busy_timeout=5000"); installUpdateGate(db, j.id); freezeUpdateGate(db, j.id); } finally { db.close(); }
-}
-/** Lift this run's admission pause, in the database and the coding catalog. A restored database has no pause of
- * its own (its backup dropped it), so the catalog's is lifted on its own. */
-function ungate(j: RuntimeUpdateJournal): void {
-  const db = new (sqlite().DatabaseSync)(j.databaseFile);
-  try { db.exec("PRAGMA busy_timeout=5000"); if (updateGateOwned(db, j.id)) removeUpdateGate(db, j.id); else { removeCodingUpdateGate(db, j.id); removeTerminalUpdateGate(db, j.id); } } finally { db.close(); }
-}
 function ungateCoding(j: RuntimeUpdateJournal): void {
   const db = new (sqlite().DatabaseSync)(j.databaseFile);
-  try { db.exec("PRAGMA busy_timeout=5000"); removeCodingUpdateGate(db, j.id); removeTerminalUpdateGate(db, j.id); } finally { db.close(); }
+  try {
+    db.exec("PRAGMA busy_timeout=250");
+    retrySqliteBusy(() => removeCodingUpdateGate(db, j.id), { attempts: 5, baseMs: 50 });
+    retrySqliteBusy(() => removeTerminalUpdateGate(db, j.id), { attempts: 5, baseMs: 50 });
+  } finally { db.close(); }
 }
 
 /** A foreground `toolroll up` holds a live watch lease; the runtime or database under it must not be replaced.
@@ -716,16 +746,17 @@ function assertNoneActive(stateDir: string): void {
   if (existing && !runtimeUpdateTerminal(existing.phase)) throw new Refusal(`An update to ${existing.to.version} is already ${existing.phase === "scheduled" ? "scheduled" : "under way"} (${existing.detail}) Cancel it with toolroll update --cancel, or resume it with toolroll update --resume.`);
 }
 
-/** Record an update without running it: the console's job resumes exactly this journal id. */
+/** Record an update without running it: the console's job resumes exactly this journal id.
+ * Work is NEVER paused for an update (c2-no-pause): no admission triggers are installed. */
 export function prepareRuntimeUpdate(o: StartOptions, now: Date): RuntimeUpdateJournal | { refused: string } {
   if (!/^\d+\.\d+\.\d+$/.test(o.version)) return { refused: `${o.version} is not a release version (x.y.z).` };
   if (!o.allowDowngrade && !isNewer(o.version, o.current.version) && !(o.realign === true && o.version === o.current.version)) return { refused: `Toolroll ${o.version} is not newer than ${o.current.version}. To go back to an older release, run toolroll update --version ${o.version} --allow-downgrade.` };
-  // Nothing set up here: refused before anything is staged or drained, and no database is made to update.
+  // Nothing set up here: refused before anything is staged, and no database is made to update.
   if (!existsSync(o.databaseFile)) return { refused: `Toolroll isn't set up on this computer yet (there's no database at ${o.databaseFile}), so there's nothing to update. Nothing was changed. To get the newest command, run npm install -g toolroll@latest.` };
   try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
   const at = o.when === "at" ? nextAt(o.at ?? "03:00", now).toISOString() : null;
   const j = newJournal("update", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: o.current, to: { version: o.version, dist: "" }, when: o.when, at, actor: o.actor }, now);
-  save(j, "scheduled", at ? `Scheduled for ${at}.` : "Starting.", now);
+  save(j, "scheduled", at ? `Scheduled for ${at}.` : o.when === "when-idle" ? "Waiting for running work to finish before starting. New work stays open." : "Starting update. Running agents will carry over.", now);
   if (at) ledger(j.databaseFile, now, j.actor, "toolroll update scheduled", "scheduled", `${j.from.version} → ${j.to.version} at ${at}`);
   return j;
 }
@@ -740,14 +771,21 @@ export async function startRuntimeUpdate(o: StartOptions, system: UpdateSystem):
 
 /** Return to the runtime and database backup an update replaced. */
 export async function startRuntimeRollback(o: { stateDir: string; databaseFile: string; current: RuntimeRef; actor: string; when: When }, system: UpdateSystem): Promise<UpdateOutcome> {
+  const j = prepareRuntimeRollback(o, system.now());
+  if ("refused" in j) return { ok: false, phase: "refused", message: j.refused, journal: null };
+  return driveRuntimeUpdate(j, system);
+}
+
+/** Record a rollback without running it (the console's job resumes exactly this journal id, as for an update). */
+export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When }, now: Date): RuntimeUpdateJournal | { refused: string } {
   let last: RuntimeUpdateJournal | null;
-  try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); last = lastCompletedUpdate(o.stateDir); } catch (error) { return { ok: false, phase: "refused", message: (error as Error).message, journal: null }; }
-  if (!last || !last.backupPath || !last.backupHash) return { ok: false, phase: "refused", message: "There is no completed update to roll back.", journal: null };
-  if (!existsSync(join(last.from.dist, "bin.js")) || !existsSync(last.backupPath) || (last.codingBackupPath && !existsSync(last.codingBackupPath))) return { ok: false, phase: "refused", message: `The previous runtime (${last.from.version}) or its backup is no longer on this machine. Nothing was changed.`, journal: null };
-  const now = system.now();
+  try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); last = lastCompletedUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
+  if (!last || !last.backupPath || !last.backupHash) return { refused: "There is no completed update to roll back." };
+  if (!existsSync(join(last.from.dist, "bin.js")) || !existsSync(last.backupPath) || (last.codingBackupPath && !existsSync(last.codingBackupPath))) return { refused: `The previous runtime (${last.from.version}) or its backup is no longer on this machine. Nothing was changed.` };
   const j = newJournal("rollback", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: last.to, to: last.from, when: o.when, at: null, actor: o.actor }, now);
   j.restoreFrom = { path: last.backupPath, hash: last.backupHash, updateId: last.id, ...(last.codingBackupPath && last.codingBackupHash ? { codingPath: last.codingBackupPath, codingHash: last.codingBackupHash } : {}) };
-  return driveRuntimeUpdate(j, system);
+  save(j, "scheduled", `Rolling back to ${j.to.version}.`, now);
+  return j;
 }
 
 /** Continue a saved update after a crash, where it left off. With `id` (the console's job), only that update:
@@ -763,21 +801,24 @@ export async function resumeRuntimeUpdate(stateDir: string, system: UpdateSystem
 /** A prepared update whose job could not start. */
 export function abandonRuntimeUpdate(stateDir: string, id: string, why: string, now: Date): void {
   const j = readRuntimeUpdate(stateDir);
-  if (j?.id === id && j.phase === "scheduled") save(j, "refused", why, now);
+  if (j?.id === id && j.phase === "scheduled") {
+    delete j.activation;
+    delete j.handoff;
+    save(j, "refused", why, now);
+  }
 }
 
-const CANCELLABLE: readonly RuntimePhase[] = ["scheduled", "verifying", "draining"];
+const CANCELLABLE: readonly RuntimePhase[] = ["scheduled", "verifying", "waiting-for-idle"];
 /** `locked`: a test's seam, called once the updater's lock is held and before the journal is read again. */
 export function requestRuntimeUpdateCancel(stateDir: string, now = new Date(), seams: { locked?: () => void } = {}): string {
   const j = readRuntimeUpdate(stateDir);
   if (!j || runtimeUpdateTerminal(j.phase)) return "No update is in progress.";
   const tooLate = (at: RuntimeUpdateJournal) => `The update to ${at.to.version} is past the point it can be cancelled (${at.phase}); it will finish or restore on its own.`;
   if (!CANCELLABLE.some(phase => phase === j.phase)) return tooLate(j);
-  // No updater is running to see the request: cancel here, so the admission pause does not outlive it.
   const lock = sqliteLock(join(j.stageDir, "worker.sqlite"));
   if (!lock) {
     durableJson(cancelFile(j), { id: j.id, action: "cancel" });
-    return `Cancelling the update to ${j.to.version}. Nothing is switched; new work resumes.`;
+    return `Cancelling the update to ${j.to.version}. Nothing is switched.`;
   }
   try {
     seams.locked?.();
@@ -787,15 +828,32 @@ export function requestRuntimeUpdateCancel(stateDir: string, now = new Date(), s
     if (held.id !== j.id) return "A different update was saved while cancelling. Nothing was cancelled.";
     if (!CANCELLABLE.some(phase => phase === held.phase)) return tooLate(held);
     durableJson(cancelFile(held), { id: held.id, action: "cancel" });
-    try { ungate(held); } catch { /* no pause yet */ }
+    delete held.activation;
+    delete held.handoff;
     if (held.kind === "update") rmSync(join(held.stageDir, "runtime"), { recursive: true, force: true });
     const noun = held.kind === "update" ? "update" : "rollback";
-    save(held, "cancelled", `The ${noun} to ${held.to.version} was cancelled. Nothing changed; new work resumed.`, now);
+    save(held, "cancelled", `The ${noun} to ${held.to.version} was cancelled. Nothing changed.`, now);
     try { ledger(held.databaseFile, now, held.actor, `toolroll ${noun} cancelled`, "cancelled", `${held.from.version} → ${held.to.version}`); } catch { /* the journal still says what happened */ }
-    return `Cancelled the ${noun} to ${held.to.version}. Nothing was switched; new work resumes.`;
+    return `Cancelled the ${noun} to ${held.to.version}. Nothing was switched.`;
   } finally { lock.close(); }
 }
 const cancelRequested = (j: RuntimeUpdateJournal) => existsSync(cancelFile(j));
+const escalateRequested = (j: RuntimeUpdateJournal) => existsSync(escalateFile(j));
+/** Phases where Update now still applies: before anything is stopped, for an update that waits (when-idle or at). */
+const ESCALATABLE: readonly RuntimePhase[] = ["scheduled", "verifying", "waiting-for-idle"];
+export const runtimeUpdateEscalatable = (j: RuntimeUpdateJournal | null): boolean =>
+  j !== null && j.when !== "now" && j.escalated !== true && !existsSync(escalateFile(j)) && ESCALATABLE.some(phase => phase === j.phase);
+
+/** Update now, for an update that is scheduled or waiting for idle: it stops waiting and takes the same adopt-and-switch
+ * path at once. Asked through a file the updater reads between waits (it holds the journal); refused once past it. */
+export function requestRuntimeUpdateNow(stateDir: string, now = new Date()): { ok: boolean; message: string } {
+  const j = readRuntimeUpdate(stateDir);
+  if (!j || runtimeUpdateTerminal(j.phase)) return { ok: false, message: "No update is in progress." };
+  if (j.when === "now" || j.escalated === true || existsSync(escalateFile(j))) return { ok: true, message: `The update to ${j.to.version} is already starting now.` };
+  if (!ESCALATABLE.some(phase => phase === j.phase)) return { ok: false, message: `The update to ${j.to.version} is already under way (${j.phase}); it will finish or restore on its own.` };
+  durableJson(escalateFile(j), { id: j.id, action: "now", at: now.toISOString() });
+  return { ok: true, message: `Updating to ${j.to.version} now. Running agents will continue.` };
+}
 
 async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<UpdateOutcome> {
   const lock = sqliteLock(join(j.stageDir, "worker.sqlite"), 1000);
@@ -823,29 +881,62 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
     if (j.phase === "scheduled" && j.at) {
       while (system.now() < new Date(j.at)) {
         if (cancelRequested(j)) return finish(true, "cancelled", `The ${noun} to ${j.to.version} was cancelled before it started. Nothing changed.`, `toolroll ${noun} cancelled`, "cancelled", verb);
-        await system.sleep(Math.min(60_000, new Date(j.at).getTime() - system.now().getTime()));
+        if (escalateRequested(j)) { j.escalated = true; save(j, null, `Updating to ${j.to.version} now.`, system.now()); break; }
+        await system.sleep(Math.min(5_000, new Date(j.at).getTime() - system.now().getTime()));
       }
     }
     // Resumed past the switch: the only question left is whether the new runtime is healthy.
-    const resumedAt = at(j.phase);
+    // Waiting for idle comes after the verified download (not a step): a resumed wait keeps the staged runtime.
+    const resumedAt = j.phase === "waiting-for-idle" ? at("verifying") + 0.5 : at(j.phase);
     if (j.phase === "rolling-back" || j.phase === "needs-attention") return await restore(j, system, finish, verb, j.error ?? "An earlier attempt stopped.");
     if (resumedAt < at("switching")) {
+      if (cancelRequested(j)) return finish(true, "cancelled", `The ${noun} to ${j.to.version} was cancelled. Nothing changed.`, `toolroll ${noun} cancelled`, "cancelled", verb);
       if (resumedAt <= at("verifying")) {
         step("verifying", j.kind === "update" ? `Downloading and verifying Toolroll ${j.to.version}.` : `Checking the previous runtime (${j.to.version}) and its backup.`);
         if (j.kind === "update") await verify(j, system);
         else if (fileHash(j.restoreFrom!.path) !== j.restoreFrom!.hash || (j.restoreFrom!.codingPath && fileHash(j.restoreFrom!.codingPath) !== j.restoreFrom!.codingHash)) throw new Refusal("The update's backup changed since it was made. Nothing was changed.");
+        if (cancelRequested(j)) {
+          if (j.kind === "update") rmSync(join(j.stageDir, "runtime"), { recursive: true, force: true });
+          return finish(true, "cancelled", `The ${noun} to ${j.to.version} was cancelled. Nothing changed.`, `toolroll ${noun} cancelled`, "cancelled", verb);
+        }
+      }
+      // --when-idle: its own waiting-for-idle phase, never pausing admission (c8-no-drain); Update now ends the wait.
+      if (j.when === "when-idle" && resumedAt < at("backing-up")) {
+        await waitForIdle(j, system);
+        if (cancelRequested(j)) {
+          if (j.kind === "update") rmSync(join(j.stageDir, "runtime"), { recursive: true, force: true });
+          return finish(true, "cancelled", `The ${noun} to ${j.to.version} was cancelled. Nothing changed.`, `toolroll ${noun} cancelled`, "cancelled", verb);
+        }
       }
       const { unit, watches } = switchable(j, system);
       if (!unit && watches.length === 0) refuseWhileWatching(j, system);
-      if (resumedAt <= at("draining")) {
-        step("draining", j.when === "now" ? "Checking that no work is running, then pausing new work." : "Pausing new work and letting running work finish. Nothing is being cancelled.");
-        await drain(j, system);
-        if (cancelRequested(j)) { ungate(j); return finish(true, "cancelled", `The ${noun} to ${j.to.version} was cancelled. Nothing changed; new work resumed.`, `toolroll ${noun} cancelled`, "cancelled", verb); }
+      // Target capability check (Milestone 8 / c7-rollback): if switching to a runtime that cannot adopt live run hosts
+      // (a rollback or downgrade to an older release), stop live hosts at a safe point with work kept before switching.
+      const targetAdopts = distSupportsAdopt(j.to.dist);
+      if (!targetAdopts) {
+        j.handoff = false;
+        await stopLiveRunHostsForSwitch(j, system, `Stopping before switching to ${j.to.version} (no live-host adoption)`);
+      } else {
+        j.handoff = true;
       }
-      // The service stops before the backup, so nothing it writes afterwards can be lost by a restore.
-      step("backing-up", unit || watches.length > 0 ? "Stopping the background service, then backing up the database." : "Backing up the database.");
+      j.timing = { ...(j.timing ?? {}), stopStartedAt: j.timing?.stopStartedAt ?? system.now().toISOString() };
+      step("backing-up", unit || watches.length > 0
+        ? (targetAdopts ? "Stopping the worker (running agents stay alive), then taking the database snapshot." : "Stopping running work safely and the worker, then taking the database snapshot.")
+        : "Taking the database snapshot.");
       await stopServices(j, system, unit, watches);
+      // The old worker is gone now: only a heartbeat or adoption record after this moment is the new worker's.
+      j.timing = { ...(j.timing ?? {}), stoppedAt: system.now().toISOString() };
+      save(j, null, j.detail, system.now());
       refuseWhileWatching(j, system);
+      // c3-never-stuck: settle claimed-but-unstarted processless claims & leftover records so nothing blocks backup/restart.
+      await retrySqliteBusyAsync(() => {
+        const settleDb = new (sqlite().DatabaseSync)(j.databaseFile);
+        try {
+          settleDb.exec("PRAGMA busy_timeout=250");
+          settleProcesslessUpdateClaims(settleDb, system.now(), { underHold: true, graceMs: 0 });
+          settleLeftoverRecords(settleDb, system.now());
+        } finally { settleDb.close(); }
+      }, system.sleep, { attempts: 5, baseMs: 50 });
       const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
       try {
         // An older runtime killed before its close left its owner record behind: released once its processes are proved gone.
@@ -860,7 +951,7 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       // A database one or more update-safe migrations behind is backed up as it is: the rehearsal below proves the
       // migration on a copy, and the new runtime runs it. Any other schema needs the separate migration procedure.
       j.backupHash = await verifiedDatabaseBackup(j.databaseFile, backup, j.id, async () => { await codingBackup(j); }, undefined, updateSafeSchema); j.backupPath = backup;
-      save(j, "backing-up", "Database and coding catalog backed up.", system.now());
+      save(j, "backing-up", "Database snapshot verified.", system.now());
       step("rehearsing", `Rehearsing ${j.to.version} on a copy of the database.`);
       j.rehearsal = await rehearse(j, system, j.restoreFrom?.path ?? j.backupPath);
     }
@@ -870,10 +961,12 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
     }
     if (resumedAt <= at("restarting")) {
       const { main, watches } = unitsOf(j);
-      step("restarting", main || watches.length > 0 ? "Restarting the background service." : "No background service runs here; the commands now start the new version.");
+      // Milestone 6: start the new worker behind the journal-owned activation gate (adopts + heartbeats, claims nothing new).
+      j.activation = true;
+      step("restarting", main || watches.length > 0 ? "Starting the new version behind the activation gate." : "No background service runs here; the commands now start the new version.");
       for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit);
     }
-    step("health", `Checking that ${j.to.version} is running and healthy.`);
+    step("health", `Checking that ${j.to.version} is healthy and has adopted live runs.`);
     const deadline = system.now().getTime() + (system.healthTimeoutMs ?? 90_000);
     let healthy = false;
     do {
@@ -881,21 +974,34 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       if (!healthy) await system.sleep(1000);
     } while (!healthy && system.now().getTime() < deadline);
     if (!healthy) throw Error(`Toolroll ${j.to.version} did not pass its health check.`);
-    ungate(j);
+    // Commit: record stop-to-healthy timing and adoption summary, lift the activation gate and handoff flag.
+    const healthyNow = system.now();
+    const stopStartMs = j.timing?.stopStartedAt ? Date.parse(j.timing.stopStartedAt) : NaN;
+    const restartMs = Number.isFinite(stopStartMs) ? Math.max(0, healthyNow.getTime() - stopStartMs) : null;
+    j.timing = { ...(j.timing ?? {}), stopStartedAt: j.timing?.stopStartedAt ?? null, healthyAt: healthyNow.toISOString(), restartMs };
+    const marker = readWorkerAdoptionMarker(j.stateDir);
+    if (marker !== null && marker.version === j.to.version) {
+      j.carried = { ...marker.carried, adoptionDoneAt: marker.at };
+    }
+    j.activation = false;
+    j.handoff = false;
+    // Committed: run-host records kept behind the gate for a possible rollback go once their runs are closed.
+    try { pruneGatedRunHostRecords(j); } catch { /* the next worker start prunes them */ }
     const done = j.kind === "update"
       ? finish(true, "complete", `Toolroll ${j.to.version} is running. Your previous version (${j.from.version}) and its backup are kept; toolroll update --rollback returns to them.`, "toolroll updated", "complete", verb)
       : finish(true, "complete", `Back on Toolroll ${j.to.version} with the database from before the update. The records made since are kept in ${basename(j.backupPath ?? "")}.`, "toolroll rolled back", "complete", verb);
     // What --rollback returns from, kept apart from the journal a later refused or failed attempt replaces.
     // The update is done: failing to write this must never send it back through the restore below.
     try { if (j.kind === "update") durableJson(lastUpdateFile(j.stateDir), j); else rmSync(lastUpdateFile(j.stateDir), { force: true }); } catch { /* the journal still holds it until the next attempt */ }
-    try { pruneRuntimes(j.stateDir, [j.to.dist, j.from.dist]); } catch { /* an old runtime left on disk is harmless */ }
+    try { pruneRuntimes(j.stateDir, [j.to.dist, j.from.dist, ...liveRunHostRuntimes(j.stateDir, system.hostProbe)]); } catch { /* an old runtime left on disk is harmless */ }
     return done;
   } catch (error) {
     if ((error as { simulatedCrash?: boolean }).simulatedCrash) throw error;
     const message = error instanceof Error ? error.message : String(error);
     j.error = message.slice(0, 1500);
     if (!j.switched) {
-      try { ungate(j); } catch { /* no gate yet, or the database is unreadable */ }
+      j.activation = false;
+      j.handoff = false;
       // Nothing uses a refused download; the database backup is kept.
       if (j.kind === "update") rmSync(join(j.stageDir, "runtime"), { recursive: true, force: true });
       // A service and watch daemons stopped for the backup start again, unchanged.
@@ -906,7 +1012,7 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
         catch (again) { restarted += ` ${unit === j.service?.unit ? "The background service" : `The watch ${basename(unit, ".plist")}`} did not start again: ${(again as Error).message}`; }
       }
       const refused = error instanceof Refusal;
-      return finish(false, "refused", (refused ? message : `The ${noun} stopped before anything was switched: ${message} Nothing changed; new work resumed.`) + restarted, refused ? `toolroll ${noun} refused` : `toolroll ${noun} failed`, refused ? "refused" : "failed", `${verb}: ${message}`);
+      return finish(false, "refused", (refused ? message : `The ${noun} stopped before anything was switched: ${message} Nothing changed.`) + restarted, refused ? `toolroll ${noun} refused` : `toolroll ${noun} failed`, refused ? "refused" : "failed", `${verb}: ${message}`);
     }
     return await restore(j, system, finish, verb, message);
   } finally { lock.close(); }
@@ -927,12 +1033,22 @@ type Finish = (ok: boolean, phase: RuntimePhase, message: string, action: string
 async function restore(j: RuntimeUpdateJournal, system: UpdateSystem, finish: Finish, verb: string, why: string): Promise<UpdateOutcome> {
   const noun = j.kind === "update" ? "update" : "rollback";
   try {
+    const oldAdopts = distSupportsAdopt(j.from.dist);
+    j.activation = false;
+    j.handoff = oldAdopts;
     save(j, "rolling-back", `${why} Restoring ${j.from.version} and the database backup.`, system.now());
     system.checkpoint?.("rolling-back");
+    // If restoring to an older release that cannot adopt live run hosts, stop them at a safe point with work kept first.
+    if (!oldAdopts) {
+      await stopLiveRunHostsForSwitch(j, system, `Stopping before restoring ${j.from.version} (no live-host adoption)`);
+    }
     // The commands go back first, so a stop that fails never leaves them on the failed version.
     const stuck = revertSwitch(j);
     const { main, watches } = unitsOf(j);
     await stopServices(j, system, main, watches);
+    // The failed version's worker is gone: only a heartbeat or adoption record after this is the restored worker's.
+    j.timing = { ...(j.timing ?? {}), restoreStoppedAt: system.now().toISOString() };
+    save(j, null, j.detail, system.now());
     if (!j.backupPath || !j.backupHash) throw Error("No verified backup was recorded.");
     if (!j.restoredDatabase) {
       refuseWhileWatching(j, system, true);
@@ -952,7 +1068,17 @@ async function restore(j: RuntimeUpdateJournal, system: UpdateSystem, finish: Fi
       }
       j.restoredDatabase = true; save(j, "rolling-back", j.detail, system.now());
     }
+    // Run-host records were kept behind the gate: the restored worker adopts the same live runs, and closes out from its
+    // exit record a run that finished behind the gate. Handoff stays on until the restored runtime is proved healthy.
+    j.activation = false;
+    save(j, "rolling-back", `${why} Starting ${j.from.version} again and checking it.`, system.now());
     for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit);
+    const restoredHealthy = await restoredRuntimeHealthy(j, system, main !== null || watches.length > 0);
+    j.handoff = false;
+    if (!restoredHealthy) {
+      save(j, "rolling-back", j.detail, system.now());
+      return finish(false, "needs-attention", `${why} Toolroll ${j.from.version} and its database were put back, but it did not pass its health check. Run toolroll update --resume to try again; the backup is kept at ${j.backupPath ?? "(none)"}.`, `toolroll ${noun} failed`, "needs attention", `${verb}: ${why} / the restored runtime failed its health check`.slice(0, 300));
+    }
     const copies = keptOf(j), readable = copies.filter(one => !one.unreadable).map(one => one.path), unreadable = copies.filter(one => one.unreadable).map(one => one.path);
     const kept = (unreadable.length > 0 ? ` The live database could not be read, so it was left as it was at ${unreadable.join(" and ")}.` : "") + (readable.length > 0 ? ` Anything written since the backup is kept in ${readable.join(" and ")}.` : "");
     const restored = `${why} Toolroll ${j.from.version} and its database were restored.${kept}`;
@@ -987,48 +1113,59 @@ function onRegistry(url: string): boolean {
   try { const at = new URL(url), registry = new URL(REGISTRY); return at.protocol === "https:" && at.host === registry.host && !at.username && !at.password; } catch { return false; }
 }
 
-async function drain(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<void> {
-  const db = new (sqlite().DatabaseSync)(j.databaseFile);
-  try {
-    db.exec("PRAGMA busy_timeout=5000");
-    if (j.when === "now") {
-      const running = runningWorkWords(db);
-      if (running) throw new Refusal(`Work is running: ${running}. Nothing was changed. Use When idle to wait for it.`);
-      settleLeftoverRecords(db, system.now());
-      const lingering = lingeringRun(db);
-      if (lingering) { j.waiting = { ...lingering, since: system.now().toISOString() }; throw new Refusal(`${lingering.on}. ${clearWords(lingering)} Nothing was changed.`); }
-      if (updateAdmissionPaused(db) && !updateGateOwned(db, j.id)) throw new Refusal("Another update owns the admission pause. Nothing was changed.");
-      installUpdateGate(db, j.id);
-      if (!freezeUpdateGate(db, j.id)) { removeUpdateGate(db, j.id); throw new Refusal(`Work started just now: ${runningWorkWords(db) ?? "a new run"}. Nothing was changed.`); }
-      return;
+/** `--when-idle`: the waiting-for-idle phase. Claims that never started a process are settled first (requeued with no
+ * strike) so they never hold it up; then it waits, never pausing admission, until no run, chat turn, coding session or
+ * terminal is live, saying which task ids it waits on. A cancel or Update now ends the wait. */
+async function waitForIdle(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<void> {
+  for (;;) {
+    if (cancelRequested(j)) return;
+    if (escalateRequested(j)) { j.escalated = true; delete j.waitingOn; save(j, null, `Updating to ${j.to.version} now.`, system.now()); return; }
+    let live: LiveWork;
+    try {
+      const db = new (sqlite().DatabaseSync)(j.databaseFile);
+      try {
+        db.exec("PRAGMA busy_timeout=1000");
+        settleProcesslessUpdateClaims(db, system.now(), { underHold: true, ...(system.processlessGraceMs === undefined ? {} : { graceMs: system.processlessGraceMs }) });
+        live = liveWorkOf(db);
+      } finally { db.close(); }
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error;
+      await system.sleep(250);
+      continue;
     }
-    installUpdateGate(db, j.id);
-    for (;;) {
-      if (cancelRequested(j)) return;
-      const idle = Object.values(activeUpdateWork(db)).every(n => n === 0);
-      // The same settling reconcile the background worker runs, so a leftover record it can prove never holds this up.
-      if (idle) settleLeftoverRecords(db, system.now());
-      const lingering = idle ? lingeringRun(db) : null;
-      if (!lingering && freezeUpdateGate(db, j.id)) { delete j.waiting; return; }
-      if (!lingering) delete j.waiting;
-      else if (j.waiting?.run !== lingering.run || j.waiting.on !== lingering.on) j.waiting = { ...lingering, since: system.now().toISOString() };
-      // Waiting longer on a finished run proves nothing more: stop, let new work resume, and say what clears it.
-      if (j.waiting && system.now().getTime() - Date.parse(j.waiting.since) >= LINGERING_LIMIT_MS) throw new Refusal(stoppedWaitingWords(j.waiting));
-      save(j, "draining", lingering ? `New work is paused. Waiting for run #${lingering.run}: ${lingeringWords(lingering)}` : `New work is paused. Waiting for ${runningWorkWords(db) ?? "running work"} to finish. Nothing is being cancelled.`, system.now());
-      await system.sleep(2000);
-    }
-  } finally { db.close(); }
+    if (live.count === 0) { delete j.waitingOn; return; }
+    j.waitingOn = live.ids;
+    save(j, "waiting-for-idle", waitingWords(live), system.now());
+    await system.sleep(2000);
+  }
 }
 
-/** Keep the newest release-* runtimes (and any in `keep`), at most KEEP_RUNTIMES; deploy-browser's browser-* and
- * the rollback-* records are not this updater's to remove. */
-export function pruneRuntimes(stateDir: string, keep: readonly string[]): string[] {
+type LiveWork = { count: number; agents: number; ids: string[] };
+/** Live work an idle switch waits on: open runs (by task id), chat turns, coding sessions and terminals. */
+function liveWorkOf(db: DatabaseSync): LiveWork {
+  const active = activeUpdateWork(db);
+  const agents = Number(active["runs"] ?? 0);
+  const other = Object.entries(active).filter(([key]) => key !== "runs" && key !== "claims" && key !== "stopping").reduce((sum, [, n]) => sum + n, 0);
+  const ids = db.prepare("SELECT DISTINCT tr.external_id id FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL ORDER BY r.id LIMIT 20").all().map(row => String(row["id"]));
+  return { count: agents + other, agents, ids };
+}
+function waitingWords(live: LiveWork): string {
+  const shown = live.ids.slice(0, 5).join(", ") + (live.ids.length > 5 ? "…" : "");
+  if (live.agents === 0) return "Waiting on chat or coding work to finish. New work is not paused.";
+  return `Waiting on ${live.agents} running ${live.agents === 1 ? "agent" : "agents"}${shown ? ` (${shown})` : ""}. New work is not paused.`;
+}
+
+/** Keep the newest release-* runtimes (and any in `keep` or named by a live run-host spec), at most KEEP_RUNTIMES;
+ * deploy-browser's browser-* and the rollback-* records are not this updater's to remove. */
+export function pruneRuntimes(stateDir: string, keep: readonly string[], probe?: ProcessProbe): string[] {
   const root = join(stateDir, "staged-upgrades");
+  if (!existsSync(root)) return [];
+  const allKeep = [...new Set([...keep, ...liveRunHostRuntimes(stateDir, probe)])];
   // A partial or older stage file still says when it started; one that is not JSON (or is null) falls back to the mtime.
   const started = (dir: string) => { try { const at = stagedStartedAt(JSON.parse(readFileSync(join(dir, "update.json"), "utf8"))); if (at !== null) return at; } catch { /* below */ } return statSync(dir).mtime.toISOString(); };
   const releases = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name.startsWith("release-"))
     .map(entry => join(root, entry.name)).sort((a, b) => started(b).localeCompare(started(a)));
-  const kept = new Set(releases.filter(dir => keep.some(dist => dist !== "" && dist.startsWith(dir + sep))));
+  const kept = new Set(releases.filter(dir => allKeep.some(dist => dist !== "" && dist.startsWith(dir + sep))));
   for (const dir of releases) if (kept.size < KEEP_RUNTIMES) kept.add(dir);
   // A database a failed update kept aside is the only copy of what was written then: never pruned.
   const holdsKeptAside = (dir: string) => { try { return readdirSync(dir).some(name => /^orders\.(?:kept|unreadable)\./.test(name)); } catch { return true; } };
@@ -1046,8 +1183,12 @@ export type RuntimeUpdateStatus = {
   whatsNew: { version: string; notes: string[] } | null;
   /** The last completed update `--rollback` returns from, whatever was attempted since. */
   lastUpdate: { from: string; to: string } | null;
+  /** Expected stop-to-healthy restart time in seconds (median of recent completed updates, or 60 s default). */
+  expectedRestartSeconds: number;
+  /** How many running agents will carry over across the restart (or were carried over). */
+  carryingOver: number;
 };
-export function runtimeUpdateStatus(stateDir: string): RuntimeUpdateStatus {
+export function runtimeUpdateStatus(stateDir: string, now: Date = new Date()): RuntimeUpdateStatus {
   let j: RuntimeUpdateJournal | null = null;
   try { j = readRuntimeUpdate(stateDir); } catch { j = null; }
   let running = false;
@@ -1055,7 +1196,16 @@ export function runtimeUpdateStatus(stateDir: string): RuntimeUpdateStatus {
   const whatsNew = j && j.kind === "update" && j.phase === "complete" && !j.seen ? { version: j.to.version, notes: j.notes ?? [] } : null;
   let last: RuntimeUpdateJournal | null = null;
   try { last = lastCompletedUpdate(stateDir); } catch { last = null; }
-  return { journal: j, running, whatsNew, lastUpdate: last ? { from: last.from.version, to: last.to.version } : null };
+  const expectedRestartSeconds = estimateRestartSeconds(stateDir);
+  // The carried count belongs to an active or just-finished update only (not dismissed, within a day); otherwise what is
+  // live now: a new release must never show the previous update's carried count.
+  const finishedMs = Date.parse(j?.finishedAt ?? j?.updatedAt ?? "");
+  const recent = j !== null && (!runtimeUpdateTerminal(j.phase)
+    || ((j.phase === "complete" || j.phase === "restored") && j.seen !== true && Number.isFinite(finishedMs) && now.getTime() - finishedMs <= 24 * 60 * 60 * 1000));
+  const carryingOver = j?.carried !== undefined && recent
+    ? j.carried.adopted + j.carried.closedOut
+    : countOpenAgents(j?.databaseFile ?? join(stateDir, "orders.db"));
+  return { journal: j, running, whatsNew, lastUpdate: last ? { from: last.from.version, to: last.to.version } : null, expectedRestartSeconds, carryingOver };
 }
 /** An update that is waiting, what on, and the one action that clears it: for `toolroll status` and the console.
  * `inTheWay` asks whether a finished run still holds it up; a stopped update whose run has since cleared says nothing. */
@@ -1065,32 +1215,37 @@ export function updateWaitingOf(stateDir: string, inTheWay: (run: number) => boo
   try { j = readRuntimeUpdate(stateDir); } catch { return null; }
   if (!j || j.kind !== "update") return null;
   const version = j.to.version;
-  if (j.phase === "draining") return updateWaitingWords({ app: false, version, stopped: false, lingering: j.waiting ?? null });
   if (j.phase !== "refused" || !j.waiting || !inTheWay(j.waiting.run)) return null;
   return updateWaitingWords({ app: false, version, stopped: true, lingering: j.waiting });
 }
-/** An updater that ended while letting work finish (a crash, a kill, the Mac restarting) leaves new work paused with
- * nobody left to lift the pause. With no updater holding the update, the pause is lifted here and the update says it
- * stopped. Nothing was switched before the backup, so nothing else needs putting back. The background worker's
- * reconcile, `toolroll status` and the console run this. Returns what it said, or null. */
+const STALLABLE: readonly RuntimePhase[] = ["scheduled", "verifying", "waiting-for-idle", "backing-up", "rehearsing"];
+/** An updater that ended before switching (a crash, a kill, the Mac restarting) leaves the journal open with nobody
+ * holding the lock. Mark it refused cleanly so another update can run. Nothing was switched and nothing was paused. */
 export function releaseStalledUpdate(stateDir: string, now: Date): string | null {
   let j: RuntimeUpdateJournal | null;
   try { j = readRuntimeUpdate(stateDir); } catch { return null; }
-  if (!j || j.phase !== "draining") return null;
+  if (!j || !STALLABLE.some(phase => phase === j.phase)) return null;
   const lock = sqliteLock(join(j.stageDir, "worker.sqlite"));
   if (!lock) return null;
   try {
     // An updater may have moved on, or a resumed one replaced it, between the first read and the lock.
     const held = readRuntimeUpdate(stateDir);
-    if (!held || held.id !== j.id || held.phase !== "draining") return null;
+    if (!held || held.id !== j.id || !STALLABLE.some(phase => phase === held.phase)) return null;
     // A job launched or a resume under way has not taken the lock yet: it continues this update; nothing is lifted under it.
     if (updaterStarting(held, now)) return null;
-    try { ungate(held); } catch { /* no pause yet, or the database is unreadable: the journal still says it stopped */ }
+    // Backing up and rehearsing come after the service was stopped: closing the update here would leave Toolroll
+    // stopped with "nothing changed". The journal stays open, and resuming finishes the update and starts it again.
+    if (held.phase === "backing-up" || held.phase === "rehearsing") {
+      return `The update to ${held.to.version} stopped after Toolroll's service was stopped. Run toolroll update --resume to finish it and start Toolroll again.`;
+    }
+    delete held.activation;
+    delete held.handoff;
     if (held.kind === "update") rmSync(join(held.stageDir, "runtime"), { recursive: true, force: true });
     const noun = held.kind === "update" ? "update" : "rollback";
-    const words = `The ${noun} to ${held.to.version} stopped: its updater ended before running work finished. Nothing was changed; new work resumed. Run toolroll ${noun === "update" ? "update" : "update --rollback"} to try again.`;
+    const whenEnded = held.phase === "verifying" ? "while verifying the release" : held.phase === "waiting-for-idle" ? "while waiting for idle" : held.phase === "backing-up" ? "while backing up the database" : held.phase === "rehearsing" ? "while rehearsing the migration" : "before the update started";
+    const words = `The ${noun} to ${held.to.version} stopped: its updater ended ${whenEnded}. Nothing was changed. Run toolroll ${noun === "update" ? "update" : "update --rollback"} to try again.`;
     save(held, "refused", words, now);
-    try { ledger(held.databaseFile, now, held.actor, `toolroll ${noun} stopped`, "refused", `${held.from.version} → ${held.to.version}: the updater ended while draining`); } catch { /* the journal still says what happened */ }
+    try { ledger(held.databaseFile, now, held.actor, `toolroll ${noun} stopped`, "refused", `${held.from.version} → ${held.to.version}: the updater ended while ${held.phase}`); } catch { /* the journal still says what happened */ }
     return words;
   } finally { lock.close(); }
 }
@@ -1277,14 +1432,15 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
         .filter(unit => { try { return readFileSync(unit, "utf8").includes(from.dist); } catch { return false; } });
     },
     serviceLoaded: async unit => (await supervise("launchctl", ["print", `${domain}/${labelOf(unit)}`])).code === 0,
-    servicePids: async unit => {
+    servicePids: async (unit, keep) => {
       const printed = await supervise("launchctl", ["print", `${domain}/${labelOf(unit)}`]);
       const pid = Number(printed.stdout.match(/\n\s*pid = (\d+)/)?.[1]);
       if (printed.code !== 0 || !(pid > 1)) return [];
       // Every process under it too (controller -> `up` -> console and worker): the console owns the coding catalog, so
-      // its exit is proved as well.
-      return [pid, ...await descendantsOf(pid, supervise)];
+      // its exit is proved as well. A live run host handed over, and its agent, are not the service's.
+      return serviceTreePids(pid, supervise, keep);
     },
+    descendants: pid => descendantsOf(pid, supervise),
     stopService: async unit => {
       // As long as a watch's toolroll up takes to exit.
       const stopped = await stopLaunchdService(definition(unit), supervise, { waitMs: UP_EXIT_MS, ...(seams.sleep ? { sleep: seams.sleep } : {}) });
@@ -1310,9 +1466,11 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
       if (!(pid > 1) || !printed.stdout.includes("state = running")) return false;
       if (!sh("/bin/ps", ["-p", String(pid), "-o", "command="]).stdout.includes(j.to.dist)) return false;
       const port = readFileSync(unit, "utf8").match(/<string>--port<\/string>\s*<string>(\d+)<\/string>/)?.[1];
-      if (!port) return true;
-      const answered = await fetch(`http://127.0.0.1:${port}/login`, { redirect: "manual", signal: AbortSignal.timeout(5000) }).catch(() => null);
-      return answered !== null && answered.status < 500;
+      if (port) {
+        const answered = await fetch(`http://127.0.0.1:${port}/login`, { redirect: "manual", signal: AbortSignal.timeout(5000) }).catch(() => null);
+        if (answered === null || answered.status >= 500) return false;
+      }
+      return workerAdoptedIfApplicable(j);
     },
   };
 }
@@ -1385,6 +1543,73 @@ export function retireUpdateJob(id: string, home = homedir()): void {
   try { if (readFileSync(unit, "utf8").includes(`<string>${id}</string>`)) rmSync(unit, { force: true }); } catch { /* none */ }
 }
 
+/** Stop live detached run hosts at a safe point and hand back their runs with work kept & no strike before switching
+ * to a runtime that does not support live-host adoption (Milestone 8 / c7-rollback). */
+async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: UpdateSystem, reason: string): Promise<void> {
+  const probe = system.hostProbe ?? realProcessProbe;
+  const records = listRunHostRecords(j.stateDir);
+  if (records.length === 0) return;
+  const live: typeof records = [];
+  for (const rec of records) {
+    const inspected = inspectRunHost(j.stateDir, rec.runId, probe);
+    if (inspected.status === "alive") {
+      try { writeRunHostStop(rec.hostDir, reason, "safe-point"); } catch { /* ignore */ }
+      live.push(rec);
+    }
+  }
+  const deadline = system.now().getTime() + 15_000;
+  while (live.length > 0 && system.now().getTime() < deadline) {
+    const remaining = live.filter(rec => inspectRunHost(j.stateDir, rec.runId, probe).status === "alive");
+    if (remaining.length === 0) break;
+    await system.sleep(100);
+  }
+  if (!existsSync(j.databaseFile)) return;
+  try {
+    const db = new (sqlite().DatabaseSync)(j.databaseFile);
+    try {
+      db.exec("PRAGMA busy_timeout=500");
+      const store = new Store(db);
+      for (const rec of records) {
+        handBackRunForSwitch(store, rec.runId, reason, system.now());
+        removeRunHostRecord(j.stateDir, rec.runId);
+      }
+    } finally { db.close(); }
+  } catch { /* best effort when database is unreadable */ }
+}
+
+/** Verify the new worker wrote a recent heartbeat and completed startup adoption (when the target supports adoption and
+ * a worker runner is registered). Console-only installs with no runner return true immediately. */
+export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
+  if (!distSupportsAdopt(j.to.dist)) return true;
+  // Counted only after stopServices returned: the old worker's last heartbeat (or adoption record) never passes.
+  const since = j.timing?.stoppedAt ?? j.timing?.stopStartedAt ?? j.startedAt;
+  const sinceMs = Date.parse(since);
+  let hasRunner = false;
+  const marker = readWorkerAdoptionMarker(j.stateDir);
+  let repos: string[] = [];
+  try {
+    const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
+    try {
+      const rows = db.prepare("SELECT name, heartbeat_at, repos FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string; repos: string }[];
+      hasRunner = rows.length > 0;
+      if (hasRunner && Number.isFinite(sinceMs)) {
+        const recent = rows.some(r => Date.parse(String(r.heartbeat_at)) > sinceMs);
+        if (!recent) return false;
+      }
+      // Every repo the adopting worker manages that has open runs to carry over must have finished its adoption, not
+      // just the first one done. A bound repo with nothing open has nothing to adopt, and need not have started yet.
+      const own = rows.find(r => r.name === marker?.runner);
+      let bound: string[] = [];
+      try { const list = JSON.parse(String(own?.repos ?? "[]")) as unknown; bound = Array.isArray(list) ? list.filter((one): one is string => typeof one === "string") : []; } catch { bound = []; }
+      const open = new Set(db.prepare("SELECT DISTINCT tr.repo repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL AND tr.repo IS NOT NULL").all().map(row => String(row["repo"])));
+      repos = bound.filter(repo => open.has(repo));
+    } finally { db.close(); }
+  } catch { return false; }
+  if (!hasRunner) return true;
+  if (marker === null || marker.version !== j.to.version) return false;
+  return adoptionCoversRepos(marker, repos, sinceMs);
+}
+
 // ---- the laptop service under systemd (easy-start D) --------------------------------------------------------------
 
 /**
@@ -1435,14 +1660,25 @@ function systemdLaptopService(home: string, sh: Exec, supervise: SupervisorRunne
     // `daemon install` watches keep launchd's road; on Linux the update switches only the laptop service.
     watchUnits: () => [],
     serviceLoaded: async () => active(),
-    servicePids: async () => {
+    servicePids: async (_unit, keep) => {
       const pid = await mainPid();
       if (pid === null) return [];
-      return [pid, ...await descendantsOf(pid, supervise)];
+      return serviceTreePids(pid, supervise, keep);
     },
     stopService: async unit => {
       const pid = await mainPid();
       const processes = pid === null ? null : recorded(unit, pid);
+      // A unit installed before quick update has no KillMode=process, so systemd would kill every process in the
+      // service's cgroup, the detached run hosts being handed over included. Add it as a drop-in and reload first.
+      try {
+        if (!readFileSync(unitPath, "utf8").includes("KillMode=process")) {
+          const dropIn = `${unitPath}.d`;
+          mkdirSync(dropIn, { recursive: true, mode: 0o700 });
+          writeFileSync(join(dropIn, "toolroll-kill-mode.conf"), "[Service]\nKillMode=process\n", { mode: 0o600 });
+          const reload = await supervise("systemctl", ["--user", "daemon-reload"]);
+          if (reload.code !== 0) throw Error(`systemctl daemon-reload failed: ${(reload.stderr || `exit ${reload.code}`).trim()}`);
+        }
+      } catch (error) { throw Error(`Toolroll couldn't keep running agents through the update (KillMode): ${error instanceof Error ? error.message : String(error)}. Nothing was replaced.`); }
       const stopped = await supervise("systemctl", ["--user", "stop", name]);
       if (stopped.code !== 0) throw Error(`systemctl could not stop ${LAPTOP_LABEL_LINUX}: ${(stopped.stderr || `exit ${stopped.code}`).trim().split("\n")[0]}. Nothing was replaced.`);
       if (processes === null) return;
@@ -1469,7 +1705,8 @@ function systemdLaptopService(home: string, sh: Exec, supervise: SupervisorRunne
       if (!(await active())) return false;
       const pid = await mainPid();
       if (pid === null || !sh("/bin/ps", ["-p", String(pid), "-o", "command="]).stdout.includes(j.to.dist)) return false;
-      return (seams.consoleProof ?? liveConsoleAt)(j.databaseFile, j.to.version);
+      if (!(await (seams.consoleProof ?? liveConsoleAt)(j.databaseFile, j.to.version))) return false;
+      return workerAdoptedIfApplicable(j);
     },
   };
 }
@@ -1487,4 +1724,90 @@ export function newerThan(a: string, b: string): boolean {
   const [x, y] = [a, b].map(v => v.split(".").map(Number));
   for (let i = 0; i < 3; i++) if ((x![i] ?? 0) !== (y![i] ?? 0)) return (x![i] ?? 0) > (y![i] ?? 0);
   return false;
+}
+
+// ---- appended helpers (keep top-level ordinals above stable for password-freshness.test.ts) ----------------
+
+function medianOf(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/** Median stop-to-healthy restart time in seconds across recent completed updates, or DEFAULT_RESTART_SECONDS (60 s). */
+export function estimateRestartSeconds(stateDir: string): number {
+  const samples: number[] = [];
+  const collect = (file: string) => {
+    try {
+      const read = readRuntimeUpdateJournal(JSON.parse(readFileSync(file, "utf8")));
+      if (!read.ok || read.value.phase !== "complete") return;
+      const ms = read.value.timing?.restartMs;
+      if (typeof ms === "number" && Number.isFinite(ms) && ms > 0 && ms < 3600_000) {
+        samples.push(Math.max(1, Math.round(ms / 1000)));
+      }
+    } catch { /* ignore */ }
+  };
+  const stagedRoot = join(stateDir, "staged-upgrades");
+  if (existsSync(stagedRoot)) {
+    try {
+      for (const entry of readdirSync(stagedRoot, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name.startsWith("release-")) {
+          collect(join(stagedRoot, entry.name, "update.json"));
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  collect(lastUpdateFile(stateDir));
+  return samples.length > 0 ? Math.max(1, Math.round(medianOf(samples))) : DEFAULT_RESTART_SECONDS;
+}
+
+/** Count currently running open agents in `databaseFile` (for status display of how many agents will carry over). */
+export function countOpenAgents(databaseFile: string): number {
+  if (!existsSync(databaseFile)) return 0;
+  try {
+    const db = new (sqlite().DatabaseSync)(databaseFile, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout=1000");
+      return Number(db.prepare("SELECT count(*) n FROM run WHERE outcome IS NULL").get()?.["n"] ?? 0);
+    } finally { db.close(); }
+  } catch { return 0; }
+}
+
+/** Live run hosts this update hands over (liveRunHostPids: proved by recorded identity) and every process under each:
+ * what stopServices leaves running and never waits on. */
+async function keptRunHostTrees(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<Set<number>> {
+  const kept = new Set<number>();
+  for (const pid of liveRunHostPids(j.stateDir, system.hostProbe ?? realProcessProbe)) {
+    kept.add(pid);
+    for (const one of await system.descendants?.(pid) ?? []) kept.add(one);
+  }
+  return kept;
+}
+
+/** After a restore: the previous runtime, started again, passes the same health check the update would have (its
+ * version, its commands, its service, its console, and its worker adopting every live run after the failed worker
+ * stopped). With no service here, the commands alone are checked. */
+async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSystem, restarted: boolean): Promise<boolean> {
+  const view: RuntimeUpdateJournal = {
+    ...j, from: j.to, to: j.from,
+    timing: { ...(j.timing ?? {}), stoppedAt: j.timing?.restoreStoppedAt ?? j.timing?.stoppedAt ?? null },
+  };
+  if (!restarted) return true;
+  const deadline = system.now().getTime() + (system.healthTimeoutMs ?? 90_000);
+  for (;;) {
+    if (await system.healthy(view)) return true;
+    if (system.now().getTime() >= deadline) return false;
+    await system.sleep(1000);
+  }
+}
+
+/** On commit: the run-host records of runs now closed (kept behind the activation gate) are removed. */
+function pruneGatedRunHostRecords(j: RuntimeUpdateJournal): number {
+  if (listRunHostRecords(j.stateDir).length === 0) return 0;
+  const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout=1000");
+    const open = db.prepare("SELECT 1 FROM run WHERE id = ? AND outcome IS NULL");
+    return pruneClosedRunHostRecords(j.stateDir, runId => open.get(runId) !== undefined);
+  } finally { db.close(); }
 }

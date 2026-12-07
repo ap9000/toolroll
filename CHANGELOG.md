@@ -4,6 +4,21 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.148 — 2026-12-07
+
+Updates no longer wait for running work: agents keep running across the restart.
+
+### New
+- `toolroll update` no longer pauses or waits for running builds. Running agents keep working in their own processes
+  while Toolroll switches versions, and the new version picks them up. Choose **Update now** (a short restart),
+  **Update when idle** (switches as soon as nothing is running; new work is never paused) or a time, with `--now`,
+  `--when-idle` and `--at`. `toolroll update --status` shows the expected restart time and how many agents carry over.
+- The update is available to the console and apps through the engine API (`/engine/update`), with live progress.
+
+### Fixed
+- An update that fails its health check restores the previous version and checks that it is healthy.
+- On Linux, an existing install's service keeps running agents alive through an update.
+
 ## 0.9.147 — 2026-12-07
 
 Planners start again, and pull requests check in about half the time.

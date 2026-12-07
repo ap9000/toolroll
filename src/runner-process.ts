@@ -39,10 +39,17 @@ export const RUNNER_PROCESS_DIR = "runner-processes";
 
 /** The namespace is created before builds launch and denied by name, including in a shared state folder. */
 export function ensureRunnerProcessFolder(folder: string): void {
+  ensurePrivateStateFolder(folder, "runner process");
+}
+
+/** A Toolroll-owned folder beside the database: made owner-only if missing (never through a parent it would also make),
+ * then proved a real folder (lstat: no link followed), owner-only (0700), owned by this user, and at exactly the pinned
+ * path it was named by (its real path is that literal path). Anything else is refused, never repaired or followed. */
+export function ensurePrivateStateFolder(folder: string, what: string): void {
   try { mkdirSync(folder, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   const stat = lstatSync(folder);
   if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0
-    || (process.getuid && stat.uid !== process.getuid()) || realpathSync(folder) !== resolve(folder)) throw Error("Untrusted runner process folder");
+    || (process.getuid && stat.uid !== process.getuid()) || realpathSync(folder) !== resolve(folder)) throw Error(`Untrusted ${what} folder`);
 }
 
 export function sealRunnerProcessRecord(record: RunnerProcessRecord, credentialHash: string): RunnerProcessRecord {

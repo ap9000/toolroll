@@ -1,13 +1,14 @@
 /** Shared fixtures for the Toolroll update tests (src/toolroll-update*.test.ts): signed provenance, a scripted machine,
  * scripted launchctl and npm, and a failing health check. */
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "../src/store.js";
 import { updateAdmissionPaused } from "../src/update-gate.js";
 import { startRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, type RuntimePhase, type UpdateSystem } from "../src/toolroll-update.js";
+import { processGone, realProcessProbe, type ProcessProbe } from "../src/runner-process.js";
 import { REGISTRY } from "../src/releases.js";
 import { fakePid } from "./fake-pid.js";
 export const TARBALL = new TextEncoder().encode("the toolroll 0.7.0 package bytes");
@@ -70,7 +71,7 @@ export function provenance(options: { version?: string; bytes?: Uint8Array; cert
     } },
   ] };
 }
-export function fixture(options: { coding?: boolean } = {}) {
+export function fixture(options: { coding?: boolean; oldAdopt?: boolean; newAdopt?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-update-"))), stateDir = join(root, "state");
   mkdirSync(stateDir);
   const databaseFile = join(stateDir, "orders.db");
@@ -94,6 +95,7 @@ export function fixture(options: { coding?: boolean } = {}) {
   }
   const oldDist = join(root, "global", "lib", "node_modules", "toolroll", "dist");
   mkdirSync(oldDist, { recursive: true }); writeFileSync(join(oldDist, "bin.js"), "// 0.6.0");
+  if (options.oldAdopt !== false) writeFileSync(join(oldDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
   const bin = join(root, "bin"); mkdirSync(bin);
   const links = ["toolroll", "standing-orders"].map(name => { const path = join(bin, name); symlinkSync(join(oldDist, "bin.js"), path); return path; });
   const unit = join(root, "com.toolroll.browser.plist");
@@ -112,6 +114,7 @@ export function fixture(options: { coding?: boolean } = {}) {
     install: async (runtime: string) => {
       const dist = join(runtime, "node_modules", "toolroll", "dist");
       mkdirSync(dist, { recursive: true }); writeFileSync(join(dist, "bin.js"), "// 0.7.0");
+      if (options.newAdopt !== false) writeFileSync(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
       writeFileSync(join(runtime, "node_modules", "toolroll", "CHANGELOG.md"), "# Changelog\n\n## 0.7.0 — 2026-10-01\n\n- **Updates from the console.** Details.\n\n- **Faster chat.** More.\n\n## 0.6.0\n\n- **Old.**\n");
       calls.push("install"); return dist;
     },
@@ -136,7 +139,7 @@ export function fixture(options: { coding?: boolean } = {}) {
   const gates = () => [...coding("SELECT name FROM sqlite_master WHERE type='trigger'"), ...(() => { const d = db(); try { return d.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_*update_*'").all().map(r => String(r["name"])); } finally { d.close(); } })()];
   const paused = () => { const d = db(); try { return updateAdmissionPaused(d as never); } finally { d.close(); } };
   const current = { version: "0.6.0", dist: oldDist };
-  const start = (overrides: Partial<UpdateSystem> = {}, when: "now" | "when-idle" | "at" = "when-idle", at: string | null = null, actor = "ada") =>
+  const start = (overrides: Partial<UpdateSystem> = {}, when: "now" | "when-idle" | "at" = "now", at: string | null = null, actor = "ada") =>
     startRuntimeUpdate({ stateDir, databaseFile, current, actor, version: "0.7.0", when, at }, { ...system, ...overrides });
   const startRun = () => {
     const d = db();
@@ -178,6 +181,7 @@ export function scriptedNpm(options: { integrity?: string; audit?: { status: num
     calls.push({ args, spec: (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { dependencies: Record<string, string> }).dependencies });
     if (args[0] === "install") {
       const dist = join(cwd, "node_modules", "toolroll", "dist"); mkdirSync(dist, { recursive: true }); writeFileSync(join(dist, "bin.js"), "// 0.7.0");
+      writeFileSync(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
       writeFileSync(join(cwd, "package-lock.json"), JSON.stringify({ packages: { "node_modules/toolroll": { version: "0.7.0", resolved: `${REGISTRY}/toolroll/-/toolroll-0.7.0.tgz`, integrity: options.integrity ?? `sha512-${sha512(TARBALL).toString("base64")}` } } }));
       return { status: 0, stdout: "", stderr: "" };
     }
@@ -198,6 +202,157 @@ export const failingHealth = (f: ReturnType<typeof fixture>, unreadable = false)
       for (const suffix of ["-wal", "-shm"]) rmSync(f.databaseFile + suffix, { force: true });
       writeFileSync(f.databaseFile, "this is not a database any more");
     },
-    healthy: async () => false,
+    healthy: async j => j.phase === "rolling-back",
   };
 };
+
+/** Real OS process probe, falling back to a per-pid synthetic start ONLY when the build sandbox blocks `/bin/ps`. */
+export function sandboxAwareProbe(): ProcessProbe {
+  if (realProcessProbe.start(process.pid) !== null) return realProcessProbe;
+  const starts = new Map<number, string>();
+  const fallbackIso = "2026-12-06T00:00:00.000Z";
+  return {
+    exists: realProcessProbe.exists,
+    start: pid => {
+      if (realProcessProbe.exists(pid) === "absent") {
+        starts.delete(pid);
+        return null;
+      }
+      const real = realProcessProbe.start(pid);
+      if (real !== null) return real;
+      let cached = starts.get(pid);
+      if (cached === undefined) {
+        cached = fallbackIso;
+        starts.set(pid, cached);
+      }
+      return cached;
+    },
+  };
+}
+
+/** Fact-based poll with a hard deadline so tests never sleep blindly or wait forever. */
+export async function pollUntil<T>(
+  check: () => T | null | undefined | false,
+  options: { timeoutMs?: number; intervalMs?: number; label?: string } = {},
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? 5_000;
+  const intervalMs = Math.max(10, options.intervalMs ?? 25);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = check();
+    if (value !== null && value !== undefined && value !== false) return value;
+    if (Date.now() >= deadline) {
+      throw Error(`Timed out after ${timeoutMs}ms waiting for ${options.label ?? "condition"}.`);
+    }
+    await new Promise<void>(r => setTimeout(r, intervalMs));
+  }
+}
+
+/** Wait until a run-host process exits (proved gone by `probe`), bounded by `timeoutMs`. */
+export async function waitForHostExit(
+  entry: { pid: number; started: string },
+  probe: ProcessProbe,
+  timeoutMs = 5_000,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (processGone({ pid: entry.pid, role: "worker", started: entry.started }, probe)) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise<void>(r => setTimeout(r, 25));
+  }
+}
+
+export type TrackedHost = { pid: number; started: string; hostDir?: string };
+
+/**
+ * Tracks detached run-host processes spawned during a test and guarantees cleanup in `afterEach`/`finally`.
+ * Signals are sent ONLY when the recorded `{ pid, started }` identity still matches the live process.
+ */
+export function createRunHostTracker(defaultProbe: ProcessProbe = sandboxAwareProbe()) {
+  const tracked: { pid: number; started: string; hostDir?: string; probe: ProcessProbe }[] = [];
+
+  const matchesIdentity = (entry: { pid: number; started: string; probe: ProcessProbe }): boolean => {
+    if (entry.pid <= 1) return false;
+    if (entry.probe.exists(entry.pid) === "absent") return false;
+    const current = entry.probe.start(entry.pid);
+    return current !== null && current === entry.started;
+  };
+
+  const signalGroup = (pid: number, sig: NodeJS.Signals): void => {
+    try { process.kill(-pid, sig); } catch {
+      try { process.kill(pid, sig); } catch { /* already gone */ }
+    }
+  };
+
+  const spawnedAgentPids = (hostDir?: string): number[] => {
+    if (!hostDir) return [];
+    try {
+      const text = readFileSync(join(hostDir, "events.jsonl"), "utf8");
+      const pids = new Set<number>();
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
+          if ((ev.kind === "agent-spawned" || ev.kind === "descendant") && typeof ev.pid === "number" && ev.pid > 1) {
+            pids.add(ev.pid);
+          }
+        } catch { /* partial line */ }
+      }
+      return [...pids];
+    } catch {
+      return [];
+    }
+  };
+
+  return {
+    track(entry: TrackedHost | null | undefined, probe: ProcessProbe = defaultProbe): void {
+      if (!entry || entry.pid <= 1) return;
+      if (tracked.some(t => t.pid === entry.pid && t.started === entry.started)) return;
+      tracked.push({ pid: entry.pid, started: entry.started, ...(entry.hostDir ? { hostDir: entry.hostDir } : {}), probe });
+    },
+    async cleanup(graceMs = 400): Promise<void> {
+      const batch = tracked.splice(0);
+      if (batch.length === 0) return;
+
+      for (const entry of batch) {
+        if (matchesIdentity(entry)) signalGroup(entry.pid, "SIGTERM");
+      }
+
+      const graceDeadline = Date.now() + graceMs;
+      while (Date.now() < graceDeadline) {
+        if (batch.every(entry => !matchesIdentity(entry))) break;
+        await new Promise<void>(r => setTimeout(r, 20));
+      }
+
+      const forceKilled = new Set<typeof batch[number]>();
+      for (const entry of batch) {
+        if (matchesIdentity(entry)) {
+          forceKilled.add(entry);
+          signalGroup(entry.pid, "SIGKILL");
+        }
+      }
+
+      const killDeadline = Date.now() + 500;
+      while (Date.now() < killDeadline) {
+        if (batch.every(entry => !matchesIdentity(entry))) break;
+        await new Promise<void>(r => setTimeout(r, 20));
+      }
+
+      // Only sweep recorded agent/descendant pids if the host had to be force-killed or never wrote exit.json,
+      // and verify liveness + start time so we never signal a reused pid.
+      for (const entry of batch) {
+        if (!forceKilled.has(entry) && (!entry.hostDir || existsSync(join(entry.hostDir, "exit.json")))) continue;
+        const hostStartMs = Date.parse(entry.started);
+        for (const agentPid of spawnedAgentPids(entry.hostDir)) {
+          if (entry.probe.exists(agentPid) === "absent") continue;
+          const agentStart = realProcessProbe.start(agentPid);
+          if (agentStart !== null && Number.isFinite(hostStartMs)) {
+            const agentStartMs = Date.parse(agentStart);
+            if (Number.isFinite(agentStartMs) && agentStartMs + 2_000 < hostStartMs) continue;
+          }
+          signalGroup(agentPid, "SIGKILL");
+        }
+      }
+    },
+  };
+}

@@ -7,9 +7,9 @@ const probe = (real: string, present: readonly string[] = []) => ({ realpath: ()
 
 describe("c2: installMethod", () => {
   test.each([
-    ["npm", "/usr/local/bin/toolroll", "/usr/local/lib/node_modules/toolroll/dist/bin.js", "npm install -g toolroll@latest"],
-    ["npm (nvm)", "/Users/a/.nvm/versions/node/v22.13.0/bin/toolroll", "/Users/a/.nvm/versions/node/v22.13.0/lib/node_modules/toolroll/dist/bin.js", "npm install -g toolroll@latest"],
-    ["npm (Windows)", "C:\\Users\\a\\AppData\\Roaming\\npm\\toolroll", "C:\\Users\\a\\AppData\\Roaming\\npm\\node_modules\\toolroll\\dist\\bin.js", "npm install -g toolroll@latest"],
+    ["npm", "/usr/local/bin/toolroll", "/usr/local/lib/node_modules/toolroll/dist/bin.js", "toolroll update --yes"],
+    ["npm (nvm)", "/Users/a/.nvm/versions/node/v22.13.0/bin/toolroll", "/Users/a/.nvm/versions/node/v22.13.0/lib/node_modules/toolroll/dist/bin.js", "toolroll update --yes"],
+    ["npm (Windows)", "C:\\Users\\a\\AppData\\Roaming\\npm\\toolroll", "C:\\Users\\a\\AppData\\Roaming\\npm\\node_modules\\toolroll\\dist\\bin.js", "toolroll update --yes"],
     ["pnpm", "/Users/a/Library/pnpm/toolroll", "/Users/a/Library/pnpm/global/5/.pnpm/toolroll@0.6.0/node_modules/toolroll/dist/bin.js", "pnpm add -g toolroll@latest"],
     ["pnpm (Linux)", "/home/a/.local/share/pnpm/toolroll", "/home/a/.local/share/pnpm/global/5/node_modules/toolroll/dist/bin.js", "pnpm add -g toolroll@latest"],
     ["bun", "/Users/a/.bun/bin/toolroll", "/Users/a/.bun/install/global/node_modules/toolroll/dist/bin.js", "bun add -g toolroll@latest"],
@@ -26,13 +26,13 @@ describe("c2: installMethod", () => {
   test("a plane a release deployed from a checkout (staged-upgrades/browser-*) updates itself from npm, never as source", () => {
     const real = "/Users/a/.config/toolroll/staged-upgrades/browser-6cfc944-8cb322/runtime/node_modules/toolroll/dist/bin.js";
     expect(installMethod("/Users/a/.nvm/versions/node/v22.22.0/bin/toolroll", probe(real)))
-      .toEqual({ kind: "managed", updateCommand: "toolroll update" });
+      .toEqual({ kind: "managed", updateCommand: "toolroll update --yes" });
   });
 
   test("a runtime toolroll update installed (staged-upgrades/release-* or rollback-*) updates itself", () => {
     for (const dir of ["release-0.8.0-1a2b3c", "rollback-0.7.0-4d5e6f"]) {
       const real = `/Users/a/.config/toolroll/staged-upgrades/${dir}/runtime/node_modules/toolroll/dist/bin.js`;
-      expect(installMethod("/Users/a/.local/bin/toolroll", probe(real))).toEqual({ kind: "managed", updateCommand: "toolroll update" });
+      expect(installMethod("/Users/a/.local/bin/toolroll", probe(real))).toEqual({ kind: "managed", updateCommand: "toolroll update --yes" });
     }
   });
 

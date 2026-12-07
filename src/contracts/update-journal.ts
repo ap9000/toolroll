@@ -29,12 +29,29 @@ const releasedCodingOwnerSchema = z.object({ pid: z.number(), nativePid: z.numbe
 
 // ---- toolroll update ---------------------------------------------------------------------------------------------
 
-export const RUNTIME_UPDATE_STEPS = ["verifying", "draining", "backing-up", "rehearsing", "switching", "restarting", "health"] as const;
-export const RUNTIME_PHASES = ["scheduled", ...RUNTIME_UPDATE_STEPS, "complete", "rolling-back", "restored", "refused", "cancelled", "needs-attention"] as const;
+export const RUNTIME_UPDATE_STEPS = ["verifying", "backing-up", "rehearsing", "switching", "restarting", "health"] as const;
+/** `waiting-for-idle`: --when-idle, verified and waiting for live work to reach 0; new work is never paused. Not a step. */
+export const RUNTIME_PHASES = ["scheduled", ...RUNTIME_UPDATE_STEPS, "waiting-for-idle", "complete", "rolling-back", "restored", "refused", "cancelled", "needs-attention"] as const;
+export const RUNTIME_WHEN_MODES = ["now", "when-idle", "at"] as const;
 
 const runtimeRefSchema = z.object({ version: z.string(), dist: z.string() });
 const unitSchema = z.object({ unit: z.string(), pids: z.array(z.number()) });
 const savedFileSchema = z.object({ path: z.string(), saved: z.string() });
+const carriedRunsSchema = z.object({
+  adopted: z.number(),
+  closedOut: z.number(),
+  retired: z.number(),
+  adoptionDoneAt: z.string().nullable().optional().catch(undefined),
+});
+const updateTimingSchema = z.object({
+  stopStartedAt: z.string().nullable().optional().catch(undefined),
+  /** When stopServices returned (the old worker gone): only a heartbeat or adoption record after this is the new worker's. */
+  stoppedAt: z.string().nullable().optional().catch(undefined),
+  /** When a restore's stop returned: only a heartbeat after this is the restored worker's. */
+  restoreStoppedAt: z.string().nullable().optional().catch(undefined),
+  healthyAt: z.string().nullable().optional().catch(undefined),
+  restartMs: z.number().nullable().optional().catch(undefined),
+});
 
 export const runtimeUpdateJournalSchema = z.object({
   version: z.literal(1),
@@ -42,7 +59,7 @@ export const runtimeUpdateJournalSchema = z.object({
   kind: z.string(),
   databaseFile: z.string(),
   from: runtimeRefSchema, to: runtimeRefSchema,
-  when: z.string(), at: z.string().nullable(), actor: z.string().catch(""),
+  when: z.enum(RUNTIME_WHEN_MODES), at: z.string().nullable(), actor: z.string().catch(""),
   phase: z.string(), detail: z.string().catch(""), error: z.string().optional().catch(undefined),
   steps: z.array(z.object({ phase: z.string(), at: z.string() })),
   startedAt: z.string(), updatedAt: z.string(), finishedAt: z.string().optional().catch(undefined),
@@ -81,6 +98,18 @@ export const runtimeUpdateJournalSchema = z.object({
   /** The finished run the update is waiting on (or stopped waiting on): what is in the way and the command that
    * clears it. Absent while it waits on ordinary running work. */
   waiting: waitingSchema.exactOptional(),
+  /** Activation gate (feedback 191): while true, the new worker adopts live runs and heartbeats but claims nothing new. Cleared on commit. */
+  activation: z.boolean().optional().catch(undefined),
+  /** While true, stopping the old worker leaves detached run hosts alive for adoption instead of terminating them. */
+  handoff: z.boolean().optional().catch(undefined),
+  /** Live runs carried over across the restart (adopted, closed out from exit.json, and retired). */
+  carried: carriedRunsSchema.exactOptional(),
+  /** While waiting for idle: the task ids of the live runs it waits on (and chat or coding work, by kind). */
+  waitingOn: z.array(z.string()).optional().catch(undefined),
+  /** A person asked for Update now while it was scheduled or waiting for idle: it stopped waiting. */
+  escalated: z.boolean().optional().catch(undefined),
+  /** Stop-to-healthy timing recorded for expected restart time estimates. */
+  timing: updateTimingSchema.exactOptional(),
 });
 
 export type RuntimeUpdateJournalRecord = z.infer<typeof runtimeUpdateJournalSchema>;

@@ -8,6 +8,7 @@ import { V197_ACP_CHECK_REQUEST_DDL, V198_ACP_CHECK_REQUEST_DDL } from "../src/a
 import { V198_PROJECT_NETWORK_DDL, V199_OWNER_MODE_DDL, V199_PENDING_LOCAL_LAND_DDL, V199_PROJECT_NETWORK_DDL } from "../src/fast-owner-schema.js";
 import { V200_PROVIDER_LIMIT_SAMPLE_DDL, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL } from "../src/limit-sample-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
+import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
 import { V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_WIDENED } from "../src/every-agent-schema.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -36,7 +37,13 @@ function withoutAdded(schema: string, added: string): string {
 }
 
 /** The v199, v198, v197, v196, v195 and v194 baselines, as those releases made a new file. */
-export const v199Schema = (): string => withoutAdded(withoutAdded(BASELINE_SCHEMA, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL), V200_PROVIDER_LIMIT_SAMPLE_DDL);
+/** The v200 baseline: run without v203's crash_recoveries column (v201 and v202 belong to other branches). */
+export const v200Schema = (): string => {
+  const column = ` ${V203_CRASH_RECOVERIES_COLUMN},`;
+  if (BASELINE_SCHEMA.split(column).length !== 2) throw new Error("the schema does not hold v203's column once");
+  return BASELINE_SCHEMA.replace(column, "");
+};
+export const v199Schema = (): string => withoutAdded(withoutAdded(v200Schema(), V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL), V200_PROVIDER_LIMIT_SAMPLE_DDL);
 export const v198Schema = (): string => withoutAdded(withoutAdded(v199Schema().replace(V199_PROJECT_NETWORK_DDL, V198_PROJECT_NETWORK_DDL), V199_OWNER_MODE_DDL), V199_PENDING_LOCAL_LAND_DDL);
 export const v197Schema = (): string => v198Schema().replace(V198_ACP_CHECK_REQUEST_DDL, V197_ACP_CHECK_REQUEST_DDL);
 export const v196Schema = (): string => v197Schema().replace(V197_SKILL_BUNDLE_DDL, V196_SKILL_BUNDLE_DDL);

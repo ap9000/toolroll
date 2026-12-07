@@ -3,8 +3,11 @@ import { closeSync, chmodSync, existsSync, fsyncSync, lstatSync, openSync, readF
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
-import { MIN_COMPAT_SCHEMA_VERSION, readSchemaVersion, SCHEMA_VERSION, Store } from "./store.js";
-import { removeUpdateGate } from "./update-gate.js";
+import { MIN_COMPAT_SCHEMA_VERSION, readSchemaVersion, SCHEMA_VERSION, settleProcesslessClaims, Store } from "./store.js";
+import { isSqliteBusy, removeUpdateGate, retrySqliteBusy, retrySqliteBusyAsync } from "./update-gate.js";
+import { readRuntimeUpdateJournal, type RuntimeUpdateJournalRecord } from "./contracts/update-journal.js";
+import { join } from "node:path";
+export { isSqliteBusy, retrySqliteBusy, retrySqliteBusyAsync };
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
  * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
@@ -95,6 +98,12 @@ export function settleLeftoverRecords(db: DatabaseSync, now: Date): number {
   return new Store(db).settleUnspawnedWitnesses(now);
 }
 
+/** Under the update hold, release any claim/run that never started a process (no `run_process`, no `provider_started_at`,
+ * no live owned subprocess or worktree occupancy) and settle pending stops on processless runs. */
+export function settleProcesslessUpdateClaims(db: DatabaseSync, now: Date, options?: { underHold?: boolean; graceMs?: number }): { releasedClaims: number; settledRuns: number; settledStops: number } {
+  return settleProcesslessClaims(new Store(db), now, options);
+}
+
 /** Store.stopQuiescenceProblem's reasons, said for a person: no internal terms. Nobody vouches that a run stopped:
  * Toolroll proves it itself (stop-proof.ts), and `toolroll run settle` only has it look again now. */
 export function plainLingering(fallbackRun: number, problem: string): LingeringRun {
@@ -170,4 +179,112 @@ export async function verifiedDatabaseBackup(databaseFile: string, backupPath: s
     const fd = openSync(backupPath, "r"); try { fsyncSync(fd); } finally { closeSync(fd); }
     return fileHash(backupPath);
   } finally { db.close(); }
+}
+
+const TERMINAL_PHASES = new Set(["complete", "restored", "refused", "cancelled"]);
+
+/** Read the active (non-terminal) update journal in `stateDir`, or null if none exists, is invalid, or is terminal. */
+export function readActiveUpdateJournal(stateDir: string): RuntimeUpdateJournalRecord | null {
+  const file = join(stateDir, "toolroll-update.json");
+  if (!existsSync(file)) return null;
+  try {
+    privateFile(file);
+    const read = readRuntimeUpdateJournal(JSON.parse(readFileSync(file, "utf8")));
+    if (!read.ok) return null;
+    if (TERMINAL_PHASES.has(read.value.phase)) return null;
+    return read.value;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Activation gate (feedback 191): while an active update journal has `activation: true`, the newly started worker
+ * adopts live run hosts and writes its heartbeat, but claims no new work. Cleared by the updater on commit;
+ * ignored when no update is in progress.
+ */
+export function updateActivationGated(stateDir: string): boolean {
+  const active = readActiveUpdateJournal(stateDir);
+  return active !== null && active.activation === true;
+}
+
+/**
+ * Whether the current update is handing live run hosts over to the successor worker. When true, stopping the
+ * worker exits promptly while leaving detached run-host processes, claims and worktrees intact for adoption.
+ */
+export function updateHostHandoffActive(stateDir: string): boolean {
+  const active = readActiveUpdateJournal(stateDir);
+  return active !== null && active.handoff === true;
+}
+
+type Carried = { adopted: number; closedOut: number; retired: number };
+/** `worker-adoption.json`: one aggregated record of this worker's startup adoption across every managed repo. Each
+ * repo loop adds its own entry when its adoption is done; `carried` is their sum. A new worker process (`boot`)
+ * starts the record afresh, so an earlier worker's repos never count for this one. */
+export type WorkerAdoptionMarker = {
+  v: 1;
+  version: string;
+  runner: string;
+  boot: string;
+  /** When the latest repo finished adopting. */
+  at: string;
+  carried: Carried;
+  repos: Record<string, { at: string; carried: Carried }>;
+};
+
+/** This worker process: a record written by another process (an earlier worker) is never this one's. */
+export const WORKER_ADOPTION_BOOT = randomUUID();
+
+const adoptionMarkerPath = (stateDir: string) => join(stateDir, "worker-adoption.json");
+const isCarried = (c: unknown): c is Carried => {
+  const o = c as Record<string, unknown> | null;
+  return o !== null && typeof o === "object" && ["adopted", "closedOut", "retired"].every(key => typeof o[key] === "number" && Number.isSafeInteger(o[key]) && (o[key] as number) >= 0);
+};
+
+/** Record that `repo`'s startup run-host adoption is done (before slow scans), merged into this worker's one record and
+ * written atomically (temp file, fsync, rename). Synchronous read-modify-write, so the repo loops of one worker never
+ * lose each other's entries. */
+export function recordWorkerAdoptionDone(
+  stateDir: string,
+  info: { version: string; runner: string; repo?: string; carried: Carried; boot?: string },
+  now: Date,
+): void {
+  const boot = info.boot ?? WORKER_ADOPTION_BOOT;
+  const at = now.toISOString();
+  const existing = readWorkerAdoptionMarker(stateDir);
+  const repos = existing !== null && existing.boot === boot && existing.version === info.version && existing.runner === info.runner ? { ...existing.repos } : {};
+  repos[info.repo ?? ""] = { at, carried: info.carried };
+  const carried = Object.values(repos).reduce<Carried>((sum, one) => ({ adopted: sum.adopted + one.carried.adopted, closedOut: sum.closedOut + one.carried.closedOut, retired: sum.retired + one.carried.retired }), { adopted: 0, closedOut: 0, retired: 0 });
+  const marker: WorkerAdoptionMarker = { v: 1, version: info.version, runner: info.runner, boot, at, carried, repos };
+  try { durableJson(adoptionMarkerPath(stateDir), marker); } catch { /* best effort: the health check then waits */ }
+}
+
+/** Read the worker adoption record from `stateDir`, or null if absent or invalid. */
+export function readWorkerAdoptionMarker(stateDir: string): WorkerAdoptionMarker | null {
+  const file = adoptionMarkerPath(stateDir);
+  if (!existsSync(file)) return null;
+  try {
+    privateFile(file);
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    if (raw["v"] !== 1 || typeof raw["version"] !== "string" || typeof raw["runner"] !== "string" || typeof raw["at"] !== "string") return null;
+    if (!isCarried(raw["carried"])) return null;
+    const repos: WorkerAdoptionMarker["repos"] = {};
+    const rawRepos = raw["repos"];
+    if (rawRepos !== null && typeof rawRepos === "object" && !Array.isArray(rawRepos)) {
+      for (const [repo, one] of Object.entries(rawRepos as Record<string, unknown>)) {
+        const entry = one as Record<string, unknown> | null;
+        if (entry !== null && typeof entry === "object" && typeof entry["at"] === "string" && isCarried(entry["carried"])) repos[repo] = { at: entry["at"], carried: entry["carried"] };
+      }
+    }
+    return { v: 1, version: raw["version"], runner: raw["runner"], boot: typeof raw["boot"] === "string" ? raw["boot"] : "", at: raw["at"], carried: raw["carried"], repos };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `marker` proves that every repo in `repos` finished adopting after `sinceMs` (the old worker gone). */
+export function adoptionCoversRepos(marker: WorkerAdoptionMarker, repos: readonly string[], sinceMs: number): boolean {
+  const after = (at: string) => !Number.isFinite(sinceMs) || Date.parse(at) > sinceMs;
+  if (!after(marker.at)) return false;
+  return repos.every(repo => { const one = marker.repos[repo]; return one !== undefined && after(one.at); });
 }

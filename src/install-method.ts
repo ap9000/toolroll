@@ -11,7 +11,8 @@ type InstallKind = "npm" | "pnpm" | "bun" | "yarn" | "homebrew" | "npx" | "sourc
 export type InstallMethod = { kind: InstallKind; updateCommand: string };
 
 const UPDATE_COMMANDS: Record<InstallKind, string> = {
-  npm: "npm install -g toolroll@latest",
+  // toolroll update installs a verified release beside the running one and switches to it (src/toolroll-update.ts).
+  npm: "toolroll update --yes",
   pnpm: "pnpm add -g toolroll@latest",
   bun: "bun add -g toolroll@latest",
   yarn: "yarn global add toolroll@latest",
@@ -19,7 +20,7 @@ const UPDATE_COMMANDS: Record<InstallKind, string> = {
   npx: "npx toolroll@latest",
   source: "git pull && npm install && npm run build",
   // A runtime `toolroll update` installed (staged-upgrades/release-* or rollback-*): it updates itself.
-  managed: "toolroll update",
+  managed: "toolroll update --yes",
   // The Toolroll app carries its own runtime and updates as a whole app, never through a package manager.
   desktop: "Update from the Toolroll app",
 };
