@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { run } from "./exec.js";
 import type { ExecResult, RunOptions } from "./exec.js";
 import {
-  findFirstTasks, firstRunSteps, firstTaskSuggestions, GENERIC_FIRST_TASKS, parseTodoLines, signInCommandFor, welcomeModel, withBuilderStep,
+  findFirstTasks, FIRST_RUN_AGENT_IDS, firstRunSteps, firstTaskSuggestions, GENERIC_FIRST_TASKS, leadAgentOf, parseTodoLines, plainSignInOf, signInCommandFor, welcomeModel, withBuilderStep,
   type WelcomeFacts,
 } from "./first-run.js";
 
@@ -151,6 +151,66 @@ describe("the one command that gets an agent signed in here", () => {
   test("an installed CLI only signs in: Claude Code first, then Codex", () => {
     expect(signInCommandFor({ claude: "signed-out", codex: "signed-out" }, "darwin")).toBe("claude auth login");
     expect(signInCommandFor({ claude: "not-installed", codex: "signed-out" }, "darwin")).toBe("codex login");
+  });
+  test("c3: any of the 8 first-run CLIs installed gets its own sign-in, in preference order", () => {
+    const seen = (id: string, state: "signed-in" | "signed-out" | "unknown" | "not-installed") => ({ id, state }) as never;
+    const none = { claude: "not-installed", codex: "not-installed" } as const;
+    expect(signInCommandFor(none, "darwin", [seen("gemini", "signed-out")])).toBe("gemini");
+    expect(signInCommandFor(null, "darwin", [seen("claude", "not-installed"), seen("gemini", "unknown")])).toBe("gemini");
+    expect(signInCommandFor(none, "darwin", [seen("copilot", "signed-out"), seen("grok", "signed-out")])).toBe("grok login");
+    for (const [id, command] of [["kiro", "kiro-cli login"], ["amp", "amp login"], ["droid", "droid"], ["copilot", "copilot"]] as const) {
+      expect(signInCommandFor(none, "darwin", [seen(id, "signed-out")])).toBe(command);
+    }
+    // Claude Code and Codex still come first; an agent not installed never counts.
+    expect(signInCommandFor({ claude: "signed-out", codex: "not-installed" }, "darwin", [seen("gemini", "signed-out")])).toBe("claude auth login");
+    expect(signInCommandFor(none, "darwin", [seen("gemini", "not-installed")])).toBe("npm install -g @anthropic-ai/claude-code && claude auth login");
+  });
+  test("c9: each of the 8 first-run CLIs copies a plain command runnable as-is; an in-CLI step is said beside it", () => {
+    const seen = (id: string) => ({ id, state: "signed-out" }) as never;
+    const none = { claude: "not-installed", codex: "not-installed" } as const;
+    const expected: Record<(typeof FIRST_RUN_AGENT_IDS)[number], string> = {
+      claude: "claude auth login", codex: "codex login", gemini: "gemini", grok: "grok login",
+      copilot: "copilot", kiro: "kiro-cli login", amp: "amp login", droid: "droid",
+    };
+    for (const id of FIRST_RUN_AGENT_IDS) {
+      const command = signInCommandFor(none, "darwin", [seen(id)]);
+      expect(command, id).toBe(expected[id]);
+      expect(command, id).toMatch(/^[a-z][a-z-]*( [a-z-]+)*$/);
+      expect(command, id).not.toMatch(/[()\/]|\bthen\b/);
+      expect(plainSignInOf(id).command, id).toBe(command);
+      // What the first-run card copies is exactly this command; any words ride beside it.
+      const [agent] = firstRunSteps({ agentSignedIn: false, projects: 0, hasTask: false, firstResultAt: null, signInCommand: command })!;
+      expect(agent!.action, id).toMatchObject({ kind: "command", command });
+    }
+    const copilot = firstRunSteps({ agentSignedIn: false, projects: 0, hasTask: false, firstResultAt: null, signInCommand: "copilot" })![0]!.action;
+    expect(copilot).toEqual({ kind: "command", command: "copilot", words: expect.stringContaining("/login") });
+    expect(plainSignInOf("claude").words).toBeNull();
+    const claude = firstRunSteps({ agentSignedIn: false, projects: 0, hasTask: false, firstResultAt: null, signInCommand: "claude auth login" })![0]!.action;
+    expect(claude).toEqual({ kind: "command", command: "claude auth login" });
+  });
+  test("c3: a lead on any of the 8 first-run CLIs is named as in use", () => {
+    expect(FIRST_RUN_AGENT_IDS.map(id => leadAgentOf(`${id}-subscription`))).toEqual([...FIRST_RUN_AGENT_IDS]);
+    expect([leadAgentOf("anthropic-api"), leadAgentOf("openrouter-api"), leadAgentOf(null), leadAgentOf("pi-subscription")]).toEqual([null, null, null, null]);
+    const other = (id: string) => ({ id, name: id === "gemini" ? "Gemini CLI" : "Grok", state: "signed-in", how: null, signIn: null, ready: false, next: null }) as never;
+    const model = welcomeModel({ agents: { claude: "not-installed", codex: "not-installed" }, inUse: leadAgentOf("gemini-subscription"), buildsOn: "gemini", canChoose: true,
+      projects: [], projectRoot: null, ready: false, hasTask: false, starters: GENERIC_FIRST_TASKS, platform: "darwin", others: [other("gemini"), other("grok")] });
+    expect(model.agent.inUse).toBe("gemini");
+    expect(model.agent.others.map(one => [one.id, one.inUse])).toEqual([["gemini", true], ["grok", false]]);
+    expect(model.agent.agents.every(one => !one.inUse)).toBe(true);
+    expect(model.agent.buildsWith).toBeNull();
+    // The lead's agent marked not installed here, or not seen at all, is still named as the one in use, once.
+    const facts = { agents: { claude: "connected", codex: "not-installed" }, buildsOn: "claude", canChoose: true,
+      projects: [], projectRoot: null, ready: false, hasTask: false, starters: GENERIC_FIRST_TASKS, platform: "darwin" } as const;
+    const missing = (id: string) => ({ ...other(id), state: "not-installed" }) as never;
+    for (const [inUse, seen, name] of [["gemini", [missing("gemini")], "Gemini CLI"], ["gemini", [], "Gemini"], ["amp", [missing("grok")], "Amp"]] as const) {
+      const shown = welcomeModel({ ...facts, inUse, others: seen }).agent.others.filter(one => one.inUse);
+      expect(shown.map(one => [one.id, one.state, one.inUse]), inUse).toEqual([[inUse, "not-installed", true]]);
+      expect(shown[0]!.name, inUse).toBe(name);
+    }
+    expect(welcomeModel({ ...facts, inUse: "claude", others: [] }).agent.others).toEqual([]);
+    // Builds on another agent than the lead's: named as a person reads it.
+    expect(welcomeModel({ ...{ agents: { claude: "connected", codex: "not-installed" }, inUse: "claude", buildsOn: "gemini", canChoose: true,
+      projects: [], projectRoot: null, ready: false, hasTask: false, starters: GENERIC_FIRST_TASKS, platform: "darwin" } }).agent.buildsWith).toBe("Gemini");
   });
   test("the first-run step shows that command", () => {
     const steps = firstRunSteps({ agentSignedIn: false, projects: 1, hasTask: false, firstResultAt: null, signInCommand: "codex login" })!;

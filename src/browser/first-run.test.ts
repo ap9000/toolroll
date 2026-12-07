@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest"
 import { FormToken } from "./ui/index.js";
 import { FirstRequest, FirstRun, Journey, LEAVING_HOLD_MS, leaveFor, PhoneCard, rechecked, withSuggestion } from "./first-run.js";
 import { firstTaskJourney, taskRoad } from "../first-run.js";
+import { setDocumentLoader } from "./navigate.js";
 import type { BrowserFirstRun } from "../browser-workspace.js";
 
 const signedOut = (): BrowserFirstRun => ({
@@ -38,6 +39,19 @@ test("three steps, each done or with its one action", async () => {
   expect(rows[2]!.querySelector("a")!.getAttribute("href")).toBe("/tasks/new");
 });
 
+test("c9: an in-CLI step is said beside the sign-in command and never copied with it", async () => {
+  const written: string[] = [];
+  vi.stubGlobal("navigator", { clipboard: { writeText: async (text: string) => { written.push(text); } } });
+  const firstRun = signedOut();
+  firstRun.steps[0] = { key: "agent", title: "Agent signed in", done: false, action: { kind: "command", command: "copilot", words: "Its sign-in starts GitHub Copilot CLI: type /login and finish in the browser, then exit." } };
+  await mount(firstRun);
+  const step = document.querySelector("[data-sign-in-command]")!;
+  expect(step.querySelector("code")!.textContent).toBe("copilot");
+  expect(step.querySelector("[data-sign-in-words]")!.textContent).toContain("/login");
+  await act(async () => step.querySelector("button")!.click());
+  expect(written).toEqual(["copilot"]);
+});
+
 test("above the composer: how it works in one sentence, three first tasks, and the one line about the lead", async () => {
   const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
   const drafted: string[] = [];
@@ -57,11 +71,15 @@ test("with no agent signed in, the page asks again on its own and shows the lead
   try {
     const answers = [{ lead: "off", agent: false }, { lead: "on", agent: true }];
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => answers.shift() }));
+    // Shown again in place (navigate.ts refreshInPlace): never a full reload. With no in-place host mounted here, the
+    // refresh reaches the document loader with this same address, over this entry.
     const reload = vi.fn();
+    const fullReload = vi.fn();
     vi.stubGlobal("fetch", fetcher);
     const real = Object.getOwnPropertyDescriptor(window, "location");
+    onTestFinished(setDocumentLoader((href, replace) => reload(href, replace)));
     onTestFinished(() => { if (real) Object.defineProperty(window, "location", real); });
-    Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, reload } });
+    Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, reload: fullReload } });
     await mount({ ...signedOut(), recheck: "/lead/check" });
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -72,18 +90,22 @@ test("with no agent signed in, the page asks again on its own and shows the lead
     expect(fetcher.mock.calls[1]).toMatchObject(["/lead/check", { method: "POST" }]);
     expect(String((fetcher.mock.calls[1] as unknown as [string, { body: URLSearchParams }])[1].body.get("csrf"))).toBe("f".repeat(64));
     expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith(window.location.href, true);
+    expect(fullReload).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
 });
 
-/** A sign-in check whose answers the test hands out one at a time, and a reload it can see; the real location comes back after. */
+/** A sign-in check whose answers the test hands out one at a time, and an in-place refresh it can see (navigate.ts
+ * refreshInPlace, reaching the document loader with no in-place host here); the real location comes back after. */
 async function recheckPage() {
   const answers: ((value: unknown) => void)[] = [];
   const fetcher = vi.fn(() => new Promise(done => { answers.push(done); }));
   const reload = vi.fn();
+  onTestFinished(setDocumentLoader(href => reload(href)));
   vi.stubGlobal("fetch", fetcher);
   const real = Object.getOwnPropertyDescriptor(window, "location");
   const { href, origin, pathname, search, hash } = window.location;
-  const here = { href, origin, pathname, search, hash, reload };
+  const here = { href, origin, pathname, search, hash, reload: () => { throw new Error("a full reload"); } };
   Object.defineProperty(window, "location", { configurable: true, value: here });
   await mount({ ...signedOut(), recheck: "/lead/check" });
   const answer = async (body: unknown) => { await act(async () => { answers.shift()!({ ok: true, json: async () => body }); await vi.advanceTimersByTimeAsync(0); }); };

@@ -12,6 +12,7 @@ import { Button } from "./ui/button.js";
 import { FormToken, PostForm } from "./ui/index.js";
 import { KButton } from "./ui/kit/index.js";
 import { keyed } from "./mutation-key.js";
+import { refreshInPlace } from "./navigate.js";
 
 function Command({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
@@ -69,7 +70,7 @@ function useRecheck(href: string | null | undefined) {
         const on = answer.ok && rechecked(await answer.json());
         if (stopped) return;
         // On, and the person is on their way elsewhere: ask again once the hold lapses (the new page, when it comes, ends this).
-        if (on && !leaving()) { window.location.reload(); return; }
+        if (on && !leaving()) { void refreshInPlace(); return; }
         if (on) { later(LEAVING_HOLD_MS - (Date.now() - leftAt!) + 100); return; }
       } catch { /* Offline or restarting: ask again shortly. */ }
       later(5000);
@@ -139,7 +140,8 @@ export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
         {step.action !== null && (step.action.kind === "link"
           ? <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild variant="outline" size="sm"><a href={step.action.href}>{step.action.label}</a></Button>
           // The agent step's command is the one that signs an agent in; Chat turns on by itself once it has run.
-          : step.key === "agent" ? <span data-sign-in-command><Command command={step.action.command} /></span> : <Command command={step.action.command} />)}
+          // Its words (an in-CLI step such as Copilot's /login) sit beside it, never in the copied text.
+          : step.key === "agent" ? <span data-sign-in-command><Command command={step.action.command} />{step.action.words !== undefined && <span className="so-first-run-command-words" data-sign-in-words> {step.action.words}</span>}</span> : <Command command={step.action.command} />)}
       </li>)}
     </ol>
     {waiting && <p className="so-first-run-recheck" role="status" data-first-run-recheck><span className="so-live-dot" aria-hidden="true" />Checking for a signed-in agent</p>}

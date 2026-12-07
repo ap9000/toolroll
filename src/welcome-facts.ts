@@ -13,14 +13,13 @@ import { launchOf, verifyLaunch, type AcpLaunch } from "./acp-attest.js";
 import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
 import { resolvePhaseAgent } from "./agentconfig.js";
 import { builderReadyFor, firstRunBuilderRepo, modelsEverChosen } from "./dispatch.js";
-import { SAMPLE_FIRST_TASKS, SAMPLE_PROJECT_NAME, GENERIC_FIRST_TASKS, welcomeModel, type WelcomeAgentId, type WelcomeModel } from "./first-run.js";
+import { leadAgentOf, SAMPLE_FIRST_TASKS, SAMPLE_PROJECT_NAME, GENERIC_FIRST_TASKS, welcomeModel, type WelcomeAgentId, type WelcomeModel } from "./first-run.js";
 import { sameMachineHost } from "./machine-identity.js";
 import type { ConnectionChecker, ProviderConnection } from "./provider-connection.js";
 import { detectAgents, type AcpLocalCheck, type AgentDetection, type DetectedState } from "./agent-detect.js";
 import { loadProjectRegistry } from "./repos.js";
 import type { AcpCheckRequest, Store } from "./store.js";
 
-const AGENT_OF: Readonly<Record<string, WelcomeAgentId>> = { "claude-subscription": "claude", "codex-subscription": "codex" };
 
 export type WelcomeHere = { model: WelcomeModel; projects: readonly string[]; detection: AgentDetection };
 
@@ -50,7 +49,7 @@ export async function welcomeHere(store: Store, databaseFile: string, now: Date,
   const model = welcomeModel({
     agents: { claude: stateOf("claude"), codex: stateOf("codex") },
     others: detection.agents, routed,
-    inUse: AGENT_OF[store.getChatConfig()?.provider ?? ""] ?? null,
+    inUse: leadAgentOf(store.getChatConfig()?.provider),
     buildsOn: build.ok ? build.spec.provider : null,
     // Choosing the agent is the console's act ("Use this one"); these screens show the step and its sign-in command.
     canChoose: false,

@@ -11,9 +11,13 @@ import type { Runner } from "./backend.js";
 import { githubIssues } from "./issues.js";
 import { START_BUILDER_HREF } from "./needs-you.js";
 import { CHECKS_OUT_OF_DATE } from "./task-status.js";
-import { firstRunAgentLines, firstTaskOf, withNext, type DetectedAgent } from "./agent-detect.js";
+import { AGENT_SETUP, agentNameOf, firstRunAgentLines, firstTaskOf, withNext, type DetectedAgent } from "./agent-detect.js";
+import type { ProviderId } from "./contracts/provider.js";
 
 const SIGN_IN_COMMAND = "claude auth login";
+/** The 8 first-run coding CLIs in default-preference order (first-run-detect.ts FIRST_RUN_TIER1_IDS is this list). */
+export const FIRST_RUN_AGENT_IDS = ["claude", "codex", "gemini", "grok", "copilot", "kiro", "amp", "droid"] as const satisfies readonly ProviderId[];
+export type FirstRunAgent = (typeof FIRST_RUN_AGENT_IDS)[number];
 /** How a person starts on a real project (the demo hands off to this). */
 export const START_COMMAND = "npx toolroll";
 /** How it works, once, above the composer until the first request. */
@@ -26,18 +30,62 @@ type SignInState = "connected" | "signed-out" | "not-installed" | "unverified" |
  * first, then Codex), or install Claude Code and sign in, written for this operating system's shell. Unknown states
  * (not checked yet) get the install-and-sign-in command, which is right on a fresh machine and harmless otherwise.
  */
-export function signInCommandFor(states: { claude: SignInState; codex: SignInState } | null, platform: NodeJS.Platform): string {
+export function signInCommandFor(
+  states: { claude: SignInState; codex: SignInState } | null,
+  platform: NodeJS.Platform,
+  /** This computer's other agents, as the last detection saw them (agent-detect.ts): any of the 8 first-run CLIs installed counts. */
+  detected: readonly Pick<DetectedAgent, "id" | "state">[] | null = null,
+): string {
   const installed = (state: SignInState | undefined) => state !== undefined && state !== "not-installed";
-  if (installed(states?.claude)) return SIGN_IN_COMMAND;
-  if (installed(states?.codex)) return "codex login";
+  for (const id of FIRST_RUN_AGENT_IDS) {
+    const seen = id === "claude" ? installed(states?.claude) : id === "codex" ? installed(states?.codex) : false;
+    const found = detected?.some(one => one.id === id && one.state !== "not-installed") ?? false;
+    const signIn = plainSignInOf(id).command;
+    if ((seen || found) && signIn !== null) return signIn;
+  }
   return `npm install -g @anthropic-ai/claude-code${platform === "win32" ? ";" : " &&"} ${SIGN_IN_COMMAND}`;
 }
 
-type FirstRunAction = { kind: "link"; label: string; href: string } | { kind: "command"; command: string };
+/**
+ * A first-run CLI's sign-in as a plain command a person can paste and run as-is (agent-detect.ts AGENT_SETUP signInRun:
+ * the program and its arguments, so Copilot's is exactly `copilot`), and the in-CLI step that follows it in words (its
+ * setup note, e.g. Copilot's "type /login…"), only for a CLI whose sign-in opens the CLI itself (no arguments). The
+ * words are shown beside the command, never in the copied text.
+ */
+export function plainSignInOf(id: FirstRunAgent): { command: string | null; words: string | null } {
+  const setup = AGENT_SETUP[id];
+  const run = setup.signInRun;
+  const command = run !== null ? [run.binary, ...run.args].join(" ")
+    : setup.signIn !== null && !/[()]/.test(setup.signIn) ? setup.signIn : null;
+  return { command, words: run !== null && run.args.length === 0 ? setup.note : null };
+}
+
+/** The words beside a sign-in command, when it is one of the 8 first-run CLIs' plain sign-ins (plainSignInOf). */
+export function signInWordsFor(command: string): string | null {
+  for (const id of FIRST_RUN_AGENT_IDS) {
+    const plain = plainSignInOf(id);
+    if (plain.command === command) return plain.words;
+  }
+  return null;
+}
+
+/** The first-run agent a lead's chat provider runs on (`gemini-subscription` → gemini); null for a direct API. */
+export function leadAgentOf(chatProvider: string | null | undefined): FirstRunAgent | null {
+  const id = chatProvider?.endsWith("-subscription") === true ? chatProvider.slice(0, -"-subscription".length) : null;
+  return id !== null && (FIRST_RUN_AGENT_IDS as readonly string[]).includes(id) ? id as FirstRunAgent : null;
+}
+
+/** `words`: an in-CLI step said beside the command (plainSignInOf), never part of what is copied. */
+type FirstRunAction = { kind: "link"; label: string; href: string } | { kind: "command"; command: string; words?: string };
 /** `checking`: the answer is not in yet, so the step is shown neither done nor to do. */
 export type FirstRunStep = { key: "agent" | "project" | "builder" | "task"; title: string; done: boolean; action: FirstRunAction | null; checking?: true };
 /** agentSignedIn is null until this machine's first sign-in check has answered. */
 export type FirstRunFacts = { agentSignedIn: boolean | null; projects: number; hasTask: boolean; firstResultAt: string | null; signInCommand?: string };
+
+const commandAction = (command: string): FirstRunAction => {
+  const words = signInWordsFor(command);
+  return words === null ? { kind: "command", command } : { kind: "command", command, words };
+};
 
 /** The steps (the builder step is added by withBuilderStep), each done or with the one action that does it; null once the first result has arrived. */
 export function firstRunSteps(facts: FirstRunFacts): FirstRunStep[] | null {
@@ -45,7 +93,7 @@ export function firstRunSteps(facts: FirstRunFacts): FirstRunStep[] | null {
   const project = facts.projects > 0;
   return [
     facts.agentSignedIn === null ? { key: "agent", title: "Agent signed in", done: false, action: null, checking: true }
-      : { key: "agent", title: "Agent signed in", done: facts.agentSignedIn, action: facts.agentSignedIn ? null : { kind: "command", command: facts.signInCommand ?? SIGN_IN_COMMAND } },
+      : { key: "agent", title: "Agent signed in", done: facts.agentSignedIn, action: facts.agentSignedIn ? null : commandAction(facts.signInCommand ?? SIGN_IN_COMMAND) },
     { key: "project", title: "Project added", done: project, action: project ? null : { kind: "link", label: "Add a project", href: "/projects" } },
     { key: "task", title: "Your first task", done: facts.hasTask, action: facts.hasTask ? null : { kind: "link", label: "New task", href: "/tasks/new" } },
   ];
@@ -270,9 +318,9 @@ type WelcomeAgent = {
 };
 type WelcomeStarter = { label: string; draft: string; href: string };
 /** Another agent found on this computer (agent-detect.ts): Gemini CLI, OpenRouter or an ACP agent, installed. */
-type WelcomeOtherAgent = Pick<DetectedAgent, "id" | "name" | "state" | "signIn" | "next" | "ready">;
+type WelcomeOtherAgent = Pick<DetectedAgent, "id" | "name" | "state" | "signIn" | "next" | "ready"> & { inUse: boolean };
 export type WelcomeModel = {
-  agent: { done: boolean; checking: boolean; agents: WelcomeAgent[]; inUse: WelcomeAgentId | null;
+  agent: { done: boolean; checking: boolean; agents: WelcomeAgent[]; inUse: FirstRunAgent | null;
     /** Tasks are built with another agent than the one in use (Settings → Models decides): say so, with where to change it. */
     buildsWith: string | null;
     /** The other agents installed here, as the last detection saw them. */
@@ -294,7 +342,8 @@ export type WelcomeModel = {
 export type WelcomeFacts = {
   /** Each agent's last sign-in check on this computer; null until one has answered. */
   agents: Record<WelcomeAgentId, SignInState | null>;
-  inUse: WelcomeAgentId | null;
+  /** The agent the lead runs on (leadAgentOf): any of the 8 first-run CLIs. */
+  inUse: FirstRunAgent | null;
   /** The provider routine builds run on now (claude by default). */
   buildsOn: string | null;
   canChoose: boolean;
@@ -328,14 +377,19 @@ export function welcomeModel(facts: WelcomeFacts): WelcomeModel {
   for (const one of agents) one.optional = signedIn ? one.state !== "signed-in" : installed && one.state === "not-installed";
   const checking = !signedIn && agents.some(one => one.state === "checking");
   // The step's words: the same lines every screen shows (agent-detect.ts), over these two and the others found here.
-  const others: WelcomeOtherAgent[] = (facts.others ?? []).filter(one => one.state !== "not-installed" && !WELCOME_AGENTS.some(own => own.id === one.id))
-    .map(one => ({ id: one.id, name: one.name, state: one.state, signIn: one.signIn, next: one.next, ready: one.ready }));
+  // The lead's own agent is always named, even when detection says it isn't installed here (or hasn't seen it at all).
+  const others: WelcomeOtherAgent[] = (facts.others ?? []).filter(one => (one.state !== "not-installed" || one.id === facts.inUse) && !WELCOME_AGENTS.some(own => own.id === one.id))
+    .map(one => ({ id: one.id, name: one.name, state: one.state, signIn: one.signIn, next: one.next, ready: one.ready, inUse: facts.inUse === one.id }));
+  const lead = facts.inUse;
+  if (lead !== null && !WELCOME_AGENTS.some(own => own.id === lead) && !others.some(one => one.id === lead)) {
+    others.push({ id: lead, name: agentNameOf(lead), state: "not-installed", signIn: null, next: null, ready: false, inUse: true });
+  }
   const rows = [...agents.map(one => withNext({ id: one.id, name: one.name, how: null, ready: false, next: null,
     state: one.state === "checking" ? "unknown" as const : one.state, signIn: one.state === "signed-out" ? WELCOME_AGENTS.find(own => own.id === one.id)!.signIn : null }, facts.routed ?? null)), ...others];
   const firstTask = firstTaskOf(rows, facts.routed ?? null);
   const firstTaskName = firstTask === null ? null : rows.find(one => one.id === firstTask)?.name ?? null;
   const lines = firstRunAgentLines(rows, firstTask, checking, facts.routed ?? null);
-  const builds = facts.buildsOn === null ? null : WELCOME_AGENTS.find(one => one.id === facts.buildsOn)?.name ?? facts.buildsOn;
+  const builds = facts.buildsOn === null ? null : agentNameOf(facts.buildsOn);
   const buildsWith = facts.inUse !== null && facts.buildsOn !== null && facts.buildsOn !== facts.inUse ? builds : null;
   const hasProject = facts.projects.length > 0;
   const samplePath = facts.projectRoot === null ? null : `${facts.projectRoot.replace(/\/+$/, "")}/${SAMPLE_PROJECT_NAME}`;
