@@ -51,7 +51,7 @@ import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
 import { startCommitFor, type StartCommit } from "./fresh-start.js";
 import { startLoopLag, type LoopLag } from "./loop-lag.js";
-import { checkoutPlan, cleanCheckouts, discardCheckout, finishedCheckouts, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan } from "./checkout-cleanup.js";
+import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
 import { LIFECYCLE_RETENTION_DAYS, NOTIFICATION_RETENTION_WORDS, notificationLifecyclePreview } from "./notification-retention.js";
@@ -356,6 +356,7 @@ import { readExecutorOf } from "./read-executor.js";
 import { parseWorkView } from "./workspace-projection.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
 import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, localCompletionRefusal, type AssignmentSnapshot } from "./assignment.js";
+import { finishGreenResults } from "./auto-finish.js";
 import { completedByOf } from "./task-status.js";
 import { createScheduledFlow, describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { fileTaskProposal, validateTaskText, type TaskProposalInput } from "./proposal.js";
@@ -382,7 +383,7 @@ import { fileGithubItem, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
 import { eligibleModelChangeTasks, proposeNetworkChanges, rerouteReplyWords, rerouteWaitingTasks, routeChangeOf, routeLegacyPlans } from "./route-change.js";
-import { ownerMode } from "./owner-mode.js";
+import { ownerMode, ownerModeSetting } from "./owner-mode.js";
 import { installModeNow, sessionStandsIn } from "./install-mode.js";
 import { parseDemoUrl, projectDemoUrl, saveProjectDemo } from "./project-demo.js";
 import { effectiveConcurrency, maySlotTake, parseProjectConcurrency, PROJECT_CONCURRENCY_DEFAULT, ProjectPasses, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency, type SlotFacts } from "./project-concurrency.js";
@@ -627,6 +628,7 @@ export const OPERATE_HELP = `toolroll — operating the queue
   toolroll map refresh               ask for a check of main now (an approver)
   toolroll storage                   where the disk goes: database, build checkouts, releases, evidence, leftover test temp folders
   toolroll storage clean [--yes]     preview removing finished tasks' clean checkouts (their branches stay) and test temp folders older than a day; --yes removes them
+  toolroll storage clean --finished [--yes] preview the one-time clean-up of finished tasks' leftover folders, saved with what stays and why; --yes runs it (instance operator)
   toolroll storage clean --landed [--yes]   preview work that landed in main over a week ago: marks its results complete, removes their clean checkouts and local branches; --yes does it (instance operator)
   toolroll storage cleanup <when>    remove a finished task's clean folder: finished|2d|7d|never (instance operator)
   toolroll storage cleanup idle <days>
@@ -1142,6 +1144,8 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "checked",
   // storage clean --landed: work already in main.
   "landed",
+  // storage clean --finished: the one-time clean-up of finished tasks' leftover folders.
+  "finished",
   // up: the exact start-up details (containment) in the terminal too.
   "verbose",
   // lead token: end the lead's credential.
@@ -7422,6 +7426,9 @@ async function runWatchLoop(args: {
           ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
         });
         syncAssignmentHandoffs(store, context.clock(), auth.runner.repos, context.evidenceRoot);
+        // Fast mode: green results finish on their own (auto-finish.ts), and dispatch wakes for the next task.
+        const finished = finishGreenResults(store, context.clock(), reviewRepos, context.evidenceRoot);
+        if (finished.finished.length > 0) progress(`watch: finished automatically — ${finished.finished.join(", ")}`);
       }
     },
   });
@@ -12690,7 +12697,7 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
   const command = `storage ${action ?? ""}`.trim();
   const store = context.store;
   const changes = (action === "cleanup" && rest.length > 0) || (action === "clean" && flags.has("yes")) || action === "discard";
-  const allowed = new Set([...(changes ? ["as", "token", "token-file", "token-env"] : []), ...(action === "clean" || action === "discard" ? ["yes"] : []), ...(action === "clean" ? ["landed"] : []), "db", "json"]);
+  const allowed = new Set([...(changes ? ["as", "token", "token-file", "token-env"] : []), ...(action === "clean" || action === "discard" ? ["yes"] : []), ...(action === "clean" ? ["landed", "finished"] : []), "db", "json"]);
   for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a ${command} option.`, EXIT.usage);
   const pool = new WorktreePool(store, { root: join(dirname(context.databaseFile), "worktrees"), ...(context.gitRunner === undefined ? {} : { runner: context.gitRunner }) });
   const operator = async (): Promise<string | null> => {
@@ -12742,19 +12749,29 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
     return [head, ...auto, `Automatic sweep: ${sweepScheduleWords(facts.schedule, when)}`, ...(one === null ? [] : sweepDetails(one.parts).slice(0, 8).map(line => `  ${line}`))];
   };
 
+  // The storage sweep's one-time clean-up of finished tasks' leftover folders (checkout-cleanup.ts): one line, and where its full list is.
+  const onceFile = onceFileFor(context.databaseFile);
+  const onceLine = (once: OnceInventory | null): string[] => once === null ? [] : [
+    once.doneAt !== undefined ? `One-time clean-up of finished task folders, ${once.doneAt.slice(0, 10)}: removed ${once.removed?.length ?? 0}, kept ${once.kept?.length ?? 0}; the full list with why each stayed: ${onceFile}`
+    : once.skipped !== undefined ? `One-time clean-up of finished task folders: not run, ${once.skipped}.`
+    : `One-time clean-up of finished task folders: started ${once.previewAt.slice(0, 10)}, ${once.go.length} to remove; the next sweep finishes it. The list: ${onceFile}`,
+  ];
+
   if (action === undefined) {
     const plan = await checkoutPlan(store, pool, context.clock(), { manual: true });
+    const once = readOnceInventory(onceFile, context.databaseFile);
     const report = storageReport(store, context.databaseFile, plan.go.length === 0 ? "nothing to clean up" : `about ${bytesWords(plan.freeBytes)} to clean up`);
     const { staleBytes: _, ...temp } = leftovers(false);
     const shared = sharedFacts(sharedUse(depsRoot, checkoutRows()));
     const sweep = sweepFacts();
-    return succeed(context.write, context.json, "storage", { ...report, checkouts: checkoutSummary(plan), testTemp: temp, shared, sweep }, () => [
+    return succeed(context.write, context.json, "storage", { ...report, checkouts: checkoutSummary(plan), testTemp: temp, shared, sweep, finishedOnce: once === null ? null : { file: onceFile, previewAt: once.previewAt, doneAt: once.doneAt ?? null, skipped: once.skipped ?? null, toRemove: once.go.length, removed: once.removed?.length ?? null, kept: once.kept?.length ?? null } }, () => [
       `${report.folder}: ${bytesWords(report.total)}`,
       ...report.lines.map(one => `  ${one.what.padEnd(19)} ${bytesWords(one.bytes).padStart(8)}${one.count === undefined ? "" : `  (${one.count})`}${one.note === undefined ? "" : `  ${one.note}`}`),
       ...(shared.length === 0 ? [] : ["Shared dependencies:", ...shared.map(sharedLine)]),
       ...summary(plan),
       leftoverLine({ ...temp, staleBytes: 0 }),
       ...sweepLines(sweep),
+      ...onceLine(once),
     ]);
   }
   if (action === "cleanup") {
@@ -12778,6 +12795,10 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
     if (actor === null) return refused("sets checkout cleanup");
     const saved = store.setCheckoutCleanup(cleanup, actor, context.clock());
     return succeed(context.write, context.json, command, { cleanup: saved }, () => [`Saved. A finished task's clean folder is removed ${cleanupWords(saved)}; its branch stays.`]);
+  }
+  if (action === "clean" && flags.has("finished")) {
+    if (rest.length > 0 || flags.has("landed")) return fail(context.write, context.json, "storage clean --finished", "usage", "Use storage clean --finished to preview, then storage clean --finished --yes.", EXIT.usage);
+    return finishedOnceCommand(flags.has("yes"), operator, refused, pool, onceFile, context);
   }
   if (action === "clean" && flags.has("landed")) {
     if (rest.length > 0 || flags.get("landed") !== true) return fail(context.write, context.json, "storage clean --landed", "usage", "Use storage clean --landed to preview, then storage clean --landed --yes.", EXIT.usage);
@@ -12848,7 +12869,57 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
     if (!done.ok) return fail(context.write, context.json, command, "refused", done.message, EXIT.refused);
     return succeed(context.write, context.json, command, { discarded: target, freedBytes: done.bytes }, () => [`Discarded ${target}, about ${bytesWords(done.bytes)}; its branch stays.`]);
   }
-  return fail(context.write, context.json, command, "usage", "Use storage, storage cleanup <when>, storage clean [--landed] [--yes] or storage discard <path> --yes.", EXIT.usage);
+  return fail(context.write, context.json, command, "usage", "Use storage, storage cleanup <when>, storage clean [--finished|--landed] [--yes] or storage discard <path> --yes.", EXIT.usage);
+}
+
+/** `storage clean --finished [--yes]`: the storage sweep's one-time clean-up of finished tasks' leftover folders
+ * (checkout-cleanup.ts), by hand, for an installation whose sweep is off or hasn't run it yet. The preview is saved
+ * beside the database, naming what goes and what stays and why; --yes takes an instance operator and runs the same
+ * `cleanFinishedOnce` the sweep does, removing only what the preview named. Once done, both show the saved inventory. */
+async function finishedOnceCommand(yes: boolean, operator: () => Promise<string | null>, refused: (what: string) => number, pool: WorktreePool, file: string, context: Context): Promise<number> {
+  const command = "storage clean --finished";
+  const folders = (count: number) => `${count} finished task folder${count === 1 ? "" : "s"}`;
+  const line = (one: OnceItem) => `  ${bytesWords(one.bytes).padStart(8)}  ${one.path}${one.words === undefined ? "" : `  (${one.words})`}`;
+  const freed = (items: readonly OnceItem[]) => bytesWords(items.reduce((sum, one) => sum + one.bytes, 0));
+  const doneLines = (inventory: OnceInventory | null): string[] => inventory === null ? ["The one-time clean-up of finished task folders already ran; nothing was removed now."] : [
+    `The one-time clean-up of finished task folders ran ${inventory.doneAt!.slice(0, 10)}: removed ${folders(inventory.removed?.length ?? 0)}, kept ${inventory.kept?.length ?? 0}. Nothing was removed now.`,
+    ...(inventory.removed ?? []).map(line),
+    ...((inventory.kept ?? []).length === 0 ? [] : [`Kept (${inventory.kept!.length}):`, ...inventory.kept!.map(line)]),
+    `The full list: ${file}`,
+  ];
+  const busyLine = "This clean-up is already running. Nothing was removed; try again in a minute.";
+  const busyData = { busy: true, removed: [], kept: [] };
+  const doneData = (inventory: OnceInventory | null) => ({ done: true, file, doneAt: inventory?.doneAt ?? null, removed: inventory?.removed ?? [], kept: inventory?.kept ?? [] });
+  if (!yes) {
+    const preview = await previewFinishedOnce(context.store, pool, context.clock(), file);
+    if (preview.state === "done") return succeed(context.write, context.json, command, doneData(preview.inventory), () => doneLines(preview.inventory));
+    if (preview.state === "skipped") return succeed(context.write, context.json, command, { preview: true, skipped: preview.skipped, go: [], stay: [] }, () => [
+      `Not run: ${preview.skipped}. toolroll storage cleanup finished turns it on.`]);
+    if (preview.state === "busy") return succeed(context.write, context.json, command, busyData, () => [busyLine]);
+    const { go, stay } = preview.inventory;
+    return succeed(context.write, context.json, command, { preview: true, file, previewAt: preview.inventory.previewAt, go, stay }, () => [
+      go.length === 0 ? "No finished task folders to remove." : `Would remove ${folders(go.length)}, freeing about ${freed(go)} (their branches stay):`,
+      ...go.map(line),
+      ...(stay.length === 0 ? [] : [`Stays (${stay.length}):`, ...stay.map(line)]),
+      `Saved to ${file}. Nothing was removed.${go.length === 0 ? "" : " Run toolroll storage clean --finished --yes to remove them."}`,
+    ]);
+  }
+  const actor = await operator();
+  if (actor === null) return refused("runs the one-time clean-up of finished task folders");
+  const done = await cleanFinishedOnce(context.store, pool, context.clock, { actor, file });
+  if (done.busy === true) return succeed(context.write, context.json, command, busyData, () => [busyLine]);
+  if (!done.ran) {
+    if (done.skipped !== undefined) return succeed(context.write, context.json, command, { ran: false, skipped: done.skipped, removed: [], kept: [] }, () => [`Not run: ${done.skipped}. toolroll storage cleanup finished turns it on.`]);
+    const inventory = readOnceInventory(file, context.databaseFile);
+    return succeed(context.write, context.json, command, doneData(inventory?.doneAt === undefined ? null : inventory), () => doneLines(inventory?.doneAt === undefined ? null : inventory));
+  }
+  return succeed(context.write, context.json, command, { ran: true, file, removed: done.removed, kept: done.kept, freedBytes: done.freed, ...(done.partial === true ? { partial: true } : {}) }, () => [
+    done.removed.length === 0 ? "No finished task folders to remove." : `Removed ${folders(done.removed.length)}, about ${bytesWords(done.freed)}; their branches stay.`,
+    ...done.removed.map(line),
+    ...(done.kept.length === 0 ? [] : [`Kept (${done.kept.length}):`, ...done.kept.map(line)]),
+    ...(done.partial === true ? [`Git wouldn't remove ${folders(done.failed)} yet; the next sweep or storage clean --finished --yes tries again.`] : []),
+    `The full list: ${file}`,
+  ]);
 }
 
 /** `storage clean --landed [--yes]`: the one-time pass over work that piled up before reconcile did this on its own.
@@ -15219,14 +15290,26 @@ async function projectFallbackCommand(positional: readonly string[], flags: Map<
   const parsed = agents === undefined ? [] : agents.split(",").map(one => parseEntry(one.trim()));
   const bad = parsed.find((one): one is string => typeof one === "string");
   if (bad !== undefined) return fail(context.write, context.json, command, "usage", bad, EXIT.usage);
-  const acting = await askCredentials(flags, context);
-  const verified = acting === null ? null : credentialApprover(context.store, acting.name, acting.token, repo);
-  if (acting === null || !verified?.ok || !context.store.accountCanAccess(acting.name, repo)) return fail(context.write, context.json, command, "refused", "An approver for this project changes its fallback agents, with their password: pass --as and --token.", EXIT.refused);
+  const refusal = "An approver for this project changes its fallback agents, with their password: pass --as and --token.";
+  // This laptop's local owner (the workbench, or a person's own shell) changes them with no password in Fast mode, the
+  // same rule as `config set`: re-proved below inside the write. Everyone else, and Secure mode, keeps the password.
+  const owner = currentLocalOwner();
+  const acting = owner !== null ? null : await askCredentials(flags, context);
+  const actor = owner !== null ? owner.account : acting !== null && credentialApprover(context.store, acting.name, acting.token, repo).ok ? acting.name : null;
+  if (actor === null || !context.store.accountCanAccess(actor, repo)) return fail(context.write, context.json, command, "refused", refusal, EXIT.refused);
   const now = context.clock();
-  const done = context.store.transact(() => {
-    if (clearing) { const one = clearFallbackChain(context.store, repo, acting.name, now); if (!one.ok) return one; }
-    if (agents !== undefined) { const one = setFallbackChain(context.store, repo, parsed as FallbackEntry[], acting.name, now); if (!one.ok) return one; }
-    if (allowing || withdrawing) { const one = setPaidGrant(context.store, repo, allowing, acting.name, now); if (!one.ok) return one; }
+  const done = context.store.transact((): { ok: true } | { ok: false; problem: string } => {
+    if (owner !== null) {
+      // The exact act, still in flight, for this account; Fast mode with this account as its install owner; an approver
+      // of this project, all read now. Turning paid fallback on (the stored grant is off) still takes the password.
+      const local = localActNow(context.store, "project-fallback"), setting = ownerModeSetting(context.store, now), account = context.store.accountOf(owner.account);
+      if (local === null || local.account !== owner.account || setting.mode !== "fast" || setting.owner !== owner.account
+        || account === null || account.revokedAt !== null || account.role !== "approver" || !context.store.accountCanAccess(owner.account, repo)) return { ok: false, problem: refusal };
+      if (allowing && fallbackSettingOf(context.store, repo)?.paidGrant == null) return { ok: false, problem: "Turning on paid fallback takes your password: pass --as and --token." };
+    }
+    if (clearing) { const one = clearFallbackChain(context.store, repo, actor, now); if (!one.ok) return one; }
+    if (agents !== undefined) { const one = setFallbackChain(context.store, repo, parsed as FallbackEntry[], actor, now); if (!one.ok) return one; }
+    if (allowing || withdrawing) { const one = setPaidGrant(context.store, repo, allowing, actor, now); if (!one.ok) return one; }
     return { ok: true as const };
   });
   if (!done.ok) return fail(context.write, context.json, command, "refused", done.problem, EXIT.refused);

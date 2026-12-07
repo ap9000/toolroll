@@ -12,24 +12,16 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { ACP_AGENTS, type AcpProviderId, type KeyedProviderId } from "./acp-agents.js";
 import { AGENT_SETUP, type AgentDetection, type DetectedAgent } from "./agent-detect.js";
 import { resolveExecutable } from "./attest.js";
-import type { ProviderId } from "./contracts/provider.js";
 import { run as execRun, type ExecResult } from "./exec.js";
 import { keyStatus, OWN_KEY_ENV } from "./keys.js";
-import { fillDefaultRouting } from "./model-choices.js";
+import { FIRST_RUN_AGENT_IDS } from "./first-run.js";
+import { fillDefaultRouting, type AcpOfferedModels } from "./model-choices.js";
+import { acpModelsHere } from "./welcome-facts.js";
 import { signInFacts, type ProviderConnection } from "./provider-connection.js";
 import type { Store } from "./store.js";
 
-/** Tier-1 coding CLIs in deterministic default-preference order. */
-export const FIRST_RUN_TIER1_IDS = [
-  "claude",
-  "codex",
-  "gemini",
-  "grok",
-  "copilot",
-  "kiro",
-  "amp",
-  "droid",
-] as const satisfies readonly ProviderId[];
+/** Tier-1 coding CLIs in deterministic default-preference order (first-run.ts owns the list: its sign-in command reads it too). */
+export const FIRST_RUN_TIER1_IDS = FIRST_RUN_AGENT_IDS;
 
 export type FirstRunAgentId = (typeof FIRST_RUN_TIER1_IDS)[number];
 type FirstRunAgentStatus = "ready" | "needs-sign-in" | "not-installed";
@@ -503,14 +495,62 @@ export function autoSelectFirstRunDefault(
   store: Store,
   detection: FirstRunDetection,
   now: Date = new Date(),
+  acpModels: AcpOfferedModels = acpModelsHere(store),
 ): { selected: FirstRunAgentId | null; applied: boolean } {
-  const pick = detection.recommendedDefault;
-  if (pick === null) return { selected: null, applied: false };
-  if (pick === "claude" || pick === "codex") {
-    const res = fillDefaultRouting(store, pick, "toolroll", { kind: "detected" }, now);
-    return { selected: pick, applied: res.filled };
+  // The recommended agent first, then every other ready one in the table's order.
+  const ready = (detection.agents ?? []).filter(one => one.status === "ready").map(one => one.id);
+  const first = detection.recommendedDefault;
+  return fillFirstDetected(store, first === null ? ready : [first, ...ready.filter(id => id !== first)], now, acpModels);
+}
+
+/**
+ * Route models to the first of `picks` that can take them, through the `detected` door (fillDefaultRouting: existing
+ * choices are never overwritten). Any of the 8: an ACP agent only onto a model it offered at a passing check here, so an
+ * agent refused as `invalid` (no such model yet) passes to the next ready one; any other refusal (models already chosen,
+ * no authority) stops, and nothing is written.
+ */
+export function fillFirstDetected(
+  store: Store,
+  picks: readonly FirstRunAgentId[],
+  now: Date,
+  acpModels: AcpOfferedModels = acpModelsHere(store),
+): { selected: FirstRunAgentId | null; applied: boolean } {
+  let selected: FirstRunAgentId | null = null;
+  for (const pick of picks) {
+    selected = pick;
+    const res = fillDefaultRouting(store, pick, "toolroll", { kind: "detected" }, now, { acpModels });
+    if (res.filled) return { selected: pick, applied: true };
+    if (res.reason !== "invalid") break;
   }
-  return { selected: pick, applied: false };
+  return { selected, applied: false };
+}
+
+/**
+ * The agents the console's sign-in check may route a first task to when models were never chosen, in order: the one the
+ * check already picked (Claude Code, else Codex), then each of the 8 first-run CLIs found signed in (an ACP agent:
+ * installed and not signed out; it is routed only if it offered a model at a passing check, which fillDefaultRouting
+ * decides, so the next candidate is tried after it).
+ */
+export function detectedFillPicks(detection: Pick<AgentDetection, "agents" | "firstTask">): FirstRunAgentId[] {
+  const picks: FirstRunAgentId[] = [];
+  const first = detection.firstTask;
+  if (first !== null) {
+    // The check picked an agent outside the 8: that choice stands, and nothing here routes over it.
+    if (!(FIRST_RUN_TIER1_IDS as readonly string[]).includes(first)) return [];
+    picks.push(first as FirstRunAgentId);
+  }
+  for (const id of FIRST_RUN_TIER1_IDS) {
+    if (picks.includes(id)) continue;
+    const seen = detection.agents.find(one => one.id === id);
+    if (seen === undefined) continue;
+    if (seen.state === "signed-in" || (id in ACP_AGENTS && seen.state === "unknown")) picks.push(id);
+  }
+  return picks;
+}
+
+/** The first of detectedFillPicks: the agent a first task goes to when every candidate can take it. */
+export function detectedFillPick(detection: Pick<AgentDetection, "agents" | "firstTask">): FirstRunAgentId | null {
+  return detectedFillPicks(detection)[0] ?? null;
 }
 
 type BrowserFirstRunAgentItem = {

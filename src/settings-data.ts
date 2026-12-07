@@ -348,6 +348,15 @@ export type ApprovalRulesView = {
   summary: string;
 };
 
+/** Settings → Approvals and safety → Finish green results automatically (auto-finish.ts), for one project. */
+export type AutoFinishView = {
+  repo: string;
+  on: boolean;
+  /** Whether Fast mode is on now: the setting only acts there. */
+  fast: boolean;
+  canChange: boolean;
+};
+
 export type ReleaseApprovalView = {
   repo: string;
   auto: boolean;

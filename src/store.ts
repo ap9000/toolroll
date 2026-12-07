@@ -17878,3 +17878,33 @@ export function providerLimitSamples(store: Store, provider: string, window: str
     windowMinutes: optNum(row["window_minutes"]), resetsAt: optStr(row["resets_at"]), reached: bool(row["reached"]), observedAt: String(row["observed_at"]),
   }));
 }
+
+/**
+ * Bind an open builder run on a send-back revision to its source build run's session, in one transaction (send-back-resume.ts):
+ * the attempt is open, a builder and unparented; an automatic review sent `sourceRunId` back as exactly this task, and
+ * the task's revision lineage names that run; the source is a builder run on the same provider, one that resumes
+ * reliably, carrying exactly `sessionId`; and this revision has not already tried resuming it (one try per revision
+ * task, so a session that fails to resume goes fresh on the retry). Appended so reviewed functions above keep their
+ * ordinals (password-freshness.test.ts).
+ */
+export function bindSendBackResume(store: Store, runId: number, sourceRunId: number, sessionId: string): { ok: true } | { ok: false; problem: string } {
+  return store.transact(() => {
+    const attempt = store.getRun(runId);
+    const source = store.getRun(sourceRunId);
+    if (attempt === null || attempt.outcome !== null || attempt.role !== "builder") return { ok: false as const, problem: `run #${runId} is not an open builder attempt` };
+    if (attempt.parentRun !== null) return { ok: false as const, problem: `run #${runId} already continues run #${attempt.parentRun}` };
+    const taskId = store.externalIdFor(attempt.taskRef);
+    const sent = taskId === null ? undefined : store.handle.prepare("SELECT 1 AS hit FROM build_review WHERE run = ? AND sent_back_as = ?").get(sourceRunId, taskId);
+    const lineage = store.revisionSourceOf(attempt.taskRef);
+    if (sent === undefined || lineage === null || lineage.sourceRun !== sourceRunId) return { ok: false as const, problem: `run #${runId} is not a send-back revision of run #${sourceRunId}` };
+    if (source === null || source.role !== "builder" || source.provider !== attempt.provider || !RELIABLE_RESTART_RESUME_PROVIDERS.has(source.provider)) {
+      return { ok: false as const, problem: `run #${sourceRunId} is not a resumable builder run on ${attempt.provider}` };
+    }
+    if (source.sessionId === null || source.sessionId.trim() === "" || source.sessionId !== sessionId) return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
+    const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(attempt.taskRef, sourceRunId, runId);
+    if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this revision` };
+    const bound = store.handle.prepare("UPDATE run SET parent_run = ?, session_id = ? WHERE id = ? AND parent_run IS NULL AND outcome IS NULL AND (session_id IS NULL OR session_id = ?)").run(sourceRunId, sessionId, runId, sessionId);
+    if (Number(bound.changes) !== 1) return { ok: false as const, problem: `run #${runId} moved under the binding` };
+    return { ok: true as const };
+  });
+}

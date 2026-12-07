@@ -19,6 +19,7 @@ export const FIXES = Object.freeze({
   5: "compare in the platform's own mode_t (u16 on macOS, u32 on Linux)",
   6: "lower the ceiling or disclose the increase with a Gate-change: <file> — <reason> trailer in the commit's final trailer block; disclosure is not approval",
   8: "print values through gate-changes.mjs printed() (the existing stop-commands wrapper) so untrusted text cannot become workflow commands",
+  9: "renumber the new schema migration to the next free version — see AGENTS.md Database migrations",
 });
 const sourcePath = path => ["src/", "scripts/", "test/", "tui/"].some(prefix => path.startsWith(prefix));
 const shellPath = path => path.endsWith(".sh") || path.endsWith(".bash") || path.endsWith(".zsh") || path.startsWith(".github/workflows/");
@@ -254,16 +255,286 @@ function raisedNumbers(before, after) {
   return raised;
 }
 
-/** Pure rule contract. Files: {path,before,after,added:Set<number>}; messages: PR non-merge commits only.
- * all changes severity to report, never exit failure. Rules 3/6 need history even in inventory mode.
- * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean }} input
+const EXPR_CONTINUATION = new Set(["+", "-", "*", "/", "%", "&", "|", "^", "&&", "||", "?", ":", ".", "(", "["]);
+
+/**
+ * Lexical read of top-level `export const SCHEMA_VERSION = <int>`.
+ * Returns `{ version, line }` or null when absent, non-literal, or ambiguous.
+ * If SCHEMA_VERSION stops being a plain integer literal, this returns null so
+ * rule 9 stays silent rather than guessing.
  */
-export function checkFiles({ files, messages = [], all = false }) {
+function schemaVersionFromTokens(tokens) {
+  const matches = [];
+  let depth = 0;
+  for (let at = 0; at < tokens.length; at++) {
+    const token = tokens[at];
+    if (!isCode(token)) continue;
+    if (token.value === "{") { depth++; continue; }
+    if (token.value === "}") { depth = Math.max(0, depth - 1); continue; }
+    if (depth !== 0) continue;
+    if (!sequence(tokens, at, ["export", "const", "SCHEMA_VERSION"])) continue;
+    const eq = tokens[at + 3], val = tokens[at + 4], next = tokens[at + 5];
+    let parsed = null;
+    if (isCode(eq) && eq.value === "=" && isCode(val) && /^[0-9]+$/.test(val.value)) {
+      const version = Number(val.value);
+      const continues = isCode(next) && (
+        EXPR_CONTINUATION.has(next.value) ||
+        (next.line === val.line && next.value !== ";" && next.value !== ",")
+      );
+      if (!continues && Number.isSafeInteger(version) && version > 0) {
+        parsed = { version, line: val.line };
+      }
+    }
+    matches.push(parsed);
+  }
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/** Lexical read of `export const SCHEMA_VERSION = <int>` with its line number, or null when absent or ambiguous. */
+export function schemaVersionLocation(text) {
+  if (typeof text !== "string" || text === "") return null;
+  return schemaVersionFromTokens(lex(text, false).tokens);
+}
+
+/** Lexical read of `export const SCHEMA_VERSION = <int>`, or null when absent or ambiguous. */
+export function schemaVersionOf(text) {
+  return schemaVersionLocation(text)?.version ?? null;
+}
+
+/**
+ * Lexical read of top-level `import { ..., V<N>_STEPS [as ...] } from "..."` specifiers.
+ * Returns `{ version, module, line }[]`. Comments, strings, type-only imports, and nested
+ * blocks are skipped; unreadable syntax returns an empty list so rule 9 stays silent.
+ */
+function migrationRegistrationsFromTokens(tokens, pairs = mates(tokens)) {
+  const out = [];
+  let depth = 0;
+  for (let at = 0; at < tokens.length; at++) {
+    const token = tokens[at];
+    if (!isCode(token)) continue;
+    if (token.value === "{") { depth++; continue; }
+    if (token.value === "}") { depth = Math.max(0, depth - 1); continue; }
+    if (depth !== 0 || token.value !== "import") continue;
+    if (isCode(tokens[at - 1]) && tokens[at - 1].value === ".") continue;
+    let j = at + 1;
+    // Skip `import type { ... }` declarations: they carry no runtime migration steps.
+    if (isCode(tokens[j]) && tokens[j].value === "type" && isCode(tokens[j + 1]) && tokens[j + 1].value === "{") {
+      const close = pairs.get(j + 1);
+      if (close === undefined) return [];
+      at = close;
+      continue;
+    }
+    // Optional default binding before named specifiers: `import def, { ... } from "..."`.
+    if (isCode(tokens[j]) && wordStart(tokens[j].value[0]) && isCode(tokens[j + 1]) && tokens[j + 1].value === ",") {
+      j += 2;
+    }
+    if (!isCode(tokens[j]) || tokens[j].value !== "{") continue;
+    const close = pairs.get(j);
+    if (close === undefined) return [];
+    const fromKw = tokens[close + 1], fromMod = tokens[close + 2];
+    if (!isCode(fromKw) || fromKw.value !== "from" || fromMod?.kind !== "string" || fromMod.value.length < 2) {
+      at = close;
+      continue;
+    }
+    const quote = fromMod.value[0];
+    if ((quote !== '"' && quote !== "'") || fromMod.value.at(-1) !== quote) {
+      at = close + 2;
+      continue;
+    }
+    const modulePath = fromMod.value.slice(1, -1);
+    if (modulePath === "") {
+      at = close + 2;
+      continue;
+    }
+    const groups = [];
+    let current = [];
+    for (let k = j + 1; k < close; k++) {
+      if (isCode(tokens[k]) && tokens[k].value === ",") {
+        groups.push(current);
+        current = [];
+      } else {
+        current.push(tokens[k]);
+      }
+    }
+    if (current.length > 0) groups.push(current);
+    for (const group of groups) {
+      if (group.length === 0) return [];
+      // Inline type-only specifier: `type Name` or `type Name as Alias` (not `type as Alias`).
+      if (isCode(group[0]) && group[0].value === "type" && group.length >= 2 && !(isCode(group[1]) && group[1].value === "as")) {
+        continue;
+      }
+      let exported = null;
+      if (group.length === 1 && isCode(group[0]) && wordStart(group[0].value[0])) {
+        exported = group[0];
+      } else if (group.length === 3 && isCode(group[0]) && wordStart(group[0].value[0])
+        && isCode(group[1]) && group[1].value === "as" && isCode(group[2]) && wordStart(group[2].value[0])) {
+        exported = group[0];
+      } else if (group.length === 3 && group[0].kind === "string"
+        && isCode(group[1]) && group[1].value === "as" && isCode(group[2]) && wordStart(group[2].value[0])) {
+        continue;
+      } else {
+        return [];
+      }
+      const match = /^V([0-9]+)_STEPS$/.exec(exported.value);
+      if (!match) continue;
+      const version = Number(match[1]);
+      if (!Number.isSafeInteger(version) || version <= 0 || String(version) !== match[1]) continue;
+      out.push({ version, module: modulePath, line: exported.line });
+    }
+    at = close + 2;
+  }
+  return out;
+}
+
+/** Lexical read of top-level `import { ..., V<N>_STEPS } from "..."` migration registrations. */
+export function migrationRegistrations(text) {
+  if (typeof text !== "string" || text === "") return [];
+  const tokens = lex(text, false).tokens;
+  return migrationRegistrationsFromTokens(tokens, mates(tokens));
+}
+
+const STEP_EXPRESSION = "\0expr:";
+
+/**
+ * Lexical read of top-level `export const V<N>_STEPS = ...` step arrays.
+ * Recognizes `Object.freeze([...])`, `Object.freeze([... ] as const)`, `[...] as const`, and `[...]`.
+ * A single- or double-quoted string element yields its content; any other element (a constant,
+ * `...SPREAD`, member access, call or template) yields an opaque STEP_EXPRESSION-prefixed key of
+ * its source tokens. Opaque keys match by source text only, so changing the value of an existing
+ * constant without touching the array is not seen. A malformed array skips that definition; any
+ * other right-hand-side shape returns `[]` so rule 9 stays silent rather than guessing.
+ */
+function migrationStepDefinitionsFromTokens(tokens, pairs = mates(tokens)) {
+  const out = [];
+  let depth = 0;
+  for (let at = 0; at < tokens.length; at++) {
+    const token = tokens[at];
+    if (!isCode(token)) continue;
+    if (token.value === "{") { depth++; continue; }
+    if (token.value === "}") { depth = Math.max(0, depth - 1); continue; }
+    if (depth !== 0 || !sequence(tokens, at, ["export", "const"])) continue;
+    const name = tokens[at + 2];
+    if (!isCode(name)) continue;
+    const match = /^V([0-9]+)_STEPS$/.exec(name.value);
+    if (!match) continue;
+    const version = Number(match[1]);
+    if (!Number.isSafeInteger(version) || version <= 0 || String(version) !== match[1]) continue;
+    let eq = at + 3;
+    // Allow an optional TypeScript type annotation before `=`, skipping balanced delimiters.
+    if (isCode(tokens[eq]) && tokens[eq].value === ":") {
+      eq++;
+      while (eq < tokens.length) {
+        const cur = tokens[eq];
+        if (isCode(cur) && cur.value === "=") break;
+        if (isCode(cur) && (cur.value === ";" || ["export", "const", "let", "var", "function"].includes(cur.value))) return [];
+        if (isCode(cur) && ["(", "[", "{"].includes(cur.value)) {
+          const close = pairs.get(eq);
+          if (close === undefined) return [];
+          eq = close + 1;
+          continue;
+        }
+        eq++;
+      }
+    }
+    if (!isCode(tokens[eq]) || tokens[eq].value !== "=") return [];
+    const rhs = eq + 1;
+    let arrStart = -1, arrEnd = -1, exprEnd = -1;
+    if (sequence(tokens, rhs, ["Object", ".", "freeze", "("])) {
+      const closeParen = pairs.get(rhs + 3);
+      if (closeParen === undefined) return [];
+      arrStart = rhs + 4;
+      if (!isCode(tokens[arrStart]) || tokens[arrStart].value !== "[") return [];
+      arrEnd = pairs.get(arrStart);
+      if (arrEnd === undefined || arrEnd >= closeParen) return [];
+      let tail = arrEnd + 1;
+      if (sequence(tokens, tail, ["as", "const"])) tail += 2;
+      if (isCode(tokens[tail]) && tokens[tail].value === ",") tail++;
+      if (tail !== closeParen) return [];
+      exprEnd = closeParen + 1;
+    } else if (isCode(tokens[rhs]) && tokens[rhs].value === "[") {
+      arrStart = rhs;
+      arrEnd = pairs.get(arrStart);
+      if (arrEnd === undefined) return [];
+      exprEnd = arrEnd + 1;
+    } else {
+      return [];
+    }
+    if (sequence(tokens, exprEnd, ["as", "const"])) exprEnd += 2;
+    const next = tokens[exprEnd];
+    const prevLine = tokens[exprEnd - 1].line;
+    const continues = isCode(next) && (
+      EXPR_CONTINUATION.has(next.value) ||
+      (next.line === prevLine && next.value !== ";" && next.value !== ",")
+    );
+    if (continues) return [];
+    // Split the array into top-level elements, skipping balanced nested delimiters. A quoted
+    // string element keys by its content; any other element (identifier, spread, member access,
+    // call, template) keys by its source tokens behind STEP_EXPRESSION, so a branch adding a
+    // non-literal step is still compared with the before and main versions instead of the whole
+    // definition being dropped. Holes or unbalanced delimiters skip only this definition.
+    const steps = [];
+    const stepLines = [];
+    let wellFormed = true;
+    for (let k = arrStart + 1; k < arrEnd;) {
+      const parts = [];
+      while (k < arrEnd && !(isCode(tokens[k]) && tokens[k].value === ",")) {
+        const item = tokens[k];
+        if (isCode(item) && ["(", "[", "{"].includes(item.value)) {
+          const close = pairs.get(k);
+          if (close === undefined || close >= arrEnd) { wellFormed = false; break; }
+          for (let j = k; j <= close; j++) parts.push(tokens[j]);
+          k = close + 1;
+          continue;
+        }
+        if (isCode(item) && [")", "]", "}"].includes(item.value)) { wellFormed = false; break; }
+        parts.push(item);
+        k++;
+      }
+      if (!wellFormed || parts.length === 0) { wellFormed = false; break; }
+      const first = parts[0];
+      const quote = first.value[0];
+      const literal = parts.length === 1 && first.kind === "string" && first.value.length >= 2
+        && (quote === '"' || quote === "'") && first.value.at(-1) === quote;
+      steps.push(literal ? first.value.slice(1, -1) : STEP_EXPRESSION + parts.map(one => one.value).join(" "));
+      stepLines.push(first.line);
+      if (k < arrEnd) k++;
+    }
+    at = exprEnd - 1;
+    if (wellFormed) out.push({ version, steps, stepLines, line: name.line });
+  }
+  return out;
+}
+
+/** Lexical read of top-level `export const V<N>_STEPS = ...` step definitions (non-literal elements get opaque keys). */
+export function migrationStepDefinitions(text) {
+  if (typeof text !== "string" || text === "") return [];
+  const tokens = lex(text, false).tokens;
+  return migrationStepDefinitionsFromTokens(tokens, mates(tokens)).map(({ version, steps, line }) => ({ version, steps, line }));
+}
+
+/** Pure rule contract. Files: {path,before,after,added:Set<number>}; messages: PR non-merge commits only.
+ * all changes severity to report, never exit failure. Rules 3/6/7/9 need history even in inventory mode.
+ * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean, mainSchemaVersion?: number | null, mainStore?: string | null, mainFiles?: Record<string, string> | null }} input
+ */
+export function checkFiles({ files, messages = [], all = false, mainSchemaVersion = null, mainStore = null, mainFiles = {} }) {
   const findings = [], trailers = [];
   for (const message of messages) {
     if (message.split("\n").some(line => Buffer.byteLength(line) > LINE_MAX)) continue;
     for (const trailer of parseTrailers(message).trailers) if (trailers.length < TRAILERS_MAX) trailers.push(trailer);
   }
+  const mainTokens = typeof mainStore === "string" && mainStore !== "" ? lex(mainStore, false).tokens : null;
+  const mainRegs = mainTokens ? migrationRegistrationsFromTokens(mainTokens) : [];
+  const mainVerFromStore = mainTokens ? schemaVersionFromTokens(mainTokens)?.version ?? null : null;
+  const mainVer = typeof mainSchemaVersion === "number" && Number.isSafeInteger(mainSchemaVersion)
+    ? mainSchemaVersion
+    : mainVerFromStore;
+  const highestMainReg = mainRegs.reduce((max, one) => Math.max(max, one.version), 0);
+  const mainMax = Math.max(mainVer ?? 0, highestMainReg);
+  const hasMainSchema = mainVer !== null || mainRegs.length > 0;
+  const mainVersions = new Set(mainRegs.map(one => one.version));
+  const nextFree = mainMax + 1;
+  const mainLabel = mainVer ?? mainMax;
+  const versionUsedOnMain = version => mainVersions.has(version) || (mainVer !== null && version <= mainVer);
   for (const file of files) {
     const { path, before = "", after = "", added = new Set() } = file;
     const now = lex(after, path.endsWith(".rs")), old = lex(before, path.endsWith(".rs")), ts = now.tokens, pairs = mates(ts);
@@ -372,6 +643,62 @@ export function checkFiles({ files, messages = [], all = false }) {
         }
       } catch { emit(6, all ? 1 : [...added][0] ?? 1, "; repair the ceiling JSON so its numeric changes can be compared"); }
     }
+    if (hasMainSchema && path === "src/store.ts") {
+      const pairKey = one => `${one.version}\0${one.module}`;
+      const knownPairs = new Set([
+        ...mainRegs.map(pairKey),
+        ...migrationRegistrationsFromTokens(old.tokens).map(pairKey),
+      ]);
+      const ownRegs = migrationRegistrationsFromTokens(ts, pairs).filter(one => !knownPairs.has(pairKey(one)));
+      const colliding = ownRegs.filter(one => versionUsedOnMain(one.version));
+      if (colliding.length > 0) {
+        const addedVersions = new Set(ownRegs.map(one => one.version)).size;
+        const count = Math.max(colliding.length, addedVersions);
+        const target = count > 1 ? `v${nextFree}..v${nextFree + count - 1}` : `v${nextFree}`;
+        for (const one of colliding) {
+          emit(9, one.line, `; v${one.version} is already used on main (v${mainLabel}); take ${target}`);
+        }
+      }
+    }
+    if (hasMainSchema && path.startsWith("src/") && jsPath(path) && !testPath(path)) {
+      const afterDefs = migrationStepDefinitionsFromTokens(ts, pairs);
+      const usedAfterDefs = afterDefs.filter(def => versionUsedOnMain(def.version));
+      if (usedAfterDefs.length > 0) {
+        const knownSteps = new Map();
+        const recordKnown = defs => {
+          for (const def of defs) {
+            let set = knownSteps.get(def.version);
+            if (!set) { set = new Set(); knownSteps.set(def.version, set); }
+            for (const step of def.steps) set.add(step);
+          }
+        };
+        recordKnown(migrationStepDefinitionsFromTokens(old.tokens, mates(old.tokens)));
+        const mainText = mainFiles && Object.hasOwn(mainFiles, path) && typeof mainFiles[path] === "string" ? mainFiles[path] : "";
+        if (mainText !== "") {
+          const mainFileTokens = lex(mainText, false).tokens;
+          recordKnown(migrationStepDefinitionsFromTokens(mainFileTokens, mates(mainFileTokens)));
+        }
+        const collidingHits = [];
+        const collidingVersions = new Set();
+        for (const def of usedAfterDefs) {
+          const known = knownSteps.get(def.version);
+          def.steps.forEach((step, idx) => {
+            if (known?.has(step)) return;
+            collidingVersions.add(def.version);
+            const stepLine = def.stepLines[idx];
+            collidingHits.push({ version: def.version, line: changed(stepLine) ? stepLine : def.line });
+          });
+        }
+        if (collidingHits.length > 0) {
+          const target = collidingVersions.size > 1
+            ? `v${nextFree}..v${nextFree + collidingVersions.size - 1}`
+            : `v${nextFree}`;
+          for (const hit of collidingHits) {
+            emit(9, hit.line, `; v${hit.version} is already used on main (v${mainLabel}); take ${target}`);
+          }
+        }
+      }
+    }
   }
   return { ok: !findings.some(one => one.severity === "error"), findings };
 }
@@ -393,8 +720,27 @@ export function readGuardInput(root, base, head, all = false, git = args => read
     const diff = all ? "" : git(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-renames", "--unified=0", from, head, "--", path]);
     files.push({ path, before, after, added: addedLines(diff) });
   }
+  const storeFile = files.find(one => one.path === "src/store.ts");
+  const stepFiles = files.filter(one => one.path.startsWith("src/") && jsPath(one.path) && !testPath(one.path) && one.after.includes("_STEPS"));
+  const needsMainStore = Boolean(storeFile || stepFiles.length > 0);
+  const mainStore = needsMainStore && exists(base, "src/store.ts")
+    ? (from === base && storeFile ? storeFile.before : git(["show", "--no-textconv", `${base}:src/store.ts`]))
+    : null;
+  const mainSchemaVersion = mainStore === null ? null : schemaVersionOf(mainStore);
+  const mainFiles = {};
+  if (mainStore !== null) {
+    for (const one of stepFiles) {
+      if (one.path === "src/store.ts") {
+        mainFiles[one.path] = mainStore;
+      } else if (from === base) {
+        mainFiles[one.path] = one.before;
+      } else if (exists(base, one.path)) {
+        mainFiles[one.path] = git(["show", "--no-textconv", `${base}:${one.path}`]);
+      }
+    }
+  }
   const log = git(["log", "-z", "--no-merges", "--no-notes", "--no-show-signature", "--format=%B", `${base}..${head}`]);
-  return { files, messages: log.split("\0").filter(Boolean), all };
+  return { files, messages: log.split("\0").filter(Boolean), all, mainSchemaVersion, mainStore, mainFiles };
 }
 
 /** All candidate-controlled paths and details are inside the command suppression block. */

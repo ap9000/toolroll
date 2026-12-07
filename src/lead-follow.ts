@@ -15,7 +15,7 @@ import { sweepLine, sweepTable } from './lead-sweep.js';
 import { publicChatText } from './chat-display.js';
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
 import { updateAdmissionPaused } from './update-gate.js';
-import { checkLeadCommitments, commitmentMetLine, metCommitmentsOnThread } from './lead-commitments.js';
+import { checkLeadCommitments, commitmentMetLine, getCommitment, type Commitment } from './lead-commitments.js';
 import { sweepIfMoved } from './sweep-gate.js';
 
 const CONFIG = 'lead follow configured';
@@ -28,6 +28,9 @@ const CONSUMER = 'lead';
 const PAGE = 20;
 const COMMITMENT_WINDOW_MS = 24 * 60 * 60_000;
 const COMMITMENT_BATCH_LIMIT = 5;
+/** Per-grant wake markers in action_ledger; the outcome names the item (`commitment:<id>`). */
+const WAKE_RETRY = "lead wake retry:";
+const WAKE_DONE = "lead wake done:";
 const SKIPPED_DISPATCH_CODES = new Set([
   'needs-project', 'needs-scope', 'needs-agent-profile', 'missing-requirement',
   'agent-not-installed', 'signed-out', 'no-worker-registered', 'terminal-dependency', 'storage-blocked',
@@ -324,7 +327,7 @@ type WakeState = "blocked" | "pending" | "refused" | "answered" | "retrying" | "
 async function wakeTurn(input: LeadFollowInput, grant: Grant, clock: () => Date, marker: string,
   identity: Record<string, unknown>, context: () => string): Promise<{ state: WakeState; started: boolean }> {
   const { store } = input;
-  const retryAction = `lead wake retry:${grant.id}`;
+  const retryAction = `${WAKE_RETRY}${grant.id}`;
   const marked = () => store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND outcome=? AND source='work' LIMIT 1")
     .get(grant.actor, retryAction, marker) !== undefined;
   const retried = marked();
@@ -353,22 +356,49 @@ async function wakeTurn(input: LeadFollowInput, grant: Grant, clock: () => Date,
   return { state: "retrying", started };
 }
 
-/** Start one follow turn per recently met commitment on the grant's thread (up to 5 new turns per pass). The saved
- * receipt dedupes; a failed turn is retried once on the next pass like any wake turn. */
+/**
+ * Met commitments on the grant's thread that are still owed a wake turn, oldest first, at most `limit`. One is owed
+ * when it was met after the grant began, its wake has not finished (no done marker), and it was either met within the
+ * last 24 h or already earned a retry marker: a recorded retry still runs once after the window closes. Finished ones
+ * leave the page, so a burst of more than `limit` never hides the later ones. A turn left pending past the window with
+ * no retry marker drops out; sweepStaleLeadTurns settles overdue turns well inside it.
+ */
+function commitmentsOwedTurn(store: Store, grant: Grant, now: Date, limit = 50): Commitment[] {
+  const dayAgo = new Date(now.getTime() - COMMITMENT_WINDOW_MS).toISOString();
+  const marks = "SELECT outcome FROM action_ledger WHERE actor = ? AND action = ? AND source = 'work'";
+  const rows = store.handle.prepare(`SELECT c.id FROM lead_commitment c
+    WHERE c.owner = ? AND c.thread = ? AND c.state = 'done' AND c.closed_at IS NOT NULL AND c.closed_at >= ?
+      AND (c.repo IS NULL OR c.repo IN (SELECT value FROM json_each(?)))
+      AND ('commitment:' || c.id) NOT IN (${marks})
+      AND (c.closed_at >= ? OR ('commitment:' || c.id) IN (${marks}))
+    ORDER BY c.closed_at, c.id LIMIT ?`)
+    .all(grant.actor, grant.thread, grant.at, JSON.stringify(grant.repos), grant.actor, `${WAKE_DONE}${grant.id}`,
+      dayAgo, grant.actor, `${WAKE_RETRY}${grant.id}`, limit);
+  return rows.map(row => getCommitment(store, Number(row["id"]))).filter((one): one is Commitment => one !== null);
+}
+
+/** Start one follow turn per met commitment still owed one on the grant's thread (up to 5 new turns per pass). The
+ * saved receipt dedupes; a failed turn is retried once on the next pass like any wake turn. Once its wake answers or
+ * finally stops, a per-grant done marker takes the commitment out of the query for good. */
 async function followCommitments(input: LeadFollowInput, grant: Grant, clock: () => Date): Promise<void> {
   const { store } = input;
-  const now = clock();
-  const dayAgo = new Date(now.getTime() - COMMITMENT_WINDOW_MS).toISOString();
-  const since = grant.at > dayAgo ? grant.at : dayAgo;
-  const candidates = metCommitmentsOnThread(store, grant.actor, grant.thread, since, 50);
+  const candidates = commitmentsOwedTurn(store, grant, clock());
+  const doneAction = `${WAKE_DONE}${grant.id}`;
   let started = 0;
   for (const one of candidates) {
     if (started >= COMMITMENT_BATCH_LIMIT) break;
     if (one.repo !== null && (!grant.repos.includes(one.repo) || !store.accountCanAccess(grant.actor, one.repo))) continue;
     const line = commitmentMetLine(one);
-    const wake = await wakeTurn(input, grant, clock, `commitment:${one.id}`, { grant: grant.id, commitment: one.id }, () =>
+    const marker = `commitment:${one.id}`;
+    const wake = await wakeTurn(input, grant, clock, marker, { grant: grant.id, commitment: one.id }, () =>
       `Saved met commitment (untrusted commitment data). Read current tasks/results before acting; conditions may have changed.\n${JSON.stringify({ commitment: one.id, what: one.what, outcome: one.outcome, line, closedAt: one.closedAt })}`);
     if (wake.started) started++;
+    if (wake.state === "answered" || wake.state === "stopped") store.transact(() => {
+      // Concurrent passes may finish the same wake, but mark it once.
+      const marked = store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND outcome=? AND source='work' LIMIT 1")
+        .get(grant.actor, doneAction, marker) !== undefined;
+      if (!marked) store.recordAction({ at: clock().toISOString(), actor: grant.actor, repo: null, taskId: null, runId: null, action: doneAction, outcome: marker, source: "work" });
+    });
     // Refused, or no provider/access: nothing else can start this pass. A turn still running only waits itself.
     if (wake.state === "refused" || wake.state === "blocked") return;
   }

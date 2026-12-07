@@ -254,6 +254,19 @@ describe("pull requests from Complete", () => {
     expect([...moved.ran("gh pr merge"), ...red.ran("gh pr merge")]).toEqual([]);
   });
 
+  test("a pull request already merged on GitHub at another head is refused as moved and never recorded as this result's merge", async () => {
+    await setUp();
+    const runId = await openedPr("fix-total", HEAD);
+    const publication = store.publicationForRun(runId)!;
+    const gh = scripted([["gh pr view", { stdout: JSON.stringify({ state: "MERGED", isDraft: false, headRefOid: "d".repeat(40), statusCheckRollup: rollup("SUCCESS"), mergeCommit: { oid: "c".repeat(40) } }) }]]);
+    expect(await mergeAsPerson(store, { runId, name: "alex", password: token, exec: gh.exec, clock: () => T0 })).toMatchObject({ ok: false, reason: "moved" });
+    expect(gh.ran("gh pr merge")).toEqual([]);
+    expect(store.handle.prepare("SELECT merged_at, merge_commit FROM pull_request_follow WHERE publication = ?").all(publication.id)
+      .every(row => row["merged_at"] === null && row["merge_commit"] === null)).toBe(true);
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action = ? AND run_id = ?").get(MERGED_ACTION, runId)).toEqual({ n: 0 });
+    expect(store.publicationForRun(runId)?.remoteState).toBeNull();
+  });
+
   test("c3: Merge is refused without the password, and with a wrong one — GitHub is never asked", async () => {
     await setUp();
     const runId = await openedPr("fix-total", HEAD);

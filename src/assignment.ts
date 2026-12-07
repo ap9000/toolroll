@@ -3,10 +3,11 @@
  * are append-only actions; handoffs use the existing durable outbox. */
 import { readerOf } from "./work-reads.js";
 import { fastCompletionProblem } from "./fast-start.js";
+import { autoFinishApplies } from "./auto-finish-setting.js";
 import { createHash } from "node:crypto";
 import { currentActor, withActor } from "./actor.js";
 import { replacedWords } from "./task-status.js";
-import { COMPLETER_ACTOR, COMPLETION_ACTION, COMPLETION_BY_MACHINE, COMPLETION_BY_PERSON, familyChangedFiles, landedReasonOf, personCompletionOwed } from "./result-completion.js";
+import { AUTO_FINISH_ACTOR, COMPLETER_ACTOR, COMPLETION_ACTION, COMPLETION_AUTOMATIC, COMPLETION_BY_MACHINE, COMPLETION_BY_PERSON, familyChangedFiles, finishedAutomatically, landedReasonOf, personCompletionOwed } from "./result-completion.js";
 import { homedir } from "node:os";
 import { readSchemaVersion, refArchived, stopFactOf, type Store, type ProofVerdictRow, type ProofAcceptanceRow, type Artifact } from "./store.js";
 import { approvalOf, liveReleaseOf, localWorkEligible, machineActing } from "./scope.js";
@@ -79,7 +80,8 @@ export type AssignmentSnapshot = {
   /** `person`: who, when a person's own completion of this result is on record ("proof person": an operator acting as
    * themselves, never a lead's token, a coordinator or a machine credential): what may answer the requirements only a
    * person checks, and the name "Accepted by" says. */
-  completion: { actor: string; at: string; digest: string; lead?: true; landed?: string; historical?: true; person?: string } | null;
+  /** `automatic`: Toolroll finished this green result on its own in Fast mode (auto-finish.ts), shown as "Finished automatically". */
+  completion: { actor: string; at: string; digest: string; lead?: true; landed?: string; historical?: true; person?: string; automatic?: true } | null;
   handoff: { kind: "result" | "decision" | "attention"; digest: string; acknowledged: boolean } | null;
   publication: { state: string; prUrl: string | null; remoteState: string | null } | null;
   /** The result's one automatic review, when its project had review on:
@@ -397,11 +399,12 @@ export function assignmentOf(given: Store, taskId: string, now: Date, access: As
       const person = personRow === undefined ? null : String(personRow["actor"]).slice("operator:".length);
       completion = { actor: String(checked["actor"]), at: String(checked["at"]), digest: exact === undefined ? String(checked["outcome"]) : receipt.digest,
         ...(byLead && landed === null ? { lead: true as const } : {}), ...(landed === null ? {} : { landed }), ...(exact === undefined ? { historical: true as const } : {}),
-        ...(person === null ? {} : { person }) };
+        ...(person === null ? {} : { person }), ...(finishedAutomatically(String(checked["actor"])) ? { automatic: true as const } : {}) };
       state = "complete";
       primaryAction = { ...primaryAction, label: completionKind === "research-report" ? "Read report" : "Open result" };
       const label = byLead ? "the lead" : completion.actor.startsWith("operator:") ? completion.actor.slice(9) : owner && completion.actor === actorOf(owner) ? owner.label : "the previous lead";
       detail = landed !== null ? `Marked complete automatically: ${landed}. ${receipt.checks.detail}`
+        : completion.automatic === true && person === null ? `Finished automatically. ${receipt.checks.detail} Publication and deployment are separate.`
         : completionKind === "research-report" ? `Research report checked by ${label}. No deployment is implied.`
         : exact === undefined ? `Handled by ${label}. Its checks read differently now: ${receipt.checks.detail} Publication and deployment need them to pass again.`
         : `Handled by ${label}. ${receipt.checks.detail} Publication and deployment are separate.`;
@@ -578,7 +581,7 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
   // Who is completing, from trusted context (approval policy §1.7a): a person, or a machine credential (the lead's
   // token, a remote API run) that may complete ordinary work but is never the second person on protected work.
   const person = actor.startsWith("operator:") && !machineActing() ? actor.slice("operator:".length) : null;
-  const marked = actor.startsWith("operator:") ? (person === null ? COMPLETION_BY_MACHINE : COMPLETION_BY_PERSON) : null;
+  const marked = actor.startsWith("operator:") ? (person === null ? COMPLETION_BY_MACHINE : COMPLETION_BY_PERSON) : actor === AUTO_FINISH_ACTOR ? COMPLETION_AUTOMATIC : null;
   // A fast start's Accept backstop (fast-start.ts): a person only, and only a change that stayed small.
   const grown = fastCompletionProblem(store, receipt.taskId, receipt.runId, person);
   if (grown !== null) return { ok: false, reason: "not-ready", message: grown };
@@ -634,6 +637,56 @@ export function checkAssignmentAsOperator(store: Store, taskId: string, receiptD
     if (current === null || !store.accountCanAccess(who.name, current.repo)) return { ok: false, reason: "not-found", message: "No assignment is available in your projects." };
     return acknowledgeCurrent(store, current, receiptDigest, `operator:${who.name}`, now, root, access);
   }));
+}
+
+/**
+ * Finish a green result on Toolroll's own (auto-finish.ts): the completion `task accept --finish` makes when nothing is
+ * owed, on the exact receipt read, by the machine actor AUTO_FINISH_ACTOR and marked COMPLETION_AUTOMATIC. Everything is
+ * read again in this one transaction, and every completion guard still applies (acknowledgeCurrent): a failed or
+ * missing check, an unresolved requirement or HIGH finding, protected work (a machine is never the second person), a
+ * fast start (a person accepts it), a release task or the nightly check refuses. So does anything a person still owes
+ * (owedAcceptance: their own check of manual-only criteria, or an exception), and any result whose project check didn't
+ * pass. A refusal changes nothing: the result stays Ready for a person.
+ */
+export function finishAutomatically(store: Store, taskId: string, receiptDigest: string, now: Date, root = evidenceRoot(homedir())): MutationResult {
+  return withActor({ account: AUTO_FINISH_ACTOR, lead: false }, () => store.transact((): MutationResult => {
+    const access: AssignmentAccess = { principal: "operator", repos: null };
+    const current = assignmentOf(store, taskId, now, access, root);
+    if (current === null || current.repo === null) return { ok: false, reason: "not-found", message: "No assignment is available." };
+    // Fast mode and the project setting, read again here: a switch to Secure mode or the setting turned off after the
+    // worker chose this project is seen (transact is BEGIN IMMEDIATE, so a change in flight lands first or waits).
+    if (!autoFinishApplies(store, current.repo, now)) return { ok: false, reason: "off", message: "Green results don't finish automatically for this project now." };
+    if (current.state !== "ready-to-check") return { ok: false, reason: "not-ready", message: "Only a Ready result finishes automatically." };
+    const receipt = current.receipt;
+    if (receipt === null || receipt.digest !== receiptDigest) return { ok: false, reason: "stale", message: "The result changed. Read the current assignment before finishing it." };
+    const notGreen = notGreenReason(receipt, current.review, current.readiness?.blockers ?? []);
+    if (notGreen !== null) return { ok: false, ...notGreen };
+    // A release task completes only on its own release approval, by a person or its sealed automatic approval: never here.
+    const chain = store.revisionAncestryStatus(receipt.taskId);
+    if (chain.problem !== null || (chain.chain.length === 0 ? [receipt.taskId] : chain.chain).some(id => store.getScope(id)?.releaseTerms != null)) {
+      return { ok: false, reason: "release", message: "A release finishes through its own release approval." };
+    }
+    return acknowledgeCurrent(store, current, receiptDigest, AUTO_FINISH_ACTOR, now, root, access);
+  }));
+}
+
+/**
+ * The one rule for a green result (auto-finish.ts), read from a receipt, its automatic review and its readiness
+ * blockers: a build whose automatic review finished with no HIGH finding (none, pending or not reviewed waits for a
+ * person; a project with review off has no review, so nothing there finishes on its own), whose checks passed, with no
+ * readiness blocker (a failed or missing required check, an unresolved requirement or HIGH finding) and nothing a person
+ * still owes (owedAcceptance). finishAutomatically applies it before finishing. Null when green.
+ */
+function notGreenReason(receipt: AssignmentReceipt, review: BuildReviewView | null, blockers: readonly CompletionBlocker[]): { reason: string; message: string } | null {
+  if ((receipt.completionKind !== "verified-build" && receipt.completionKind !== "checked-build") || receipt.checks.status !== "passed") {
+    return { reason: "not-ready", message: "Only a result whose checks passed finishes automatically." };
+  }
+  if (review === null || review.run !== receipt.runId || review.state !== "reviewed" || review.sentBackAs !== null || review.high.length > 0) {
+    return { reason: "not-ready", message: "Only a result whose automatic review finished with no HIGH finding finishes automatically." };
+  }
+  if (blockers.length > 0) return { reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
+  if (owedAcceptance(receipt, blockers) !== null) return { reason: "person-required", message: "A person still needs to check this result." };
+  return null;
 }
 
 /** The acceptance's own ledger act, as a separate Accept request records it. */

@@ -147,7 +147,7 @@ describe("protected storage: chat apps, browser profiles and password managers, 
     const refused = await refusalOf(prepareProtectedStorage(home, {}, "darwin", async () => ({ kind: "timed-out", at: realpathSync(slack) }), "the program that keeps Toolroll running (/opt/node)"));
     expect(refused.why).toBe("timed-out");
     expect(refused.apps).toEqual(["Slack"]);
-    expect(refused.message).toBe("Nothing was started: Toolroll couldn't finish checking Slack's data for links to keep out of the build (the check didn't finish within 10 seconds). "
+    expect(refused.message).toBe("Nothing was started: Toolroll couldn't finish checking Slack's data for links to keep out of the build (the check didn't finish within 30 seconds). "
       + "macOS may need to let the program that keeps Toolroll running (/opt/node) read it: in System Settings → Privacy & Security → Full Disk Access, turn it on for the program that keeps Toolroll running (/opt/node), then try again.");
     expect(refused.message).not.toMatch(/macOS is asking/);
     expect(storageRefusalOf(refused)).toBe(refused);

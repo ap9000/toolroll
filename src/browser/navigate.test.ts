@@ -26,7 +26,7 @@ import { drawWorkspace } from "../workspace-ssr.js";
 import { htmlString } from "../html.js";
 import { presented, sealScopeFixture, T0 } from "../../test/serve-kit.js";
 import { acceptWorkspace, useWorkspace, WorkspaceApp } from "./app.js";
-import { follow, forgetPlaces, LEAVE_MS, linkToFollow, mayBeInPlace, pageHeld, replaceAddress, setDocumentLoader } from "./navigate.js";
+import { follow, forgetPlaces, LEAVE_MS, linkToFollow, mayBeInPlace, pageHeld, refreshInPlace, replaceAddress, setDocumentLoader } from "./navigate.js";
 import { installPrefetch, mayPrefetch, prefetch, prefetchedKeys, PREFETCH_MAX_PAGES, PREFETCH_TTL_MS, setPrefetchClock, takePrefetched } from "./prefetch.js";
 import { askDraft, keepAskDraft, PAGE_READ_MS, readPage } from "./workspace-client.js";
 import { WORKSPACE_NUDGE } from "./live-task.js";
@@ -195,6 +195,64 @@ test("a menu link changes the page in place: the address, the title, focus, the 
   expect(document.querySelector("[data-work]")).not.toBeNull();
   expect(reads.filter(read => read.purpose !== "prefetch").at(-1)).toEqual({ path: "/?format=workspace", purpose: "navigate" });
   expect(window.history.length).toBe(before + 1);
+});
+
+test("a page shown again (the first run's sign-in seen: refreshInPlace) is its own fresh read, shown in place with no document load", async () => {
+  // Shown signed out (its sign-in card, as a page whose agent's sign-in stopped working carries it); the console's own
+  // fresh read has the agent signed in again, so the card is gone from it.
+  const home = await workspaceAt("/");
+  expect(home.signIn ?? []).toEqual([]);
+  await open("/", { ...home, signIn: [{ provider: "claude", title: "Claude Code is signed out", command: "claude auth login", detail: "", resumeLabel: "Resume", resumeHref: "/settings/models" }] });
+  expect(document.querySelector('[data-sign-in="claude"]')?.textContent).toContain("claude auth login");
+  const before = window.history.length;
+  const marker = document.createElement("i"); marker.id = "same-document"; document.body.append(marker);
+  reads.length = 0;
+  await act(async () => { await refreshInPlace(); });
+  await settle();
+  expect(loads).toEqual([]);
+  expect(reads.map(read => read.path.split("?")[0])).toEqual(["/"]);
+  expect(window.location.pathname).toBe("/");
+  expect(window.history.length).toBe(before);
+  expect(document.getElementById("same-document")).not.toBeNull();
+  // The signed-in page is what is on screen now: the sign-in card and its command are gone, the page itself is there.
+  expect(document.querySelector("[data-sign-in]")).toBeNull();
+  expect(document.body.textContent).not.toContain("claude auth login");
+  expect(document.querySelector('#workspace-main [data-view="work"]')).not.toBeNull();
+});
+
+test("a refresh read that fails loads this address over its entry, but never once the person has moved on", async () => {
+  await open("/");
+  /** Hold the next refresh read of Home (not a read ahead), and fail it when told. */
+  const held = (): { fail: () => void } => {
+    let fail = () => undefined as void;
+    let once = false;
+    override = (path, init) => {
+      if (once || !path.startsWith("/?") || new Headers(init.headers).get("x-toolroll-read") === "prefetch") return null;
+      once = true;
+      return new Promise<Response>((_resolve, reject) => { fail = () => reject(new TypeError("offline")); });
+    };
+    return { fail: () => fail() };
+  };
+  // The address unchanged: the failed read is a document load of the same address, over this entry.
+  let read = held();
+  let refreshed = refreshInPlace();
+  await settle();
+  read.fail();
+  await act(async () => { await refreshed; });
+  expect(loads).toEqual([{ href: window.location.href, replace: true }]);
+  // The person went to another page in place while it was read: that page stays, nothing is loaded over it.
+  loads = [];
+  read = held();
+  refreshed = refreshInPlace();
+  await settle();
+  click(railLink("/projects"));
+  await arrivedAt("/projects");
+  expect(window.location.pathname).toBe("/projects");
+  read.fail();
+  await act(async () => { await refreshed; });
+  await settle();
+  expect(loads).toEqual([]);
+  expect(window.location.pathname).toBe("/projects");
 });
 
 test("after a reload on a page that is not in place, Back to an entry an in-place change made loads that page", async () => {

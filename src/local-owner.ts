@@ -102,6 +102,10 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   // Settings → Models from the terminal workbench on a solo install: which agent and model plans, builds and reviews
   // (model-choices.ts applyModelChoices re-checks this exact act and solo inside its one transaction).
   "change-models",
+  // `toolroll project fallback` from the laptop owner's own shell in Fast mode (the same rule as `config set`): a project's
+  // fallback agents, clearing them and turning paid fallback off. Turning paid fallback on still takes the password; the
+  // write (operate.ts projectFallbackCommand) re-checks this exact act, Fast mode, the install owner and project access.
+  "project-fallback",
   // Settings → General's task sizing (task-sizing.ts): whether a quick model call on the owner's own plan sizes new tasks
   // before the yes. It grants no access and approves nothing; the handler checks this exact act inside its write.
   "task-sizing-switch",

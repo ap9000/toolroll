@@ -4,6 +4,10 @@
  * A finished task's clean checkout goes as the setting says: when its task is complete or cancelled (the default),
  * 2 days or a week after that, or never (only a clean-up by hand). A clean-up by hand doesn't wait for the setting.
  * Only the working copy goes: its branch, and so every commit, stays, and a later lease of the branch makes a new one.
+ * Finished means its current result (newest finished build) is complete (a person's, a lead's or landed work's completion
+ * of that result) or merged (its pull request merged at that exact head, on GitHub or through Toolroll), or the task is
+ * cancelled or put away (archived, whatever its state). A rebuild after a completion or merge waits for review again.
+ * An earlier version of a revised task is finished once the current version is: the completion is recorded against the current version's result, never the earlier ones.
  *
  * Kept until idle (below): one whose task isn't finished (on hold, failed, a revision under way) and a result still
  * waiting for review. Always kept: a checkout in use, one with changes (files Toolroll wrote itself aside), and one
@@ -25,11 +29,12 @@
  * (`slimKeptCheckouts`); the next run's setup restores them.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { acquireDeploymentLock } from "./deploy-lock.js";
 import { isDeployed } from "./deploy-phase.js";
 import { taskBranches } from "./names.js";
-import { COMPLETION_ACTION } from "./result-completion.js";
+import { COMPLETION_ACTION, currentResults } from "./result-completion.js";
 import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytesAsync, storageSizes, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
 import { checkoutIdle, type Store, type WorktreeRow } from "./store.js";
 import { worktreePath, type WorktreePool } from "./worktree.js";
@@ -56,6 +61,8 @@ export type CheckoutItem = {
   dueAt?: string;
   /** Past the idle limit: when its task last saw any activity. */
   idleSince?: string;
+  /** It goes because its result merged: the run whose pull request merged. */
+  mergedRun?: number;
 };
 
 export type CheckoutPlan = {
@@ -68,7 +75,8 @@ export type CheckoutPlan = {
   idleCount: number; idleBytes: number;
 };
 
-type Status = { keep: KeepWhy | null; taskId: string; finishedAt: string | null; dueAt?: string; atOnce?: boolean };
+/** `mergedRun`: finished by its current result's merge, that run (a merge counts only for the run and head it merged). */
+type Status = { keep: KeepWhy | null; taskId: string; finishedAt: string | null; dueAt?: string; atOnce?: boolean; mergedRun?: number };
 
 /** The release a deploy installed last (staged-upgrades/<stage>/deployment.json at phase "deployed"): its commit and
  * builder run. A deploy runs from the gate's checkout, so that checkout stays while it is what runs. */
@@ -113,8 +121,9 @@ const stronger = (a: Status | undefined, b: Status | undefined) =>
 /** Where every task stands for cleanup, by task_ref id and by each branch it or its runs used. */
 export function taskStatuses(store: Store, now: Date, deployed?: Deployed | null): { byRef: Map<number, Status>; byBranch: Map<string, Status> } {
   const db = store.handle;
-  const refs = db.prepare(`SELECT r.id AS ref, r.external_id AS id, r.revision_of AS revision_of, t.state AS state, t.updated_at AS updated_at,
+  const refs = db.prepare(`SELECT r.id AS ref, r.external_id AS id, r.revision_of AS revision_of, t.state AS state, t.created_at AS created_at, t.updated_at AS updated_at,
       EXISTS (SELECT 1 FROM hold h WHERE h.task_ref = r.id) AS held,
+      (SELECT a.at FROM task_archive a WHERE a.task_ref = r.id) AS archived_at,
       EXISTS (SELECT 1 FROM run live WHERE live.task_ref = r.id AND live.finished_at IS NULL) AS live,
       (SELECT MAX(s.candidate) FROM task_scope s WHERE s.task_id = r.external_id) AS candidate, r.repo AS repo
     FROM task_ref r LEFT JOIN task t ON t.id = r.external_id AND r.backend = 'built-in'`).all();
@@ -135,16 +144,26 @@ export function taskStatuses(store: Store, now: Date, deployed?: Deployed | null
   const deployedRef = live === null ? undefined : live.run !== null ? refOfRun.get(live.run) : undefined;
   const isDeployed = (row: Record<string, unknown>) => live !== null &&
     (Number(row["ref"]) === deployedRef || (live.head !== null && String(row["candidate"]) === live.head));
-  // The completion names its family's root; its run names the result it completes.
+  // The completion names its family's root; its run names the result it completes. Only the current result counts: a
+  // task rebuilt after a completion (or a merge) has a new result waiting for review, whatever the earlier one got.
+  const current = currentResults(store);
   const completed = new Map<string, string>();
-  const completedRef = new Map<number, string>();
+  const completedRun = new Map<number, string>();
   for (const row of db.prepare("SELECT task_id, run_id, at FROM action_ledger WHERE action = ?").all(COMPLETION_ACTION)) {
     const at = String(row["at"]);
-    if (row["task_id"] !== null) { const id = String(row["task_id"]); if ((completed.get(id) ?? "") < at) completed.set(id, at); }
-    const ref = row["run_id"] === null ? undefined : refOfRun.get(Number(row["run_id"]));
-    if (ref !== undefined && (completedRef.get(ref) ?? "") < at) completedRef.set(ref, at);
+    // A completion that names its run completes that result alone: an older run's, recorded after a rebuild, never
+    // completes the newer result. Only a legacy completion with no run falls back to its task id and time.
+    if (row["run_id"] !== null) { const run = Number(row["run_id"]); if ((completedRun.get(run) ?? "") < at) completedRun.set(run, at); }
+    else if (row["task_id"] !== null) { const id = String(row["task_id"]); if ((completed.get(id) ?? "") < at) completed.set(id, at); }
   }
-  const completedAtOf = (row: Record<string, unknown>) => [completed.get(String(row["id"])), completedRef.get(Number(row["ref"]))].filter((one): one is string => one !== undefined).sort().at(-1) ?? null;
+  /** When its current result was completed: a completion naming that result's run, or a legacy one (no run recorded)
+   * by task id at or after that result finished. */
+  const completedAtOf = (row: Record<string, unknown>) => {
+    const result = current.get(Number(row["ref"]));
+    const byId = completed.get(String(row["id"]));
+    return [result === undefined || byId === undefined || byId >= result.finishedAt ? byId : undefined, result === undefined ? undefined : completedRun.get(result.run)]
+      .filter((one): one is string => one !== undefined).sort().at(-1) ?? null;
+  };
   // Per project, the newest complete gate (by when it was complete): the one a deploy may still be about to install.
   // Once the project deployed after it was complete, it waits for nothing.
   const deployedRepo = deployedRef === undefined ? (live?.head == null ? undefined : gates.find(row => String(row["candidate"]) === live.head)?.["repo"]) : refs.find(row => Number(row["ref"]) === deployedRef)?.["repo"];
@@ -169,6 +188,8 @@ export function taskStatuses(store: Store, now: Date, deployed?: Deployed | null
     else if (gate && isDeployed(row)) status = { keep: "release candidate", taskId: id, finishedAt: updated };
     // A superseded or cancelled gate goes at once, whatever its task's state: a newer gate (or none) is the release.
     else if (gate && (state === "cancelled" || newestGate.get(releaseKey(row)) !== ref)) status = { keep: null, taskId: id, finishedAt: updated, atOnce: true };
+    // Put away: nothing runs, approves or nudges it until a person restores it, and a restore leases its branch afresh.
+    else if (!gate && row["archived_at"] !== null) status = { keep: null, taskId: id, finishedAt: String(row["archived_at"]) };
     else if (state === null || Number(row["held"]) === 1 || (state !== "done" && state !== "cancelled")) status = { keep: "task not finished", taskId: id, finishedAt: null };
     else if (state === "cancelled") status = { keep: null, taskId: id, finishedAt: updated };
     else {
@@ -179,11 +200,44 @@ export function taskStatuses(store: Store, now: Date, deployed?: Deployed | null
         const deployedSince = live?.at != null && deployedRepo !== undefined && String(row["repo"]) === String(deployedRepo) && live.at >= since;
         const waiting = newestDone.get(String(row["repo"]))?.ref === ref && !deployedSince && until > now.toISOString();
         status = waiting ? { keep: "release candidate", taskId: id, finishedAt: since, dueAt: until } : { keep: null, taskId: id, finishedAt: since, atOnce: true };
-      } else status = completedAt === null ? { keep: "waiting for review", taskId: id, finishedAt: null } : { keep: null, taskId: id, finishedAt: completedAt };
+      } else {
+        // Its current result's pull request merged at that exact head, on GitHub or through Toolroll, and no work came
+        // after it: accepted as surely as a completion. A merge of an earlier result, or of another head, settles nothing.
+        const result = current.get(ref), mergedAt = result?.mergedAt ?? null;
+        const doneAt = [completedAt, mergedAt].filter((one): one is string => one !== null).sort().at(-1) ?? null;
+        status = doneAt === null ? { keep: "waiting for review", taskId: id, finishedAt: null }
+          : { keep: null, taskId: id, finishedAt: doneAt, ...(mergedAt === null || completedAt !== null ? {} : { mergedRun: result!.run }) };
+      }
     }
     byRef.set(ref, status);
-    byId.set(id, stronger(byId.get(id), status)!);
     if (row["revision_of"] !== null) parentOf.set(id, String(row["revision_of"]));
+  }
+  // An earlier version of a revised task never gets a completion of its own: completion is recorded against the current
+  // version's result. Once the current version is finished (complete, merged, cancelled or put away), every earlier
+  // version is too, whatever its own state (left Ready, or failed before the revision). Without this a revised task's
+  // earlier versions read "waiting for review" for ever and, sharing its branch, kept every checkout of the family.
+  const rootOf = (id: string): string => {
+    const seen = new Set([id]);
+    let root = id;
+    for (let parent = parentOf.get(root); parent !== undefined && !seen.has(parent); parent = parentOf.get(root)) { seen.add(parent); root = parent; }
+    return root;
+  };
+  const newer = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+    String(a["created_at"] ?? "") > String(b["created_at"] ?? "") || (String(a["created_at"] ?? "") === String(b["created_at"] ?? "") && Number(a["ref"]) > Number(b["ref"]));
+  const currentOf = new Map<string, Record<string, unknown>>();
+  for (const row of refs) {
+    const root = rootOf(String(row["id"])), seen = currentOf.get(root);
+    if (seen === undefined || newer(row, seen)) currentOf.set(root, row);
+  }
+  for (const row of refs) {
+    const ref = Number(row["ref"]), id = String(row["id"]);
+    const current = currentOf.get(rootOf(id))!, settled = byRef.get(Number(current["ref"]))!;
+    const own = byRef.get(ref)!;
+    if (Number(current["ref"]) !== ref && row["candidate"] === null && settled.keep === null && settled.finishedAt !== null
+      && (own.keep === "waiting for review" || own.keep === "task not finished")) {
+      byRef.set(ref, { keep: null, taskId: id, finishedAt: settled.finishedAt });
+    }
+    byId.set(id, stronger(byId.get(id), byRef.get(ref)!)!);
   }
   // A revision under way keeps what its ancestors worked on: it builds on their branch.
   for (const [id, status] of byId) {
@@ -380,8 +434,9 @@ export async function checkoutPlan(store: Store, pool: WorktreePool, now: Date, 
       const proven = found === "clean" ? await pool.proveRecreatable(row, recordedHeads(store, row)) : found;
       why = proven !== "clean" ? proven : options.manual ? "idle" : null;
     }
+    const mergedRun = why === null && since === null ? statusOf(row, statuses)?.mergedRun : undefined;
     return { path: row.path, repo: row.repo, branch: row.branch, taskId: kept.taskId, bytes: sizes.get(row.path) ?? 0, releasedAt: row.releasedAt, why,
-      ...(kept.dueAt === undefined ? {} : { dueAt: kept.dueAt }), ...(since === null ? {} : { idleSince: since }) };
+      ...(kept.dueAt === undefined ? {} : { dueAt: kept.dueAt }), ...(since === null ? {} : { idleSince: since }), ...(mergedRun === undefined ? {} : { mergedRun }) };
   });
   const go = items.filter(one => one.why === null).sort((a, b) => b.bytes - a.bytes);
   const stay = items.filter(one => one.why !== null).sort((a, b) => (a.why ?? "").localeCompare(b.why ?? "") || b.bytes - a.bytes);
@@ -411,6 +466,8 @@ export type CleanResult = { removed: CheckoutItem[]; kept: { path: string; why: 
  * activity, `spare` (live work), the OS's list of what runs in the folder, and `proveRecreatable`, inside its reservation.
  */
 export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () => Date, options: { manual: boolean; actor: string; repo?: string; only?: ReadonlySet<string>; spare?: (path: string) => boolean;
+  /** The one-time pass (`cleanFinishedOnce`): every previewed checkout, not AUTO_MAX of them. */
+  uncapped?: boolean;
   /** The storage sweep's child only: idle checkouts go too. `occupied` asks the OS whether any process works in a folder. */
   idle?: { occupied: (path: string) => boolean } }): Promise<CleanResult> {
   const cleanup = store.checkoutCleanup();
@@ -445,7 +502,7 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
     return go;
   };
   const proof = async (row: WorktreeRow) => idle.has(row.path) ? pool.proveRecreatable(row, recordedHeads(store, row)) : "clean" as const;
-  const max = options.manual ? Infinity : AUTO_MAX;
+  const max = options.manual || options.uncapped === true ? Infinity : AUTO_MAX;
   const pruned = await pool.prune(rows, wanted, max, undefined, proof);
   const removed: CheckoutItem[] = [];
   for (const row of pruned.removed) {
@@ -457,6 +514,221 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
       source: options.manual ? "request" : "work", detail: `${basename(row.path)} (${since === undefined ? "" : `idle since ${since.slice(0, 10)}, `}released ${row.releasedAt?.slice(0, 10) ?? "?"}, about ${bytesWords(bytes)}); branch ${row.branch} kept` });
   }
   return { removed, kept: pruned.kept, freed: removed.reduce((sum, one) => sum + one.bytes, 0), ...(pruned.removed.length >= max ? { more: true } : {}) };
+}
+
+/** The once-marker: the ledger entry the one-time pass writes when it is done. */
+export const ONCE_ACTION = "finished checkouts cleaned once";
+/** Its inventory sits beside the database, named after it (`orders.db.checkout-cleanup-once.json`). */
+const ONCE_SUFFIX = ".checkout-cleanup-once.json";
+/** Passes in which git refused (or couldn't read) a previewed checkout; the last one finishes and keeps it, with why. */
+export const ONCE_ATTEMPTS = 3;
+
+export type OnceItem = { path: string; taskId: string | null; bytes: number; why?: KeepWhy; words?: string; mergedRun?: number };
+/** The one-time pass's saved preview (`go`, `stay`), and once done, what it removed and kept and why. */
+export type OnceInventory = { version: 1; previewAt: string; cleanup: CheckoutCleanup; go: OnceItem[]; stay: OnceItem[];
+  /** The database it belongs to (its resolved path): an inventory naming another database is not this one's. */
+  database?: string;
+  /** Nothing was looked at, and why (automatic cleanup is off). The pass runs on a later sweep. */
+  skipped?: string;
+  /** Passes that ended with a previewed checkout git refused or couldn't read. Below ONCE_ATTEMPTS, a later pass retries. */
+  attempts?: number;
+  /** Before `doneAt`, `removed` is what earlier passes removed. */
+  doneAt?: string; removed?: OnceItem[]; kept?: OnceItem[] };
+export type OnceResult = { ran: boolean; skipped?: string;
+  /** Another process holds the pass right now: nothing was looked at. */
+  busy?: boolean;
+  /** Git refused (or couldn't read) a previewed checkout: progress is saved, no marker, a later pass retries. */
+  partial?: boolean;
+  removed: OnceItem[]; kept: OnceItem[]; freed: number; failed: number; file: string | null };
+
+/** A database file's resolved path (symlinks followed), whichever way it was named. */
+export function onceDatabase(databaseFile: string): string {
+  const full = resolve(databaseFile);
+  try { return realpathSync(full); } catch { /* not created yet */ }
+  try { return join(realpathSync(dirname(full)), basename(full)); } catch { return full; }
+}
+
+/** The one-time pass's inventory for this database: beside it and named after it, so each database in a folder has its own. */
+export function onceFileFor(databaseFile: string): string {
+  const database = onceDatabase(databaseFile);
+  return join(dirname(database), `${basename(database)}${ONCE_SUFFIX}`);
+}
+
+/** The saved inventory at `file` for this database, or null when there is none, it can't be read, or it is another database's. */
+export function readOnceInventory(file: string, databaseFile: string): OnceInventory | null {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as OnceInventory;
+    return parsed?.version === 1 && Array.isArray(parsed.go) && Array.isArray(parsed.stay) && parsed.database === onceDatabase(databaseFile) ? parsed : null;
+  } catch { return null; }
+}
+
+function writeOnceInventory(file: string, inventory: OnceInventory): void {
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(inventory, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temp, file);
+}
+
+/**
+ * The one-time pass's lock for this inventory (`<file>.lock.sqlite`): the service's sweep and `storage clean --finished
+ * --yes` never run the pass together. The OS lets it go when its process dies. Null while another process holds it.
+ */
+function onceLock(file: string): { release(): void } | null {
+  try { return acquireDeploymentLock(file, 0); } catch (error) {
+    const code = ((error as { cause?: { errcode?: unknown } }).cause)?.errcode;
+    // SQLITE_BUSY or SQLITE_LOCKED (extended codes keep the low byte): someone else holds it.
+    if (typeof code === "number" && ((code & 0xff) === 5 || (code & 0xff) === 6)) return null;
+    throw new Error(`The one-time clean-up couldn't take its lock beside ${file}.`, { cause: error });
+  }
+}
+
+/** Whether the one-time pass is done (its ledger entry). */
+export function finishedOnceDone(store: Store): boolean {
+  return store.handle.prepare("SELECT 1 AS hit FROM action_ledger WHERE action = ? LIMIT 1").get(ONCE_ACTION) !== undefined;
+}
+
+/** This store's database file, or null for a database in memory. */
+function databaseOf(store: Store): string | null {
+  const main = store.handle.prepare("PRAGMA database_list").all().find(row => row["name"] === "main");
+  return typeof main?.["file"] === "string" && main["file"] !== "" ? main["file"] : null;
+}
+
+/** Its inventory beside this store's database, or null for a database in memory. */
+function onceFileOf(store: Store): string | null {
+  const database = databaseOf(store);
+  return database === null ? null : onceFileFor(database);
+}
+
+/**
+ * Whether the one-time pass is owed and nothing has started it: no ledger marker, automatic cleanup on, and no saved
+ * preview (one saved as skipped while cleanup was off doesn't count). The service's first pass then starts the storage
+ * sweep at once (storage-sweep-schedule.ts). Once a preview is saved (the sweep, or `toolroll storage clean
+ * --finished`), a regular sweep carries it on, a pass that git refused part of too.
+ */
+export function finishedOnceOwed(store: Store, file: string | null = onceFileOf(store)): boolean {
+  const database = databaseOf(store);
+  if (file === null || database === null || finishedOnceDone(store) || store.checkoutCleanup() === "never") return false;
+  const saved = readOnceInventory(file, database);
+  return saved === null || (saved.skipped !== undefined && saved.doneAt === undefined);
+}
+
+const onceItem = (one: CheckoutItem): OnceItem => ({ path: one.path, taskId: one.taskId, bytes: one.bytes, ...(one.why === null ? {} : { why: one.why, words: whyWords(one) }),
+  ...(one.mergedRun === undefined ? {} : { mergedRun: one.mergedRun }) });
+
+/** The one-time pass's preview, worked out now and saved at `file`. */
+async function savePreview(store: Store, pool: WorktreePool, now: Date, file: string, database: string): Promise<OnceInventory> {
+  const plan = await checkoutPlan(store, pool, now, { manual: false });
+  // Idle checkouts are the regular pass's, with its own proof: not this one's.
+  const preview: OnceInventory = { version: 1, previewAt: plan.at, cleanup: store.checkoutCleanup(), database: onceDatabase(database),
+    go: plan.go.filter(one => one.idleSince === undefined).map(onceItem), stay: plan.stay.filter(one => one.why !== "idle").map(onceItem) };
+  writeOnceInventory(file, preview);
+  return preview;
+}
+
+/** What the one-time pass would do (`toolroll storage clean --finished`), removing nothing. */
+export type OncePreview =
+  | { state: "done"; inventory: OnceInventory | null }
+  | { state: "skipped"; skipped: string }
+  | { state: "busy" }
+  | { state: "preview"; inventory: OnceInventory; resumed: boolean };
+
+/**
+ * The one-time pass's preview, saved at `file` so its run removes exactly what it names: the preview saved already
+ * (a pass that stopped part way, or an earlier preview; only what is still there) when there is one, else one worked
+ * out now. Done, it is the saved inventory of what was removed and kept; with automatic cleanup off it looks at nothing.
+ */
+export async function previewFinishedOnce(store: Store, pool: WorktreePool, now: Date, file: string): Promise<OncePreview> {
+  const database = databaseOf(store);
+  if (database === null) return { state: "skipped", skipped: "the database is in memory" };
+  const known = (): OncePreview | null => {
+    const saved = readOnceInventory(file, database);
+    if (finishedOnceDone(store) || saved?.doneAt !== undefined) return { state: "done", inventory: saved?.doneAt === undefined ? null : saved };
+    if (store.checkoutCleanup() === "never") return { state: "skipped", skipped: whyWords({ why: "cleanup is off" }) };
+    if (saved !== null && saved.skipped === undefined) return { state: "preview", inventory: { ...saved, go: saved.go.filter(one => existsSync(one.path)) }, resumed: true };
+    return null;
+  };
+  const saved = known();
+  if (saved !== null) return saved;
+  const lock = onceLock(file);
+  if (lock === null) return { state: "busy" };
+  try { return known() ?? { state: "preview", inventory: await savePreview(store, pool, now, file, database), resumed: false }; } finally { lock.release(); }
+}
+
+/**
+ * The one-time clean-up of the finished tasks' checkouts left behind before the rule counted archived, merged and
+ * superseded results as finished (storage sweep's child, once). It saves its preview first (what goes, and what stays
+ * and why) beside the database, then removes exactly the previewed checkouts through `cleanCheckouts`, with no AUTO_MAX
+ * cap and still under the cleanup setting: each is asked again right before it goes, and one with changes, commits on
+ * no branch or in use stays. Then it saves what was removed and what was kept, with why, and writes its ledger entry,
+ * the marker that it never runs again. Interrupted after the preview, the next sweep carries on from the saved preview
+ * and removes nothing else; a previewed checkout already gone counts as removed. When git refuses (or can't read) a
+ * previewed checkout, it saves its progress without the marker and a later pass retries, up to ONCE_ATTEMPTS passes.
+ * With automatic cleanup off it looks at nothing, says so in the file, and waits. One process at a time runs it for a
+ * database (`onceLock`); another finds it busy and leaves it.
+ */
+export async function cleanFinishedOnce(store: Store, pool: WorktreePool, now: () => Date, options: { actor: string; file?: string; spare?: (path: string) => boolean }): Promise<OnceResult> {
+  const database = databaseOf(store);
+  const file = options.file ?? (database === null ? null : onceFileFor(database));
+  const nothing = (skipped?: string): OnceResult => ({ ran: false, ...(skipped === undefined ? {} : { skipped }), removed: [], kept: [], freed: 0, failed: 0, file });
+  if (file === null || database === null) return nothing("the database is in memory");
+  const lock = onceLock(file);
+  if (lock === null) return { ...nothing(), busy: true };
+  try {
+    // Read under the lock: a pass that just finished elsewhere has written its marker and inventory.
+    if (finishedOnceDone(store)) return nothing();
+    const saved = readOnceInventory(file, database);
+    const cleanup = store.checkoutCleanup();
+    const record = (inventory: OnceInventory) => {
+      const removed = inventory.removed ?? [], kept = inventory.kept ?? [];
+      const bytes = removed.reduce((sum, one) => sum + one.bytes, 0);
+      const changes = kept.filter(one => one.why === "has changes").length;
+      store.recordAction({ at: inventory.doneAt ?? now().toISOString(), actor: options.actor, repo: null, taskId: null, runId: null, action: ONCE_ACTION,
+        outcome: removed.length > 0 ? "removed" : "nothing due", source: "policy",
+        detail: `Removed ${removed.length} finished task folder${removed.length === 1 ? "" : "s"}${bytes > 0 ? ` (about ${bytesWords(bytes)})` : ""}; kept ${kept.length}${changes > 0 ? ` (${changes} with changes)` : ""}; branches kept. The full list, with why each stayed: ${file}` });
+    };
+    // Done, but the ledger entry didn't make it: write it, remove nothing.
+    if (saved?.doneAt !== undefined) { record(saved); return nothing(); }
+    const resumed = saved !== null && saved.skipped === undefined ? saved : null;
+    if (cleanup === "never") {
+      if (resumed === null) writeOnceInventory(file, { version: 1, previewAt: now().toISOString(), cleanup, database: onceDatabase(database), go: [], stay: [], skipped: whyWords({ why: "cleanup is off" }) });
+      return nothing(whyWords({ why: "cleanup is off" }));
+    }
+    const preview = resumed ?? await savePreview(store, pool, now(), file, database);
+    const previewed = new Map(preview.go.map(one => [one.path, one]));
+    const done = await cleanCheckouts(store, pool, now, { manual: false, actor: options.actor, only: new Set(previewed.keys()), uncapped: true, ...(options.spare === undefined ? {} : { spare: options.spare }) });
+    // What earlier passes removed (one git refused part of), then this pass's.
+    const removed: OnceItem[] = [...(preview.removed ?? [])];
+    for (const one of done.removed) {
+      const merged = previewed.get(one.path)?.mergedRun;
+      removed.push({ path: one.path, taskId: one.taskId, bytes: one.bytes, ...(merged === undefined ? {} : { mergedRun: merged }) });
+    }
+    const kept: OnceItem[] = done.kept.map(one => ({ path: one.path, taskId: previewed.get(one.path)?.taskId ?? null, bytes: previewed.get(one.path)?.bytes ?? 0, why: one.why, words: whyWords({ why: one.why }) }));
+    const settled = new Set([...removed, ...kept].map(one => one.path));
+    const statuses = taskStatuses(store, now());
+    for (const one of preview.go) {
+      if (settled.has(one.path)) continue;
+      // Previewed and already gone (a pass stopped after removing it, before saving): it was removed, at its previewed size.
+      if (!existsSync(one.path)) { removed.push({ path: one.path, taskId: one.taskId, bytes: one.bytes, ...(one.mergedRun === undefined ? {} : { mergedRun: one.mergedRun }) }); continue; }
+      // Previewed, but neither removed nor refused for its files: where its task stands now says why (in use, a task back at work).
+      const row = store.getWorktree(one.path);
+      const kept1 = row === null ? null : keptFor(pool, row, statuses, now(), cleanup);
+      const why: KeepWhy = kept1?.why ?? "in use";
+      kept.push({ ...one, why, words: whyWords({ why, ...(kept1?.dueAt === undefined ? {} : { dueAt: kept1.dueAt }) }) });
+    }
+    const freed = removed.reduce((sum, one) => sum + one.bytes, 0);
+    const retry = kept.filter(one => one.why === "git refused" || one.why === "unreadable").length;
+    const attempts = (preview.attempts ?? 0) + (retry > 0 ? 1 : 0);
+    const { doneAt: _doneAt, removed: _removed, kept: _kept, ...base } = preview;
+    if (retry > 0 && attempts < ONCE_ATTEMPTS) {
+      // Not done: progress saved, no marker. The next sweep (or --yes) retries what is still there.
+      const progress: OnceInventory = { ...base, database: onceDatabase(database), attempts, removed, kept: [...kept, ...preview.stay] };
+      writeOnceInventory(file, progress);
+      return { ran: true, partial: true, removed, kept: progress.kept!, freed, failed: retry, file };
+    }
+    const inventory: OnceInventory = { ...base, database: onceDatabase(database), ...(attempts > 0 ? { attempts } : {}), doneAt: now().toISOString(), removed, kept: [...kept, ...preview.stay] };
+    writeOnceInventory(file, inventory);
+    record(inventory);
+    return { ran: true, removed, kept: inventory.kept!, freed, failed: done.kept.filter(one => one.why === "git refused").length, file };
+  } finally { lock.release(); }
 }
 
 export type SlimResult = { slimmed: { path: string; taskId: string | null; dropped: string[]; bytes: number }[] };

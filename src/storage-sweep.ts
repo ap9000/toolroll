@@ -2,7 +2,7 @@
  * The storage sweep: the plane cleans up after itself without anyone running a command. About once a day, when nothing
  * is running or waiting (storage-sweep-schedule.ts: one service takes it, the cursor moves in the same transaction),
  * it removes test temp folders nothing touched for a day (test-temp.ts), stops orphans Toolroll left running (orphan-sweep.ts), removes finished checkouts the cleanup
- * setting lets go and idle ones past the idle limit (checkout-cleanup.ts), keeps the current, previous and newest staged runtimes (staged-runtimes.ts)
+ * setting lets go (and, once, every finished task's checkout left behind before the rule counted archived, merged and superseded results) and idle ones past the idle limit (checkout-cleanup.ts), keeps the current, previous and newest staged runtimes (staged-runtimes.ts)
  * and removes shared dependency installs no checkout has used for a week (shared-deps.ts).
  *
  * Nothing live work uses goes (`liveWork`): while a run is open, a lease current or a checkout in use, each removal
@@ -26,7 +26,7 @@
 import { realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { pruneCheckResults } from "./check-facts.js";
-import { cleanCheckouts } from "./checkout-cleanup.js";
+import { cleanCheckouts, cleanFinishedOnce, finishedOnceDone, onceFileFor } from "./checkout-cleanup.js";
 import { pruneCiObservations } from "./flaky-ci.js";
 import { pruneObservations } from "./flaky.js";
 import { durationWords, locateProcesses, sweepOrphans, ownerRunning, type Located } from "./orphan-sweep.js";
@@ -51,7 +51,7 @@ const TEMP_MAX = 20_000;
 /** Paths saved per part, for the disclosure. */
 const ITEMS_MAX = 20;
 
-type SweepKind = "test temp" | "orphans" | "checkouts" | "runtimes" | "dependencies" | "check history";
+type SweepKind = "test temp" | "orphans" | "finished checkouts" | "checkouts" | "runtimes" | "dependencies" | "check history";
 export type SweepPart = { kind: SweepKind; count: number; bytes: number; failed: number; more?: boolean; problem?: string; items: string[] };
 export type SweepRecord = { at: string; source: "automatic" | "manual"; actor: string; parts: SweepPart[] };
 
@@ -225,6 +225,16 @@ export async function executeSweep(store: Store, deps: SweepDeps, now: () => Dat
 
   if (deps.pool !== null) {
     const pool = deps.pool;
+    // Once: the finished tasks' checkouts left behind before archived, merged and superseded results counted as
+    // finished, all of them (no AUTO_MAX), from a preview saved first; its full inventory is a file beside the database.
+    // Skipped (automatic cleanup off), it saves only why; with nothing removed it adds no part; done, it never runs again.
+    if (!finishedOnceDone(store)) {
+      await nextTurn();
+      try {
+        const once = await cleanFinishedOnce(store, pool, now, { actor, spare, file: onceFileFor(deps.databaseFile) });
+        if (once.removed.length > 0 || once.failed > 0) parts.push({ kind: "finished checkouts", count: once.removed.length, bytes: once.freed, failed: once.failed, items: capped(once.removed.map(one => one.path)) });
+      } catch (error) { parts.push({ kind: "finished checkouts", count: 0, bytes: 0, failed: 0, problem: failure(error), items: [] }); }
+    }
     await part("checkouts", async () => {
       // Idle folders go here only: nothing records a person's shell or editor in one, so the OS is asked. Unreadable keeps it.
       const occupied = (path: string) => { try { return (deps.cwds ?? processesInStrict)([path]).size > 0; } catch { return true; } };
@@ -302,6 +312,7 @@ export function nextSweepAt(store: Store): string | null {
 const NOUNS: Record<SweepKind, [string, string]> = {
   "test temp": ["test temp folder", "test temp folders"],
   orphans: ["leftover process", "leftover processes"],
+  "finished checkouts": ["finished task folder (one-time clean-up)", "finished task folders (one-time clean-up)"],
   checkouts: ["task folder", "task folders"],
   runtimes: ["staged runtime", "staged runtimes"],
   dependencies: ["unused dependency install", "unused dependency installs"],
@@ -309,7 +320,7 @@ const NOUNS: Record<SweepKind, [string, string]> = {
 };
 
 /** What a part looks at, for "Couldn't check …". */
-const CHECKED: Record<SweepKind, string> = { "test temp": "test temp folders", orphans: "processes", checkouts: "task folders", runtimes: "staged runtimes", dependencies: "dependency installs", "check history": "old test results" };
+const CHECKED: Record<SweepKind, string> = { "test temp": "test temp folders", orphans: "processes", "finished checkouts": "finished task folders", checkouts: "task folders", runtimes: "staged runtimes", dependencies: "dependency installs", "check history": "old test results" };
 
 function partWords(one: Pick<SweepPart, "kind" | "count">): string {
   return `${one.count.toLocaleString("en-US")} ${NOUNS[one.kind][one.count === 1 ? 0 : 1]}`;

@@ -51,15 +51,15 @@ export const CHAT_MESSAGE_OUTCOMES = [
 export type ChatMessageFixedOutcome = (typeof CHAT_MESSAGE_OUTCOMES)[number];
 
 /** Words a message is queued under while it waits for another attempt (telegram-lead.ts `requeue`). */
-export const CHAT_WAIT_OUTCOMES = ["busy", "backlog", "replayed:running", "registry-unavailable", "registry-unavailable:admitted"] as const satisfies readonly ChatMessageFixedOutcome[];
+const CHAT_WAIT_OUTCOMES = ["busy", "backlog", "replayed:running", "registry-unavailable", "registry-unavailable:admitted"] as const satisfies readonly ChatMessageFixedOutcome[];
 export type ChatWaitOutcome = (typeof CHAT_WAIT_OUTCOMES)[number];
 
 /** Waiting for the lead itself (it is answering, or earlier messages wait first): the two-hour bound applies. */
-export const CHAT_LEAD_WAITS = ["busy", "backlog"] as const satisfies readonly ChatWaitOutcome[];
+const CHAT_LEAD_WAITS = ["busy", "backlog"] as const satisfies readonly ChatWaitOutcome[];
 export type ChatLeadWait = (typeof CHAT_LEAD_WAITS)[number];
 
 /** Waiting on a turn that was already admitted: no age bound (the turn's own deadline ends it). */
-export const CHAT_ADMITTED_WAITS = ["replayed:running", "registry-unavailable:admitted"] as const satisfies readonly ChatWaitOutcome[];
+const CHAT_ADMITTED_WAITS = ["replayed:running", "registry-unavailable:admitted"] as const satisfies readonly ChatWaitOutcome[];
 
 /** The words a row is marked done with (the reply was sent). */
 export type ChatDoneOutcome = "answered" | "replayed" | "typed-start";

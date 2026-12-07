@@ -30,7 +30,7 @@ import { noteAssignmentStatus } from "./assignment-status.js";
 import { checkoutKeepWhy, taskStatuses, whyWords, type KeepWhy } from "./checkout-cleanup.js";
 import { taskBranches } from "./names.js";
 import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
-import { COMPLETION_ACTION, LANDED_ACTOR, familyChangedFiles } from "./result-completion.js";
+import { COMPLETION_ACTION, LANDED_ACTOR, familyChangedFiles, pullRequestMerge } from "./result-completion.js";
 import type { Store, WorktreeRow } from "./store.js";
 import { refusal, teardownGit, type Git } from "./teardown-git.js";
 import { SCOUT_PREFIX, branchCreatedMessage, type Runner, type WorktreePool } from "./worktree.js";
@@ -233,12 +233,10 @@ function settledResults(store: Store, repo: string): Row[] {
   }));
 }
 
+/** Its pull request and whether it merged: the one merged test (result-completion.ts), shared with checkout cleanup. */
 function pullRequestOf(store: Store, runId: number): PullRequestFact | null {
-  const publication = store.publicationForRun(runId);
-  if (publication === null) return null;
-  const follow = store.handle.prepare("SELECT merged_at FROM pull_request_follow WHERE publication = ?").get(publication.id);
-  const merged = publication.state === "opened" && (publication.remoteState === "MERGED" || (follow?.["merged_at"] ?? null) !== null);
-  return { merged, headSha: publication.headSha, number: publication.prNumber };
+  const pr = pullRequestMerge(store, runId);
+  return pr === null ? null : { merged: pr.mergedAt !== null, headSha: pr.headSha, number: pr.number };
 }
 
 /** A base commit is not work this run landed, even if it is already in main. */

@@ -17,6 +17,7 @@ import { openStore, type Store } from "./store.js";
 import { hashPassword } from "./scope.js";
 import { FAST_OWNER_ACTS, fastOwnerMay, fastPrincipalOf, ownerMode, setOwnerMode, setRegisteredTailscaleLogins } from "./owner-mode.js";
 import { mergeAsPerson } from "./pull-request-flow.js";
+import { fallbackSettingOf } from "./fallback.js";
 
 const NOW = new Date("2026-12-04T12:00:00.000Z");
 const ORIGIN = "http://127.0.0.1:4180";
@@ -264,6 +265,26 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       expect(mergePublic).toMatchObject({ ok: false, reason: "password" });
       const mergeSec = await mergeAsPerson(secure.store, { runId: 999999, name: "alex", password: "", fastOwner: secPrincipal, clock: () => NOW });
       expect(mergeSec).toMatchObject({ ok: false, reason: "password" });
+
+      // 11b. project-fallback: the agents with no password in fast mode; secure still asks; turning paid on still asks.
+      const plan = "claude:claude-opus-4-6:plan";
+      const fbFast = await fast.post("/settings/project/fallback", { repo: fast.repo, agents: plan, password: "" });
+      expect(fbFast.status).toBe(303);
+      expect(fbFast.location).toMatch(/Saved\./);
+      expect(fallbackSettingOf(fast.store, fast.repo)).toMatchObject({ entries: [{ provider: "claude", model: "claude-opus-4-6", authMode: "subscription" }], paidGrant: null });
+      const fbSec = await secure.post("/settings/project/fallback", { repo: secure.repo, agents: plan, password: "" });
+      expect(fbSec.location).toMatch(/Enter your Toolroll password to change fallback agents/);
+      expect(fallbackSettingOf(secure.store, secure.repo)).toBeNull();
+      const fbPaid = await fast.post("/settings/project/fallback", { repo: fast.repo, agents: plan, paid: "on", password: "" });
+      expect(fbPaid.location).toMatch(/Enter your Toolroll password to turn on paid fallback/);
+      expect(fallbackSettingOf(fast.store, fast.repo)?.paidGrant).toBeNull();
+      const fbPaidProved = await fast.post("/settings/project/fallback", { repo: fast.repo, agents: plan, paid: "on", password: fast.password });
+      expect(fbPaidProved.location).toMatch(/Saved\./);
+      expect(fallbackSettingOf(fast.store, fast.repo)?.paidGrant?.by).toBe("alex");
+      // Once on, keeping it on or turning it off follows the fast rule.
+      const fbPaidOff = await fast.post("/settings/project/fallback", { repo: fast.repo, agents: plan, password: "" });
+      expect(fbPaidOff.location).toMatch(/Saved\./);
+      expect(fallbackSettingOf(fast.store, fast.repo)?.paidGrant).toBeNull();
 
       // 12. Remaining acts (task-route, accept, land): verified on predicate + fast mode active
       for (const act of ["task-route", "accept", "land"] as const) {

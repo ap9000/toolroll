@@ -171,7 +171,8 @@ rowVisible
 import { noteSignInProbe,signInNotices } from "./provider-auth.js";
 import { createConnectionChecker,type ProviderConnection } from "./provider-connection.js";
 import { detectAgents,type AgentDetection } from "./agent-detect.js";
-import { acpCheckedHere, acpCheckEvidenceHere, firstTaskRouted } from "./welcome-facts.js";
+import { acpCheckedHere, acpCheckEvidenceHere, acpModelsHere, firstTaskRouted } from "./welcome-facts.js";
+import { detectedFillPicks, fillFirstDetected } from "./first-run-detect.js";
 import { BACKGROUND_STATUS_TIMEOUT_MS,givenRepos,statusProbe } from "./status-probe.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
 import { fastTransportOf as classifyFastTransport, hstsFor, LOOPBACK_PEERS, plainHttpRefusal, requestFromThisComputer, tailnetInterfaceAddresses, transportOf, type FastOwnerTransport } from "./public-access.js";
@@ -1438,8 +1439,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           acpChecked: acpCheckedHere(store, { runner: options.localRunner, home: providerHome }),
           acpCheckEvidence: acpCheckEvidenceHere(store, { runner: options.localRunner }),
         });
-        const pick = localAgents.firstTask;
-        if ((pick === "claude" || pick === "codex") && options.leadByDefault === true && !store.isDemo()) fillDefaultRouting(store, pick, "toolroll", { kind: "detected" }, clock());
+        // Any of the 8 first-run CLIs, in order (first-run-detect.ts detectedFillPicks); an ACP agent only onto a model it
+        // offered at a passing check here, else the next candidate is tried, and nothing is written if none can take it.
+        if (options.leadByDefault === true && !store.isDemo()) fillFirstDetected(store, detectedFillPicks(localAgents), clock(), acpModelsHere(store));
       })
       .catch(() => {})
       .finally(() => { localSignInChecking = null; });
@@ -1494,7 +1496,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   /** The one command that gets an agent signed in here, for this operating system: sign in when its CLI is installed, else install Claude Code and sign in. */
   function agentSignInCommand(): string {
-    return signInCommandFor(localSignIn?.states ?? null, options.platform ?? process.platform);
+    return signInCommandFor(localSignIn?.states ?? null, options.platform ?? process.platform, localAgents?.agents ?? null);
   }
   /** First tasks per project: the last ones found (safe generic ones until then), re-read in the background at most
    * every ten minutes. A render never waits on `gh` or `git grep`. */
@@ -1752,7 +1754,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       : pathname === "/settings/models" || pathname === "/settings/tools" || pathname === "/settings/agents" || pathname.startsWith("/settings/lead") ? "agents"
       : pathname.startsWith("/settings/computers") || pathname.startsWith("/settings/runners") ? "computers"
       : pathname === "/settings/alerts" || pathname.startsWith("/settings/slack") || pathname === "/settings/discord" || pathname === "/settings/teams" || pathname === "/settings/telegram" || pathname.startsWith("/settings/chat-approval") ? "alerts"
-      : pathname === "/settings/approval" || pathname === "/settings/policy" || pathname === "/mode" || pathname === "/settings/release-approval" ? "approval"
+      : pathname === "/settings/approval" || pathname === "/settings/policy" || pathname === "/mode" || pathname === "/settings/release-approval" || pathname === "/settings/auto-finish" ? "approval"
       : pathname === "/settings/projects" || pathname === "/settings/project" || pathname === "/settings/pull-requests" || pathname === "/settings/checks" || pathname === "/settings/skills" || pathname === "/settings/flows" ? "projects"
       : pathname === "/settings/access" || pathname === "/settings/sessions" || pathname === "/settings/sign-in" || pathname === "/settings/passwordless" || pathname === "/people" ? "access"
       : pathname === "/spend" ? "spend"

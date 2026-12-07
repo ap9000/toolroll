@@ -74,7 +74,8 @@ import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
 import { recordWorktreeProcess, saveWorkPatch } from "./worktree.js";
 import type { Decision, RunCheckSuite, SteerNote, Store } from "./store.js";
-import { bindHandBackResume, bindRepairResume, clearUnstartedResume, handBackResumeCandidate, isDatabaseBusy, recordRunAcpCapabilities, RELIABLE_RESTART_RESUME_PROVIDERS, runAcpCapabilities } from "./store.js";
+import { bindHandBackResume, bindRepairResume, bindSendBackResume, clearUnstartedResume, handBackResumeCandidate, isDatabaseBusy, recordRunAcpCapabilities, RELIABLE_RESTART_RESUME_PROVIDERS, runAcpCapabilities } from "./store.js";
+import { carryClaudeTranscript, carryCodexSession, claudeConfigDir, freshSessionNote, sendBackResumeOf } from "./send-back-resume.js";
 import { launchSandboxOf, protectedChanges, protectedLinks } from "./agent-fence.js";
 import { fallbackBriefFor, pinnedEntryOf, ranOutOnChain } from "./fallback.js";
 import { approvalOf, digestOf, idleClock, isAcpProfile, LIVE_CHAIN_VERSION, liveChainFromJson, profileDigestOf, releaseCheckScope, routeParityProblem, watchdogsOf, type ExecutionProfile, type Scope } from "./scope.js";
@@ -1326,6 +1327,30 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       }
     }
   }
+  // A review send-back resumes the same session (decision 71, carry-session): a revision an automatic review filed,
+  // on its source build's provider, continues that build's session in this new folder, its saved session carried here
+  // first. Anything that stops it builds fresh and says why on the task; other revisions are untouched (null).
+  let sendBackFolderNote = "";
+  if (resumeSession === null) {
+    const sendBack = sendBackResumeOf(store, taskRef, provider, request.runId);
+    if (sendBack !== null) {
+      let refused = "refused" in sendBack ? sendBack.refused : null;
+      if (!("refused" in sendBack)) {
+        const from = sendBack.sourceRun.worktree;
+        refused = provider === "claude"
+          ? (from === null ? "the earlier build's folder isn't recorded" : carryClaudeTranscript(claudeConfigDir(homedir()), from, worktree, sendBack.sessionId))
+          : carryCodexSession(store, sendBack.sourceRun.taskRef, taskRef, sendBack.sessionId);
+        if (refused === null) {
+          const bound = bindSendBackResume(store, request.runId, sendBack.sourceRun.id, sendBack.sessionId);
+          if (bound.ok) {
+            resumeSession = sendBack.sessionId;
+            sendBackFolderNote = `This session now continues in a new checkout, ${worktree}, on branch ${branch}. Work only there; the earlier folder${from === null ? "" : ` (${from})`} is no longer yours to change. The brief below carries the review's findings to fix.\n\n`;
+          } else refused = "the earlier session couldn't be bound to this attempt";
+        }
+      }
+      if (refused !== null) store.addRunNote(request.runId, "Toolroll", freshSessionNote(refused), (request.clock ?? (() => now))());
+    }
+  }
 
   // The protocol files: the park mailbox and the terminal handoff. Both
   // names carry nonces this attempt alone knows, and anything
@@ -1748,7 +1773,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   if (repairTranscriptFallbackRun !== null) {
     store.addRunNote(request.runId, "Toolroll", NO_SESSION_RESUME_NOTE, clock());
   }
-  const briefText = repositoryInstructions + standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
+  const briefText = sendBackFolderNote + repositoryInstructions + standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
     scope as Scope,
     branch,
     mailbox,

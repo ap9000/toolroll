@@ -479,6 +479,7 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   operator("project checks", "show or set a project's batch checks (--batch on|off, off by default): results that finish within 10 minutes share one full check on a temporary batch commit; nothing is merged into a real branch"),
   operator("project check-access", "show or set how far a project's checks reach: sandboxed (the default), with model and GitHub sign-ins, or not sandboxed; an instance operator widens it with a password typed now"),
   operator("project concurrency", "set how many of a project's tasks build at once (default 2, never past the worker's capacity); running work carries on"),
+  operator("project fallback", "show or set a project's fallback agents for when an agent runs out of its plan; turning on paid fallback takes your password"),
   operator("coordinator mint", "mint the MCP filing credential — repo-bound, rate-limited, token shown once"),
   operator("coordinator revoke", "revoke an MCP filing credential"),
   operator("mcp", "serve the MCP gateway over stdio — the coordinator credential is the only key it accepts"),
@@ -617,7 +618,7 @@ const REMOTE_STEP_UP: readonly string[] = [
   // A person's own API tokens: a password step-up on the server's machine, or the console. Never with a token.
   "tokens create", "tokens list", "tokens revoke", "tokens rotate",
   "mode show", "mode set", "mode revoke", "chat-approval on", "review on", "review off", "config set", "config clear",
-  "verify set", "verify clear", "verify level", "project checks", "project check-access", "project concurrency", "intake grant", "intake clear", "webhook primary",
+  "verify set", "verify clear", "verify level", "project checks", "project check-access", "project concurrency", "project fallback", "intake grant", "intake clear", "webhook primary",
 ];
 const REMOTE_YES: readonly string[] = [
   "status", "integrations", "ready", "gaps", "grants", "sync", "audit",
@@ -701,6 +702,8 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "task handoff": "change-task-agents",
   "config set": "change-models",
   "config clear": "change-models",
+  // A project's fallback agents follow the same rule in Fast mode (paid fallback on still takes the password).
+  "project fallback": "project-fallback",
 };
 /** Every guide row's local-owner mark, by invocation: `allow` with its act, else `deny`. Exported for the inventory test. */
 export const LOCAL_POLICY: ReadonlyMap<string, { local: "allow"; act: LocalOwnerAct } | { local: "deny" }> = new Map(GUIDE_ROWS.map(row => [row.invocation,

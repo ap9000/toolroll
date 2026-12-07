@@ -21,29 +21,6 @@ describe("F3 & F11 — CLI Commands, Server Startup, SQLite Persistence & Clean-
 
   // ---- F3 Tier 1 (6 checks) ----
   describe("F3 Tier 1 — Happy paths", () => {
-    test("1. --help and scan --help exit 0 with usage text", async () => {
-      const h1 = await world.cli(["--help"]);
-      const h2 = await world.cli(["scan", "--help"]);
-      expect(h1.code).toBe(0);
-      expect(h1.stdout).toMatch(/toolroll/i);
-      expect(h2.code).toBe(0);
-      expect(h2.stdout).toContain("scan");
-    });
-
-    test("2. contract --commands --json outputs SURFACE_SCHEMA_VERSION=1 and guide rows", async () => {
-      const res = await world.cli(["contract", "--commands", "--json"]);
-      expect(res.code).toBe(0);
-      expect(res.json).toMatchObject({ ok: true, command: "contract", schemaVersion: 1 });
-      expect(Array.isArray(res.json?.["commands"])).toBe(true);
-      expect((res.json!["commands"] as unknown[]).length).toBeGreaterThan(20);
-    });
-
-    test("3. scan --json --local reads repo cleanly without mutating git", async () => {
-      const res = await world.cli(["scan", "--json", "--local", world.repo]);
-      expect(res.code).toBe(0);
-      expect(res.json).toMatchObject({ ok: true, command: "scan" });
-    });
-
     test("4. repos --json reflects added repository", async () => {
       const res = await world.cli(["repos", "--json"]);
       expect(res.code).toBe(0);

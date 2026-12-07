@@ -1,11 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useContext, useEffect, useState } from "react";
 import type { CheckAccess } from "../../check-access.js";
 import { signedIn } from "../../oauth-names.js";
 import type { ProjectHoldings } from "../../project-delete.js";
 import type { ProjectTool, ToolSpec } from "../../project-tools.js";
 import { qualityModeTitle } from "../../quality.js";
 import { money } from "../../settings-shared.js";
-import type { AcpCheckSectionView, ApprovalRulesView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
+import type { AcpCheckSectionView, ApprovalRulesView, AutoFinishView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
 import {
   KActs,
   KButton,
@@ -28,7 +28,7 @@ import {
   KSwitchInput,
   KTextarea,
 } from "../ui/kit/index.js";
-import { ReauthProof, StepUpField } from "../ui/index.js";
+import { FastOwnerActsContext, ReauthProof, StepUpField } from "../ui/index.js";
 import { keyed } from "../mutation-key.js";
 import {
   HiddenPostForm,
@@ -1652,6 +1652,7 @@ export function ProjectSettingsPageView({
   said: string | null;
   problem: string | null;
 }): React.ReactElement {
+  const fastActs = useContext(FastOwnerActsContext);
   if (mode === "delete-confirm") {
     const h = view.holdings;
     const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -2230,7 +2231,10 @@ export function ProjectSettingsPageView({
               <SettingsSectionForm
                 form={{
                   id: "fallback-form",
-                  proof: "project-fallback",
+                  // Fast mode covers the agents; turning paid fallback on still asks for the password, only when ticked.
+                  ...(fastActs.has("project-fallback") && view.fallback.setting?.paidGrant == null
+                    ? { proof: "project-fallback-paid", proofWhen: ["paid", "on"] as const }
+                    : { proof: "project-fallback" }),
                   action: "/settings/project/fallback",
                   gate: true,
                   hidden: { repo: view.repo },
@@ -2564,12 +2568,30 @@ function ReleaseApprovalSection({ release: view }: { release: ReleaseApprovalVie
   );
 }
 
+/** Settings → Approvals and safety → Finish green results automatically (auto-finish.ts): one switch for this project. */
+function AutoFinishSection({ view }: { view: AutoFinishView }): React.ReactElement {
+  const hint = view.fast ? "Only in Fast mode. Results that need you still wait." : "Only in Fast mode, which is off. Results wait for you.";
+  if (!view.canChange) {
+    return <KSettingsSection id="auto-finish" title="Finish green results automatically"><KNote>{(view.on ? "On. " : "Off. ") + hint}</KNote></KSettingsSection>;
+  }
+  return (
+    <KSettingsSection id="auto-finish" title="Finish green results automatically">
+      <SettingsSectionForm form={{ id: "auto-finish-form", proof: "auto-finish", action: "/settings/auto-finish", gate: true, hidden: { repo: view.repo }, proofWhen: ["on", "1"], confirm: "Finish green results automatically", fields: [] }}>
+        <KFormRow label="Finish green results automatically" hint={hint} variant="inline">
+          <KSwitchInput id="auto-finish-on" name="on" label="On" defaultChecked={view.on} value="1" aria-label="Finish green results automatically" />
+        </KFormRow>
+      </SettingsSectionForm>
+    </KSettingsSection>
+  );
+}
+
 export function ApprovalPageView({
   facts,
   projects,
   chosen,
   rules,
   release,
+  autoFinish,
   mode,
   advanced,
   said,
@@ -2580,6 +2602,7 @@ export function ApprovalPageView({
   chosen: string;
   rules: ApprovalRulesView;
   release: ReleaseApprovalView | null;
+  autoFinish?: AutoFinishView | null;
   mode: string;
   advanced?: { on: boolean; modeActive: boolean; policy?: string | null } | undefined;
   said: string | null;
@@ -2668,6 +2691,7 @@ export function ApprovalPageView({
           <SettingsProjectPicker action="/settings/approval" projects={projects} chosen={chosen} />
           <ApprovalRulesSection rules={rules} said={said} problem={problem} />
           {release !== null ? <ReleaseApprovalSection release={release} /> : null}
+          {autoFinish != null ? <AutoFinishSection view={autoFinish} /> : null}
         </>
       )}
 

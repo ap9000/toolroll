@@ -19,15 +19,15 @@
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import { installPrefetch, mayPrefetch, prefetch, takePrefetched } from "./prefetch.js";
 import { directionOf, skipTransition, swap } from "./transition.js";
-import { readPage } from "./workspace-client.js";
+import { readPage, readWorkspace } from "./workspace-client.js";
 
 /** What the app gives the navigator: the page on screen, the one door, and the swap. */
 export type InPlaceHost = {
   /** The workspace on screen now: the page being left. */
   current(): BrowserWorkspace;
   /** The app's door (app.tsx acceptWorkspace): true to show `next`; false when it loaded a document instead. `confirm`:
-   * `next` is the ordinary read of a page already shown from a read ahead. */
-  accept(next: BrowserWorkspace, href: string, replace: boolean, how: "navigate" | "confirm"): boolean;
+   * `next` is the ordinary read of a page already shown from a read ahead. `refresh`: the page on screen read again (refreshInPlace). */
+  accept(next: BrowserWorkspace, href: string, replace: boolean, how: "navigate" | "confirm" | "refresh"): boolean;
   /** Show `next` as a new page, synchronously (the DOM holds it when this returns). `provisional`: a page read ahead,
    * shown until its ordinary read confirms it; nothing of it may act meanwhile. */
   show(next: BrowserWorkspace, provisional: boolean): void;
@@ -498,6 +498,32 @@ export function replaceAddress(url: string): boolean {
   try { window.history.replaceState(window.history.state, "", url); } catch { return false; }
   if (host !== null) shownAt = here();
   return true;
+}
+
+/**
+ * Show the page at this address again, read fresh, without a document load: the page's own workspace read (the one its
+ * live updates use, so it works on Chat too), through the app's one door, shown over itself with the place in the page
+ * kept (the draft too, as any page change of the same scope). With no in-place host, in a document that ran a page
+ * script string (its listeners stay with the old page), or when the read fails, it loads as a document over this entry.
+ * Never while the document is leaving, nor once the address has moved on.
+ */
+export async function refreshInPlace(): Promise<void> {
+  if (documentLeaving()) return;
+  const href = window.location.href;
+  const at = here();
+  const from = host?.current();
+  if (host === null || from === undefined || from.scripted === true) { loadDocument(href, true); return; }
+  let read: Awaited<ReturnType<typeof readWorkspace>> | null = null;
+  try { read = await readWorkspace(from, null, fetch, { force: true }); } catch { /* failed: loaded below, if still here */ }
+  // The person moved on (or the document is going) while it was read: that page is theirs, never loaded over.
+  if (documentLeaving() || host === null || here() !== at) return;
+  if (read === null) { loadDocument(href, true); return; }
+  if (read.kind !== "changed") return;
+  if (!host.accept(read.workspace, href, true, "refresh")) return;
+  const kept = scrollNow();
+  document.title = read.workspace.title;
+  host.show(read.workspace, false);
+  applyScroll(kept);
 }
 
 /** Start following links in place for this document; returns the stop. One host at a time. */
