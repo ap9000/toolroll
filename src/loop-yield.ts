@@ -1,0 +1,86 @@
+/**
+ * Turns for the worker's one event loop (loop-lag.ts names any block over a second). Every project the worker watches
+ * shares this loop, so a pass that walks many rows, folders or checkouts gives it a turn between steps: `loopSlicer`
+ * returns a step that yields (setImmediate, so timers, I/O and the other projects' passes run) once `sliceMs` of
+ * synchronous work has gone by since its last turn, and costs nothing otherwise.
+ */
+import type { Database, Store } from "./store.js";
+
+/** How much synchronous work a pass does between turns of the loop. */
+const LOOP_SLICE_MS = 20;
+
+/** One turn of the event loop: timers and I/O run before the caller goes on. */
+export function loopTurn(): Promise<void> {
+  return new Promise(done => setImmediate(done));
+}
+
+/** A step to await between units of work: a turn of the loop once `sliceMs` has gone by since the last one. */
+export function loopSlicer(sliceMs: number = LOOP_SLICE_MS): () => Promise<void> {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < sliceMs) return;
+    await loopTurn();
+    since = performance.now();
+  };
+}
+
+/** Whether `sliceMs` has gone by since `since` (performance.now()): a synchronous walk's cue to hand the loop a turn. */
+export function sliceSpent(since: number, sliceMs: number = LOOP_SLICE_MS): boolean {
+  return performance.now() - since >= sliceMs;
+}
+
+/** How often writerFree looks at SQLite's write lock again while another connection holds it. */
+const WRITER_POLL_MS = 25;
+
+/**
+ * Waits, without holding the event loop, until no other connection holds the database's write lock, or `budgetMs` has
+ * gone by: a BEGIN IMMEDIATE with no wait, let go at once, tried every WRITER_POLL_MS. Every statement on a Store waits
+ * at that lock synchronously (busy_timeout), and while it waits nothing else in the process runs: a pass about to do a
+ * stretch of synchronous writes looks first, so they rarely wait at all. It promises nothing (another process may take
+ * the lock right after) and changes nothing: true when the lock was free (or this connection already holds it), false
+ * when the budget ran out; either way the caller goes on exactly as before, its statements keeping their own wait.
+ */
+export async function writerFree(store: Pick<Store, "raw">, budgetMs = 15_000): Promise<boolean> {
+  if (typeof store.raw !== "function") return true;
+  const db = store.raw() as Database & { isTransaction?: boolean };
+  if (db.isTransaction === true) return true;
+  const deadline = performance.now() + budgetMs;
+  for (;;) {
+    let busy = false;
+    try {
+      const wait = Number(db.prepare("PRAGMA busy_timeout").get()?.["timeout"] ?? 0);
+      db.exec("PRAGMA busy_timeout = 0");
+      try {
+        db.exec("BEGIN IMMEDIATE");
+        db.exec("ROLLBACK");
+      } catch (error) {
+        // SQLITE_BUSY in any extended form: someone else writes now. Anything else is the caller's statements' to meet.
+        busy = (Number((error as { errcode?: unknown } | null)?.errcode) & 0xff) === 5;
+      } finally {
+        db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(wait))}`);
+      }
+    } catch { return true; /* a connection that can't be asked: its statements say what's wrong */ }
+    if (!busy) return true;
+    if (performance.now() >= deadline) return false;
+    await new Promise(done => setTimeout(done, WRITER_POLL_MS));
+  }
+}
+
+/** How long a worker pass waits (asynchronously) for another process's write lock before it lets this round go. */
+export const WRITER_WAIT_MS = 5_000;
+
+/** A pass let its round go because another process held the write lock past WRITER_WAIT_MS: SQLITE_BUSY to every
+ * reader of one (store.ts isDatabaseBusy, the watch's busy retry), so it is handled exactly as a statement's would be. */
+export class WriterBusy extends Error {
+  readonly errcode = 5;
+  constructor() {
+    super("database is locked: another process held the write lock, so this pass tries again next time");
+    this.name = "WriterBusy";
+  }
+}
+
+/** writerFree, or WriterBusy once `budgetMs` has gone by with the lock still held: a pass's round is let go instead of
+ * waiting it out synchronously, statement by statement, with the whole worker stopped behind it. */
+export async function awaitWriter(store: Pick<Store, "raw">, budgetMs: number = WRITER_WAIT_MS): Promise<void> {
+  if (!(await writerFree(store, budgetMs))) throw new WriterBusy();
+}
