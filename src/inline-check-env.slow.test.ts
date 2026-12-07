@@ -128,7 +128,15 @@ describe.skipIf(!FENCED)("inline check environment (real fence)", () => {
       taskBase: "HEAD",
       env: { PATH: cleanPath },
     });
-    const detail = `exit=${result.code}\nstdout:\n${result.stdout.slice(-2000)}\nstderr:\n${result.stderr.slice(-2000)}`;
+    // The nested run's own failures (names and first lines), read from its JSON report: the tail of its output alone
+    // is only the "report written" line.
+    let failures = "";
+    try {
+      const nested = JSON.parse(readFileSync(jsonFile, "utf8")) as { testResults?: { assertionResults?: { fullName?: string; status?: string; failureMessages?: string[] }[] }[] };
+      failures = (nested.testResults ?? []).flatMap(file => file.assertionResults ?? []).filter(one => one.status === "failed")
+        .map(one => `${one.fullName ?? "?"}: ${(one.failureMessages ?? []).join(" | ").slice(0, 1500)}`).join("\n");
+    } catch { /* no report */ }
+    const detail = `exit=${result.code}\nfailed:\n${failures}\nstdout:\n${result.stdout.slice(-2000)}\nstderr:\n${result.stderr.slice(-2000)}`;
     expect(result.code, detail).toBe(0);
     const report = JSON.parse(readFileSync(jsonFile, "utf8")) as VitestJsonReport;
     expect(report.success, JSON.stringify(report)).toBe(true);
