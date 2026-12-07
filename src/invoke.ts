@@ -878,7 +878,9 @@ export async function invokeAgent(
   const useRunHost = runner === undefined
     && databaseFileForHost !== null
     && acpCheckAsk === null
-    && launchUseRunHost !== false
+    // Carrying agents across an update in detached run hosts is opt-in until its CI regressions are fixed (0.9.148 ships
+    // the no-wait update with stop-and-resume; the carry-over follows).
+    && (launchUseRunHost === true || process.env["TOOLROLL_RUN_HOSTS"] === "1")
     && tools?.brokerPort === undefined
     // A caller holding a live ACP control (cancel, its live tree: acp-check.ts, the gateway tests) needs the agent in this
     // process: a detached host can't hand a callback over.

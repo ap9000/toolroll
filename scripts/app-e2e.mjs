@@ -4158,7 +4158,7 @@ async function readBrief() {
       join(dist, "bin.js"), "watch", "--runner", "worker", "--token-file", runnerTokenFile,
       "--repo", shop, "--pool", pool, "--db", dbFile, "--stop-grace", "1500", "--for", "600000",
       "--tick-every", "400", "--reconcile-every", "3000", "--bridge-every", "3600000",
-    ], { env, stdio: ["ignore", "pipe", "pipe"] });
+    ], { env: { ...env, TOOLROLL_RUN_HOSTS: "1" }, stdio: ["ignore", "pipe", "pipe"] });
     return child;
   };
   const trackedHosts = new Map();
