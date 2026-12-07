@@ -17361,7 +17361,7 @@ export function settleProcesslessClaims(
     if (ref === undefined) return null;
     const taskId = String(ref["external_id"]);
     if (String(ref["backend"]) === BUILT_IN) {
-      db.prepare("UPDATE task SET state = 'queued', updated_at = ? WHERE id = ? AND state = 'running'").run(nowIso, taskId);
+      moveTask(db, taskId, "requeue", new Date(nowIso));
     }
     return taskId;
   };
@@ -17687,8 +17687,7 @@ export function retireCrashedRunHost(
           .run(stamp, run.worktree);
       }
       if (ref !== undefined && String(ref["backend"]) === BUILT_IN && taskId !== null) {
-        db.prepare("UPDATE task SET state = 'failed', updated_at = ? WHERE id = ? AND state IN ('running', 'queued')")
-          .run(stamp, taskId);
+        moveTask(db, taskId, "giveUp", new Date(stamp));
       }
       if (run.role === "reviewer") {
         db.prepare("UPDATE review_request SET consumed_reason = 'failed' WHERE reviewer_run = ? AND consumed_reason = 'dispatched'")
@@ -17715,8 +17714,7 @@ export function retireCrashedRunHost(
         .run(stamp, run.worktree);
     }
     if (ref !== undefined && String(ref["backend"]) === BUILT_IN && taskId !== null) {
-      db.prepare("UPDATE task SET state = 'queued', updated_at = ? WHERE id = ? AND state = 'running'")
-        .run(stamp, taskId);
+      moveTask(db, taskId, "requeue", new Date(stamp));
     }
     if (run.role === "reviewer") {
       db.prepare("UPDATE review_request SET consumed_at = NULL, consumed_reason = NULL, reviewer_run = NULL WHERE reviewer_run = ? AND consumed_reason = 'dispatched'")
@@ -17761,8 +17759,7 @@ export function handBackRunForSwitch(
         .run(stamp, run.worktree);
     }
     if (ref !== undefined && String(ref["backend"]) === BUILT_IN && taskId !== null) {
-      db.prepare("UPDATE task SET state = 'queued', updated_at = ? WHERE id = ? AND state = 'running'")
-        .run(stamp, taskId);
+      moveTask(db, taskId, "requeue", new Date(stamp));
     }
     if (run.role === "reviewer") {
       db.prepare("UPDATE review_request SET consumed_at = NULL, consumed_reason = NULL, reviewer_run = NULL WHERE reviewer_run = ? AND consumed_reason = 'dispatched'")
