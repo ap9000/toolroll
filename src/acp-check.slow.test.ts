@@ -47,7 +47,9 @@ beforeEach(() => {
   const leased = store.acquireWatchLease(RUNNER, repo, "watch-1", 60 * 60_000, new Date());
   if (!leased.ok) throw new Error("watch");
   pool = new WorktreePool(store, { root: join(dir, "worktrees") });
-});
+  // A fresh database and repository: well past the default 10 s hook limit when this file runs nested inside a fenced
+  // inline check on a loaded CI Mac (inline-check-env.slow.test.ts).
+}, 60_000);
 afterEach(() => {
   if (saved === undefined) delete process.env["FAKE_ACP"]; else process.env["FAKE_ACP"] = saved;
   store.close();
