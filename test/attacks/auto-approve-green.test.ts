@@ -1070,7 +1070,7 @@ describe("codex r2 #1: main's protection holds only when it is effective and nob
     const before = ["node 22 · ubuntu-latest", "node 24 · ubuntu-latest", "linux native containment · delegated cgroup v2", "linux fence · sandbox-runtime", "Windows Job Object containment"];
     const old = { ...P.live(), required_status_checks: { strict: true, contexts: before, checks: before.map(context => ({ context, app_id: 15368 })) } };
     expect(await read(P.exec({ classic: P.json(old) }))).toEqual({ effective: false, notYetRequired: [],
-      missing: ["classic protection: required checks lack git 2.41 · debian trixie, git 2.47 · debian trixie, node 24 · macos-latest, node 22 · macos-latest (add them to main's required status checks: a release's proof trusts what main required)"] });
+      missing: ["classic protection: required checks lack git 2.41 · debian trixie, git 2.47 · debian trixie, node 24 · macos-latest (add them to main's required status checks: a release's proof trusts what main required)"] });
   });
 
   test.each([

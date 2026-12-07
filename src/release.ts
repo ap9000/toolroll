@@ -60,10 +60,7 @@ export const REQUIRED_PR_CHECKS = [
   "git 2.47 · debian trixie",
   // The unit suite on macOS (ci.yml jobs "macos-shard" and "macos"; pipeline-speed.md, item 3a), Node 24.
   "node 24 · macos-latest",
-  // Node 22, the engines floor, on Linux and macOS (release-candidate.yml): on a release-* branch's pull request,
-  // skipped on every other pull request.
-  "node 22 · ubuntu-latest",
-  "node 22 · macos-latest",
+  // Node 22, the engines floor, runs nightly (release-candidate.yml called by nightly.yml), not on pull requests.
 ] as const;
 /** The workflow file each REQUIRED_PR_CHECKS job belongs to: a job of that name from any other workflow (a lookalike
  * added beside it) never stands for it (Codex review round 1, inherited CI limitation). */
@@ -75,6 +72,14 @@ export const REQUIRED_PR_CHECKS_WORKFLOW: Readonly<Record<typeof REQUIRED_PR_CHE
   "git 2.41 · debian trixie": ".github/workflows/ci.yml",
   "git 2.47 · debian trixie": ".github/workflows/ci.yml",
   "node 24 · macos-latest": ".github/workflows/ci.yml",
+};
+/**
+ * The checks GitHub's nightly tracks as lanes (nightly-github.ts): every required pull-request check, plus Node 22 (the
+ * engines floor), which runs nightly only (release-candidate.yml called by nightly.yml, Alex 2026-12-07) and so is no
+ * pull-request requirement, but whose nightly failure still holds the next release like any lane's.
+ */
+export const NIGHTLY_LANE_CHECKS: Readonly<Record<string, string>> = {
+  ...REQUIRED_PR_CHECKS_WORKFLOW,
   "node 22 · ubuntu-latest": ".github/workflows/release-candidate.yml",
   "node 22 · macos-latest": ".github/workflows/release-candidate.yml",
 };

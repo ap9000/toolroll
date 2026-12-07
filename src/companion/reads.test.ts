@@ -328,7 +328,7 @@ describe("workspace.events: the console's room stream for the phone", () => {
     await watch.until(() => watch.records.length >= 2);
     revokePairedDeviceRecord(store.handle, "dev_bea", new Date(), "removed");
     await watch.until(() => watch.ends.length > 0);
-    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort((a, b) => a.localeCompare(b))).toEqual(["task:t-mine", "workspace"]);
+    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort((a, b) => String(a).localeCompare(String(b)))).toEqual(["task:t-mine", "workspace"]);
     expect(watch.ends).toEqual(["done"]);
     // And a retired phone can't open one.
     expect(reads.workspaceEvents!(principal, { rooms: ["workspace"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "standing_revoked" });
@@ -338,7 +338,7 @@ describe("workspace.events: the console's room stream for the phone", () => {
     const watch = listen(["workspace", "task:t-deleted", "task:t-hidden"]);
     expect(watch.sub.ok).toBe(true);
     await watch.until(() => watch.records.some(one => one.k === "change" && one.room === "workspace"));
-    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort((a, b) => a.localeCompare(b))).toEqual(["task:t-deleted", "task:t-hidden"]);
+    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort((a, b) => String(a).localeCompare(String(b)))).toEqual(["task:t-deleted", "task:t-hidden"]);
     const before = watch.records.length;
     store.createTask({ id: "t-later", title: "Later" }, new Date());
     await watch.until(() => watch.records.slice(before).some(one => one.k === "change" && one.room === "workspace"));
