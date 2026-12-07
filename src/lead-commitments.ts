@@ -124,14 +124,6 @@ export function openCommitments(store: Store, owner: string, limit = 20): Commit
     .map(readCommitment).filter((one): one is Commitment => one !== null);
 }
 
-/** Recently met commitments on one thread, closed at or after `since` (oldest first). */
-export function metCommitmentsOnThread(store: Store, owner: string, thread: number, since: string, limit = 50): Commitment[] {
-  return store.handle.prepare(`SELECT * FROM lead_commitment
-    WHERE owner = ? AND thread = ? AND state = 'done' AND closed_at IS NOT NULL AND closed_at >= ?
-    ORDER BY closed_at, id LIMIT ?`).all(owner, thread, since, limit)
-    .map(readCommitment).filter((one): one is Commitment => one !== null);
-}
-
 /** The phone or team chat a lead message is for, when it is a met promise (`lead-promise:<channel>:<id>`); null for
  * every other notification, which goes wherever it always went. */
 export function promiseChannelOf(row: Pick<Notification, 'dedupeKey'>): string | null {

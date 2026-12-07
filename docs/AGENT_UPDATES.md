@@ -62,8 +62,10 @@ unticking it there is an explicit off). The built-in lead wakes on ready results
 completions, cancellations, dispatch stalls or skips (even on work untouched
 since follow began), and recently met commitments, using the same authorized
 conversation and budget. Any failed wake turn, for a crew update or a met
-commitment, is retried once on the next pass; a second failure is acknowledged
-without rerunning crew work.
+commitment, is retried once on the next pass (a retry recorded within a met
+commitment's first day still runs after it); a second failure is acknowledged
+without rerunning crew work. Each met commitment gets one wake, however many
+are met at once.
 
 A consumer must have a supported way to run again. For a Codex desktop
 conversation, a native scheduled follow-up can read this inbox, open actionable
