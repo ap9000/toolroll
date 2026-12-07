@@ -4479,10 +4479,20 @@ async function readBrief() {
     // Release both adopted builds so they finish on VERSION_B in their exact same OS processes!
     releaseBuild("alpha"); releaseBuild("beta");
 
+    // What a wait that times out names: each build's task and runs, its host's exit record, and its release flag.
+    const adoptedNow = () => {
+      try {
+        const tasks = queryScratch("SELECT id, state FROM task WHERE id LIKE 'build-%' ORDER BY id").map(t => `${t.id}=${t.state}`).join(" ");
+        const runs = queryScratch("SELECT r.id, tr.external_id AS task, r.role, r.outcome, r.reason, r.worktree FROM run r JOIN task_ref tr ON tr.id = r.task_ref ORDER BY r.id")
+          .map(r => `#${r.id} ${r.task} ${r.role} ${r.outcome ?? "open"}${r.reason ? `/${r.reason}` : ""}${r.worktree ? ` flag=${existsSync(join(String(r.worktree), ".journey-release.flag"))}` : ""}`).join("; ");
+        const hosts = listRunHostRecords(stateDir).map(rec => `host#${rec.runId} pid ${rec.pid} exit=${existsSync(join(rec.hostDir, "exit.json"))}`).join("; ");
+        return `${tasks} | ${runs} | ${hosts}`;
+      } catch (error) { return String(error); }
+    };
     await until("both adopted builds to finish as done", async () => {
       const tasks = queryScratch("SELECT id, state FROM task WHERE id IN ('build-alpha','build-beta') ORDER BY id");
       return tasks.length === 2 && tasks.every(t => t.state === "done");
-    }, { timeoutMs: 120_000, everyMs: 400 });
+    }, { timeoutMs: 120_000, everyMs: 400, seen: adoptedNow });
     timings.adoptedReadyAt = Date.now();
 
     const strikes = queryScratch("SELECT external_id, strikes FROM task_ref WHERE external_id IN ('build-alpha','build-beta') ORDER BY external_id");
