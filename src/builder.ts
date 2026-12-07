@@ -1,3 +1,4 @@
+import { endedInterrupted } from "./run-ending.js";
 import { builderRevisionContext } from "./builder-revision.js";
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
 import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
@@ -3410,7 +3411,7 @@ async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string,
   const { store, request, git, worktree, branch } = captured;
   if (pinnedBase === baseRevision) return false;
   const kept = store.runsFor(request.taskRef).some(one =>
-    one.id < request.runId && one.role === "builder" && one.branch === branch && one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted" || one.reason === "interrupted"));
+    one.id < request.runId && one.role === "builder" && one.branch === branch && (endedInterrupted(one) || (one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted"))));
   if (!kept) return false;
   const message = await git(GIT, ["--no-optional-locks", "log", "-1", "--format=%B", baseRevision], { cwd: worktree });
   if (message.code !== 0 || !message.stdout.includes(WIP_COMMIT_WORDS)) return false;

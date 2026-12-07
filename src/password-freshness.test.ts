@@ -415,7 +415,7 @@ describe("where freshness may be honoured", () => {
       // suggestions on) are an instance operator's step-up; the rule door re-proves the session in the write.
       // server/engine-api.ts: starting a Flexible thread (pre-enable) is a person's yes to its terms card, proved as an
       // approval's is (a password typed now, or where the existing rules let it stand in, a session or the local owner's act).
-      "src/release-cli.ts": 3, "src/scope.ts": 2, "src/server/chat.ts": 5, "src/server/engine-api.ts": 3, "src/server/flows.ts": 9, "src/server/pages.ts": 2, "src/server/people-tokens.ts": 2,
+      "src/release-cli.ts": 3, "src/scope.ts": 2, "src/server/chat.ts": 5, "src/server/engine-api.ts": 4, "src/server/flows.ts": 9, "src/server/pages.ts": 2, "src/server/people-tokens.ts": 2,
       // Settings → General: your own Claude sign-in for threads, checked again or removed with the ordinary step-up.
       // Spend: accepting a Direct Chat charge whose cost wasn't seen; Settings → Lead: choosing which of two saved
       // OpenRouter keys to keep. Each an instance operator's step-up (docs/every-agent-plan.md step 5).
@@ -605,6 +605,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/engine-api.ts#createEngineHandlers@1>threadStart@1": 1,
     "src/server/engine-api.ts#createEngineHandlers@1>threadTurn@1": 1,
     "src/server/engine-api.ts#createEngineHandlers@1>threadShipSendBack@1": 1,
+    // Quick update (0.9.148): POST /engine/update and /rollback take a password typed now (never a standing grant).
+    "src/server/engine-api.ts#createEngineHandlers@1>registrations:handlersOf(settings,createUpdateEngineHandlers(_)):createUpdateEngineHandlers(_).authenticate@1": 1,
     "src/server/flows.ts#createFlowsHandlers@1": 2,
     // The widening step-ups (chat-management.md §0a.3): a subagent's suggested looser rule, a gallery flow from anyone,
     // a trigger from anyone, the kit's GitHub issues, a tool grant and a looser rule; ordinary step-ups, never fresh.

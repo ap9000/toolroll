@@ -29,6 +29,7 @@ import {
 import { processGone, realProcessProbe } from "./runner-process.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { createRunHostTracker, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { fakePid } from "../test/fake-pid.js";
 
 const dirs: string[] = [];
 const hosts = createRunHostTracker();
@@ -148,7 +149,7 @@ describe("detached run host (src/run-host.ts)", () => {
     const dir = scratch();
     const eventsPath = runHostEventsPath(dir);
     const lines = [
-      JSON.stringify({ v: 1, seq: 1, at: "2026-12-06T00:00:01.000Z", kind: "host-started", hostPid: 9999, hostStarted: "2026-12-06T00:00:00.000Z" }),
+      JSON.stringify({ v: 1, seq: 1, at: "2026-12-06T00:00:01.000Z", kind: "host-started", hostPid: fakePid(1), hostStarted: "2026-12-06T00:00:00.000Z" }),
       JSON.stringify({ v: 1, seq: 2, at: "2026-12-06T00:00:02.000Z", kind: "session", sessionId: "sess-1" }),
       JSON.stringify({ v: 1, seq: 3, at: "2026-12-06T00:00:03.000Z", kind: "stdout", data: "line-1\n" }),
     ];
