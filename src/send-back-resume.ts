@@ -25,7 +25,7 @@ export type SendBackResume = { sourceRun: Run; sessionId: string } | { refused: 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
 
 /** The build run an automatic review sent back as this task, or null when no review did. */
-export function sendBackSourceRun(store: Store, taskId: string): number | null {
+function sendBackSourceRun(store: Store, taskId: string): number | null {
   const row = store.handle.prepare("SELECT run FROM build_review WHERE sent_back_as = ? ORDER BY run DESC LIMIT 1").get(taskId);
   return row === undefined ? null : Number(row["run"]);
 }
@@ -187,7 +187,7 @@ export function carryCodexSession(store: Store, sourceTaskRef: number, revisionT
 }
 
 /** One send-back revision build in the measurement. */
-export type SendBackRevisionMeasure = { taskId: string; run: number; sourceRun: number; startedAt: string; finishedAt: string; ms: number; session: "resumed" | "new" };
+type SendBackRevisionMeasure = { taskId: string; run: number; sourceRun: number; startedAt: string; finishedAt: string; ms: number; session: "resumed" | "new" };
 
 /** The measurement: review rounds per task family and the build time of each send-back revision, by session kind. */
 export type SendBackMeasures = {

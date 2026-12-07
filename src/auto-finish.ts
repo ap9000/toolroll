@@ -16,11 +16,11 @@ import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting } from "./auto
 import type { Store } from "./store.js";
 import { sweepIfMoved } from "./sweep-gate.js";
 
-export { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting, type AutoFinishSetting } from "./auto-finish-setting.js";
+export { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting } from "./auto-finish-setting.js";
 /** The setting's name, said once. */
-export const AUTO_FINISH_WORDS = "Finish green results automatically";
+const AUTO_FINISH_WORDS = "Finish green results automatically";
 /** Only results that finished this recently are finished automatically: a backlog from before stays for a person. */
-export const AUTO_FINISH_WINDOW_MS = 7 * 86_400_000;
+const AUTO_FINISH_WINDOW_MS = 7 * 86_400_000;
 /** How many results one pass reads. */
 const PAGE = 50;
 

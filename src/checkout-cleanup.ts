@@ -593,7 +593,7 @@ function databaseOf(store: Store): string | null {
 }
 
 /** Its inventory beside this store's database, or null for a database in memory. */
-export function onceFileOf(store: Store): string | null {
+function onceFileOf(store: Store): string | null {
   const database = databaseOf(store);
   return database === null ? null : onceFileFor(database);
 }

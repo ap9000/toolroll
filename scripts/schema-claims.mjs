@@ -82,7 +82,7 @@ export function collectSchemaClaims(mainVersion, branches, unreadable = []) {
   }
   const claims = [...byVersion.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([version, names]) => ({ version, branches: [...names].sort() }));
+    .map(([version, names]) => ({ version, branches: [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) }));
   const highest = claims.reduce((max, one) => Math.max(max, one.version), mainVersion);
   const result = { mainVersion, claims, nextFree: highest + 1 };
   if (unreadable.length > 0) result.unreadable = [...new Set(unreadable)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -109,10 +109,10 @@ const SHA_RE = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Read main's SCHEMA_VERSION and open-branch claims through an injectable git boundary.
  * @param {string} [root]
- * @param {string | undefined} [mainRef]
+ * @param {string} [mainRef]
  * @param {(args: string[]) => string} [git]
  */
-export function readSchemaClaims(root = ".", mainRef = undefined, git = defaultGit(root)) {
+export function readSchemaClaims(root = ".", mainRef, git = defaultGit(root)) {
   let resolvedRef = mainRef;
   let mainSha = "";
   if (mainRef === undefined) {

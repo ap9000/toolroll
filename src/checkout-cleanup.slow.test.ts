@@ -258,7 +258,7 @@ test("the one-time clean-up of finished tasks' leftovers: storage clean previews
   } finally {
     store = openStore(file);
   }
-  expect(removals().map(one => one.taskId).sort()).toEqual(["shelved-failed", "shelved-ready", "shop", "shop-r2"]);
+  expect(removals().map(one => one.taskId).sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0))).toEqual(["shelved-failed", "shelved-ready", "shop", "shop-r2"]);
   for (const branch of ["toolroll/shop", "toolroll/shop-r2", "toolroll/shelved-failed", "toolroll/shelved-ready"]) expect(await branchExists(branch)).toBe(true);
 });
 
@@ -351,9 +351,9 @@ test("the storage sweep cleans every finished task's checkout once, past the wor
   expect(existsSync(join(unsaved, "half-done.md"))).toBe(true);
   expect(existsSync(reviewing)).toBe(true);
   const saved = readOnceInventory(onceFile, file)!;
-  expect(saved.removed!.map(one => [one.path, one.taskId]).sort()).toEqual(finished.map((path, n) => [path, `done-${n + 1}`]).sort());
-  expect(saved.kept!.map(one => [one.path, one.taskId, one.why, one.words]).sort()).toEqual([[edited, "done-0", "has changes", "has changes"],
-    [unsaved, "done-unsaved", "has changes", "has changes"], [reviewing, "in-review", "waiting for review", "its result is waiting for review"]].sort());
+  expect(saved.removed!.map(one => [one.path, one.taskId]).sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0))).toEqual(finished.map((path, n) => [path, `done-${n + 1}`]).sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)));
+  expect(saved.kept!.map(one => [one.path, one.taskId, one.why, one.words]).sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0))).toEqual([[edited, "done-0", "has changes", "has changes"],
+    [unsaved, "done-unsaved", "has changes", "has changes"], [reviewing, "in-review", "waiting for review", "its result is waiting for review"]].sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)));
   expect(removals()).toHaveLength(21);
   expect(onceRuns()).toHaveLength(1);
   expect(onceRuns()[0]!.detail).toContain(`Removed 21 finished task folders`);

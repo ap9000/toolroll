@@ -176,7 +176,7 @@ describe("the one command that gets an agent signed in here", () => {
       const command = signInCommandFor(none, "darwin", [seen(id)]);
       expect(command, id).toBe(expected[id]);
       expect(command, id).toMatch(/^[a-z][a-z-]*( [a-z-]+)*$/);
-      expect(command, id).not.toMatch(/[()\/]|\bthen\b/);
+      expect(command, id).not.toMatch(/[()/]|\bthen\b/);
       expect(plainSignInOf(id).command, id).toBe(command);
       // What the first-run card copies is exactly this command; any words ride beside it.
       const [agent] = firstRunSteps({ agentSignedIn: false, projects: 0, hasTask: false, firstResultAt: null, signInCommand: command })!;
@@ -201,7 +201,7 @@ describe("the one command that gets an agent signed in here", () => {
     // The lead's agent marked not installed here, or not seen at all, is still named as the one in use, once.
     const facts = { agents: { claude: "connected", codex: "not-installed" }, buildsOn: "claude", canChoose: true,
       projects: [], projectRoot: null, ready: false, hasTask: false, starters: GENERIC_FIRST_TASKS, platform: "darwin" } as const;
-    const missing = (id: string) => ({ ...other(id), state: "not-installed" }) as never;
+    const missing = (id: string) => ({ ...(other(id) as object), state: "not-installed" }) as never;
     for (const [inUse, seen, name] of [["gemini", [missing("gemini")], "Gemini CLI"], ["gemini", [], "Gemini"], ["amp", [missing("grok")], "Amp"]] as const) {
       const shown = welcomeModel({ ...facts, inUse, others: seen }).agent.others.filter(one => one.inUse);
       expect(shown.map(one => [one.id, one.state, one.inUse]), inUse).toEqual([[inUse, "not-installed", true]]);

@@ -400,7 +400,7 @@ describe("rule 9 schema version collision guard and open-branch claims", () => {
   };
 
   test("two fake branches colliding on v200: non-rebased and rebased B fail after A merges to main, A and renumbered B pass", () => {
-    let showCalls: string[] = [];
+    const showCalls: string[] = [];
     const fakeGit = makeFakeGit(showCalls);
 
     // After A merges, main is at v200; B (still v200, branched from oldMain v199) fails rule 9.

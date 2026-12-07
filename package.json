@@ -9,6 +9,7 @@
     "build": "tsc -p tsconfig.build.json && node scripts/browser-build.mjs && node scripts/postbuild.mjs",
     "test": "vitest run --exclude '**/*.slow.test.ts'",
     "test:slow": "vitest run .slow.test",
+    "measure:send-backs": "node scripts/send-back-measures.mjs",
     "test:all": "vitest run",
     "test:attacks": "vitest run --config test/attacks/vitest.config.ts",
     "test:perf:wire": "TZ=UTC vitest run --config test/perf/vitest.config.ts",

@@ -296,7 +296,7 @@ test("a previewed folder already gone when the pass runs (a pass removed it, the
   expect(done.out).toContain("Removed 2 finished task folders");
   expect(done.out).toContain(one);
   expect(existsSync(two)).toBe(false);
-  expect(readOnceInventory(onceFile, file)!.removed!.map(item => [item.path, item.taskId]).sort()).toEqual([[one, "one"], [two, "two"]]);
+  expect(readOnceInventory(onceFile, file)!.removed!.map(item => [item.path, item.taskId]).sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0))).toEqual([[one, "one"], [two, "two"]]);
   expect(onceRuns()).toHaveLength(1);
   expect(onceRuns()[0]!.detail).toContain("Removed 2 finished task folders");
 });

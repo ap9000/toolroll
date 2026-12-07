@@ -278,7 +278,7 @@ describe("detectFirstRunAgents", () => {
     };
     const rows = (store: ReturnType<typeof openStore>) => Object.fromEntries(ALL_SLOTS.map(slot => [slotKey(slot), rowAt(store, INSTALLATION_SCOPE, slot)]));
     const ledgered = (store: ReturnType<typeof openStore>) => store.actionLedger({ repos: null, instance: true, limit: 100 })
-      .filter(one => /agent for .* changed/.test(one.action) && one.actor === "toolroll" && one.detail.includes("found signed in on this computer"));
+      .filter(one => /agent for .* changed/.test(one.action) && one.actor === "toolroll" && (one.detail ?? "").includes("found signed in on this computer"));
 
     // Gemini CLI the only ready agent: plans and builds on an exact Gemini model, no reviewer row (it follows the planner).
     withStore(store => {
@@ -327,7 +327,7 @@ describe("detectFirstRunAgents", () => {
   });
 
   test("c2 (finding 109): Grok installed but unverified and Copilot passed with an offered model routes Copilot, once, through both doors", async () => {
-    const { ALL_SLOTS, rowAt, slotKey } = await import("./model-choices.js");
+    const { ALL_SLOTS, rowAt } = await import("./model-choices.js");
     const { INSTALLATION_SCOPE } = await import("./agentconfig.js");
     const { detectedFillPicks, fillFirstDetected } = await import("./first-run-detect.js");
     const at = new Date("2026-12-06T10:00:00Z");
@@ -373,7 +373,7 @@ describe("detectFirstRunAgents", () => {
       expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBeNull();
     });
     // A check that picked an agent outside the 8 is left to stand.
-    expect(detectedFillPicks({ firstTask: "ollama", agents: [seen("gemini", "signed-in")] })).toEqual([]);
+    expect(detectedFillPicks({ firstTask: "ollama" as never, agents: [seen("gemini", "signed-in")] })).toEqual([]);
   });
 
   test("browserFirstRunAgentsFromCache derives readiness summary without running probes", () => {
