@@ -21,7 +21,7 @@ import { shownVerdictOf } from './proof.js';
 import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TASK_LEVEL_ACTION } from './check-levels.js';
 import { MARKER } from './worktree.js';
 import { CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
-import { LANDED_ACTOR, landedReasonOf } from './result-completion.js';
+import { AUTO_FINISH_ACTOR, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
 import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
 import { notInstalledWords } from './agent-detect.js';
@@ -353,7 +353,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     AND a.action='assignment handoff checked' AND a.source='work' AND a.repo IS f.repo
     AND length(a.outcome)=64 AND a.outcome NOT GLOB '*[^a-f0-9]*'
     AND a.at>=f.family_updated AND a.at>=f.finished_at AND a.at>=f.approved_at AND a.at>=f.proposed_at
-    AND (a.actor GLOB 'operator:?*' OR a.actor GLOB 'coordinator:?*' OR a.actor GLOB 'lead:?*' OR a.actor='${LANDED_ACTOR}')
+    AND (a.actor GLOB 'operator:?*' OR a.actor GLOB 'coordinator:?*' OR a.actor GLOB 'lead:?*' OR a.actor='${LANDED_ACTOR}' OR a.actor='${AUTO_FINISH_ACTOR}')
     AND (f.completion_changed IS NULL OR a.id>=f.completion_changed) AND (f.completion_artifact_at IS NULL OR a.at>=f.completion_artifact_at)
     AND NOT EXISTS(SELECT 1 FROM proof_verdict p WHERE p.run=f.result_id AND p.decided_at>a.at)
     AND NOT EXISTS(SELECT 1 FROM proof_acceptance p WHERE p.run=f.result_id AND p.accepted_at>a.at)
@@ -1137,14 +1137,16 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   const ready = reading.stage === 'finished' && readiness !== undefined ? readiness(row, recordedChecks) : null;
   // Toolroll marked it complete because its work landed: the reason, said once.
   const landed = code === 'complete' ? landedReasonOf(s(row, 'checked_actor'), s(row, 'checked_detail')) : null;
+  // Toolroll finished a green result on its own in Fast mode (auto-finish.ts).
+  const automatic = code === 'complete' && s(row, 'checked_actor') === AUTO_FINISH_ACTOR;
   const shared = taskStatusOf({ stage: reading.stage, ...(reading.need === undefined ? {} : { need: reading.need }), ...(reading.wait === undefined ? {} : { wait: reading.wait }),
     ...(process === null ? (Object.keys(context).length === 0 ? {} : { needContext: context }) : { needContext: { build: process.build } }),
     reason: finished ? null : plainReasonOf(reading.stage, code, detail || null), report: s(row, 'result_role') === 'scout',
     ...(n(row, 'machine_check') === 1 ? { machine: true } : {}),
     checks: ready !== null ? ready.checks : listedChecks,
     ...(ready === null ? {} : { requirements: ready.requirements ?? null, ...(ready.accepted ? { accepted: true } : {}), ...(ready.blockers === undefined ? {} : { blockers: ready.blockers }) }),
-    completedBy: code !== 'complete' || landed !== null ? null : n(row, 'completed_by_lead') === 1 ? 'the lead' : String(row['checked_actor']).replace(/^(?:operator|coordinator|lead):/, ''),
-    ...(landed === null ? {} : { landed }),
+    completedBy: code !== 'complete' || landed !== null || automatic ? null : n(row, 'completed_by_lead') === 1 ? 'the lead' : String(row['checked_actor']).replace(/^(?:operator|coordinator|lead):/, ''),
+    ...(landed === null ? {} : { landed }), ...(automatic ? { automatic: true as const } : {}),
     ...(lead === null ? {} : { lead, ...(leadName === undefined ? {} : { leadName }) }) });
   // A cancelled task says so in its own word, never the stage's "Stopped" (a replaced one keeps "Replaced by …").
   label = code === 'agent-not-installed' ? label : code === 'cancelled' && shared.headline === 'Stopped' && !shared.sentence.startsWith('Replaced by ') ? 'Cancelled' : shared.headline;
@@ -1184,7 +1186,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     ask: need ? ASKS[n(row, 'ask_rank')] ?? 'unblock' : null,
     askGroup: need ? WORK_ASK_GROUPS.find(group => group === s(row, 'ask_group')) ?? 'other' : null,
     chip: need ? askChipOf({ headline: shared.headline, need: shared.need?.key ?? meaning?.need ?? null, planChanged, mismatch: verdict === 'refuted' && n(row, 'proof_failed_check') !== 1, ask: ASKS[n(row, 'ask_rank')] ?? 'unblock' }) : null,
-    primaryAction, completion: code === 'complete' ? { actor: String(row['checked_actor']), at: String(row['checked_at']), digest: String(row['checked_digest']), ...(landed === null ? {} : { landed }) } : null,
+    primaryAction, completion: code === 'complete' ? { actor: String(row['checked_actor']), at: String(row['checked_at']), digest: String(row['checked_digest']), ...(landed === null ? {} : { landed }), ...(automatic ? { automatic: true as const } : {}) } : null,
     evidence: 'recorded', ...(lead === 'on-it' ? { lead: leadOnIt(leadName) } : {}), ...(archived === null ? {} : { archived }) };
 }
 

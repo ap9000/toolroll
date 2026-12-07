@@ -1117,6 +1117,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>projectSandbox@1": 1,
     // Auto-approve green: Settings → Approval rules → Release approval, a password typed now (reviewed new site).
     "src/server/settings.ts#createSettingsHandlers@1>releaseApprovalSave@1": 1,
+    // Finish green results automatically: Settings → Approvals and safety, a password typed now to turn it on (reviewed new site).
+    "src/server/settings.ts#createSettingsHandlers@1>autoFinishSave@1": 1,
     // Solo or team (Codex round 1): connections, tools and their secrets, monitoring, Full access, pull requests on, a
     // coding session's additional access and a flow's key and browser are credential acts, never the session.
     "src/server/settings.ts#createSettingsHandlers@1>monitoringSave@1": 1,

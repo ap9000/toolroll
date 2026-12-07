@@ -85,6 +85,7 @@ export function SettingsView({ view }: { view: SettingsBrowserView }): React.Rea
           chosen={view.chosen}
           rules={view.rules}
           release={view.release}
+          autoFinish={view.autoFinish ?? null}
           mode={view.mode}
           advanced={view.advanced}
           said={view.said}

@@ -112,6 +112,7 @@ import { resolvePhaseAgent } from "../agentconfig.js";
 import { parseProtectedPaths } from "../approval-policy.js";
 import { releaseApprovalSetting, setReleaseApproval } from "../release-auto.js";
 import { leadPlanApprovalSetting, setLeadPlanApproval } from "../lead-plan-approval.js";
+import { autoFinishSetting, setAutoFinish } from "../auto-finish.js";
 import { enableFlexible, FLEXIBLE_LAPSE_WORDS, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_UNAVAILABLE, flexibleAvailable, flexibleSetting, flexibleSettingsView, flexibleTermsWords, isFlexibleLevel, lowerFlexible, setFlexibleSetting, turnFlexibleOff } from "../agent-thread/guards.js";
 import { entryMovesOnWords, entryWords } from "../fallback.js";
 import { sandboxRuntimeWords } from "../sandbox-runtime.js";
@@ -592,6 +593,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       chosen,
       rules: rulesView,
       release: releaseView,
+      autoFinish: chosen === "" ? null : { repo: chosen, on: autoFinishSetting(store, chosen).on, fast: ownerMode(store, now) === "fast", canChange: releaseView?.canChange === true },
       mode: chosen === "" ? "Open a project to sign one" : live === null ? `${projectName(chosen)}: locked, approvals stay with people` : `${projectName(chosen)}: ${live.name} until ${when(live.absoluteExpiry)}`,
       advanced: { on: advancedShownNow(), modeActive: projects.some(repo => { try { return store.activeMode(repo, now) !== null; } catch { return true; } }), policy: policyInForce(store) },
       said: notice.said,
@@ -3046,6 +3048,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.just-me": justMe,
     "settings.owner-mode": ownerModeAct,
     "settings.release-approval-send": releaseApprovalSave,
+    "settings.auto-finish-send": autoFinishSave,
     "settings.project-flexible": projectFlexible,
     "settings.lead": leadPage,
     "settings.teams": teamsPage,
@@ -4335,6 +4338,25 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope.value, agents: view.agents, providers, roles }));
   }
 
+  // Finish green results automatically (auto-finish.ts): an approver of the project. Turning it on is a credential act
+  // (a password typed now, never a session); off is one click. It only ever acts in Fast mode.
+  async function autoFinishSave(ctx: HandlerContext): Promise<void> {
+    const { response, now, posted } = ctx;
+    const who = browserCaller(ctx.who);
+    const body = readForm(posted, CONSOLE_FORMS.autoFinish);
+    const repo = body.get("repo") ?? "";
+    if (!consoleProjects().includes(repo) || !visible(repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/approval");
+    const back = sayTo(response, `/settings/approval?repo=${encodeURIComponent(repo)}`);
+    if (who.role !== "approver" || store.isDemo() || !store.accountCanAccess(who.name, repo)) return back("problem", "An approver of this project sets this.");
+    const on = body.get("on") === "1";
+    if (!on) {
+      setAutoFinish(store, repo, false, who.name, now);
+      return back("said", "Green results wait for you.");
+    }
+    if (!authenticateCredential(who, body.get("password") ?? "", repo).ok) return back("problem", "Enter your Toolroll password to finish green results automatically.");
+    setAutoFinish(store, repo, true, who.name, now);
+    return back("said", "Green results finish automatically in Fast mode.");
+  }
   return { registrations, modelsView };
 }
 

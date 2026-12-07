@@ -192,6 +192,8 @@ export type TaskStatusFacts = {
   personCompleted?: true;
   /** Marked complete by Toolroll because its work landed: why, in a few words ("its pull request merged"). */
   landed?: string | null;
+  /** Finished by Toolroll on its own in Fast mode (auto-finish.ts): a green result nobody needed to look at. */
+  automatic?: true;
   action?: StatusAction | null;
   /** Where a row's one action leads: the result (and its Checks tab), the task's pull request, Run checks. */
   links?: { result?: string | null; checks?: string | null; pullRequest?: string | null; runChecks?: string | null };
@@ -273,11 +275,15 @@ function sentenceOf(headline: Headline, facts: TaskStatusFacts): string {
     case "Complete": {
       // Landed work says why once; its merged pull request is that reason, not a second sentence.
       if (facts.landed) return `Accepted automatically: ${facts.landed}.`;
-      const by = facts.completedBy ? `Accepted by ${facts.completedBy}.` : "Accepted.";
       const pr = facts.pullRequest;
       // A completion is history (everyday-9 C1): checks that failed when they ran again later are a separate fact, said once.
       const again = facts.checks?.status === "failed" ? " Its checks failed when they ran again." : "";
-      return pr?.state === "merged" ? `${by} ${pr.number === null ? "Its pull request" : `Pull request #${pr.number}`} merged.${again}` : `${by}${again}`;
+      const merged = pr?.state === "merged" ? ` ${pr.number === null ? "Its pull request" : `Pull request #${pr.number}`} merged.` : "";
+      // Finished on its own in Fast mode (auto-finish.ts): said once, with the pull request if it merged. Its checks passed
+      // only while no later run failed; a later failure is said instead, never hidden behind the earlier pass.
+      if (facts.automatic === true && facts.completedBy == null) return `Finished automatically.${merged || (again === "" ? " Its checks passed." : "")}${again}`;
+      const by = facts.completedBy ? `Accepted by ${facts.completedBy}.` : "Accepted.";
+      return `${by}${merged}${again}`;
     }
     case "Failed":
       if (facts.checks?.status === "failed") return `${facts.checks.level === "quick" ? "Quick checks" : "Checks"} failed${sha === null ? "" : ` on ${sha}`}. See what broke, then retry or send it back.`;
@@ -608,7 +614,7 @@ export function receiptChecksOf(receipt: NonNullable<AssignmentSnapshot["receipt
 export function completedByOf(completion: AssignmentSnapshot["completion"]): string | null {
   // A person's own yes names them, even when a machine or the lead completed it first.
   if (completion !== null && completion.person !== undefined) return completion.person;
-  return completion === null || completion.landed !== undefined ? null : completion.lead === true ? "the lead" : completion.actor.replace(/^(?:operator|coordinator|lead):/, "");
+  return completion === null || completion.landed !== undefined || completion.automatic === true ? null : completion.lead === true ? "the lead" : completion.actor.replace(/^(?:operator|coordinator|lead):/, "");
 }
 
 /** The status facts of one assignment, as every surface reads them. */
@@ -646,6 +652,7 @@ export function assignmentStatusFacts(assignment: AssignmentSnapshot, options: {
     completedBy: completedByOf(assignment.completion),
     ...(assignment.completion?.person !== undefined ? { personCompleted: true as const } : {}),
     ...(assignment.completion?.landed === undefined ? {} : { landed: assignment.completion.landed }),
+    ...(assignment.completion?.automatic === true && assignment.completion.person === undefined ? { automatic: true as const } : {}),
     action: options.action ?? null,
     ...(options.links === undefined ? {} : { links: options.links }),
     why: options.why ?? [],

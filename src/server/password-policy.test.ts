@@ -53,6 +53,8 @@ const COOKIE_ONLY_POSTS = [
   'settings.provider-key-send', 'settings.telegram-token-send', 'settings.email-send', 'settings.google-send',
   // Release approval: an approver's project switch, from a browser (automatic proves a typed password in the handler).
   'settings.release-approval-send',
+  // Finish green results automatically: an approver's project switch, from a browser (on proves a typed password in the handler).
+  'settings.auto-finish-send',
   // Flexible projects: an approver's project switch, from a browser (turning on proves a typed password in the handler).
   'settings.project-flexible',
   // Lead plan approval: an approver's project switch, from a browser (off is one click; on checks fastOwnerMay("lead-config") or password).

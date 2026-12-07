@@ -356,6 +356,7 @@ import { readExecutorOf } from "./read-executor.js";
 import { parseWorkView } from "./workspace-projection.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
 import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, localCompletionRefusal, type AssignmentSnapshot } from "./assignment.js";
+import { finishGreenResults } from "./auto-finish.js";
 import { completedByOf } from "./task-status.js";
 import { createScheduledFlow, describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { fileTaskProposal, validateTaskText, type TaskProposalInput } from "./proposal.js";
@@ -7422,6 +7423,9 @@ async function runWatchLoop(args: {
           ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
         });
         syncAssignmentHandoffs(store, context.clock(), auth.runner.repos, context.evidenceRoot);
+        // Fast mode: green results finish on their own (auto-finish.ts), and dispatch wakes for the next task.
+        const finished = finishGreenResults(store, context.clock(), reviewRepos, context.evidenceRoot);
+        if (finished.finished.length > 0) progress(`watch: finished automatically — ${finished.finished.join(", ")}`);
       }
     },
   });
