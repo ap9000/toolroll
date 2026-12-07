@@ -16,6 +16,7 @@
  */
 
 import { fastPublishProblem } from "./fast-start.js";
+import { MERGED_ACTION } from "./result-completion.js";
 import { createHash, randomUUID } from "node:crypto";
 import { run as execRun } from "./exec.js";
 import { flexibleMergeRefusal } from "./agent-thread/guards.js";
@@ -42,7 +43,8 @@ export type MergeMethod = "squash" | "merge" | "rebase";
 export const MERGE_METHODS: readonly MergeMethod[] = ["squash", "merge", "rebase"];
 /** CI revisions one task may file across its revisions before a person is asked instead. */
 const MAX_CI_REVISIONS = 2;
-export const MERGED_ACTION = "pull request merged";
+/** The ledger row Toolroll's own merge writes; defined with the merged test that reads it (result-completion.ts). */
+export { MERGED_ACTION };
 export const REQUESTED_ACTION = "pull request requested";
 const EXEC_TIMEOUT_MS = 60_000;
 const CI_ACTOR = "toolroll";
@@ -632,6 +634,8 @@ export async function mergePullRequest(
     // another branch or by someone else onto another head).
     const landed = input.destination?.({ base: before.base, url: before.url, head: before.head }) ?? null;
     if (landed !== null) return refuse("elsewhere", landed);
+    // Merged at another head (commits pushed on top of the result): not this result's merge, so nothing records it.
+    if (before.head !== publication.headSha) return refuse("moved", "The pull request merged with commits that weren't part of the completed result, so it isn't recorded as this result's merge.");
     if (follow.mergeCommit === null) record(before.commit, input.by);
     return { ok: true, commit: before.commit, ...(input.destination === undefined ? {} : { seen: { base: before.base, url: before.url, head: before.head } }) };
   }

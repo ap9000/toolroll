@@ -9,6 +9,12 @@ itself; the code is `src/checkout-cleanup.ts`, the daily sweep `src/storage-swee
 | An idle task's clean folder | After 7, 14 (default) or 30 days idle, or never | `toolroll storage cleanup idle <7\|14\|30\|never>` |
 | A folder with uncommitted changes | Never by itself. Settings → Storage and `toolroll storage` list it; a person discards it or keeps it | `toolroll storage discard <path> --yes` |
 
+Finished tasks' folders left behind by older versions go once, at the service's first pass after the update, or by hand
+with `toolroll storage clean --finished` (preview) and `--finished --yes`. The list of what went and what stayed, with
+why, is beside the database and named after it (`orders.db.checkout-cleanup-once.json`), so each database has its own.
+One process runs it at a time. A folder git wouldn't remove is tried again by the next sweep or `--yes`, up to three
+passes, then listed as kept with why.
+
 Both choices are in Settings → Storage, take an instance operator, and land in the ledger. Automatic cleanup set to
 `never` turns idle cleanup off too.
 

@@ -4,7 +4,7 @@
  * is made; and the one line `toolroll storage` and Settings → Storage say about it.
  */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { acquireIfReady } from "./claim.js";
@@ -13,6 +13,8 @@ import { addApprover, approve } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { saveSweep, SWEEP_CURSOR, SWEEP_EVERY_MS, RETRY_MS, type SweepRecord } from "./storage-sweep.js";
 import type { SweepCompletion, SweepSupervisor } from "./storage-sweep-process.js";
+import { ONCE_ACTION, onceDatabase, onceFileFor } from "./checkout-cleanup.js";
+import type { WorktreePool } from "./worktree.js";
 import { idleStorageSweep, sweepBusy, sweepSchedule, sweepScheduleWords, SWEEP_CHECK_MS, SWEEP_FORCE_MS, type SweepSchedule } from "./storage-sweep-schedule.js";
 
 const T0 = new Date("2026-10-12T09:00:00.000Z");
@@ -35,12 +37,25 @@ beforeEach(() => {
   const added = addApprover(store, "operator", T0);
   if (!added.ok) throw new Error("approver bootstrap refused");
   approverToken = added.token;
+  // An installation whose one-time clean-up of finished task folders is done: the regular schedule.
+  onceDone(T0);
 });
 afterEach(() => {
   if (before === undefined) delete process.env["TOOLROLL_STORAGE_SWEEP"]; else process.env["TOOLROLL_STORAGE_SWEEP"] = before;
   store.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** The one-time clean-up's ledger marker (checkout-cleanup.ts). */
+const onceDone = (at: Date) => store.recordAction({ at: at.toISOString(), actor: "worker", repo: null, taskId: null, runId: null, action: ONCE_ACTION, outcome: "nothing due", source: "policy", detail: "test" });
+/** A fresh database of its own, owed the one-time clean-up (no marker: the ledger is append-only). */
+function owedInstall(): void {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+  dir = mkdtempSync(join(tmpdir(), "so-sweep-owed-"));
+  file = join(dir, "orders.db");
+  store = openStore(file);
+}
 
 /** A flight that records each launch and completes only when the test says so. */
 function flight() {
@@ -268,4 +283,75 @@ test("the status says when it last ran and why it waits: off, no service, sweepi
   expect(words(sweepSchedule(store, forced))).toBe("over 48 hours since the last sweep; it runs at the next check even if work is running.");
   // Reading the status never claims or writes anything.
   expect(store.serviceCursor(SWEEP_CURSOR)).toBe(T0.getTime());
+});
+
+test("an installation owed the one-time clean-up sweeps at the service's first pass, after a recent sweep and while work runs, once; then the regular schedule", () => {
+  owedInstall();
+  sweptAt(T0);
+  openRun("t-busy", T0);
+  const start = new Date(T0.getTime() + HOUR);
+  worker(start);
+  serviceLease(start);
+  const words = (schedule: SweepSchedule) => sweepScheduleWords(schedule, at => at.slice(11, 16));
+  expect(sweepSchedule(store, start)).toMatchObject({ state: "owed", nextAt: null });
+  expect(words(sweepSchedule(store, start))).toBe("due now for the one-time clean-up of finished task folders.");
+  const pool = { root: join(dir, "worktrees") } as unknown as WorktreePool;
+  const withPool = (at: Date, supervisor: SweepSupervisor, owner: object | null = service) =>
+    idleStorageSweep(store, { databaseFile: file, pool, tempRoots: [], ...(owner === null ? {} : { owner }) }, () => at, supervisor);
+  // Sweeps off, a one-shot caller or no checkouts to look at: nothing starts.
+  process.env["TOOLROLL_STORAGE_SWEEP"] = "off";
+  const off = flight();
+  withPool(start, off.supervisor);
+  delete process.env["TOOLROLL_STORAGE_SWEEP"];
+  const oneShot = flight();
+  withPool(start, oneShot.supervisor, null);
+  const noPool = flight();
+  sweep(start, noPool.supervisor);
+  expect([off.launched.length, oneShot.launched.length, noPool.launched.length]).toEqual([0, 0, 0]);
+  expect(store.serviceCursor(SWEEP_CURSOR)).toBe(T0.getTime());
+
+  // The service's first pass: it starts at once, though the last sweep was an hour ago and a run is open.
+  const first = flight();
+  withPool(start, first.supervisor);
+  expect(first.launched.map(one => one.at)).toEqual([start.toISOString()]);
+  expect(store.serviceCursor(SWEEP_CURSOR)).toBe(start.getTime());
+  // At most once per service, even if that sweep didn't get to it.
+  first.launched[0]!.complete({ ok: true, record: record(new Date(start.getTime() + 1000)) });
+  withPool(new Date(start.getTime() + SWEEP_CHECK_MS), first.supervisor);
+  expect(first.launched).toHaveLength(1);
+
+  // Its marker written, the regular schedule again: swept recently, nothing starts.
+  onceDone(start);
+  const after = new Date(start.getTime() + SWEEP_CHECK_MS + 1000);
+  serviceLease(after);
+  expect(sweepSchedule(store, after)).toMatchObject({ state: "recent", nextAt: new Date(start.getTime() + SWEEP_EVERY_MS).toISOString() });
+  const next = flight();
+  withPool(after, next.supervisor);
+  expect(next.launched).toHaveLength(0);
+});
+
+test("a saved preview of the one-time clean-up, or automatic cleanup off, owes no sweep at once", () => {
+  owedInstall();
+  sweptAt(T0);
+  const start = new Date(T0.getTime() + HOUR);
+  worker(start);
+  serviceLease(start);
+  store.setCheckoutCleanup("never", "operator", T0);
+  expect(sweepSchedule(store, start).state).toBe("recent");
+  store.setCheckoutCleanup("finished", "operator", T0);
+  expect(sweepSchedule(store, start).state).toBe("owed");
+  // Skipped while cleanup was off: still owed. A preview saved to carry on (`storage clean --finished`): a regular sweep does.
+  writeFileSync(onceFileFor(file), JSON.stringify({ version: 1, previewAt: T0.toISOString(), cleanup: "never", database: onceDatabase(file), go: [], stay: [], skipped: "automatic cleanup is off" }));
+  expect(sweepSchedule(store, start).state).toBe("owed");
+  // Another database's preview, at its own name or even at this one's: this database is still owed.
+  const other = join(dir, "other.db");
+  writeFileSync(onceFileFor(other), JSON.stringify({ version: 1, previewAt: T0.toISOString(), cleanup: "finished", database: onceDatabase(other), go: [], stay: [] }));
+  expect(sweepSchedule(store, start).state).toBe("owed");
+  writeFileSync(onceFileFor(file), JSON.stringify({ version: 1, previewAt: T0.toISOString(), cleanup: "finished", database: onceDatabase(other), go: [], stay: [] }));
+  expect(sweepSchedule(store, start).state).toBe("owed");
+  writeFileSync(onceFileFor(file), JSON.stringify({ version: 1, previewAt: T0.toISOString(), cleanup: "finished", database: onceDatabase(file), go: [], stay: [] }));
+  expect(sweepSchedule(store, start).state).toBe("recent");
+  // A pass git refused part of: progress saved, no marker. The regular sweep retries it; nothing restarts at once.
+  writeFileSync(onceFileFor(file), JSON.stringify({ version: 1, previewAt: T0.toISOString(), cleanup: "finished", database: onceDatabase(file), go: [], stay: [], attempts: 1, removed: [], kept: [] }));
+  expect(sweepSchedule(store, start).state).toBe("recent");
 });
