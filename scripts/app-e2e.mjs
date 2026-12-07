@@ -4046,6 +4046,8 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
 const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
+// Which process this is, across pid namespaces (on Linux the fence gives the agent its own, where it is pid 2).
+const instance = require("node:crypto").randomUUID();
 const args = process.argv.slice(2);
 if (args.includes("--version")) { process.stdout.write("2.1.290 (Claude Code)\\n"); process.exit(0); }
 const inputStream = args.includes("--input-format");
@@ -4087,7 +4089,7 @@ async function readBrief() {
   const role = doneFile ? "builder" : "reviewer";
   const srcFile = path.join(process.cwd(), "src", name + ".js");
   const testFile = path.join(process.cwd(), "test", name + ".test.js");
-  record({ at: new Date().toISOString(), phase: "start", role, taskId, pid: process.pid, cwd: process.cwd() });
+  record({ at: new Date().toISOString(), phase: "start", role, taskId, pid: process.pid, instance, cwd: process.cwd() });
 
   process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: sessionId, model: "claude-sonnet-4-6" }) + "\\n");
   fs.mkdirSync(path.dirname(srcFile), { recursive: true });
@@ -4106,7 +4108,7 @@ async function readBrief() {
       fs.writeFileSync(path.join(process.cwd(), tmp), JSON.stringify({ version: 2, status: "completed", conclusion: "Finished " + name + " in adopted process pid " + process.pid }));
       fs.renameSync(path.join(process.cwd(), tmp), path.join(process.cwd(), doneFile));
     }
-    record({ at: new Date().toISOString(), phase: "finish", role, taskId, pid: process.pid });
+    record({ at: new Date().toISOString(), phase: "finish", role, taskId, pid: process.pid, instance });
     process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: sessionId, result: "Done", total_cost_usd: 0.01 }) + "\\n");
     process.exit(0);
   }, 50);
@@ -4404,7 +4406,7 @@ async function readBrief() {
     }
     const beforeAgentPids = new Map();
     for (const ev of readClaudeEvents()) {
-      if (ev.phase === "start" && ev.role === "builder") beforeAgentPids.set(ev.taskId, ev.pid);
+      if (ev.phase === "start" && ev.role === "builder") beforeAgentPids.set(ev.taskId, ev.instance);
     }
     if (beforeAgentPids.size !== 2) throw new Error(`Expected 2 started agent PIDs before update, got ${JSON.stringify([...beforeAgentPids])}`);
 
@@ -4462,8 +4464,8 @@ async function readBrief() {
     // Assert BOTH detached run hosts and their agent PIDs are STILL ALIVE after the switch to VERSION_B.
     for (const [taskId, info] of beforeHostPids.entries()) {
       try { process.kill(info.hostPid, 0); } catch { throw new Error(`Detached run host pid ${info.hostPid} for ${taskId} did not survive restart`); }
-      const agentPid = beforeAgentPids.get(taskId);
-      try { process.kill(agentPid, 0); } catch { throw new Error(`Agent pid ${agentPid} for ${taskId} did not survive restart`); }
+      // The agent is the host's child: seen from here, since its own pid may be in the fence's namespace.
+      if ((await descendantsOf(info.hostPid, supervise)).length === 0) throw new Error(`The agent of run host ${info.hostPid} for ${taskId} did not survive restart`);
     }
 
     // Release both adopted builds so they finish on VERSION_B in their exact same OS processes!
@@ -4484,8 +4486,8 @@ async function readBrief() {
       const before = beforeHostPids.get(String(r.task_id));
       if (Number(r.id) !== before.runId) throw new Error(`${r.task_id} finished as run #${r.id}, expected adopted run #${before.runId}`);
       const fin = finishEvents.find(ev => ev.taskId === r.task_id);
-      if (!fin || fin.pid !== beforeAgentPids.get(String(r.task_id))) {
-        throw new Error(`${r.task_id} finished in pid ${fin?.pid}, expected surviving pid ${beforeAgentPids.get(String(r.task_id))}`);
+      if (!fin || fin.instance !== beforeAgentPids.get(String(r.task_id))) {
+        throw new Error(`${r.task_id} finished in agent ${fin?.instance} (pid ${fin?.pid}), expected the surviving agent ${beforeAgentPids.get(String(r.task_id))}`);
       }
     }
 
@@ -4514,7 +4516,7 @@ async function readBrief() {
       trackHost(rec);
       rbHosts.set(String(r.task_id), { runId: Number(r.id), hostPid: rec.pid, hostDir: rec.hostDir });
     }
-    const rbAgents = new Map(readClaudeEvents().filter(ev => ev.phase === "start" && ev.role === "builder" && /gamma|delta/.test(ev.taskId)).map(ev => [ev.taskId, ev.pid]));
+    const rbAgents = new Map(readClaudeEvents().filter(ev => ev.phase === "start" && ev.role === "builder" && /gamma|delta/.test(ev.taskId)).map(ev => [ev.taskId, ev.instance]));
     if (rbAgents.size !== 2) throw new Error(`Expected gamma and delta agents started, got ${JSON.stringify([...rbAgents])}`);
     let gatedFinishAt = 0;
     failHealthFor = VERSION_C;
@@ -4547,7 +4549,8 @@ async function readBrief() {
     if (realpathSync(toolrollLink) !== realpathSync(join(distB, "bin.js")) || activeVersion !== VERSION_B) throw new Error(`Expected ${VERSION_B} restored, running ${activeVersion}`);
     const rbStopToHealthyMs = timings.healthyAt - timings.cycleStopAt;
     const delta = rbHosts.get("build-delta");
-    try { process.kill(delta.hostPid, 0); process.kill(rbAgents.get("build-delta"), 0); } catch { throw new Error("delta's run host or agent did not survive the failed update and its restore"); }
+    try { process.kill(delta.hostPid, 0); } catch { throw new Error("delta's run host did not survive the failed update and its restore"); }
+    if ((await descendantsOf(delta.hostPid, supervise)).length === 0) throw new Error("delta's agent did not survive the failed update and its restore");
     releaseBuild("delta");
     await until("the restored version to close out gamma (from its exit record) and finish delta, both done", async () => {
       const tasks = queryScratch("SELECT id, state FROM task WHERE id IN ('build-gamma','build-delta') ORDER BY id");
@@ -4560,8 +4563,8 @@ async function readBrief() {
     for (const r of rbRuns) {
       const taskId = String(r.task_id);
       const matches = rbFinishes.filter(one => one.taskId === taskId);
-      if (matches.length !== 1 || matches[0].pid !== rbAgents.get(taskId)) {
-        throw new Error(`${taskId} finished in builder pid(s) ${JSON.stringify(matches.map(one => one.pid))}, expected its original pid ${rbAgents.get(taskId)}`);
+      if (matches.length !== 1 || matches[0].instance !== rbAgents.get(taskId)) {
+        throw new Error(`${taskId} finished in builder agent(s) ${JSON.stringify(matches.map(one => one.instance))}, expected its original agent ${rbAgents.get(taskId)}`);
       }
     }
     if (parity.mismatches.length > 0) throw new Error(`toolroll update --status --json and ${apiSource} disagreed in the rollback sub-case: ${JSON.stringify(parity.mismatches.slice(0, 3))}`);
