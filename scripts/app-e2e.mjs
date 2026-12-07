@@ -4130,7 +4130,11 @@ async function readBrief() {
   writeFileSync(join(shop, ".gitignore"), ".journey-events.jsonl\n.journey-release.flag\n");
   writeFileSync(join(shop, "test/math.test.js"), "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/math.js';\ntest('adds', () => assert.equal(add(2, 3), 5));\n");
   const git = (...args) => execFileSync("git", ["-C", shop, ...args], { stdio: "ignore", env: checkedEnv(env) });
-  git("init", "-q", "-b", "main"); git("add", "."); git("-c", "user.name=Alex", "-c", "user.email=alex@example.invalid", "commit", "-qm", "Initial commit");
+  git("init", "-q", "-b", "main");
+  // The project's own commit identity, as a person's git has one: a build's commit needs one, and a fresh Linux runner
+  // has none to fall back on (macOS makes one up from the host name).
+  git("config", "user.name", "Alex"); git("config", "user.email", "alex@example.invalid");
+  git("add", "."); git("commit", "-qm", "Initial commit");
 
   const runCli = (argv, binPath = join(distA, "bin.js")) => JSON.parse(execFileSync(process.execPath, [binPath, ...argv, "--db", dbFile, "--json"], { encoding: "utf8", env: checkedEnv(env), timeout: 60_000 }));
   const authArgs = ["--as", "alex", "--token", PASSWORD];
