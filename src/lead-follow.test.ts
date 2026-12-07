@@ -372,6 +372,46 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(asked).toHaveLength(2);
   });
 
+  const commitmentOf = (context: string) => (JSON.parse(context.split("\n")[1]!) as { commitment: number }).commitment;
+
+  test("more than 50 commitments met on one thread within a day each get exactly one turn, the 51st included", async () => {
+    follow(t0);
+    const ids: number[] = [];
+    for (let i = 0; i < 56; i++) {
+      ids.push(recordCommitment(store, { owner: who.name, repo, thread, turn: null, what: `Check item ${i}`, condition: { kind: "time", at: at(5).toISOString() } }, at(1)).id);
+    }
+    // Five new turns per pass: twelve passes cover all 56, and the extra passes start nothing more.
+    for (let minute = 6; minute < 26; minute++) await pass(at(minute));
+    const woken = asked.map(one => commitmentOf(one.context));
+    expect(woken).toHaveLength(56);
+    expect(new Set(woken)).toEqual(new Set(ids));
+    expect(woken).toContain(ids[50]);
+    expect(new Set(asked.map(one => one.requestId)).size).toBe(56);
+  });
+
+  test("a met commitment whose first turn failed just before the 24 h cutoff still runs its one retry after it", async () => {
+    follow(t0);
+    const made = recordCommitment(store, { owner: who.name, repo, thread, turn: null, what: "Check on the build", condition: { kind: "time", at: at(5).toISOString() } }, at(1));
+    // Met at minute 6 while no provider is available: nothing can start yet.
+    store.touchRunner("builder-1", at(6));
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(6), provider: () => null, runTurn });
+    expect(asked).toHaveLength(0);
+    const day = 24 * 60;
+    // The first turn runs a minute before the cutoff and fails, recording the retry.
+    answer = "failed";
+    await pass(at(6 + day - 1));
+    expect(asked).toHaveLength(1);
+    // After the cutoff the recorded retry still runs, exactly once, under a new request id.
+    await pass(at(6 + day + 1));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.requestId).not.toBe(asked[0]!.requestId);
+    expect(commitmentOf(asked[1]!.context)).toBe(made.id);
+    answer = "answered";
+    await pass(at(6 + day + 2));
+    await pass(at(6 + day + 3));
+    expect(asked).toHaveLength(2);
+  });
+
   test("carryLeadFollow defaults on with no grant, carries enabled grants across conversations, and keeps explicit off", async () => {
     // No grant yet, defaultOn = true -> enables follow.
     expect(leadFollowStatus(store, who.name).enabled).toBe(false);
