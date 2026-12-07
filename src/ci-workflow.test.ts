@@ -53,7 +53,8 @@ function triggered(one: Workflow, event: Event): boolean {
  * The only job conditions these workflows may use, each with what it decides for an event. Any other `if:` fails the
  * "only the listed jobs carry a condition" test below.
  */
-const RELEASE_BRANCH = "github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-')";
+// Node 22 (release-candidate.yml) runs nightly and by hand, never on a pull request (Alex, 2026-12-07).
+const NOT_PR = "github.event_name != 'pull_request'";
 const LANE = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}";
 const LANE_CI = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only' && needs.scope.outputs.reuse != 'true') }}";
 const REUSE_STEP = "${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}";
@@ -63,8 +64,8 @@ const UPGRADE = "${{ always() && !(needs.scope.result == 'success' && needs.scop
 const UNPROVEN = "${{ always() && !(needs.proof.result == 'success' && needs.proof.outputs.proven == 'true') }}";
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
-  [`\${{ ${RELEASE_BRANCH} }}`]: event => event.kind !== "pull_request" || event.branch.startsWith("release-"),
-  [`\${{ always() && (${RELEASE_BRANCH}) }}`]: event => event.kind !== "pull_request" || event.branch.startsWith("release-"),
+  [`\${{ ${NOT_PR} }}`]: event => event.kind !== "pull_request",
+  [`\${{ always() && ${NOT_PR} }}`]: event => event.kind !== "pull_request",
   // ci-scope.mjs's own decision over the event's paths (as modifications); the lane runs unless it said docs-only.
   [LANE]: event => event.kind !== "pull_request" || areaLanes({ event: "pull_request", headRef: event.branch, entries: event.paths.map(path => ({ status: "M", paths: [path] })) }).run,
   // ci.yml area lanes (static tests treat base proof as unproven, as UNPROVEN does for main-push.yml).
@@ -100,7 +101,7 @@ function checks(job: Job, id: string, event: Event, file: string): Check[] {
 
 /** Shards per suite (docs/plans/ci-speed.md, item 1): Linux runs every file in eight, macOS its lane in four. Shard names
  * are never required checks; only their joins are. */
-const SHARDS = { linux: 8, darwin: 4 } as const;
+const SHARDS = { linux: 8, darwin: 5 } as const;
 const shardNames = (node: string) => [
   ...Array.from({ length: SHARDS.linux }, (_, at) => `node ${node} · shard ${at + 1}/${SHARDS.linux}`),
   ...Array.from({ length: SHARDS.darwin }, (_, at) => `node ${node} · macos shard ${at + 1}/${SHARDS.darwin}`),
@@ -230,22 +231,25 @@ describe("the CI workflows", () => {
     expect(varying).toEqual([]);
   });
 
-  test("every pull request reports every required check; Node 24 on Linux and macOS and the area lanes run, Node 22 only on a release-* branch", () => {
+  test("every pull request reports every required check; Node 24 on Linux and macOS and the area lanes run, Node 22 never (nightly)", () => {
     expect(workflow("ci.yml").on["pull_request"]).toBeNull();
     expect(workflow("release-candidate.yml").on["pull_request"]).toBeNull();
-    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...shardNames("22"), LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort();
+    // Node 22's joins still report (skipped) on every pull request under their written-out names; no release waits for them.
+    const node22Joins = ["node 22 · ubuntu-latest", "node 22 · macos-latest"];
+    expect(REQUIRED_PR_CHECKS.filter(name => name.startsWith("node 22"))).toEqual([]);
+    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...shardNames("22"), ...node22Joins, LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort();
     const change = pr(["src/release.ts"]);
     // Skipped, Node 22's shards report once each, unexpanded (GitHub skips a matrix job before expanding it); the
     // required names are written out, so they report exactly.
-    const skippedShards = ["node 22 · shard ${{ matrix.shard }}/8", "node 22 · macos shard ${{ matrix.shard }}/4"];
+    const skippedShards = ["node 22 · shard ${{ matrix.shard }}/8", "node 22 · macos shard ${{ matrix.shard }}/5"];
     expect(names(change)).toEqual([...all.filter(name => !shardNames("22").includes(name)), ...skippedShards].sort());
     // An ordinary pull request: Node 22 reports skipped (main's protection reads that as passing a merge; a release never).
     expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort());
     // The newest Node's SQLite checks run on every pull request, on the newest patch release, and are never required.
     expect((REQUIRED_PR_CHECKS as readonly string[]).includes(LATEST)).toBe(false);
     expect(workflow("ci.yml").jobs["node-latest"]?.steps?.find(step => step.uses?.startsWith("actions/setup-node@"))?.with).toMatchObject({ "node-version": "26", "check-latest": true });
-    // A release candidate's pull request runs everything, and its package.json change runs the install smoke.
-    expect(executed(pr(["package.json", "CHANGELOG.md"], "release-0.9.80"))).toEqual([...all, ...INSTALL_SMOKE, ...TUI_BUNDLE].sort());
+    // A release candidate's pull request runs everything but Node 22 (nightly), and its package.json change runs the install smoke.
+    expect(executed(pr(["package.json", "CHANGELOG.md"], "release-0.9.80"))).toEqual([...all.filter(name => !name.startsWith("node 22")), ...INSTALL_SMOKE, ...TUI_BUNDLE].sort());
     // The macOS suite runs on the candidate before it merges, sharded; its joins run on Linux.
     const macos = reported(change).filter(one => /macos/.test(one.runner));
     expect(macos.map(one => one.name).sort()).toEqual([...shardNames("24").filter(name => name.includes("macos shard")), skippedShards[1]!].sort());
@@ -398,8 +402,8 @@ describe("the CI workflows", () => {
       "ci.yml: macos ${{ always() }}", `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
       `main-push.yml: full ${UNPROVEN}`, `main-push.yml: native-lanes ${UNPROVEN}`,
       `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
-      `release-candidate.yml: macos \${{ always() && (${RELEASE_BRANCH}) }}`, `release-candidate.yml: macos-shard \${{ ${RELEASE_BRANCH} }}`,
-      `release-candidate.yml: test \${{ always() && (${RELEASE_BRANCH}) }}`, `release-candidate.yml: test-shard \${{ ${RELEASE_BRANCH} }}`,
+      `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
+      `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
       `upgrade-path.yml: upgrade ${UPGRADE}`,
     ].sort());
     for (const one of conditional) expect(Object.keys(CONDITIONS), one).toContain(one.slice(one.indexOf("${{")));
@@ -1120,6 +1124,14 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
     expect(proofProblem(world())).toBeNull();
   });
 
+  test("Node 22 is nightly, not a release requirement: a release pull request with no Node 22 run at all is proven", () => {
+    const w = world();
+    w.runs = w.runs.filter(one => one.path !== RC);
+    w.runsTotal = w.runs.length;
+    expect(proofProblem(w)).toBeNull();
+    expect(Object.keys(PROOF_EVENTS)).toEqual([CI]);
+  });
+
   test("after the merge GitHub empties each run's PR binding; the branch's one PR into main still binds it", () => {
     const w = world();
     for (const one of w.runs) one.pull_requests = [];
@@ -1167,8 +1179,6 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
     ["the newest ci.yml run's jobs can't be read", (w: World) => { addRun(w, run(20, CI)); }, /jobs can't be read/],
     ["a newer ci.yml run failed what an older one passed", (w: World) => { addRun(w, run(20, CI), jobsFor(20, CI).map(job => job.name === "git 2.41 · debian trixie" ? { ...job, conclusion: "failure" } : job)); }, /git 2\.41 · debian trixie: failure/],
     ["a required check skipped (documentation-only lanes)", (w: World) => { setJob(w, 10, "Windows Job Object containment", { conclusion: "skipped" }); }, /Windows Job Object containment: skipped .*not a tested one/],
-    ["Node 22 skipped (not a release-* branch)", (w: World) => { setJob(w, 11, "node 22 · macos-latest", { conclusion: "skipped" }); }, /node 22 · macos-latest: skipped/],
-    ["Node 22 skipped on the pull request, then passed in a newer run by hand", (w: World) => { setJob(w, 11, "node 22 · ubuntu-latest", { conclusion: "skipped" }); addRun(w, run(12, RC, { event: "workflow_dispatch" }), jobsFor(12, RC)); }, /node 22 · ubuntu-latest: skipped/],
     ["a required check failed", (w: World) => { setJob(w, 10, "node 24 · macos-latest", { conclusion: "failure" }); }, /node 24 · macos-latest: failure/],
     ["a required check cancelled", (w: World) => { setJob(w, 10, "node 24 · ubuntu-latest", { conclusion: "cancelled" }); }, /cancelled/],
     ["a required check still running", (w: World) => { setJob(w, 10, "node 24 · ubuntu-latest", { status: "in_progress", conclusion: null }); }, /in_progress/],
@@ -1176,7 +1186,6 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
     ["a required check twice", (w: World) => { w.jobs.set(10, [...w.jobs.get(10)!, { ...w.jobs.get(10)![0]! }]); }, /2 jobs of that name/],
     ["a job filed under another commit", (w: World) => { setJob(w, 10, "node 24 · ubuntu-latest", { head_sha: "9".repeat(40) }); }, /isn't on/],
     ["a job from another run", (w: World) => { setJob(w, 10, "node 24 · ubuntu-latest", { run_id: 99 }); }, /isn't on/],
-    ["Node 22 from ci.yml instead of its own workflow", (w: World) => { w.runs = w.runs.filter(one => one.path !== RC); w.runsTotal = 1; w.jobs.set(10, [...w.jobs.get(10)!, ...jobsFor(10, RC)]); }, /no \.github\/workflows\/release-candidate\.yml run/],
   ] as const)("%s: not proven", (_, change, problem) => {
     const w = world();
     change(w);

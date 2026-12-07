@@ -3,7 +3,7 @@
  * attempt on main itself, through its own gh, and a lane that failed its tests becomes debt.
  *
  * - Opting in (`toolroll release nightly --github`) is a person's step, proved now: it records the GitHub repository
- *   from the project's recorded remote and seeds one stable lane per required check (release.ts REQUIRED_PR_CHECKS).
+ *   from the project's recorded remote and seeds one stable lane per tracked check (release.ts NIGHTLY_LANE_CHECKS).
  *   A rename needs a person's alias; a lane retires only when no required check names it, by a person.
  * - Reading keeps a paging cursor (at most NIGHTLY_PAGES_PER_READ pages a read, resumed on the next) and a watch list
  *   of every counted run created in the last 30 days (GitHub's re-run horizon), each re-read for new attempts; a run
@@ -26,7 +26,7 @@ import { verifiedFirstParentAncestry } from "./commit-extract.js";
 import { projectGitDir } from "./check-report.js";
 import { failedBeforeTests } from "./github-jobs.js";
 import { GITHUB_NIGHTLY_ON, TRUSTED_MAIN_CLEAR_MS, failureSummary, trustedMainOf } from "./nightly-check.js";
-import { REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
+import { NIGHTLY_LANE_CHECKS } from "./release.js";
 import { releaseRemote } from "./release-git.js";
 import { TRUSTED_MAIN_ACTION, releaseAuthorityOfTask, trustedRemoteIdentity, type Store } from "./store.js";
 
@@ -112,8 +112,7 @@ export const laneIdOf = (workflow: string, name: string): string => `${workflow.
 /** One lane per required check whose name no lane (by its name or an alias) answers to yet. A retired lane whose name
  * is required again opens again. */
 export function seedLanes(store: Store, repo: string, now: Date): void {
-  for (const name of REQUIRED_PR_CHECKS) {
-    const workflow = REQUIRED_PR_CHECKS_WORKFLOW[name];
+  for (const [name, workflow] of Object.entries(NIGHTLY_LANE_CHECKS)) {
     if (resolveLane(store, repo, workflow, name) !== null) continue;
     store.handle.prepare(`INSERT INTO nightly_lane (repo, lane_id, workflow, display_name, seeded_at) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (repo, lane_id) DO UPDATE SET retired_at = NULL, retired_by = NULL, retired_proof = NULL WHERE display_name = excluded.display_name AND workflow = excluded.workflow`)
@@ -189,7 +188,7 @@ export function aliasNightlyLane(store: Store, input: { repo: string; laneId: st
     const workflow = String(lane["workflow"]);
     const other = resolveLane(store, input.repo, workflow, name);
     if (other !== null && other !== input.laneId) return { ok: false as const, message: `"${name}" is already lane ${other}; it can't also be ${input.laneId}.` };
-    const required = (REQUIRED_PR_CHECKS as readonly string[]).includes(name) ? laneIdOf(REQUIRED_PR_CHECKS_WORKFLOW[name as typeof REQUIRED_PR_CHECKS[number]], name) : null;
+    const required = Object.hasOwn(NIGHTLY_LANE_CHECKS, name) ? laneIdOf(NIGHTLY_LANE_CHECKS[name]!, name) : null;
     if (required !== null && required !== input.laneId) return { ok: false as const, message: `"${name}" is a required check of its own lane (${required}); it can't be renamed onto ${input.laneId}.` };
     store.handle.prepare("INSERT INTO nightly_lane_alias (repo, lane_id, name, by, proof, at) VALUES (?, ?, ?, ?, ?, ?)").run(input.repo, input.laneId, name, proved.by, proved.proof, now.toISOString());
     store.recordAction({ at: now.toISOString(), actor: proved.by, repo: input.repo, taskId: null, runId: null, action: "nightly lane renamed", outcome: "aliased", source: "request", detail: `${input.laneId} → ${name}` });
@@ -205,7 +204,7 @@ export function retireNightlyLane(store: Store, input: { repo: string; laneId: s
     if (!proved.ok) return proved;
     const lane = store.handle.prepare("SELECT retired_at FROM nightly_lane WHERE repo = ? AND lane_id = ?").get(input.repo, input.laneId);
     if (lane === undefined || lane["retired_at"] !== null) return { ok: false as const, message: `No live lane ${input.laneId} in this project.` };
-    const required = laneNames(store, input.repo, input.laneId).filter(name => (REQUIRED_PR_CHECKS as readonly string[]).includes(name));
+    const required = laneNames(store, input.repo, input.laneId).filter(name => Object.hasOwn(NIGHTLY_LANE_CHECKS, name));
     if (required.length > 0) return { ok: false as const, message: `"${required[0]}" is still a required check, so its lane can't be retired.` };
     const at = now.toISOString();
     store.handle.prepare("UPDATE nightly_lane SET retired_at = ?, retired_by = ?, retired_proof = ? WHERE repo = ? AND lane_id = ?").run(at, proved.by, proved.proof, input.repo, input.laneId);

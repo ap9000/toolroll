@@ -4,6 +4,19 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.147 — 2026-12-07
+
+Planners start again, and pull requests check in about half the time.
+
+### Fixed
+- Planning works again on projects with many saved checkouts: the agent's sandbox settings travel in a private file
+  instead of the command line, which had grown past the system limit ("spawn E2BIG"). The sandbox rules are unchanged.
+
+### Changed
+- An automatic review sends a result back at most twice, and only for problems that definitely need a fix before
+  shipping; rarer edge cases become follow-up tasks instead of another full rebuild.
+- The password-check tripwire numbers each place by name, so an unrelated new function no longer renumbers the rest.
+
 ## 0.9.146 — 2026-12-07
 
 Restarts no longer drop work: builds stopped by a worker restart pick up where they left off.

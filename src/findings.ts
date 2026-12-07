@@ -349,7 +349,7 @@ export function settleFindingAnswers(store: Store, runId: number, worktree: stri
 
 /**
  * A finished review's HIGH findings. Sent back: each becomes a finding its revision must answer. Not sent back (a family
- * gets one automatic send-back): a HIGH that repeats an answered finding is that finding's next round, and any other
+ * gets at most two automatic send-backs): a HIGH that repeats an answered finding is that finding's next round, and any other
  * stays where it is, for the person to decide. Never at the review's expense.
  */
 export function recordReviewFindings(store: Store, input: { run: number; taskId: string; sentBackAs: string | null; high: readonly BuildFinding[] }, now: Date): void {
