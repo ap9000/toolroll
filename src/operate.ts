@@ -382,7 +382,7 @@ import { fileGithubItem, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
 import { eligibleModelChangeTasks, proposeNetworkChanges, rerouteReplyWords, rerouteWaitingTasks, routeChangeOf, routeLegacyPlans } from "./route-change.js";
-import { ownerMode } from "./owner-mode.js";
+import { ownerMode, ownerModeSetting } from "./owner-mode.js";
 import { installModeNow, sessionStandsIn } from "./install-mode.js";
 import { parseDemoUrl, projectDemoUrl, saveProjectDemo } from "./project-demo.js";
 import { effectiveConcurrency, maySlotTake, parseProjectConcurrency, PROJECT_CONCURRENCY_DEFAULT, ProjectPasses, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency, type SlotFacts } from "./project-concurrency.js";
@@ -15219,14 +15219,26 @@ async function projectFallbackCommand(positional: readonly string[], flags: Map<
   const parsed = agents === undefined ? [] : agents.split(",").map(one => parseEntry(one.trim()));
   const bad = parsed.find((one): one is string => typeof one === "string");
   if (bad !== undefined) return fail(context.write, context.json, command, "usage", bad, EXIT.usage);
-  const acting = await askCredentials(flags, context);
-  const verified = acting === null ? null : credentialApprover(context.store, acting.name, acting.token, repo);
-  if (acting === null || !verified?.ok || !context.store.accountCanAccess(acting.name, repo)) return fail(context.write, context.json, command, "refused", "An approver for this project changes its fallback agents, with their password: pass --as and --token.", EXIT.refused);
+  const refusal = "An approver for this project changes its fallback agents, with their password: pass --as and --token.";
+  // This laptop's local owner (the workbench, or a person's own shell) changes them with no password in Fast mode, the
+  // same rule as `config set`: re-proved below inside the write. Everyone else, and Secure mode, keeps the password.
+  const owner = currentLocalOwner();
+  const acting = owner !== null ? null : await askCredentials(flags, context);
+  const actor = owner !== null ? owner.account : acting !== null && credentialApprover(context.store, acting.name, acting.token, repo).ok ? acting.name : null;
+  if (actor === null || !context.store.accountCanAccess(actor, repo)) return fail(context.write, context.json, command, "refused", refusal, EXIT.refused);
   const now = context.clock();
-  const done = context.store.transact(() => {
-    if (clearing) { const one = clearFallbackChain(context.store, repo, acting.name, now); if (!one.ok) return one; }
-    if (agents !== undefined) { const one = setFallbackChain(context.store, repo, parsed as FallbackEntry[], acting.name, now); if (!one.ok) return one; }
-    if (allowing || withdrawing) { const one = setPaidGrant(context.store, repo, allowing, acting.name, now); if (!one.ok) return one; }
+  const done = context.store.transact((): { ok: true } | { ok: false; problem: string } => {
+    if (owner !== null) {
+      // The exact act, still in flight, for this account; Fast mode with this account as its install owner; an approver
+      // of this project, all read now. Turning paid fallback on (the stored grant is off) still takes the password.
+      const local = localActNow(context.store, "project-fallback"), setting = ownerModeSetting(context.store, now), account = context.store.accountOf(owner.account);
+      if (local === null || local.account !== owner.account || setting.mode !== "fast" || setting.owner !== owner.account
+        || account === null || account.revokedAt !== null || account.role !== "approver" || !context.store.accountCanAccess(owner.account, repo)) return { ok: false, problem: refusal };
+      if (allowing && fallbackSettingOf(context.store, repo)?.paidGrant == null) return { ok: false, problem: "Turning on paid fallback takes your password: pass --as and --token." };
+    }
+    if (clearing) { const one = clearFallbackChain(context.store, repo, actor, now); if (!one.ok) return one; }
+    if (agents !== undefined) { const one = setFallbackChain(context.store, repo, parsed as FallbackEntry[], actor, now); if (!one.ok) return one; }
+    if (allowing || withdrawing) { const one = setPaidGrant(context.store, repo, allowing, actor, now); if (!one.ok) return one; }
     return { ok: true as const };
   });
   if (!done.ok) return fail(context.write, context.json, command, "refused", done.problem, EXIT.refused);

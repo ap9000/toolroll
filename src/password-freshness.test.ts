@@ -1105,7 +1105,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/flows.ts#createFlowsHandlers@1>flowAct@1><anonymous>@1": 3,
     // Agent Baseline arc 1: Settings → Project → Network, a password typed now (reviewed new site).
     "src/server/settings.ts#createSettingsHandlers@1>projectNetwork@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>projectFallback@1": 1,
+    // Fallback agents in Fast mode: the same one credential check, moved inside the write transaction (fastOwnerMay
+    // or a password; turning paid fallback on always a password), reviewed.
+    "src/server/settings.ts#createSettingsHandlers@1>projectFallback@1>done:store.transact(_)@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>projectFlexible@1": 1,
     // Lead plan approval: Settings → Project → Build plans, fastOwnerMay("lead-config") or password (reviewed new site).
     "src/server/settings.ts#createSettingsHandlers@1>projectLeadPlans@1": 1,
