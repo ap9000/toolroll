@@ -221,6 +221,8 @@ export async function main(
   // A Direct Chat turn with Claude, Codex, OpenRouter, Pi or Gemini (agy), started detached by the console
   // (agent-thread/chat-turn.ts): it owns the turn's sandbox, network, tools and sign-in copy; not for people.
   if (argv[0] === "internal" && argv[1] === "chat-turn") return (await import("./agent-thread/chat-turn.js")).runChatTurnCommand(argv.slice(2));
+  // A detached per-run agent host (run-host.ts): owns the agent's stdio, egress proxy and timeouts so updates never kill live runs.
+  if (argv[0] === "internal" && argv[1] === "run-host") return (await import("./run-host.js")).runHostCommand(argv.slice(2));
   const quick = quickAnswer(argv);
   if (quick !== null) {
     write(quick);

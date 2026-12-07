@@ -65,9 +65,11 @@ describe("update-safe migrations", () => {
     // v198 binds ACP check requests to the project whose network they run under.
     // v199 adds owner_mode, pending_local_land, and project_network.recovery_network_json.
     // v200 adds provider_limit_sample, the usage-window time series.
+    // v201 and v202 are claimed by other open branches; this build has no step for them.
+    // v203 adds run.crash_recoveries for bounded detached run-host crash recovery.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(200);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200]);
+    expect(SCHEMA_VERSION).toBe(203);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {

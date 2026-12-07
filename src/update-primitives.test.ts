@@ -1,0 +1,42 @@
+/** The worker adoption record an update's health check reads: one aggregated record across every managed repo. */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { adoptionCoversRepos, readWorkerAdoptionMarker, recordWorkerAdoptionDone } from "./update-primitives.js";
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const scratch = () => { const dir = mkdtempSync(join(tmpdir(), "adoption-record-")); dirs.push(dir); return dir; };
+
+describe("worker adoption record (c4-adopt)", () => {
+  test("each repo adds its own entry; carried is their sum; nothing a repo wrote is lost", () => {
+    const dir = scratch();
+    recordWorkerAdoptionDone(dir, { version: "0.9.147", runner: "laptop", repo: "/code/a", carried: { adopted: 2, closedOut: 0, retired: 0 }, boot: "b1" }, new Date("2026-12-06T10:00:01Z"));
+    recordWorkerAdoptionDone(dir, { version: "0.9.147", runner: "laptop", repo: "/code/b", carried: { adopted: 1, closedOut: 1, retired: 1 }, boot: "b1" }, new Date("2026-12-06T10:00:02Z"));
+    const marker = readWorkerAdoptionMarker(dir)!;
+    expect(Object.keys(marker.repos).sort()).toEqual(["/code/a", "/code/b"]);
+    expect(marker.carried).toEqual({ adopted: 3, closedOut: 1, retired: 1 });
+    expect(marker.at).toBe("2026-12-06T10:00:02.000Z");
+  });
+
+  test("the health check passes only once every managed repo adopted after the old worker stopped", () => {
+    const dir = scratch();
+    const stopped = Date.parse("2026-12-06T10:00:00Z");
+    recordWorkerAdoptionDone(dir, { version: "0.9.147", runner: "laptop", repo: "/code/a", carried: { adopted: 1, closedOut: 0, retired: 0 }, boot: "b1" }, new Date("2026-12-06T10:00:01Z"));
+    expect(adoptionCoversRepos(readWorkerAdoptionMarker(dir)!, ["/code/a", "/code/b"], stopped)).toBe(false);
+    recordWorkerAdoptionDone(dir, { version: "0.9.147", runner: "laptop", repo: "/code/b", carried: { adopted: 0, closedOut: 0, retired: 0 }, boot: "b1" }, new Date("2026-12-06T10:00:03Z"));
+    expect(adoptionCoversRepos(readWorkerAdoptionMarker(dir)!, ["/code/a", "/code/b"], stopped)).toBe(true);
+    // Written at or before the stop (the old worker's): never counted.
+    expect(adoptionCoversRepos(readWorkerAdoptionMarker(dir)!, ["/code/a", "/code/b"], Date.parse("2026-12-06T10:00:02Z"))).toBe(false);
+  });
+
+  test("a new worker process starts the record afresh: an earlier worker's repos never count for it", () => {
+    const dir = scratch();
+    recordWorkerAdoptionDone(dir, { version: "0.9.146", runner: "laptop", repo: "/code/a", carried: { adopted: 5, closedOut: 0, retired: 0 }, boot: "old" }, new Date("2026-12-06T09:00:00Z"));
+    recordWorkerAdoptionDone(dir, { version: "0.9.147", runner: "laptop", repo: "/code/b", carried: { adopted: 1, closedOut: 0, retired: 0 }, boot: "new" }, new Date("2026-12-06T10:00:01Z"));
+    const marker = readWorkerAdoptionMarker(dir)!;
+    expect(Object.keys(marker.repos)).toEqual(["/code/b"]);
+    expect(marker.carried.adopted).toBe(1);
+  });
+});

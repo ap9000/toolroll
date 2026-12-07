@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
 import { openStore, type Database } from "./store.js";
-import { freezeUpdateGate, installUpdateGate, removeUpdateGate, UPDATE_PAUSED, updateAdmissionPaused } from "./update-gate.js";
+import { freezeUpdateGate, installUpdateGate, isSqliteBusy, removeUpdateGate, retrySqliteBusy, UPDATE_PAUSED, updateAdmissionPaused } from "./update-gate.js";
 
 describe("update-gate", () => {
   test("SQLite gate refuses racing admissions, lets an owned conversation finish, and freezes before swap", () => {
@@ -32,6 +32,50 @@ describe("update-gate", () => {
       expect(updateAdmissionPaused(db)).toBe(false);
     } finally {
       db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("transient SQLITE_BUSY during gate writes is retried with backoff instead of refused", () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-update-gate-busy-"));
+    const dbFile = join(dir, "orders.db");
+    openStore(dbFile).close();
+    const real = new DatabaseSync(dbFile) as unknown as Database;
+    const id = randomUUID();
+    let busyLeft = 2;
+    const busy = Object.assign(new Error("database is locked"), { errcode: 5 });
+    expect(isSqliteBusy(busy)).toBe(true);
+    const flaky = {
+      exec: (sql: string) => {
+        if (sql === "BEGIN IMMEDIATE" && busyLeft > 0) { busyLeft--; throw busy; }
+        return real.exec(sql);
+      },
+      prepare: (sql: string) => real.prepare(sql),
+      close: () => real.close(),
+    } as unknown as Database;
+    try {
+      installUpdateGate(flaky, id);
+      expect(busyLeft).toBe(0);
+      expect(updateAdmissionPaused(real)).toBe(true);
+      busyLeft = 2;
+      expect(freezeUpdateGate(flaky, id)).toBe(true);
+      expect(busyLeft).toBe(0);
+      busyLeft = 2;
+      removeUpdateGate(flaky, id);
+      expect(busyLeft).toBe(0);
+      expect(updateAdmissionPaused(real)).toBe(false);
+      // Direct retry helper backs off and succeeds once contention clears.
+      const waits: number[] = [];
+      let tries = 0;
+      const value = retrySqliteBusy(() => {
+        tries++;
+        if (tries < 3) throw busy;
+        return "ok";
+      }, { attempts: 4, baseMs: 10, sleepSync: ms => waits.push(ms) });
+      expect(value).toBe("ok");
+      expect(waits).toEqual([10, 20]);
+    } finally {
+      real.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

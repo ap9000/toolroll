@@ -207,7 +207,8 @@ import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
 import { TEAMS_MESSAGES_PATH } from "../teams.js";
 import { UNSENT_REPLY_MS, hashPairingCode,loadBotToken,mintPairingCode,PAIRING_TTL_MS,redactToken,saveBotToken,TOKEN_ENV } from "../telegram.js";
-import { abandonRuntimeUpdate,commandRuntime,consoleDriftWords,currentRuntime,launchRuntimeUpdate,markWhatsNewSeen,newerThan,prepareRuntimeUpdate,requestRuntimeUpdateCancel,runningWorkWords,runtimeUpdateStatus,runtimeUpdateTerminal,STEP_WORDS,UPDATE_STEPS,updateWaitingOf,type RuntimeUpdateJournal,type UpdateStep,type When } from "../toolroll-update.js";
+import { commandRuntime,consoleDriftWords,currentRuntime,launchRuntimeUpdate,markWhatsNewSeen,runtimeUpdateStatus,runtimeUpdateTerminal,STEP_WORDS,UPDATE_STEPS,updateWaitingOf,type RuntimeUpdateJournal,type UpdateStep,type When } from "../toolroll-update.js";
+import { cancelUpdate, DEFAULT_UPDATE_AT, requestUpdate } from "../update-actions.js";
 import { effectivePrimary,isMessagingChannel,loadPrimary,savePrimary } from "../webhooks.js";
 import type { EdgeContext } from './handler-context.js';
 import { chatReturnWithSaid,goOutside } from "./http.js";
@@ -645,19 +646,22 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const databaseFile = store.databaseFile();
     if (databaseFile === null) return refuse(response, who, 403, "An instance operator updates Toolroll.", "/settings");
     // A stalled update is released by the background pass, never by opening this page (docs/plans/get-side-effects.md).
-    const status = runtimeUpdateStatus(dirname(databaseFile));
-    if (url.searchParams.get("fragment") === "steps") return respond(response, 200, "text/html; charset=utf-8", status.journal ? updateStepsFragment(status.journal, status.running) : html`<div id="update-live" data-done="1"></div>`);
+    const status = runtimeUpdateStatus(dirname(databaseFile), clock());
+    const statusSummary = restartCarryWords(status.expectedRestartSeconds, status.carryingOver, status.journal?.phase === "complete");
+    if (url.searchParams.get("fragment") === "steps") return respond(response, 200, "text/html; charset=utf-8", status.journal ? updateStepsFragment(status.journal, status.running, statusSummary) : html`<div id="update-live" data-done="1"></div>`);
+    const current = options.updates?.current ?? PACKAGE_VERSION;
     const active = status.journal !== null && !runtimeUpdateTerminal(status.journal.phase);
-    const journal = status.journal === null ? null : { phase: status.journal.phase, targetVersion: status.journal.to.version, startedAt: status.journal.at ?? "",
-      steps: status.journal.steps.map(s => ({ name: s.phase, state: "done" as const, detail: s.at })), error: status.journal.error ?? status.journal.detail ?? null };
+    const journal = status.journal === null ? null : buildUpdateJournalView(status.journal, status.expectedRestartSeconds, status.carryingOver);
     if (url.searchParams.get("format") === "status") {
       return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({
         done: !active,
         running: status.running,
+        version: current,
         journal,
+        expectedRestartSeconds: status.expectedRestartSeconds,
+        carryingOver: status.carryingOver,
       }));
     }
-    const current = options.updates?.current ?? PACKAGE_VERSION;
     const checksOff = updateChecksOff(process.env, options.configDir ?? dirname(databaseFile)).off;
     const known = lastChecks.known<{ version: string } | { problem: string }>("release")?.value ?? null;
     const method = options.updates?.method ?? installMethod();
@@ -681,6 +685,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         drift: driftStr === null ? null : { installed: newerVersion ?? current, running: current, message: driftStr },
         active,
         waiting: waiting === null ? null : { words: waiting.words, short: waiting.short },
+        expectedRestartSeconds: status.expectedRestartSeconds,
+        carryingOver: status.carryingOver,
       },
       said: url.searchParams.get("said"),
       problem: url.searchParams.get("problem"),
@@ -1421,30 +1427,19 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const stateDir = dirname(databaseFile);
     const back = sayTo(response, "/settings/updates");
     if (op === "seen") { markWhatsNewSeen(stateDir); return redirect(response, "/settings/updates"); }
-    if (op === "cancel") return back("said", requestRuntimeUpdateCancel(stateDir));
+    // The same acts as POST /engine/update and its /cancel (update-actions.ts): one refusal, one result, everywhere.
+    if (op === "cancel") { const cancelled = cancelUpdate({ stateDir, now: clock() }); return back(cancelled.ok ? "said" : "problem", cancelled.message); }
     if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to update.");
     const version = body.get("version") ?? "";
     const when: When | null = ({ now: "now", "when-idle": "when-idle", tonight: "at" } as Record<string, When>)[body.get("when") ?? ""] ?? null;
     if (!/^\d+\.\d+\.\d+$/.test(version) || when === null) return back("problem", "Choose when to update.");
     const current = options.updates?.current ?? PACKAGE_VERSION;
-    if (!newerThan(version, current)) return back("problem", `Toolroll ${version} is not newer than ${current}. To go back, run toolroll update --rollback.`);
-    const method = options.updates?.method ?? installMethod();
-    if (method.kind === "npx" || method.kind === "source" || method.kind === "desktop") return back("problem", method.kind === "npx" ? "npx runs the latest release each time; there is nothing to update." : method.kind === "desktop" ? "Update it from the Toolroll app." : "This runs from a source checkout. Update it with git.");
-    const before = runtimeUpdateStatus(stateDir).journal;
-    if (before !== null && !runtimeUpdateTerminal(before.phase)) return back("problem", "An update is already under way.");
-    if (when === "now") {
-      const running = runningWorkWords(store.raw() as unknown as Parameters<typeof runningWorkWords>[0]);
-      if (running !== null) return back("problem", `Work is running: ${running}. Choose When idle to update once it finishes.`);
-    }
-    const prepared = prepareRuntimeUpdate({ stateDir, databaseFile, current: { version: current, dist: options.updates?.dist ?? currentRuntime(current).dist }, actor: who.name, version, when, at: "03:00" }, clock());
-    if ("refused" in prepared) return back("problem", prepared.refused);
-    try { await (options.updates?.launch ?? launchRuntimeUpdate)({ databaseFile, id: prepared.id }); }
-    catch (error) {
-      abandonRuntimeUpdate(stateDir, prepared.id, `The update could not start: ${(error as Error).message}`, clock());
-      return back("problem", `The update could not start: ${(error as Error).message}`);
-    }
+    const started = await requestUpdate({
+      stateDir, databaseFile, current: { version: current, dist: options.updates?.dist ?? currentRuntime(current).dist },
+      method: options.updates?.method ?? installMethod(), actor: who.name, now: clock(), launch: options.updates?.launch ?? launchRuntimeUpdate,
+    }, { when, at: when === "at" ? DEFAULT_UPDATE_AT : null, version });
     // The job records its first step within moments; show it rather than the old page.
-    return back("said", when === "at" ? `Update to ${version} scheduled for 03:00.` : `Updating to ${version}.`);
+    return back(started.ok ? "said" : "problem", started.message);
   };
   // v105: change how long each kind of data is kept. A step-up; the ledger keeps before → after for each kind.
   async function retentionSave(ctx: HandlerContext): Promise<void> {
@@ -5400,7 +5395,58 @@ export function buildSkillLibraryViewData(libView: SkillLibraryView, repo: strin
   };
 }
 
-function updateStepsFragment(j: RuntimeUpdateJournal, running: boolean): Html {
+function restartCarryWords(expectedRestartSeconds: number, carryingOver: number, completed: boolean): string {
+  const restart = `Expected restart: about ${expectedRestartSeconds}s`;
+  if (carryingOver <= 0) return `${restart}.`;
+  return `${restart} · ${carryingOver} running ${carryingOver === 1 ? "agent" : "agents"} ${completed ? "carried over" : "will carry over"}.`;
+}
+
+function buildUpdateJournalView(j: RuntimeUpdateJournal, expectedRestartSeconds: number, carryingOver: number): {
+  phase: string;
+  targetVersion: string;
+  startedAt: string;
+  steps: { name: string; state: "done" | "now" | "failed" | "waiting"; detail: string | null }[];
+  error: string | null;
+  detail: string | null;
+  when: string;
+  cancellable: boolean;
+  expectedRestartSeconds: number;
+  carryingOver: number;
+} {
+  const finished = runtimeUpdateTerminal(j.phase);
+  const failed = ["restored", "refused", "needs-attention", "rolling-back"].includes(j.phase);
+  const cancellable = ["scheduled", "verifying"].includes(j.phase);
+  const last = UPDATE_STEPS.indexOf([...j.steps].reverse().find(s => (UPDATE_STEPS as readonly string[]).includes(s.phase))?.phase as UpdateStep);
+  const steps = UPDATE_STEPS.map((step: UpdateStep, i) => {
+    const state: "done" | "now" | "failed" | "waiting" =
+      j.phase === "complete" || i < last ? "done"
+        : i > last ? "waiting"
+          : failed ? "failed"
+            : finished ? "waiting"
+              : "now";
+    const name = STEP_WORDS[step];
+    const detail = state === "now" && j.detail
+      ? j.detail
+      : state === "failed" && j.phase === "rolling-back"
+        ? (j.detail || null)
+        : null;
+    return { name, state, detail };
+  });
+  return {
+    phase: j.phase,
+    targetVersion: j.to.version,
+    startedAt: j.at ?? j.startedAt,
+    steps,
+    error: failed ? (j.error ?? j.detail ?? null) : null,
+    detail: j.detail || null,
+    when: j.when,
+    cancellable,
+    expectedRestartSeconds,
+    carryingOver,
+  };
+}
+
+function updateStepsFragment(j: RuntimeUpdateJournal, running: boolean, summary: string | null = null): Html {
   const finished = runtimeUpdateTerminal(j.phase);
   const failed = ["restored", "refused", "needs-attention", "rolling-back"].includes(j.phase);
   const last = UPDATE_STEPS.indexOf([...j.steps].reverse().find(s => (UPDATE_STEPS as readonly string[]).includes(s.phase))?.phase as UpdateStep);
@@ -5408,8 +5454,7 @@ function updateStepsFragment(j: RuntimeUpdateJournal, running: boolean): Html {
   const chipTone = { done: "done", now: "live", failed: "failed", waiting: "" } as const;
   const items = UPDATE_STEPS.map((step: UpdateStep, i) => {
     const state = j.phase === "complete" || i < last ? "done" : i > last ? "waiting" : failed ? "failed" : finished ? "waiting" : "now";
-    const detail = state === "now" && step === "draining" && j.waiting ? html`${j.waiting.on}.${j.waiting.action ? html` To have Toolroll check again, run <code class="k-mono">${j.waiting.action}</code>.` : ""}`
-      : (state === "now" && step === "draining") || (state === "failed" && j.phase === "rolling-back") ? html`${j.detail}` : "";
+    const detail = (state === "now" && j.detail) || (state === "failed" && j.phase === "rolling-back") ? html`${j.detail}` : "";
     const chip = html`<span class="k-chip"${chipTone[state] ? html` data-tone="${chipTone[state]}"` : ""}>${chipWords[state]}</span>`;
     return html`<div class="k-srow" data-step="${step}" data-state="${state}"><div class="k-srow-l"><div class="k-srow-t">${STEP_WORDS[step]}</div>${detail === "" ? "" : html`<div class="k-srow-sub">${detail}</div>`}</div><div class="k-srow-r">${chip}</div></div>`;
   });
@@ -5419,6 +5464,6 @@ function updateStepsFragment(j: RuntimeUpdateJournal, running: boolean): Html {
     : j.phase === "rolling-back" ? `Restoring ${j.from.version}`
     : j.kind === "rollback" ? `Rolling back to ${j.to.version}` : `Updating to ${j.to.version}`;
   const stalled = !running && !finished ? html`<div class="k-notice" role="status">The updater stopped. Run <code class="k-mono">toolroll update --resume</code> to continue it.</div>` : "";
-  return html`<div id="update-live" data-phase="${j.phase}" data-done="${finished ? 1 : 0}"><p><b>${title}</b></p>${
-    j.phase === "scheduled" ? html`<p class="k-note">Running work finishes first. You can close this page.</p>` : html`<div aria-label="Update steps">${joinHtml(items)}</div>`}${stalled}</div>`;
+  return html`<div id="update-live" data-phase="${j.phase}" data-done="${finished ? 1 : 0}"><p><b>${title}</b></p>${summary ? html`<p class="k-note">${summary}</p>` : ""}${
+    j.phase === "scheduled" ? html`<p class="k-note">You can close this page.</p>` : html`<div aria-label="Update steps">${joinHtml(items)}</div>`}${stalled}</div>`;
 }

@@ -8,17 +8,17 @@ import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIR
 import type { Database } from "./store.js";
 
 /**
- * Schema v200: the baseline database shape for a new installation — every live
+ * Schema v203: the baseline database shape for a new installation — every live
  * table, index, and trigger (374 user tables) plus deterministic singleton seed
  * rows. Databases at v190..v196 upgrade in place; older databases (< v190) are
  * refused before any DDL (update through v0.9.131 first). The provider CHECKs
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 200;
+export const BASELINE_SCHEMA_VERSION = 203;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "8f5b74a49688157fcbaab7054417d9a28075388c6bc719e53f218a83f3799838";
+export const BASELINE_SHAPE_SHA256 = "953ae2b2e3ba201b2cf0aaee7e33c96ca0954ace0163e9a549e1b6269b1bba56";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -723,7 +723,7 @@ CREATE TABLE capability (
   -- The fallback-chain and credential stamps (v30), inline since v34 —
   -- the same columns ALTER appended on older files; the v34 rebuild
   -- recognizes both placements as one shape.
-  chain_cycle INTEGER, chain_index INTEGER, entry_digest TEXT, auth_mode TEXT, terminal_class TEXT, quality_mode TEXT NOT NULL DEFAULT 'default' CHECK (quality_mode IN ('default','strict')), plan_revision INTEGER REFERENCES plan_revision(id), authority_digest TEXT, watch_incarnation TEXT, review_attempt INTEGER, agent_reported_usage_json TEXT, acp_billing_json TEXT, agent_turns INTEGER CHECK (agent_turns IS NULL OR agent_turns >= 0), sandbox_access TEXT, sandbox_network TEXT, planning_generation INTEGER NOT NULL DEFAULT 0, steer_opened_at TEXT, steer_closed_at TEXT, live_input_opened_at TEXT, live_input_closed_at TEXT, live_pause_limit_ms INTEGER, attempt_key TEXT, model_reported TEXT, billing_basis TEXT CHECK (billing_basis IS NULL OR billing_basis IN ('evidence','default')), cost_unknown INTEGER NOT NULL DEFAULT 0 CHECK (cost_unknown IN (0, 1)), exec_class TEXT CHECK (exec_class IS NULL OR exec_class IN ('model','infrastructure')), agent_said_json TEXT CHECK (agent_said_json IS NULL OR length(agent_said_json) BETWEEN 2 AND 4096), plan_problems_json TEXT CHECK (plan_problems_json IS NULL OR length(plan_problems_json) BETWEEN 2 AND 4096),
+  chain_cycle INTEGER, chain_index INTEGER, entry_digest TEXT, auth_mode TEXT, terminal_class TEXT, quality_mode TEXT NOT NULL DEFAULT 'default' CHECK (quality_mode IN ('default','strict')), plan_revision INTEGER REFERENCES plan_revision(id), authority_digest TEXT, watch_incarnation TEXT, review_attempt INTEGER, agent_reported_usage_json TEXT, acp_billing_json TEXT, agent_turns INTEGER CHECK (agent_turns IS NULL OR agent_turns >= 0), sandbox_access TEXT, sandbox_network TEXT, planning_generation INTEGER NOT NULL DEFAULT 0, steer_opened_at TEXT, steer_closed_at TEXT, live_input_opened_at TEXT, live_input_closed_at TEXT, live_pause_limit_ms INTEGER, attempt_key TEXT, model_reported TEXT, billing_basis TEXT CHECK (billing_basis IS NULL OR billing_basis IN ('evidence','default')), cost_unknown INTEGER NOT NULL DEFAULT 0 CHECK (cost_unknown IN (0, 1)), exec_class TEXT CHECK (exec_class IS NULL OR exec_class IN ('model','infrastructure')), agent_said_json TEXT CHECK (agent_said_json IS NULL OR length(agent_said_json) BETWEEN 2 AND 4096), plan_problems_json TEXT CHECK (plan_problems_json IS NULL OR length(plan_problems_json) BETWEEN 2 AND 4096), crash_recoveries INTEGER NOT NULL DEFAULT 0 CHECK (crash_recoveries >= 0),
   -- v29 (the reviewer role): artifact-only runs carry NO workspace,
   -- honestly — every other role requires both (exclusive, no sentinels).
   CHECK ((role = 'reviewer' AND branch IS NULL AND worktree IS NULL)

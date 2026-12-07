@@ -332,8 +332,9 @@ async function stage({ candidateDist, stateDir, databaseFile, from, version, tar
   const at = NOW().toISOString();
   j.steps.push({ phase: "verifying", at });
   j.phase = "verifying"; j.detail = "The packed candidate is staged.";
-  j.steps.push({ phase: "draining", at });
-  j.phase = "draining"; j.updatedAt = at;
+  // Quick update has no drain: a verified, staged download waits for idle (resumed past verifying, the runtime kept).
+  j.steps.push({ phase: "waiting-for-idle", at });
+  j.phase = "waiting-for-idle"; j.updatedAt = at;
   durableJson(join(j.stageDir, "update.json"), j);
   durableJson(join(stateDir, "toolroll-update.json"), j);
   return { id: j.id, to: j.to.dist };

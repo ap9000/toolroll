@@ -29,6 +29,12 @@ import { homedir } from "node:os";
 import type { IncomingMessage } from "node:http";
 import { randomBytes } from "node:crypto";
 import { boardRunOf } from "../agent-board.js";
+import { checkUpdateResponse, updateRequestSchema, type UpdateActed, type UpdateStatusRead } from "../contracts/engine-api.js";
+import { cancelUpdate, checkForUpdate, requestUpdate, rollbackUpdate, type UpdateActDeps, type UpdateActResult } from "../update-actions.js";
+import { updateStatus } from "../update-status.js";
+import { currentRuntime, launchRuntimeUpdate } from "../toolroll-update.js";
+import { installMethod } from "../install-method.js";
+import { PACKAGE_VERSION } from "../version.js";
 import { checkEngineResponse, DIFF_CONTEXT_MAX, ENGINE_API_VERSION, ENGINE_RESPONSES, engineContractDigest, linkRedemptionRequestSchema, type EngineResponseName, type LinkRedemption, type LiveSessionWindow, type LiveThreads } from "../contracts/engine-api.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { realpathSync } from "node:fs";
@@ -1021,6 +1027,10 @@ export function createEngineHandlers(runtime: ServerRuntime) {
         "agents.live.thread.answer": threadAnswer, "agents.live.thread.start": threadStart, "agents.live.thread.turn": threadTurn, "agents.live.thread.stop": threadClose("stop"), "agents.live.thread.end": threadClose("end"), "agents.live.thread.ship": threadShip, "agents.live.thread.ship-cancel": threadShipCancel, "agents.live.thread.ship-send-back": threadShipSendBack, "agents.live.thread.save": threadSave }),
       ...handlersOf("tasks", { "task.steps": taskSteps, "task.approval": taskApproval, "task.diff": taskDiff, "task.result": taskResult }),
       ...handlersOf("people", {}, { "edge.login-link-json": redeemLink }),
+      ...handlersOf("settings", createUpdateEngineHandlers({
+        store, clock, checkRelease: runtime.checkRelease, options: runtime.options,
+        authenticate: (who, password) => password !== "" && runtime.authenticateApprover(who, password).ok,
+      })),
     ],
   };
 }
@@ -1074,4 +1084,99 @@ export function approvalTermsOf(summary: ApprovalSummary, contract: PlanContract
     terms.push({ label: "Sent back", words: revision.comments.map(one => `${one.path === null ? "" : `${one.path}${one.line === null ? "" : `:${one.line}`} — `}${said(one)} (${one.author})`).join("\n") });
   }
   return terms;
+}
+
+// ---- Toolroll's own update: GET/POST /engine/update, /cancel, /rollback, /check (docs/update-experience.md A) -------
+
+/** What the update routes need from the console: its store (operators, the database), the updates seams and the release
+ * check. Tests pass a scratch install. */
+export type UpdateEngineRuntime = Pick<ServerRuntime, "store" | "clock" | "checkRelease"> & {
+  options: { updates?: ServerRuntime["options"]["updates"] };
+  /** A password typed now (scope.ts authenticateApprover): POST /engine/update and /rollback are step-ups. */
+  authenticate: (who: Who, password: string) => boolean;
+};
+
+const UPDATE_GUARD_FIELDS: ReadonlySet<string> = new Set(CONSOLE_FORMS.mutationGuard.fields);
+
+/** The update routes' handlers by route id: the same acts (update-actions.ts) and status (update-status.ts) as
+ * Settings → Updates and `toolroll update --status --json`. An instance operator's only. */
+export function createUpdateEngineHandlers(runtime: UpdateEngineRuntime) {
+  const { store, clock } = runtime;
+  const stateDirOf = (): { stateDir: string; databaseFile: string } | null => {
+    const databaseFile = store.databaseFile();
+    return databaseFile === null || databaseFile === "" || databaseFile === ":memory:" ? null : { stateDir: dirname(databaseFile), databaseFile };
+  };
+  const current = (): string => runtime.options.updates?.current ?? PACKAGE_VERSION;
+  const statusNow = (stateDir: string): UpdateStatusRead => updateStatus({ stateDir, current: current(), now: clock() });
+  const operatorOf = (ctx: HandlerContext): boolean => store.isInstanceOperator(ctx.who.name);
+  const acted = (response: JsonResponse, stateDir: string, result: UpdateActResult | { ok: false; error: "password"; message: string }): void => {
+    const status = result.ok ? 200 : result.error === "password" ? 403 : result.error === "busy" || result.error === "past-switch" ? 409 : result.error === "launch" ? 500 : 400;
+    const payload: UpdateActed = { version: ENGINE_API_VERSION, ok: result.ok, error: result.ok ? null : result.error, message: result.message, status: statusNow(stateDir) };
+    json(response, status, checkUpdateResponse("updateActed", payload));
+  };
+  const depsOf = (ctx: HandlerContext, at: { stateDir: string; databaseFile: string }): UpdateActDeps => {
+    const version = current();
+    return {
+      ...at, current: { version, dist: runtime.options.updates?.dist ?? currentRuntime(version).dist },
+      method: runtime.options.updates?.method ?? installMethod(), actor: ctx.who.name, now: clock(),
+      launch: runtime.options.updates?.launch ?? launchRuntimeUpdate,
+    };
+  };
+
+  /** GET /engine/update: the status payload, no query. */
+  async function updateRead(ctx: HandlerContext): Promise<void> {
+    const { url, response } = ctx;
+    if ([...url.searchParams.keys()].length > 0) return refusal(response, 400, "request");
+    const at = stateDirOf();
+    if (at === null || !operatorOf(ctx)) return refusal(response, 403, "operator");
+    json(response, 200, checkUpdateResponse("updateStatus", statusNow(at.stateDir)));
+  }
+  /** POST /engine/update: start (when, at, version) or escalate a waiting update to now. A step-up, except escalating an
+   * update an operator already approved. */
+  async function updateStart(ctx: HandlerContext): Promise<void> {
+    const { response, posted } = ctx;
+    const at = stateDirOf();
+    if (at === null || !operatorOf(ctx)) return refusal(response, 403, "operator");
+    // The console's mutation guard fields (csrf, token…) ride with every post; the body schema is the request's own.
+    const sent = Object.fromEntries([...posted.entries()].filter(([key]) => !UPDATE_GUARD_FIELDS.has(key)).map(([key, value]) => [key, key === "escalate" ? value === "true" || value === "1" ? true : value : value]));
+    const body = updateRequestSchema.safeParse(sent);
+    if (!body.success) return acted(response, at.stateDir, { ok: false, error: "request", message: "Choose when to update: now, when idle, or at a time like 03:00.", id: null });
+    if (body.data.escalate !== true && !runtime.authenticate(ctx.who, body.data.password ?? "")) return acted(response, at.stateDir, { ok: false, error: "password", message: "Enter your Toolroll password to update." });
+    return acted(response, at.stateDir, await requestUpdate(depsOf(ctx, at), { when: body.data.when ?? "now", at: body.data.at ?? null, version: body.data.version ?? null, escalate: body.data.escalate === true }));
+  }
+  /** POST /engine/update/cancel: cancel before the switch. */
+  async function updateCancel(ctx: HandlerContext): Promise<void> {
+    const at = stateDirOf();
+    if (at === null || !operatorOf(ctx)) return refusal(ctx.response, 403, "operator");
+    return acted(ctx.response, at.stateDir, cancelUpdate({ stateDir: at.stateDir, now: clock() }));
+  }
+  /** POST /engine/update/rollback: back to the previous version and its backup. A step-up. */
+  async function updateRollback(ctx: HandlerContext): Promise<void> {
+    const at = stateDirOf();
+    if (at === null || !operatorOf(ctx)) return refusal(ctx.response, 403, "operator");
+    if (!runtime.authenticate(ctx.who, ctx.posted.get("password") ?? "")) return acted(ctx.response, at.stateDir, { ok: false, error: "password", message: "Enter your Toolroll password to roll back." });
+    return acted(ctx.response, at.stateDir, await rollbackUpdate(depsOf(ctx, at)));
+  }
+  /** POST /engine/update/check: ask the release server now; never downloads. */
+  async function updateCheck(ctx: HandlerContext): Promise<void> {
+    const at = stateDirOf();
+    if (at === null || !operatorOf(ctx)) return refusal(ctx.response, 403, "operator");
+    const checked = await checkForUpdate(current(), async () => {
+      const found = await runtime.checkRelease();
+      return "version" in found ? { version: found.version, notes: "", url: `https://github.com/ap9000/toolroll/releases/tag/v${found.version}`, security: false } : null;
+    });
+    return acted(ctx.response, at.stateDir, checked);
+  }
+  return { "engine.update": updateRead, "engine.update.start": updateStart, "engine.update.cancel": updateCancel, "engine.update.rollback": updateRollback, "engine.update.check": updateCheck } as const;
+}
+
+/** The SSE `update.changed` event for a status (sent when the status's state, step, waiting-on or carry-over changes). */
+export function updateChangedEvent(status: UpdateStatusRead): string {
+  const payload = checkUpdateResponse("updateChanged", { event: "update.changed" as const, status });
+  return `event: update.changed\ndata: ${JSON.stringify(payload)}\n\n`;
+}
+
+/** What makes an update.changed worth sending: the parts a person sees change (never the clock alone). */
+export function updateChangeKey(status: UpdateStatusRead): string {
+  return JSON.stringify([status.state, status.id, status.to, status.primary, status.secondary, status.steps.map(one => one.status), status.waitingOn, status.carryingOver, status.cancellable, status.canEscalateNow]);
 }

@@ -93,6 +93,7 @@ describe("the laptop login item", () => {
       Restart=always
       RestartSec=15
       TimeoutStopSec=60
+      KillMode=process
 
       StandardOutput=append:/home/alex/.config/toolroll/logs/toolroll-up.log
       StandardError=append:/home/alex/.config/toolroll/logs/toolroll-up.log

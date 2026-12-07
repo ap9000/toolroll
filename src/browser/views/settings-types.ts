@@ -334,6 +334,11 @@ export type UpdateJournalData = {
   startedAt: string;
   steps: ReadonlyArray<{ name: string; state: string; detail: string | null }>;
   error: string | null;
+  detail?: string | null;
+  when?: string;
+  cancellable?: boolean;
+  expectedRestartSeconds?: number;
+  carryingOver?: number;
 };
 
 export type KnowledgeViewData = {
@@ -838,6 +843,8 @@ export type SettingsBrowserView =
         drift: { installed: string; running: string; message?: string } | null;
         active: boolean;
         waiting?: { words: string; short: string } | null;
+        expectedRestartSeconds?: number;
+        carryingOver?: number;
       };
       said: string | null;
       problem: string | null;

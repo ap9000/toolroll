@@ -591,6 +591,14 @@ get("pages", "engine.chat", "/engine/chat", { project: "conversation", limited: 
 post("pages", "engine.agents-check", "/engine/agents/check", { limited: "unscoped", callers: ["cookie"], ...free });
 // Check agent (plan-v2 §Slice B #2 & #8): request ACP conformance check and optional subscription/metered billing from console.
 post("pages", "engine.agents-attest", "/engine/agents/attest", { limited: "unscoped", callers: ["cookie"], scope: "step-up", ...operator("An instance operator runs Check agent.", "/agents") });
+// Toolroll's own update (docs/update-experience.md section A): one status and the acts every surface uses. An instance
+// operator's only; starting and rolling back re-prove the password in the handler (update-actions.ts does the act).
+const UPDATE_ROUTE = { callers: ["cookie", "bearer"] as Caller[], project: "none", limited: "deny", ...free, ...anyOperator("An instance operator updates Toolroll.", "/settings/updates") } as const;
+get("settings", "engine.update", "/engine/update", UPDATE_ROUTE);
+post("settings", "engine.update.start", "/engine/update", { ...UPDATE_ROUTE, jsonBody: true });
+post("settings", "engine.update.cancel", "/engine/update/cancel", { ...UPDATE_ROUTE, jsonBody: true });
+post("settings", "engine.update.rollback", "/engine/update/rollback", { ...UPDATE_ROUTE, jsonBody: true });
+post("settings", "engine.update.check", "/engine/update/check", { ...UPDATE_ROUTE, jsonBody: true });
 get("pages", "search", "/search", { limited: "collection", ...free });
 // Retired pages (docs/plans/plain-toolroll.md P1.4): permanent redirects to Home and Tasks, admitted as their target is.
 const RETIRED = { limited: "collection", ...free, retired: true } as const;

@@ -18,8 +18,8 @@
  * real mail server (the email inbox check is skipped without it); python3
  * for the Python script. Spends a few subscription turns and real builds.
  */
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -51,6 +51,7 @@ const GROUPS = {
   "direct-chat": { journeys: 1, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
+  update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
 };
 const group = option("--group", null);
 if (flag("--groups")) {
@@ -769,6 +770,8 @@ async function builtAndChecked(id, timeoutMs = 600_000, after = 0) {
     throw new Error(`${id}'s build ended ${run.outcome}: ${all.map(one => `run ${one.id} ${one.outcome ?? "running"}${one.reason ? ` (${one.reason})` : ""}`).join(", ")}`);
   }
   await until(`${id} to be done`, async () => taskState(id) === "done", { timeoutMs: 180_000, everyMs: 3000 });
+  // The automatic review settles after the task is done; a page opened before it carries no decision yet.
+  await until(`${id}'s review to settle`, async () => rows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500 });
   return run;
 }
 
@@ -1030,7 +1033,7 @@ await journey("builds", REAL_MODEL, "A build stops to ask a question the plan le
 await journey("stop", SCRIPTED, "Stop a build while it runs, then resume it with your password; it finishes", [], async () => {
   const id = "divide";
   // The first build runs until it is stopped; the resumed one finishes.
-  script(
+  const [slowRule] = script(
     { role: "builder", when: [/divide/], times: 1, answer: { delayMs: 15 * 60_000 } },
     { role: "builder", when: [/divide/], answer: { files: {
       "src/math.js": "export const add = (a, b) => a + b;\nexport const divide = (a, b) => { if (b === 0) throw new Error('division by zero'); return a / b; };\n",
@@ -1048,6 +1051,9 @@ await journey("stop", SCRIPTED, "Stop a build while it runs, then resume it with
     const one = latestBuild(id);
     return one && !one.finished_at && rows(`SELECT provider_started_at FROM run WHERE id = ${one.id}`)[0]?.provider_started_at ? one : null;
   }, { timeoutMs: 180_000, everyMs: 250 });
+  // ...and has taken its first (slow) answer: the start is stamped just before the spawn, and an agent stopped before
+  // it claims that answer would leave it for the resumed build. Bounded: a claim kept in a spool is not looked for.
+  if (slowRule !== undefined) await until("the build's agent to take its first answer", async () => existsSync(join(w.root, "provider", "used", `${slowRule}-0`)), { timeoutMs: 15_000, everyMs: 200 }).catch(() => undefined);
   // A task with a running build opens in place from the Tasks list: the app runs that page's live progress itself
   // (docs/plans/task-page-in-app.md), so no page loads, and Stop is there as on a loaded page.
   await page.goto(`${base}/?view=all`);
@@ -3474,6 +3480,7 @@ async function laptopReady(id, after = 0) {
   const run = await until(`${id} to be built`, async () => { const one = laptopBuild(id); return one?.finished_at && one.id > after ? one : null; }, { timeoutMs: 300_000, everyMs: 1000, seen: () => JSON.stringify(laptopBuild(id)) });
   if (run.outcome !== "built") throw new Error(`${id}'s build ended ${run.outcome} (${run.reason})`);
   await until(`${id} to be Ready`, async () => laptopTask(id)?.state === "done", { timeoutMs: 120_000, everyMs: 500, seen: () => JSON.stringify(laptopTask(id)) });
+  await until(`${id}'s review to settle`, async () => laptopRows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500 });
   return run;
 }
 /** Approve a laptop task's plan on its page as the local owner: no password field, no password dialog. */
@@ -3964,6 +3971,647 @@ async function pickerShots(on, name, { at = on.locator("[data-direct-chat-harnes
   await on.emulateMedia({ colorScheme: "light" });
   await on.setViewportSize({ width: 1440, height: 900 });
 }
+
+// ------------------------------------------------------------------ live-adoption update (c6-update-journey)
+
+await journey("update", SCRIPTED, "Update with live run adoption: updates a scratch install while two builds run, keeps the same agent PIDs running across the restart with the CLI and API in agreement, reconnects the console, then restores the previous version when the next one fails its health check", [], async () => {
+  const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+  const distDir = dirname(w.bin);
+  const { openStore } = await import(pathToFileURL(join(distDir, "store.js")).href);
+  const { createDecisionServer } = await import(pathToFileURL(join(distDir, "serve.js")).href);
+  const { resumeRuntimeUpdate, runtimeVersionAt, serviceTreePids, descendantsOf, workerAdoptedIfApplicable, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW } = await import(pathToFileURL(join(distDir, "toolroll-update.js")).href);
+  const { requestUpdate } = await import(pathToFileURL(join(distDir, "update-actions.js")).href);
+  const { createUpdateEngineHandlers } = await import(pathToFileURL(join(distDir, "server", "engine-api.js")).href);
+  // The production process-tree walk (pgrep -P), unmocked: what launchd's and systemd's servicePids run.
+  const supervise = async (file, args) => {
+    const ran = spawnSync(file, args, { encoding: "utf8", timeout: 10_000 });
+    return { code: ran.status, stdout: ran.stdout ?? "" };
+  };
+  const { listRunHostRecords, readRunHostRecord } = await import(pathToFileURL(join(distDir, "run-host.js")).href);
+  const { realProcessProbe } = await import(pathToFileURL(join(distDir, "runner-process.js")).href);
+  const { updateAdmissionPaused } = await import(pathToFileURL(join(distDir, "update-gate.js")).href);
+  const { REGISTRY } = await import(pathToFileURL(join(distDir, "releases.js")).href);
+  const { saveProjectConcurrency } = await import(pathToFileURL(join(distDir, "project-concurrency.js")).href);
+
+  const VERSION_A = "0.9.140";
+  const VERSION_B = "0.9.999";
+  const PASSWORD = "quick-update-pass-1";
+  const root = realpathSync(makeTempRoot("tr-qu-", { keep: flag("--keep") }));
+  ownRoot(root);
+  const home = join(root, "home"), shop = join(root, "shop"), stateDir = join(root, "state"), pool = join(root, "worktrees"), evidenceDir = join(root, "evidence"), bin = join(root, "bin");
+  for (const dir of [home, shop, stateDir, pool, evidenceDir, bin]) mkdirSync(dir, { recursive: true });
+  const dbFile = join(stateDir, "orders.db");
+
+  // Stage a runnable Toolroll runtime copy whose PACKAGE_VERSION reports `ver` while reusing the built dist/.
+  const repoRoot = dirname(distDir);
+  const stageRuntime = (targetRoot, ver, notes = []) => {
+    const pkgDir = join(targetRoot, "node_modules", "toolroll");
+    const targetDist = join(pkgDir, "dist");
+    mkdirSync(targetDist, { recursive: true });
+    symlinkSync(join(repoRoot, "node_modules"), join(targetRoot, "node_modules", ".linked-deps"));
+    for (const entry of readdirSync(join(repoRoot, "node_modules"))) {
+      if (entry === "toolroll") continue;
+      const dest = join(targetRoot, "node_modules", entry);
+      if (!existsSync(dest)) symlinkSync(join(repoRoot, "node_modules", entry), dest);
+    }
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: "toolroll", version: ver, type: "module", bin: { toolroll: "./dist/bin.js" } }, null, 2));
+    writeFileSync(join(pkgDir, "CHANGELOG.md"), `# Changelog\n\n## ${ver} — 2026-12-06\n\n${notes.map(n => `- **${n}.** Details.`).join("\n\n")}\n`);
+    cpSync(distDir, targetDist, { recursive: true });
+    writeFileSync(join(targetDist, "version.js"), `export const PACKAGE_VERSION = ${JSON.stringify(ver)};\n`);
+    writeFileSync(join(targetDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }, null, 2) + "\n");
+    chmodSync(join(targetDist, "bin.js"), 0o755);
+    return targetDist;
+  };
+
+  const runtimeARoot = join(root, "runtime-a");
+  const distA = stageRuntime(runtimeARoot, VERSION_A);
+  const toolrollLink = join(bin, "toolroll");
+  symlinkSync(join(distA, "bin.js"), toolrollLink);
+  const unitPath = join(root, "com.toolroll.browser.plist");
+  writeFileSync(unitPath, `<plist><string>${distA}/controller-service.js</string><string>${distA}/bin.js</string></plist>`);
+
+  // Isolated environment: never touches the user's real HOME, PATH or credentials.
+  const computer = isolatedEnvironment({ root });
+  const env = { ...computer.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), TOOLROLL_NO_PLAN_PROBE: "1", STANDING_ORDERS_NO_PLAN_PROBE: "1", TOOLROLL_NO_UPDATE_CHECK: "1", NODE_OPTIONS: "" };
+
+  // Scripted Claude CLI stand-in:
+  // Emits stream-json init, writes partial work file src/<name>.js, records its OS PID, and waits in the SAME
+  // process for releaseFlag (created after the update completes and the new worker adopts the run host).
+  // Then writes test/<name>.test.js + valid handoff and exits 0 — proving the exact same build process survived.
+  const claudeLog = join(root, "claude-calls.jsonl");
+  // One release flag per build (alpha, beta: the main case; gamma, delta: the rollback sub-case).
+  const releaseFlagOf = name => join(root, `release-${name}.flag`);
+  // Also into the build's own checkout (git-ignored): on Linux the fence's private /tmp hides the shared flag.
+  const releaseBuild = name => {
+    writeFileSync(releaseFlagOf(name), "go\n");
+    try {
+      for (const one of queryScratch(`SELECT r.worktree FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE tr.external_id = 'build-${name}' AND r.role = 'builder' AND r.outcome IS NULL AND r.worktree IS NOT NULL`)) {
+        writeFileSync(join(String(one.worktree), ".journey-release.flag"), "go\n");
+      }
+    } catch { /* no database yet */ }
+  };
+  writeFileSync(join(bin, "claude"), `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+// Which process this is, across pid namespaces (on Linux the fence gives the agent its own, where it is pid 2).
+const instance = require("node:crypto").randomUUID();
+const args = process.argv.slice(2);
+if (args.includes("--version")) { process.stdout.write("2.1.290 (Claude Code)\\n"); process.exit(0); }
+const inputStream = args.includes("--input-format");
+const logFile = ${JSON.stringify(claudeLog)};
+const flagDir = ${JSON.stringify(root)};
+// Also into its own checkout (git-ignored): on Linux the fence gives the agent a private /tmp, so the shared log
+// outside the checkout never reaches the journey there.
+const record = (entry) => { const line = JSON.stringify(entry) + "\\n"; try { fs.appendFileSync(logFile, line); } catch {} try { fs.appendFileSync(path.join(process.cwd(), ".journey-events.jsonl"), line); } catch {} };
+
+async function readBrief() {
+  if (inputStream) {
+    const rl = readline.createInterface({ input: process.stdin });
+    for await (const line of rl) {
+      if (!line.trim()) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.type === "user") {
+          const c = msg.message?.content;
+          if (typeof c === "string") return c;
+          if (Array.isArray(c)) return c.map(p => p.text || "").join("\\n");
+        }
+      } catch {}
+    }
+    return "";
+  }
+  const pIdx = args.indexOf("-p");
+  return pIdx >= 0 && args[pIdx + 1] ? args[pIdx + 1] : fs.readFileSync(0, "utf8");
+}
+
+(async () => {
+  const brief = await readBrief();
+  const name = (brief.match(/build-(alpha|beta|gamma|delta)/i) || [null, "beta"])[1].toLowerCase();
+  const isAlpha = name === "alpha";
+  const taskId = "build-" + name;
+  const releaseFlag = path.join(flagDir, "release-" + name + ".flag");
+  const sessionId = "sess-" + taskId;
+  const doneMatch = brief.match(/STANDING-ORDERS-DONE-[a-f0-9]+\\.json/);
+  const doneFile = doneMatch ? doneMatch[0] : null;
+  const role = doneFile ? "builder" : "reviewer";
+  const srcFile = path.join(process.cwd(), "src", name + ".js");
+  const testFile = path.join(process.cwd(), "test", name + ".test.js");
+  record({ at: new Date().toISOString(), phase: "start", role, taskId, pid: process.pid, instance, cwd: process.cwd() });
+
+  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: sessionId, model: "claude-sonnet-4-6" }) + "\\n");
+  fs.mkdirSync(path.dirname(srcFile), { recursive: true });
+  fs.writeFileSync(srcFile, "export const " + name + " = () => " + (isAlpha ? 1 : 2) + ";\\n");
+
+  // Stay alive in the detached run host across the worker restart until releaseFlag appears (bounded safety ceiling).
+  const maxWaitAt = Date.now() + 180_000;
+  const poll = setInterval(() => {
+    if (Date.now() >= maxWaitAt) { clearInterval(poll); process.exit(124); }
+    if (!fs.existsSync(releaseFlag) && !fs.existsSync(path.join(process.cwd(), ".journey-release.flag"))) return;
+    clearInterval(poll);
+    fs.mkdirSync(path.dirname(testFile), { recursive: true });
+    fs.writeFileSync(testFile, "import test from 'node:test';\\nimport assert from 'node:assert/strict';\\nimport { " + name + " } from '../src/" + name + ".js';\\ntest('" + name + "', () => assert.equal(" + name + "(), " + (isAlpha ? 1 : 2) + "));\\n");
+    if (doneFile) {
+      const tmp = doneFile + ".tmp";
+      fs.writeFileSync(path.join(process.cwd(), tmp), JSON.stringify({ version: 2, status: "completed", conclusion: "Finished " + name + " in adopted process pid " + process.pid }));
+      fs.renameSync(path.join(process.cwd(), tmp), path.join(process.cwd(), doneFile));
+    }
+    record({ at: new Date().toISOString(), phase: "finish", role, taskId, pid: process.pid, instance });
+    process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: sessionId, result: "Done", total_cost_usd: 0.01 }) + "\\n");
+    process.exit(0);
+  }, 50);
+})();
+`, { mode: 0o755 });
+
+  // Seed scratch git repo.
+  writeFileSync(join(shop, "package.json"), JSON.stringify({ name: "shop", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n");
+  mkdirSync(join(shop, "src")); mkdirSync(join(shop, "test"));
+  writeFileSync(join(shop, "src/math.js"), "export const add = (a, b) => a + b;\n");
+  writeFileSync(join(shop, ".gitignore"), ".journey-events.jsonl\n.journey-release.flag\n");
+  writeFileSync(join(shop, "test/math.test.js"), "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/math.js';\ntest('adds', () => assert.equal(add(2, 3), 5));\n");
+  const git = (...args) => execFileSync("git", ["-C", shop, ...args], { stdio: "ignore", env: checkedEnv(env) });
+  git("init", "-q", "-b", "main");
+  // The project's own commit identity, as a person's git has one: a build's commit needs one, and a fresh Linux runner
+  // has none to fall back on (macOS makes one up from the host name).
+  git("config", "user.name", "Alex"); git("config", "user.email", "alex@example.invalid");
+  git("add", "."); git("commit", "-qm", "Initial commit");
+
+  const runCli = (argv, binPath = join(distA, "bin.js")) => JSON.parse(execFileSync(process.execPath, [binPath, ...argv, "--db", dbFile, "--json"], { encoding: "utf8", env: checkedEnv(env), timeout: 60_000 }));
+  const authArgs = ["--as", "alex", "--token", PASSWORD];
+  runCli(["approver", "add", "alex", "--password", PASSWORD]);
+  if (insideFence()) runCli(["config", "unconfined-agents", "allow", ...authArgs]);
+  const runner = runCli(["runner", "register", "worker", "--repo", shop, "--capacity", "2", ...authArgs]);
+  const runnerTokenFile = join(stateDir, "runner-token");
+  writeFileSync(runnerTokenFile, runner.token, { mode: 0o600 });
+  for (const phase of ["build", "plan", "repair", "review"]) runCli(["config", "set", phase, "--provider", "claude", "--model", "sonnet", ...authArgs]);
+  runCli(["verify", "set", "--repo", shop, "--command", "npm test", "--timeout-seconds", "60", "--yes", ...authArgs]);
+  saveProjectConcurrency(dbFile, shop, 2);
+
+  // Build signed Fulcio-shaped test provenance bundle (real checkProvenance verifies it; zero product checks weakened).
+  const TARBALL = new TextEncoder().encode(`toolroll-${VERSION_B}-scratch-tarball`);
+  const sha512 = bytes => createHash("sha512").update(bytes).digest();
+  const der = (tag, ...parts) => { const body = Buffer.concat(parts), n = body.length; return Buffer.concat([Buffer.from([tag]), Buffer.from(n < 0x80 ? [n] : n < 0x100 ? [0x81, n] : [0x82, n >> 8, n & 0xff]), body]); };
+  const seq = (...parts) => der(0x30, ...parts);
+  const oid = dotted => { const [a, b, ...rest] = dotted.split(".").map(Number); const bytes = [a * 40 + b]; for (const n of rest) { const chunk = [n & 0x7f]; for (let v = n >> 7; v > 0; v >>= 7) chunk.unshift((v & 0x7f) | 0x80); bytes.push(...chunk); } return der(0x06, Buffer.from(bytes)); };
+  const utf8 = text => der(0x0c, Buffer.from(text));
+  const ext = (id, val) => seq(oid(id), der(0x04, val));
+  const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const makeProvenance = (release = VERSION_B) => {
+    const workflow = `${PROVENANCE_REPOSITORY}/${PROVENANCE_WORKFLOW}@refs/tags/v${release}`;
+    const ecdsa = seq(oid("1.2.840.10045.4.3.2"));
+    const tbs = seq(der(0xa0, der(0x02, Buffer.from([2]))), der(0x02, Buffer.from([1])), ecdsa,
+      seq(der(0x31, seq(oid("2.5.4.3"), utf8("sigstore-intermediate")))), seq(der(0x17, Buffer.from("260101000000Z")), der(0x17, Buffer.from("360101000000Z"))), seq(),
+      key.publicKey.export({ type: "spki", format: "der" }),
+      der(0xa3, seq(ext("2.5.29.17", seq(der(0x86, Buffer.from(workflow)))), ext("1.3.6.1.4.1.57264.1.1", Buffer.from(PROVENANCE_ISSUER)), ext("1.3.6.1.4.1.57264.1.8", utf8(PROVENANCE_ISSUER)), ext("1.3.6.1.4.1.57264.1.9", utf8(workflow)), ext("1.3.6.1.4.1.57264.1.12", utf8(PROVENANCE_REPOSITORY)))));
+    const cert = seq(tbs, ecdsa, der(0x03, Buffer.concat([Buffer.from([0]), signWith("sha256", tbs, key.privateKey)]))).toString("base64");
+    const statement = { _type: "https://in-toto.io/Statement/v1", subject: [{ name: `pkg:npm/toolroll@${release}`, digest: { sha512: sha512(TARBALL).toString("hex") } }], predicateType: "https://slsa.dev/provenance/v1", predicate: { buildDefinition: { externalParameters: { workflow: { ref: `refs/tags/v${release}`, repository: PROVENANCE_REPOSITORY, path: PROVENANCE_WORKFLOW } } } } };
+    const payload = Buffer.from(JSON.stringify(statement)), payloadType = "application/vnd.in-toto+json";
+    const sig = signWith("sha256", Buffer.concat([Buffer.from(`DSSEv1 ${payloadType.length} ${payloadType} ${payload.length} `), payload]), key.privateKey).toString("base64");
+    return { attestations: [{ predicateType: "https://slsa.dev/provenance/v1", bundle: { mediaType: "application/vnd.dev.sigstore.bundle.v0.3+json", verificationMaterial: { certificate: { rawBytes: cert }, tlogEntries: [] }, dsseEnvelope: { payloadType, payload: payload.toString("base64"), signatures: [{ keyid: "", sig }] } } }] };
+  };
+
+  // Managed scratch Console + Worker service (swapped from VERSION_A to VERSION_B on update).
+  const port = await freePort();
+  const scratchBase = `http://127.0.0.1:${port}`;
+  let activeStore = null, activeServer = null, activeWorker = null, activeDist = distA, activeVersion = VERSION_A;
+  let updatePromise = null, pausedDuringDownload = true, triggersDuringDownload = -1;
+  const timings = { requestedAt: 0, downloadDoneAt: 0, stopStartAt: 0, cycleStopAt: 0, healthyAt: 0, adoptedReadyAt: 0 };
+
+  const startWorker = (dist) => {
+    const child = spawnOwned(`scratch-worker-${activeVersion}`, process.execPath, [
+      join(dist, "bin.js"), "watch", "--runner", "worker", "--token-file", runnerTokenFile,
+      "--repo", shop, "--pool", pool, "--db", dbFile, "--stop-grace", "1500", "--for", "600000",
+      "--tick-every", "400", "--reconcile-every", "3000", "--bridge-every", "3600000",
+    ], { env, stdio: ["ignore", "pipe", "pipe"] });
+    return child;
+  };
+  const trackedHosts = new Map();
+  const trackHost = (rec) => {
+    if (rec && Number(rec.pid) > 1 && typeof rec.started === "string") {
+      trackedHosts.set(Number(rec.pid), { pid: Number(rec.pid), started: rec.started });
+    }
+  };
+  const cleanupScratchHosts = async () => {
+    try { for (const rec of listRunHostRecords(stateDir)) trackHost(rec); } catch { /* ignore */ }
+    const probe = realProcessProbe;
+    const probeWorks = probe.start(process.pid) !== null;
+    const stillMatches = (entry) => {
+      if (probe.exists(entry.pid) === "absent") return false;
+      if (!probeWorks) return true;
+      const cur = probe.start(entry.pid);
+      return cur !== null && cur === entry.started;
+    };
+    const killGroup = (pid, sig) => {
+      try { process.kill(-pid, sig); } catch { try { process.kill(pid, sig); } catch { /* gone */ } }
+    };
+    const list = [...trackedHosts.values()];
+    for (const entry of list) { if (stillMatches(entry)) killGroup(entry.pid, "SIGTERM"); }
+    // guard: bound grace ceiling for detached run hosts during e2e teardown
+    const graceEnd = Date.now() + 500;
+    while (Date.now() < graceEnd && list.some(stillMatches)) await new Promise(r => setTimeout(r, 25));
+    for (const entry of list) { if (stillMatches(entry)) killGroup(entry.pid, "SIGKILL"); }
+    const claudeEvents = readClaudeEvents();
+    const finishedPids = new Set(claudeEvents.filter(ev => ev.phase === "finish" && Number(ev.pid) > 1).map(ev => Number(ev.pid)));
+    for (const ev of claudeEvents) {
+      const pid = Number(ev.pid);
+      if (ev.phase !== "start" || !(pid > 1) || finishedPids.has(pid)) continue;
+      if (probe.exists(pid) === "absent") continue;
+      if (probeWorks && ev.at) {
+        const curStart = probe.start(pid);
+        const evAtMs = Date.parse(String(ev.at));
+        if (curStart !== null && Number.isFinite(evAtMs)) {
+          const curStartMs = Date.parse(curStart);
+          if (Number.isFinite(curStartMs) && curStartMs + 5_000 < evAtMs) continue;
+        }
+      }
+      killGroup(pid, "SIGKILL");
+    }
+  };
+  const stopWorker = async () => {
+    const child = activeWorker;
+    if (!child) return;
+    activeWorker = null;
+    if (child.exitCode === null) {
+      await new Promise(resolve => {
+        let settled = false;
+        const finish = () => { if (settled) return; settled = true; clearTimeout(forceTimer); clearTimeout(capTimer); child.removeListener("exit", finish); resolve(); };
+        child.once("exit", finish);
+        // guard: bound worker shutdown ceiling so stopWorker never hangs e2e teardown
+        const forceTimer = setTimeout(() => { try { process.kill(child.pid, "SIGKILL"); } catch { /* gone */ } }, 8_000);
+        const capTimer = setTimeout(finish, 10_000);
+        try { process.kill(child.pid, "SIGTERM"); } catch { finish(); }
+      });
+    }
+  };
+  const startConsole = async (ver, dist, launchFn) => {
+    activeStore = openStore(dbFile);
+    activeServer = createDecisionServer({
+      store: activeStore, evidenceRoot: evidenceDir, configDir: stateDir,
+      updates: { current: ver, dist, method: { kind: "npm", updateCommand: "toolroll update --yes" }, latest: async () => ({ version: VERSION_B }), launch: launchFn },
+    });
+    await new Promise(resolve => activeServer.listen(port, "127.0.0.1", resolve));
+  };
+  const stopConsole = async () => {
+    const srv = activeServer, st = activeStore;
+    activeServer = null; activeStore = null;
+    if (srv) { srv.closeAllConnections?.(); await new Promise(resolve => srv.close(() => resolve())); }
+    if (st) st.close();
+  };
+
+  const launchScratchUpdate = async ({ id }) => {
+    timings.requestedAt = Date.now();
+    updatePromise = resumeRuntimeUpdate(stateDir, scratchSystem, id);
+  };
+  const scratchSystem = {
+    now: () => new Date(),
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    release: async version => ({ version, tarball: `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`, integrity: `sha512-${sha512(TARBALL).toString("base64")}`, attestations: `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}` }),
+    download: async () => {
+      // Prove work is NEVER paused and zero admission triggers exist during download (c2-no-pause).
+      const checkDb = new DatabaseSync(dbFile, { readOnly: true });
+      try {
+        pausedDuringDownload = updateAdmissionPaused(checkDb);
+        triggersDuringDownload = Number(checkDb.prepare("SELECT count(*) n FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_*update_*'").get()?.n ?? 0);
+      } finally { checkDb.close(); }
+      await new Promise(resolve => setTimeout(resolve, 400));
+      timings.downloadDoneAt = Date.now();
+      return TARBALL;
+    },
+    attestations: async url => makeProvenance(String(url).match(/toolroll@([^/?#]+)$/)?.[1] ?? VERSION_B),
+    sigstore: async () => {},
+    install: async (runtimeDir, release) => stageRuntime(runtimeDir, release.version, ["Updates carry running builds over without stopping them", "Console reconnects automatically"]),
+    rehearse: async (dist, copy) => {
+      const mod = await import(pathToFileURL(join(dist, "store.js")).href);
+      mod.openStore(copy).close();
+    },
+    commands: () => [toolrollLink],
+    serviceUnit: () => unitPath,
+    watchUnits: () => [],
+    serviceLoaded: async () => activeWorker !== null || activeServer !== null,
+    // The scratch service is its worker process (the console runs in this script): its real tree, walked by the
+    // production serviceTreePids/descendantsOf with the live run hosts the update hands over left out. Not mocked.
+    servicePids: async (_unit, keep) => activeWorker?.pid ? serviceTreePids(activeWorker.pid, supervise, keep) : [],
+    descendants: pid => descendantsOf(pid, supervise),
+    stopService: async () => {
+      timings.stopStartAt = Date.now();
+      if (!timings.cycleStopAt) timings.cycleStopAt = timings.stopStartAt;
+      await stopWorker();
+      await stopConsole();
+    },
+    restartService: async () => {
+      // launchd starts whatever the unit names: the update switched it (or a restore put it back).
+      const dist = readFileSync(unitPath, "utf8").match(/<string>([^<]+)\/controller-service\.js<\/string>/)?.[1];
+      if (!dist) throw new Error("The scratch service's unit names no runtime");
+      activeDist = dist;
+      activeVersion = runtimeVersionAt(dist) ?? JSON.parse(readFileSync(join(dirname(dist), "package.json"), "utf8")).version;
+      // Keep console briefly down (~1.6s) so browser visibly enters reconnecting before coming back up.
+      await new Promise(resolve => setTimeout(resolve, 1600));
+      await startConsole(activeVersion, activeDist, launchScratchUpdate);
+      activeWorker = startWorker(activeDist);
+    },
+    processAlive: pid => { try { process.kill(pid, 0); return true; } catch { return false; } },
+    healthTimeoutMs: 45_000,
+    healthy: async j => {
+      const ver = execFileSync(process.execPath, [join(j.to.dist, "bin.js"), "--version"], { encoding: "utf8", env: checkedEnv(env), timeout: 15_000 }).trim();
+      if (ver !== j.to.version) return false;
+      if (realpathSync(toolrollLink) !== realpathSync(join(j.to.dist, "bin.js"))) return false;
+      const ans = await fetch(`${scratchBase}/login`, { redirect: "manual" }).catch(() => null);
+      if (ans === null || ans.status >= 500) return false;
+      // The rollback sub-case: this version fails its health check (after one build finished behind the gate).
+      if (failHealthFor !== null && j.to.version === failHealthFor) return await failHealth(j);
+      // The production adoption check, unmocked: a heartbeat and the aggregated adoption record after the stop.
+      if (!workerAdoptedIfApplicable(j)) return false;
+      timings.healthyAt = Date.now();
+      return true;
+    },
+  };
+  let failHealthFor = null;
+  let failHealth = async () => false;
+
+  const queryScratch = sqlText => {
+    const db = new DatabaseSync(dbFile, { readOnly: true });
+    try { return db.prepare(sqlText).all(); } finally { db.close(); }
+  };
+  // The fake's events: the shared log, and each builder checkout's own copy (see the fake's record); lines seen once are
+  // kept, so a checkout removed after its build still counts.
+  const seenClaudeLines = new Set();
+  const readClaudeEvents = () => {
+    const files = [claudeLog];
+    try { for (const one of queryScratch("SELECT worktree FROM run WHERE role = 'builder' AND worktree IS NOT NULL")) files.push(join(String(one.worktree), ".journey-events.jsonl")); } catch { /* no database yet */ }
+    for (const file of files) {
+      if (!existsSync(file)) continue;
+      for (const line of readFileSync(file, "utf8").split("\n")) if (line.trim() !== "") seenClaudeLines.add(line.trim());
+    }
+    return [...seenClaudeLines].map(line => JSON.parse(line)).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  };
+
+  // `toolroll update --status --json` (the linked command, whichever runtime it names now) beside GET /engine/update,
+  // sampled throughout an update: both must report the same state. Async, so the updater in this process keeps going.
+  const cliStatus = () => new Promise((resolve, reject) => execFile(process.execPath, [toolrollLink, "update", "--status", "--json", "--db", dbFile],
+    { encoding: "utf8", env: checkedEnv(env), timeout: 30_000 }, (error, stdout) => { if (error) reject(error instanceof Error ? error : new Error(String(error))); else { try { resolve(JSON.parse(stdout)); } catch (bad) { reject(bad instanceof Error ? bad : new Error(String(bad))); } } }));
+  let apiSource = "GET /engine/update";
+  const apiStatus = async () => {
+    const answered = await context.request.get(`${scratchBase}/engine/update`, { failOnStatusCode: false, timeout: 10_000 }).catch(() => null);
+    if (answered !== null && answered.status() === 200) { apiSource = "GET /engine/update"; return await answered.json(); }
+    if (answered !== null && answered.status() !== 404) return null;
+    // Not routed on this console (or it is restarting): the same route's handler, on the same database.
+    apiSource = "GET /engine/update handler";
+    let sent = null;
+    const response = { getHeader: () => undefined, writeHead: () => response, end: text => { sent = JSON.parse(String(text)); } };
+    const handlers = createUpdateEngineHandlers({ store: { databaseFile: () => dbFile, isInstanceOperator: () => true }, clock: () => new Date(), checkRelease: async () => ({ problem: "offline" }), options: { updates: { current: activeVersion, dist: activeDist } }, authenticate: () => false });
+    await handlers["engine.update"]({ url: new URL(`${scratchBase}/engine/update`), who: { name: "alex" }, response, posted: new URLSearchParams() });
+    return sent;
+  };
+  const sameState = (a, b) => a !== null && b !== null && a.state === b.state && a.id === b.id && a.to === b.to;
+  const parity = { samples: 0, mismatches: [], states: new Set() };
+  const sampleParity = () => {
+    let on = true;
+    const done = (async () => {
+      while (on) {
+        try {
+          let [cli, api] = await Promise.all([cliStatus(), apiStatus()]);
+          // A state that moved between the two reads: read both again once before calling it a disagreement.
+          if (api !== null && !sameState(cli, api)) [cli, api] = await Promise.all([cliStatus(), apiStatus()]);
+          if (api !== null) {
+            parity.samples++;
+            parity.states.add(cli.state);
+            if (!sameState(cli, api)) parity.mismatches.push({ cli: { state: cli.state, id: cli.id, to: cli.to }, api: { state: api.state, id: api.id, to: api.to } });
+          }
+        } catch { /* the console or command is mid-restart: the next sample reads again */ }
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
+    })();
+    return async () => { on = false; await done; };
+  };
+
+  const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const on = await context.newPage();
+  w.openPages.push(on);
+  on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) w.problems.push(`update journey on ${on.url()}: ${String(error)}`); });
+
+  try {
+    await startConsole(VERSION_A, distA, launchScratchUpdate);
+    activeWorker = startWorker(distA);
+
+    // File and approve two concurrent tasks that will both be mid-edit in detached run hosts when the update starts.
+    for (const [id, name] of [["build-alpha", "alpha"], ["build-beta", "beta"]]) {
+      runCli(["task", "add", `Add ${name} helper`, "--id", id, "--repo", shop, ...authArgs]);
+      runCli(["task", "scope", id, "--goal", `Add src/${name}.js and test/${name}.test.js for ${id}.`, "--acceptance", `${name} passes tests|check`, ...authArgs]);
+      const shown = runCli(["task", "show", id]);
+      runCli(["task", "approve", id, "--yes", "--digest", shown.scope.digest, "--terms", shown.approvalTerms, ...authArgs]);
+    }
+
+    // Wait until BOTH builds are actively running AND have written their partial work files to their worktrees.
+    const runningBefore = await until("both fake builds running with partial files on disk", async () => {
+      const runs = queryScratch("SELECT r.id, tr.external_id AS task_id, r.worktree, r.provider_started_at FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome IS NULL ORDER BY tr.external_id");
+      if (runs.length < 2) return null;
+      const ready = runs.every(r => r.provider_started_at && r.worktree && existsSync(join(String(r.worktree), "src", `${String(r.task_id).replace("build-", "")}.js`)));
+      return ready ? runs : null;
+    }, { timeoutMs: 90_000, everyMs: 300 });
+
+    const beforeHostPids = new Map();
+    for (const r of runningBefore) {
+      const rec = readRunHostRecord(stateDir, Number(r.id));
+      if (!rec) throw new Error(`Expected detached run host record for run #${r.id} (${r.task_id})`);
+      trackHost(rec);
+      beforeHostPids.set(String(r.task_id), { runId: Number(r.id), hostPid: rec.pid });
+    }
+    const beforeAgentPids = new Map();
+    for (const ev of readClaudeEvents()) {
+      if (ev.phase === "start" && ev.role === "builder") beforeAgentPids.set(ev.taskId, ev.instance);
+    }
+    if (beforeAgentPids.size !== 2) throw new Error(`Expected 2 started agent PIDs before update, got ${JSON.stringify([...beforeAgentPids])}`);
+
+    // Open Settings -> Updates in the real browser, sign in, check for updates, and click Update ONCE.
+    // A laptop install opens signed in as its local owner (no sign-in form); otherwise sign in as alex.
+    await on.goto(`${scratchBase}/login`);
+    if (await on.locator('input[name="name"]').first().isVisible().catch(() => false)) {
+      await on.fill('input[name="name"]', "alex");
+      await on.fill('input[name="token"]', PASSWORD);
+      await Promise.all([on.waitForNavigation(), on.locator('button[type="submit"]').first().click()]);
+    }
+    await on.goto(`${scratchBase}/settings/updates`);
+    // Settings runs in the app: its forms may answer in place, so wait for what the click makes, not a page load.
+    await on.locator('form[action="/settings/updates/check"] button[type="submit"]').click();
+    await waitFor(on.locator("#updates-install-form"), "Update form with Update now selected", { timeoutMs: 15_000 });
+    const checkedWhen = await on.locator('#updates-install-form input[name="when"]:checked').getAttribute("value");
+    if (checkedWhen !== "now") throw new Error(`Expected Update now selected by default, got ${checkedWhen}`);
+
+    // Click the primary Update button ONCE (no manual clicks or reloads after this!). The CLI and the API are sampled
+    // side by side from here until the update ends.
+    const stopSampling = sampleParity();
+    timings.cycleStopAt = 0;
+    if (await on.locator('#updates-install-form input[name="password"]').isVisible().catch(() => false)) await on.fill('#updates-install-form input[name="password"]', PASSWORD);
+    await on.locator('#updates-install-form button[type="submit"]').click();
+    // Updating takes a step-up: where the password isn't on the form, the confirm dialog asks for it.
+    const confirmPop = on.getByRole("dialog", { name: "Confirm with your password" });
+    if (await confirmPop.waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
+      await confirmPop.locator('input[type="password"]').first().fill(PASSWORD);
+      await confirmPop.locator('[data-k-sconfirm]').click();
+    }
+
+    // Wait for the updater to finish (bounded ceiling so a stalled updater cannot hang the e2e run).
+    await until("updater launched", () => updatePromise !== null, { timeoutMs: 15_000, everyMs: 100 });
+    let updateTimer;
+    const outcome = await Promise.race([
+      Promise.resolve(updatePromise),
+      // guard: bound total updater execution ceiling in scripted e2e
+      new Promise((_, reject) => { updateTimer = setTimeout(() => reject(new Error("Updater did not finish within 120s")), 120_000); updateTimer.unref?.(); }),
+    ]).finally(() => clearTimeout(updateTimer));
+    await stopSampling();
+    if (!outcome.ok || outcome.phase !== "complete") throw new Error(`Update failed: ${outcome.phase} — ${outcome.message}`);
+    const distB = outcome.journal.to.dist;
+    if (pausedDuringDownload || triggersDuringDownload !== 0) throw new Error(`Work was paused during download (paused=${pausedDuringDownload}, triggers=${triggersDuringDownload})`);
+    if (readlinkSync(toolrollLink) !== join(outcome.journal.to.dist, "bin.js")) throw new Error("toolroll symlink did not switch to new version");
+
+    const stopToHealthyMs = timings.healthyAt - timings.stopStartAt;
+    if (stopToHealthyMs >= 120_000) throw new Error(`Restart window took ${stopToHealthyMs}ms (>= 120s)`);
+
+    // Assert the console page reconnected BY ITSELF (no manual reload!) and shows VERSION_B.
+    await until("console page to reconnect and show new version without manual reload", async () => {
+      const text = await on.locator("body").innerText().catch(() => "");
+      return text.includes(VERSION_B) && text.includes(`What’s new in ${VERSION_B}`);
+    }, { timeoutMs: 30_000, everyMs: 300 });
+
+    // Assert BOTH detached run hosts and their agent PIDs are STILL ALIVE after the switch to VERSION_B.
+    for (const [taskId, info] of beforeHostPids.entries()) {
+      try { process.kill(info.hostPid, 0); } catch { throw new Error(`Detached run host pid ${info.hostPid} for ${taskId} did not survive restart`); }
+      // The agent is the host's child: seen from here, since its own pid may be in the fence's namespace.
+      if ((await descendantsOf(info.hostPid, supervise)).length === 0) throw new Error(`The agent of run host ${info.hostPid} for ${taskId} did not survive restart`);
+    }
+
+    // Release both adopted builds so they finish on VERSION_B in their exact same OS processes!
+    releaseBuild("alpha"); releaseBuild("beta");
+
+    // What a wait that times out names: each build's task and runs, its host's exit record, and its release flag.
+    const adoptedNow = () => {
+      try {
+        const tasks = queryScratch("SELECT id, state FROM task WHERE id LIKE 'build-%' ORDER BY id").map(t => `${t.id}=${t.state}`).join(" ");
+        const runs = queryScratch("SELECT r.id, tr.external_id AS task, r.role, r.outcome, r.reason, r.worktree FROM run r JOIN task_ref tr ON tr.id = r.task_ref ORDER BY r.id")
+          .map(r => `#${r.id} ${r.task} ${r.role} ${r.outcome ?? "open"}${r.reason ? `/${r.reason}` : ""}${r.worktree ? ` flag=${existsSync(join(String(r.worktree), ".journey-release.flag"))}` : ""}`).join("; ");
+        const hosts = listRunHostRecords(stateDir).map(rec => `host#${rec.runId} pid ${rec.pid} exit=${existsSync(join(rec.hostDir, "exit.json"))}`).join("; ");
+        return `${tasks} | ${runs} | ${hosts}`;
+      } catch (error) { return String(error); }
+    };
+    await until("both adopted builds to finish as done", async () => {
+      const tasks = queryScratch("SELECT id, state FROM task WHERE id IN ('build-alpha','build-beta') ORDER BY id");
+      return tasks.length === 2 && tasks.every(t => t.state === "done");
+    }, { timeoutMs: 120_000, everyMs: 400, seen: adoptedNow });
+    timings.adoptedReadyAt = Date.now();
+
+    const strikes = queryScratch("SELECT external_id, strikes FROM task_ref WHERE external_id IN ('build-alpha','build-beta') ORDER BY external_id");
+    for (const s of strikes) if (Number(s.strikes) !== 0) throw new Error(`${s.external_id} took ${s.strikes} strike(s)`);
+    const builtRuns = queryScratch("SELECT tr.external_id AS task_id, r.id, r.outcome, r.committed FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome = 'built' ORDER BY tr.external_id");
+    if (builtRuns.length !== 2) throw new Error(`Expected 2 built adopted runs, got ${JSON.stringify(builtRuns)}`);
+    const finishEvents = readClaudeEvents().filter(ev => ev.phase === "finish" && ev.role === "builder");
+    for (const r of builtRuns) {
+      const before = beforeHostPids.get(String(r.task_id));
+      if (Number(r.id) !== before.runId) throw new Error(`${r.task_id} finished as run #${r.id}, expected adopted run #${before.runId}`);
+      const fin = finishEvents.find(ev => ev.taskId === r.task_id);
+      if (!fin || fin.instance !== beforeAgentPids.get(String(r.task_id))) {
+        throw new Error(`${r.task_id} finished in agent ${fin?.instance} (pid ${fin?.pid}), expected the surviving agent ${beforeAgentPids.get(String(r.task_id))}`);
+      }
+    }
+
+    const mainParity = { samples: parity.samples, states: [...parity.states], mismatches: [...parity.mismatches] };
+    if (mainParity.samples === 0) throw new Error("toolroll update --status --json and GET /engine/update were never both read during the update");
+    if (mainParity.mismatches.length > 0) throw new Error(`toolroll update --status --json and ${apiSource} disagreed: ${JSON.stringify(mainParity.mismatches.slice(0, 3))}`);
+
+    // ---- the rollback sub-case (c7-rollback): the next version fails its health check while one build finishes behind
+    // its activation gate; the restored version closes out both builds, with 0 strikes, in their same processes.
+    const VERSION_C = "1.0.0";
+    for (const [id, name] of [["build-gamma", "gamma"], ["build-delta", "delta"]]) {
+      runCli(["task", "add", `Add ${name} helper`, "--id", id, "--repo", shop, ...authArgs], toolrollLink);
+      runCli(["task", "scope", id, "--goal", `Add src/${name}.js and test/${name}.test.js for ${id}.`, "--acceptance", `${name} passes tests|check`, ...authArgs], toolrollLink);
+      const shown = runCli(["task", "show", id], toolrollLink);
+      runCli(["task", "approve", id, "--yes", "--digest", shown.scope.digest, "--terms", shown.approvalTerms, ...authArgs], toolrollLink);
+    }
+    const runningRb = await until("gamma and delta running on the new version with partial files", async () => {
+      const runs = queryScratch("SELECT r.id, tr.external_id AS task_id, r.worktree, r.provider_started_at FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome IS NULL AND tr.external_id IN ('build-gamma','build-delta') ORDER BY tr.external_id");
+      if (runs.length < 2) return null;
+      return runs.every(r => r.provider_started_at && r.worktree && existsSync(join(String(r.worktree), "src", `${String(r.task_id).replace("build-", "")}.js`))) ? runs : null;
+    }, { timeoutMs: 90_000, everyMs: 300 });
+    const rbHosts = new Map();
+    for (const r of runningRb) {
+      const rec = readRunHostRecord(stateDir, Number(r.id));
+      if (!rec) throw new Error(`Expected a detached run host record for run #${r.id} (${r.task_id})`);
+      trackHost(rec);
+      rbHosts.set(String(r.task_id), { runId: Number(r.id), hostPid: rec.pid, hostDir: rec.hostDir });
+    }
+    const rbAgents = new Map(readClaudeEvents().filter(ev => ev.phase === "start" && ev.role === "builder" && /gamma|delta/.test(ev.taskId)).map(ev => [ev.taskId, ev.instance]));
+    if (rbAgents.size !== 2) throw new Error(`Expected gamma and delta agents started, got ${JSON.stringify([...rbAgents])}`);
+    let gatedFinishAt = 0;
+    failHealthFor = VERSION_C;
+    failHealth = async () => {
+      // Once: gamma's agent finishes while the new runtime runs behind its activation gate, and its host writes its exit
+      // record. Then this version's health check fails, and the update restores the previous one.
+      if (gatedFinishAt === 0) {
+        releaseBuild("gamma");
+        const gamma = rbHosts.get("build-gamma");
+        await until("gamma's host to write its exit record behind the activation gate", () => existsSync(join(gamma.hostDir, "exit.json")), { timeoutMs: 30_000, everyMs: 200 });
+        gatedFinishAt = Date.now();
+      }
+      return false;
+    };
+    parity.samples = 0; parity.mismatches.length = 0; parity.states.clear();
+    timings.cycleStopAt = 0; timings.healthyAt = 0; updatePromise = null;
+    const stopSamplingRb = sampleParity();
+    const asked = await requestUpdate({ stateDir, databaseFile: dbFile, current: { version: activeVersion, dist: activeDist }, method: { kind: "npm", updateCommand: "toolroll update --yes" }, actor: "alex", now: new Date(), launch: launchScratchUpdate, release: null }, { when: "now", version: VERSION_C });
+    if (!asked.ok) throw new Error(`The rollback sub-case's update did not start: ${asked.message}`);
+    await until("updater launched (rollback sub-case)", () => updatePromise !== null, { timeoutMs: 15_000, everyMs: 100 });
+    let rbTimer;
+    const restored = await Promise.race([
+      Promise.resolve(updatePromise),
+      // guard: bound the failing update plus its restore in scripted e2e
+      new Promise((_, reject) => { rbTimer = setTimeout(() => reject(new Error("The failing update did not restore within 180s")), 180_000); rbTimer.unref?.(); }),
+    ]).finally(() => clearTimeout(rbTimer));
+    await stopSamplingRb();
+    if (restored.phase !== "restored") throw new Error(`Expected the failing update to restore ${VERSION_B}, got ${restored.phase}: ${restored.message}`);
+    if (gatedFinishAt === 0) throw new Error("gamma never finished behind the activation gate");
+    if (realpathSync(toolrollLink) !== realpathSync(join(distB, "bin.js")) || activeVersion !== VERSION_B) throw new Error(`Expected ${VERSION_B} restored, running ${activeVersion}`);
+    const rbStopToHealthyMs = timings.healthyAt - timings.cycleStopAt;
+    const delta = rbHosts.get("build-delta");
+    try { process.kill(delta.hostPid, 0); } catch { throw new Error("delta's run host did not survive the failed update and its restore"); }
+    if ((await descendantsOf(delta.hostPid, supervise)).length === 0) throw new Error("delta's agent did not survive the failed update and its restore");
+    releaseBuild("delta");
+    await until("the restored version to close out gamma (from its exit record) and finish delta, both done", async () => {
+      const tasks = queryScratch("SELECT id, state FROM task WHERE id IN ('build-gamma','build-delta') ORDER BY id");
+      return tasks.length === 2 && tasks.every(t => t.state === "done");
+    }, { timeoutMs: 120_000, everyMs: 400 });
+    for (const s of queryScratch("SELECT external_id, strikes FROM task_ref WHERE external_id IN ('build-gamma','build-delta')")) if (Number(s.strikes) !== 0) throw new Error(`${s.external_id} took ${s.strikes} strike(s) across the rollback`);
+    const rbRuns = queryScratch("SELECT tr.external_id AS task_id, r.id FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome = 'built' AND tr.external_id IN ('build-gamma','build-delta') ORDER BY tr.external_id");
+    if (rbRuns.length !== 2 || rbRuns.some(r => Number(r.id) !== rbHosts.get(String(r.task_id)).runId)) throw new Error(`Expected gamma and delta built as their original runs, got ${JSON.stringify(rbRuns)}`);
+    const rbFinishes = readClaudeEvents().filter(one => one.phase === "finish" && one.role === "builder" && /gamma|delta/.test(one.taskId));
+    for (const r of rbRuns) {
+      const taskId = String(r.task_id);
+      const matches = rbFinishes.filter(one => one.taskId === taskId);
+      if (matches.length !== 1 || matches[0].instance !== rbAgents.get(taskId)) {
+        throw new Error(`${taskId} finished in builder agent(s) ${JSON.stringify(matches.map(one => one.instance))}, expected its original agent ${rbAgents.get(taskId)}`);
+      }
+    }
+    if (parity.mismatches.length > 0) throw new Error(`toolroll update --status --json and ${apiSource} disagreed in the rollback sub-case: ${JSON.stringify(parity.mismatches.slice(0, 3))}`);
+
+    const report = {
+      from: VERSION_A,
+      to: VERSION_B,
+      adoptedBuilds: runningBefore.map(r => ({ taskId: r.task_id, runId: Number(r.id), hostPid: beforeHostPids.get(String(r.task_id)).hostPid, agentPid: beforeAgentPids.get(String(r.task_id)) })),
+      downloadVerifyMs: timings.downloadDoneAt - timings.requestedAt,
+      stopToHealthyMs,
+      adoptToReadyMs: timings.adoptedReadyAt - timings.healthyAt,
+      totalMs: timings.adoptedReadyAt - timings.requestedAt,
+      parity: { source: apiSource, ...mainParity },
+      rollback: { failedVersion: VERSION_C, restored: VERSION_B, stopToRestoredHealthyMs: rbStopToHealthyMs, closedOutBehindGate: "build-gamma", carriedOver: "build-delta", paritySamples: parity.samples },
+    };
+    console.log(`[update-journey timings] download/verify=${report.downloadVerifyMs}ms stop->healthy=${report.stopToHealthyMs}ms healthy->adopted-ready=${report.adoptToReadyMs}ms total=${report.totalMs}ms parity=${mainParity.samples} samples (${mainParity.states.join(" → ")}) via ${apiSource}`);
+    console.log(`[update-journey rollback] ${VERSION_C} failed its health check; stop->restored ${VERSION_B} healthy=${rbStopToHealthyMs}ms; gamma closed out from its exit record, delta carried over; 0 strikes`);
+    return report;
+  } finally {
+    await stopWorker();
+    await stopConsole();
+    await cleanupScratchHosts();
+    await context.close().catch(() => {});
+  }
+});
 
 standIn.close(); standIn.closeAllConnections(); idpServer.close(); idpServer.closeAllConnections();
 // An install a selection of journeys left running (--only without the last one); finish stops anything else still owned.

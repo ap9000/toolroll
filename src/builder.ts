@@ -1,3 +1,4 @@
+import { endedInterrupted } from "./run-ending.js";
 import { builderRevisionContext } from "./builder-revision.js";
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
 import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
@@ -73,7 +74,7 @@ import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
 import { recordWorktreeProcess, saveWorkPatch } from "./worktree.js";
 import type { Decision, RunCheckSuite, SteerNote, Store } from "./store.js";
-import { bindRepairResume, clearUnstartedResume, isDatabaseBusy, recordRunAcpCapabilities, runAcpCapabilities } from "./store.js";
+import { bindHandBackResume, bindRepairResume, clearUnstartedResume, handBackResumeCandidate, isDatabaseBusy, recordRunAcpCapabilities, RELIABLE_RESTART_RESUME_PROVIDERS, runAcpCapabilities } from "./store.js";
 import { launchSandboxOf, protectedChanges, protectedLinks } from "./agent-fence.js";
 import { fallbackBriefFor, pinnedEntryOf, ranOutOnChain } from "./fallback.js";
 import { approvalOf, digestOf, idleClock, isAcpProfile, LIVE_CHAIN_VERSION, liveChainFromJson, profileDigestOf, releaseCheckScope, routeParityProblem, watchdogsOf, type ExecutionProfile, type Scope } from "./scope.js";
@@ -86,7 +87,9 @@ import { keepCheckTimeline } from "./latency-timeline.js";
 import { MARKER as LEASE_MARKER } from "./worktree.js";
 import { parseDecision, parseHandoff, repairPrompt, HEADLESS_RULE, HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_LIST_CAP, HANDOFF_REPORT_CAP, handoffReportOf, HANDOFF_PAYLOAD_CAP, type ParsedDecision, type Problem } from "./decision.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { fencedCommands, invokeAgent, type AgentOutcome, type InvokeResult } from "./invoke.js";
+import { fencedCommands, invokeAgent, RunHostHandedOff, type AgentOutcome, type InvokeResult } from "./invoke.js";
+import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
+import type { ProcessProbe } from "./runner-process.js";
 import { LEAD_TOKEN_ENVS, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
 import { OPENROUTER_ENV_KEY, auditOf, ALL_CREDENTIAL_ENV } from "./provider.js";
 import { postBuildDebriefToTaskLead } from "./lead-debrief.js";
@@ -329,6 +332,12 @@ export type BuildRequest = {
    * the work uncommitted for the successor — late output cannot commit.
    */
   shouldStop?: () => boolean;
+  /** When true, hand off the live run host without killing it so a restarted worker adopts it. */
+  shouldHandoff?: () => boolean;
+  /** Optional process probe seam for detached run-host identity (tests). */
+  hostProbe?: ProcessProbe;
+  /** When set, adopt an already-running (or exited) detached run host and finish settlement. */
+  adoptRunHost?: { record: RunHostRecord; context: RunAdoptionContext | null };
 };
 
 /**
@@ -1144,7 +1153,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
     return null;
   };
-  if (preparedCandidate === null) {
+  const adopting = request.adoptRunHost !== undefined;
+  const adoptBuilder = request.adoptRunHost?.context?.builder;
+  if (preparedCandidate === null && !adopting) {
     const setupFailure = await runApprovedSetup();
     if (setupFailure !== null) return setupFailure;
   }
@@ -1273,6 +1284,26 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       if (bound.ok) resumeSession = candidate.run.sessionId;
     }
   }
+  // Quick-update / service-stop hand-back resume: when a prior builder attempt
+  // was cleanly handed back by a Toolroll restart, reliable-resume providers
+  // (Claude, Codex) continue that exact session across attempts under the same
+  // sealed-term checks as bindWarmResume (one try only, cold on any mismatch).
+  // ACP agents and Pi intentionally start fresh from the kept worktree and notes.
+  if (resumeSession === null && RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) {
+    const candidate = handBackResumeCandidate(store, taskRef, provider, branch, request.runId);
+    if (
+      candidate !== null &&
+      !candidate.tried &&
+      candidate.run.sessionId !== null &&
+      candidate.run.baseRevision === baseRevision &&
+      candidate.run.scopeDigest === provenScopeDigest &&
+      candidate.run.profileDigest === provenProfileDigest &&
+      (request.recoveredDraftRun === undefined || candidate.run.id === request.recoveredDraftRun)
+    ) {
+      const bound = bindHandBackResume(store, request.runId, candidate.run.id, candidate.run.sessionId);
+      if (bound.ok) resumeSession = candidate.run.sessionId;
+    }
+  }
   // Repair session continuation (owner decision 5): a repair draft (e.g. after a failed check) stays on the build's
   // provider and resumes the build's session via ACP `session/load` (when advertised) or Pi `--session`. When an ACP
   // agent does not advertise `loadSession`, repair starts fresh carrying the full build transcript and handoff.
@@ -1303,9 +1334,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // that could have vouched for it is gone. Its bytes are kept; its
   // authority is not.
   const root = request.evidenceRoot ?? evidenceRoot(homedir());
-  const mailbox = mailboxName();
-  const done = handoffName();
-  const proof = proofFileName();
+  const mailbox = adoptBuilder?.parkNonce ?? mailboxName();
+  const done = adoptBuilder?.doneNonce ?? handoffName();
+  const proof = adoptBuilder?.proofNonce ?? proofFileName();
   // The two adaptive-execution-plan files, minted with the same per-attempt
   // nonce discipline as the three above. `progress` is the only one of the
   // five that is OVERWRITTEN rather than created once: the agent renames a
@@ -1317,16 +1348,18 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // their prefixes), so the sweep below carries anything a cut-down earlier
   // attempt left behind off to quarantine BEFORE these names exist, the
   // commit pathspec excludes them, and the dirty-tree check ignores them.
-  const progress = progressFileName();
-  const proposal = proposalFileName();
+  const progress = adoptBuilder?.progressNonce ?? progressFileName();
+  const proposal = adoptBuilder?.proposalNonce ?? proposalFileName();
   // The steering folder (v120): operator notes filed while the agent runs
   // land here as numbered files. A folder, not a file, but protocol-shaped
   // all the same — swept before it exists, excluded from the commit, and
   // ignored by the dirty-tree checks.
-  const steerFolder = steerFolderName();
-  quarantineMailboxes(worktree, root, request.runId);
-  const rubric = rubricFileName();
-  writeFileSync(join(worktree, rubric), JSON.stringify(scope?.acceptance ?? [], null, 2), { flag: "wx", mode: 0o600 });
+  const steerFolder = adoptBuilder?.steerNonce ?? steerFolderName();
+  const rubric = adoptBuilder?.rubricNonce ?? rubricFileName();
+  if (!adopting) {
+    quarantineMailboxes(worktree, root, request.runId);
+    writeFileSync(join(worktree, rubric), JSON.stringify(scope?.acceptance ?? [], null, 2), { flag: "wx", mode: 0o600 });
+  }
 
   // The pulse: while the agent runs, the lease is extended and the runner
   // touched on every beat, so a healthy build never looks dead to a reaper on
@@ -1474,6 +1507,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     return { ok: false, reason: "revision-brief", message: `Revision context could not be loaded: ${error instanceof Error ? error.message : String(error)}` };
   }
 
+  let handedOff = false;
   try {
   const pulseMs = request.pulseMs ?? DEFAULT_PULSE_MS;
   let fencedMidBuild = false;
@@ -1681,8 +1715,8 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // The Agents board (agent-board.ts): turn states recorded under this run's attempt key, and a status file the
   // agent appends to, read on the pulse. A legacy run with no key records nothing; a prepared candidate runs no agent.
   const attemptKey = attemptKeyOf(store, request.runId);
-  const statusName = attemptKey !== null && steerable && (scope?.candidate ?? null) === null ? statusFileName() : null;
-  const statusPath = statusName === null ? null : openStatusFile(worktree, statusName);
+  const statusName = adoptBuilder?.statusNonce ? adoptBuilder.statusNonce : (attemptKey !== null && steerable && (scope?.candidate ?? null) === null ? statusFileName() : null);
+  const statusPath = statusName === null ? null : (adopting ? join(worktree, statusName) : openStatusFile(worktree, statusName));
   // The live window (arc 1): display state beside the run, never evidence.
   // Every streaming transport emits events now (peek); a file that cannot
   // open is a null, and a null never costs a build.
@@ -1847,6 +1881,40 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         skills: projectSkills,
         evidenceRoot: root,
         ...(agent === undefined ? {} : { runner: agent }),
+        ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+        ...(request.hostProbe === undefined ? {} : { hostProbe: request.hostProbe }),
+        ...(request.adoptRunHost === undefined ? {} : { adoptHost: request.adoptRunHost }),
+        adoptionContext: {
+          runId: request.runId,
+          role: "builder",
+          taskId,
+          taskRef,
+          leaseId: request.leaseId ?? "",
+          runner,
+          provider,
+          model: effective.model,
+          branch,
+          worktree,
+          baseRevision,
+          builder: {
+            doneNonce: done,
+            parkNonce: mailbox,
+            proofNonce: proof,
+            proposalNonce: proposal,
+            rubricNonce: rubric,
+            steerNonce: steerFolder,
+            progressNonce: progress,
+            statusNonce: statusName ?? "",
+            ...(request.evidenceRoot === undefined ? {} : { evidenceRoot: request.evidenceRoot }),
+            ...(request.permissionMode === undefined ? {} : { permissionMode: request.permissionMode }),
+            ...(request.skipPermissions === undefined ? {} : { skipPermissions: request.skipPermissions }),
+            ...(request.repairModel === undefined ? {} : { repairModel: request.repairModel }),
+            ...(request.maxTurns === undefined ? {} : { maxTurns: request.maxTurns }),
+            ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+            ...(request.recoveredDraftRun === undefined ? {} : { recoveredDraftRun: request.recoveredDraftRun }),
+            ...(request.recoveredDraftKind === undefined ? {} : { recoveredDraftKind: request.recoveredDraftKind }),
+          },
+        },
         onSpawn: (pid: number) => { spawned = true; request.onProviderSpawn?.(pid); },
         onStreamEvent: (event: Record<string, unknown>) => liveLog.observe(event),
         // The receipt (finding 8): the stream proved the prompt reached the
@@ -1870,6 +1938,13 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
   } catch (error) {
     agentLive = false;
+    if (error instanceof RunHostHandedOff) {
+      handedOff = true;
+      if (pulseTimer !== undefined) clearInterval(pulseTimer);
+      if (liveTimer !== undefined) clearInterval(liveTimer);
+      liveLog?.close();
+      throw error;
+    }
     if (spawned) liveLog.ended();
     if (pulseTimer !== undefined) clearInterval(pulseTimer);
     closeSteering();
@@ -1922,7 +1997,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     liveLog?.close();
   }
   } finally {
-    if (projectSkills.attachments != null) rmSync(projectSkills.attachments.directory, { recursive: true, force: true });
+    if (!handedOff && projectSkills.attachments != null) rmSync(projectSkills.attachments.directory, { recursive: true, force: true });
   }
 }
 
@@ -3336,7 +3411,7 @@ async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string,
   const { store, request, git, worktree, branch } = captured;
   if (pinnedBase === baseRevision) return false;
   const kept = store.runsFor(request.taskRef).some(one =>
-    one.id < request.runId && one.role === "builder" && one.branch === branch && one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted"));
+    one.id < request.runId && one.role === "builder" && one.branch === branch && (endedInterrupted(one) || (one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted"))));
   if (!kept) return false;
   const message = await git(GIT, ["--no-optional-locks", "log", "-1", "--format=%B", baseRevision], { cwd: worktree });
   if (message.code !== 0 || !message.stdout.includes(WIP_COMMIT_WORDS)) return false;
