@@ -10,6 +10,28 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 - In Fast mode, changing a project's fallback agents needs no password; turning on paid fallback still does
   (Settings → Project → Fallback agents, or `toolroll project fallback` from your own shell).
 
+## 0.9.149 — 2026-12-07
+
+Send-backs keep their agent session, and launches no longer fail on a busy Mac's storage check.
+
+### New
+- A result the automatic review sends back continues in the same agent session (Claude or Codex) in the revision's
+  checkout, instead of rebuilding the change from scratch; when that can't happen the task says why.
+  `node scripts/send-back-measures.mjs` reports review rounds and revision time, resumed against fresh.
+- Finish green results automatically: a project switch that completes results whose checks and review passed.
+- In Fast mode a project's fallback agents can be changed without a password, like route changes; turning paid
+  fallback on still asks for it.
+
+### Fixed
+- The check that keeps other apps' data out of a build has 30 seconds instead of 10; on a busy Mac it timed out and
+  refused launches before they started.
+- Met-commitment wakes never age out unseen when many are met at once, and a recorded retry still runs after 24 h.
+- Finished tasks leave no checkouts behind after their pull request merges; schema migrations on parallel branches
+  are caught before they collide; first-run CLI onboarding fixes.
+
+### Changed
+- Fewer low-value tests (13 removed: constant and copy checks, exact duplicates); no security test touched.
+
 ## 0.9.148 — 2026-12-07
 
 Updates no longer wait for running work: agents keep running across the restart.
