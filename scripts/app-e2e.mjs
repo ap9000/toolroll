@@ -4048,7 +4048,9 @@ if (args.includes("--version")) { process.stdout.write("2.1.290 (Claude Code)\\n
 const inputStream = args.includes("--input-format");
 const logFile = ${JSON.stringify(claudeLog)};
 const flagDir = ${JSON.stringify(root)};
-const record = (entry) => { try { fs.appendFileSync(logFile, JSON.stringify(entry) + "\\n"); } catch {} };
+// Also into its own checkout (git-ignored): on Linux the fence gives the agent a private /tmp, so the shared log
+// outside the checkout never reaches the journey there.
+const record = (entry) => { const line = JSON.stringify(entry) + "\\n"; try { fs.appendFileSync(logFile, line); } catch {} try { fs.appendFileSync(path.join(process.cwd(), ".journey-events.jsonl"), line); } catch {} };
 
 async function readBrief() {
   if (inputStream) {
@@ -4111,6 +4113,7 @@ async function readBrief() {
   writeFileSync(join(shop, "package.json"), JSON.stringify({ name: "shop", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n");
   mkdirSync(join(shop, "src")); mkdirSync(join(shop, "test"));
   writeFileSync(join(shop, "src/math.js"), "export const add = (a, b) => a + b;\n");
+  writeFileSync(join(shop, ".gitignore"), ".journey-events.jsonl\n");
   writeFileSync(join(shop, "test/math.test.js"), "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/math.js';\ntest('adds', () => assert.equal(add(2, 3), 5));\n");
   const git = (...args) => execFileSync("git", ["-C", shop, ...args], { stdio: "ignore", env: checkedEnv(env) });
   git("init", "-q", "-b", "main"); git("add", "."); git("-c", "user.name=Alex", "-c", "user.email=alex@example.invalid", "commit", "-qm", "Initial commit");
@@ -4311,9 +4314,17 @@ async function readBrief() {
     const db = new DatabaseSync(dbFile, { readOnly: true });
     try { return db.prepare(sqlText).all(); } finally { db.close(); }
   };
+  // The fake's events: the shared log, and each builder checkout's own copy (see the fake's record); lines seen once are
+  // kept, so a checkout removed after its build still counts.
+  const seenClaudeLines = new Set();
   const readClaudeEvents = () => {
-    if (!existsSync(claudeLog)) return [];
-    return readFileSync(claudeLog, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+    const files = [claudeLog];
+    try { for (const one of queryScratch("SELECT worktree FROM run WHERE role = 'builder' AND worktree IS NOT NULL")) files.push(join(String(one.worktree), ".journey-events.jsonl")); } catch { /* no database yet */ }
+    for (const file of files) {
+      if (!existsSync(file)) continue;
+      for (const line of readFileSync(file, "utf8").split("\n")) if (line.trim() !== "") seenClaudeLines.add(line.trim());
+    }
+    return [...seenClaudeLines].map(line => JSON.parse(line)).sort((a, b) => String(a.at).localeCompare(String(b.at)));
   };
 
   // `toolroll update --status --json` (the linked command, whichever runtime it names now) beside GET /engine/update,
