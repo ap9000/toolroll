@@ -168,8 +168,12 @@ older run (never a `release-*` branch's). `journeys.yml` runs the scripted
 journeys on every pull request, advisory (see `docs/plans/ci-speed.md`).
 `install-smoke.yml` (advisory too, on Ubuntu and macOS) runs on a pull request
 that changes what gets packed or installed (package.json, install.sh, the bin,
-the demo; every `release-*` pull request) and by hand: it packs the build,
-installs the tarball with `npm i -g` and with install.sh into scratch prefixes
+the demo; every `release-*` pull request), nightly and by hand. A `release-*`
+pull request skips the advisory macOS legs of `install-smoke.yml`, `rust.yml`
+and `tui-bundle.yml` and its package build (the tag's `publish.yml` runs that
+build), so its 5 required macOS test shards don't queue behind them (GitHub
+runs 5 macOS jobs at once); those three run in full every night on main. It
+packs the build, installs the tarball with `npm i -g` and with install.sh into scratch prefixes
 under a throwaway HOME, and runs `toolroll --version`, `toolroll help` and
 `toolroll demo` start to stop. Run it locally with
 `node scripts/install-smoke.mjs --port <n>`. Its container lanes

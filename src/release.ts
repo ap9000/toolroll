@@ -128,7 +128,9 @@ export const ADVISORY_PR_CHECKS: Readonly<Record<string, string>> = {
   "workbench bundle · ubuntu-24.04": ".github/workflows/tui-bundle.yml",
   "workbench bundle · macos-latest": ".github/workflows/tui-bundle.yml",
   // The same package build publish.yml runs (package-build.yml: four binaries, then assembled and checked), on the pull
-  // request, so a release is never its first run.
+  // request, so a release is never its first run. A release-* pull request skips that build (its tag's publish.yml runs
+  // it before anything is published), and GitHub reports the skipped call once, under the caller's own name.
+  "workbench bundle": ".github/workflows/tui-bundle.yml",
   "workbench bundle / binary · darwin-arm64": ".github/workflows/tui-bundle.yml",
   "workbench bundle / binary · darwin-x64": ".github/workflows/tui-bundle.yml",
   "workbench bundle / binary · linux-x64": ".github/workflows/tui-bundle.yml",

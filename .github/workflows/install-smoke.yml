@@ -16,10 +16,11 @@ name: Install smoke
 # the second start must be a new worker on the same installation. None has xdg-open or a display.
 #
 # Which runs: pull requests that change what gets packed or installed (a release-* pull request always does: it changes
-# package.json, and its head is the tree the tag publishes), and by hand (on a tag too: Run workflow, pick the tag). The
-# release tag itself runs no tests (docs/TESTING.md). Advisory: it is not one of REQUIRED_PR_CHECKS, and the release
-# verdict leaves these jobs out by name and workflow (release.ts ADVISORY_PR_CHECKS), so a release never waits for them
-# or fails on them. No secrets: it reads only, and needs the public npm registry for the package's dependencies.
+# package.json, and its head is the tree the tag publishes), every night on main, and by hand (on a tag too: Run
+# workflow, pick the tag). A release-* pull request leaves the macOS leg out (it reports skipped): GitHub runs at most
+# 5 macOS jobs at once, and the release's 5 required macOS test shards waited behind it. The release tag itself runs no
+# tests (docs/TESTING.md). Advisory: it is not one of REQUIRED_PR_CHECKS, and the release verdict leaves these jobs out
+# by name and workflow (release.ts ADVISORY_PR_CHECKS), so a release never waits for them or fails on them. No secrets: it reads only, and needs the public npm registry for the package's dependencies.
 
 on:
   pull_request:
@@ -55,6 +56,9 @@ on:
       - "src/tui-launch.ts"
       - ".github/workflows/install-smoke.yml"
   workflow_dispatch:
+  # Every night on main: both host legs and every container lane.
+  schedule:
+    - cron: "23 8 * * *"
 
 permissions:
   contents: read
@@ -66,16 +70,12 @@ concurrency:
 
 jobs:
   smoke:
-    name: install smoke · ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: install smoke · ubuntu-24.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    steps:
+    steps: &smoke-steps
       - uses: actions/checkout@v5
         with:
           ref: ${{ env.TESTED_SHA }}
@@ -99,6 +99,17 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: node scripts/install-smoke.mjs
+
+  # The same steps on macOS, as its own job so a release-* pull request can leave it out: a job's `if:` can't read a
+  # matrix. It runs every night, by hand, and on every other pull request that touches these paths.
+  smoke-macos:
+    name: install smoke · macos-latest
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps: *smoke-steps
 
   containers:
     name: install smoke · ${{ matrix.name }}
