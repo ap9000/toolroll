@@ -262,8 +262,9 @@ const ANSWERED: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EPERM", "EA
 
 // ---- the check, off the thread ---------------------------------------------------------------------------------
 
-/** How long the storage check may take before the launch is refused (a slow Mac finishes well inside it). */
-const STORAGE_LOOK_MS = 10_000;
+/** How long the storage check may take before the launch is refused. 10 s refused 39 launches on a busy Mac on 2026-12-07
+ * (protected storage, Safari): a busy machine needs longer; a check that cannot finish still refuses. */
+const STORAGE_LOOK_MS = 30_000;
 /** At most this much of the check's answer is read. */
 const LOOK_OUTPUT_MAX = 8 * 1024 * 1024;
 /** The plane's own variables the check reads (protectedStorageNames), handed to its child as they are here. */
