@@ -123,8 +123,12 @@ const branch = (name: string) => { try { return sh(repo, ["rev-parse", "--verify
 const merge = (name: string) => { sh(repo, ["merge", "-q", "--no-ff", "-m", `merge ${name}`, name]); push(); };
 const push = () => sh(repo, ["push", "-q", "--force", "origin", "main"]);
 const ledger = (action: string) => store.actionLedger({ repos: null }).filter(one => one.action === action);
-const merged = (b: Built, number: number) => store.handle.prepare(`INSERT INTO publication (run, task_ref, github_repo, remote, base, head, head_sha, body_hash, draft, state, pr_number, pr_url, created_at, updated_at, remote_state)
+/** The PR watch saw the pull request MERGED at the result's own head (its merged observation names that head). */
+const merged = (b: Built, number: number) => {
+  store.handle.prepare(`INSERT INTO publication (run, task_ref, github_repo, remote, base, head, head_sha, body_hash, draft, state, pr_number, pr_url, created_at, updated_at, remote_state)
   VALUES (?, ?, 'sam-shop/shop', 'origin', 'main', ?, ?, 'x', 0, 'opened', ?, ?, ?, ?, 'MERGED')`).run(b.runId, b.ref, `toolroll/${b.ref}`, b.head, number, `https://github.com/sam-shop/shop/pull/${number}`, NOW.toISOString(), NOW.toISOString());
+  store.handle.prepare("INSERT OR REPLACE INTO ci_observation (github_repo, pr_number, head_sha, state, generation, observed_at) VALUES ('sam-shop/shop', ?, ?, 'none', 1, ?)").run(number, b.head, NOW.toISOString());
+};
 
 /** Every git command reconcile ran, through the same runner the CLI uses. */
 let ran: string[][] = [];

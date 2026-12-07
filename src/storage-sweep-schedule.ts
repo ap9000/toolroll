@@ -6,10 +6,16 @@
  * is not waiting to start, so it never defers the sweep. 48 hours after the last automatic sweep it runs anyway: its
  * scans run in a low-priority child, and every removal asks again whether live work uses the folder.
  *
+ * Owed the one-time clean-up of finished tasks' checkouts (checkout-cleanup.ts `finishedOnceOwed`: no marker, nothing
+ * started it), the service starts the sweep at its first pass after a deploy, neither the daily cursor nor busy work
+ * holding it back: `spare`, the fresh look before each removal and the low-priority child protect live work. At most once
+ * per service; after that the regular schedule carries it on.
+ *
  * Only the service claims a sweep (it passes its owner): a one-shot `toolroll reconcile` exits before a child would
  * finish, and a claim it made would be lost until the next day. The idle gates are asked again inside the transaction
  * that claims the sweep, so work that started since the first look still defers it.
  */
+import { finishedOnceOwed, onceFileFor } from "./checkout-cleanup.js";
 import { diagnoseTaskDispatch, diagnosisIsDispatchable } from "./dispatch.js";
 import { lastSweep, RETRY_MS, saveSweep, storageSweepOff, sweepFailure, SWEEP_CURSOR, SWEEP_EVERY_MS, type SweepDeps, type SweepRecord } from "./storage-sweep.js";
 import { storageSweepSupervisor, SWEEP_KILL_GRACE_MS, SWEEP_TIMEOUT_MS, type SweepSupervisor } from "./storage-sweep-process.js";
@@ -37,7 +43,7 @@ export function sweepServiceRunning(store: Store, now: Date): boolean {
   return store.handle.prepare("SELECT 1 FROM watch_lease WHERE owner GLOB 'toolroll-service:*' AND expires_at > ? LIMIT 1").get(now.toISOString()) !== undefined;
 }
 
-type SweepState = "off" | "sweeping" | "no-service" | "recent" | "retry" | "busy" | "forced" | "due";
+type SweepState = "off" | "sweeping" | "no-service" | "owed" | "recent" | "retry" | "busy" | "forced" | "due";
 export type SweepSchedule = {
   state: SweepState;
   /** The latest automatic sweep's recorded time, or null when there has been none. */
@@ -69,6 +75,7 @@ export function sweepSchedule(store: Store, now: Date, env: NodeJS.ProcessEnv = 
   const due = dueAt(store);
   const nextAt = cursor === 0 || due <= now.getTime() ? null : new Date(due).toISOString();
   if (!sweepServiceRunning(store, now)) return { state: "no-service", lastAt, nextAt, busy: null };
+  if (finishedOnceOwed(store)) return { state: "owed", lastAt, nextAt: null, busy: null };
   if (nextAt !== null) {
     // Completion can follow the claim: elapsed sweep time alone does not mean a retry.
     const retry = last !== null && Date.parse(last.at) >= cursor && last.parts.some(one => one.failed > 0 || one.more === true || one.problem !== undefined);
@@ -88,6 +95,7 @@ export function sweepScheduleWords(schedule: SweepSchedule, when: (at: string) =
     case "off": return "off.";
     case "sweeping": return "sweeping now.";
     case "no-service": return "waiting: no Toolroll service running.";
+    case "owed": return "due now for the one-time clean-up of finished task folders.";
     case "recent": return `swept recently, next due ${when(schedule.nextAt!)}.`;
     case "retry": return `retry due ${when(schedule.nextAt!)}.`;
     case "busy": return `due, waiting: ${BUSY_WORDS[schedule.busy!]}.`;
@@ -98,6 +106,8 @@ export function sweepScheduleWords(schedule: SweepSchedule, when: (at: string) =
 
 // The last look per flight, so a due sweep is looked at no more than every 15 minutes.
 const looked = new WeakMap<SweepSupervisor, number>();
+// Flights that already started a sweep for the owed one-time clean-up: one start per service, never a loop.
+const startedOwed = new WeakSet<SweepSupervisor>();
 
 /**
  * The service's claim and launch. A one-shot caller has no `owner` and never claims. A hung child never holds
@@ -108,11 +118,16 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
   const at = now();
   // Older installations have no creation fact. Anchor once on their first service pass; never backdate a claim.
   if (store.installationFact("installed-at") === null) store.recordInstallationFact("installed-at", at.toISOString(), at);
-  if (at.getTime() < dueAt(store)) return null;
+  // The one-time clean-up is owed (and this service hasn't started a sweep for it): due now, busy or not.
+  const onceFile = onceFileFor(deps.databaseFile);
+  const owed = () => deps.pool !== null && !startedOwed.has(supervisor) && finishedOnceOwed(store, onceFile);
+  const owedNow = owed();
+  if (!owedNow && at.getTime() < dueAt(store)) return null;
   const seen = looked.get(supervisor);
-  if (seen !== undefined && at.getTime() - seen < SWEEP_CHECK_MS && at.getTime() >= seen) return null;
+  if (!owedNow && seen !== undefined && at.getTime() - seen < SWEEP_CHECK_MS && at.getTime() >= seen) return null;
   looked.set(supervisor, at.getTime());
   const ready = () => {
+    if (owedNow) return owed();
     if (at.getTime() < dueAt(store)) return false;
     const from = forcedFrom(store, lastSweep(store, "automatic"));
     return (from !== null && at.getTime() - from >= SWEEP_FORCE_MS) || sweepBusy(store, at) === null;
@@ -132,6 +147,7 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
       return true;
     });
     if (!mine) return null;
+    if (owedNow) startedOwed.add(supervisor);
     const request = { version: 1 as const, databaseFile: deps.databaseFile, poolRoot: deps.pool?.root ?? null, tempRoots: [...deps.tempRoots], actor: deps.actor ?? "worker", at: at.toISOString() };
     owned = supervisor.start(request, result => {
       const record = result.ok ? result.record : sweepFailure(request.at, request.actor, deps.pool !== null, result.reason);
