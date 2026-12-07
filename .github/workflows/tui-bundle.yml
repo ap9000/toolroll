@@ -43,6 +43,9 @@ on:
       - "tui/rust-toolchain.toml"
       - ".github/workflows/tui-bundle.yml"
   workflow_dispatch:
+  # Every night on main, the whole matrix (release pull requests leave the macOS legs out; docs/plans/ci-speed.md).
+  schedule:
+    - cron: "41 8 * * *"
 
 permissions:
   contents: read
@@ -59,6 +62,9 @@ jobs:
     name: workbench bundle
     permissions:
       contents: read
+    # Not on a release pull request: its tag's publish.yml runs this same build before anything is published, and it
+    # runs every night on main (GitHub's 5-macOS-job limit made a release's test shards wait behind its two Darwin builds).
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
     uses: ./.github/workflows/package-build.yml
     with:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -77,6 +83,8 @@ jobs:
           - os: macos-latest
             platform: darwin-arm64
             target: aarch64-apple-darwin
+        # A release pull request bundles on Linux only; macOS bundles nightly and on other pull requests.
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) && '[{"os":"macos-latest"}]' || '[]') }}
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       PLATFORM: ${{ matrix.platform }}

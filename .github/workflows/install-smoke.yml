@@ -55,6 +55,9 @@ on:
       - "src/tui-launch.ts"
       - ".github/workflows/install-smoke.yml"
   workflow_dispatch:
+  # Every night on main, the whole matrix (release pull requests leave the macOS legs out; docs/plans/ci-speed.md).
+  schedule:
+    - cron: "23 8 * * *"
 
 permissions:
   contents: read
@@ -74,7 +77,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        # A release pull request runs the Linux leg only: GitHub's 5-macOS-job limit made its test shards wait (the
+        # macOS leg runs every night and on every other pull request that touches these paths).
+        os: ${{ fromJSON((github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
     steps:
       - uses: actions/checkout@v5
         with:

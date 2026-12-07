@@ -9,6 +9,10 @@ name: Rust
 # (release.ts ADVISORY_PR_CHECKS), until the workbench ships in the package. It reads no secret.
 
 on:
+  workflow_dispatch:
+  # Every night on main, the whole matrix (release pull requests leave the macOS legs out; docs/plans/ci-speed.md).
+  schedule:
+    - cron: "31 8 * * *"
   pull_request:
     paths:
       - "tui/**"
@@ -31,7 +35,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # A release pull request runs the Linux leg only (GitHub's 5-macOS-job limit); macOS runs nightly and on other pull requests.
+        os: ${{ fromJSON((github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       CARGO_TERM_COLOR: never
