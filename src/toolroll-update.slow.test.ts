@@ -338,7 +338,7 @@ test("c1: a failed update leaves the coding catalog ungated and restored with th
         f.write("T-new");
         const d = new DatabaseSync(f.codingFile); try { d.exec("INSERT INTO coding_item(session,id,payload) VALUES('coding-before','item-new','{}')"); } finally { d.close(); }
       },
-      healthy: async j => j.phase === "rolling-back",
+      healthy: async (j: { phase: string }) => j.phase === "rolling-back",
     });
     expect(outcome.phase).toBe("restored");
     const j = outcome.journal!;
@@ -481,7 +481,7 @@ test("c3: restoreDatabase runs only after the stopped service's process is gone 
       stopService: async unit => { stops++; exitsAfter = 3; await machine.stopService(unit); },
       restartService: async unit => { await machine.restartService(unit); if (stops === 1) f.write("T-new"); },
       processAlive: machine.processAlive,
-      healthy: async j => j.phase === "rolling-back",
+      healthy: async (j: { phase: string }) => j.phase === "rolling-back",
     });
     expect(outcome.phase).toBe("restored");
     expect(checkedWhileAlive).toBe(6);
@@ -527,7 +527,7 @@ test("c3: a service process that never exits is never written under: the databas
       servicePids: machine.servicePids, processAlive: machine.processAlive, exitTimeoutMs: 5000,
       stopService: async unit => { stops++; await machine.stopService(unit); },
       restartService: async unit => { await machine.restartService(unit); if (stops === 1) f.write("T-new"); },
-      healthy: async j => j.phase === "rolling-back",
+      healthy: async (j: { phase: string }) => j.phase === "rolling-back",
     });
     expect(outcome.phase).toBe("needs-attention");
     expect(outcome.message).toContain(`still running (process ${RESTARTED_SERVICE_PID}) after it was stopped. Nothing was replaced`);
@@ -612,7 +612,7 @@ test("c5: nothing written before the stop is lost, and what the new version wrot
       // The old service's last write as it shuts down: before the backup, so the restore keeps it.
       stopService: async () => { f.calls.push("stop"); if (f.calls.filter(c => c === "stop").length === 1) f.write("T-late"); },
       restartService: async () => { f.calls.push("restart"); if (++restarts === 1) f.write("T-new"); },
-      healthy: async j => j.phase === "rolling-back",
+      healthy: async (j: { phase: string }) => j.phase === "rolling-back",
       processAlive: () => false,
     });
     expect(outcome.phase).toBe("restored");
@@ -632,7 +632,7 @@ test("c5: a retried restore never puts the backup back twice: what was written b
       stopService: async () => { f.calls.push("stop"); },
       // 1: the new version starts (and writes); 2: the restore's restart fails, as launchd's "Bootstrap failed: 5" can.
       restartService: async () => { f.calls.push("restart"); restarts++; if (restarts === 1) f.write("T-new"); if (restarts === 2) throw new Error("Bootstrap failed: 5"); },
-      healthy: async j => j.phase === "rolling-back",
+      healthy: async (j: { phase: string }) => j.phase === "rolling-back",
       processAlive: () => false,
     };
     const first = await f.start(flaky);
@@ -1115,7 +1115,7 @@ test("e2-process-handoff: a live run host and its agent are neither waited on no
     };
     const machine = machineSystem(join(f.root, "home"), {}, { platform: "darwin", run: run as never, alive: pid => pid === worker ? workerAlive : pid === live.pid || pid === agent });
     const outcome = await f.start({
-      servicePids: machine.servicePids, descendants: machine.descendants, processAlive: machine.processAlive, hostProbe: probe, exitTimeoutMs: 3000,
+      servicePids: machine.servicePids, ...(machine.descendants === undefined ? {} : { descendants: machine.descendants }), processAlive: machine.processAlive, hostProbe: probe, exitTimeoutMs: 3000,
       stopService: async unit => { workerAlive = false; await machine.stopService(unit); },
       restartService: async unit => { await machine.restartService(unit); },
     }, "now");

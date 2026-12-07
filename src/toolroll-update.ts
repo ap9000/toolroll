@@ -919,13 +919,13 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       } else {
         j.handoff = true;
       }
-      j.timing = { ...(j.timing ?? {}), stopStartedAt: j.timing?.stopStartedAt ?? system.now().toISOString() };
+      j.timing = { ...j.timing, stopStartedAt: j.timing?.stopStartedAt ?? system.now().toISOString() };
       step("backing-up", unit || watches.length > 0
         ? (targetAdopts ? "Stopping the worker (running agents stay alive), then taking the database snapshot." : "Stopping running work safely and the worker, then taking the database snapshot.")
         : "Taking the database snapshot.");
       await stopServices(j, system, unit, watches);
       // The old worker is gone now: only a heartbeat or adoption record after this moment is the new worker's.
-      j.timing = { ...(j.timing ?? {}), stoppedAt: system.now().toISOString() };
+      j.timing = { ...j.timing, stoppedAt: system.now().toISOString() };
       save(j, null, j.detail, system.now());
       refuseWhileWatching(j, system);
       // c3-never-stuck: settle claimed-but-unstarted processless claims & leftover records so nothing blocks backup/restart.
@@ -978,7 +978,7 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
     const healthyNow = system.now();
     const stopStartMs = j.timing?.stopStartedAt ? Date.parse(j.timing.stopStartedAt) : NaN;
     const restartMs = Number.isFinite(stopStartMs) ? Math.max(0, healthyNow.getTime() - stopStartMs) : null;
-    j.timing = { ...(j.timing ?? {}), stopStartedAt: j.timing?.stopStartedAt ?? null, healthyAt: healthyNow.toISOString(), restartMs };
+    j.timing = { ...j.timing, stopStartedAt: j.timing?.stopStartedAt ?? null, healthyAt: healthyNow.toISOString(), restartMs };
     const marker = readWorkerAdoptionMarker(j.stateDir);
     if (marker !== null && marker.version === j.to.version) {
       j.carried = { ...marker.carried, adoptionDoneAt: marker.at };
@@ -1047,7 +1047,7 @@ async function restore(j: RuntimeUpdateJournal, system: UpdateSystem, finish: Fi
     const { main, watches } = unitsOf(j);
     await stopServices(j, system, main, watches);
     // The failed version's worker is gone: only a heartbeat or adoption record after this is the restored worker's.
-    j.timing = { ...(j.timing ?? {}), restoreStoppedAt: system.now().toISOString() };
+    j.timing = { ...j.timing, restoreStoppedAt: system.now().toISOString() };
     save(j, null, j.detail, system.now());
     if (!j.backupPath || !j.backupHash) throw Error("No verified backup was recorded.");
     if (!j.restoredDatabase) {
@@ -1790,7 +1790,7 @@ async function keptRunHostTrees(j: RuntimeUpdateJournal, system: UpdateSystem): 
 async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSystem, restarted: boolean): Promise<boolean> {
   const view: RuntimeUpdateJournal = {
     ...j, from: j.to, to: j.from,
-    timing: { ...(j.timing ?? {}), stoppedAt: j.timing?.restoreStoppedAt ?? j.timing?.stoppedAt ?? null },
+    timing: { ...j.timing, stoppedAt: j.timing?.restoreStoppedAt ?? j.timing?.stoppedAt ?? null },
   };
   if (!restarted) return true;
   const deadline = system.now().getTime() + (system.healthTimeoutMs ?? 90_000);

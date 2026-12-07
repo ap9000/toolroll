@@ -13,10 +13,10 @@ import {
 } from "./toolroll-update.js";
 import { lockHeld } from "./update-primitives.js";
 
-export const UPDATE_STATES = ["idle", "available", "scheduled", "downloading", "waiting-for-idle", "restarting", "done", "failed", "rolled-back", "needs-attention", "cancelled"] as const;
-export type UpdateState = typeof UPDATE_STATES[number];
+const UPDATE_STATES = ["idle", "available", "scheduled", "downloading", "waiting-for-idle", "restarting", "done", "failed", "rolled-back", "needs-attention", "cancelled"] as const;
+type UpdateState = typeof UPDATE_STATES[number];
 
-export type UpdateStepView = { step: string; label: string; status: "done" | "current" | "pending" };
+type UpdateStepView = { step: string; label: string; status: "done" | "current" | "pending" };
 
 export type UpdateStatus = {
   version: 1;
@@ -56,7 +56,7 @@ export type UpdateStatus = {
 
 /** How long a finished update (failed, cancelled, rolled back, done and not dismissed) is still said before the
  * status returns to available or idle. Needs attention is said until it is resolved. */
-export const FINISHED_SHOWN_MS = 24 * 60 * 60 * 1000;
+const FINISHED_SHOWN_MS = 24 * 60 * 60 * 1000;
 const CANCELLABLE = new Set(["scheduled", "verifying", "waiting-for-idle"]);
 const RESTARTING = new Set(["backing-up", "rehearsing", "switching", "restarting", "health", "rolling-back"]);
 const RELEASES_PAGE = "https://github.com/ap9000/toolroll/releases/tag/";
@@ -84,7 +84,7 @@ const localTime = (iso: string): string => {
 };
 
 /** The journal's phase as a section A state, or null when the journal says nothing any more (finished long ago). */
-export function stateOf(j: RuntimeUpdateJournal, now: Date): UpdateState | null {
+function stateOf(j: RuntimeUpdateJournal, now: Date): UpdateState | null {
   const finished = Date.parse(j.finishedAt ?? j.updatedAt);
   const stale = Number.isFinite(finished) && now.getTime() - finished > FINISHED_SHOWN_MS;
   switch (j.phase) {
@@ -110,7 +110,7 @@ function stepsOf(j: RuntimeUpdateJournal | null): UpdateStepView[] {
 }
 
 /** The canonical lines for a state (section A's table). */
-export function updateLines(s: Omit<UpdateStatus, "primary" | "secondary" | "next">, detail = ""): { primary: string; secondary: string; next: string | null } {
+function updateLines(s: Omit<UpdateStatus, "primary" | "secondary" | "next">, detail = ""): { primary: string; secondary: string; next: string | null } {
   const to = s.to ?? s.from, noun = s.kind === "rollback" ? "Rollback" : "Update", N = s.expectedRestartSeconds, M = s.carryingOver;
   const reason = firstSentence(s.error ?? detail) || "It stopped";
   switch (s.state) {

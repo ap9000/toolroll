@@ -4234,12 +4234,11 @@ async function readBrief() {
     if (st) st.close();
   };
 
-  let scratchSystem;
   const launchScratchUpdate = async ({ id }) => {
     timings.requestedAt = Date.now();
     updatePromise = resumeRuntimeUpdate(stateDir, scratchSystem, id);
   };
-  scratchSystem = {
+  const scratchSystem = {
     now: () => new Date(),
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     release: async version => ({ version, tarball: `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`, integrity: `sha512-${sha512(TARBALL).toString("base64")}`, attestations: `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}` }),
@@ -4413,7 +4412,7 @@ async function readBrief() {
     await until("updater launched", () => updatePromise !== null, { timeoutMs: 15_000, everyMs: 100 });
     let updateTimer;
     const outcome = await Promise.race([
-      updatePromise,
+      Promise.resolve(updatePromise),
       // guard: bound total updater execution ceiling in scripted e2e
       new Promise((_, reject) => { updateTimer = setTimeout(() => reject(new Error("Updater did not finish within 120s")), 120_000); updateTimer.unref?.(); }),
     ]).finally(() => clearTimeout(updateTimer));
@@ -4510,7 +4509,7 @@ async function readBrief() {
     await until("updater launched (rollback sub-case)", () => updatePromise !== null, { timeoutMs: 15_000, everyMs: 100 });
     let rbTimer;
     const restored = await Promise.race([
-      updatePromise,
+      Promise.resolve(updatePromise),
       // guard: bound the failing update plus its restore in scripted e2e
       new Promise((_, reject) => { rbTimer = setTimeout(() => reject(new Error("The failing update did not restore within 180s")), 180_000); rbTimer.unref?.(); }),
     ]).finally(() => clearTimeout(rbTimer));

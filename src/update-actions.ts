@@ -11,7 +11,7 @@ import {
   runtimeUpdateEscalatable, runtimeUpdateTerminal, type RuntimeRef, type RuntimeUpdateJournal, type When,
 } from "./toolroll-update.js";
 
-export const UPDATE_WHEN = ["now", "when-idle", "at"] as const;
+const UPDATE_WHEN = ["now", "when-idle", "at"] as const;
 export const DEFAULT_UPDATE_AT = "03:00";
 const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const VERSION = /^\d+\.\d+\.\d+$/;
@@ -44,7 +44,7 @@ const refused = (error: NonNullable<UpdateActResult["error"]>, message: string):
 const readJournal = (stateDir: string): RuntimeUpdateJournal | null => { try { return readRuntimeUpdate(stateDir); } catch { return null; } };
 
 /** Why this install can't take an update from here, or null. */
-export function methodRefusal(method: InstallMethod): string | null {
+function methodRefusal(method: InstallMethod): string | null {
   if (method.kind === "npx") return "npx runs the latest release each time; there is nothing to update.";
   if (method.kind === "desktop") return "This Toolroll is the Toolroll app, which updates as a whole app. Update it from the Toolroll app.";
   if (method.kind === "source") return "This Toolroll runs from a source checkout. Update it with git.";

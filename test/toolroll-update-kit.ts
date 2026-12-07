@@ -15,19 +15,19 @@ export const TARBALL = new TextEncoder().encode("the toolroll 0.7.0 package byte
 export const sha512 = (bytes: Uint8Array) => createHash("sha512").update(bytes).digest();
 
 // ---- a Sigstore bundle, as npm serves one: a DSSE envelope signed by a short-lived certificate ----
-export const der = (tag: number, ...parts: Buffer[]) => {
+const der = (tag: number, ...parts: Buffer[]) => {
   const body = Buffer.concat(parts), n = body.length;
   return Buffer.concat([Buffer.from([tag]), Buffer.from(n < 0x80 ? [n] : n < 0x100 ? [0x81, n] : [0x82, n >> 8, n & 0xff]), body]);
 };
-export const seq = (...parts: Buffer[]) => der(0x30, ...parts);
-export const oid = (dotted: string) => {
+const seq = (...parts: Buffer[]) => der(0x30, ...parts);
+const oid = (dotted: string) => {
   const [a, b, ...rest] = dotted.split(".").map(Number);
   const bytes = [a! * 40 + b!];
   for (const n of rest) { const chunk = [n & 0x7f]; for (let v = n >> 7; v > 0; v >>= 7) chunk.unshift((v & 0x7f) | 0x80); bytes.push(...chunk); }
   return der(0x06, Buffer.from(bytes));
 };
-export const utf8 = (text: string) => der(0x0c, Buffer.from(text));
-export const extension = (id: string, value: Buffer) => seq(oid(id), der(0x04, value));
+const utf8 = (text: string) => der(0x0c, Buffer.from(text));
+const extension = (id: string, value: Buffer) => seq(oid(id), der(0x04, value));
 const SIGNING = generateKeyPairSync("ec", { namedCurve: "P-256" });
 export const OTHER_KEY = generateKeyPairSync("ec", { namedCurve: "P-256" });
 /** The service's process, and the one a scripted launchctl starts in its place. */
@@ -202,7 +202,7 @@ export const failingHealth = (f: ReturnType<typeof fixture>, unreadable = false)
       for (const suffix of ["-wal", "-shm"]) rmSync(f.databaseFile + suffix, { force: true });
       writeFileSync(f.databaseFile, "this is not a database any more");
     },
-    healthy: async j => j.phase === "rolling-back",
+    healthy: async (j: { phase: string }) => j.phase === "rolling-back",
   };
 };
 
