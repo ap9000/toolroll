@@ -32,6 +32,7 @@
     "engine.models": {"kind":"data","path":"/engine/models","what":"which agent and model each step uses (JSON, the engine API; Settings → Models' own view)"},
     "api.directions.list": {"kind":"data","path":"/api/directions","what":"the Standing Directions, global and per project (JSON)"},
     "engine.directions.list": {"kind":"data","path":"/engine/directions","what":"the Standing Directions, global and per project (JSON, the engine API)"},
+    "engine.update": {"kind":"data","path":"/engine/update","what":"Toolroll's own update status (JSON, the engine API; an instance operator's only)"},
     "api.browser.state": {"kind":"data","path":"/api/browser/state","what":"the Shared Browser's sessions and takeover state (JSON; an approver's only)"},
     "api.browser.frame": {"kind":"data","path":"/api/browser/frame","what":"the Shared Browser's current screenshot (an image; an approver's only)"},
     "api.browser.credentials": {"kind":"data","path":"/api/browser/credentials","what":"1Password items the Shared Browser may fill, by name only, never a secret (JSON; an approver's only)"},

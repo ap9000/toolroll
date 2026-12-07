@@ -1037,11 +1037,83 @@ export type DirectChatShipPreviewRead = z.infer<typeof directChatShipPreviewSche
 export type DirectChatShipped = z.infer<typeof directChatShippedSchema>;
 export type DirectChatAttached = z.infer<typeof directChatAttachedSchema>;
 
+// ---- Toolroll's own update (docs/update-experience.md section A) --------------------------------------------------
+
+export const UPDATE_STATE_VALUES = ["idle", "available", "scheduled", "downloading", "waiting-for-idle", "restarting", "done", "failed", "rolled-back", "needs-attention", "cancelled"] as const;
+/** `GET /engine/update`, `toolroll update --status --json` and SSE `update.changed`'s `status`: one payload (update-status.ts),
+ * so every surface shows the same state in the same words (`primary`, `secondary`). An instance operator's. */
+export const updateStatusSchema = z.strictObject({
+  version,
+  state: z.enum(UPDATE_STATE_VALUES),
+  id: z.string().nullable(),
+  kind: z.enum(["update", "rollback"]).nullable(),
+  from: z.string(),
+  to: z.string().nullable(),
+  security: z.boolean(),
+  when: z.enum(["now", "when-idle", "at"]).nullable(),
+  at: iso.nullable(),
+  expectedRestartSeconds: z.number().int().nonnegative(),
+  carryingOver: z.number().int().nonnegative(),
+  waitingOn: z.array(z.string()),
+  steps: z.array(z.strictObject({ step: z.string(), label: z.string(), status: z.enum(["done", "current", "pending"]) })),
+  error: z.string().nullable(),
+  keptAside: z.string().nullable(),
+  notesUrl: z.string().nullable(),
+  rollbackTo: z.string().nullable(),
+  cancellable: z.boolean(),
+  canEscalateNow: z.boolean(),
+  primary: z.string(),
+  secondary: z.string(),
+  next: z.string().nullable(),
+  running: z.boolean(),
+  updatedAt: iso.nullable(),
+});
+/** What every update act answers (POST /engine/update, /cancel, /rollback, /check): whether it was done, why not in one
+ * word, the sentence a person reads, and the status right after. */
+export const updateActedSchema = z.strictObject({
+  version,
+  ok: z.boolean(),
+  error: z.enum(["method", "request", "version", "busy", "past-switch", "nothing", "launch", "password"]).nullable(),
+  message: z.string(),
+  status: updateStatusSchema,
+});
+/** `POST /engine/update`'s body: when (now, when idle, or at a local HH:MM), optionally a version, and `escalate` to turn a
+ * scheduled or waiting update into Update now. A step-up: the password rides with it as on the console's form. */
+export const updateRequestSchema = z.strictObject({
+  when: z.enum(["now", "when-idle", "at"]).optional(),
+  at: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  version: z.string().regex(/^\d+\.\d+\.\d+$/).optional(),
+  escalate: z.literal(true).optional(),
+  password: z.string().optional(),
+});
+/** The SSE event an update's every change sends (`event: update.changed`), carrying the status as GET reads it. */
+export const updateChangedEventSchema = z.strictObject({ event: z.literal("update.changed"), status: updateStatusSchema });
+/** The update routes' schemas. Held apart from ENGINE_RESPONSES (and so from the contract digest) until the Swift and
+ * Rust client models are regenerated with them (scripts/gen-client-models.mjs, the Mac and terminal update task). */
+export const ENGINE_UPDATE_RESPONSES = {
+  updateStatus: { route: "GET /engine/update", schema: updateStatusSchema },
+  updateActed: { route: "POST /engine/update, /engine/update/cancel, /engine/update/rollback, /engine/update/check", schema: updateActedSchema },
+  updateChanged: { route: "SSE update.changed", schema: updateChangedEventSchema },
+} as const;
+export const ENGINE_UPDATE_REQUESTS = {
+  updateRequest: { route: "POST /engine/update", schema: updateRequestSchema },
+} as const;
+export type UpdateStatusRead = z.infer<typeof updateStatusSchema>;
+export type UpdateActed = z.infer<typeof updateActedSchema>;
+
 type EngineReport = (route: string, issues: ContractIssue[]) => void;
 const toStderr: EngineReport = (route, issues) => process.stderr.write(`engine api: ${route} disagrees with its contract: ${issues.slice(0, 5).map(one => `${one.path} ${one.kind}`).join("; ")}\n`);
 /** Check a response just before it is sent: a disagreement is reported (never its values), the payload sent unchanged. */
 export function checkEngineResponse<T>(name: EngineResponseName, payload: T, report: EngineReport = toStderr): T {
   const { route, schema } = ENGINE_RESPONSES[name];
+  const parsed = parseContract(schema as z.ZodType, payload);
+  if (!parsed.ok) report(route, parsed.issues);
+  return payload;
+}
+
+/** Check an update route's payload as it is sent (ENGINE_UPDATE_RESPONSES), like checkEngineResponse. */
+export function checkUpdateResponse<T>(name: keyof typeof ENGINE_UPDATE_RESPONSES, payload: T, report: EngineReport = toStderr): T {
+  const { route, schema } = ENGINE_UPDATE_RESPONSES[name];
   const parsed = parseContract(schema as z.ZodType, payload);
   if (!parsed.ok) report(route, parsed.issues);
   return payload;

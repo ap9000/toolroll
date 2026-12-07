@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { MAX_CRASH_RECOVERIES, openStore, rebindAdoptedRunClaim, retireCrashedRunHost, settleProcesslessClaims, taskCrashRecoveryCount } from "./store.js";
 import { readRuntimeUpdateJournal } from "./contracts/update-journal.js";
 import { createRunHostDir, inspectRunHost, liveRunHostRuntimes, readRunHostRecord, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION, spawnRunHost, tailRunHost, writeRunHostRecord } from "./run-host.js";
-import { abandonRuntimeUpdate, checkProvenance, countOpenAgents, estimateRestartSeconds, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseStalledUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
+import { abandonRuntimeUpdate, checkProvenance, countOpenAgents, descendantsOf, estimateRestartSeconds, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseStalledUpdate, requestRuntimeUpdateCancel, requestRuntimeUpdateNow, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
@@ -91,13 +91,14 @@ test("c1: a failed health check restores the previous runtime and database on it
     const outcome = await f.start({
       // The new service writes to the database, then never becomes healthy.
       restartService: async () => { f.calls.push("restart"); if (f.calls.filter(c => c === "restart").length > 1) return; const d = f.db(); try { d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES('T-new','Written by 0.7.0','queued',?,?)").run("x", "x"); } finally { d.close(); } },
-      healthy: async () => { f.calls.push("health"); return false; },
+      healthy: async j => { f.calls.push("health"); return j.phase === "rolling-back"; },
     });
     expect(outcome.ok).toBe(false);
     expect(outcome.phase).toBe("restored");
     expect(outcome.message).toMatch(/did not pass its health check.*0\.6\.0 and its database were restored/);
     expect(outcome.journal!.steps.map(s => s.phase)).toEqual([...UPDATE_STEPS, "rolling-back", "restored"]);
-    expect(f.calls.slice(-2)).toEqual(["stop", "restart"]);
+    // The restored runtime is health-checked before the restore is reported.
+    expect(f.calls.slice(-3)).toEqual(["stop", "restart", "health"]);
     for (const link of f.links) expect(readlinkSync(link)).toBe(join(f.oldDist, "bin.js"));
     expect(readFileSync(f.unit, "utf8")).toBe(f.unitText);
     expect(f.tasks()).toEqual(["T-1"]);
@@ -196,7 +197,10 @@ test("c8-no-drain: --when-idle waits read-only for running work without pausing 
     const run = f.startRun();
     const waits: string[] = [];
     const outcome = await f.start({ sleep: async () => {
-      waits.push(readRuntimeUpdate(f.stateDir)!.detail);
+      const saved = readRuntimeUpdate(f.stateDir)!;
+      expect(saved.phase).toBe("waiting-for-idle");
+      expect(saved.waitingOn).toEqual(["T-1"]);
+      waits.push(saved.detail);
       expect(f.paused()).toBe(false);
       // Admission stays completely open while waiting for idle.
       const d = f.db(); try {
@@ -206,7 +210,7 @@ test("c8-no-drain: --when-idle waits read-only for running work without pausing 
       if (waits.length === 2) f.finishRun(run);
     } }, "when-idle");
     expect(waits).toHaveLength(2);
-    expect(waits[0]).toMatch(/Waiting for 1 running agent to finish.*new work stays open/);
+    expect(waits[0]).toBe("Waiting on 1 running agent (T-1). New work is not paused.");
     expect(outcome.phase).toBe("complete");
     expect(f.ledger().map(e => e.action)).toEqual(["toolroll updated"]);
   } finally { f.close(); }
@@ -334,7 +338,7 @@ test("c1: a failed update leaves the coding catalog ungated and restored with th
         f.write("T-new");
         const d = new DatabaseSync(f.codingFile); try { d.exec("INSERT INTO coding_item(session,id,payload) VALUES('coding-before','item-new','{}')"); } finally { d.close(); }
       },
-      healthy: async () => false,
+      healthy: async j => j.phase === "rolling-back",
     });
     expect(outcome.phase).toBe("restored");
     const j = outcome.journal!;
@@ -368,7 +372,7 @@ test("c1: a rollback that fails its health check puts the catalog back as it was
   try {
     const update = await f.start();
     const d = new DatabaseSync(f.codingFile); try { d.exec("INSERT INTO coding_session(id,owner,generation,repo,document) VALUES('coding-after','fixture',1,'/repo','{}')"); } finally { d.close(); }
-    const outcome = await startRuntimeRollback({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: update.journal!.to, actor: "ada", when: "when-idle" }, { ...f.system, healthy: async () => false });
+    const outcome = await startRuntimeRollback({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: update.journal!.to, actor: "ada", when: "when-idle" }, { ...f.system, healthy: async j => j.phase === "rolling-back" });
     expect(outcome.phase).toBe("restored");
     expect(f.coding("SELECT id FROM coding_session ORDER BY id")).toEqual(["coding-after", "coding-before"]);
     expect(f.gates()).toEqual([]);
@@ -477,7 +481,7 @@ test("c3: restoreDatabase runs only after the stopped service's process is gone 
       stopService: async unit => { stops++; exitsAfter = 3; await machine.stopService(unit); },
       restartService: async unit => { await machine.restartService(unit); if (stops === 1) f.write("T-new"); },
       processAlive: machine.processAlive,
-      healthy: async () => false,
+      healthy: async j => j.phase === "rolling-back",
     });
     expect(outcome.phase).toBe("restored");
     expect(checkedWhileAlive).toBe(6);
@@ -523,7 +527,7 @@ test("c3: a service process that never exits is never written under: the databas
       servicePids: machine.servicePids, processAlive: machine.processAlive, exitTimeoutMs: 5000,
       stopService: async unit => { stops++; await machine.stopService(unit); },
       restartService: async unit => { await machine.restartService(unit); if (stops === 1) f.write("T-new"); },
-      healthy: async () => false,
+      healthy: async j => j.phase === "rolling-back",
     });
     expect(outcome.phase).toBe("needs-attention");
     expect(outcome.message).toContain(`still running (process ${RESTARTED_SERVICE_PID}) after it was stopped. Nothing was replaced`);
@@ -540,7 +544,7 @@ test("c3: every rename is fsynced first, and its directory after (update, restor
   fs.renameSync = ((from: string, to: string) => { events.push({ kind: "rename", path: String(from), to: String(to) }); real.renameSync(from, to); }) as typeof fs.renameSync;
   syncBuiltinESMExports();
   try {
-    expect((await f.start({ healthy: async () => false })).phase).toBe("restored");
+    expect((await f.start({ healthy: async j => j.phase === "rolling-back" })).phase).toBe("restored");
     const update = await f.start();
     expect((await startRuntimeRollback({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: update.journal!.to, actor: "ada", when: "when-idle" }, f.system)).phase).toBe("complete");
     const renames = events.map((event, i) => ({ event, i })).filter(({ event }) => event.kind === "rename" && event.path.startsWith(f.root));
@@ -608,7 +612,7 @@ test("c5: nothing written before the stop is lost, and what the new version wrot
       // The old service's last write as it shuts down: before the backup, so the restore keeps it.
       stopService: async () => { f.calls.push("stop"); if (f.calls.filter(c => c === "stop").length === 1) f.write("T-late"); },
       restartService: async () => { f.calls.push("restart"); if (++restarts === 1) f.write("T-new"); },
-      healthy: async () => false,
+      healthy: async j => j.phase === "rolling-back",
       processAlive: () => false,
     });
     expect(outcome.phase).toBe("restored");
@@ -628,7 +632,7 @@ test("c5: a retried restore never puts the backup back twice: what was written b
       stopService: async () => { f.calls.push("stop"); },
       // 1: the new version starts (and writes); 2: the restore's restart fails, as launchd's "Bootstrap failed: 5" can.
       restartService: async () => { f.calls.push("restart"); restarts++; if (restarts === 1) f.write("T-new"); if (restarts === 2) throw new Error("Bootstrap failed: 5"); },
-      healthy: async () => false,
+      healthy: async j => j.phase === "rolling-back",
       processAlive: () => false,
     };
     const first = await f.start(flaky);
@@ -1045,9 +1049,151 @@ test("c5-status & c8-no-drain: status shows expected restart time (60s default &
     if ("refused" in prep) throw Error(prep.refused);
     lines.length = 0;
     expect(await runUpdateCommand(["--status"], line => lines.push(line), deps)).toBe(0);
-    const statusText = lines.join("\n");
-    expect(statusText).toContain("Expected restart: about 18s.");
-    expect(statusText).toContain("3 running agents will carry over.");
+    // Section A's Downloading / verifying lines; the carried-over count rides in the payload (--json).
+    expect(lines.slice(0, 2)).toEqual(["Downloading and verifying 0.7.0…", "Work continues normally. Expected restart: ~18s."]);
+    lines.length = 0;
+    expect(await runUpdateCommand(["--status", "--json"], line => lines.push(line), deps)).toBe(0);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ state: "downloading", expectedRestartSeconds: 18, carryingOver: 3 });
     abandonRuntimeUpdate(f.stateDir, prep.id, "done", now);
+  } finally { f.close(); }
+});
+
+/** A real detached run host whose agent waits for `sentinel` (then prints and exits 0), with its host record written. */
+function liveHost(f: ReturnType<typeof fixture>, probe: ReturnType<typeof sandboxAwareProbe>, label: string) {
+  const worktree = join(f.root, `wt-${label}`);
+  mkdirSync(worktree, { recursive: true });
+  const startedAt = new Date().toISOString();
+  const d = f.db();
+  let runId = 0, ref = 0;
+  try {
+    d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES(?,?,'running',?,?)").run(label, label, startedAt, startedAt);
+    d.prepare("INSERT INTO task_ref(backend,external_id) VALUES('built-in',?)").run(label);
+    ref = Number(d.prepare("SELECT id FROM task_ref WHERE external_id=?").get(label)!["id"]);
+    d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES(?,?,1,'old-worker',?,?,?)").run(`lease-${label}`, ref, startedAt, new Date(Date.now() + 3600_000).toISOString(), startedAt);
+    runId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,?,'old-worker','builder','claude',?,?,?,?)").run(ref, `lease-${label}`, `toolroll/${label}`, worktree, startedAt, startedAt).lastInsertRowid);
+  } finally { d.close(); }
+  const sentinel = join(f.root, `${label}.go`);
+  const agentCode = `const fs = require("fs"); const capAt = Date.now() + 20_000;
+const wait = setInterval(() => { if (Date.now() >= capAt) process.exit(124); if (fs.existsSync(${JSON.stringify(sentinel)})) { clearInterval(wait); process.stdout.write("done\\n"); process.exit(0); } }, 25);`;
+  const hostDir = createRunHostDir(f.stateDir, runId);
+  const launched = spawnRunHost({ v: RUN_HOST_PROTOCOL_VERSION, runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", agentCode], cwd: worktree, env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
+  hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
+  writeRunHostRecord(f.stateDir, { v: RUN_HOST_PROTOCOL_VERSION, runId, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: f.oldDist, pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: ref, taskId: label, leaseId: `lease-${label}`, branch: `toolroll/${label}`, worktree, phase: "build", lastSeq: 0, createdAt: startedAt });
+  launched.releaseGate();
+  return { runId, ref, hostDir, sentinel, pid: launched.pid, started: launched.started };
+}
+
+test("e2-process-handoff: descendantsOf leaves out a kept run host and everything under it", async () => {
+  const worker = fakePid(11), host = fakePid(12), agent = fakePid(13), console_ = fakePid(14);
+  const tree: Record<string, number[]> = { [SERVICE_PID]: [worker, console_], [worker]: [host], [host]: [agent] };
+  const supervise = async (_file: string, args: readonly string[]) => ({ code: (tree[args[1]!] ?? []).length > 0 ? 0 : 1, stdout: (tree[args[1]!] ?? []).join("\n") });
+  expect(await descendantsOf(SERVICE_PID, supervise)).toEqual([worker, console_, host, agent]);
+  expect(await descendantsOf(SERVICE_PID, supervise, undefined, new Set([host]))).toEqual([worker, console_]);
+});
+
+test("e2-process-handoff: a live run host and its agent are neither waited on nor stopped; the update goes on once the worker exits", async () => {
+  const f = fixture();
+  const probe = sandboxAwareProbe();
+  try {
+    const live = liveHost(f, probe, "T-handoff");
+    const worker = fakePid(21), agent = fakePid(22);
+    const launchctl = scriptedLaunchctl();
+    let workerAlive = true;
+    // The service's real tree as pgrep reports it while the worker runs: the detached host still has the worker as parent.
+    const run = async (file: string, args: readonly string[]) => {
+      if (file !== "pgrep") return launchctl.run(file, args);
+      const tree: Record<string, number[]> = { [SERVICE_PID]: workerAlive ? [worker] : [], [worker]: workerAlive ? [live.pid] : [], [live.pid]: [agent] };
+      const children = tree[args[1]!] ?? [];
+      return { code: children.length > 0 ? 0 : 1, stdout: children.join("\n"), stderr: "", timedOut: false };
+    };
+    const machine = machineSystem(join(f.root, "home"), {}, { platform: "darwin", run: run as never, alive: pid => pid === worker ? workerAlive : pid === live.pid || pid === agent });
+    const outcome = await f.start({
+      servicePids: machine.servicePids, descendants: machine.descendants, processAlive: machine.processAlive, hostProbe: probe, exitTimeoutMs: 3000,
+      stopService: async unit => { workerAlive = false; await machine.stopService(unit); },
+      restartService: async unit => { await machine.restartService(unit); },
+    }, "now");
+    expect(outcome.message).not.toMatch(/still running/);
+    expect(outcome.phase).toBe("complete");
+    const j = readRuntimeUpdate(f.stateDir)!;
+    expect(j.service?.pids).toContain(worker);
+    expect(j.service?.pids).not.toContain(live.pid);
+    expect(j.service?.pids).not.toContain(agent);
+    // Stamped after stopServices returned: only a later heartbeat counts as the new worker's.
+    expect(Date.parse(j.timing!.stoppedAt!)).toBeGreaterThanOrEqual(Date.parse(j.timing!.stopStartedAt!));
+    const inspected = inspectRunHost(f.stateDir, live.runId, probe);
+    expect(inspected.status).toBe("alive");
+    writeFileSync(live.sentinel, "go");
+    expect(await waitForHostExit(live, probe, 8_000)).toBe(true);
+  } finally {
+    await hosts.cleanup();
+    f.close();
+  }
+}, 30_000);
+
+test("c3/c8: a claimed run that never started a process does not hold up --when-idle: settled first, requeued with no strike", async () => {
+  const f = fixture();
+  try {
+    const d = f.db();
+    try {
+      d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+      const ref = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      const long = "2026-09-29T19:55:00.000Z";
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-idle',?,1,'old-worker',?,?,?)").run(ref, long, "2026-09-29T21:00:00.000Z", long);
+      d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at) VALUES(?,'lease-idle','old-worker','builder','claude','toolroll/T-1',?,?)").run(ref, join(f.root, "wt-idle"), long);
+    } finally { d.close(); }
+    let slept = 0;
+    const outcome = await f.start({ processlessGraceMs: 0, sleep: async () => { slept++; if (slept > 3) throw Error("--when-idle waited on a run with no process"); } }, "when-idle");
+    expect(outcome.phase).toBe("complete");
+    const after = f.db();
+    try {
+      expect(after.prepare("SELECT count(*) n FROM run WHERE outcome IS NULL").get()!["n"]).toBe(0);
+      expect(after.prepare("SELECT strikes FROM task_ref WHERE external_id='T-1'").get()!["strikes"]).toBe(0);
+    } finally { after.close(); }
+  } finally { f.close(); }
+});
+
+test("c8-no-drain: waiting for idle can be escalated to now mid-wait; it then takes the same switch with the run still live", async () => {
+  const f = fixture();
+  try {
+    f.startRun();
+    let slept = 0;
+    const outcome = await f.start({ sleep: async () => {
+      slept++;
+      const saved = readRuntimeUpdate(f.stateDir)!;
+      expect(saved.phase).toBe("waiting-for-idle");
+      expect(f.paused()).toBe(false);
+      if (slept === 2) expect(requestRuntimeUpdateNow(f.stateDir).message).toMatch(/now/);
+      if (slept > 4) throw Error("escalation did not end the wait");
+    } }, "when-idle");
+    expect(outcome.phase).toBe("complete");
+    const j = readRuntimeUpdate(f.stateDir)!;
+    expect(j.escalated).toBe(true);
+    expect(j.steps.map(step => step.phase)).toContain("waiting-for-idle");
+    expect(requestRuntimeUpdateNow(f.stateDir).ok).toBe(false);
+  } finally { f.close(); }
+});
+
+test("c8-no-drain: waiting for idle can be cancelled mid-wait, leaving running work untouched and nothing to lift", async () => {
+  const f = fixture();
+  try {
+    const run = f.startRun();
+    let slept = 0;
+    const outcome = await f.start({ sleep: async () => { slept++; if (slept === 1) expect(requestRuntimeUpdateCancel(f.stateDir)).toMatch(/Cancelling/); } }, "when-idle");
+    expect(outcome.phase).toBe("cancelled");
+    expect(f.calls).toEqual(["install"]);
+    expect(f.paused()).toBe(false);
+    const d = f.db();
+    try { expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(run)!["outcome"]).toBeNull(); } finally { d.close(); }
+  } finally { f.close(); }
+});
+
+test("c8-no-drain: a scheduled update escalated to now starts at once", async () => {
+  const f = fixture();
+  try {
+    let slept = 0;
+    const outcome = await f.start({ sleep: async () => { slept++; if (slept === 1) requestRuntimeUpdateNow(f.stateDir); if (slept > 3) throw Error("still waiting for its time"); } }, "at", "03:00");
+    expect(outcome.phase).toBe("complete");
+    expect(readRuntimeUpdate(f.stateDir)!.escalated).toBe(true);
   } finally { f.close(); }
 });

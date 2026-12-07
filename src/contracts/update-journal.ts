@@ -30,7 +30,8 @@ const releasedCodingOwnerSchema = z.object({ pid: z.number(), nativePid: z.numbe
 // ---- toolroll update ---------------------------------------------------------------------------------------------
 
 export const RUNTIME_UPDATE_STEPS = ["verifying", "backing-up", "rehearsing", "switching", "restarting", "health"] as const;
-export const RUNTIME_PHASES = ["scheduled", ...RUNTIME_UPDATE_STEPS, "complete", "rolling-back", "restored", "refused", "cancelled", "needs-attention"] as const;
+/** `waiting-for-idle`: --when-idle, verified and waiting for live work to reach 0; new work is never paused. Not a step. */
+export const RUNTIME_PHASES = ["scheduled", ...RUNTIME_UPDATE_STEPS, "waiting-for-idle", "complete", "rolling-back", "restored", "refused", "cancelled", "needs-attention"] as const;
 export const RUNTIME_WHEN_MODES = ["now", "when-idle", "at"] as const;
 
 const runtimeRefSchema = z.object({ version: z.string(), dist: z.string() });
@@ -44,6 +45,10 @@ const carriedRunsSchema = z.object({
 });
 const updateTimingSchema = z.object({
   stopStartedAt: z.string().nullable().optional().catch(undefined),
+  /** When stopServices returned (the old worker gone): only a heartbeat or adoption record after this is the new worker's. */
+  stoppedAt: z.string().nullable().optional().catch(undefined),
+  /** When a restore's stop returned: only a heartbeat after this is the restored worker's. */
+  restoreStoppedAt: z.string().nullable().optional().catch(undefined),
   healthyAt: z.string().nullable().optional().catch(undefined),
   restartMs: z.number().nullable().optional().catch(undefined),
 });
@@ -99,6 +104,10 @@ export const runtimeUpdateJournalSchema = z.object({
   handoff: z.boolean().optional().catch(undefined),
   /** Live runs carried over across the restart (adopted, closed out from exit.json, and retired). */
   carried: carriedRunsSchema.exactOptional(),
+  /** While waiting for idle: the task ids of the live runs it waits on (and chat or coding work, by kind). */
+  waitingOn: z.array(z.string()).optional().catch(undefined),
+  /** A person asked for Update now while it was scheduled or waiting for idle: it stopped waiting. */
+  escalated: z.boolean().optional().catch(undefined),
   /** Stop-to-healthy timing recorded for expected restart time estimates. */
   timing: updateTimingSchema.exactOptional(),
 });

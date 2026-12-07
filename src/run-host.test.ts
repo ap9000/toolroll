@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import {
   createRunHostDir,
   distSupportsAdopt,
   inspectRunHost,
+  isCredentialEnvName,
   liveRunHostRuntimes,
   parseRunHostSpec,
   readRunHostEvents,
@@ -21,6 +22,7 @@ import {
   spawnRunHost,
   tailRunHost,
   writeRunHostRecord,
+  writeRunHostSpec,
   type RunHostRecord,
   type RunHostSpec,
 } from "./run-host.js";
@@ -346,5 +348,81 @@ describe("detached run host (src/run-host.ts)", () => {
     expect(distSupportsAdopt(dir)).toBe(true);
     writeFileSync(join(dir, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: false }));
     expect(distSupportsAdopt(dir)).toBe(false);
+  });
+});
+
+describe("run host owns a launch's provider folders across a handoff (c4-adopt)", () => {
+  test("Codex and Pi sessions are copied back to the task's kept folders once the agent is gone, and the homes removed", async () => {
+    const stateDir = scratch();
+    const hostDir = createRunHostDir(stateDir, 303);
+    const codexHome = join(scratch(), "so-codex-x"), piHome = join(scratch(), "so-pi-x");
+    for (const home of [codexHome, piHome]) mkdirSync(join(home, "sessions"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(codexHome, "sessions", "2026"), { mode: 0o700 });
+    writeFileSync(join(codexHome, "sessions", "2026", "rollout-1.jsonl"), "{\"codex\":1}\n", { mode: 0o600 });
+    writeFileSync(join(piHome, "sessions", "session.jsonl"), "{\"pi\":1}\n", { mode: 0o600 });
+    const keptRoot = scratch();
+    const spec: RunHostSpec = {
+      v: RUN_HOST_PROTOCOL_VERSION, runId: 303, runtimeDist: "/tmp/dist", hostDir, transport: "plain", file: process.execPath,
+      args: ["-e", "process.exit(0)"], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "test-303",
+      ownedPaths: [codexHome, piHome],
+      codexSessions: { dir: codexHome, keepTo: join(keptRoot, "codex", "task-1") },
+      piSessions: { dir: piHome, keepTo: join(keptRoot, "pi", "task-1") },
+    };
+    writeRunHostSpec(spec);
+    expect(await runHostProcess(runHostSpecPath(hostDir), { gated: false })).toBe(0);
+    expect(readFileSync(join(keptRoot, "codex", "task-1", "2026", "rollout-1.jsonl"), "utf8")).toBe("{\"codex\":1}\n");
+    expect(readFileSync(join(keptRoot, "pi", "task-1", "session.jsonl"), "utf8")).toBe("{\"pi\":1}\n");
+    expect(existsSync(codexHome)).toBe(false);
+    expect(existsSync(piHome)).toBe(false);
+    expect(readRunHostExit(hostDir)?.code).toBe(0);
+  });
+});
+
+describe("run-host security boundary (e6-fence-secrets)", () => {
+  test("spec.json holds no credential env var; the agent still gets its credentials; the host never inherits the worker's environment", async () => {
+    const stateDir = scratch();
+    const hostDir = createRunHostDir(stateDir, 404);
+    const probe = sandboxAwareProbe();
+    process.env["SO_WORKER_ONLY_SETTING"] = "worker-only";
+    try {
+      const launched = spawnRunHost({
+        v: RUN_HOST_PROTOCOL_VERSION, runId: 404, runtimeDist: "/tmp/dist", hostDir, transport: "plain", file: process.execPath,
+        args: ["-e", "process.stdout.write(JSON.stringify({ a: process.env.ANTHROPIC_API_KEY ?? null, g: process.env.GITHUB_TOKEN ?? null, s: process.env.AWS_SECRET_ACCESS_KEY ?? null, w: process.env.SO_WORKER_ONLY_SETTING ?? null, p: process.env.PLAIN_SETTING ?? null }))"],
+        env: { PATH: process.env["PATH"] ?? "", PLAIN_SETTING: "plain", ANTHROPIC_API_KEY: "sk-ant-test", AWS_SECRET_ACCESS_KEY: "aws-secret" },
+        secretEnv: [], owner: "test-404", envAllowlist: [],
+      }, { secrets: { GITHUB_TOKEN: "ghp-test" }, probe });
+      hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
+      const saved = readFileSync(launched.specPath, "utf8");
+      for (const secret of ["sk-ant-test", "aws-secret", "ghp-test"]) expect(saved).not.toContain(secret);
+      const spec = JSON.parse(saved) as RunHostSpec;
+      expect(Object.keys(spec.env).sort()).toEqual(["PATH", "PLAIN_SETTING"]);
+      expect(spec.secretEnv.sort()).toEqual(["ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN"]);
+      launched.releaseGate();
+      const record: RunHostRecord = { v: 1, runId: 404, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: "/tmp/dist", pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: 1, taskId: "t-404", leaseId: "l-404", branch: null, worktree: null, phase: "build", lastSeq: 0, createdAt: new Date().toISOString() };
+      const tailed = await tailRunHost(record, { probe, deadlineMs: 15_000 });
+      expect(tailed.kind).toBe("exited");
+      if (tailed.kind === "exited") expect(JSON.parse(tailed.exit.stdout)).toEqual({ a: "sk-ant-test", g: "ghp-test", s: "aws-secret", w: null, p: "plain" });
+    } finally { delete process.env["SO_WORKER_ONLY_SETTING"]; }
+  }, 30_000);
+
+  test("credential names are recognised generously; ordinary settings are not", () => {
+    for (const name of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "NPM_TOKEN", "DB_PASSWORD", "OPENROUTER_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "SENTRY_DSN"]) expect(isCredentialEnvName(name)).toBe(true);
+    for (const name of ["PATH", "HOME", "LANG", "TMPDIR", "NODE_OPTIONS", "PWD", "TERM"]) expect(isCredentialEnvName(name)).toBe(false);
+  });
+
+  test("the run-hosts folder is made owner-only and refused when it is a link, shared, or not at its pinned path", () => {
+    const stateDir = scratch();
+    const made = createRunHostDir(stateDir, 1);
+    expect(statSync(join(stateDir, "run-hosts")).mode & 0o777).toBe(0o700);
+    expect(made.startsWith(join(stateDir, "run-hosts") + "/")).toBe(true);
+    // Shared with the group: refused, never repaired.
+    const shared = scratch();
+    mkdirSync(join(shared, "run-hosts"), { mode: 0o700 }); chmodSync(join(shared, "run-hosts"), 0o770);
+    expect(() => createRunHostDir(shared, 2)).toThrow(/Untrusted run host folder/);
+    // A link at that name: refused, never followed.
+    const linked = scratch(), elsewhere = scratch();
+    symlinkSync(elsewhere, join(linked, "run-hosts"));
+    expect(() => createRunHostDir(linked, 3)).toThrow(/Untrusted run host folder/);
+    expect(readdirSync(elsewhere)).toEqual([]);
   });
 });

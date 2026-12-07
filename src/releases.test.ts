@@ -145,8 +145,8 @@ describe("c3: status and the security notification", () => {
     const newer = "99.0.0";
     const text = await status(newer);
     const lines = text.split("\n").filter(line => line.includes("is available"));
-    expect(lines).toEqual([`${newer} is available — npm install -g toolroll@latest · https://github.com/ap9000/toolroll/releases/tag/v${newer}`]);
-    expect(JSON.parse(await status(newer, { json: true }))).toMatchObject({ ok: true, update: { current: PACKAGE_VERSION, latest: newer, security: false, updateCommand: "npm install -g toolroll@latest" } });
+    expect(lines).toEqual([`Update: Toolroll ${newer} is available. Brief restart (~60s). Run toolroll update --yes. What's new: https://github.com/ap9000/toolroll/releases/tag/v${newer}`]);
+    expect(JSON.parse(await status(newer, { json: true }))).toMatchObject({ ok: true, update: { current: PACKAGE_VERSION, latest: newer, security: false, updateCommand: "toolroll update --yes" } });
     expect(await status(PACKAGE_VERSION)).not.toContain("is available");
     expect(JSON.parse(await status(PACKAGE_VERSION, { json: true }))).not.toHaveProperty("update");
     expect(await status(newer, { offline: true })).not.toContain("is available");

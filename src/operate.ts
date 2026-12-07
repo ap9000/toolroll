@@ -150,9 +150,10 @@ import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
+import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { RunHostHandedOff } from "./invoke.js";
-import { inspectRunHost, readRunAdoptionContext, removeRunHostRecord, writeRunHostStop } from "./run-host.js";
+import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, removeRunHostRecord, writeRunHostStop } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
@@ -7250,7 +7251,8 @@ async function runWatchLoop(args: {
     });
     adoptedTasks.push(...adoption.tasks);
     try { heartbeatRunner(store, runner, token, context.clock()); } catch { /* next beat retries */ }
-    recordWorkerAdoptionDone(stateDir, { version: PACKAGE_VERSION, runner, carried: adoption.carried }, context.clock());
+    // One aggregated record for the whole worker: this repo adds its entry; the update checks every managed repo did.
+    recordWorkerAdoptionDone(stateDir, { version: PACKAGE_VERSION, runner, repo, carried: adoption.carried }, context.clock());
   }
 
   const startedAt = Date.now();
@@ -9607,8 +9609,14 @@ async function statusCommand(
   const method = installMethod(context.installBin);
   const release = newerRelease(await latestRelease(dirname(context.databaseFile), { now: context.clock, ...context.releaseIo }), current);
   if (release !== null) notifySecurityRelease(context.store, release, current, method.updateCommand, context.clock());
-  const line = updateLine(release, current, method.updateCommand);
-  const update = release === null ? {} : { update: { current, latest: release.version, security: release.security, updateCommand: method.updateCommand, url: release.url } };
+  // The update's one line in section A's words (update-status.ts, as toolroll update --status and GET /engine/update):
+  // available, scheduled, downloading, waiting for idle, restarting, failed, rolled back or needs attention.
+  const updateNow = (() => { try { return updateStatus({ stateDir: dirname(context.databaseFile), current, now: context.clock(), release }); } catch { return null; } })();
+  const line = updateNow === null ? updateLine(release, current, method.updateCommand) : updateSummaryLine(updateNow, method.updateCommand);
+  const update = {
+    ...(release === null ? {} : { update: { current, latest: release.version, security: release.security, updateCommand: method.updateCommand, url: release.url } }),
+    ...(updateNow === null || updateNow.state === "idle" ? {} : { updateStatus: updateNow }),
+  };
   // One line when an integration is Broken, from the last checks only: status never waits on a check.
   const savedList = await savedIntegrations(context).catch((): Integration[] => []);
   const brokenIntegrations = savedList.filter(one => one.state === "broken");
@@ -13737,6 +13745,10 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     wakeHubFor(store, read => briefly(store, read)).poke();
     if (handingOff) {
       progress("Stopping worker for update handoff; running agent hosts stay alive for the new worker to adopt.");
+      // A run that could not get a host of its own (its project's tool broker lives in this worker) stops now at a safe
+      // point: its work is kept and it resumes on the new version with no strike, the ordinary keep-and-resume path.
+      // Detached run hosts are not this worker's providers, so nothing here reaches them.
+      if (liveProviderCount() > 0) hardStop();
       return;
     }
     const building = store.liveClaimCount(runnerName, clock());
@@ -17127,6 +17139,10 @@ async function adoptStartupRunsForRepo(
   const carried = { adopted: 0, closedOut: 0, retired: 0 };
   const tasks: Promise<void>[] = [];
   const canonicalRepo = canonicalProject(args.repo) ?? resolve(args.repo);
+  // Records an earlier worker kept behind an activation gate whose runs are closed now (the update committed): gone.
+  if (!updateActivationGated(args.stateDir)) {
+    try { pruneClosedRunHostRecords(args.stateDir, runId => store.getRun(runId)?.outcome === null); } catch { /* the next start tries again */ }
+  }
 
   // c3-never-stuck: claimed runs that never started a process go back to the queue with no strike.
   try {
@@ -17159,7 +17175,8 @@ async function adoptStartupRunsForRepo(
     if (inspected.status === "unsupported-version") {
       try { writeRunHostStop(inspected.record.hostDir, inspected.message, "safe-point"); } catch { /* ignore */ }
       handBackRunForSwitch(store, runId, inspected.message, args.clock());
-      removeRunHostRecord(args.stateDir, runId);
+      // Kept behind an update's activation gate: a rollback re-reads it against the restored database.
+      if (!updateActivationGated(args.stateDir)) removeRunHostRecord(args.stateDir, runId);
       carried.retired += 1;
       args.progress(`watch: handed back run #${runId} (unsupported host protocol: ${inspected.message})`);
       continue;
@@ -17167,7 +17184,8 @@ async function adoptStartupRunsForRepo(
 
     if (inspected.status === "crashed") {
       const retired = retireCrashedRunHost(store, runId, inspected.reason, args.clock());
-      removeRunHostRecord(args.stateDir, runId);
+      // Kept behind an update's activation gate: a rollback re-reads it against the restored database.
+      if (!updateActivationGated(args.stateDir)) removeRunHostRecord(args.stateDir, runId);
       if (retired.action !== "noop") {
         carried.retired += 1;
         args.progress(`watch: retired crashed run #${runId} (${retired.action}: ${retired.message})`);

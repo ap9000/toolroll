@@ -30,7 +30,7 @@ import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallba
 import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
-import { run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
+import { resolveChildEnv, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { currentContainment } from "./containment.js";
@@ -39,7 +39,7 @@ import type { RunOptions } from "./exec.js";
 import { launchWitnessedRunHost, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
-  createRunHostDir, hostExitToExecResult, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION,
+  createRunHostDir, hostExitToExecResult, isCredentialEnvName, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION,
   spawnRunHost, tailRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
@@ -66,6 +66,7 @@ import { deliveredFile } from "./code-map-admission.js";
 import { skillsGrant, type LaunchSkills } from "./skills-manifest.js";
 import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
 import type { BrokerOptions } from "./tool-broker.js";
+import { updateActivationGated } from "./update-primitives.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
@@ -210,6 +211,9 @@ function runHostTransportFor(defaultRunner: ProviderRunner): RunHostTransport {
   return "plain";
 }
 
+/** The run host's spawn variable carrying the copied Pi sign-in (never written to spec.json, never the agent's). */
+const PI_RENEWAL_ENV = "TOOLROLL_RUN_HOST_PI_RENEWAL_SECRET";
+
 function currentRuntimeDist(): string {
   return dirname(fileURLToPath(import.meta.url));
 }
@@ -342,7 +346,9 @@ export async function invokeAgent(
       throw new RunHostHandedOff(runId, adoptRecord.hostDir);
     }
     store.recordRunProcessExits(runId, clock());
-    removeRunHostRecord(stateDir, runId);
+    // Behind an update's activation gate the record stays until the update commits: if it rolls back, the restored
+    // database still has this run open and the old worker closes it out from the same exit record.
+    if (!updateActivationGated(stateDir)) removeRunHostRecord(stateDir, runId);
     if (tailed.kind === "crashed") {
       return {
         kind: "ran",
@@ -714,12 +720,16 @@ export async function invokeAgent(
   // A Codex build's own CODEX_HOME (provider-home.ts): a copy of the operator's sign-in and this task's own sessions,
   // nothing that leads back to the operator's Codex folder or another task's sessions.
   let codexHome: CodexHome | null = null;
+  // Where this task keeps its Codex and Pi sessions: a detached run host copies them back itself (run-host.ts).
+  let codexKeptSessions: string | null = null;
+  let piKeptSessions: string | null = null;
   if (codexHarness && invocation.phase !== "review") {
     try {
       // Kept sessions of tasks that closed (or of an earlier database or generation here) go first, and this task's are
       // copied in, under the kept folder's one lock (a concurrent launch's prune never takes a folder being filled).
       const source = codexHomeDir({ ...process.env, ...runOptions.env }, keyHome ?? homedir());
       const sessions = keptCodexSessions(store, run.taskRef);
+      codexKeptSessions = sessions;
       codexHome = sessions === null ? isolatedCodexHome(source, undefined, { signIn: spec.provider === "codex", sessions: null })
         : withCodexSessionsLock(dirname(sessions), () => isolatedCodexHome(source, undefined, { signIn: spec.provider === "codex", sessions }));
     }
@@ -735,6 +745,7 @@ export async function invokeAgent(
   if (spec.provider === "pi" && invocation.phase !== "review") {
     try {
       const piSessions = keptPiSessions(store, run.taskRef);
+      piKeptSessions = piSessions;
       piHome = piSessions === null
         ? isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: null })
         : withCodexSessionsLock(dirname(piSessions), () => isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: piSessions }));
@@ -991,6 +1002,8 @@ export async function invokeAgent(
   let result: ExecResult;
   let spawnedAt: number;
   let handedOff = false;
+  // A detached run host was given this launch's Codex and Pi folders and keeps their sessions itself.
+  let hostOwnsFolders = false;
   let hostEgressCounts: NonNullable<import("./egress.js").RunNetworkRecord["counts"]> | null = null;
   try {
     if (fence.length > 0 && workspace !== null && (codexProfile || launchOptions.fence !== undefined)) {
@@ -1146,18 +1159,25 @@ export async function invokeAgent(
       const specEnv: Record<string, string> = {};
       const hostSecrets: Record<string, string> = {};
       const secretEnvList: string[] = [];
-      for (const [k, v] of Object.entries(childEnv)) {
+      // Exactly the environment this agent would get without a host (the worker's, narrowed as exec resolves it), so the
+      // host needs none of the worker's own: its credentials ride the host's spawn environment, never spec.json.
+      for (const [k, v] of Object.entries(resolveChildEnv(launchOptions) ?? childEnv)) {
         if (v === undefined) continue;
-        if (secretNames.has(k)) {
+        if (secretNames.has(k) || isCredentialEnvName(k)) {
           hostSecrets[k] = v;
           secretEnvList.push(k);
         } else {
           specEnv[k] = v;
         }
       }
+      // The copied Pi sign-in reaches the host through its spawn secrets only (run-host.ts takes it out before the agent).
+      const piRenewalHost = piHome !== null && piSnapshot?.provider != null && piSnapshot.entry != null ? { provider: piSnapshot.provider, dir: piHome.dir } : null;
+      if (piRenewalHost !== null) { hostSecrets[PI_RENEWAL_ENV] = JSON.stringify(piSnapshot!.entry); secretEnvList.push(PI_RENEWAL_ENV); }
       const targetFile = acpLaunch !== null ? acpLaunch.file : (attested !== null ? attested.executable : adapter.binary);
       const targetArgs = acpLaunch !== null ? [...acpLaunch.prefix, ...launchArgv] : launchArgv;
-      const ownedPaths = [isolatedDb.dir, ...(tools?.privateDir !== undefined ? [tools.privateDir] : [])];
+      // The host owns this launch's private folders (and their copy-back) from here, so a worker handoff keeps them.
+      const ownedPaths = [isolatedDb.dir, ...(tools?.privateDir !== undefined ? [tools.privateDir] : []),
+        ...(codexHome === null ? [] : [codexHome.dir]), ...(piHome === null ? [] : [piHome.dir])];
       const hostSpec: RunHostSpec = {
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
@@ -1169,8 +1189,8 @@ export async function invokeAgent(
         ...(workspace === null ? {} : { cwd: workspace }),
         env: specEnv,
         secretEnv: secretEnvList,
-        omitEnv: childOmitEnv,
-        ...(launchOptions.envAllowlist === undefined ? {} : { envAllowlist: [...launchOptions.envAllowlist] }),
+        // Already resolved above: the host adds nothing of its own environment to the agent's.
+        envAllowlist: [],
         ...(stdin === undefined ? {} : { stdin }),
         ...(liveInput === null ? {} : { liveBrief: invocation.brief }),
         ...(launchOptions.timeoutMs === undefined ? {} : { timeoutMs: launchOptions.timeoutMs }),
@@ -1192,7 +1212,11 @@ export async function invokeAgent(
           },
         }),
         ownedPaths,
+        codexSessions: codexHome !== null && codexKeptSessions !== null ? { dir: codexHome.dir, keepTo: codexKeptSessions } : null,
+        piRenewal: piRenewalHost === null ? null : { provider: piRenewalHost.provider, copiedEnv: PI_RENEWAL_ENV, dir: piRenewalHost.dir, personHome: keyHome ?? homedir() },
+        piSessions: piHome !== null && piKeptSessions !== null ? { dir: piHome.dir, keepTo: piKeptSessions } : null,
       };
+      hostOwnsFolders = true;
       const ref = store.refById(run.taskRef);
       if (launchAdoptionContext !== undefined) {
         writeRunAdoptionContext(hostDir, {
@@ -1223,7 +1247,6 @@ export async function invokeAgent(
         clock,
         () => spawnRunHost(hostSpec, {
           secrets: hostSecrets,
-          inheritFullEnv: true,
           ...(launchHostProbe === undefined ? {} : { probe: launchHostProbe }),
         }),
         spawned => {
@@ -1281,7 +1304,8 @@ export async function invokeAgent(
         throw new RunHostHandedOff(runId, hostDir);
       }
       store.recordRunProcessExits(runId, clock());
-      removeRunHostRecord(stateDir, runId);
+      // Kept until an update behind its activation gate commits (see the adopted path above).
+      if (!updateActivationGated(stateDir)) removeRunHostRecord(stateDir, runId);
       if (tailed.kind === "crashed") {
         result = { code: 1, stdout: "", stderr: tailed.reason, timedOut: false, notFound: false };
       } else {
@@ -1307,10 +1331,11 @@ export async function invokeAgent(
       // The task keeps this launch's sessions (a repair resumes them), copied out by Toolroll before the home goes.
       // Only once every process of the run is proven gone (the run's process witnesses, process-custody.ts): nothing of
       // it can then rewrite the home while Toolroll copies its sessions out.
-      if (codexHome !== null) codexHome.keep(store.openRunProcessCount(runId, clock()) === 0);
+      // A run host did this itself, once its agent's group was gone (run-host.ts): never twice.
+      if (codexHome !== null && !hostOwnsFolders) codexHome.keep(store.openRunProcessCount(runId, clock()) === 0);
       codexHome?.cleanup();
       // A renewed Pi sign-in goes back to the operator's file only once every process of the run is proven gone.
-      if (piHome !== null) piHome.keep(store.openRunProcessCount(runId, clock()) === 0);
+      if (piHome !== null && !hostOwnsFolders) piHome.keep(store.openRunProcessCount(runId, clock()) === 0);
       piHome?.cleanup();
       // What the run's proxy saw (shown on its result): connections it made and refused. A connection the OS refused
       // outright never reached it, and isn't counted.

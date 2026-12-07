@@ -14,8 +14,8 @@
 import { spawn, type SpawnOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
-  readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
+  closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
+  readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +29,8 @@ import {
 import { LiveInput } from "./live-input.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { carryBackPiRenewal, runPiStreamJsonl } from "./pi-build.js";
-import { processGone, processStart, realProcessProbe, type ProcessProbe } from "./runner-process.js";
+import { keepSessions, PI_SESSION_NAME, withCodexSessionsLock } from "./provider-home.js";
+import { ensurePrivateStateFolder, processGone, processStart, realProcessProbe, type ProcessProbe } from "./runner-process.js";
 
 export const RUN_HOST_PROTOCOL_VERSION = 1 as const;
 export const RUN_HOSTS_DIR = "run-hosts";
@@ -63,7 +64,9 @@ export type RunHostAcpSpec = {
 
 export type RunHostPiRenewalSpec = {
   provider: string;
-  copied: unknown;
+  /** The sign-in entry copied into the launch's folder: never in spec.json. It rides the host's spawn environment under
+   * `copiedEnv` (JSON), is taken out before the agent starts, and is compared with on carry-back. */
+  copiedEnv: string;
   dir: string;
   personHome: string;
 };
@@ -242,14 +245,15 @@ export type RunAdoptionContext = {
 
 // ---- private filesystem primitives -----------------------------------------
 
+/** A host's own folder (or the folder a file in it lives in): it must already be a real, owner-only folder of this
+ * user, under the pinned run-hosts folder, at exactly its literal path. Never made through a link, never repaired. */
 function ensurePrivateDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try { chmodSync(dir, 0o700); } catch { /* best effort */ }
   const stat = lstatSync(dir);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error(`Untrusted run-host folder: ${dir}`);
   if (process.platform !== "win32" && ((stat.mode & 0o077) !== 0 || (typeof process.getuid === "function" && stat.uid !== process.getuid()))) {
     throw Error(`Run-host folder must be private (0700): ${dir}`);
   }
+  if (realpathSync(dir) !== resolve(dir)) throw Error(`Untrusted run-host folder: ${dir}`);
 }
 
 function writeAtomicPrivateJson(file: string, value: unknown): void {
@@ -303,8 +307,11 @@ export function sha256Buffer(buf: Buffer | string): string {
 
 // ---- paths -----------------------------------------------------------------
 
+/** `<stateDir>/run-hosts` at its pinned real path (the state folder resolved once, never a link at this name). */
 export function runHostsRoot(stateDir: string): string {
-  return join(resolve(stateDir), RUN_HOSTS_DIR);
+  let base = resolve(stateDir);
+  try { base = realpathSync(base); } catch { /* not there yet: its literal path */ }
+  return join(base, RUN_HOSTS_DIR);
 }
 
 export function runHostPointerPath(stateDir: string, runId: number): string {
@@ -337,8 +344,10 @@ export function runHostLiveInputPath(hostDir: string): string {
 
 export function createRunHostDir(stateDir: string, runId: number): string {
   const root = runHostsRoot(stateDir);
-  ensurePrivateDir(root);
+  // Made and proved as the runner process folder is (owner-only, lstat, uid, a real folder at exactly this path).
+  ensurePrivateStateFolder(root, "run host");
   const dir = join(root, `run-${runId}-${randomUUID().slice(0, 8)}`);
+  mkdirSync(dir, { mode: 0o700 });
   ensurePrivateDir(dir);
   return dir;
 }
@@ -430,6 +439,18 @@ export function readRunHostRecordFile(file: string): RunHostRecord | null {
 
 export function removeRunHostRecord(stateDir: string, runId: number): void {
   try { rmSync(runHostPointerPath(stateDir, runId), { force: true }); } catch { /* ignore */ }
+}
+
+/** Remove the record of every run `isOpen` says is closed (or unknown): what an update kept behind its activation gate
+ * once it committed. Returns how many went. */
+export function pruneClosedRunHostRecords(stateDir: string, isOpen: (runId: number) => boolean): number {
+  let removed = 0;
+  for (const rec of listRunHostRecords(stateDir)) {
+    if (isOpen(rec.runId)) continue;
+    removeRunHostRecord(stateDir, rec.runId);
+    removed++;
+  }
+  return removed;
 }
 
 export function writeRunAdoptionContext(hostDir: string, ctx: RunAdoptionContext): string {
@@ -611,6 +632,18 @@ export function liveRunHostRuntimes(stateDir: string, probe: ProcessProbe = real
   return [...dists];
 }
 
+/** Pids of live run hosts in `stateDir`, each proved by its recorded pid, start time, spec digest and protocol version
+ * (inspectRunHost): what an update hands over and so never waits on or stops. A record that does not prove its host is
+ * not listed, so a stray process is never left out of a stop by a pid alone. */
+export function liveRunHostPids(stateDir: string, probe: ProcessProbe = realProcessProbe): number[] {
+  const pids: number[] = [];
+  for (const rec of listRunHostRecords(stateDir)) {
+    const inspected = inspectRunHost(stateDir, rec.runId, probe);
+    if (inspected.status === "alive") pids.push(inspected.record.pid);
+  }
+  return pids;
+}
+
 /** Count currently live run-host processes in `stateDir`. */
 export function countLiveRunHosts(stateDir: string, probe: ProcessProbe = realProcessProbe): number {
   let count = 0;
@@ -651,6 +684,30 @@ export function defaultRunHostCommand(specPath: string, gated = true): { file: s
   };
 }
 
+/** Words in an environment variable's name that mark it a credential (a key, token, password, session or sign-in). */
+const CREDENTIAL_PARTS = new Set(["KEY", "KEYS", "APIKEY", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD", "PASS", "PASSPHRASE",
+  "CREDENTIAL", "CREDENTIALS", "CREDS", "AUTH", "COOKIE", "COOKIES", "SESSION", "PRIVATE", "PAT", "BEARER", "SIGNATURE", "DSN"]);
+/** Whether `name` looks like a credential. Generous on purpose: a value wrongly taken for one still reaches the agent
+ * (through the host's spawn environment), it just is never written to the sealed spec on disk. */
+export function isCredentialEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  if (/TOKEN|SECRET|PASSW|APIKEY|API_KEY|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|AUTH/.test(upper)) return true;
+  return upper.split(/[^A-Z0-9]+/).some(part => CREDENTIAL_PARTS.has(part));
+}
+
+/** The spec as written to disk: every credential-named variable moved out of `env` into the host's spawn secrets
+ * (named in `secretEnv`), so `spec.json` holds no credential whoever built the spec. */
+export function withoutCredentialEnv(spec: RunHostSpec, secrets: Record<string, string>): { spec: RunHostSpec; secrets: Record<string, string> } {
+  const env: Record<string, string> = {};
+  const moved: Record<string, string> = { ...secrets };
+  for (const [name, value] of Object.entries(spec.env)) {
+    if (isCredentialEnvName(name)) moved[name] = value;
+    else env[name] = value;
+  }
+  const secretEnv = [...new Set([...spec.secretEnv, ...Object.keys(moved)])];
+  return { spec: { ...spec, env, secretEnv }, secrets: moved };
+}
+
 /** Minimal environment for the host process itself: Node + PATH/HOME/TMPDIR + only this launch's `secretEnv`. */
 function runHostProcessEnv(secrets: Record<string, string>, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
@@ -689,14 +746,14 @@ export function spawnRunHost(
     secrets?: Record<string, string>;
     command?: (specPath: string, gated: boolean) => { file: string; args: string[] };
     probe?: ProcessProbe;
-    inheritFullEnv?: boolean;
   } = {},
 ): SpawnRunHostResult {
-  const { specPath, digest } = writeRunHostSpec(spec);
+  // Never the worker's whole environment: the host gets a minimal one plus this launch's secrets, and the agent gets
+  // exactly what the spec names (its env and its secrets). No credential is written to spec.json.
+  const sealed = withoutCredentialEnv(spec, options.secrets ?? {});
+  const { specPath, digest } = writeRunHostSpec(sealed.spec);
   const cmd = (options.command ?? defaultRunHostCommand)(specPath, true);
-  const env = options.inheritFullEnv
-    ? withoutLeadTokenEnv({ ...process.env, ...(options.secrets ?? {}), ELECTRON_RUN_AS_NODE: "1" })
-    : runHostProcessEnv(options.secrets ?? {});
+  const env = runHostProcessEnv(sealed.secrets);
   const child = spawn(cmd.file, cmd.args, {
     cwd: spec.hostDir,
     env,
@@ -939,6 +996,14 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
     delete process.env[name];
     if (val !== undefined && val !== "") secrets[name] = val;
   }
+  // The copied Pi sign-in is the host's alone (for its carry-back), never the agent's.
+  let piCopied: unknown = null;
+  if (spec.piRenewal != null) {
+    const raw = secrets[spec.piRenewal.copiedEnv] ?? process.env[spec.piRenewal.copiedEnv];
+    delete secrets[spec.piRenewal.copiedEnv];
+    delete process.env[spec.piRenewal.copiedEnv];
+    try { piCopied = raw === undefined ? null : JSON.parse(raw); } catch { piCopied = null; }
+  }
 
   const eventsPath = runHostEventsPath(spec.hostDir);
   const stopPath = runHostStopPath(spec.hostDir);
@@ -1005,11 +1070,18 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
     try { await egress?.close(); } catch { /* best effort */ }
     egress = null;
 
-    // Carry back renewed Pi sign-in only after the agent group is gone.
-    if (spec.piRenewal !== null && spec.piRenewal !== undefined) {
-      try {
-        carryBackPiRenewal(spec.piRenewal.provider, spec.piRenewal.copied, spec.piRenewal.dir, spec.piRenewal.personHome);
-      } catch { /* best effort */ }
+    // The task keeps this launch's Codex and Pi sessions (a repair resumes them), and a renewed Pi sign-in goes back to
+    // the person's file: only once the agent's whole process group is proven gone, so nothing of it can still rewrite
+    // the folder while it is copied out (as invoke.ts does for a run without a host). Works across a worker handoff:
+    // the host, not the worker, owns these folders.
+    if (agentGroupGone(agentPid)) {
+      if (spec.codexSessions != null) keepHostSessions(spec.codexSessions);
+      if (spec.piRenewal != null) {
+        if (piCopied !== null) {
+          try { carryBackPiRenewal(spec.piRenewal.provider, piCopied, spec.piRenewal.dir, spec.piRenewal.personHome); } catch { /* best effort */ }
+        }
+      }
+      if (spec.piSessions != null) keepHostSessions(spec.piSessions, PI_SESSION_NAME);
     }
     // Remove host-owned temp folders (isolatedDb, tools privateDir, codexHome, piHome).
     for (const owned of spec.ownedPaths ?? []) {
@@ -1198,6 +1270,21 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
     try { writeAtomicPrivateJson(runHostExitPath(spec.hostDir), exitRecord); } catch { /* ignore */ }
     return 1;
   }
+}
+
+/** Whether the agent's process group (its leader `pid`) has no process left: never spawned counts as gone. */
+function agentGroupGone(pid: number | null): boolean {
+  if (pid === null) return true;
+  try { process.kill(-pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+}
+
+/** Copy a launch's sessions (`<dir>/sessions`, proven to be that home's own folder) to its task's kept folder, under the
+ * kept folder's one lock. Best effort and fail closed: anything unproven keeps nothing. */
+function keepHostSessions(sessions: { dir: string; keepTo: string }, namePattern?: RegExp): void {
+  try {
+    const home = realpathSync(sessions.dir);
+    withCodexSessionsLock(dirname(sessions.keepTo), () => keepSessions(join(home, "sessions"), home, sessions.keepTo, ...(namePattern === undefined ? [] : [namePattern])));
+  } catch { /* not kept: the next launch starts without this session */ }
 }
 
 /** CLI entry: `toolroll internal run-host --spec <file> [--gate]`. */

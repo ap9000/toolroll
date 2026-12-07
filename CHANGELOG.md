@@ -11,9 +11,23 @@ Updates take minutes instead of an hour on a busy install, and running agents st
 **New**
 - No-drain updates (`toolroll update` and Settings → Updates): running builds, planners and reviewers run in detached per-run host processes, stay alive while Toolroll switches versions, and are adopted by the new worker on startup without pausing new work.
 - Expected restart time and carrying-over agent count in `toolroll update --status` and Settings → Updates, plus automatic console reconnect without a manual reload once the new version is live.
+- Update when idle waits in its own step and names the tasks it waits on; `toolroll update --now` starts it at once,
+  and `--cancel` stops it. New work is never paused while it waits.
+- `toolroll update --status --json` gives the same update status the console reads, and `toolroll status` shows a
+  one-line update summary in the same words.
+- The engine API serves the update to instance operators: `GET /engine/update`, `POST /engine/update` (now, when
+  idle, at a time, or now for a waiting update), `/cancel`, `/rollback` and `/check`, and the live stream sends
+  `update.changed` when the status changes.
+
+**Changed**
+- npm and managed installs are told to run `toolroll update --yes`, never `npm install -g`.
 
 **Fixed**
 - Claimed-but-unstarted runs (no live process) no longer hold up updates or pending stops, transient SQLite busy writes retry with backoff, crashed run hosts cap automatic recovery at 2 retries, and updates record every descendant process under the service before checking ownership.
+- An update no longer waits on, or stops, the running agents it carries over, on macOS or Linux.
+- An update that fails its health check restores the previous version, checks that it is healthy, and closes out a
+  build that finished during the attempt.
+- A new release no longer shows the previous update's carried-over agent count.
 
 ## 0.9.146 — 2026-12-07
 

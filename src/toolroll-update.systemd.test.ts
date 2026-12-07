@@ -9,6 +9,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { machineSystem, type MachineSeams } from "./toolroll-update.js";
 import { recordWorkerAdoptionDone } from "./update-primitives.js";
+import { laptopServiceDefinition } from "./laptop-service.js";
+import { planDaemon } from "./daemon.js";
 import { register } from "./runner.js";
 import { credentialDigest, runnerProcessFile, sealRunnerProcessRecord, writeRunnerProcessRecord } from "./runner-process.js";
 import { openStore } from "./store.js";
@@ -127,4 +129,13 @@ test("systemd: a restarted service whose console doesn't prove itself fails its 
     // Put back as it was: the unit names the previous runtime again.
     expect(readFileSync(world.unit, "utf8")).toContain(f.oldDist);
   } finally { f.close(); }
+});
+
+test("e2-process-handoff: the Linux units an update stops signal their controller alone (KillMode=process), so live run hosts survive", () => {
+  const laptop = laptopServiceDefinition({ platform: "linux", home: "/home/alex", node: "/usr/bin/node", dist: "/opt/toolroll/dist", db: "/home/alex/.config/toolroll/orders.db", port: 4180, pathEnv: "/usr/bin:/bin", fs: { realpath: path => path } });
+  if ("error" in laptop) throw new Error(laptop.error);
+  expect(laptop.text).toMatch(/^KillMode=process$/m);
+  const watch = planDaemon({ platform: "linux", bin: "/usr/bin/node", binArgs: ["/opt/toolroll/dist/bin.js"], runner: "laptop", repo: "/home/alex/code/app", configDir: "/home/alex/.config/toolroll", watchFlags: [], home: "/home/alex", pathEnv: "/usr/bin" });
+  if ("error" in watch) throw new Error(watch.error);
+  expect(watch.unitContent).toMatch(/^KillMode=process$/m);
 });

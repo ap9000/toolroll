@@ -15,8 +15,9 @@ import { neverAnswered, unreachableWhy } from "./unreachable.js";
 import { PACKAGE_VERSION } from "./version.js";
 import {
   currentRuntime, driftFact, lastCompletedUpdate, machineSystem, serviceDrift, requestRuntimeUpdateCancel, resumeRuntimeUpdate, retireUpdateJob,
-  runtimeUpdateStatus, startRuntimeRollback, startRuntimeUpdate, type RuntimeRef, type UpdateSystem, type When,
+  readRuntimeUpdate, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, type RuntimeRef, type UpdateSystem, type When,
 } from "./toolroll-update.js";
+import { updateStatus, updateStatusLines } from "./update-status.js";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
  * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
@@ -29,11 +30,13 @@ export const UPDATE_HELP = `toolroll update                 preview updating to 
 toolroll update --yes           update: verify, snapshot, switch, restart, adopt running work, health check
   --version X                   a specific release instead of the latest
   --now                         start immediately and carry running agents over (the default)
-  --when-idle                   wait until no run is live (without pausing admission), then update
+  --when-idle                   wait until no agent, chat turn or coding session is live (new work is not paused), then update
   --at HH:MM                    wait until then (e.g. --at 03:00)
   --allow-downgrade             with --version, go back to an older release
+toolroll update --now           while an update is scheduled or waiting for idle: update now; running agents continue
 toolroll update --rollback [--yes]   return to the previous version and its database backup
-toolroll update --status | --resume | --cancel
+toolroll update --status [--json]    the update's state in the console's words (--json: GET /engine/update's payload)
+toolroll update --resume | --cancel
 Releases 0.9.105 and earlier don't start on a Node whose SQLite is 3.54 or newer (Node 22.23, 24.22, 26.13 and later).`;
 
 /** Releases up to 0.9.105 read the Tasks list in one statement SQLite 3.54 refuses ("VIEWs and/or subqueries nested too
@@ -59,7 +62,7 @@ export type UpdateCliDeps = {
 export async function runUpdateCommand(args: readonly string[], write: (line: string) => void, deps: UpdateCliDeps = {}): Promise<number> {
   const has = (name: string) => args.includes(`--${name}`);
   const value = (name: string) => { const at = args.indexOf(`--${name}`); return at >= 0 ? args[at + 1] : undefined; };
-  const known = new Set(["--yes", "--now", "--when-idle", "--at", "--version", "--rollback", "--resume", "--cancel", "--status", "--by", "--db", "--id", "--allow-downgrade", "--help"]);
+  const known = new Set(["--yes", "--now", "--when-idle", "--at", "--version", "--rollback", "--resume", "--cancel", "--status", "--json", "--by", "--db", "--id", "--allow-downgrade", "--help"]);
   const unknown = args.filter((arg, i) => arg.startsWith("--") && !known.has(arg) && !["--at", "--version", "--by", "--db", "--id"].includes(args[i - 1] ?? ""));
   if (has("help")) { write(UPDATE_HELP); return 0; }
   if (unknown.length > 0) { write(`Unknown option ${unknown[0]}.\n${UPDATE_HELP}`); return 2; }
@@ -75,15 +78,20 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   const system = () => deps.system ?? machineSystem(deps.home);
 
   if (has("status")) {
-    const status = runtimeUpdateStatus(stateDir, system().now());
-    const j = status.journal;
-    if (!j) { write("No update has run here."); return 0; }
-    const restartPart = ` Expected restart: about ${status.expectedRestartSeconds}s.`;
-    const carriedPart = status.carryingOver > 0
-      ? ` ${status.carryingOver} running ${status.carryingOver === 1 ? "agent" : "agents"} ${j.phase === "complete" ? "carried over" : "will carry over"}.`
-      : "";
-    write(`${j.kind === "update" ? "Update" : "Rollback"} ${j.from.version} → ${j.to.version}: ${j.phase}. ${j.detail}${restartPart}${carriedPart}`);
+    // The same builder as GET /engine/update and toolroll status: one state, in the same words everywhere.
+    const status = updateStatus({ stateDir, current: current.version, now: system().now() });
+    if (has("json")) { write(JSON.stringify(status)); return 0; }
+    for (const line of updateStatusLines(status)) write(line);
     return 0;
+  }
+  // --now while an update is scheduled or waiting for idle: it stops waiting and takes the same adopt-and-switch path.
+  if (has("now") && !has("version") && !has("rollback")) {
+    let waiting = null;
+    try { waiting = readRuntimeUpdate(stateDir); } catch { waiting = null; }
+    if (runtimeUpdateEscalatable(waiting)) {
+      const asked = requestRuntimeUpdateNow(stateDir, system().now());
+      write(asked.message); return asked.ok ? 0 : 1;
+    }
   }
   if (has("cancel")) { write(requestRuntimeUpdateCancel(stateDir)); return 0; }
   if (has("resume")) {
@@ -146,9 +154,19 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   const old = downgrade ? oldReleaseProblem(version, deps.sqlite ?? process.versions.sqlite) : null;
   if (old !== null) { write(old); return 1; }
   if (!has("yes")) {
+    // Section A's preview: from → to, the chosen mode, the expected restart and how many agents carry over.
+    const preview = updateStatus({ stateDir, current: current.version, now: system().now(), release: null });
+    const agents = preview.carryingOver;
     write(`Update Toolroll ${current.version} → ${version}.`);
     if (driftLine !== null) write(`${driftLine} This update moves both to ${version}.`);
-    write(`${when === "when-idle" ? "Waits until no run is live (without pausing admission)" : when === "at" ? `Waits until ${at}, then carries running agents over` : "Starts immediately and carries running agents over without pausing work"}; verifies the package came from ap9000/toolroll's publish workflow; backs up and rehearses the database; keeps ${current.version} for toolroll update --rollback.`);
+    const mode = when === "when-idle" ? "Update when idle: waits until no agent is running; new work is not paused"
+      : when === "at" ? `Scheduled for ${at}: work continues normally until then`
+      : "Update now: downloads and verifies while work continues";
+    const carry = agents > 0 ? ` ${agents} running ${agents === 1 ? "agent" : "agents"} will continue.` : "";
+    write(`${mode}. Brief restart (~${preview.expectedRestartSeconds}s).${carry}`);
+    // Whether an older release can adopt is known only once it is downloaded (distSupportsAdopt): said either way.
+    if (downgrade) write("If that release can't carry agents over, running agents will stop at a safe point with work kept and resume after restart.");
+    write(`Verifies the package came from ap9000/toolroll's publish workflow, backs up and rehearses the database, and keeps ${current.version} for toolroll update --rollback.`);
     write("Add --yes to update.");
     return 0;
   }

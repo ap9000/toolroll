@@ -152,7 +152,9 @@ export function laptopServiceDefinition(args: {
 /**
  * The systemd user unit: daemon.ts's watch unit shape (Restart=always,
  * default.target) plus TimeoutStopSec=60, launchd's ExitTimeOut, so a stop
- * gets the same drain window on both platforms.
+ * gets the same drain window on both platforms. KillMode=process: a stop signals
+ * the controller alone, which stops its own console and worker; a running
+ * agent's detached run host (run-host.ts) is left running for the next worker.
  */
 function systemdUnit(args: { command: readonly string[]; workingDirectory: string; pathEnv: string; logPath: string }): string {
   return `[Unit]
@@ -165,6 +167,7 @@ WorkingDirectory=${systemdSpecifiers(args.workingDirectory)}
 Restart=always
 RestartSec=15
 TimeoutStopSec=60
+KillMode=process
 
 StandardOutput=append:${systemdSpecifiers(args.logPath)}
 StandardError=append:${systemdSpecifiers(args.logPath)}

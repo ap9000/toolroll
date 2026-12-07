@@ -202,7 +202,7 @@ export const failingHealth = (f: ReturnType<typeof fixture>, unreadable = false)
       for (const suffix of ["-wal", "-shm"]) rmSync(f.databaseFile + suffix, { force: true });
       writeFileSync(f.databaseFile, "this is not a database any more");
     },
-    healthy: async () => false,
+    healthy: async j => j.phase === "rolling-back",
   };
 };
 

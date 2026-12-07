@@ -12,6 +12,7 @@ import { createRunHostDir, inspectRunHost, RUN_HOST_PROTOCOL_VERSION, spawnRunHo
 import type { ProcessProbe } from "./runner-process.js";
 import { checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, releaseStalledUpdate, startRuntimeRollback, startRuntimeUpdate, waitingUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATER_START_MS } from "./toolroll-update.js";
 import { REGISTRY } from "./releases.js";
+import { updateActivationGated } from "./update-primitives.js";
 import { oldReleaseProblem, runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
@@ -139,7 +140,7 @@ test("r2: a failed restore stop never leaves the commands on the failed version"
     const outcome = await f.start({
       stopService: async () => { f.calls.push("stop"); if (++stops === 2) throw new Error("launchctl did not stop com.toolroll.browser; the service is still loaded. Nothing was replaced."); },
       processAlive: () => false,
-      healthy: async () => false,
+      healthy: async j => j.phase === "rolling-back",
     });
     expect(outcome.phase).toBe("needs-attention");
     for (const link of f.links) expect(readlinkSync(link)).toBe(join(f.oldDist, "bin.js"));
@@ -168,7 +169,7 @@ test("r3: a link the restore cannot write is skipped and named; the database is 
     let restarts = 0;
     const outcome = await f.start({
       restartService: async () => { f.calls.push("restart"); if (++restarts === 1) f.write("T-new"); },
-      healthy: async () => { fs.chmodSync(bin, 0o555); return false; },
+      healthy: async j => { if (j.phase === "rolling-back") return true; fs.chmodSync(bin, 0o555); return false; },
     });
     expect(outcome.phase).toBe("needs-attention");
     expect(outcome.message).toMatch(/and its database were restored/);
@@ -179,7 +180,7 @@ test("r3: a link the restore cannot write is skipped and named; the database is 
     expect(readFileSync(f.unit, "utf8")).toBe(f.unitText);
     // Once the folder can be written, --resume finishes pointing the commands back, without restoring again.
     fs.chmodSync(bin, 0o755); f.write("T-after");
-    const resumed = await resumeRuntimeUpdate(f.stateDir, { ...f.system, healthy: async () => false });
+    const resumed = await resumeRuntimeUpdate(f.stateDir, { ...f.system, healthy: async j => j.phase === "rolling-back" });
     expect(resumed.phase).toBe("restored");
     for (const link of f.links) expect(readlinkSync(link)).toBe(join(f.oldDist, "bin.js"));
     expect(f.tasks()).toEqual(["T-1", "T-after"]);
@@ -197,7 +198,7 @@ test("r4: a live database that cannot be read is left aside whole, and the backu
         for (const suffix of ["-wal", "-shm"]) rmSync(f.databaseFile + suffix, { force: true });
         writeFileSync(f.databaseFile, "this is not a database any more");
       },
-      healthy: async () => false,
+      healthy: async j => j.phase === "rolling-back",
     });
     expect(outcome.phase).toBe("restored");
     const j = outcome.journal!;
@@ -332,7 +333,7 @@ test("r6: each repo's watch daemon is stopped, switched and restarted with the s
         stopService: async unit => { units.push(`stop ${basename(unit)}`); },
         restartService: async unit => { units.push(`restart ${basename(unit)}`); },
         processAlive: () => false,
-        healthy: async () => healthy,
+        healthy: async j => healthy || j.phase === "rolling-back",
       });
       const j = outcome.journal!;
       expect(outcome.phase).toBe(healthy ? "complete" : "restored");
@@ -356,7 +357,7 @@ test("f9: a watch daemon the person had unloaded is switched but never stopped o
         stopService: async unit => { units.push(`stop ${basename(unit)}`); },
         restartService: async unit => { units.push(`restart ${basename(unit)}`); },
         processAlive: () => false,
-        healthy: async () => healthy,
+        healthy: async j => healthy || j.phase === "rolling-back",
       });
       expect(outcome.phase).toBe(healthy ? "complete" : "restored");
       expect(units.filter(one => one.includes("app-2"))).toEqual([]);
@@ -378,7 +379,7 @@ test("r6: a toolroll up started while the new version ran keeps the restore from
         f.write("T-new");
         const d = f.db(); try { d.prepare("INSERT INTO watch_lease(runner,repo,owner,generation,started_at,expires_at,heartbeat_at) VALUES('laptop','/code/app','fg',1,'x','2999-01-01T00:00:00Z','x')").run(); } finally { d.close(); }
       },
-      healthy: async () => false,
+      healthy: async j => j.phase === "rolling-back",
     });
     expect(outcome.phase).toBe("needs-attention");
     expect(outcome.message).toMatch(/toolroll up is running for \/code\/app \(laptop\)\. The database was not put back under it/);
@@ -485,7 +486,7 @@ test("f3: --cancel reads the update again under the lock, and leaves one that mo
       });
       expect(words).toBe(change === "moved on" ? "The update to 0.7.0 is past the point it can be cancelled (switching); it will finish or restore on its own."
         : change === "replaced" ? "A different update was saved while cancelling. Nothing was cancelled." : "No update is in progress.");
-      expect(readRuntimeUpdate(f.stateDir)!.phase).toBe(change === "moved on" ? "switching" : change === "replaced" ? "verifying" : "complete");
+      expect(readRuntimeUpdate(f.stateDir)!.phase).toBe(change === "moved on" ? "switching" : change === "replaced" ? "waiting-for-idle" : "complete");
       expect(existsSync(join(staged.stageDir, "runtime"))).toBe(true);
       expect(existsSync(join(staged.stageDir, "cancel-request.json"))).toBe(false);
       expect(f.paused()).toBe(false);
@@ -578,7 +579,7 @@ test("u1: an updater that ends while verifying/waiting cleans up via status, wor
         throw Object.assign(Error("crash"), { simulatedCrash: true });
       } }, "when-idle")).rejects.toThrow("crash");
       expect(f.paused()).toBe(false);
-      const said = "The update to 0.7.0 stopped: its updater ended while verifying the release. Nothing was changed. Run toolroll update to try again.";
+      const said = "The update to 0.7.0 stopped: its updater ended while waiting for idle. Nothing was changed. Run toolroll update to try again.";
       if (by === "status") {
         const lines: string[] = [];
         expect(await runOperate("status", [], line => lines.push(line), { databaseFile: f.databaseFile, releaseIo: { fetch: async () => { throw new Error("offline"); } } } as never)).toBe(0);
@@ -617,7 +618,7 @@ test("u1: Settings → Updates still opens when a stalled update cannot be relea
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
     const page = await fetch(`${base}/settings/updates`, { headers: { cookie } });
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain("Waiting for 1 running agent to finish before switching (new work stays open).");
+    expect(await page.text()).toContain("Waiting on 1 running agent (T-1). New work is not paused.");
   } finally {
     server.closeAllConnections?.();
     if (server.listening) await new Promise<void>(done => server.close(() => done()));
@@ -650,7 +651,7 @@ test("u1: a job launched or a resume starting on an in-progress update is never 
       // Launched, not yet started by launchd: nothing is lifted, however often status or the console polls.
       expect(releaseStalledUpdate(f.stateDir, at)).toBeNull();
       expect(releaseStalledUpdate(f.stateDir, new Date(at.getTime() + UPDATER_START_MS - 1000))).toBeNull();
-      expect(readRuntimeUpdate(f.stateDir)!.phase).toBe("verifying");
+      expect(readRuntimeUpdate(f.stateDir)!.phase).toBe("waiting-for-idle");
       // A job that never started is not waited on forever.
       expect(releaseStalledUpdate(f.stateDir, new Date(at.getTime() + UPDATER_START_MS))).not.toBeNull();
       expect(f.paused()).toBe(false);
@@ -716,7 +717,7 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
       const wt = join(f.root, "wt-1"); mkdirSync(wt, { recursive: true });
       const runId = f.startRun();
       const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe);
-      const outcome = await f.start({ hostProbe: probe, healthy: async () => false }, "now");
+      const outcome = await f.start({ hostProbe: probe, healthy: async j => j.phase === "rolling-back" }, "now");
       expect(outcome.phase).toBe("restored");
       const inspected = inspectRunHost(f.stateDir, runId, probe);
       expect(inspected.status).toBe("alive");
@@ -743,7 +744,7 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
       } finally { d.close(); }
 
       const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe);
-      const outcome = await f.start({ hostProbe: probe, healthy: async () => false }, "now");
+      const outcome = await f.start({ hostProbe: probe, healthy: async j => j.phase === "rolling-back" }, "now");
       expect(outcome.phase).toBe("restored");
       // The run host was stopped and removed before switching back to the non-adoptable old dist.
       expect(inspectRunHost(f.stateDir, runId, probe).status).toBe("no-host");
@@ -783,3 +784,88 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
     }
   }
 }, 30_000);
+
+/** Two open builds with real detached hosts; build A's agent exits once `sentinel` exists, build B's keeps running. */
+function twoGatedBuilds(f: ReturnType<typeof fixture>, probe: ProcessProbe) {
+  const d = f.db();
+  const ids: number[] = [];
+  try {
+    for (const label of ["A", "B"]) {
+      d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES(?,?,'running','x','x')").run(`T-${label}`, label);
+      d.prepare("INSERT INTO task_ref(backend,external_id) VALUES('built-in',?)").run(`T-${label}`);
+      const ref = Number(d.prepare("SELECT id FROM task_ref WHERE external_id=?").get(`T-${label}`)!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES(?,?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(`lease-${label}`, ref);
+      ids.push(Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,?,'worker','builder','claude',?,?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref, `lease-${label}`, `toolroll/T-${label}`, join(f.root, `wt-${label}`)).lastInsertRowid));
+    }
+  } finally { d.close(); }
+  const sentinel = join(f.root, "a.go");
+  const spawnOne = (runId: number, code: string) => {
+    const hostDir = createRunHostDir(f.stateDir, runId);
+    const launched = spawnRunHost({ v: RUN_HOST_PROTOCOL_VERSION, runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", code], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
+    hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
+    writeRunHostRecord(f.stateDir, { v: RUN_HOST_PROTOCOL_VERSION, runId, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: f.oldDist, pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: 1, taskId: `T-${runId}`, leaseId: "lease", branch: null, worktree: null, phase: "build", lastSeq: 0, createdAt: "2026-09-29T19:59:00.000Z" });
+    launched.releaseGate();
+    return launched;
+  };
+  const a = spawnOne(ids[0]!, `const fs=require("fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(sentinel)})){clearInterval(t);process.stdout.write("A finished\\n");process.exit(0);}},25);setTimeout(()=>process.exit(124),20000);`);
+  const b = spawnOne(ids[1]!, "setTimeout(() => process.exit(0), 20_000)");
+  return { runA: ids[0]!, runB: ids[1]!, a, b, sentinel };
+}
+
+test("c7-rollback: a run that finished behind the activation gate keeps its record, so the restored version closes it out from its exit record", async () => {
+  const probe = sandboxAwareProbe();
+  const f = fixture({ oldAdopt: true });
+  try {
+    const w = twoGatedBuilds(f, probe);
+    let gatedDuringRestart = false;
+    const outcome = await f.start({
+      hostProbe: probe,
+      restartService: async () => {
+        f.calls.push("restart");
+        if (f.calls.filter(c => c === "restart").length > 1) return;
+        // The new worker, behind the gate, sees build A finish and closes it out in the new database.
+        gatedDuringRestart = updateActivationGated(f.stateDir);
+        writeFileSync(w.sentinel, "go");
+        expect(await waitForHostExit(w.a, probe, 8_000)).toBe(true);
+        const d = f.db(); try { d.prepare("UPDATE run SET outcome='built', finished_at='x' WHERE id=?").run(w.runA); } finally { d.close(); }
+      },
+      healthy: async j => j.phase === "rolling-back",
+    }, "now");
+    expect(gatedDuringRestart).toBe(true);
+    expect(outcome.phase).toBe("restored");
+    // The snapshot came back: build A is open again, and its record still points at its exit record.
+    const d = f.db(); try { expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(w.runA)!["outcome"]).toBeNull(); } finally { d.close(); }
+    const a = inspectRunHost(f.stateDir, w.runA, probe);
+    expect(a.status).toBe("exited");
+    if (a.status === "exited") { expect(a.exit.code).toBe(0); expect(a.exit.stdout).toContain("A finished"); }
+    expect(inspectRunHost(f.stateDir, w.runB, probe).status).toBe("alive");
+    // Kept aside: what the new worker wrote is not lost.
+    expect(outcome.journal?.keptAside).toBeTruthy();
+  } finally {
+    await hosts.cleanup();
+    f.close();
+  }
+}, 40_000);
+
+test("c7-rollback: on commit, records kept behind the gate go once their runs are closed; live runs keep theirs", async () => {
+  const probe = sandboxAwareProbe();
+  const f = fixture({ oldAdopt: true });
+  try {
+    const w = twoGatedBuilds(f, probe);
+    const outcome = await f.start({
+      hostProbe: probe,
+      restartService: async () => {
+        f.calls.push("restart");
+        writeFileSync(w.sentinel, "go");
+        expect(await waitForHostExit(w.a, probe, 8_000)).toBe(true);
+        const d = f.db(); try { d.prepare("UPDATE run SET outcome='built', finished_at='x' WHERE id=?").run(w.runA); } finally { d.close(); }
+      },
+    }, "now");
+    expect(outcome.phase).toBe("complete");
+    expect(inspectRunHost(f.stateDir, w.runA, probe).status).toBe("no-host");
+    expect(inspectRunHost(f.stateDir, w.runB, probe).status).toBe("alive");
+  } finally {
+    await hosts.cleanup();
+    f.close();
+  }
+}, 40_000);

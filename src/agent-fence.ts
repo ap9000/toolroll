@@ -34,7 +34,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { readMonitoring } from "./monitoring-settings.js";
 import { configBase, existingFolders, withoutLeadTokenEnv } from "./names.js";
 import { ensureGitViewsRoot, gitViewsRoot } from "./git-views.js";
-import { ensureRunnerProcessFolder, RUNNER_PROCESS_DIR } from "./runner-process.js";
+import { ensurePrivateStateFolder, ensureRunnerProcessFolder, RUNNER_PROCESS_DIR } from "./runner-process.js";
+
 import { DEPS_FOLDER, linkedKey, readyCopy, sharedCopies } from "./shared-deps.js";
 import type { LoopbackMode } from "./egress.js";
 import type { ExecutionProfile } from "./scope.js";
@@ -43,6 +44,12 @@ import { seccompHelperPath } from "./sandbox-tools.js";
 import { protectedStorageDenies, protectedStorageNames, type ProtectedStorage } from "./protected-storage.js";
 import { ensureSecretsDir, legacyLoginFileOf, SECRETS_DIR, secretsDirOf } from "./login-secrets.js";
 import { getDefaultWritePaths } from "@anthropic-ai/sandbox-runtime";
+
+/** Beside the database: detached run hosts' folder (run-host.ts RUN_HOSTS_DIR), the update's staged runtimes and its
+ * control files (toolroll-update.ts, update-primitives.ts). Named here so the fence needs neither module. */
+export const RUN_HOSTS_DIR = "run-hosts";
+export const UPDATE_STAGE_DIR = "staged-upgrades";
+export const UPDATE_CONTROL_FILES = Object.freeze(["toolroll-update.json", "toolroll-update.last.json", "worker-adoption.json"] as const);
 
 /** Folders beside the database that hold files Toolroll writes for one launch, or runs' evidence: denied whatever the
  * state folder is called (agentFence), and made first. coding-context: coding sessions' skills (serve.ts);
@@ -143,6 +150,8 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
   let runFolder: string | null = null;
   /** Kept by their own pathname alone, never by where a link there leads (the threads folder). */
   const literal = new Set<string>();
+  /** Kept by their own pinned pathname and its target, named exactly (never by matching a basename anywhere). */
+  const pinned = new Set<string>();
   const home = real(options.home ?? homedir());
   const worktree = options.worktree === null ? null : real(options.worktree);
   if (options.databaseFile !== null && options.databaseFile !== "" && options.databaseFile !== ":memory:") {
@@ -165,10 +174,27 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
     try { ensureRunnerProcessFolder(runnerFolder); } catch { /* both the name and its target stay denied */ }
     fence.add(runnerFolder);
     fence.add(real(runnerFolder));
-    const runHostsFolder = join(state, "run-hosts");
-    try { mkdirSync(runHostsFolder, { mode: 0o700 }); } catch { /* name and target remain denied */ }
+    // Detached run hosts' specs, events and exit records (run-host.ts): made and proved like the runner process folder
+    // (owner-only, a real folder at exactly this path), and denied by that pinned path and its target.
+    const runHostsFolder = join(state, RUN_HOSTS_DIR);
+    try { ensurePrivateStateFolder(runHostsFolder, "run host"); } catch { /* name and target remain denied */ }
     fence.add(runHostsFolder);
     fence.add(real(runHostsFolder));
+    pinned.add(runHostsFolder);
+    // The update's control paths (toolroll-update.ts): made before any launch (an empty file reads as no record) and
+    // denied by name, so an agent that keeps running across an update can never write its journal, its staged
+    // runtimes or the adoption record the health check reads, even ones first written after it started.
+    const staged = join(state, UPDATE_STAGE_DIR);
+    try { ensurePrivateStateFolder(staged, "staged runtimes"); } catch { /* name and target remain denied */ }
+    fence.add(staged);
+    fence.add(real(staged));
+    pinned.add(staged);
+    for (const name of UPDATE_CONTROL_FILES) {
+      const path = join(state, name);
+      try { writeFileSync(path, "", { flag: "wx", mode: 0o600 }); } catch { /* there already, or denied by name anyway */ }
+      fence.add(path);
+      pinned.add(path);
+    }
     // A copy may first appear after launch. Fence its permanent namespace even when empty.
     const backups = join(state, "backups");
     try { mkdirSync(backups, { mode: 0o700 }); } catch { /* name and target remain denied */ }
@@ -293,7 +319,7 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
   }
   // Secret, state, database, explicit-extra and home-config denies are never exemptible.
   for (const path of options.boundary?.protectedShell ?? []) fence.add(real(path));
-  const protectedPaths = new Set([...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || [RUNNER_PROCESS_DIR, "run-hosts", "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]));
+  const protectedPaths = new Set([...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || pinned.has(path) || [RUNNER_PROCESS_DIR, "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]));
   // Protected storage (chat apps, browser profiles, password managers): every launch, every policy, never exemptible,
   // kept by the name it was resolved under as well as where it leads.
   const storage = options.protectedStorage ?? protectedStorageDenies(home);
@@ -301,7 +327,7 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
   for (const path of options.boundary?.shell ?? []) fence.add(path);
   const binding = options.binding;
   const needed = binding === undefined || binding === null ? [] : [binding.gitdir, real(join(binding.main, ".git"))];
-  return [...new Set([...[...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || [RUNNER_PROCESS_DIR, "run-hosts", "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]), ...storage.flatMap(path => [path, real(path)])])].filter(path => {
+  return [...new Set([...[...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || pinned.has(path) || [RUNNER_PROCESS_DIR, "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]), ...storage.flatMap(path => [path, real(path)])])].filter(path => {
     if (protectedPaths.has(path) || !needed.some(target => target === path || inside(target, path))) return true;
     console.warn(`Dropped build fence entry covering this checkout's own Git data: ${path}`);
     return false;

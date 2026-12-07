@@ -18,7 +18,7 @@
  * real mail server (the email inbox check is skipped without it); python3
  * for the Python script. Spends a few subscription turns and real builds.
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { homedir } from "node:os";
@@ -51,7 +51,7 @@ const GROUPS = {
   "direct-chat": { journeys: 1, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
-  update: { journeys: 1, about: "Quick update: updates a scratch install while two builds run, resumes both with their work, and reconnects the console" },
+  update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
 };
 const group = option("--group", null);
 if (flag("--groups")) {
@@ -3968,12 +3968,19 @@ async function pickerShots(on, name, { at = on.locator("[data-direct-chat-harnes
 
 // ------------------------------------------------------------------ live-adoption update (c6-update-journey)
 
-await journey("update", SCRIPTED, "Update with live run adoption: updates a scratch install while two builds run, keeps the same agent PIDs running across the restart, and reconnects the console", [], async () => {
+await journey("update", SCRIPTED, "Update with live run adoption: updates a scratch install while two builds run, keeps the same agent PIDs running across the restart with the CLI and API in agreement, reconnects the console, then restores the previous version when the next one fails its health check", [], async () => {
   const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
   const distDir = dirname(w.bin);
   const { openStore } = await import(pathToFileURL(join(distDir, "store.js")).href);
   const { createDecisionServer } = await import(pathToFileURL(join(distDir, "serve.js")).href);
-  const { resumeRuntimeUpdate, readRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW } = await import(pathToFileURL(join(distDir, "toolroll-update.js")).href);
+  const { resumeRuntimeUpdate, runtimeVersionAt, serviceTreePids, descendantsOf, workerAdoptedIfApplicable, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW } = await import(pathToFileURL(join(distDir, "toolroll-update.js")).href);
+  const { requestUpdate } = await import(pathToFileURL(join(distDir, "update-actions.js")).href);
+  const { createUpdateEngineHandlers } = await import(pathToFileURL(join(distDir, "server", "engine-api.js")).href);
+  // The production process-tree walk (pgrep -P), unmocked: what launchd's and systemd's servicePids run.
+  const supervise = async (file, args) => {
+    const ran = spawnSync(file, args, { encoding: "utf8", timeout: 10_000 });
+    return { code: ran.status, stdout: ran.stdout ?? "" };
+  };
   const { listRunHostRecords, readRunHostRecord } = await import(pathToFileURL(join(distDir, "run-host.js")).href);
   const { realProcessProbe } = await import(pathToFileURL(join(distDir, "runner-process.js")).href);
   const { updateAdmissionPaused } = await import(pathToFileURL(join(distDir, "update-gate.js")).href);
@@ -4026,7 +4033,9 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
   // process for releaseFlag (created after the update completes and the new worker adopts the run host).
   // Then writes test/<name>.test.js + valid handoff and exits 0 — proving the exact same build process survived.
   const claudeLog = join(root, "claude-calls.jsonl");
-  const releaseFlag = join(root, "release-builds.flag");
+  // One release flag per build (alpha, beta: the main case; gamma, delta: the rollback sub-case).
+  const releaseFlagOf = name => join(root, `release-${name}.flag`);
+  const releaseBuild = name => writeFileSync(releaseFlagOf(name), "go\n");
   writeFileSync(join(bin, "claude"), `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
@@ -4035,7 +4044,7 @@ const args = process.argv.slice(2);
 if (args.includes("--version")) { process.stdout.write("2.1.290 (Claude Code)\\n"); process.exit(0); }
 const inputStream = args.includes("--input-format");
 const logFile = ${JSON.stringify(claudeLog)};
-const releaseFlag = ${JSON.stringify(releaseFlag)};
+const flagDir = ${JSON.stringify(root)};
 const record = (entry) => { try { fs.appendFileSync(logFile, JSON.stringify(entry) + "\\n"); } catch {} };
 
 async function readBrief() {
@@ -4060,9 +4069,10 @@ async function readBrief() {
 
 (async () => {
   const brief = await readBrief();
-  const isAlpha = /build-alpha|src\\/alpha\\.js/i.test(brief);
-  const name = isAlpha ? "alpha" : "beta";
-  const taskId = isAlpha ? "build-alpha" : "build-beta";
+  const name = (brief.match(/build-(alpha|beta|gamma|delta)/i) || [null, "beta"])[1].toLowerCase();
+  const isAlpha = name === "alpha";
+  const taskId = "build-" + name;
+  const releaseFlag = path.join(flagDir, "release-" + name + ".flag");
   const sessionId = "sess-" + taskId;
   const doneMatch = brief.match(/STANDING-ORDERS-DONE-[a-f0-9]+\\.json/);
   const doneFile = doneMatch ? doneMatch[0] : null;
@@ -4122,15 +4132,15 @@ async function readBrief() {
   const utf8 = text => der(0x0c, Buffer.from(text));
   const ext = (id, val) => seq(oid(id), der(0x04, val));
   const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const makeProvenance = () => {
-    const workflow = `${PROVENANCE_REPOSITORY}/${PROVENANCE_WORKFLOW}@refs/tags/v${VERSION_B}`;
+  const makeProvenance = (release = VERSION_B) => {
+    const workflow = `${PROVENANCE_REPOSITORY}/${PROVENANCE_WORKFLOW}@refs/tags/v${release}`;
     const ecdsa = seq(oid("1.2.840.10045.4.3.2"));
     const tbs = seq(der(0xa0, der(0x02, Buffer.from([2]))), der(0x02, Buffer.from([1])), ecdsa,
       seq(der(0x31, seq(oid("2.5.4.3"), utf8("sigstore-intermediate")))), seq(der(0x17, Buffer.from("260101000000Z")), der(0x17, Buffer.from("360101000000Z"))), seq(),
       key.publicKey.export({ type: "spki", format: "der" }),
       der(0xa3, seq(ext("2.5.29.17", seq(der(0x86, Buffer.from(workflow)))), ext("1.3.6.1.4.1.57264.1.1", Buffer.from(PROVENANCE_ISSUER)), ext("1.3.6.1.4.1.57264.1.8", utf8(PROVENANCE_ISSUER)), ext("1.3.6.1.4.1.57264.1.9", utf8(workflow)), ext("1.3.6.1.4.1.57264.1.12", utf8(PROVENANCE_REPOSITORY)))));
     const cert = seq(tbs, ecdsa, der(0x03, Buffer.concat([Buffer.from([0]), signWith("sha256", tbs, key.privateKey)]))).toString("base64");
-    const statement = { _type: "https://in-toto.io/Statement/v1", subject: [{ name: `pkg:npm/toolroll@${VERSION_B}`, digest: { sha512: sha512(TARBALL).toString("hex") } }], predicateType: "https://slsa.dev/provenance/v1", predicate: { buildDefinition: { externalParameters: { workflow: { ref: `refs/tags/v${VERSION_B}`, repository: PROVENANCE_REPOSITORY, path: PROVENANCE_WORKFLOW } } } } };
+    const statement = { _type: "https://in-toto.io/Statement/v1", subject: [{ name: `pkg:npm/toolroll@${release}`, digest: { sha512: sha512(TARBALL).toString("hex") } }], predicateType: "https://slsa.dev/provenance/v1", predicate: { buildDefinition: { externalParameters: { workflow: { ref: `refs/tags/v${release}`, repository: PROVENANCE_REPOSITORY, path: PROVENANCE_WORKFLOW } } } } };
     const payload = Buffer.from(JSON.stringify(statement)), payloadType = "application/vnd.in-toto+json";
     const sig = signWith("sha256", Buffer.concat([Buffer.from(`DSSEv1 ${payloadType.length} ${payloadType} ${payload.length} `), payload]), key.privateKey).toString("base64");
     return { attestations: [{ predicateType: "https://slsa.dev/provenance/v1", bundle: { mediaType: "application/vnd.dev.sigstore.bundle.v0.3+json", verificationMaterial: { certificate: { rawBytes: cert }, tlogEntries: [] }, dsseEnvelope: { payloadType, payload: payload.toString("base64"), signatures: [{ keyid: "", sig }] } } }] };
@@ -4141,7 +4151,7 @@ async function readBrief() {
   const scratchBase = `http://127.0.0.1:${port}`;
   let activeStore = null, activeServer = null, activeWorker = null, activeDist = distA, activeVersion = VERSION_A;
   let updatePromise = null, pausedDuringDownload = true, triggersDuringDownload = -1;
-  const timings = { requestedAt: 0, downloadDoneAt: 0, stopStartAt: 0, healthyAt: 0, adoptedReadyAt: 0 };
+  const timings = { requestedAt: 0, downloadDoneAt: 0, stopStartAt: 0, cycleStopAt: 0, healthyAt: 0, adoptedReadyAt: 0 };
 
   const startWorker = (dist) => {
     const child = spawnOwned(`scratch-worker-${activeVersion}`, process.execPath, [
@@ -4213,7 +4223,7 @@ async function readBrief() {
     activeStore = openStore(dbFile);
     activeServer = createDecisionServer({
       store: activeStore, evidenceRoot: evidenceDir, configDir: stateDir,
-      updates: { current: ver, dist, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" }, latest: async () => ({ version: VERSION_B }), launch: launchFn },
+      updates: { current: ver, dist, method: { kind: "npm", updateCommand: "toolroll update --yes" }, latest: async () => ({ version: VERSION_B }), launch: launchFn },
     });
     await new Promise(resolve => activeServer.listen(port, "127.0.0.1", resolve));
   };
@@ -4244,7 +4254,7 @@ async function readBrief() {
       timings.downloadDoneAt = Date.now();
       return TARBALL;
     },
-    attestations: async () => makeProvenance(),
+    attestations: async url => makeProvenance(String(url).match(/toolroll@([^/?#]+)$/)?.[1] ?? VERSION_B),
     sigstore: async () => {},
     install: async (runtimeDir, release) => stageRuntime(runtimeDir, release.version, ["Updates carry running builds over without stopping them", "Console reconnects automatically"]),
     rehearse: async (dist, copy) => {
@@ -4255,32 +4265,45 @@ async function readBrief() {
     serviceUnit: () => unitPath,
     watchUnits: () => [],
     serviceLoaded: async () => activeWorker !== null || activeServer !== null,
-    servicePids: async () => activeWorker?.pid ? [activeWorker.pid] : [],
+    // The scratch service is its worker process (the console runs in this script): its real tree, walked by the
+    // production serviceTreePids/descendantsOf with the live run hosts the update hands over left out. Not mocked.
+    servicePids: async (_unit, keep) => activeWorker?.pid ? serviceTreePids(activeWorker.pid, supervise, keep) : [],
+    descendants: pid => descendantsOf(pid, supervise),
     stopService: async () => {
       timings.stopStartAt = Date.now();
+      if (!timings.cycleStopAt) timings.cycleStopAt = timings.stopStartAt;
       await stopWorker();
       await stopConsole();
     },
     restartService: async () => {
-      const j = readRuntimeUpdate(stateDir);
-      activeDist = j.to.dist;
-      activeVersion = j.to.version;
-      // Keep console briefly down (~1.6s) so browser visibly enters reconnecting before coming back up on VERSION_B.
+      // launchd starts whatever the unit names: the update switched it (or a restore put it back).
+      const dist = readFileSync(unitPath, "utf8").match(/<string>([^<]+)\/controller-service\.js<\/string>/)?.[1];
+      if (!dist) throw new Error("The scratch service's unit names no runtime");
+      activeDist = dist;
+      activeVersion = runtimeVersionAt(dist) ?? JSON.parse(readFileSync(join(dirname(dist), "package.json"), "utf8")).version;
+      // Keep console briefly down (~1.6s) so browser visibly enters reconnecting before coming back up.
       await new Promise(resolve => setTimeout(resolve, 1600));
       await startConsole(activeVersion, activeDist, launchScratchUpdate);
       activeWorker = startWorker(activeDist);
     },
     processAlive: pid => { try { process.kill(pid, 0); return true; } catch { return false; } },
+    healthTimeoutMs: 45_000,
     healthy: async j => {
       const ver = execFileSync(process.execPath, [join(j.to.dist, "bin.js"), "--version"], { encoding: "utf8", env: checkedEnv(env), timeout: 15_000 }).trim();
       if (ver !== j.to.version) return false;
       if (realpathSync(toolrollLink) !== realpathSync(join(j.to.dist, "bin.js"))) return false;
       const ans = await fetch(`${scratchBase}/login`, { redirect: "manual" }).catch(() => null);
       if (ans === null || ans.status >= 500) return false;
+      // The rollback sub-case: this version fails its health check (after one build finished behind the gate).
+      if (failHealthFor !== null && j.to.version === failHealthFor) return await failHealth(j);
+      // The production adoption check, unmocked: a heartbeat and the aggregated adoption record after the stop.
+      if (!workerAdoptedIfApplicable(j)) return false;
       timings.healthyAt = Date.now();
       return true;
     },
   };
+  let failHealthFor = null;
+  let failHealth = async () => false;
 
   const queryScratch = sqlText => {
     const db = new DatabaseSync(dbFile, { readOnly: true });
@@ -4289,6 +4312,45 @@ async function readBrief() {
   const readClaudeEvents = () => {
     if (!existsSync(claudeLog)) return [];
     return readFileSync(claudeLog, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  };
+
+  // `toolroll update --status --json` (the linked command, whichever runtime it names now) beside GET /engine/update,
+  // sampled throughout an update: both must report the same state. Async, so the updater in this process keeps going.
+  const cliStatus = () => new Promise((resolve, reject) => execFile(process.execPath, [toolrollLink, "update", "--status", "--json", "--db", dbFile],
+    { encoding: "utf8", env: checkedEnv(env), timeout: 30_000 }, (error, stdout) => { if (error) reject(error instanceof Error ? error : new Error(String(error))); else { try { resolve(JSON.parse(stdout)); } catch (bad) { reject(bad instanceof Error ? bad : new Error(String(bad))); } } }));
+  let apiSource = "GET /engine/update";
+  const apiStatus = async () => {
+    const answered = await context.request.get(`${scratchBase}/engine/update`, { failOnStatusCode: false, timeout: 10_000 }).catch(() => null);
+    if (answered !== null && answered.status() === 200) { apiSource = "GET /engine/update"; return await answered.json(); }
+    if (answered !== null && answered.status() !== 404) return null;
+    // Not routed on this console (or it is restarting): the same route's handler, on the same database.
+    apiSource = "GET /engine/update handler";
+    let sent = null;
+    const response = { getHeader: () => undefined, writeHead: () => response, end: text => { sent = JSON.parse(String(text)); } };
+    const handlers = createUpdateEngineHandlers({ store: { databaseFile: () => dbFile, isInstanceOperator: () => true }, clock: () => new Date(), checkRelease: async () => ({ problem: "offline" }), options: { updates: { current: activeVersion, dist: activeDist } }, authenticate: () => false });
+    await handlers["engine.update"]({ url: new URL(`${scratchBase}/engine/update`), who: { name: "alex" }, response, posted: new URLSearchParams() });
+    return sent;
+  };
+  const sameState = (a, b) => a !== null && b !== null && a.state === b.state && a.id === b.id && a.to === b.to;
+  const parity = { samples: 0, mismatches: [], states: new Set() };
+  const sampleParity = () => {
+    let on = true;
+    const done = (async () => {
+      while (on) {
+        try {
+          let [cli, api] = await Promise.all([cliStatus(), apiStatus()]);
+          // A state that moved between the two reads: read both again once before calling it a disagreement.
+          if (api !== null && !sameState(cli, api)) [cli, api] = await Promise.all([cliStatus(), apiStatus()]);
+          if (api !== null) {
+            parity.samples++;
+            parity.states.add(cli.state);
+            if (!sameState(cli, api)) parity.mismatches.push({ cli: { state: cli.state, id: cli.id, to: cli.to }, api: { state: api.state, id: api.id, to: api.to } });
+          }
+        } catch { /* the console or command is mid-restart: the next sample reads again */ }
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
+    })();
+    return async () => { on = false; await done; };
   };
 
   const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -4340,7 +4402,10 @@ async function readBrief() {
     const checkedWhen = await on.locator('#updates-install-form input[name="when"]:checked').getAttribute("value");
     if (checkedWhen !== "now") throw new Error(`Expected Update now selected by default, got ${checkedWhen}`);
 
-    // Click the primary Update button ONCE (no manual clicks or reloads after this!).
+    // Click the primary Update button ONCE (no manual clicks or reloads after this!). The CLI and the API are sampled
+    // side by side from here until the update ends.
+    const stopSampling = sampleParity();
+    timings.cycleStopAt = 0;
     await on.fill('#updates-install-form input[name="password"]', PASSWORD);
     await Promise.all([on.waitForNavigation(), on.locator('#updates-install-form button[type="submit"]').click()]);
 
@@ -4352,7 +4417,9 @@ async function readBrief() {
       // guard: bound total updater execution ceiling in scripted e2e
       new Promise((_, reject) => { updateTimer = setTimeout(() => reject(new Error("Updater did not finish within 120s")), 120_000); updateTimer.unref?.(); }),
     ]).finally(() => clearTimeout(updateTimer));
+    await stopSampling();
     if (!outcome.ok || outcome.phase !== "complete") throw new Error(`Update failed: ${outcome.phase} — ${outcome.message}`);
+    const distB = outcome.journal.to.dist;
     if (pausedDuringDownload || triggersDuringDownload !== 0) throw new Error(`Work was paused during download (paused=${pausedDuringDownload}, triggers=${triggersDuringDownload})`);
     if (readlinkSync(toolrollLink) !== join(outcome.journal.to.dist, "bin.js")) throw new Error("toolroll symlink did not switch to new version");
 
@@ -4373,7 +4440,7 @@ async function readBrief() {
     }
 
     // Release both adopted builds so they finish on VERSION_B in their exact same OS processes!
-    writeFileSync(releaseFlag, "go\n");
+    releaseBuild("alpha"); releaseBuild("beta");
 
     await until("both adopted builds to finish as done", async () => {
       const tasks = queryScratch("SELECT id, state FROM task WHERE id IN ('build-alpha','build-beta') ORDER BY id");
@@ -4395,6 +4462,78 @@ async function readBrief() {
       }
     }
 
+    const mainParity = { samples: parity.samples, states: [...parity.states], mismatches: [...parity.mismatches] };
+    if (mainParity.samples === 0) throw new Error("toolroll update --status --json and GET /engine/update were never both read during the update");
+    if (mainParity.mismatches.length > 0) throw new Error(`toolroll update --status --json and ${apiSource} disagreed: ${JSON.stringify(mainParity.mismatches.slice(0, 3))}`);
+
+    // ---- the rollback sub-case (c7-rollback): the next version fails its health check while one build finishes behind
+    // its activation gate; the restored version closes out both builds, with 0 strikes, in their same processes.
+    const VERSION_C = "1.0.0";
+    for (const [id, name] of [["build-gamma", "gamma"], ["build-delta", "delta"]]) {
+      runCli(["task", "add", `Add ${name} helper`, "--id", id, "--repo", shop, ...authArgs], toolrollLink);
+      runCli(["task", "scope", id, "--goal", `Add src/${name}.js and test/${name}.test.js for ${id}.`, "--acceptance", `${name} passes tests|check`, ...authArgs], toolrollLink);
+      const shown = runCli(["task", "show", id], toolrollLink);
+      runCli(["task", "approve", id, "--yes", "--digest", shown.scope.digest, "--terms", shown.approvalTerms, ...authArgs], toolrollLink);
+    }
+    const runningRb = await until("gamma and delta running on the new version with partial files", async () => {
+      const runs = queryScratch("SELECT r.id, tr.external_id AS task_id, r.worktree, r.provider_started_at FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome IS NULL AND tr.external_id IN ('build-gamma','build-delta') ORDER BY tr.external_id");
+      if (runs.length < 2) return null;
+      return runs.every(r => r.provider_started_at && r.worktree && existsSync(join(String(r.worktree), "src", `${String(r.task_id).replace("build-", "")}.js`))) ? runs : null;
+    }, { timeoutMs: 90_000, everyMs: 300 });
+    const rbHosts = new Map();
+    for (const r of runningRb) {
+      const rec = readRunHostRecord(stateDir, Number(r.id));
+      if (!rec) throw new Error(`Expected a detached run host record for run #${r.id} (${r.task_id})`);
+      trackHost(rec);
+      rbHosts.set(String(r.task_id), { runId: Number(r.id), hostPid: rec.pid, hostDir: rec.hostDir });
+    }
+    const rbAgents = new Map(readClaudeEvents().filter(ev => ev.phase === "start" && /gamma|delta/.test(ev.taskId)).map(ev => [ev.taskId, ev.pid]));
+    if (rbAgents.size !== 2) throw new Error(`Expected gamma and delta agents started, got ${JSON.stringify([...rbAgents])}`);
+    let gatedFinishAt = 0;
+    failHealthFor = VERSION_C;
+    failHealth = async () => {
+      // Once: gamma's agent finishes while the new runtime runs behind its activation gate, and its host writes its exit
+      // record. Then this version's health check fails, and the update restores the previous one.
+      if (gatedFinishAt === 0) {
+        releaseBuild("gamma");
+        const gamma = rbHosts.get("build-gamma");
+        await until("gamma's host to write its exit record behind the activation gate", () => existsSync(join(gamma.hostDir, "exit.json")), { timeoutMs: 30_000, everyMs: 200 });
+        gatedFinishAt = Date.now();
+      }
+      return false;
+    };
+    parity.samples = 0; parity.mismatches.length = 0; parity.states.clear();
+    timings.cycleStopAt = 0; timings.healthyAt = 0; updatePromise = null;
+    const stopSamplingRb = sampleParity();
+    const asked = await requestUpdate({ stateDir, databaseFile: dbFile, current: { version: activeVersion, dist: activeDist }, method: { kind: "npm", updateCommand: "toolroll update --yes" }, actor: "alex", now: new Date(), launch: launchScratchUpdate, release: null }, { when: "now", version: VERSION_C });
+    if (!asked.ok) throw new Error(`The rollback sub-case's update did not start: ${asked.message}`);
+    await until("updater launched (rollback sub-case)", () => updatePromise !== null, { timeoutMs: 15_000, everyMs: 100 });
+    let rbTimer;
+    const restored = await Promise.race([
+      updatePromise,
+      // guard: bound the failing update plus its restore in scripted e2e
+      new Promise((_, reject) => { rbTimer = setTimeout(() => reject(new Error("The failing update did not restore within 180s")), 180_000); rbTimer.unref?.(); }),
+    ]).finally(() => clearTimeout(rbTimer));
+    await stopSamplingRb();
+    if (restored.phase !== "restored") throw new Error(`Expected the failing update to restore ${VERSION_B}, got ${restored.phase}: ${restored.message}`);
+    if (gatedFinishAt === 0) throw new Error("gamma never finished behind the activation gate");
+    if (realpathSync(toolrollLink) !== realpathSync(join(distB, "bin.js")) || activeVersion !== VERSION_B) throw new Error(`Expected ${VERSION_B} restored, running ${activeVersion}`);
+    const rbStopToHealthyMs = timings.healthyAt - timings.cycleStopAt;
+    const delta = rbHosts.get("build-delta");
+    try { process.kill(delta.hostPid, 0); process.kill(rbAgents.get("build-delta"), 0); } catch { throw new Error("delta's run host or agent did not survive the failed update and its restore"); }
+    releaseBuild("delta");
+    await until("the restored version to close out gamma (from its exit record) and finish delta, both done", async () => {
+      const tasks = queryScratch("SELECT id, state FROM task WHERE id IN ('build-gamma','build-delta') ORDER BY id");
+      return tasks.length === 2 && tasks.every(t => t.state === "done");
+    }, { timeoutMs: 120_000, everyMs: 400 });
+    for (const s of queryScratch("SELECT external_id, strikes FROM task_ref WHERE external_id IN ('build-gamma','build-delta')")) if (Number(s.strikes) !== 0) throw new Error(`${s.external_id} took ${s.strikes} strike(s) across the rollback`);
+    const rbRuns = queryScratch("SELECT tr.external_id AS task_id, r.id FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome = 'built' AND tr.external_id IN ('build-gamma','build-delta') ORDER BY tr.external_id");
+    if (rbRuns.length !== 2 || rbRuns.some(r => Number(r.id) !== rbHosts.get(String(r.task_id)).runId)) throw new Error(`Expected gamma and delta built as their original runs, got ${JSON.stringify(rbRuns)}`);
+    for (const ev of readClaudeEvents().filter(one => one.phase === "finish" && /gamma|delta/.test(one.taskId))) {
+      if (ev.pid !== rbAgents.get(ev.taskId)) throw new Error(`${ev.taskId} finished in pid ${ev.pid}, expected its original pid ${rbAgents.get(ev.taskId)}`);
+    }
+    if (parity.mismatches.length > 0) throw new Error(`toolroll update --status --json and ${apiSource} disagreed in the rollback sub-case: ${JSON.stringify(parity.mismatches.slice(0, 3))}`);
+
     const report = {
       from: VERSION_A,
       to: VERSION_B,
@@ -4403,8 +4542,11 @@ async function readBrief() {
       stopToHealthyMs,
       adoptToReadyMs: timings.adoptedReadyAt - timings.healthyAt,
       totalMs: timings.adoptedReadyAt - timings.requestedAt,
+      parity: { source: apiSource, ...mainParity },
+      rollback: { failedVersion: VERSION_C, restored: VERSION_B, stopToRestoredHealthyMs: rbStopToHealthyMs, closedOutBehindGate: "build-gamma", carriedOver: "build-delta", paritySamples: parity.samples },
     };
-    console.log(`[update-journey timings] download/verify=${report.downloadVerifyMs}ms stop->healthy=${report.stopToHealthyMs}ms healthy->adopted-ready=${report.adoptToReadyMs}ms total=${report.totalMs}ms`);
+    console.log(`[update-journey timings] download/verify=${report.downloadVerifyMs}ms stop->healthy=${report.stopToHealthyMs}ms healthy->adopted-ready=${report.adoptToReadyMs}ms total=${report.totalMs}ms parity=${mainParity.samples} samples (${mainParity.states.join(" → ")}) via ${apiSource}`);
+    console.log(`[update-journey rollback] ${VERSION_C} failed its health check; stop->restored ${VERSION_B} healthy=${rbStopToHealthyMs}ms; gamma closed out from its exit record, delta carried over; 0 strikes`);
     return report;
   } finally {
     await stopWorker();

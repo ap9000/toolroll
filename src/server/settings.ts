@@ -207,7 +207,8 @@ import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
 import { TEAMS_MESSAGES_PATH } from "../teams.js";
 import { UNSENT_REPLY_MS, hashPairingCode,loadBotToken,mintPairingCode,PAIRING_TTL_MS,redactToken,saveBotToken,TOKEN_ENV } from "../telegram.js";
-import { abandonRuntimeUpdate,commandRuntime,consoleDriftWords,currentRuntime,launchRuntimeUpdate,markWhatsNewSeen,newerThan,prepareRuntimeUpdate,requestRuntimeUpdateCancel,runtimeUpdateStatus,runtimeUpdateTerminal,STEP_WORDS,UPDATE_STEPS,updateWaitingOf,type RuntimeUpdateJournal,type UpdateStep,type When } from "../toolroll-update.js";
+import { commandRuntime,consoleDriftWords,currentRuntime,launchRuntimeUpdate,markWhatsNewSeen,runtimeUpdateStatus,runtimeUpdateTerminal,STEP_WORDS,UPDATE_STEPS,updateWaitingOf,type RuntimeUpdateJournal,type UpdateStep,type When } from "../toolroll-update.js";
+import { cancelUpdate, DEFAULT_UPDATE_AT, requestUpdate } from "../update-actions.js";
 import { effectivePrimary,isMessagingChannel,loadPrimary,savePrimary } from "../webhooks.js";
 import type { EdgeContext } from './handler-context.js';
 import { chatReturnWithSaid,goOutside } from "./http.js";
@@ -1426,26 +1427,19 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const stateDir = dirname(databaseFile);
     const back = sayTo(response, "/settings/updates");
     if (op === "seen") { markWhatsNewSeen(stateDir); return redirect(response, "/settings/updates"); }
-    if (op === "cancel") return back("said", requestRuntimeUpdateCancel(stateDir));
+    // The same acts as POST /engine/update and its /cancel (update-actions.ts): one refusal, one result, everywhere.
+    if (op === "cancel") { const cancelled = cancelUpdate({ stateDir, now: clock() }); return back(cancelled.ok ? "said" : "problem", cancelled.message); }
     if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to update.");
     const version = body.get("version") ?? "";
     const when: When | null = ({ now: "now", "when-idle": "when-idle", tonight: "at" } as Record<string, When>)[body.get("when") ?? ""] ?? null;
     if (!/^\d+\.\d+\.\d+$/.test(version) || when === null) return back("problem", "Choose when to update.");
     const current = options.updates?.current ?? PACKAGE_VERSION;
-    if (!newerThan(version, current)) return back("problem", `Toolroll ${version} is not newer than ${current}. To go back, run toolroll update --rollback.`);
-    const method = options.updates?.method ?? installMethod();
-    if (method.kind === "npx" || method.kind === "source" || method.kind === "desktop") return back("problem", method.kind === "npx" ? "npx runs the latest release each time; there is nothing to update." : method.kind === "desktop" ? "Update it from the Toolroll app." : "This runs from a source checkout. Update it with git.");
-    const before = runtimeUpdateStatus(stateDir).journal;
-    if (before !== null && !runtimeUpdateTerminal(before.phase)) return back("problem", "An update is already under way.");
-    const prepared = prepareRuntimeUpdate({ stateDir, databaseFile, current: { version: current, dist: options.updates?.dist ?? currentRuntime(current).dist }, actor: who.name, version, when, at: "03:00" }, clock());
-    if ("refused" in prepared) return back("problem", prepared.refused);
-    try { await (options.updates?.launch ?? launchRuntimeUpdate)({ databaseFile, id: prepared.id }); }
-    catch (error) {
-      abandonRuntimeUpdate(stateDir, prepared.id, `The update could not start: ${(error as Error).message}`, clock());
-      return back("problem", `The update could not start: ${(error as Error).message}`);
-    }
+    const started = await requestUpdate({
+      stateDir, databaseFile, current: { version: current, dist: options.updates?.dist ?? currentRuntime(current).dist },
+      method: options.updates?.method ?? installMethod(), actor: who.name, now: clock(), launch: options.updates?.launch ?? launchRuntimeUpdate,
+    }, { when, at: when === "at" ? DEFAULT_UPDATE_AT : null, version });
     // The job records its first step within moments; show it rather than the old page.
-    return back("said", when === "at" ? `Update to ${version} scheduled for 03:00.` : `Updating to ${version}.`);
+    return back(started.ok ? "said" : "problem", started.message);
   };
   // v105: change how long each kind of data is kept. A step-up; the ledger keeps before → after for each kind.
   async function retentionSave(ctx: HandlerContext): Promise<void> {
