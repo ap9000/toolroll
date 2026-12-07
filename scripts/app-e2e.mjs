@@ -1033,7 +1033,7 @@ await journey("builds", REAL_MODEL, "A build stops to ask a question the plan le
 await journey("stop", SCRIPTED, "Stop a build while it runs, then resume it with your password; it finishes", [], async () => {
   const id = "divide";
   // The first build runs until it is stopped; the resumed one finishes.
-  script(
+  const [slowRule] = script(
     { role: "builder", when: [/divide/], times: 1, answer: { delayMs: 15 * 60_000 } },
     { role: "builder", when: [/divide/], answer: { files: {
       "src/math.js": "export const add = (a, b) => a + b;\nexport const divide = (a, b) => { if (b === 0) throw new Error('division by zero'); return a / b; };\n",
@@ -1051,6 +1051,9 @@ await journey("stop", SCRIPTED, "Stop a build while it runs, then resume it with
     const one = latestBuild(id);
     return one && !one.finished_at && rows(`SELECT provider_started_at FROM run WHERE id = ${one.id}`)[0]?.provider_started_at ? one : null;
   }, { timeoutMs: 180_000, everyMs: 250 });
+  // ...and has taken its first (slow) answer: the start is stamped just before the spawn, and an agent stopped before
+  // it claims that answer would leave it for the resumed build. Bounded: a claim kept in a spool is not looked for.
+  if (slowRule !== undefined) await until("the build's agent to take its first answer", async () => existsSync(join(w.root, "provider", "used", `${slowRule}-0`)), { timeoutMs: 15_000, everyMs: 200 }).catch(() => undefined);
   // A task with a running build opens in place from the Tasks list: the app runs that page's live progress itself
   // (docs/plans/task-page-in-app.md), so no page loads, and Stop is there as on a loaded page.
   await page.goto(`${base}/?view=all`);
@@ -4405,12 +4408,16 @@ async function readBrief() {
     if (beforeAgentPids.size !== 2) throw new Error(`Expected 2 started agent PIDs before update, got ${JSON.stringify([...beforeAgentPids])}`);
 
     // Open Settings -> Updates in the real browser, sign in, check for updates, and click Update ONCE.
+    // A laptop install opens signed in as its local owner (no sign-in form); otherwise sign in as alex.
     await on.goto(`${scratchBase}/login`);
-    await on.fill('input[name="name"]', "alex");
-    await on.fill('input[name="token"]', PASSWORD);
-    await Promise.all([on.waitForNavigation(), on.locator('button[type="submit"]').first().click()]);
+    if (await on.locator('input[name="name"]').first().isVisible().catch(() => false)) {
+      await on.fill('input[name="name"]', "alex");
+      await on.fill('input[name="token"]', PASSWORD);
+      await Promise.all([on.waitForNavigation(), on.locator('button[type="submit"]').first().click()]);
+    }
     await on.goto(`${scratchBase}/settings/updates`);
-    await Promise.all([on.waitForNavigation(), on.locator('form[action="/settings/updates/check"] button[type="submit"]').click()]);
+    // Settings runs in the app: its forms may answer in place, so wait for what the click makes, not a page load.
+    await on.locator('form[action="/settings/updates/check"] button[type="submit"]').click();
     await waitFor(on.locator("#updates-install-form"), "Update form with Update now selected", { timeoutMs: 15_000 });
     const checkedWhen = await on.locator('#updates-install-form input[name="when"]:checked').getAttribute("value");
     if (checkedWhen !== "now") throw new Error(`Expected Update now selected by default, got ${checkedWhen}`);
@@ -4419,8 +4426,14 @@ async function readBrief() {
     // side by side from here until the update ends.
     const stopSampling = sampleParity();
     timings.cycleStopAt = 0;
-    await on.fill('#updates-install-form input[name="password"]', PASSWORD);
-    await Promise.all([on.waitForNavigation(), on.locator('#updates-install-form button[type="submit"]').click()]);
+    if (await on.locator('#updates-install-form input[name="password"]').isVisible().catch(() => false)) await on.fill('#updates-install-form input[name="password"]', PASSWORD);
+    await on.locator('#updates-install-form button[type="submit"]').click();
+    // Updating takes a step-up: where the password isn't on the form, the confirm dialog asks for it.
+    const confirmPop = on.getByRole("dialog", { name: "Confirm with your password" });
+    if (await confirmPop.waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
+      await confirmPop.locator('input[type="password"]').first().fill(PASSWORD);
+      await confirmPop.locator('[data-k-sconfirm]').click();
+    }
 
     // Wait for the updater to finish (bounded ceiling so a stalled updater cannot hang the e2e run).
     await until("updater launched", () => updatePromise !== null, { timeoutMs: 15_000, everyMs: 100 });
