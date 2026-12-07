@@ -162,8 +162,13 @@ no key there); and a project's own tool secrets reach that project's tools.
 They stay in a per-run broker outside the fence: the agent gets only its
 address and a token that stops working when the run ends. A tool server's own
 environment (its secrets among it) is readable to a build on macOS through the
-process list, a limit of the sandbox runtime's baseline. Reviews and the lead
-chat run with no tools and are confined to their own files. See
+process list, a limit of the sandbox runtime's baseline. Reviews run with no
+tools inside the same fence as builds, under policy 2 and the project's sandbox
+settings. Of the home folder they read only their CLI's own sign-in and
+settings files and its install, plus their sealed folder. They write no files of
+their own, only their CLI's scratch and session state (a Codex reviewer too: inside
+bubblewrap on Linux). The lead chat runs with no
+tools and is confined to its own files. See
 [SECURITY.md](../../SECURITY.md).
 
 ### How build sessions are protected

@@ -477,8 +477,9 @@ function siblingGitData(main: string | null, gitdir: string | null): { readOnly:
 export type RunFolders = { root: string; own: string | null; also?: string[];
   /** This launch's other private folders, read and written like `own` (a Codex build's own home inside the OS fence). */
   alsoOwn?: string[] };
-/** The prefixes of every launch's private folders: its tools' config and a Codex build's own home (and a check's). */
-export const RUN_FOLDER_PREFIXES = ["so-tools-", "so-codex-", "so-net-", "so-cmd-", "so-pi-"] as const;
+/** The prefixes of every launch's private folders: its tools' config and a Codex build's own home (and a check's, and a
+ * reviewer's sealed folder). */
+export const RUN_FOLDER_PREFIXES = ["so-tools-", "so-codex-", "so-net-", "so-cmd-", "so-pi-", "so-review-"] as const;
 
 export function runFolders(own: string | null, root?: string): RunFolders {
   // The system's own roots (not one a caller names): on a Mac, checks' launch folders are under the short one too.
@@ -571,6 +572,9 @@ export type FenceGrants = { readOnly: string[]; readable: string[]; lookup: stri
   /** Denied to read, never to write (a Flexible thread's state folder: its own folder inside it is read back, and
    * written only where its write allowlist says, which a write deny around it would take away). */
   readDenyOnly?: string[];
+  /** Read again inside the fence's read denies (a reviewer's: its sealed folder, its CLI's own files and its install,
+   * inside the home folder it may not read; readOnlyAllowlist). A deny inside one still holds. */
+  readBack?: string[];
   /** Read back inside the pool deny instead of the whole own folder (a Flexible thread's: its repository, temp, caches
    * and configuration home). On Linux the runtime binds a read-back path read-only after it binds the write paths, so a
    * read-back of a folder that holds write paths would leave them read-only; naming the parts keeps them writable. */
@@ -703,6 +707,63 @@ export function writeAllowlist(options: { provider: string; home: string; worktr
     for (const name of ACP_DATA[options.provider] ?? []) grant(join(home, name));
   }
   return { writes: { subpaths: [...subpaths].sort(), prefixes: [...prefixes.values()].sort((a, b) => a.path.localeCompare(b.path)) }, readOnly: [...readOnly].sort(), deny: [...deny].sort() };
+}
+
+/**
+ * What a launch with no checkout reaches (a reviewer, whose findings come back as its final message, never a file).
+ * It writes no file of its own: its sealed folder is not written, the files Toolroll put there are held read-only, and
+ * only the folder's `tmp` (its CLI's scratch: TMPDIR) and the provider state its CLI must write (writeAllowlist's,
+ * keyed on that folder: Claude's transcript folder for it) are written, never Git data or a project cache.
+ * It reads nothing of the home folder but what it needs (`reads`): the whole home folder is denied to read, and given
+ * back are only its sealed folder, the provider state it writes, the sign-in and settings files its CLI reads itself
+ * (Claude's, as a sign-ins check's: SIGN_IN_FILES) or its provider's own home (PROVIDER_HOME), and the install of the
+ * provider executable it runs (installReads: the name it was found by and its real install, never the whole folder it
+ * was found in). Its run folders (a Codex reviewer's CODEX_HOME) come back as every
+ * launch's do (runFolders). A deny inside any of these (Toolroll's state, Claude's live sessions, the project's read
+ * denies) still holds: the sandbox runtime lays a nested deny over the read it lies inside.
+ */
+export function readOnlyAllowlist(options: { provider: string; home: string; folder: string; sealed: readonly string[]; executable?: string | null; platform?: NodeJS.Platform }): { writes: WriteAllowlist; readOnly: string[]; deny: string[]; reads: { deny: string[]; allow: string[] } } {
+  const home = real(options.home);
+  const folder = real(options.folder);
+  const made = writeAllowlist({ provider: options.provider, home, worktree: folder, binding: null, launchFolder: null, cache: null });
+  // Never the folder itself: nothing of the reviewer's own is made there (no notes, no copy of the patch).
+  const scratch = grantFolder(join(folder, "tmp"));
+  const subpaths = [...made.writes.subpaths.filter(path => path !== folder), ...(scratch === null ? [] : [scratch])].sort();
+  const platform = options.platform ?? process.platform;
+  const names = options.provider === "claude" ? SIGN_IN_FILES(platform).filter(name => name === ".claude.json" || name.startsWith(`.claude${sep}`)) : PROVIDER_HOME[options.provider] ?? [];
+  // Each by name, and only while it is itself: a regular file with one name, or a real folder, never through a link.
+  const own = names.map(name => join(home, name)).filter(path => signInIsItself(home, path) || (options.provider !== "claude" && grantFolder(path, false) === path));
+  const allow = [folder, ...subpaths.filter(path => inside(path, home)), ...own, ...installReads(options.executable ?? null, home)];
+  return { writes: { subpaths, prefixes: made.writes.prefixes }, readOnly: [...new Set([...made.readOnly, ...options.sealed.map(real)])].sort(), deny: made.deny,
+    reads: { deny: [home], allow: [...new Set(allow)].filter(path => path !== home && !inside(home, path)).sort() } };
+}
+
+/**
+ * The install of the provider executable a reviewer runs, where it lies inside the home folder (anywhere else it is
+ * read already): the name it was found by, alone (the link, so it resolves; never the folder it was found in, which
+ * can hold unrelated private files beside it), and the real file's own install, the folder above its `node_modules`
+ * (an npm install's prefix, `…/lib` dropped, so the Node in its `bin` comes too) or else the real file's folder (a
+ * native install's versions folder). Never the home folder or a folder above it: then the file alone.
+ */
+export function installReads(executable: string | null, home: string): string[] {
+  if (executable === null || !isAbsolute(executable)) return [];
+  const base = real(home);
+  const out = new Set<string>();
+  const add = (folder: string, file: string): void => {
+    const at = folder === base || inside(base, folder) || folder === dirname(folder) ? file : folder;
+    if (inside(at, base)) out.add(at);
+  };
+  // The name it was found by, alone (as a link, so it resolves): never the folder it was found in, which can hold a
+  // person's unrelated private files beside it (~/.local/bin).
+  const found = join(real(dirname(executable)), basename(executable));
+  if (inside(found, base)) out.add(found);
+  let target: string;
+  try { target = realpathSync(executable); } catch { return [...out].sort(); }
+  const modules = target.indexOf(`${sep}node_modules${sep}`);
+  let root = modules < 0 ? dirname(target) : target.slice(0, modules);
+  if (modules >= 0 && basename(root) === "lib") root = dirname(root);
+  add(root, target);
+  return [...out].filter(path => ![...out].some(other => inside(path, other))).sort();
 }
 
 /** Where a project's builds keep their package caches: one folder per project (one trust domain), never used by the
@@ -1179,6 +1240,7 @@ export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GR
   for (const path of grants.writeDenies ?? []) denyWrite.add(path);
   for (const name of grants.homeNames ?? []) { denyRead.add(name); denyWrite.add(name); }
   for (const path of grants.readDenyOnly ?? []) denyRead.add(real(path));
+  for (const path of grants.readBack ?? []) allowRead.add(path);
   for (const file of grants.signIns?.read ?? []) allowRead.add(file);
   // Every other launch's private folder unread by pattern (one made after this launch too), this launch's own read
   // again. Writes are denied to those there at launch, under every root: the runtime can't write back inside a write
@@ -1415,6 +1477,9 @@ export type FenceContext = {
   /** A workspace launch's write allowlist and what it adds read-only (writeAllowlist); absent: writes anywhere its
    * fence allows. */
   writes?: { writes: WriteAllowlist; readOnly: string[] } | null;
+  /** A sealed folder's launch (a reviewer): what it may not read beside the fence (its home folder) and what of that
+   * it reads again (readOnlyAllowlist's `reads`). */
+  reads?: { deny: readonly string[]; allow: readonly string[] };
   /** The launch's network, when it has one of its own (a flow's: decided by its caller, never left unsaid). */
   network?: NetworkFence;
   /** What it may not read beside the fence, as absolute paths (project-sandbox.ts readDenyPath): denied whole. */
@@ -1487,6 +1552,7 @@ export function fenceFor(kind: FenceKind, ctx: FenceContext): LaunchFence {
     ...(written === null ? {} : { writes: written.writes, readOnly: [...new Set([...made.readOnly, ...written.readOnly])].sort() }),
     // Exact files, granted as the shared dependencies are, and never written (Claude's Edit rules read `readOnly`).
     ...(exact.length === 0 ? {} : { readable: [...made.readable, ...exact], exactFiles: exact, exactRegular: exact, exactDigests, ...(exactFolders.length === 0 ? {} : { exactFolders }), readOnly: [...new Set([...made.readOnly, ...(written?.readOnly ?? []), ...exact])].sort() }),
+    ...(ctx.reads === undefined ? {} : { readDenyOnly: [...ctx.reads.deny], readBack: [...ctx.reads.allow] }),
     ...(ctx.network === undefined ? {} : { network: ctx.network }),
     ...(ctx.machLookup === undefined || ctx.machLookup.length === 0 ? {} : { machLookup: [...ctx.machLookup] }),
     // A project's checks may drive a browser (Playwright's Chromium), and so may a flow's script zone whose browser use

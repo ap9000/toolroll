@@ -131,7 +131,15 @@ user. What it promises:
   and a service connected by signing in gives each run only a short-lived
   access token, never its refresh token. See the README's "How build
   sessions are protected".
-- **Reviews** run with no tools, confined to their sealed files.
+- **Reviews** run with no project tools, inside the same OS fence as builds
+  (policy 2 with the project's sandbox settings), read-only. Of the home
+  folder they read only their CLI's own sign-in and settings files and its
+  install, plus their sealed folder. They write no files of their own: the
+  sealed folder and its files are read-only, and only their CLI's scratch and
+  session state are written. A Codex reviewer is
+  fenced the same way (inside bubblewrap on Linux, never only in Codex's own
+  command sandbox). Where no OS fence
+  exists, a review doesn't start unless unconfined agents are allowed.
 
 Known limits:
 

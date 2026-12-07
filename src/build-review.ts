@@ -376,7 +376,9 @@ async function runReviewer(store: Store, options: {
   const standingDirections = renderStandingDirectionsPrompt(store, repo === undefined ? {} : { project: repo });
   const prepared = prepareReviewDiff(read.content.toString("utf8"), INLINE_DIFF_BYTES);
   const brief = reviewBrief(title, scope, prepared.diff, prepared.cut, prepared.skipped, standingDirections);
-  const scratch = mkdtempSync(join(tmpdir(), "toolroll-review-"));
+  // A launch folder of its own (agent-fence.ts RUN_FOLDER_PREFIXES): the reviewer's fence reads and writes it, and
+  // every other launch, another reviewer's included, is denied it.
+  const scratch = mkdtempSync(join(tmpdir(), "so-review-"));
   let handedOff = false;
   // Keep the worker visibly alive while its reviewer runs.
   const pulse = setInterval(() => { try { runnerHeartbeat(store, options.runner, options.token, options.clock()); } catch { /* the next pass settles it */ } }, 60_000);

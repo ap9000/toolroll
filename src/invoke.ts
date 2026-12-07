@@ -20,7 +20,7 @@
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, withoutLeadTokenEnv } from "./names.js";
 import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
-import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
+import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding, type Phase } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
@@ -49,7 +49,7 @@ import { underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
 import { dirname, join } from "node:path";
@@ -65,7 +65,7 @@ import { noConfinementWords, sandboxRuntimeWords } from "./sandbox-runtime.js";
 import { canonicalJson } from "./canonical-json.js";
 import { deliveredFile } from "./code-map-admission.js";
 import { skillsGrant, type LaunchSkills } from "./skills-manifest.js";
-import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
+import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, readOnlyAllowlist, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
 import type { BrokerOptions } from "./tool-broker.js";
 import { updateActivationGated } from "./update-primitives.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
@@ -688,7 +688,9 @@ export async function invokeAgent(
   // The run's containment, fixed before any tool is prepared: this platform and the OS fence its run gets (a build
   // has one wherever the plane has a database to fence). It decides which tools may hold secrets in a process the
   // build could otherwise read; nothing the launch or the checkout writes feeds it.
-  const containment: ToolContainment = { platform: process.platform, fence: invocation.phase === "review" ? "none" : fenceMethod(spec.provider, store.databaseFile() !== null) };
+  // A review has the same OS fence as a build (it starts no tools, so this decides only what its fence is): never
+  // Codex's own profile, which would leave the reviewer's own process outside the OS fence.
+  const containment: ToolContainment = { platform: process.platform, fence: fenceMethod(spec.provider, store.databaseFile() !== null, invocation.phase) };
   // The project's tools (v80): exactly its MCP servers, and none of the
   // operator's global or a repository's own, served by this launch's broker
   // (tool-broker.ts), which alone holds their secrets. A review keeps its isolation.
@@ -717,16 +719,27 @@ export async function invokeAgent(
   }
   const tools = launchTools;
   const codexHarness = spec.provider === "codex" || spec.provider === "openrouter";
-  // Codex in its own permission profile (no OS fence here): its harness runs outside the command sandbox, its commands
-  // offline. On a Mac it runs inside the OS fence instead, its own sandbox off, like every other agent (codex-os-fence.md).
-  const codexProfile = codexHarness && containment.fence !== "macos-sandbox";
+  // Codex in its own permission profile (a build or planner with no macOS fence): its harness runs outside the command
+  // sandbox, its commands offline. On a Mac it runs inside the OS fence instead, its own sandbox off, like every other
+  // agent (codex-os-fence.md). A Codex review is never in its own profile: it runs inside the OS fence (the macOS
+  // sandbox or bubblewrap), or where neither works its fence is "none" and it is refused below.
+  const codexProfile = codexHarness && containment.fence === "codex-profile";
   // A Codex build's own CODEX_HOME (provider-home.ts): a copy of the operator's sign-in and this task's own sessions,
   // nothing that leads back to the operator's Codex folder or another task's sessions.
   let codexHome: CodexHome | null = null;
   // Where this task keeps its Codex and Pi sessions: a detached run host copies them back itself (run-host.ts).
   let codexKeptSessions: string | null = null;
   let piKeptSessions: string | null = null;
-  if (codexHarness && invocation.phase !== "review") {
+  if (codexHarness && invocation.phase === "review") {
+    // A Codex reviewer's own CODEX_HOME too: a copy of the sign-in and no sessions (a review resumes none and keeps none),
+    // so it never writes the operator's Codex folder. Inside the OS fence it is this launch's own folder.
+    try {
+      codexHome = isolatedCodexHome(codexHomeDir({ ...process.env, ...runOptions.env }, keyHome ?? homedir()), undefined, { signIn: spec.provider === "codex", sessions: null });
+    } catch {
+      removeAgentDatabase(isolatedDb.dir);
+      return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "The reviewer's private Codex home could not be created; check access to its sign-in folder, then retry." };
+    }
+  } else if (codexHarness) {
     try {
       // Kept sessions of tasks that closed (or of an earlier database or generation here) go first, and this task's are
       // copied in, under the kept folder's one lock (a concurrent launch's prune never takes a folder being filled).
@@ -761,14 +774,29 @@ export async function invokeAgent(
     }
   }
   // The agent fence: Toolroll's own secrets, database and other runs'
-  // evidence stay out of reach, whatever the permission mode. A review is
-  // already confined to its sealed files.
+  // evidence stay out of reach, whatever the permission mode. A review runs
+  // in the same fence under policy 2 and its project's sandbox settings, read
+  // only: it writes no file of its own (its sealed folder and patch are
+  // read-only; only its CLI's scratch and session state are written), and of
+  // the home folder it reads only its CLI's own files and install
+  // (reviewLaunch, agent-fence.ts readOnlyAllowlist).
   // A build's fence also holds its task boundary: home configuration and
   // the repositories beside its own, fresh and resumed alike. Codex starts
   // tool servers outside its command sandbox, so its own launch folder is
   // fenced too; Claude reads its config from there, inside the sandbox.
   const ownTools = tools?.privateDir === undefined ? null : realpathSync(tools.privateDir);
-  const fenceOf = invocation.phase === "review" ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined } : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null);
+  const reviewing = invocation.phase === "review" ? reviewLaunch(store, run.taskRef, runOptions.cwd) : null;
+  if (reviewing !== null && "problem" in reviewing) {
+    codexHome?.cleanup();
+    removeAgentDatabase(isolatedDb.dir);
+    return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: reviewing.problem };
+  }
+  const reviewFolder = reviewing === null ? null : reviewing.folder;
+  // The terms this launch's fence is made under: a build's as its approval sealed them, a review's from its project now.
+  const sandboxTerms: LaunchSandbox = reviewing !== null ? reviewing.sandbox : launchSandbox ?? LEGACY_SANDBOX;
+  const fenceOf = reviewing !== null
+    ? await runFence(store, runId, spec.provider, options.keyHome, reviewing.folder, "workspace", reviewing.sandbox, null, options.evidenceRoot ?? null, reviewing.folder === null ? null : { folder: reviewing.folder, sealed: reviewing.sealed, executable: attested !== null && attested.ok ? attested.executable : null })
+    : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, sandboxTerms, options.skills ?? null, options.evidenceRoot ?? null);
   // A skill file that changed since Toolroll wrote it is not granted; the run says so, and the agent works without it.
   if ("skillsProblem" in fenceOf && fenceOf.skillsProblem !== undefined) {
     try { store.addRunNote(runId, "Toolroll", `Project skills weren't shared with the agent: ${fenceOf.skillsProblem}.`, clock()); } catch { /* the launch goes on without them either way */ }
@@ -806,7 +834,7 @@ export async function invokeAgent(
   }
   const inherited = spec.model === null && invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
   const buildInvocation = { ...resolvedInvocation, ...(tools === null ? {} : { toolArgv: tools.argv, fence, fenceGrants: grants, fileToolFence: fenceOf.fileTools, fileToolReadFiles: (options.skills?.attachments?.files ?? []).map(one => one.path) }), ...(workspace === null ? {} : { workspace }), ...(inherited === undefined ? {} : { inherited }) };
-  const fenced = fenceLaunch(spec.provider, fence);
+  const fenced = fenceLaunch(spec.provider, fence, invocation.phase);
   // A Claude fence too long for the command line (spawn E2BIG) rides a launch-private settings file holding the same
   // JSON, write-denied to the agent (launch-settings.ts). Removed with the launch folder, and by name after the run.
   let settingsFile: string | null = null;
@@ -859,9 +887,11 @@ export async function invokeAgent(
     serverMustBeFenced = true;
   }
   // No silent fallback (arc 1): a build this machine can't confine at the OS — Claude reduced to its own file-tool
-  // rules, Gemini to nothing — doesn't start unless the instance operator allowed unconfined agents here. An injected
-  // runner (tests) starts no real agent.
-  const unconfined = fence.length > 0 && (fenced.method === "claude-rules" || fenced.method === "none");
+  // rules, Gemini to nothing — doesn't start unless the instance operator allowed unconfined agents here. A review
+  // neither (its Claude has no file-tool rules at all, its Codex is never left in its own profile); it settles as not
+  // reviewed. An injected runner (tests) starts no real agent.
+  const unconfined = fence.length > 0 && (fenced.method === "claude-rules" || fenced.method === "none"
+    || (invocation.phase === "review" && fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap"));
   if (unconfined && runner === undefined && !store.unfencedAgentsAllowed()) {
     tools?.cleanup();
     codexHome?.cleanup();
@@ -888,8 +918,9 @@ export async function invokeAgent(
     const brokerPorts = tools?.brokerPort === undefined ? [] : [tools.brokerPort];
     // Unix sockets only under this run's own folders: its checkout, and a temp folder of its own inside its private
     // launch folder (the system temp folder holds other programs' sockets — editors, agents, password managers).
-    if (ownTools !== null) {
-      runTemp = join(ownTools, "tmp");
+    const ownFolder = reviewFolder ?? ownTools;
+    if (ownFolder !== null) {
+      runTemp = join(ownFolder, "tmp");
       mkdirSync(runTemp, { recursive: true, mode: 0o700 });
     }
     const sshSocketRoot = (() => {
@@ -942,7 +973,7 @@ export async function invokeAgent(
   }
   // The attempt's pinned fence, stamped on the run (C11): its method, policy version, the digest of exactly what it was
   // given, and the sandbox engine and version it runs in.
-  if (invocation.phase !== "review") store.recordRunFence(runId, { method: fenced.method, paths: fence.length, policy: (launchSandbox ?? LEGACY_SANDBOX).policy,
+  store.recordRunFence(runId, { method: fenced.method, paths: fence.length, policy: sandboxTerms.policy,
     digest: fenceDigest(fence, grants), engine: sandboxRuntimeWords() }, clock());
   const billingSeen: ClaudeBillingSeen = { keySource: null, model: null, planWindows: false, answered: false };
   // v105: a Codex run on its sign-in bills as Codex says it's signed in (a ChatGPT plan, or a saved key, or Bedrock),
@@ -1637,6 +1668,29 @@ function usageOf(raw: string | null): { usage?: unknown } {
   try { return { usage: JSON.parse(raw) as unknown }; } catch { return {}; }
 }
 
+/**
+ * A review's launch (build-review.ts runReviewer): its own sealed folder (the launch's cwd, as its real path; read, never
+ * written), the files Toolroll put there before it starts (held read-only), and the sandbox terms it runs under, policy 2 with its project's
+ * read denies and mach services, read from the store by the reviewer run's own task, never from the caller. A plane
+ * with a database refuses a review with no sealed folder or no project rather than run it bare; an in-memory store (a
+ * test) has nothing to fence.
+ */
+function reviewLaunch(store: Store, taskRef: number | null, cwd: string | undefined): { folder: string | null; sealed: string[]; sandbox: LaunchSandbox } | { problem: string } {
+  const repo = taskRef === null ? null : store.refForId(taskRef)?.repo ?? null;
+  const project = repo === null ? null : store.projectSandbox(repo);
+  const sandbox: LaunchSandbox = { policy: 2, readDeny: project?.readDeny ?? [], machLookup: project?.machLookup ?? [] };
+  let folder: string | null = null;
+  try { folder = cwd === undefined ? null : realpathSync(cwd); } catch { folder = null; }
+  if (store.databaseFile() === null) return { folder, sealed: [], sandbox };
+  if (project === null) return { problem: "The reviewer's task has no project here, so its sandbox can't be set and nothing was started." };
+  if (folder === null) return { problem: "The reviewer has no sealed folder of its own, so nothing was started." };
+  const own = folder;
+  let entries: string[] = [];
+  try { entries = readdirSync(own); } catch { return { problem: "The reviewer's sealed folder couldn't be read, so nothing was started." }; }
+  const sealed = entries.map(entry => join(own, entry)).filter(path => { try { return lstatSync(path).isFile(); } catch { return false; } });
+  return { folder: own, sealed, sandbox };
+}
+
 /** What the plane recorded of a checkout's setup: its project and the setup stamped on it (null: none recorded). */
 function linkedFor(store: Store, worktree: string | null): { repo: string; setupDigest: string | null } | null {
   const row = worktree === null ? null : store.getWorktree(worktree);
@@ -1646,13 +1700,15 @@ function linkedFor(store: Store, worktree: string | null): { repo: string; setup
 /** The paths this run's agent may not reach: the state folder around the live database (but not its own worktree),
  * ~/.toolroll (or its older name), its task boundary and other launches' private folders; what the fence gives back
  * (FenceGrants); and what only Claude's file tools refuse. */
-async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string }> {
+async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null,
+  sealedFolder: { folder: string; sealed: readonly string[]; executable: string | null } | null = null): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string }> {
   let skillsProblem: { skillsProblem?: string } = {};
   try {
     // A plane always has a database file; an in-memory store (a test) has nothing to fence.
     const databaseFile = store.databaseFile();
     if (databaseFile === null) return { fence: [], fileTools: [], grants: NO_GRANTS };
-    const worktree = store.getRun(runId)?.worktree ?? null;
+    // A launch in a sealed folder (a reviewer) has no checkout, whatever its run says.
+    const worktree = sealedFolder !== null ? null : store.getRun(runId)?.worktree ?? null;
     const home = keyHome === undefined ? {} : { home: keyHome };
     const row = worktree === null ? null : store.getWorktree(worktree);
     if (worktree !== null && row === null) throw new CheckoutBindingError("The checkout's Git pointer was changed or its trusted binding could not be verified.");
@@ -1669,14 +1725,18 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
     const evidenceDeny = customEvidenceRoot ?? skills?.root ?? null;
     // A build with a checkout writes only its workspace unless its approval said anywhere (arc 2): its checkout and
     // Git data, its launch folder, its project's caches and the provider state its CLI must write.
-    const allowed = worktree === null || row === null || writes !== "workspace" ? null
+    // A sealed folder's launch (a reviewer) writes no file of its own (its folder and sealed files read-only; only its
+    // CLI's scratch and own state written) and reads, of the home folder, only what its CLI needs (readOnlyAllowlist).
+    const sealedAllowed = sealedFolder === null ? null : readOnlyAllowlist({ provider, home: keyHome ?? homedir(), folder: sealedFolder.folder, sealed: sealedFolder.sealed, executable: sealedFolder.executable });
+    const allowed = sealedAllowed !== null ? sealedAllowed
+      : worktree === null || row === null || writes !== "workspace" ? null
       : writeAllowlist({ provider, home: keyHome ?? homedir(), worktree, binding, launchFolder: ownTools, cache: buildCacheFolder(row.repo, keyHome ?? homedir()) });
     // The shared install is granted only as the plane linked it: this checkout's project and stamped setup.
     // Every plane checkout pool is denied around this one: the plane's own beside the database, and the one this
     // checkout was recorded in (a --pool elsewhere), so another project's worktree, present at launch, is out of reach. Native wrappers also cover later creations.
     const launch = fenceFor(provider === "command" ? "command" : "build", { databaseFile, worktree, ...home, boundary, binding, runFolders: folders, poolRoots, storage,
       evidenceRoot: evidenceDeny,
-      extra: [...allowed?.deny ?? [], ...granted.deny], linked: linkedFor(store, worktree), writes: allowed === null ? null : { writes: allowed.writes, readOnly: allowed.readOnly }, policy: sandbox.policy, provider,
+      extra: [...allowed?.deny ?? [], ...granted.deny], linked: linkedFor(store, worktree), writes: allowed === null ? null : { writes: allowed.writes, readOnly: allowed.readOnly }, ...(sealedAllowed === null ? {} : { reads: sealedAllowed.reads }), policy: sandbox.policy, provider,
       // This launch's code map file: exactly that file, read-only, inside the denied state folder. Commands don't get it.
       ...(provider === "command" ? {} : { exactFile: deliveredFile(store, runId), exactFiles: granted.files, exactDigests: granted.digests, exactFolders: granted.folders }),
       // The sealed read denies, and whatever the project lists now too (adding a deny only narrows).
@@ -1872,22 +1932,31 @@ function inheritedDefaults(provider: AgentSpec["provider"], env: Readonly<Record
   return undefined;
 }
 
-/** How the fence reaches a provider: Codex through its own sandbox profile
- * (already in its argv; wrapping it would nest sandboxes), Claude and
- * Gemini inside the macOS sandbox the spawn road applies (`wrap`), Claude
- * elsewhere through its own file-tool rules only. */
-function fenceLaunch(provider: AgentSpec["provider"], fence: readonly string[]): { wrap: readonly string[]; method: FenceMethod } {
-  const method = fenceMethod(provider, fence.length > 0);
+/** How the fence reaches a provider: a Codex build or planner off a Mac
+ * through its own sandbox profile (already in its argv; wrapping it would
+ * nest sandboxes), every other agent — and every Codex review — inside the
+ * OS sandbox the spawn road applies (`wrap`), Claude elsewhere through its
+ * own file-tool rules only. */
+function fenceLaunch(provider: AgentSpec["provider"], fence: readonly string[], phase: Phase): { wrap: readonly string[]; method: FenceMethod } {
+  const method = fenceMethod(provider, fence.length > 0, phase);
   return { wrap: method === "macos-sandbox" || method === "linux-bubblewrap" ? fence : [], method };
 }
 
-/** The fence a launch gets, from its provider, whether it has anything to fence, and what this platform supports. */
-function fenceMethod(provider: AgentSpec["provider"], fenced: boolean): FenceMethod {
+/** The fence a launch gets, from its provider, its phase, whether it has anything to fence, and what this platform
+ * supports (`avail`, injectable for tests). */
+export function fenceMethod(provider: AgentSpec["provider"], fenced: boolean, phase: Phase,
+  avail: { mac: () => boolean; linux: () => boolean } = { mac: macosFenceAvailable, linux: linuxFenceAvailable }): FenceMethod {
   if (!fenced) return "none";
-  // Codex and OpenRouter run inside the OS fence on a Mac (their own sandbox off); elsewhere in Codex's own profile.
-  if (provider === "codex" || provider === "openrouter") return macosFenceAvailable() ? "macos-sandbox" : "codex-profile";
-  if (macosFenceAvailable()) return "macos-sandbox";
-  if (linuxFenceAvailable()) return "linux-bubblewrap";
+  // Codex and OpenRouter run inside the OS fence on a Mac (their own sandbox off); a build or planner elsewhere in
+  // Codex's own profile. A review never: the reviewer process itself goes in the OS fence (bubblewrap off a Mac), or
+  // gets "none" and is refused unless an instance operator allowed unconfined agents.
+  if (provider === "codex" || provider === "openrouter") {
+    if (avail.mac()) return "macos-sandbox";
+    if (phase !== "review") return "codex-profile";
+    return avail.linux() ? "linux-bubblewrap" : "none";
+  }
+  if (avail.mac()) return "macos-sandbox";
+  if (avail.linux()) return "linux-bubblewrap";
   return provider === "claude" ? "claude-rules" : "none";
 }
 
