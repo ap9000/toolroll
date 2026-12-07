@@ -270,7 +270,7 @@ describe("detectFirstRunAgents", () => {
     const { ALL_SLOTS, checkScope, GEMINI_NEON, rowAt, slotKey } = await import("./model-choices.js");
     const { INSTALLATION_SCOPE } = await import("./agentconfig.js");
     const at = new Date("2026-12-06T10:00:00Z");
-    const only = (pick: (typeof FIRST_RUN_TIER1_IDS)[number]) => ({ recommendedDefault: pick } as Parameters<typeof autoSelectFirstRunDefault>[1]);
+    const recommending = (pick: (typeof FIRST_RUN_TIER1_IDS)[number]) => ({ recommendedDefault: pick } as Parameters<typeof autoSelectFirstRunDefault>[1]);
     const withStore = (body: (store: ReturnType<typeof openStore>) => void) => {
       const dir = mkdtempSync(join(tmpdir(), "so-first-run-fill-"));
       const store = openStore(join(dir, "orders.db"));
@@ -282,7 +282,7 @@ describe("detectFirstRunAgents", () => {
 
     // Gemini CLI the only ready agent: plans and builds on an exact Gemini model, no reviewer row (it follows the planner).
     withStore(store => {
-      const detection = { ...only("gemini"), agents: [], readyAgents: [] } as unknown as Parameters<typeof autoSelectFirstRunDefault>[1];
+      const detection = { ...recommending("gemini"), agents: [], readyAgents: [] } as unknown as Parameters<typeof autoSelectFirstRunDefault>[1];
       expect(autoSelectFirstRunDefault(store, detection, at, () => null)).toEqual({ selected: "gemini", applied: true });
       expect(rows(store)).toMatchObject({ plan: { provider: "gemini", model: GEMINI_NEON }, build: { provider: "gemini", model: GEMINI_NEON },
         "build-light": { provider: "gemini", model: GEMINI_NEON }, "build-strong": { provider: "gemini", model: GEMINI_NEON }, review: null, "review-strong": null, repair: null });
@@ -290,7 +290,7 @@ describe("detectFirstRunAgents", () => {
       expect(ledgered(store).length).toBe(5);
       expect(checkScope(store, null)).toEqual({ kind: "ok" });
       // Never overwritten: a later detection of Claude Code changes nothing.
-      expect(autoSelectFirstRunDefault(store, only("claude"), at, () => null)).toEqual({ selected: "claude", applied: false });
+      expect(autoSelectFirstRunDefault(store, recommending("claude"), at, () => null)).toEqual({ selected: "claude", applied: false });
       expect(rows(store)["build"]).toEqual({ provider: "gemini", model: GEMINI_NEON });
     });
     // The console's sign-in check (serve.ts) picks Gemini CLI when it is the only one signed in, Claude Code when it is.
@@ -303,21 +303,21 @@ describe("detectFirstRunAgents", () => {
     withStore(store => {
       store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", "claude-sonnet-5-5", "alex", at);
       const before = rows(store);
-      expect(autoSelectFirstRunDefault(store, only("gemini"), at, () => null)).toEqual({ selected: "gemini", applied: false });
+      expect(autoSelectFirstRunDefault(store, recommending("gemini"), at, () => null)).toEqual({ selected: "gemini", applied: false });
       expect(rows(store)).toEqual(before);
       expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBeNull();
     });
     for (const acp of ["grok", "copilot", "kiro", "amp", "droid"] as const) {
       // No passing check (nothing offered): nothing written, no fact.
       withStore(store => {
-        expect(autoSelectFirstRunDefault(store, only(acp), at, () => null)).toEqual({ selected: acp, applied: false });
+        expect(autoSelectFirstRunDefault(store, recommending(acp), at, () => null)).toEqual({ selected: acp, applied: false });
         expect(Object.values(rows(store)).every(one => one === null)).toBe(true);
         expect(store.installationFact(FIRST_TASK_AGENT_FACT)).toBeNull();
       });
       // A passing check offered models: the builder tiers use the first exact one it offered, for that agent only.
       withStore(store => {
         const offered = (provider: string) => provider === acp ? ["offered-model-1", "offered-model-2"] : null;
-        expect(autoSelectFirstRunDefault(store, only(acp), at, offered)).toEqual({ selected: acp, applied: true });
+        expect(autoSelectFirstRunDefault(store, recommending(acp), at, offered)).toEqual({ selected: acp, applied: true });
         const now = rows(store);
         for (const key of ["build-light", "build", "build-strong"]) expect(now[key], `${acp} ${key}`).toEqual({ provider: acp, model: "offered-model-1" });
         for (const key of ["plan", "plan-strong", "review", "review-strong", "repair", "repair-strong"]) expect(now[key], `${acp} ${key}`).toBeNull();
