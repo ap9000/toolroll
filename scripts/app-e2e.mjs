@@ -770,6 +770,8 @@ async function builtAndChecked(id, timeoutMs = 600_000, after = 0) {
     throw new Error(`${id}'s build ended ${run.outcome}: ${all.map(one => `run ${one.id} ${one.outcome ?? "running"}${one.reason ? ` (${one.reason})` : ""}`).join(", ")}`);
   }
   await until(`${id} to be done`, async () => taskState(id) === "done", { timeoutMs: 180_000, everyMs: 3000 });
+  // The automatic review settles after the task is done; a page opened before it carries no decision yet.
+  await until(`${id}'s review to settle`, async () => rows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500 });
   return run;
 }
 
@@ -3475,6 +3477,7 @@ async function laptopReady(id, after = 0) {
   const run = await until(`${id} to be built`, async () => { const one = laptopBuild(id); return one?.finished_at && one.id > after ? one : null; }, { timeoutMs: 300_000, everyMs: 1000, seen: () => JSON.stringify(laptopBuild(id)) });
   if (run.outcome !== "built") throw new Error(`${id}'s build ended ${run.outcome} (${run.reason})`);
   await until(`${id} to be Ready`, async () => laptopTask(id)?.state === "done", { timeoutMs: 120_000, everyMs: 500, seen: () => JSON.stringify(laptopTask(id)) });
+  await until(`${id}'s review to settle`, async () => laptopRows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500 });
   return run;
 }
 /** Approve a laptop task's plan on its page as the local owner: no password field, no password dialog. */
