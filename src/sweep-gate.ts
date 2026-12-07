@@ -5,6 +5,7 @@
  * ledger-only writes). A cycle in progress (its cursor past 0) always goes on,
  * and a restarted process sweeps at once. */
 import type { Store } from "./store.js";
+import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
 
 export const SWEEP_FALLBACK_MS = 60_000;
 const cycles = new WeakMap<Store, Map<string, { seq: number; at: number }>>();
@@ -22,4 +23,28 @@ export function sweepIfMoved(store: Store, cursorKey: string, now: Date, sweep: 
   // Recorded only once the pass returns: a pass that threw is retried next time.
   if (startsCycle) seen.set(cursorKey, { seq, at: now.getTime() });
   return true;
+}
+
+/**
+ * One root of a sweep, written in a short write transaction with no projection inside it. `read` projects the root with
+ * plain reads (its folder and artifact checks included) before any lock is taken; `unchanged` says, still without the
+ * lock, that there is nothing to write. Otherwise the write transaction uses what was read when no meaningful commit
+ * landed since it was read (the workspace revision, workspace-revision.ts, didn't move), and reads it again inside the
+ * transaction when one did, so what is written is always decided from the state as it stands at the commit. Projecting
+ * a page of roots inside one BEGIN IMMEDIATE held the write lock for seconds every few seconds (lead-follow.ts observe,
+ * assignment.ts syncAssignmentHandoffs), and every other process's writes waited behind it.
+ */
+export function commitObserved<T>(store: Store, read: () => T | null, write: (value: T) => void, unchanged: (value: T) => boolean = () => false): void {
+  const revision = store.serviceCursor(WORKSPACE_REVISION_KEY);
+  const seen = read();
+  if (seen === null || unchanged(seen)) return;
+  store.transact(() => {
+    const current = store.serviceCursor(WORKSPACE_REVISION_KEY) === revision ? seen : read();
+    if (current !== null) write(current);
+  });
+}
+
+/** Moves a sweep's page cursor, in a write transaction of its own and only when it changes. */
+export function moveSweepCursor(store: Store, key: string, value: number, now: Date): void {
+  if (store.serviceCursor(key) !== value) store.transact(() => store.setServiceCursor(key, value, now));
 }

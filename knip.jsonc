@@ -35,6 +35,11 @@
     "scripts/flows/*.mjs",
     // Scripts run by path from tests, other scripts, the iOS journeys or workflow steps (`node -r`).
     "scripts/bench-team.mjs",
+    // The database-lock lab (manual tools, documented in each file's header): run with tsx by hand.
+    "scripts/db-lock-lab/harness.ts",
+    "scripts/db-lock-lab/roles.ts",
+    "scripts/db-lock-lab/console-passes.ts",
+    "scripts/db-lock-lab/worker-passes.ts",
     "scripts/benchmark-workspace.ts",
     "scripts/ci-candidate-probe.cjs",
     "scripts/ci-no-skips.mjs",

@@ -126,6 +126,16 @@ export function noteFollowStatus(store: Store, grant: number, snapshot: Assignme
   });
 }
 
+/** Whether `grant`'s latest status event already says what `snapshot` would (noteFollowStatus would append nothing): a
+ * read only, so a sweep can leave the write lock alone for a root that hasn't changed and take it only for one that has. */
+export function followStatusCurrent(store: Store, grant: number, snapshot: AssignmentSnapshot, override?: FollowStatusOverride): boolean {
+  if (snapshot.repo === null) return true;
+  const previous = store.handle.prepare("SELECT outcome FROM action_ledger WHERE task_id=? AND action IN (?,?) AND source=? AND actor=? ORDER BY id DESC LIMIT 1")
+    .get(snapshot.rootId, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, ASSIGNMENT_STATUS_SOURCE, followActor(grant));
+  if (previous === undefined) return false;
+  try { return JSON.parse(String(previous["outcome"]))?.stateDigest === hash(assignmentStatusBrief(snapshot, override)); } catch { return false; }
+}
+
 /** Each reader's latest event or baseline, not a permanent digest set, deduplicates its retries, so Working → Needs
  * decision → Working is retained. One reader's events never suppress or duplicate another's. */
 function appendStatusEvent(store: Store, actor: string, ownerId: string, rootRef: number, snapshot: AssignmentSnapshot, now: Date,

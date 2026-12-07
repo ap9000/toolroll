@@ -4070,15 +4070,24 @@ export class Store {
   // ---- The ledger chain (v103) --------------------------------------------
 
   /** Seal every ledger entry written since the last seal (the worker does this each pass; readers before they read). */
-  sealLedger(): number { return this.transact(() => sealLedger(this.db)); }
+  sealLedger(): number {
+    // Nothing written since the last seal: no write lock at all (every project's pass calls this; sealIfFree's check).
+    if (!this.transacting && this.ledgerSealed()) return 0;
+    return this.transact(() => sealLedger(this.db));
+  }
+
+  /** Whether every ledger entry is already sealed (one read, no lock). */
+  private ledgerSealed(): boolean {
+    const ends = this.getOne(`SELECT (SELECT MAX(id) FROM action_ledger WHERE id ${IN_RANGE}) AS entry, (SELECT MAX(id) FROM ledger_seal WHERE id ${IN_RANGE}) AS seal`);
+    return ends !== undefined && ends["entry"] === ends["seal"];
+  }
 
   /** Seal if the database is free within a moment; a reader never waits on (or fails for) a busy worker, and what's
    * left is sealed on the worker's next pass (the report counts it as unsealed). */
   private sealIfFree(): void {
     if (this.transacting) { sealLedger(this.db); return; }
     // Nothing new: no lock at all.
-    const ends = this.getOne(`SELECT (SELECT MAX(id) FROM action_ledger WHERE id ${IN_RANGE}) AS entry, (SELECT MAX(id) FROM ledger_seal WHERE id ${IN_RANGE}) AS seal`);
-    if (ends !== undefined && ends["entry"] === ends["seal"]) return;
+    if (this.ledgerSealed()) return;
     try { beginWriteWithin(this.db, 200); }
     catch (error) { if (isDatabaseBusy(error)) return; throw error; }
     this.transacting = true;

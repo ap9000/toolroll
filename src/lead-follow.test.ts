@@ -108,6 +108,35 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(followEvents()).toEqual([]);
   });
 
+  test("a scan takes the write lock only for a root whose status changed, never around the whole page", async () => {
+    for (let i = 0; i < 12; i++) file(`t${i}`, at(-10));
+    follow(t0);
+    await pass(at(1));
+    const count = () => Number(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE actor LIKE 'follow:%'").get()!["n"]);
+    const original = store.transact.bind(store), getTask = store.getTask.bind(store);
+    let inside = false, projectedInside = 0, projected = 0, mostInOne = 0;
+    store.transact = (<T>(body: () => T): T => {
+      if (inside) return original(body);
+      const before = count();
+      inside = true;
+      try { return original(body); } finally { inside = false; mostInOne = Math.max(mostInOne, count() - before); }
+    }) as Store["transact"];
+    store.getTask = ((id: string) => { projected++; if (inside) projectedInside++; return getTask(id); }) as Store["getTask"];
+    try {
+      // Nothing changed since: the scan projects its twelve roots (the wake moved), none inside a write transaction.
+      original(() => store.bumpWake());
+      await pass(at(2));
+      expect(projected).toBeGreaterThanOrEqual(12);
+      expect(projectedInside).toBe(0);
+      // One task changes: it alone is written, and no transaction writes more than one status.
+      store.setTaskState("t3", "cancelled", at(2));
+      original(() => store.bumpWake());
+      await pass(at(3));
+      expect(followEvents().filter(([task]) => task === "t3").at(-1)).toEqual(["t3", "cancelled"]);
+      expect(mostInOne).toBeLessThanOrEqual(1);
+    } finally { store.transact = original as Store["transact"]; store.getTask = getTask as Store["getTask"]; }
+  });
+
   test("a baseline is remembered, so a later transition that stamps no time still wakes the lead", async () => {
     file("old", at(-10));
     follow(t0);

@@ -102,3 +102,32 @@ export function startLoopLag(options: LoopLagOptions): LoopLag {
     },
   };
 }
+
+/** The process's one monitor while any project loop holds it (joinLoopLag): every project shares one event loop, so
+ * one block is said once, with the labelled work of every project, instead of once per project. */
+let shared: { lag: LoopLag; members: { say: (line: string) => void }[] } | null = null;
+
+/**
+ * Join the process's shared monitor (started by the first member, stopped when the last leaves). `name` qualifies this
+ * member's labels ("<name>: tick") so a line names whose work was running; the line is said through the earliest
+ * member still joined.
+ */
+export function joinLoopLag(name: string, say: (line: string) => void, options: Omit<LoopLagOptions, "say"> = {}): LoopLag {
+  const member = { say };
+  if (shared === null) {
+    const members: { say: (line: string) => void }[] = [];
+    shared = { members, lag: startLoopLag({ ...options, say: line => members[0]?.say(line) }) };
+  }
+  const joined = shared;
+  joined.members.push(member);
+  let left = false;
+  return {
+    during: (label, fn) => joined.lag.during(`${name}: ${label}`, fn),
+    stop: () => {
+      if (left) return;
+      left = true;
+      joined.members.splice(joined.members.indexOf(member), 1);
+      if (joined.members.length === 0) { joined.lag.stop(); if (shared === joined) shared = null; }
+    },
+  };
+}

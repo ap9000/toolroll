@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { LEAD_FOLLOW_MESSAGE, type Store, type LeadSession, type LeadThread, type ChatConfig } from './store.js';
 import { isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from './principal.js';
 import { assignmentOf, type AssignmentSnapshot } from './assignment.js';
-import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, LEAD_WAKE_STATES, noteFollowStatus, type FollowStatusOverride } from './assignment-status.js';
+import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, followStatusCurrent, LEAD_WAKE_STATES, noteFollowStatus, type FollowStatusOverride } from './assignment-status.js';
 import { acknowledgeLeadFollowDelivery, leadFollowInbox, type AssignmentDeliveryEvent, leadFollowUnread } from './assignment-delivery.js';
 import { diagnoseTaskDispatch } from './dispatch.js';
 import { sweepLine, sweepTable } from './lead-sweep.js';
@@ -16,7 +16,7 @@ import { publicChatText } from './chat-display.js';
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
 import { updateAdmissionPaused } from './update-gate.js';
 import { checkLeadCommitments, commitmentMetLine, getCommitment, type Commitment } from './lead-commitments.js';
-import { sweepIfMoved } from './sweep-gate.js';
+import { commitObserved, moveSweepCursor, sweepIfMoved } from './sweep-gate.js';
 
 const CONFIG = 'lead follow configured';
 /** What follow status reads while nothing is waiting on the lead. */
@@ -128,25 +128,37 @@ function dispatchStallOverride(store: Store, a: AssignmentSnapshot, grant: Grant
  * was enabled is only a baseline (unless dispatch reads it as stalled or skipped), recorded so the next change is compared to it. Every later transition — cancellation too —
  * becomes an immutable status event in the grant's own inbox. */
 function observe(store: Store, grant: Grant, now: Date, root: string): void {
-  store.transact(() => {
-    const cursor = `lead:${grant.id}:scan`, after = store.serviceCursor(cursor);
-    const roots = store.handle.prepare(`SELECT id,external_id FROM task_ref WHERE backend='built-in' AND revision_of IS NULL
-      AND repo IN (SELECT value FROM json_each(?)) AND id>? ORDER BY id LIMIT 50`).all(JSON.stringify(grant.repos), after);
-    const since = baselineOf(store, grant);
-    for (const row of roots) {
-      const a = assignmentOf(store, String(row['external_id']), now, { principal: 'operator', repos: grant.repos }, root);
-      if (!a || !a.repo) continue;
-      const seen = store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id=? AND action IN (?,?) AND source='work' AND actor=? LIMIT 1")
-        .get(a.rootId, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor(grant.id)) !== undefined;
-      const undelivered = !seen && store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND task_id=? AND source='work' AND id>? LIMIT 1")
-        .get(grant.actor, `lead update:${grant.id}`, a.rootId, store.serviceCursor(`lead:${grant.id}:events`)) !== undefined;
-      // A stall or skip is always news, even on work untouched since follow began: the lead must act on it.
-      // The per-reader state digest still keeps it to one event per distinct status.
-      const override = dispatchStallOverride(store, a, grant, now);
-      noteFollowStatus(store, grant.id, a, now, override !== undefined || seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE, override);
-    }
-    store.setServiceCursor(cursor, roots.length < 50 ? 0 : Number(roots.at(-1)!['id']), now);
-  });
+  const cursor = `lead:${grant.id}:scan`;
+  const roots = store.handle.prepare(`SELECT id,external_id FROM task_ref WHERE backend='built-in' AND revision_of IS NULL
+    AND repo IN (SELECT value FROM json_each(?)) AND id>? ORDER BY id LIMIT 50`).all(JSON.stringify(grant.repos), store.serviceCursor(cursor));
+  // Each root is projected before any write lock (its artifact and folder checks included) and written in a short
+  // transaction of its own only when its status changed (sweep-gate.ts commitObserved). The whole page in one
+  // transaction held the write lock 1-7 s every 5 s on the live service, and the worker's writes waited behind it.
+  for (const row of roots) {
+    commitObserved(store, () => observation(store, grant, now, root, String(row['external_id'])),
+      seen => noteFollowStatus(store, grant.id, seen.assignment, now, seen.action, seen.override),
+      seen => followStatusCurrent(store, grant.id, seen.assignment, seen.override));
+  }
+  // The page's position, once it is done: a page interrupted part way is looked at again (each status is written
+  // once per distinct state, so a root seen twice adds nothing).
+  moveSweepCursor(store, cursor, roots.length < 50 ? 0 : Number(roots.at(-1)!['id']), now);
+}
+
+/** What observe would record for one root: its assignment, whether it is news or a baseline, and any dispatch
+ * override. Reads only. */
+function observation(store: Store, grant: Grant, now: Date, root: string, externalId: string) {
+  const a = assignmentOf(store, externalId, now, { principal: 'operator', repos: grant.repos }, root);
+  if (!a || !a.repo) return null;
+  const since = baselineOf(store, grant);
+  const seen = store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id=? AND action IN (?,?) AND source='work' AND actor=? LIMIT 1")
+    .get(a.rootId, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor(grant.id)) !== undefined;
+  const undelivered = !seen && store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND task_id=? AND source='work' AND id>? LIMIT 1")
+    .get(grant.actor, `lead update:${grant.id}`, a.rootId, store.serviceCursor(`lead:${grant.id}:events`)) !== undefined;
+  // A stall or skip is always news, even on work untouched since follow began: the lead must act on it.
+  // The per-reader state digest still keeps it to one event per distinct status.
+  const override = dispatchStallOverride(store, a, grant, now);
+  const action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = override !== undefined || seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE;
+  return { assignment: a, action, override };
 }
 
 /** Scope, question, result and completion writes do not necessarily update

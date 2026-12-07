@@ -50,7 +50,7 @@ import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, relea
 import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
 import { startCommitFor, type StartCommit } from "./fresh-start.js";
-import { startLoopLag, type LoopLag } from "./loop-lag.js";
+import { joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { awaitWriter, writerFree, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
@@ -7269,7 +7269,8 @@ async function runWatchLoop(args: {
   let brokeCount = 0;
 
   // Event-loop lag monitor: logs any block over 1 s together with the labelled work active at the time.
-  const loopLag = startLoopLag({ say: line => progress(`watch: ${line}`) });
+  // One monitor per process, shared by every project loop on it (they share its one event loop): a block is said once.
+  const loopLag = joinLoopLag(projectName(repo), line => progress(`watch: ${line}`));
 
   // Reconciliation has its own cadence and sink. Sharing tick's sink would
   // interleave envelopes while a build awaits its provider or project check.

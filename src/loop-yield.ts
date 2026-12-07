@@ -26,6 +26,8 @@ export function loopSlicer(sliceMs: number = LOOP_SLICE_MS): () => Promise<void>
 
 /** How often writerFree looks at SQLite's write lock again while another connection holds it. */
 const WRITER_POLL_MS = 25;
+/** When a writerFree in this process last found each connection's write lock held by another. */
+const lastBusy = new WeakMap<object, number>();
 
 /**
  * Waits, without holding the event loop, until no other connection holds the database's write lock, or `budgetMs` has
@@ -42,6 +44,14 @@ export async function writerFree(store: Pick<Store, "raw">, budgetMs = 15_000): 
   const deadline = performance.now() + budgetMs;
   for (;;) {
     let busy = false;
+    // While the lock is held, one look per poll for the whole process, not one per waiting pass (a dozen project loops
+    // waiting together each probed every 25 ms): a busy look another pass made within the poll answers for this one.
+    const busyAt = lastBusy.get(db);
+    if (busyAt !== undefined && performance.now() - busyAt < WRITER_POLL_MS) {
+      if (performance.now() >= deadline) return false;
+      await new Promise(done => setTimeout(done, WRITER_POLL_MS));
+      continue;
+    }
     try {
       const wait = Number(db.prepare("PRAGMA busy_timeout").get()?.["timeout"] ?? 0);
       db.exec("PRAGMA busy_timeout = 0");
@@ -55,7 +65,8 @@ export async function writerFree(store: Pick<Store, "raw">, budgetMs = 15_000): 
         db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(wait))}`);
       }
     } catch { return true; /* a connection that can't be asked: its statements say what's wrong */ }
-    if (!busy) return true;
+    if (!busy) { lastBusy.delete(db); return true; }
+    lastBusy.set(db, performance.now());
     if (performance.now() >= deadline) return false;
     await new Promise(done => setTimeout(done, WRITER_POLL_MS));
   }
