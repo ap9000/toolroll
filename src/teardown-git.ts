@@ -21,7 +21,6 @@ import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { ENV, ENV_ALLOWLIST } from "./remote-main.js";
 import { WORKTREE_TIMEOUT_MS, type Runner } from "./worktree.js";
 import { FOLDER_DIDNT_ANSWER, folderAnswers } from "./folder-gate.js";
-import { loopTurn, sliceSpent } from "./loop-yield.js";
 
 export type Git = (cwd: string, args: readonly string[]) => Promise<ExecResult>;
 
@@ -186,9 +185,7 @@ const refused = (why: string): ExecResult => ({ code: REFUSED_CODE, stdout: "", 
  * of folders: the walk hands the event loop a turn whenever it has run a slice (loop-yield.ts), the same walk. */
 async function nestedRepository(path: string): Promise<boolean> {
   const pending = [path];
-  let since = performance.now();
   while (pending.length > 0) {
-    if (sliceSpent(since)) { await loopTurn(); since = performance.now(); }
     const dir = pending.pop()!;
     const entries = readdirSync(dir, { withFileTypes: true });
     if (dir !== path && (entries.some(entry => entry.name === ".git") ||
@@ -701,13 +698,9 @@ function pinned(dirs: BoundDirs): Pinned {
  * of checkouts has thousands of entries to look at, and every project the worker watches shares its loop. The same
  * walk, entry for entry; only the plane's own async callers (inView, checkoutGit) use it, under their checkout lock. */
 async function pinnedAsync(dirs: BoundDirs): Promise<Pinned> {
-  const walk = pinnedWalk(dirs);
-  let since = performance.now();
-  for (;;) {
-    const step = walk.next();
-    if (step.done === true) return step.value;
-    if (sliceSpent(since)) { await loopTurn(); since = performance.now(); }
-  }
+  // The proof runs to the end without a turn: a turn between looking at a folder and listing it would let it become a
+  // link in between (a stale lstat). The loop gets its turns between git commands instead (their callers' slicers).
+  return pinned(dirs);
 }
 
 /** pinned's walk, one entry a step (it yields after each look), so the sync and async drivers above share it exactly. */

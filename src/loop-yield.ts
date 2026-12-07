@@ -10,7 +10,7 @@ import type { Database, Store } from "./store.js";
 const LOOP_SLICE_MS = 20;
 
 /** One turn of the event loop: timers and I/O run before the caller goes on. */
-export function loopTurn(): Promise<void> {
+function loopTurn(): Promise<void> {
   return new Promise(done => setImmediate(done));
 }
 
@@ -22,11 +22,6 @@ export function loopSlicer(sliceMs: number = LOOP_SLICE_MS): () => Promise<void>
     await loopTurn();
     since = performance.now();
   };
-}
-
-/** Whether `sliceMs` has gone by since `since` (performance.now()): a synchronous walk's cue to hand the loop a turn. */
-export function sliceSpent(since: number, sliceMs: number = LOOP_SLICE_MS): boolean {
-  return performance.now() - since >= sliceMs;
 }
 
 /** How often writerFree looks at SQLite's write lock again while another connection holds it. */

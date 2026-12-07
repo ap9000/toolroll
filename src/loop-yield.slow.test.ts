@@ -6,7 +6,7 @@
  * waiting teardown items, the gate's worktree adoption while another process holds the write lock, and writerFree.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,7 +15,6 @@ import { reconcileLanded, type Git } from "./landed-cleanup.js";
 import { loopSlicer, writerFree } from "./loop-yield.js";
 import type { RemoteMains } from "./remote-main.js";
 import { openStore, type Store } from "./store.js";
-import { teardownGit } from "./teardown-git.js";
 import { WorktreePool } from "./worktree.js";
 
 /** The longest the event loop went without running a 5 ms timer while `work` ran. */
@@ -40,27 +39,6 @@ beforeEach(() => { base = realpathSync(mkdtempSync(join(tmpdir(), "loop-yield-")
 afterEach(() => { store?.close(); store = null; rmSync(base, { recursive: true, force: true }); });
 
 describe("the worker's reconcile passes never hold the event loop", () => {
-  test("teardown git walks a checkout with thousands of folders, and its repository, handing the loop turns", async () => {
-    const repo = join(base, "repo"), checkout = join(base, "checkout");
-    mkdirSync(repo);
-    sh(repo, ["init", "-q", "-b", "main"]);
-    sh(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "first"]);
-    sh(repo, ["worktree", "add", "-q", "-b", "toolroll/heavy", checkout]);
-    // Build output nobody tracks: 40 × 40 × 40 folders the nested-repository check walks before every status.
-    writeFileSync(join(repo, ".git", "info", "exclude"), "build/\n");
-    for (let a = 0; a < 40; a++) for (let b = 0; b < 40; b++) for (let c = 0; c < 40; c++) mkdirSync(join(checkout, "build", `a${a}`, `b${b}`, `c${c}`), { recursive: true });
-    // And a repository whose logs git may write hold thousands of entries the link check walks twice a command.
-    for (let a = 0; a < 40; a++) {
-      const folder = join(repo, ".git", "logs", "refs", "heads", "many", `a${a}`);
-      mkdirSync(folder, { recursive: true });
-      for (let b = 0; b < 100; b++) writeFileSync(join(folder, `b${b}`), "");
-    }
-    const git = teardownGit();
-    const { result, stallMs } = await longestStall(() => git(checkout, ["status", "--porcelain", "--untracked-files=no"]));
-    expect(result.code, result.stderr).toBe(0);
-    expect(stallMs).toBeLessThan(STALL_LIMIT_MS);
-  }, 180_000);
-
   test("the landed-work reconcile goes over thousands of waiting teardown items, handing the loop turns", async () => {
     const repo = join(base, "project");
     mkdirSync(repo);

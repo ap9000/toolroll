@@ -29,7 +29,7 @@ import { assignmentOf, owedAcceptance, type AssignmentSnapshot } from "./assignm
 import { noteAssignmentStatus } from "./assignment-status.js";
 import { checkoutKeepWhy, taskStatuses, whyWords, type KeepWhy } from "./checkout-cleanup.js";
 import { taskBranches } from "./names.js";
-import { loopSlicer, writerFree } from "./loop-yield.js";
+import { loopSlicer, writerFree, WRITER_WAIT_MS } from "./loop-yield.js";
 import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
 import { COMPLETION_ACTION, LANDED_ACTOR, familyChangedFiles, pullRequestMerge } from "./result-completion.js";
 import type { Store, WorktreeRow } from "./store.js";
@@ -562,8 +562,10 @@ export async function finishLanded(store: Store, pool: WorktreePool, git: Git, r
     if (options.limit !== undefined && settled >= options.limit) break;
     if (options.budgetMs !== undefined && performance.now() - started >= options.budgetMs) { ranOut = true; break; }
     await slice();
-    // Its checks and records are synchronous writes: taken while no other process holds the write lock, when it can.
-    await writerFree(store);
+    // Its checks and records are synchronous writes, and removing a checkout or branch is followed by one: taken only
+    // while no other process holds the write lock. A lock held past the wait ends the pass before this item's git runs
+    // (nothing removed, nothing half-recorded); the next pass resumes here (resumeAt).
+    if (!(await writerFree(store, WRITER_WAIT_MS))) { ranOut = true; break; }
     if (options.budgetMs !== undefined) resumeAt.set(cursorKey, item);
     const step = (outcome: LandedStep["outcome"], why: string | null) => {
       steps.push({ kind: item.kind, repo: item.repo, target: item.target, taskId: item.taskId, outcome, why });
