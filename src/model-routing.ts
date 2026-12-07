@@ -13,7 +13,7 @@ import type { Store } from "./store.js";
 
 export type ModelBucket = "premium" | "high" | "medium" | "low";
 
-export type RoutingTaskKind =
+type RoutingTaskKind =
   // low
   | "memory-extract"
   | "title-summary"
@@ -146,7 +146,7 @@ export type ModelRoutingDecision = {
 };
 
 /** Classify a task kind into one of the four deterministic routing buckets. */
-export function classifyTaskBucket(taskKind: RoutingTaskKind): ModelBucket {
+function classifyTaskBucket(taskKind: RoutingTaskKind): ModelBucket {
   return TASK_KIND_BUCKET[taskKind];
 }
 

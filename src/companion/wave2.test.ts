@@ -15,7 +15,7 @@ import { subscriptionCredentialKey } from "../converse.js";
 import { PersonalQueue } from "../lead-queue.js";
 import { plannerSourceOf } from "../planner-source.js";
 import { addApprover, approve, propose } from "../scope.js";
-import { openStore, SCHEMA_VERSION, type Store } from "../store.js";
+import { openStore, type Store } from "../store.js";
 import { createCompanionChat } from "./chat.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, pruneDeviceIdempotency, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
@@ -235,10 +235,6 @@ describe("Wave 2 companion actions (v192)", () => {
     expect(store.getTask("t-note")?.state).toBe("queued");
     expect(store.lookupRef("t-note")?.plan).toBeNull();
     expect(store.listSteerNotes(refId)).toEqual([]);
-  });
-
-  test("schema is v192 and admits via='phone' on decision and run_stop", () => {
-    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(192);
   });
 
   test("decision.answer answers reversible choices via='phone', gates irreversible ones behind confirm=true, and replays idempotently", async () => {

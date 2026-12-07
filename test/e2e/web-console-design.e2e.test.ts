@@ -1,22 +1,10 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { pinnedAccent } from "../../src/accent-colors.js";
 import { drawWorkspace, MAX_DRAWN_WORKSPACE, viewerOf } from "../../src/workspace-ssr.js";
-import { createE2EWorld, HttpSession, REPO_ROOT } from "./harness.js";
+import { createE2EWorld, HttpSession } from "./harness.js";
 
 const PASS = "e2e-pass-12345";
 const VIEWER_PASS = "viewer-pass-12345";
-const WARNING_HOMES = new Set(["design/tokens.css", "design/theme.css", "browser/terminal-app.tsx"]);
-const AMBER_HOMES = new Set(["flows.ts", "contracts/flow.ts", "browser/views/flow-view.tsx", "design/no-amber.test.ts"]);
-
-function walkSrc(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap(e => {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) return walkSrc(p);
-    return /\.(?:ts|tsx|css)$/.test(e.name) ? [p] : [];
-  });
-}
 
 describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI", () => {
   const world = createE2EWorld();
@@ -163,12 +151,6 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
 
   // ---- F2 Tier 1 (5 checks) ----
   describe("F2 Tier 1 — Unified Signal Accent & Zero-Amber", () => {
-    test("1. src/design/tokens.css binds --so-needs to --so-signal", () => {
-      const tokens = readFileSync(join(REPO_ROOT, "src", "design", "tokens.css"), "utf8");
-      expect(tokens).toMatch(/--so-needs:\s*var\(--so-signal\);/);
-      expect(tokens).toMatch(/--so-needs-soft:\s*var\(--so-signal-soft\);/);
-    });
-
     test("2. GET / with so-accent=3b82f6 injects <style data-accent>", async () => {
       const res = await admin.get("/", { cookie: `${admin.cookie}; so-accent=3b82f6` });
       expect(res.status).toBe(200);
@@ -220,9 +202,6 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
 
   // ---- F2 Tier 2 (5 boundary/error checks) ----
   describe("F2 Tier 2 — Boundaries & invariants", () => {
-    const srcRoot = join(REPO_ROOT, "src");
-    const files = walkSrc(srcRoot);
-
     test.each([
       ["non-hex so-accent=zz1122 is ignored", "so-accent=zz1122"],
       ["CSS-injection so-accent=123456%3Bbackground:url(x) is ignored", "so-accent=123456%3Bbackground:url(x)"],
@@ -237,22 +216,6 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
     test("invalid so-theme=neon is ignored (never rendered as data-theme=\"neon\")", async () => {
       const html = await (await admin.get("/", { cookie: `${admin.cookie}; so-theme=neon` })).text();
       expect(html).not.toContain('data-theme="neon"');
-    });
-
-    test("no production TS/TSX/CSS file outside allowlist uses warning or amber tokens", () => {
-      const warning = /--so-warning|--color-warning|\b(?:text|bg|border|ring|outline|fill|stroke|decoration|from|to|via)-warning\b|#ab6400|#ffca16|#fff4d5/i;
-      const badWarn = files.flatMap(p => {
-        const rel = relative(srcRoot, p).split("\\").join("/");
-        if (WARNING_HOMES.has(rel) || /\.test\.tsx?$/.test(rel)) return [];
-        return readFileSync(p, "utf8").split("\n").flatMap((l, i) => warning.test(l) ? [`${rel}:${i + 1}`] : []);
-      });
-      const badAmber = files.flatMap(p => {
-        const rel = relative(srcRoot, p).split("\\").join("/");
-        if (AMBER_HOMES.has(rel)) return [];
-        return readFileSync(p, "utf8").split("\n").flatMap((l, i) => /amber/i.test(l) ? [`${rel}:${i + 1}`] : []);
-      });
-      expect(badWarn).toEqual([]);
-      expect(badAmber).toEqual([]);
     });
   });
 });

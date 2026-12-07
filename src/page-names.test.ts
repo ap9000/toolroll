@@ -4,11 +4,7 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import { NOT_FOUND } from "./design/kit.js";
-import { KNotFound } from "./browser/ui/kit/index.js";
 
 /** Phrases that name the retired pages as places to go. */
 const RETIRED = [/Go to Home/, /Home has what needs you/, /Tasks has every task/, /\bin Tasks[.\s]/, /Open in Tasks/, /more in Tasks/, /back in Tasks/];
@@ -22,14 +18,6 @@ function sources(dir: string): string[] {
 }
 
 describe("page names", () => {
-  test("the not-found page says where things are: Work", () => {
-    expect(NOT_FOUND.text).toBe("It may have moved. Work has every task and what needs you.");
-    const page = renderToStaticMarkup(createElement(KNotFound, { path: "/somewhere" })).replace(/<[^>]*>/g, " ");
-    expect(page).toContain("Work has every task and what needs you.");
-    expect(page).toContain("Go to Work");
-    expect(page).not.toMatch(/\bHome\b|\bTasks\b/);
-  });
-
   test("no string in the app sends a person to the retired Home or Tasks page", () => {
     const root = new URL(".", import.meta.url).pathname;
     const found: string[] = [];

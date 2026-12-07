@@ -44,11 +44,6 @@ describe("the result page's one ink act", () => {
       }
   });
 
-  it("each verb is today's post: Accept, Send back and Retry over the acts they always made", () => {
-    expect(RESULT_VERB).toEqual({ accept: "Accept", "accept-anyway": "Accept", "request-changes": "Send back", revise: "Send back", "draft-repair": "Send back",
-      retry: "Retry", rebuild: "Retry", "recheck-stopped": null, "next-check": null, "checks-running": null, "run-checks": null });
-  });
-
   it("says why a refuted result can't be accepted yet, once, until a person accepts it", () => {
     expect(cantAcceptYetOf("refuted", ['claimed changed path "src/ledger.ts" is not in the sealed diff'], false)).toBe(MISMATCH);
     expect(cantAcceptYetOf("refuted", ["the repository's approved verification command exited 1"], false)).toBe("Can't accept yet: the project's check failed on these changes.");

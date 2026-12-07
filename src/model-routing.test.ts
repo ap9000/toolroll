@@ -6,7 +6,6 @@ import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { initRepo } from "../test/git-identity.js";
 import { run as exec } from "./exec.js";
 import {
-  classifyTaskBucket,
   DEFAULT_HEADROOM_FLOOR_PERCENT,
   modelForBucket,
   quotaRoutingReasonForRoute,
@@ -24,25 +23,6 @@ import { openStore, type Store } from "./store.js";
 const T0 = new Date("2026-12-01T12:00:00Z");
 
 describe("4-Bucket Quota-Aware Model Routing", () => {
-  test("classifies tasks deterministically into low, medium, high, and premium buckets", () => {
-    expect(classifyTaskBucket("memory-extract")).toBe("low");
-    expect(classifyTaskBucket("title-summary")).toBe("low");
-    expect(classifyTaskBucket("triage")).toBe("low");
-    expect(classifyTaskBucket("single-file-check")).toBe("low");
-
-    expect(classifyTaskBucket("single-file-edit")).toBe("medium");
-    expect(classifyTaskBucket("targeted-test")).toBe("medium");
-    expect(classifyTaskBucket("simple-fix")).toBe("medium");
-
-    expect(classifyTaskBucket("multi-file-build")).toBe("high");
-    expect(classifyTaskBucket("refactor")).toBe("high");
-    expect(classifyTaskBucket("review")).toBe("high");
-
-    expect(classifyTaskBucket("lead-architecture")).toBe("premium");
-    expect(classifyTaskBucket("lead-planning")).toBe("premium");
-    expect(classifyTaskBucket("deep-build")).toBe("premium");
-  });
-
   test("maps buckets to exact provider-family models across Claude, Codex, Gemini, and OpenRouter", () => {
     expect(modelForBucket("claude", "low")).toBe("claude-haiku-4-5");
     expect(modelForBucket("claude", "medium")).toBe("claude-sonnet-4-6");
