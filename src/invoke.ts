@@ -289,7 +289,9 @@ export async function invokeAgent(
     throw new Error(`run ${runId} was asked to start under an empty session identity`);
   }
   const startSessionId = requestedResumeSessionId !== null ? undefined : (requestedStartSessionId ?? undefined);
-  if (recordedSessionId !== null && requestedResumeSessionId === null && startSessionId !== recordedSessionId) {
+  // An adopted host (quick update) is collected, never started again: its recorded session is the one it already runs,
+  // whatever start identity the re-issued invocation carries, so this guard applies only to a real start.
+  if (options.adoptHost === undefined && recordedSessionId !== null && requestedResumeSessionId === null && startSessionId !== recordedSessionId) {
     throw new Error(
       `run ${runId} already records session ${recordedSessionId} but this invocation neither resumes nor starts under it`,
     );

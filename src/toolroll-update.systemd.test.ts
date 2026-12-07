@@ -85,12 +85,16 @@ test("systemd: the laptop service is stopped, its controller proved gone by its 
     expect(world.state.log).toEqual([
       "systemctl --user show --property=MainPID toolroll-up.service",
       "systemctl --user show --property=MainPID toolroll-up.service",
+      // The fixture's unit predates quick update: KillMode=process is added as a drop-in and systemd reloads first.
+      "systemctl --user daemon-reload",
       "systemctl --user stop toolroll-up.service",
       "systemctl --user daemon-reload",
       "systemctl --user start toolroll-up.service",
       "systemctl --user is-active toolroll-up.service",
       "systemctl --user show --property=MainPID toolroll-up.service",
     ]);
+    // A unit from before quick update got KillMode=process as a drop-in, so the stop leaves detached run hosts alone.
+    expect(readFileSync(`${world.unit}.d/toolroll-kill-mode.conf`, "utf8")).toContain("KillMode=process");
     // The unit now runs the new runtime, and its console answered at the new version.
     const text = readFileSync(world.unit, "utf8");
     expect(text).not.toContain(f.oldDist);

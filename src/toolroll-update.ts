@@ -582,6 +582,9 @@ async function stopServices(j: RuntimeUpdateJournal, system: UpdateSystem, main:
   // Handing live runs over: each live run host (proved by its recorded pid, start time and protocol) and every process
   // under it stays out of what the stop waits on. Everything else under the service is still waited on.
   const kept = j.handoff === true ? await keptRunHostTrees(j, system) : new Set<number>();
+  // The updater itself may run under the service (an update started from the console, /engine/update): it never
+  // waits for its own exit.
+  kept.add(process.pid);
   const pidsOf = async (unit: string, earlier: number[]) => [...new Set([...earlier.filter(pid => !kept.has(pid)), ...await system.servicePids(unit, kept)])].filter(pid => !kept.has(pid));
   if (main) j.service = { unit: main, pids: await pidsOf(main, j.service?.unit === main ? j.service.pids : []) };
   const watching: { unit: string; pids: number[]; loaded: boolean }[] = [];
@@ -1230,6 +1233,11 @@ export function releaseStalledUpdate(stateDir: string, now: Date): string | null
     if (!held || held.id !== j.id || !STALLABLE.some(phase => phase === held.phase)) return null;
     // A job launched or a resume under way has not taken the lock yet: it continues this update; nothing is lifted under it.
     if (updaterStarting(held, now)) return null;
+    // Backing up and rehearsing come after the service was stopped: closing the update here would leave Toolroll
+    // stopped with "nothing changed". The journal stays open, and resuming finishes the update and starts it again.
+    if (held.phase === "backing-up" || held.phase === "rehearsing") {
+      return `The update to ${held.to.version} stopped after Toolroll's service was stopped. Run toolroll update --resume to finish it and start Toolroll again.`;
+    }
     delete held.activation;
     delete held.handoff;
     if (held.kind === "update") rmSync(join(held.stageDir, "runtime"), { recursive: true, force: true });
@@ -1660,6 +1668,17 @@ function systemdLaptopService(home: string, sh: Exec, supervise: SupervisorRunne
     stopService: async unit => {
       const pid = await mainPid();
       const processes = pid === null ? null : recorded(unit, pid);
+      // A unit installed before quick update has no KillMode=process, so systemd would kill every process in the
+      // service's cgroup, the detached run hosts being handed over included. Add it as a drop-in and reload first.
+      try {
+        if (!readFileSync(unitPath, "utf8").includes("KillMode=process")) {
+          const dropIn = `${unitPath}.d`;
+          mkdirSync(dropIn, { recursive: true, mode: 0o700 });
+          writeFileSync(join(dropIn, "toolroll-kill-mode.conf"), "[Service]\nKillMode=process\n", { mode: 0o600 });
+          const reload = await supervise("systemctl", ["--user", "daemon-reload"]);
+          if (reload.code !== 0) throw Error(`systemctl daemon-reload failed: ${(reload.stderr || `exit ${reload.code}`).trim()}`);
+        }
+      } catch (error) { throw Error(`Toolroll couldn't keep running agents through the update (KillMode): ${error instanceof Error ? error.message : String(error)}. Nothing was replaced.`); }
       const stopped = await supervise("systemctl", ["--user", "stop", name]);
       if (stopped.code !== 0) throw Error(`systemctl could not stop ${LAPTOP_LABEL_LINUX}: ${(stopped.stderr || `exit ${stopped.code}`).trim().split("\n")[0]}. Nothing was replaced.`);
       if (processes === null) return;

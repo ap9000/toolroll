@@ -826,7 +826,14 @@ test("c2-no-pause: work stays open during download, verify, backup and rehearsal
       const released = releaseStalledUpdate(f.stateDir, f.system.now());
       expect(released).not.toBeNull();
       expect(f.paused()).toBe(false);
-      expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("refused");
+      if (crashPhase === "backing-up" || crashPhase === "rehearsing") {
+        // After the service was stopped: never closed as "nothing changed" (Toolroll would stay stopped); it stays
+        // open and the words say how to finish it.
+        expect(readRuntimeUpdate(f.stateDir)?.phase).toBe(crashPhase);
+        expect(released).toMatch(/toolroll update --resume/);
+      } else {
+        expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("refused");
+      }
     } finally { f.close(); }
   }
 });
