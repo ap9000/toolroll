@@ -4041,7 +4041,15 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
   const claudeLog = join(root, "claude-calls.jsonl");
   // One release flag per build (alpha, beta: the main case; gamma, delta: the rollback sub-case).
   const releaseFlagOf = name => join(root, `release-${name}.flag`);
-  const releaseBuild = name => writeFileSync(releaseFlagOf(name), "go\n");
+  // Also into the build's own checkout (git-ignored): on Linux the fence's private /tmp hides the shared flag.
+  const releaseBuild = name => {
+    writeFileSync(releaseFlagOf(name), "go\n");
+    try {
+      for (const one of queryScratch(`SELECT r.worktree FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE tr.external_id = 'build-${name}' AND r.role = 'builder' AND r.outcome IS NULL AND r.worktree IS NOT NULL`)) {
+        writeFileSync(join(String(one.worktree), ".journey-release.flag"), "go\n");
+      }
+    } catch { /* no database yet */ }
+  };
   writeFileSync(join(bin, "claude"), `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
@@ -4099,7 +4107,7 @@ async function readBrief() {
   const maxWaitAt = Date.now() + 180_000;
   const poll = setInterval(() => {
     if (Date.now() >= maxWaitAt) { clearInterval(poll); process.exit(124); }
-    if (!fs.existsSync(releaseFlag)) return;
+    if (!fs.existsSync(releaseFlag) && !fs.existsSync(path.join(process.cwd(), ".journey-release.flag"))) return;
     clearInterval(poll);
     fs.mkdirSync(path.dirname(testFile), { recursive: true });
     fs.writeFileSync(testFile, "import test from 'node:test';\\nimport assert from 'node:assert/strict';\\nimport { " + name + " } from '../src/" + name + ".js';\\ntest('" + name + "', () => assert.equal(" + name + "(), " + (isAlpha ? 1 : 2) + "));\\n");
@@ -4119,7 +4127,7 @@ async function readBrief() {
   writeFileSync(join(shop, "package.json"), JSON.stringify({ name: "shop", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n");
   mkdirSync(join(shop, "src")); mkdirSync(join(shop, "test"));
   writeFileSync(join(shop, "src/math.js"), "export const add = (a, b) => a + b;\n");
-  writeFileSync(join(shop, ".gitignore"), ".journey-events.jsonl\n");
+  writeFileSync(join(shop, ".gitignore"), ".journey-events.jsonl\n.journey-release.flag\n");
   writeFileSync(join(shop, "test/math.test.js"), "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/math.js';\ntest('adds', () => assert.equal(add(2, 3), 5));\n");
   const git = (...args) => execFileSync("git", ["-C", shop, ...args], { stdio: "ignore", env: checkedEnv(env) });
   git("init", "-q", "-b", "main"); git("add", "."); git("-c", "user.name=Alex", "-c", "user.email=alex@example.invalid", "commit", "-qm", "Initial commit");
