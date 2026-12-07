@@ -4,6 +4,12 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## Unreleased
+
+### Changed
+- In Fast mode, changing a project's fallback agents needs no password; turning on paid fallback still does
+  (Settings → Project → Fallback agents, or `toolroll project fallback` from your own shell).
+
 ## 0.9.148 — 2026-12-07
 
 Updates no longer wait for running work: agents keep running across the restart.

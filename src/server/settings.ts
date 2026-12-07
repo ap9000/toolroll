@@ -9,7 +9,7 @@ import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } 
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "../acp-agents.js";
 import { LIVE_VIEW_CONSENT, liveViewConsentDigest, setLiveCommands } from "../live-detail.js";
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
-import { clearFallbackChain, parseEntry, setFallbackChain, setPaidGrant, type FallbackEntry } from "../fallback.js";
+import { clearFallbackChain, fallbackSettingOf, parseEntry, setFallbackChain, setPaidGrant, type FallbackEntry } from "../fallback.js";
 import { galleryTemplateOf } from "../flow-gallery.js";
 import { finishGoogleConsent,GOOGLE_CALLBACK } from "../google-mail.js";
 import { kitInstalled,kitOf } from "../kits.js";
@@ -3596,12 +3596,21 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const parsed = (body.get("agents") ?? "").split(/[\n,]+/).map(one => one.trim()).filter(Boolean).map(parseEntry);
     const bad = parsed.find((one): one is string => typeof one === "string");
     if (bad !== undefined) return back("problem", `Nothing changed: ${bad}.`);
-    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change fallback agents.");
-    const done = store.transact(() => {
+    const paid = body.get("paid") === "on";
+    // One transaction: the proof decision and the write it allows. In Fast mode the owner's session covers the agents,
+    // clearing them and paid fallback off or kept on; turning paid fallback on (the stored grant is off now) still takes
+    // the password typed now (the owner's paid-keeps-password decision), on every mode.
+    const done = store.transact((): { ok: true } | { ok: false; problem: string; password?: true } => {
+      const fastOk = fastOwnerMay("project-fallback", runtime.fastPrincipalOf(who, ctx.request), now);
+      const turnsPaidOn = parsed.length > 0 && paid && (fallbackSettingOf(store, repo)?.paidGrant ?? null) === null;
+      if ((!fastOk || turnsPaidOn) && !authenticateCredential(who, body.get("password") ?? "").ok) {
+        return { ok: false, password: true, problem: fastOk ? "Enter your Toolroll password to turn on paid fallback." : "Enter your Toolroll password to change fallback agents." };
+      }
       const set = parsed.length === 0 ? clearFallbackChain(store, repo, who.name, now) : setFallbackChain(store, repo, parsed as FallbackEntry[], who.name, now);
       if (!set.ok || parsed.length === 0) return set;
-      return setPaidGrant(store, repo, body.get("paid") === "on", who.name, now);
+      return setPaidGrant(store, repo, paid, who.name, now);
     });
+    if (!done.ok && done.password) return back("problem", done.problem);
     return done.ok ? back("said", "Saved. Tasks scoped from now on use it; tasks already approved keep the chain they were approved with.") : back("problem", `Nothing changed: ${done.problem}`);
   }
   // Settings → Lead: quick answers on or off (installation-wide; the route admits an instance operator only).

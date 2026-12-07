@@ -84,6 +84,9 @@ describe("CLI commands as the local owner", () => {
       // Alex, 2026-12-02: the shell does with no password what the workbench does with none. A note to a task's agent
       // (the steer's act), a handoff (the per-task model change's), and the phase agents (Settings → Models').
       "task send": "lead-send", "task handoff": "change-task-agents", "config set": "change-models", "config clear": "change-models",
+      // A project's fallback agents follow the route-change rule in Fast mode (the write re-proves the act, Fast mode and
+      // the install owner; turning paid fallback on still takes the password): mirrors surface.ts LOCAL_ALLOW.
+      "project fallback": "project-fallback",
       // Alex, 2026-12-03 (plug-ins stage 1): plug-ins are the skill library's act, as Settings → Plug-ins is; refused under agents.
       "plugin list": "read", "plugin validate": "read", "plugin install": "skill-library", "plugin update": "skill-library",
       "plugin rollback": "skill-library", "plugin remove": "skill-library",

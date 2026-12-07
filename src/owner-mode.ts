@@ -329,7 +329,9 @@ export function setOwnerMode(
  * - accounts, invites and tokens;
  * - turning remote access on;
  * - switching secure → fast (password or passkey, once);
- * - release approval (live, exact-action passkey on every surface).
+ * - release approval (live, exact-action passkey on every surface);
+ * - turning paid fallback on (`project-fallback` covers a project's fallback agents, clearing them and turning paid
+ *   fallback off; letting paid agents spend still takes a password, decided from the stored grant inside the write).
  */
 export const FAST_OWNER_ACTS = Object.freeze([
   "project-network",
@@ -340,6 +342,7 @@ export const FAST_OWNER_ACTS = Object.freeze([
   "lead-config",
   "mode-sign",
   "models",
+  "project-fallback",
   "review-switch",
   "task-route",
   "check-agent",

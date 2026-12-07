@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useContext, useEffect, useState } from "react";
 import type { CheckAccess } from "../../check-access.js";
 import { signedIn } from "../../oauth-names.js";
 import type { ProjectHoldings } from "../../project-delete.js";
@@ -28,7 +28,7 @@ import {
   KSwitchInput,
   KTextarea,
 } from "../ui/kit/index.js";
-import { ReauthProof, StepUpField } from "../ui/index.js";
+import { FastOwnerActsContext, ReauthProof, StepUpField } from "../ui/index.js";
 import { keyed } from "../mutation-key.js";
 import {
   HiddenPostForm,
@@ -1652,6 +1652,7 @@ export function ProjectSettingsPageView({
   said: string | null;
   problem: string | null;
 }): React.ReactElement {
+  const fastActs = useContext(FastOwnerActsContext);
   if (mode === "delete-confirm") {
     const h = view.holdings;
     const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -2230,7 +2231,10 @@ export function ProjectSettingsPageView({
               <SettingsSectionForm
                 form={{
                   id: "fallback-form",
-                  proof: "project-fallback",
+                  // Fast mode covers the agents; turning paid fallback on still asks for the password, only when ticked.
+                  ...(fastActs.has("project-fallback") && view.fallback.setting?.paidGrant == null
+                    ? { proof: "project-fallback-paid", proofWhen: ["paid", "on"] as const }
+                    : { proof: "project-fallback" }),
                   action: "/settings/project/fallback",
                   gate: true,
                   hidden: { repo: view.repo },

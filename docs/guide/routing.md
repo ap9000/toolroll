@@ -139,6 +139,8 @@ Or use Settings → Project → Fallback agents. Tasks scoped afterwards show th
 chain on their approval, and the approval covers it. A paid agent (an API key)
 also needs `--allow-paid`, read again each time it would spend, and a person's
 own yes on the approval. Its changes so far are kept on the task's branch.
+In Fast mode, changing a project's fallback agents needs no password; turning
+on paid fallback still does.
 
 A fallback agent on a plan runs only when its CLI proves, right then, that
 it is signed in to that plan (Claude and Codex can). Otherwise nothing runs
