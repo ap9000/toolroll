@@ -880,6 +880,9 @@ export async function invokeAgent(
     && acpCheckAsk === null
     && launchUseRunHost !== false
     && tools?.brokerPort === undefined
+    // A caller holding a live ACP control (cancel, its live tree: acp-check.ts, the gateway tests) needs the agent in this
+    // process: a detached host can't hand a callback over.
+    && runOptions.acp?.onControl === undefined
     && (launchHostProbe !== undefined || processStart(process.pid) !== null);
   if (fence.length > 0 && !codexProfile && confinedOs) {
     const brokerPorts = tools?.brokerPort === undefined ? [] : [tools.brokerPort];
