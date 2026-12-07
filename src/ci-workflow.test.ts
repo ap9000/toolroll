@@ -62,6 +62,9 @@ const NOT_REUSE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.out
 const TYPECHECK_ONCE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && matrix.shard == 1 }}";
 const UPGRADE = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.upgrade == 'skip') }}";
 const UNPROVEN = "${{ always() && !(needs.proof.result == 'success' && needs.proof.outputs.proven == 'true') }}";
+/** install-smoke.yml, rust.yml and tui-bundle.yml: their advisory macOS legs and tui-bundle's package build, left out of a
+ * release-* pull request (GitHub runs at most 5 macOS jobs at once; its 5 required macOS test shards waited behind them). */
+const NOT_RELEASE_PR = "${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}";
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
   [`\${{ ${NOT_PR} }}`]: event => event.kind !== "pull_request",
@@ -74,6 +77,8 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   [UPGRADE]: event => event.kind !== "pull_request" || upgradeScope(event.paths).run,
   // main-push.yml: the full CI whenever the merge commit isn't proven tested (these tests take it unproven).
   [UNPROVEN]: () => true,
+  // GitHub's startsWith ignores case.
+  [NOT_RELEASE_PR]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-")),
 };
 
 type Check = { name: string; runner: string; runs: boolean; workflow: string };
@@ -81,6 +86,8 @@ type Check = { name: string; runner: string; runs: boolean; workflow: string };
  * skipped for `event`. A job calling a workflow of this repository reports that workflow's checks under its name. */
 function checks(job: Job, id: string, event: Event, file: string): Check[] {
   const runs = job.if === undefined || (CONDITIONS[String(job.if)]?.(event) ?? true);
+  // GitHub doesn't expand a call its `if:` skips: it reports one check under the caller's name.
+  if (job.uses !== undefined && !runs) return [{ name: job.name ?? id, runner: "", runs, workflow: `.github/workflows/${file}` }];
   if (job.uses !== undefined) {
     const called = workflow(job.uses.replace(/^\.\/\.github\/workflows\//, ""));
     return Object.entries(called.jobs).flatMap(([inner, one]) => checks(one, inner, event, called.file))
@@ -140,7 +147,15 @@ const TUI_RUNNERS = { "darwin-arm64": "macos-latest", "darwin-x64": "macos-15-in
 const TUI_BUNDLE_SMOKE = ["workbench bundle · macos-latest", "workbench bundle · ubuntu-24.04"];
 /** tui-bundle.yml: advisory too, on pull requests that touch the workbench, its launcher, what gets packed, or the proof:
  * the smokes, and the package build publish.yml runs (package-build.yml, called as "workbench bundle"). */
-const TUI_BUNDLE = [...TUI_BUNDLE_SMOKE, ...TUI_PLATFORMS.map(platform => `workbench bundle / binary · ${platform}`), "workbench bundle / assemble"];
+const TUI_BUNDLE_BUILD = [...TUI_PLATFORMS.map(platform => `workbench bundle / binary · ${platform}`), "workbench bundle / assemble"];
+const TUI_BUNDLE = [...TUI_BUNDLE_SMOKE, ...TUI_BUNDLE_BUILD];
+/** What a release-* pull request leaves out of those three workflows: the macOS legs and the package build (publish.yml
+ * runs that build on the tag). The skipped build reports once, as "workbench bundle"; the rest under their own names. */
+const RELEASE_PR_SKIPS = ["install smoke · macos-latest", "rust · macos-latest", "workbench bundle · macos-latest", ...TUI_BUNDLE_BUILD];
+const SKIPPED_BUILD = "workbench bundle";
+/** The jobs that carry NOT_RELEASE_PR, by workflow. */
+const RELEASE_PR_SKIP_JOBS = ["install-smoke.yml: smoke-macos", "rust.yml: rust-macos", "tui-bundle.yml: binaries", "tui-bundle.yml: bundle-macos"];
+const release = (paths: string[]) => pr(paths, "release-0.9.80");
 /** publish.yml's terminal workbench builds (package-build.yml, called as "package"), one per platform. */
 const WORKBENCH_BINARIES = TUI_PLATFORMS.map(platform => `package / binary · ${platform}`);
 const runsOf = (job: Job) => (job.steps ?? []).map(step => step.run ?? "");
@@ -248,8 +263,17 @@ describe("the CI workflows", () => {
     // The newest Node's SQLite checks run on every pull request, on the newest patch release, and are never required.
     expect((REQUIRED_PR_CHECKS as readonly string[]).includes(LATEST)).toBe(false);
     expect(workflow("ci.yml").jobs["node-latest"]?.steps?.find(step => step.uses?.startsWith("actions/setup-node@"))?.with).toMatchObject({ "node-version": "26", "check-latest": true });
-    // A release candidate's pull request runs everything but Node 22 (nightly), and its package.json change runs the install smoke.
-    expect(executed(pr(["package.json", "CHANGELOG.md"], "release-0.9.80"))).toEqual([...all.filter(name => !name.startsWith("node 22")), ...INSTALL_SMOKE, ...TUI_BUNDLE].sort());
+    // A release candidate's pull request runs everything but Node 22 (nightly), and its package.json change runs the install
+    // smoke and the workbench bundle, but not their advisory macOS legs or the package build (RELEASE_PR_SKIPS): those
+    // report skipped, each one a release leaves out, so the 5 macOS test shards are the only macOS jobs it runs.
+    const candidate = release(["package.json", "CHANGELOG.md"]);
+    expect(executed(candidate)).toEqual([...all.filter(name => !name.startsWith("node 22")), ...INSTALL_SMOKE, ...TUI_BUNDLE].filter(name => !RELEASE_PR_SKIPS.includes(name)).sort());
+    expect(reported(candidate).filter(one => !one.runs && !one.name.startsWith("node 22")).map(one => one.name).sort()).toEqual(["install smoke · macos-latest", SKIPPED_BUILD, "workbench bundle · macos-latest"].sort());
+    for (const one of reported(candidate).filter(one => !one.runs && !one.name.startsWith("node 22"))) expect(ADVISORY_PR_CHECKS[one.name], one.name).toBe(one.workflow);
+    const withWorkbench = release(["package.json", "CHANGELOG.md", "tui/crates/toolroll-tui/src/app.rs"]);
+    expect(reported(withWorkbench).filter(one => one.runs && /macos/.test(one.runner)).map(one => one.name).sort()).toEqual(shardNames("24").filter(name => name.includes("macos shard")).sort());
+    // Every required check and every test shard still runs on it, as on any pull request.
+    expect([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24")].filter(name => !executed(withWorkbench).includes(name))).toEqual([]);
     // The macOS suite runs on the candidate before it merges, sharded; its joins run on Linux.
     const macos = reported(change).filter(one => /macos/.test(one.runner));
     expect(macos.map(one => one.name).sort()).toEqual([...shardNames("24").filter(name => name.includes("macos shard")), skippedShards[1]!].sort());
@@ -284,12 +308,17 @@ describe("the CI workflows", () => {
     // The release verdict leaves out exactly this job, from exactly this workflow (release.ts ADVISORY_PR_CHECKS;
     // release.slow.test.ts proves a failed or pending run of it neither fails nor holds a release).
     expect(ADVISORY_PR_CHECKS[ui.name!]).toBe(".github/workflows/youiyoux.yml");
-    expect(Object.keys(ADVISORY_PR_CHECKS).sort()).toEqual([...ADVISORY, ...INSTALL_SMOKE, ...WIRE, ...RUST, ...TUI_BUNDLE].sort());
+    expect(Object.keys(ADVISORY_PR_CHECKS).sort()).toEqual([...ADVISORY, ...INSTALL_SMOKE, ...WIRE, ...RUST, ...TUI_BUNDLE, SKIPPED_BUILD].sort());
   });
 
-  test("W7: the install smoke runs on Linux and macOS for a pull request that changes what gets packed or installed, by hand, never on a tag, and never holds or fails a release", () => {
+  test("W7: the install smoke runs on Linux and macOS for a pull request that changes what gets packed or installed (a release-* one on Linux only), nightly, by hand, never on a tag, and never holds or fails a release", () => {
     const smoke = workflow("install-smoke.yml");
-    expect(Object.keys(smoke.on).sort()).toEqual(["pull_request", "workflow_dispatch"]);
+    expect(Object.keys(smoke.on).sort()).toEqual(["pull_request", "schedule", "workflow_dispatch"]);
+    expect(smoke.on["schedule"]).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
+    expect(executed({ kind: "schedule" }).filter(name => INSTALL_SMOKE.includes(name))).toEqual([...INSTALL_SMOKE].sort());
+    // A release-* pull request: the macOS leg reports skipped; the Linux leg and every container lane run.
+    expect(executed(release(["package.json"])).filter(name => INSTALL_SMOKE.includes(name))).toEqual(INSTALL_SMOKE.filter(name => name !== "install smoke · macos-latest").sort());
+    expect(names(release(["package.json"])).filter(name => INSTALL_SMOKE.includes(name))).toEqual([...INSTALL_SMOKE].sort());
     expect(smoke.permissions).toEqual({ contents: "read" });
     for (const paths of [["package.json"], ["package-lock.json"], ["install.sh"], ["scripts/install-smoke.mjs"], ["src/bin.ts"], ["src/demo.ts"], [".github/workflows/install-smoke.yml"]]) {
       expect(executed(pr(paths)).filter(name => INSTALL_SMOKE.includes(name)), paths[0]).toEqual([...INSTALL_SMOKE].sort());
@@ -317,6 +346,13 @@ describe("the CI workflows", () => {
     const job = smoke.jobs["smoke"]!;
     expect(job.if).toBeUndefined();
     expect((job as { "timeout-minutes"?: number })["timeout-minutes"]).toBeLessThanOrEqual(15);
+    // The macOS leg is the same job on macOS, apart only so a release-* pull request can skip it.
+    const mac = smoke.jobs["smoke-macos"]!;
+    expect(mac.if).toBe(NOT_RELEASE_PR);
+    expect(mac["runs-on"]).toBe("macos-latest");
+    expect(mac.steps).toEqual(job.steps);
+    expect(mac.env).toEqual(job.env);
+    expect((mac as { "timeout-minutes"?: number })["timeout-minutes"]).toBe((job as { "timeout-minutes"?: number })["timeout-minutes"]);
     // The same script a person runs locally, on the commit under test; no secret reaches any step.
     expect(runsOf(job)).toContain("node scripts/install-smoke.mjs");
     expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toMatchObject({ ref: "${{ env.TESTED_SHA }}", "persist-credentials": false });
@@ -405,8 +441,27 @@ describe("the CI workflows", () => {
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
       `upgrade-path.yml: upgrade ${UPGRADE}`,
+      ...RELEASE_PR_SKIP_JOBS.map(job => `${job} ${NOT_RELEASE_PR}`),
     ].sort());
     for (const one of conditional) expect(Object.keys(CONDITIONS), one).toContain(one.slice(one.indexOf("${{")));
+  });
+
+  test("a release-* pull request, and only it, skips the advisory macOS legs and the package build; schedule, dispatch and other pull requests run them", () => {
+    const skips = CONDITIONS[NOT_RELEASE_PR]!;
+    for (const branch of ["release-0.9.80", "release-1", "Release-0.9.80"]) expect(skips(pr(["package.json"], branch)), branch).toBe(false);
+    for (const event of [pr(["package.json"]), pr(["package.json"], "toolroll/release-notes"), pr(["package.json"], "releases-x"), pr(["package.json"], "main"),
+      { kind: "schedule" }, { kind: "workflow_dispatch" }, { kind: "push", branch: "main" }] as Event[]) expect(skips(event), JSON.stringify(event)).toBe(true);
+    // Exactly those jobs carry it, and none of them is, or calls, a required check.
+    const carrying = workflows.flatMap(one => Object.entries(one.jobs).filter(([, job]) => job.if === NOT_RELEASE_PR).map(([id]) => `${one.file}: ${id}`)).sort();
+    expect(carrying).toEqual([...RELEASE_PR_SKIP_JOBS].sort());
+    for (const event of [pr(["package.json", "tui/x.rs"]), release(["package.json", "tui/x.rs"]), { kind: "schedule" } as Event, { kind: "workflow_dispatch" } as Event]) {
+      const fromThem = reported(event).filter(one => ["install-smoke.yml", "rust.yml", "tui-bundle.yml", "package-build.yml"].some(file => one.workflow.endsWith(`/${file}`)));
+      expect(fromThem.filter(one => (REQUIRED_PR_CHECKS as readonly string[]).includes(one.name))).toEqual([]);
+      // What a release-* pull request leaves out runs everywhere else.
+      const skipped = fromThem.filter(one => !one.runs).map(one => one.name).sort();
+      expect(skipped, event.kind === "pull_request" ? event.branch : event.kind).toEqual(event.kind === "pull_request" && event.branch.startsWith("release-") ? ["install smoke · macos-latest", "rust · macos-latest", SKIPPED_BUILD, "workbench bundle · macos-latest"].sort() : []);
+      if (skipped.length === 0) expect(RELEASE_PR_SKIPS.filter(name => !fromThem.some(one => one.runs && one.name === name))).toEqual([]);
+    }
   });
 
   test("each required check comes from exactly the workflow the release gate maps it to, and no other workflow names it", () => {
@@ -577,9 +632,13 @@ describe("the CI workflows", () => {
     expect(nightly.on["schedule"]).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     const ran = executed({ kind: "schedule" });
     for (const name of [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...shardNames("22")]) expect(ran.filter(one => one.endsWith(` / ${name}`)), name).toHaveLength(1);
-    expect(ran.filter(one => !one.startsWith("nightly"))).toEqual([]);
-    expect(reported({ kind: "schedule" }).filter(one => /macos/.test(one.runner)).map(one => one.name.replace(/^.* \/ /, "")).sort())
+    // Beside it, only the advisory workflows a release-* pull request trims run every night, in full (RELEASE_PR_SKIPS).
+    expect(ran.filter(one => !one.startsWith("nightly"))).toEqual([...INSTALL_SMOKE, ...RUST, ...TUI_BUNDLE].sort());
+    for (const file of ["install-smoke.yml", "rust.yml", "tui-bundle.yml"]) expect(workflow(file).on["schedule"], file).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
+    expect(reported({ kind: "schedule" }).filter(one => one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name.replace(/^.* \/ /, "")).sort())
       .toEqual([...shardNames("24"), ...shardNames("22")].filter(name => name.includes("macos shard")).sort());
+    expect(reported({ kind: "schedule" }).filter(one => !one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name).sort())
+      .toEqual(RELEASE_PR_SKIPS.filter(name => !/linux|assemble/.test(name)).sort());
     expect(workflows.map(one => one.file)).not.toContain("macos.yml");
   });
 
@@ -1378,11 +1437,22 @@ describe("the advisory guard checks (.github/workflows/guard-checks.yml)", () =>
 });
 
 describe("the terminal workbench's Rust checks (.github/workflows/rust.yml)", () => {
-  test("they run fmt, clippy -D warnings and the tests on Linux and macOS for pull requests that touch tui/ or its contract, and never hold a release", () => {
+  test("they run fmt, clippy -D warnings and the tests on Linux and macOS for pull requests that touch tui/ or its contract (a release-* one on Linux only), nightly and by hand, and never hold a release", () => {
     const rust = workflow("rust.yml");
     for (const paths of [["tui/crates/toolroll-tui/src/app.rs"], ["test/fixtures/engine-api/schemas.json"], ["src/contracts/engine-api.ts"], [".github/workflows/rust.yml"]]) {
       expect(executed(pr(paths)).filter(name => RUST.includes(name)), paths[0]).toEqual(RUST);
+      expect(executed(release(paths)).filter(name => RUST.includes(name)), paths[0]).toEqual(["rust · ubuntu-latest"]);
+      expect(names(release(paths)).filter(name => RUST.includes(name)), paths[0]).toEqual(RUST);
     }
+    for (const event of [{ kind: "schedule" }, { kind: "workflow_dispatch" }] as Event[]) expect(executed(event).filter(name => RUST.includes(name)), event.kind).toEqual(RUST);
+    // The macOS leg is the same job on macOS, apart only so a release-* pull request can skip it.
+    const linux = rust.jobs["rust"]!, mac = rust.jobs["rust-macos"]!;
+    expect(Object.keys(rust.jobs)).toEqual(["rust", "rust-macos"]);
+    expect(linux.if).toBeUndefined();
+    expect(mac.if).toBe(NOT_RELEASE_PR);
+    expect([linux["runs-on"], mac["runs-on"]]).toEqual(["ubuntu-latest", "macos-latest"]);
+    expect(mac.steps).toEqual(linux.steps);
+    expect(mac.env).toEqual(linux.env);
     for (const paths of [["src/release.ts"], ["docs/a.md"], ["package.json"]]) expect(names(pr(paths)).filter(name => RUST.includes(name)), paths[0]).toEqual([]);
     const runs = runsOf(rust.jobs["rust"]!).join("\n");
     for (const command of ["cargo fmt --all --check", "cargo clippy --locked --workspace --all-targets -- -D warnings", "cargo test --locked --workspace"]) expect(runs).toContain(command);
@@ -1396,15 +1466,26 @@ describe("the terminal workbench's Rust checks (.github/workflows/rust.yml)", ()
 describe("the packed install's terminal workbench (.github/workflows/tui-bundle.yml)", () => {
   test("on Linux x64 and macOS arm64 it bundles this platform's binary, checks it as npm would pack it, and opens it from a packed install; advisory", () => {
     const lane = workflow("tui-bundle.yml");
-    expect(Object.keys(lane.jobs).sort()).toEqual(["binaries", "bundle"]);
+    expect(Object.keys(lane.jobs).sort()).toEqual(["binaries", "bundle", "bundle-macos"]);
     for (const paths of [["tui/crates/toolroll-tui/src/app.rs"], ["src/tui-launch.ts"], ["src/trusted-path.ts"], ["package.json"], ["scripts/tui-build.mjs"], [".github/workflows/publish.yml"], [".github/workflows/package-build.yml"], ["tui/rust-toolchain.toml"]]) {
       expect(executed(pr(paths)).filter(name => TUI_BUNDLE.includes(name)), paths[0]).toEqual([...TUI_BUNDLE].sort());
+      // A release-* pull request: the Linux smoke only; the macOS smoke and the package build report skipped.
+      expect(executed(release(paths)).filter(name => TUI_BUNDLE.includes(name)), paths[0]).toEqual(["workbench bundle · ubuntu-24.04"]);
+      expect(names(release(paths)).filter(name => name.startsWith("workbench bundle")), paths[0]).toEqual([SKIPPED_BUILD, ...TUI_BUNDLE_SMOKE].sort());
     }
+    for (const event of [{ kind: "schedule" }, { kind: "workflow_dispatch" }] as Event[]) expect(executed(event).filter(name => TUI_BUNDLE.includes(name)), event.kind).toEqual([...TUI_BUNDLE].sort());
     for (const paths of [["src/release.ts"], ["docs/a.md"], ["src/server/pages.ts"]]) expect(names(pr(paths)).filter(name => TUI_BUNDLE.includes(name)), paths[0]).toEqual([]);
     expect(names({ kind: "push", tag: "v0.9.80" }).filter(name => TUI_BUNDLE.includes(name))).toEqual([]);
     expect(reported(pr(["src/tui-launch.ts"])).filter(one => TUI_BUNDLE_SMOKE.includes(one.name)).map(one => one.runner).sort()).toEqual(["macos-latest", "ubuntu-24.04"]);
     const job = lane.jobs["bundle"]!;
     expect(job.if).toBeUndefined();
+    // The macOS smoke is the same job on macOS arm64, apart only so a release-* pull request can skip it.
+    const mac = lane.jobs["bundle-macos"]!;
+    expect(mac.if).toBe(NOT_RELEASE_PR);
+    expect(mac.steps).toEqual(job.steps);
+    expect([job["runs-on"], job.env?.["PLATFORM"], job.env?.["TARGET"]]).toEqual(["ubuntu-24.04", "linux-x64", "x86_64-unknown-linux-musl"]);
+    expect([mac["runs-on"], mac.env?.["PLATFORM"], mac.env?.["TARGET"]]).toEqual(["macos-latest", "darwin-arm64", "aarch64-apple-darwin"]);
+    expect({ ...mac.env, PLATFORM: undefined, TARGET: undefined }).toEqual({ ...job.env, PLATFORM: undefined, TARGET: undefined });
     const runs = runsOf(job);
     // The publish job's own packaging script, then the packed install in a throwaway world (scripts/isolated-env.mjs).
     for (const command of [`node scripts/tui-build.mjs --bundle dist/tui --targets "$PLATFORM"`, `node scripts/tui-build.mjs --verify --targets "$PLATFORM"`, `node scripts/tui-bundle-smoke.mjs --out "$RUNNER_TEMP/tui-bundle"`]) expect(runs).toContain(command);
@@ -1424,7 +1505,13 @@ describe("the release's package build, proved on the pull request (package-build
     // The same called workflow publish.yml uses, on the pull request's head commit.
     expect(caller.uses).toBe(publish.jobs["package"]!.uses);
     expect((caller as { with?: unknown }).with).toEqual({ ref: "${{ github.event.pull_request.head.sha || github.sha }}" });
-    expect(caller.if).toBeUndefined();
+    // Every pull request but a release-* one: the tag's publish.yml runs this same build (its caller has no `if:`)
+    // before anything is published, and the release-* pull request reports the skipped call once, advisory.
+    expect(caller.if).toBe(NOT_RELEASE_PR);
+    expect(publish.jobs["package"]!.if).toBeUndefined();
+    expect(reported(release(["src/tui-launch.ts"])).filter(one => one.name.startsWith("workbench bundle /") || one.name === SKIPPED_BUILD).map(one => [one.name, one.runs])).toEqual([[SKIPPED_BUILD, false]]);
+    expect(ADVISORY_PR_CHECKS[SKIPPED_BUILD]).toBe(".github/workflows/tui-bundle.yml");
+    expect(executed({ kind: "schedule" }).filter(name => TUI_BUNDLE_BUILD.includes(name))).toEqual([...TUI_BUNDLE_BUILD].sort());
     expect(caller.needs).toBeUndefined();
     expect(caller.permissions).toEqual({ contents: "read" });
     const pull = reported(pr(["src/tui-launch.ts"])).filter(one => one.name.startsWith("workbench bundle / "));

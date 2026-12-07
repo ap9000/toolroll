@@ -12,9 +12,12 @@ name: Workbench bundle
 #     real pseudo-terminal (scripts/tui-e2e.mjs --expect bundled, no --tui-binary), and with the binary deleted from the
 #     install, the unavailable notice and browser fallback. On Linux x64 and macOS arm64.
 #
-# Which runs: pull requests that touch the workbench, its launcher or contract, what gets packed, or this proof, and by
-# hand. Advisory, like the install smoke: none is one of REQUIRED_PR_CHECKS, and the release verdict leaves them out by
-# name and workflow (release.ts ADVISORY_PR_CHECKS). publish.yml's own run of the same jobs is what refuses a release.
+# Which runs: pull requests that touch the workbench, its launcher or contract, what gets packed, or this proof, every
+# night on main, and by hand. A release-* pull request runs the Linux smoke only: the package build and the macOS smoke
+# report skipped (GitHub runs at most 5 macOS jobs at once, and the release's 5 required macOS test shards waited behind
+# the two Darwin builds and the macOS smoke); its tag's publish.yml runs the same package build before anything is
+# published, and every other run here builds it. Advisory, like the install smoke: none is one of REQUIRED_PR_CHECKS,
+# and the release verdict leaves them out by name and workflow (release.ts ADVISORY_PR_CHECKS). publish.yml's own run of the same jobs is what refuses a release.
 # No secrets: it reads only, and needs the public npm registry for the package's dependencies.
 
 on:
@@ -43,7 +46,7 @@ on:
       - "tui/rust-toolchain.toml"
       - ".github/workflows/tui-bundle.yml"
   workflow_dispatch:
-  # Every night on main, the whole matrix (release pull requests leave the macOS legs out; docs/plans/ci-speed.md).
+  # Every night on main: the package build and both smokes.
   schedule:
     - cron: "41 8 * * *"
 
@@ -62,35 +65,23 @@ jobs:
     name: workbench bundle
     permissions:
       contents: read
-    # Not on a release pull request: its tag's publish.yml runs this same build before anything is published, and it
-    # runs every night on main (GitHub's 5-macOS-job limit made a release's test shards wait behind its two Darwin builds).
+    # Not on a release-* pull request (it reports one skipped "workbench bundle" check, advisory): the tag's publish.yml
+    # runs this same build before anything is published.
     if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
     uses: ./.github/workflows/package-build.yml
     with:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   bundle:
-    name: workbench bundle · ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: workbench bundle · ubuntu-24.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            platform: linux-x64
-            target: x86_64-unknown-linux-musl
-          - os: macos-latest
-            platform: darwin-arm64
-            target: aarch64-apple-darwin
-        # A release pull request bundles on Linux only; macOS bundles nightly and on other pull requests.
-        exclude: ${{ fromJSON((github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) && '[{"os":"macos-latest"}]' || '[]') }}
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      PLATFORM: ${{ matrix.platform }}
-      TARGET: ${{ matrix.target }}
+      PLATFORM: linux-x64
+      TARGET: x86_64-unknown-linux-musl
       CARGO_TERM_COLOR: never
-    steps:
+    steps: &bundle-steps
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ env.TESTED_SHA }}
@@ -168,3 +159,17 @@ jobs:
         run: |
           node scripts/verify.mjs --features welcome,new-task,help,agents,palette,settings,layout,zoom,search --out "$RUNNER_TEMP/verify" \
             || { echo "::stop-commands::verify-report-${{ github.run_id }}"; cat "$RUNNER_TEMP/verify/report.md" "$RUNNER_TEMP/verify/screens.txt" 2>/dev/null | head -400; echo "::verify-report-${{ github.run_id }}::"; exit 1; }
+
+  # The same steps on macOS arm64, as its own job so a release-* pull request can leave it out: a job's `if:` can't read
+  # a matrix. It runs every night, by hand, and on every other pull request that touches these paths.
+  bundle-macos:
+    name: workbench bundle · macos-latest
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PLATFORM: darwin-arm64
+      TARGET: aarch64-apple-darwin
+      CARGO_TERM_COLOR: never
+    steps: *bundle-steps

@@ -3,14 +3,15 @@ name: Rust
 # The terminal workbench (tui/, docs/plans/solo-workbench.md T1): rustfmt, clippy with every warning an error, and the
 # workspace's tests (the contract fixtures in test/fixtures/engine-api parsed by the Rust models, the client against a
 # stand-in console, every screen state's snapshot) on Linux and macOS. Pull requests that touch the workbench, its
-# contract, or this file.
+# contract, or this file, every night on main, and by hand. A release-* pull request leaves the macOS leg out (it
+# reports skipped): GitHub runs at most 5 macOS jobs at once, and the release's 5 required macOS test shards waited.
 #
 # Advisory for now: not one of REQUIRED_PR_CHECKS, and the release verdict leaves these jobs out by name and workflow
 # (release.ts ADVISORY_PR_CHECKS), until the workbench ships in the package. It reads no secret.
 
 on:
   workflow_dispatch:
-  # Every night on main, the whole matrix (release pull requests leave the macOS legs out; docs/plans/ci-speed.md).
+  # Every night on main: Linux and macOS.
   schedule:
     - cron: "31 8 * * *"
   pull_request:
@@ -29,18 +30,13 @@ concurrency:
 
 jobs:
   rust:
-    name: rust · ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: rust · ubuntu-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # A release pull request runs the Linux leg only (GitHub's 5-macOS-job limit); macOS runs nightly and on other pull requests.
-        os: ${{ fromJSON((github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       CARGO_TERM_COLOR: never
-    steps:
+    steps: &rust-steps
       - uses: actions/checkout@v5
         with:
           ref: ${{ env.TESTED_SHA }}
@@ -86,3 +82,15 @@ jobs:
       - name: Tests
         working-directory: tui
         run: cargo test --locked --workspace
+
+  # The same steps on macOS, as its own job so a release-* pull request can leave it out: a job's `if:` can't read a
+  # matrix. It runs every night, by hand, and on every other pull request that touches these paths.
+  rust-macos:
+    name: rust · macos-latest
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CARGO_TERM_COLOR: never
+    steps: *rust-steps
