@@ -36,6 +36,7 @@ import type { Run, Store, WorktreeRow } from "./store.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX, looksLikeProtocolFile, readMailbox } from "./evidence.js";
 import { parseHandoff } from "./decision.js";
 import { slimBytes, storageSizes } from "./storage.js";
+import { loopSlicer } from "./loop-yield.js";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
 import { checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
@@ -850,6 +851,8 @@ export class WorktreePool {
     };
     const root = normalisePath(real(this.options.root)) + "/";
     const adoptable = found.untracked.filter(path => normalisePath(real(path)).startsWith(root));
+    // Nothing to adopt or forget: no write transaction (each pass of every project would otherwise wait at the lock).
+    if (adoptable.length === 0 && found.missing.length === 0) return { ok: true, adopted: [], forgotten: [] };
 
     // Git's listing is a survey, not permission to overwrite custody. A
     // builder may create and record a worktree while the listing is in
@@ -942,8 +945,11 @@ export class WorktreePool {
     const kept: { path: string; why: KeptWhy }[] = [];
     const idle = (row: WorktreeRow | null, releasedAt: string) =>
       row !== null && row.runner === null && row.releasedAt === releasedAt && !this.inUse(row.path).held;
+    // Hundreds of rows, each judged and some read with git: the loop gets a turn between them (loop-yield.ts).
+    const slice = loopSlicer();
     for (const row of rows) {
       if (removed.length >= max) break;
+      await slice();
       if (row.releasedAt === null || row.runner !== null || busy.has(row.path)) continue;
       const selected = wanted(row, false);
       if (!(typeof selected === "boolean" ? selected : await selected)) continue;

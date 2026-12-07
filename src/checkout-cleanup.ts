@@ -33,6 +33,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, writeF
 import { basename, dirname, join, resolve } from "node:path";
 import { acquireDeploymentLock } from "./deploy-lock.js";
 import { isDeployed } from "./deploy-phase.js";
+import { loopSlicer } from "./loop-yield.js";
 import { taskBranches } from "./names.js";
 import { COMPLETION_ACTION, currentResults } from "./result-completion.js";
 import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytesAsync, storageSizes, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
@@ -741,14 +742,21 @@ const looked = new Set<string>();
  * run has ended; the next run's setup restores them (node_modules only goes where the project has a setup to restore
  * it). Never one in use or a release candidate (a deploy installs from it). Each in the ledger.
  */
-export async function slimKeptCheckouts(store: Store, pool: WorktreePool, now: () => Date, options: { actor: string; repo?: string }): Promise<SlimResult> {
+export async function slimKeptCheckouts(store: Store, pool: WorktreePool, now: () => Date, options: { actor: string; repo?: string;
+  /** Start no new checkout after this long: the ones not looked at yet are the next pass's (reconcile's bound). */
+  budgetMs?: number }): Promise<SlimResult> {
   const rows = store.listWorktrees().filter(row => row.releasedAt !== null && row.runner === null && (options.repo === undefined || row.repo === options.repo)
     && !looked.has(`${row.path}\u0000${row.releasedAt}`) && existsSync(row.path));
   const slimmed: SlimResult["slimmed"] = [];
   if (rows.length === 0) return { slimmed };
   const keptAs = (row: WorktreeRow) => keptFor(pool, row, taskStatuses(store, now()), now(), "manual");
   const statuses = taskStatuses(store, now());
+  const started = performance.now();
+  // Hundreds of checkouts, each read with git: the loop gets a turn between them (loop-yield.ts).
+  const slice = loopSlicer();
   for (const row of rows) {
+    if (options.budgetMs !== undefined && performance.now() - started >= options.budgetMs) break;
+    await slice();
     const kept = keptFor(pool, row, statuses, now(), "manual");
     if (kept.why === "in use") continue;
     looked.add(`${row.path}\u0000${row.releasedAt}`);

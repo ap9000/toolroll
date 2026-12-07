@@ -10,6 +10,16 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 - In Fast mode, changing a project's fallback agents needs no password; turning on paid fallback still does
   (Settings → Project → Fallback agents, or `toolroll project fallback` from your own shell).
 
+## 0.9.150 — 2026-12-07
+
+The worker no longer freezes.
+
+### Fixed
+- The worker's housekeeping (landed work, checkout slimming, the claim gate) no longer holds the event loop for tens
+  of seconds. Folder walks and long loops give the worker turns, unchanged rows are not rewritten, a pass stops after
+  a time budget and continues next time, and waits for another process's database write lock no longer stop every
+  project. Before this, the supervisor restarted a frozen worker every few minutes, interrupting planners and builds.
+
 ## 0.9.149 — 2026-12-07
 
 Send-backs keep their agent session, and launches no longer fail on a busy Mac's storage check.

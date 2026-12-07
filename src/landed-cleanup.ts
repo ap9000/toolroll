@@ -29,6 +29,7 @@ import { assignmentOf, owedAcceptance, type AssignmentSnapshot } from "./assignm
 import { noteAssignmentStatus } from "./assignment-status.js";
 import { checkoutKeepWhy, taskStatuses, whyWords, type KeepWhy } from "./checkout-cleanup.js";
 import { taskBranches } from "./names.js";
+import { loopSlicer, writerFree, WRITER_WAIT_MS } from "./loop-yield.js";
 import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
 import { COMPLETION_ACTION, LANDED_ACTOR, familyChangedFiles, pullRequestMerge } from "./result-completion.js";
 import type { Store, WorktreeRow } from "./store.js";
@@ -45,6 +46,9 @@ export const LANDED_CLEANED_ACTION = "landed work cleaned up";
 /** Reconcile looks at most this many results and finishes at most this many items a pass; the pass by hand has no cap. */
 const AUTO_LOOKS = 20;
 export const AUTO_ITEMS = 40;
+/** Reconcile starts no new teardown item after this long in one pass; the next pass carries on after the last one it
+ * tried (finishLanded `budgetMs`), so items that keep waiting never hold the rest of the reconcile pass. */
+const LANDED_PASS_MS = 60_000;
 const MAIN = "refs/heads/main";
 const SHA = /^[0-9a-f]{40}$/;
 
@@ -282,7 +286,10 @@ export async function landedResults(store: Store, git: Git, remotes: RemoteMains
   let remoteRead: Promise<RemoteMainRead> | null = null;
   const remote = () => remoteRead ??= remotes.read(repo);
   let looked = 0;
+  // Hundreds of settled results are read row by row: the loop gets a turn between them (loop-yield.ts).
+  const slice = loopSlicer();
   for (const row of settledResults(store, repo)) {
+    await slice();
     if (options.before !== undefined && row.finishedAt >= options.before) { kept.push({ repo, what: row.id, why: `finished less than ${BACKLOG_DAYS} days ago` }); continue; }
     const problem = resultProblem(store, row.run, row.head);
     if (problem !== null) { kept.push({ repo, what: row.id, why: problem }); continue; }
@@ -440,6 +447,8 @@ export type LandedStep = { kind: "checkout" | "branch"; repo: string; target: st
 
 type Item = { id: number; cleanup: number; kind: "checkout" | "branch"; repo: string; target: string; expect: string;
   taskId: string | null; runId: number | null; head: string; reason: string; actor: string;
+  /** Why it waits, as last recorded (null for a new item). */
+  why: string | null;
   /** This teardown completed its task: its landing is re-proven against the recorded remote's main. */
   completed: boolean };
 
@@ -519,26 +528,45 @@ function branchUseProblem(store: Store, item: Item, now: Date): string | null {
  * items left waiting never crowd out later ones. `only` limits it to these teardowns.
  */
 export async function finishLanded(store: Store, pool: WorktreePool, git: Git, remotes: RemoteMains, now: () => Date,
-  options: { repo?: string; limit?: number; only?: ReadonlySet<number> } = {}): Promise<LandedStep[]> {
-  const items = store.handle.prepare(`SELECT i.id, i.cleanup, i.kind, i.repo, i.target, i.expect, c.task_id, c.run_id, c.head, c.reason, c.actor, c.completed
+  options: { repo?: string; limit?: number; only?: ReadonlySet<number>; budgetMs?: number } = {}): Promise<LandedStep[]> {
+  const listed = store.handle.prepare(`SELECT i.id, i.cleanup, i.kind, i.repo, i.target, i.expect, i.why, c.task_id, c.run_id, c.head, c.reason, c.actor, c.completed
       FROM landed_cleanup_item i JOIN landed_cleanup c ON c.id = i.cleanup
       WHERE i.state = 'pending' AND (? IS NULL OR i.repo = ?) ORDER BY i.cleanup, i.kind = 'branch', i.id`).all(options.repo ?? null, options.repo ?? null)
     .map(row => ({ id: Number(row["id"]), cleanup: Number(row["cleanup"]), kind: row["kind"] === "branch" ? "branch" as const : "checkout" as const,
       repo: String(row["repo"]), target: String(row["target"]), expect: String(row["expect"]), taskId: row["task_id"] === null ? null : String(row["task_id"]),
       runId: row["run_id"] === null ? null : Number(row["run_id"]), head: String(row["head"]), reason: String(row["reason"]), actor: String(row["actor"]),
-      completed: Number(row["completed"]) === 1 }))
+      why: row["why"] === null ? null : String(row["why"]), completed: Number(row["completed"]) === 1 }))
     .filter(item => options.only === undefined || options.only.has(item.cleanup));
+  // A pass with a budget carries on after the item the last one ran out on (resumeAt), in the same order.
+  const cursorKey = `${options.repo ?? ""}\u0000${options.only === undefined ? "" : [...options.only].sort((a, b) => a - b).join(",")}`;
+  const cursor = options.budgetMs === undefined ? undefined : resumeAt.get(cursorKey);
+  const from = cursor === undefined ? -1 : listed.findIndex(item => itemOrder(item, cursor) > 0);
+  const items = from <= 0 ? listed : [...listed.slice(from), ...listed.slice(0, from)];
+  const started = performance.now();
   const steps: LandedStep[] = [];
   const touched = new Set<number>();
   const mark = (item: Item, state: "pending" | "done" | "kept", why: string | null) => {
+    // An item that still waits for the same reason is already recorded so: no write (and no wait at SQLite's lock).
+    if (state === "pending" && why === item.why) return;
     store.handle.prepare("UPDATE landed_cleanup_item SET state = ?, why = ?, done_at = ? WHERE id = ? AND state = 'pending'")
       .run(state, why, state === "pending" ? null : now().toISOString(), item.id);
-    touched.add(item.cleanup);
+    // Only an item that left `pending` can finish its teardown (settle).
+    if (state !== "pending") touched.add(item.cleanup);
   };
   const source = (item: Item) => item.actor === LANDED_ACTOR ? "work" as const : "request" as const;
   let settled = 0;
+  let ranOut = false;
+  // Each item runs git and reads the database: the loop gets a turn between items (loop-yield.ts).
+  const slice = loopSlicer();
   for (const item of items) {
     if (options.limit !== undefined && settled >= options.limit) break;
+    if (options.budgetMs !== undefined && performance.now() - started >= options.budgetMs) { ranOut = true; break; }
+    await slice();
+    // Its checks and records are synchronous writes, and removing a checkout or branch is followed by one: taken only
+    // while no other process holds the write lock. A lock held past the wait ends the pass before this item's git runs
+    // (nothing removed, nothing half-recorded); the next pass resumes here (resumeAt).
+    if (!(await writerFree(store, WRITER_WAIT_MS))) { ranOut = true; break; }
+    if (options.budgetMs !== undefined) resumeAt.set(cursorKey, item);
     const step = (outcome: LandedStep["outcome"], why: string | null) => {
       steps.push({ kind: item.kind, repo: item.repo, target: item.target, taskId: item.taskId, outcome, why });
       if (outcome !== "waits") settled++;
@@ -563,8 +591,19 @@ export async function finishLanded(store: Store, pool: WorktreePool, git: Git, r
       action: "branch deleted", outcome: "removed", source: source(item), detail: `${item.target} at ${item.expect.slice(0, 12)}: its work landed (${item.reason})` });
     step(outcome.outcome, outcome.why);
   }
+  if (!ranOut) resumeAt.delete(cursorKey);
   for (const cleanup of touched) store.transact(() => settle(store, cleanup, now().toISOString()));
   return steps;
+}
+
+/** Where a budgeted finishLanded pass stopped (the last item it started), per project and teardown set: the next pass
+ * starts after it. In this process only: a new process starts from the oldest, as before. */
+const resumeAt = new Map<string, Pick<Item, "cleanup" | "kind" | "id">>();
+
+/** finishLanded's order (teardown, checkouts before branches, then id): negative, zero or positive as `a` sorts before,
+ * with or after `b`. */
+function itemOrder(a: Pick<Item, "cleanup" | "kind" | "id">, b: Pick<Item, "cleanup" | "kind" | "id">): number {
+  return a.cleanup - b.cleanup || (a.kind === "branch" ? 1 : 0) - (b.kind === "branch" ? 1 : 0) || a.id - b.id;
 }
 
 async function removeCheckout(store: Store, pool: WorktreePool, git: Git, remotes: RemoteMains, item: Item, now: () => Date): Promise<{ outcome: LandedStep["outcome"]; why: string | null }> {
@@ -646,7 +685,7 @@ async function deleteBranch(store: Store, git: Git, remotes: RemoteMains, item: 
  */
 export async function reconcileLanded(store: Store, pool: WorktreePool, git: Git, remotes: RemoteMains, repo: string, root: string, now: () => Date): Promise<{ completed: string[]; steps: LandedStep[] }> {
   if (!hasLandedBacklog(store, repo)) return { completed: [], steps: [] };
-  const steps = await finishLanded(store, pool, git, remotes, now, { repo, limit: AUTO_ITEMS });
+  const steps = await finishLanded(store, pool, git, remotes, now, { repo, limit: AUTO_ITEMS, budgetMs: LANDED_PASS_MS });
   const { found } = await landedResults(store, git, remotes, repo, root, now(), { limit: AUTO_LOOKS, memo: true });
   const completed: string[] = [];
   const fresh = new Set<number>();

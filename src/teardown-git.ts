@@ -181,8 +181,9 @@ export function refusal(result: ExecResult): string | null {
 const refused = (why: string): ExecResult => ({ code: REFUSED_CODE, stdout: "", stderr: `${REFUSED_PREFIX}${why}\n`, timedOut: false, notFound: false });
 
 /** Refuse nested repositories without asking Git to enter them or evaluate their config.
- * Includes ignored/untracked repositories and bare repositories; never follows symlinks. */
-function nestedRepository(path: string): boolean {
+ * Includes ignored/untracked repositories and bare repositories; never follows symlinks. A checkout can hold thousands
+ * of folders: the walk hands the event loop a turn whenever it has run a slice (loop-yield.ts), the same walk. */
+async function nestedRepository(path: string): Promise<boolean> {
   const pending = [path];
   while (pending.length > 0) {
     const dir = pending.pop()!;
@@ -210,11 +211,11 @@ async function inView(cwd: string, binding: GitBinding, work: (view: GitView, re
   try {
     return await withCheckoutLock(realpathSync(homedir()), key, async () => {
       let view: GitView;
-      try { view = gitView(root, "write", binding, gitFile, undefined, doing); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
+      try { view = await gitViewAsync(root, "write", binding, gitFile, undefined, doing); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
       try {
         const result = await work(view, (result, args) => ({ ...result, stdout: view.restore(result.stdout, args), stderr: view.restore(result.stderr, args) }));
         if (!after) return result;
-        const why = view.settle();
+        const why = await view.settleAsync();
         return why === null ? result : refused(why);
       } finally { view.dispose(); }
     }, lockTimeoutMs);
@@ -265,7 +266,7 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
         if (targetProblem !== null) return targetProblem;
       }
       try {
-        if (existsSync(target) && nestedRepository(target)) return refused("the checkout contains a nested repository");
+        if (existsSync(target) && await nestedRepository(target)) return refused("the checkout contains a nested repository");
       } catch { return refused("the checkout couldn't be inspected for nested repositories"); }
       // ls-files reads index entries only; it cannot run submodule filters. Even an uninitialized
       // gitlink is kept, so worktree remove's internal status can never traverse it.
@@ -490,7 +491,9 @@ export function recordedCommonDir(repo: string): string {
  */
 type GitView = { env: Record<string, string>; restore: (output: string, args: readonly string[]) => string; dispose: () => void; dirs: BoundDirs;
   /** After git ran: its worktree-own writes carried back, and null, or why the run can't stand (an incident). */
-  settle: () => string | null };
+  settle: () => string | null;
+  /** settle, its walk of the repository handing the event loop turns (pinnedAsync). */
+  settleAsync: () => Promise<string | null> };
 /** What git keeps only per worktree and the plane never links: HEAD (git won't take it as a link) and the pointers. */
 /** What the plane links of a worktree's own git folder (git writes them in place through the link: the index and its
  * logs by lockfile, per-worktree refs and logs inside the folders), whether or not they exist yet; a rebase's,
@@ -504,7 +507,7 @@ export function gitIncidentRecord(): string {
 }
 
 /** `doing`: what the plane was doing, in a person's words ("tidying an old checkout"), for an incident's notice. */
-function gitView(checkout: string, kind: "read" | "write", binding: GitBinding = {}, gitFile = "git", limit?: Limit, doing?: string): GitView {
+function gitView(checkout: string, kind: "read" | "write", binding: GitBinding = {}, gitFile = "git", limit?: Limit, doing?: string, pin: "now" | "caller" = "now"): GitView {
   const dirs = boundDirs(checkout, binding);
   const root = ensureGitViewsRoot(realpathSync(homedir()));
   const view = realpathSync(mkdtempSync(join(root, `${kind}-`)));
@@ -603,7 +606,8 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
     writeFileSync(join(admin, "gitdir"), `${join(dirs.checkout, ".git")}\n`, { mode: 0o600 });
     // A main checkout's own info (its sparse-checkout) is the view's frozen one; a linked one's is its own.
     symlinkSync(dirs.linked ? join(dirs.gitdir, "info") : join(view, "info"), join(admin, "info"));
-    if (!pinned(dirs).ok) throw new Error("the checkout's repository has a folder that is a link");
+    // "caller": gitViewAsync walks the repository itself, handing the loop turns, before any git runs.
+    if (pin === "now" && !pinned(dirs).ok) throw new Error(PINNED_REFUSAL);
   } catch (error) { dispose(); throw error; }
   // The folders down to the worktree's own, as they are now: carry-back writes only while each is still the same one.
   let anchor: Anchor;
@@ -617,8 +621,7 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
     const asWorktree = args.includes("worktree");
     return output.split(admin).join(dirs.gitdir).split(`${view}/`).join(`${dirs.common}/`).split(view).join(asWorktree ? mainWorktree : dirs.common);
   };
-  const settle = (): string | null => {
-    const now = pinned(dirs);
+  const settleWith = (now: Pinned): string | null => {
     let bound = false;
     // The same proof as before git ran, of the same folders: re-read past the console's folder gate only where they are
     // the very ones this view was made from (vouched), so a gate whose answer went stale mid-run is never read as a swap.
@@ -646,7 +649,20 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
     }
     return null;
   };
-  return { env: { GIT_DIR: admin, GIT_COMMON_DIR: view, GIT_WORK_TREE: dirs.checkout }, restore, dispose, dirs, settle };
+  return { env: { GIT_DIR: admin, GIT_COMMON_DIR: view, GIT_WORK_TREE: dirs.checkout }, restore, dispose, dirs,
+    settle: () => settleWith(pinned(dirs)), settleAsync: async () => settleWith(await pinnedAsync(dirs)) };
+}
+
+const PINNED_REFUSAL = "the checkout's repository has a folder that is a link";
+
+/** gitView for the plane's async callers: the same view and the same proof that no path git may write through is a
+ * link, the proof's walk handing the event loop turns (pinnedAsync) instead of holding it for the whole walk. */
+async function gitViewAsync(checkout: string, kind: "read" | "write", binding: GitBinding = {}, gitFile = "git", limit?: Limit, doing?: string): Promise<GitView> {
+  const view = gitView(checkout, kind, binding, gitFile, limit, doing, "caller");
+  let proof: Pinned;
+  try { proof = await pinnedAsync(view.dirs); } catch (error) { view.dispose(); throw error; }
+  if (!proof.ok) { view.dispose(); throw new Error(PINNED_REFUSAL); }
+  return view;
 }
 
 /** A worktree's own state files git may write (git's per-worktree names: HEAD and the pseudo-refs and messages of a
@@ -672,7 +688,23 @@ const WORKTREE_STATE_DIRS = ["sequencer", "rebase-merge", "rebase-apply"];
  * can still swap one of these for a link and have git write through it mid-command. That window is an accepted
  * residual: git takes paths, not handles. Seen after the run, it is an incident (git-incident.ts).
  */
-function pinned(dirs: BoundDirs): { ok: boolean; swapped: GitIncident["swapped"] } {
+type Pinned = { ok: boolean; swapped: GitIncident["swapped"] };
+function pinned(dirs: BoundDirs): Pinned {
+  const walk = pinnedWalk(dirs);
+  for (;;) { const step = walk.next(); if (step.done === true) return step.value; }
+}
+
+/** pinned, handing the event loop a turn whenever the walk has run a slice (loop-yield.ts): a repository with hundreds
+ * of checkouts has thousands of entries to look at, and every project the worker watches shares its loop. The same
+ * walk, entry for entry; only the plane's own async callers (inView, checkoutGit) use it, under their checkout lock. */
+async function pinnedAsync(dirs: BoundDirs): Promise<Pinned> {
+  // The proof runs to the end without a turn: a turn between looking at a folder and listing it would let it become a
+  // link in between (a stale lstat). The loop gets its turns between git commands instead (their callers' slicers).
+  return pinned(dirs);
+}
+
+/** pinned's walk, one entry a step (it yields after each look), so the sync and async drivers above share it exactly. */
+function* pinnedWalk(dirs: BoundDirs): Generator<void, Pinned, void> {
   const swapped: GitIncident["swapped"] = [];
   const seen = new Set<string>();
   let budget = 400_000;
@@ -681,12 +713,13 @@ function pinned(dirs: BoundDirs): { ok: boolean; swapped: GitIncident["swapped"]
   /** `deep`: every entry all the way down, each file held to one hard link. `shallow`: the folder's own entries
    * checked for links only. `store`: an object store (objects/: its fan-out folders shallow, `info` and `pack` deep
    * without the hard-link test). A link, or a folder that can't be listed, is swapped. */
-  const check = (path: string, mode: "deep" | "shallow" | "store" | "deep-unlinked"): void => {
+  function* check(path: string, mode: "deep" | "shallow" | "store" | "deep-unlinked"): Generator<void, void, void> {
     if (seen.has(path)) return;
     if (budget-- <= 0) return;
     seen.add(path);
     let held: import("node:fs").Stats;
     try { held = lstatSync(path); } catch { return; }
+    yield;
     if (held.isSymbolicLink()) {
       let real: string | null = null;
       try { real = realpathSync(path); } catch { real = null; }
@@ -703,22 +736,29 @@ function pinned(dirs: BoundDirs): { ok: boolean; swapped: GitIncident["swapped"]
     try { entries = readdirSync(path); } catch { swapped.push({ path, leadsTo: null }); return; }
     for (const name of entries) {
       const child = join(path, name);
-      if (mode === "shallow") { try { if (lstatSync(child).isSymbolicLink()) check(child, "shallow"); } catch { /* gone */ } continue; }
-      if (mode === "store") { check(child, name === "info" || name === "pack" ? "deep-unlinked" : "shallow"); continue; }
+      if (mode === "shallow") {
+        let link = false;
+        try { link = lstatSync(child).isSymbolicLink(); } catch { /* gone */ }
+        if (link) yield* check(child, "shallow");
+        continue;
+      }
+      if (mode === "store") { yield* check(child, name === "info" || name === "pack" ? "deep-unlinked" : "shallow"); continue; }
       // The object store exemption by exact place, never by name (stores, enumerated before the walk).
-      check(child, stores.has(child) ? "store" : mode);
+      yield* check(child, stores.has(child) ? "store" : mode);
     }
-  };
+  }
   // The common folder's every name git may write, all the way down (refs, logs, reftable, packed-refs, worktrees with
   // each worktree's own folder, rr-cache, modules, the rest of COMMON_NAMES), and the worktree's own state.
-  for (const name of COMMON_NAMES) if (name !== "objects") check(join(dirs.common, name), "deep");
-  for (const name of ["HEAD", "index"]) check(join(dirs.common, name), "deep");
-  for (const name of [...WORKTREE_STATE, ...WORKTREE_STATE_DIRS, "index", "refs", "logs", "reftable"]) check(join(dirs.gitdir, name), "deep");
-  try { for (const name of readdirSync(dirs.gitdir)) if (name.startsWith("sharedindex.")) check(join(dirs.gitdir, name), "deep"); } catch { swapped.push({ path: dirs.gitdir, leadsTo: null }); }
+  for (const name of COMMON_NAMES) if (name !== "objects") yield* check(join(dirs.common, name), "deep");
+  for (const name of ["HEAD", "index"]) yield* check(join(dirs.common, name), "deep");
+  for (const name of [...WORKTREE_STATE, ...WORKTREE_STATE_DIRS, "index", "refs", "logs", "reftable"]) yield* check(join(dirs.gitdir, name), "deep");
+  let shared: string[] | null = null;
+  try { shared = readdirSync(dirs.gitdir).filter(name => name.startsWith("sharedindex.")); } catch { swapped.push({ path: dirs.gitdir, leadsTo: null }); }
+  for (const name of shared ?? []) yield* check(join(dirs.gitdir, name), "deep");
   // The object store: the folder and its fan-out folders for links (not each loose object: a big repository has very
   // many, and `clone --local` hard-links them legitimately; git writes a new object to a fresh temporary file linked
   // into place, never through an existing one), `info` and `pack` all the way down.
-  for (const store of stores) check(store, "store");
+  for (const store of stores) yield* check(store, "store");
   if (budget <= 0) swapped.push({ path: dirs.common, leadsTo: null });
   // A path that is no longer its own real path (a folder on the way swapped) counts too.
   for (const path of [dirs.common, dirs.gitdir]) { try { if (realpathSync(path) !== path) swapped.push({ path, leadsTo: realpathSync(path) }); } catch { swapped.push({ path, leadsTo: null }); } }
@@ -948,7 +988,7 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
     const once = async (): Promise<ExecResult> => {
     const gitCmd = inner === run ? resolvedGit : "git";
     let view: GitView;
-    try { view = gitView(cwd, mode === "read" ? "read" : "write", binding, resolvedGit, undefined, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
+    try { view = await gitViewAsync(cwd, mode === "read" ? "read" : "write", binding, resolvedGit, undefined, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
     try {
       const viewed = { ...options, env: { ...options?.env, ...view.env } };
       // The checkout's own config may name no command. Read with this runner's own bounds (internalOptions).
@@ -968,7 +1008,7 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
       if (command >= 0 && !safeArgs.includes("--ignore-submodules=all")) safeArgs.splice(command + 1, 0, "--ignore-submodules=all");
       const flags = mode === "read" ? readFlags(gitCmd) : WRITE_VIEW_FLAGS;
       const ran = await inner(gitCmd, [...TEARDOWN_FLAGS, ...flags, "-c", "diff.ignoreSubmodules=all", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...carried, ...safeArgs], { ...options, env });
-      const why = view.settle();
+      const why = await view.settleAsync();
       if (why !== null) return refused(why);
       return { ...ran, stdout: view.restore(ran.stdout, args), stderr: view.restore(ran.stderr, args) };
     } finally { view.dispose(); }

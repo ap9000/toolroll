@@ -51,6 +51,7 @@ import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
 import { startCommitFor, type StartCommit } from "./fresh-start.js";
 import { startLoopLag, type LoopLag } from "./loop-lag.js";
+import { awaitWriter, writerFree, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
@@ -7291,7 +7292,10 @@ async function runWatchLoop(args: {
       const maintenanceContext: Context = { ...quietContext, ...(runFor === null ? { sweepOwner } : {}), write: line => maintenanceLines.push(line) };
       if (runFor !== null) delete maintenanceContext.sweepOwner;
       // Recovery, close-out and worktree adoption precede any claim; only they decide whether new work may start.
-      const gated = await loopLag.during("reconcile:gate", () => reconcileGatePart(passFlags(), maintenanceContext));
+      // Their writes are synchronous: begun once no other process holds the write lock, or this round is let go as busy
+      // (retried in seconds) instead of waiting it out with the whole worker stopped (loop-yield.ts).
+      await awaitWriter(store);
+      const gated = await loopLag.during("reconcile:gate", () => reconcileGatePart(passFlags(), maintenanceContext, awaitWriter));
       if (!gated.ok) throw new Error(maintenanceLines.join(" "));
       if (reconciliationFailure !== null) progress("watch: reconciliation recovered — new work may resume");
       const recovered = !reconciliationReady;
@@ -7302,7 +7306,7 @@ async function runWatchLoop(args: {
       // The rest (landed work and its remote fetch, cleanup, retention) runs while the lanes build; it never gates a
       // claim, so its failure is said and never pauses new work.
       try {
-        await reconcileAfterPart(gated.gate, maintenanceContext, loopLag.during, stopping);
+        await reconcileAfterPart(gated.gate, maintenanceContext, loopLag.during, stopping, awaitWriter);
         if (afterFailure !== null) progress("watch: reconciliation cleanup recovered");
         afterFailure = null;
       } catch (error) {
@@ -7409,6 +7413,8 @@ async function runWatchLoop(args: {
     retryAfter: (error, failuresInARow) => busyRetryAfter(busyFailure(error), failuresInARow),
     run: async () => {
       if (paused()) return;
+      // Its writes are synchronous: begun once no other process holds the write lock, or this beat goes as busy.
+      await awaitWriter(store);
       store.expireOverdueDecisions(context.clock());
       const auth = authenticate(store, runner, token);
       if (auth.ok) {
@@ -7442,6 +7448,7 @@ async function runWatchLoop(args: {
     retryAfter: (error, failuresInARow) => busyRetryAfter(busyFailure(error), failuresInARow),
     run: async () => {
       if (paused()) return;
+      await awaitWriter(store);
       // Built work goes out in the same window it was built: the pass is one
       // SELECT when nothing is owed, and each phase is durable if we crash.
       // Except under a stop (audit IV-1): once the signal lands, nothing
@@ -7572,6 +7579,8 @@ async function runWatchLoop(args: {
           laneLines.length = 0;
           let code: number = EXIT.failed;
           try {
+            // A claim's writes are synchronous: taken once no other process holds the write lock, or this turn goes as busy.
+            await awaitWriter(store);
             code = await loopLag.during("launch", () => tickCommand(passFlags({ "builds-only": "1" }), laneContext));
           } catch (error) {
             laneLines.push(JSON.stringify({ dispatched: [{ id: "?", outcome: "failed", reason: "lane", detail: describe(error) }] }));
@@ -7636,7 +7645,16 @@ async function runWatchLoop(args: {
       // The housekeeping pass runs whenever the loop spins — and the loop only
       // spins when the sequence moved or a timer came due, so this IS the schedule.
       let tickBroke = false;
-      {
+      // Housekeeping (and the ledger seal after it) writes synchronously: it runs once no other process holds the write
+      // lock (loop-yield.ts). Still held after WRITER_WAIT_MS: this pass is let go as broken (no re-spin), and the next
+      // look tries again, instead of waiting it out statement by statement with every project stopped behind it.
+      const writable = await writerFree(store, WRITER_WAIT_MS);
+      if (!writable) {
+        lastTick = now;
+        brokeCount++;
+        tickBroke = true;
+        progress(`watch: pass ${ticks + 1} — ${new WriterBusy().message}`);
+      } else {
         lastTick = now;
         quiet.length = 0;
         const code = await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext));
@@ -7653,7 +7671,7 @@ async function runWatchLoop(args: {
       }
 
       // v103: seal whatever the ledger gained since the last pass into its chain (a no-op when nothing did).
-      try { store.sealLedger(); } catch (error) { progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
+      if (writable) try { store.sealLedger(); } catch (error) { progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
 
       // Web push and outgoing webhooks ride the service's own delivery beat (joinServiceBeats, live-wakeups.md):
       // every 5 s, and at once when the wake moves with new rows, never behind a build on this path.
@@ -17442,6 +17460,9 @@ const LEFTOVER_SWEEP_LIMIT = 8;
 async function reconcileGatePart(
   flags: Map<string, string | true>,
   context: Context,
+  /** The watch's: wait for the write lock without holding the loop, or let the round go as busy (loop-yield.ts
+   * awaitWriter). A one-shot reconcile keeps its statements' own wait. */
+  writable: (store: Store) => Promise<void> = async () => {},
 ): Promise<{ ok: true; gate: ReconcileGate } | { ok: false; code: number }> {
   const { store, write, json, clock } = context;
   const demoFence = refuseDemo(context, "reconcile");
@@ -17453,6 +17474,7 @@ async function reconcileGatePart(
   // A run that ended, whatever its outcome, leaves nothing running: what is still in its process groups is stopped
   // (SIGTERM, then SIGKILL after 10 s) and the ledger names it. Never the live service.
   const closedRuns = await closeOutRuns(store, clock, { repo });
+  await writable(store);
   // A finished run's processes that have since gone get their exits recorded,
   // so its task stops waiting on a person by itself.
   store.recordFinishedRunExits(clock());
@@ -17465,6 +17487,7 @@ async function reconcileGatePart(
   // What no record proves stopped, Toolroll proves itself from this computer's processes (stop-proof.ts): nobody is
   // asked to confirm a build stopped, so a release waiting on its check moves on by itself.
   await proveFinishedRunsStopped(store, clock);
+  await writable(store);
   store.settleQuiescentStops(clock());
   // A model pick kept for when its run ended (or stopped) applies now, as the person who picked it (local-owner-acts.ts).
   applyPendingAgentChanges(store, clock());
@@ -17553,7 +17576,11 @@ async function reconcileGatePart(
  * watch never waits out a whole pass to let go of its project. */
 class AfterPartStopped extends Error {}
 
-async function reconcileAfterPart(gate: ReconcileGate, context: Context, during: LoopLag["during"] = (_label, fn) => fn(), stopping: () => boolean = () => false) {
+/** Slimming starts no new checkout after this long in one pass; the rest are the next pass's (slimKeptCheckouts). */
+const SLIM_PASS_MS = 60_000;
+
+async function reconcileAfterPart(gate: ReconcileGate, context: Context, during: LoopLag["during"] = (_label, fn) => fn(), stopping: () => boolean = () => false,
+  writable: (store: Store) => Promise<void> = async () => {}) {
   // Every step looks first: a stopping watch ends the pass here instead of finishing it (only the watch passes `stopping`).
   const step: LoopLag["during"] = (label, fn) => {
     if (stopping()) throw new AfterPartStopped("the watch is stopping");
@@ -17562,10 +17589,13 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   const go = (): void => { if (stopping()) throw new AfterPartStopped("the watch is stopping"); };
   const { store, clock } = context;
   const { repo, worktrees } = gate;
+  // Before each stretch of synchronous writes: the write lock free, or the rest of the pass is the next one's (WriterBusy).
+  const ready = async (): Promise<void> => { go(); await writable(store); };
 
   // External trackers sync at reconcile cadence — the daemon inherits it
   // (watch runs reconcile periodically), and a FAILED pass is reported,
   // never swallowed: stale mirrors refuse dispatch on their own clock.
+  await ready();
   await step("reconcile:sync", async () => {
     const syncReports = [];
     for (const dispatchGrant of store.listGrants().filter(one => one.dispatch === true && one.remoteRepo != null && one.repo === repo)) {
@@ -17603,12 +17633,12 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   // Completion trusts only the recorded remote's main, fetched by this process into the project's own private folder
   // (kept between passes, checked before each use).
   const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
-  try { landed = await step("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
+  try { await ready(); landed = await step("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
   const landedGone = landed.steps.filter(one => one.outcome === "removed");
 
   // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
   // notices main has fixed are put away, at most a bounded number a pass, each with its reason in the ledger.
-  go();
+  await ready();
   let tidied: TidyItem[] = [];
   try { tidied = runTidy(store, clock(), releaseFactsFor(context.databaseFile), TIDY_PASS_LIMIT, { principal: "operator", repos: [repo], includeUnplaced: false }); } catch { /* the next pass tries again */ }
 
@@ -17627,13 +17657,15 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   // Checkout cleanup (Settings → Storage): finished work's clean checkouts go as the setting says (by default when
   // the task is complete or cancelled); their branches stay. Each removal is in the ledger.
   // Completing or cancelling a task stops anything still running from its checkout first.
+  await ready();
   const { closedCheckouts, pruned } = await step("reconcile:cleanup", async () => {
     const closedCheckouts = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
     const pruned = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
     return { closedCheckouts, pruned };
   });
   // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
-  const slimmed = await step("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo }));
+  await ready();
+  const slimmed = await step("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo, budgetMs: SLIM_PASS_MS }));
 
   // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
   let retention: RetentionSweep | null = null;
