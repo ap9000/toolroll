@@ -199,13 +199,14 @@ export function readActiveUpdateJournal(stateDir: string): RuntimeUpdateJournalR
 }
 
 /**
- * Activation gate (feedback 191): while an active update journal has `activation: true`, the newly started worker
- * adopts live run hosts and writes its heartbeat, but claims no new work. Cleared by the updater on commit;
+ * Activation gate (feedback 191): while an active update journal has `activation: true` — or is rolling back before
+ * the database backup is restored — the newly started worker adopts live run hosts and writes its heartbeat, but
+ * claims no new work and defers settlement. Cleared by the updater on commit or once the backup is back in place;
  * ignored when no update is in progress.
  */
 export function updateActivationGated(stateDir: string): boolean {
   const active = readActiveUpdateJournal(stateDir);
-  return active !== null && active.activation === true;
+  return active !== null && (active.activation === true || (active.phase === "rolling-back" && active.restoredDatabase !== true));
 }
 
 /**

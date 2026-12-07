@@ -4084,9 +4084,10 @@ async function readBrief() {
   const sessionId = "sess-" + taskId;
   const doneMatch = brief.match(/STANDING-ORDERS-DONE-[a-f0-9]+\\.json/);
   const doneFile = doneMatch ? doneMatch[0] : null;
+  const role = doneFile ? "builder" : "reviewer";
   const srcFile = path.join(process.cwd(), "src", name + ".js");
   const testFile = path.join(process.cwd(), "test", name + ".test.js");
-  record({ at: new Date().toISOString(), phase: "start", taskId, pid: process.pid, cwd: process.cwd() });
+  record({ at: new Date().toISOString(), phase: "start", role, taskId, pid: process.pid, cwd: process.cwd() });
 
   process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: sessionId, model: "claude-sonnet-4-6" }) + "\\n");
   fs.mkdirSync(path.dirname(srcFile), { recursive: true });
@@ -4105,7 +4106,7 @@ async function readBrief() {
       fs.writeFileSync(path.join(process.cwd(), tmp), JSON.stringify({ version: 2, status: "completed", conclusion: "Finished " + name + " in adopted process pid " + process.pid }));
       fs.renameSync(path.join(process.cwd(), tmp), path.join(process.cwd(), doneFile));
     }
-    record({ at: new Date().toISOString(), phase: "finish", taskId, pid: process.pid });
+    record({ at: new Date().toISOString(), phase: "finish", role, taskId, pid: process.pid });
     process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: sessionId, result: "Done", total_cost_usd: 0.01 }) + "\\n");
     process.exit(0);
   }, 50);
@@ -4403,7 +4404,7 @@ async function readBrief() {
     }
     const beforeAgentPids = new Map();
     for (const ev of readClaudeEvents()) {
-      if (ev.phase === "start") beforeAgentPids.set(ev.taskId, ev.pid);
+      if (ev.phase === "start" && ev.role === "builder") beforeAgentPids.set(ev.taskId, ev.pid);
     }
     if (beforeAgentPids.size !== 2) throw new Error(`Expected 2 started agent PIDs before update, got ${JSON.stringify([...beforeAgentPids])}`);
 
@@ -4478,7 +4479,7 @@ async function readBrief() {
     for (const s of strikes) if (Number(s.strikes) !== 0) throw new Error(`${s.external_id} took ${s.strikes} strike(s)`);
     const builtRuns = queryScratch("SELECT tr.external_id AS task_id, r.id, r.outcome, r.committed FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome = 'built' ORDER BY tr.external_id");
     if (builtRuns.length !== 2) throw new Error(`Expected 2 built adopted runs, got ${JSON.stringify(builtRuns)}`);
-    const finishEvents = readClaudeEvents().filter(ev => ev.phase === "finish");
+    const finishEvents = readClaudeEvents().filter(ev => ev.phase === "finish" && ev.role === "builder");
     for (const r of builtRuns) {
       const before = beforeHostPids.get(String(r.task_id));
       if (Number(r.id) !== before.runId) throw new Error(`${r.task_id} finished as run #${r.id}, expected adopted run #${before.runId}`);
@@ -4513,7 +4514,7 @@ async function readBrief() {
       trackHost(rec);
       rbHosts.set(String(r.task_id), { runId: Number(r.id), hostPid: rec.pid, hostDir: rec.hostDir });
     }
-    const rbAgents = new Map(readClaudeEvents().filter(ev => ev.phase === "start" && /gamma|delta/.test(ev.taskId)).map(ev => [ev.taskId, ev.pid]));
+    const rbAgents = new Map(readClaudeEvents().filter(ev => ev.phase === "start" && ev.role === "builder" && /gamma|delta/.test(ev.taskId)).map(ev => [ev.taskId, ev.pid]));
     if (rbAgents.size !== 2) throw new Error(`Expected gamma and delta agents started, got ${JSON.stringify([...rbAgents])}`);
     let gatedFinishAt = 0;
     failHealthFor = VERSION_C;
@@ -4555,8 +4556,13 @@ async function readBrief() {
     for (const s of queryScratch("SELECT external_id, strikes FROM task_ref WHERE external_id IN ('build-gamma','build-delta')")) if (Number(s.strikes) !== 0) throw new Error(`${s.external_id} took ${s.strikes} strike(s) across the rollback`);
     const rbRuns = queryScratch("SELECT tr.external_id AS task_id, r.id FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome = 'built' AND tr.external_id IN ('build-gamma','build-delta') ORDER BY tr.external_id");
     if (rbRuns.length !== 2 || rbRuns.some(r => Number(r.id) !== rbHosts.get(String(r.task_id)).runId)) throw new Error(`Expected gamma and delta built as their original runs, got ${JSON.stringify(rbRuns)}`);
-    for (const ev of readClaudeEvents().filter(one => one.phase === "finish" && /gamma|delta/.test(one.taskId))) {
-      if (ev.pid !== rbAgents.get(ev.taskId)) throw new Error(`${ev.taskId} finished in pid ${ev.pid}, expected its original pid ${rbAgents.get(ev.taskId)}`);
+    const rbFinishes = readClaudeEvents().filter(one => one.phase === "finish" && one.role === "builder" && /gamma|delta/.test(one.taskId));
+    for (const r of rbRuns) {
+      const taskId = String(r.task_id);
+      const matches = rbFinishes.filter(one => one.taskId === taskId);
+      if (matches.length !== 1 || matches[0].pid !== rbAgents.get(taskId)) {
+        throw new Error(`${taskId} finished in builder pid(s) ${JSON.stringify(matches.map(one => one.pid))}, expected its original pid ${rbAgents.get(taskId)}`);
+      }
     }
     if (parity.mismatches.length > 0) throw new Error(`toolroll update --status --json and ${apiSource} disagreed in the rollback sub-case: ${JSON.stringify(parity.mismatches.slice(0, 3))}`);
 

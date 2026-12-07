@@ -17195,13 +17195,22 @@ async function adoptStartupRunsForRepo(
 
     // status === "alive" || status === "exited"
     const adoptCtx = readRunAdoptionContext(inspected.record.hostDir);
-    rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock());
     if (inspected.status === "alive") carried.adopted += 1;
     else carried.closedOut += 1;
     args.progress(`watch: ${inspected.status === "alive" ? "adopted live" : "closing out exited"} ${row.role} run #${runId} (host pid ${inspected.record.pid})`);
 
     const adopt = { record: inspected.record, context: adoptCtx };
     const settleTask = (async () => {
+      // Behind an update's activation gate nothing is settled: closing a run out consumes its handoff and commits its
+      // work, which a rollback's restored database could never see. The host keeps its events and exit record, so the
+      // version that ends up active (this one once the update commits, or the restored one) settles it from them.
+      // The claim is taken only then too, so a gated worker that is stopped for a rollback holds nothing to hand back.
+      while (updateActivationGated(args.stateDir)) {
+        if (args.shouldStop() || args.shouldHandoff()) return;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      if (args.shouldStop() || args.shouldHandoff()) return;
+      if (!rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock())) return;
       try {
         if (row.role === "builder" && row.worktree !== null && row.branch !== null) {
           const ref = store.lookupRef(row.task_id);

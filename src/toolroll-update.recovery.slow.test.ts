@@ -818,11 +818,26 @@ test("c7-rollback: a run that finished behind the activation gate keeps its reco
   try {
     const w = twoGatedBuilds(f, probe);
     let gatedDuringRestart = false;
+    let gatedDuringRollbackStop = false;
+    let activationDuringRollbackStop: boolean | undefined;
+    let gatedDuringRestoredRestart = true;
     const outcome = await f.start({
       hostProbe: probe,
-      restartService: async () => {
-        f.calls.push("restart");
-        if (f.calls.filter(c => c === "restart").length > 1) return;
+      stopService: async unit => {
+        if (f.calls.filter(c => c === "stop").length >= 1) {
+          // Stopping the failed version during rollback: the activation gate MUST stay up until it exits and the
+          // database backup is back, or the dying worker wakes up, settles exited runs, and deletes run-host records.
+          gatedDuringRollbackStop = updateActivationGated(f.stateDir);
+          activationDuringRollbackStop = readRuntimeUpdate(f.stateDir)?.activation;
+        }
+        await f.system.stopService(unit);
+      },
+      restartService: async unit => {
+        await f.system.restartService(unit);
+        if (f.calls.filter(c => c === "restart").length > 1) {
+          gatedDuringRestoredRestart = updateActivationGated(f.stateDir);
+          return;
+        }
         // The new worker, behind the gate, sees build A finish and closes it out in the new database.
         gatedDuringRestart = updateActivationGated(f.stateDir);
         writeFileSync(w.sentinel, "go");
@@ -832,6 +847,9 @@ test("c7-rollback: a run that finished behind the activation gate keeps its reco
       healthy: async j => j.phase === "rolling-back",
     }, "now");
     expect(gatedDuringRestart).toBe(true);
+    expect(gatedDuringRollbackStop).toBe(true);
+    expect(activationDuringRollbackStop).toBe(true);
+    expect(gatedDuringRestoredRestart).toBe(false);
     expect(outcome.phase).toBe("restored");
     // The snapshot came back: build A is open again, and its record still points at its exit record.
     const d = f.db(); try { expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(w.runA)!["outcome"]).toBeNull(); } finally { d.close(); }

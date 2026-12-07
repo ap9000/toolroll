@@ -1034,7 +1034,9 @@ async function restore(j: RuntimeUpdateJournal, system: UpdateSystem, finish: Fi
   const noun = j.kind === "update" ? "update" : "rollback";
   try {
     const oldAdopts = distSupportsAdopt(j.from.dist);
-    j.activation = false;
+    // Keep the failed version behind the activation gate until it has stopped and the database backup is restored;
+    // lifting the gate earlier lets the dying worker settle runs, delete run-host records, or claim new work.
+    if (!j.restoredDatabase) j.activation = true;
     j.handoff = oldAdopts;
     save(j, "rolling-back", `${why} Restoring ${j.from.version} and the database backup.`, system.now());
     system.checkpoint?.("rolling-back");
