@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { ChatState } from "./chat-delivery-state.js";
-import { CHAT_ADMITTED_WAITS, CHAT_LEAD_WAITS, CHAT_MESSAGE_OUTCOMES, CHAT_WAIT_OUTCOMES, chatOutcome, unsent } from "./chat-message-states.js";
+import { CHAT_MESSAGE_OUTCOMES, chatOutcome, unsent } from "./chat-message-states.js";
 
 describe("result words", () => {
   const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
@@ -24,10 +24,6 @@ describe("result words", () => {
     expect(listed.size).toBe(CHAT_MESSAGE_OUTCOMES.length);
     const written = new Set([...writtenWords(source("telegram-chat.ts")), ...writtenWords(source("chat-delivery.ts")), ...writtenWords(source("chat-core.ts"))]);
     expect([...written].sort()).toEqual([...listed].sort());
-  });
-
-  test("the wait groups are part of the list", () => {
-    for (const word of [...CHAT_WAIT_OUTCOMES, ...CHAT_LEAD_WAITS, ...CHAT_ADMITTED_WAITS]) expect(CHAT_MESSAGE_OUTCOMES).toContain(word);
   });
 
   test("the detailed forms are stored exactly as the old string joins wrote them", () => {

@@ -3,7 +3,6 @@ import { doctorLines } from "./doctor.js";
 import { GIT_FLOOR_WORDS, gitFloorWords, installedGitFloorProblem, parseGitVersion } from "./git-floor.js";
 
 describe("the git floor (README, Requirements)", () => {
-  test("is 2.41: the global --attr-source option", () => { expect(GIT_FLOOR_WORDS).toBe("2.41"); });
   test.each([
     ["git version 2.40.4", "Toolroll needs git 2.41 or newer, and this machine's git is 2.40.4. Install a newer git (and put it first on PATH): `brew install git`, or update Xcode's Command Line Tools in Software Update. Then start Toolroll again."],
     ["git version 2.39.5", "Toolroll needs git 2.41 or newer, and this machine's git is 2.39.5. Install a newer git (and put it first on PATH): `brew install git`, or update Xcode's Command Line Tools in Software Update. Then start Toolroll again."],

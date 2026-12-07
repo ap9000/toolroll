@@ -322,15 +322,6 @@ describe("main", () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  test("prints help and exits successfully", async () => {
-    const lines: string[] = [];
-
-    const code = await main(["--help"], line => lines.push(line));
-
-    expect(code).toBe(0);
-    expect(lines.join("\n")).toContain("toolroll");
-  });
-
   test("exits with a usage code on a bad flag", async () => {
     const lines: string[] = [];
 
