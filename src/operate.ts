@@ -350,7 +350,7 @@ import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAcco
 import { propose, approve, addApprover, authenticateAccount, authenticateApprover as passwordApprover, approvalOf, hashToken as hashApproverToken, type ExecutionProfile, modeFilingCoverage, acceptanceLinesToInput, parseAcceptanceCriteria, splitAcceptanceRubric, rubricIsPlaceholder, isCommitSha, credentialProof, rememberedLogin, personApprovalOf } from "./scope.js";
 import { CHAT_APPROVE_ALL, presetTerms, modeTermsJson, modeDigestOf, modeTermsFromJson, modeWords, MODE_MAX_DAYS, type ModeName } from "./modes.js";
 import { WorktreePool, type BaseStanding } from "./worktree.js";
-import { clearLaunchFailures, launchStreakOf, launchVerdictWords, noteLaunchFailure } from "./launch-failures.js";
+import { clearLaunchFailures, failLaunch, launchVerdictWords } from "./launch-failures.js";
 import { baseStandingWords, freshBaseFor, taskBaseOf } from "./task-base.js";
 import { requestTaskStop, resumeTaskStop, taskControlOf } from "./task-control.js";
 import { worktreeAdoptionNotice } from "./worktree-notices.js";
@@ -2866,12 +2866,14 @@ async function tickCommand(
       : store.listReady(clock(), runner);
   const considered = ready.length;
   const dispatched: TickOutcome[] = [];
-  // Launch failures never loop (launch-failures.ts): a launch that failed is noted against its task, with its words;
-  // the same failure again backs the task off, and after a few it waits on a person, once. The words go to the log.
-  const launchFailed = (taskRef: number, taskId: string, reason: string, message: string, setAside?: string): string => {
+  // Launch failures never loop (launch-failures.ts): a launch that failed is noted against its task, with its words,
+  // in the same transaction that hands its claim back (so no other builder takes it in between); the same kind of
+  // failure again backs the task off, and after a few it waits on a person, once. The words go to the log.
+  const launchFailed = (taskRef: number, taskId: string, reason: string, message: string, lease: string): string => {
     const at = clock();
-    return `${message}${launchVerdictWords(noteLaunchFailure(store, { taskRef, taskId, reason, message, setAside: setAside ?? null }, at), at)}`;
+    return `${message}${launchVerdictWords(failLaunch(store, { taskRef, taskId, reason, message, lease }, () => release(store, lease, at), at), at)}`;
   };
+
   // Every walk settled before anything dispatches: a crash anywhere leaves a state this pass closes the same way.
   reconcileWalks(store, clock());
   // The stale-scan (dispatch v3, finding 20): mirrors the courtesy filter
@@ -3323,12 +3325,9 @@ async function tickCommand(
         reclaim: { evidenceRoot: context.evidenceRoot },
         // Each plan starts from current main unless it revises earlier work, which keeps that work's head.
         ...freshBaseFor(store, id, planBranch, planStart ?? base),
-        // A plan checkout git can't read is set aside and made fresh once per run of failures (launch-failures.ts).
-        recover: launchStreakOf(store, ref.id) === null,
       });
       if (!planLeased.ok) {
-        release(store, lease, clock());
-        dispatched.push({ id, outcome: "failed", reason: planLeased.reason, detail: launchFailed(ref.id, id, planLeased.reason, planLeased.message, planLeased.setAside) });
+        dispatched.push({ id, outcome: "failed", reason: planLeased.reason, detail: launchFailed(ref.id, id, planLeased.reason, planLeased.message, lease) });
         broke++;
         continue;
       }
@@ -3547,8 +3546,7 @@ async function tickCommand(
         base: scoutStart,
       });
       if (!scoutLeased.ok) {
-        release(store, lease, clock());
-        dispatched.push({ id, outcome: "failed", reason: scoutLeased.reason, detail: launchFailed(ref.id, id, scoutLeased.reason, scoutLeased.message) });
+        dispatched.push({ id, outcome: "failed", reason: scoutLeased.reason, detail: launchFailed(ref.id, id, scoutLeased.reason, scoutLeased.message, lease) });
         broke++;
         continue;
       }
@@ -3747,9 +3745,6 @@ async function tickCommand(
       ...(exists.code === 0 ? {} : { base: buildBase }),
       reclaim: { evidenceRoot: context.evidenceRoot },
       ...(exists.code === 0 ? freshBaseFor(store, id, branch, buildFreshBase) : {}),
-      // A checkout git can't read or reset is set aside (moved whole, nothing deleted) and made fresh from its branch,
-      // once per run of failures: a person's Try again allows one more (launch-failures.ts).
-      recover: launchStreakOf(store, ref.id) === null,
     });
     // A revision made at Toolroll's merge of main: recorded (from the merge commit to main's) only once the new branch is
     // proved to stand at exactly that commit, before its attempt opens, so the family's whole change runs from main's
@@ -3762,8 +3757,7 @@ async function tickCommand(
         // Made at the merge, but not proved there: no attempt opens on an unrecorded base. The next pass finds the branch
         // and records the move from the merge it stands at (above), or builds on whatever it is.
         await worktrees.release(leased.worktree.path, clock());
-        release(store, lease, clock());
-        dispatched.push({ id, outcome: "failed", reason: "git", detail: launchFailed(ref.id, id, "git", "Toolroll couldn't confirm the new branch stands at its merge of main") });
+        dispatched.push({ id, outcome: "failed", reason: "git", detail: launchFailed(ref.id, id, "git", "Toolroll couldn't confirm the new branch stands at its merge of main", lease) });
         broke++;
         continue;
       } else caughtUp = { ...caughtUp, result: { kind: "unavailable" } };
@@ -3771,13 +3765,10 @@ async function tickCommand(
     if (!leased.ok) {
       // The task is fine; this machine's pool is not. Hand the claim back so
       // a healthier pass can take it, and let the exit code say we broke.
-      release(store, lease, clock());
-      dispatched.push({ id, outcome: "failed", reason: leased.reason, detail: launchFailed(ref.id, id, leased.reason, leased.message, leased.setAside) });
+      dispatched.push({ id, outcome: "failed", reason: leased.reason, detail: launchFailed(ref.id, id, leased.reason, leased.message, lease) });
       broke++;
       continue;
     }
-    // Said once, where the service log keeps it (stdout is the pass's own envelope).
-    if (leased.setAside !== undefined) process.stderr.write(`${id}: its checkout couldn't be read, so it was set aside at ${leased.setAside} and a fresh one made from ${branch}\n`);
 
     // The record opens before the money is spent, so a crash mid-agent leaves
     // a row with no outcome — an attempt that vanished, visible by morning.
@@ -3989,7 +3980,8 @@ async function tickCommand(
         dispatched.push({ id, outcome: "stopped", reason: "service-stop", detail: result.ok ? "" : result.message.slice(0, 200), branch, worktree: leased.worktree.path });
         break;
       case "invariant":
-        dispatched.push({ id, outcome: "failed", reason: disposition.reason, detail: launchFailed(ref.id, id, disposition.reason, result.ok ? "" : result.message) });
+        // dispose.ts noted it and handed the claim back in one transaction (failLaunch): its words, and what happens next.
+        dispatched.push({ id, outcome: "failed", reason: disposition.reason, detail: `${result.ok ? "" : result.message}${disposition.launch}` });
         broke++;
         break;
     }

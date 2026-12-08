@@ -1,6 +1,7 @@
 // Assignment tracking grants no repair authority or attempts.
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
 import { recordAgentSaid } from "./store.js";
+import { failLaunch, launchVerdictWords } from "./launch-failures.js";
 import { blockAfterSignedOut } from "./fallback.js";
 import { authorizeCheckOnly } from "./check-only.js";
 import { proposeNewRoute } from "./route-change.js";
@@ -103,7 +104,8 @@ export type Disposition =
    * task is back in the queue — no strike, no backoff — so the next builder
    * pass resumes it from the kept work. */
   | { kind: "handed-back"; requeued: boolean }
-  | { kind: "invariant"; reason: string };
+  /** `launch`: what launch-failures.ts made of it, in the words the watch log adds (empty when nothing was noted). */
+  | { kind: "invariant"; reason: string; launch: string };
 
 /** The reasons tick classifies as the attempt itself breaking. */
 const TICK_FAILURE_REASONS = new Set([
@@ -456,6 +458,14 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
 
   // no-claim, not-yours, not-leased, protected-branch, wrong-branch:
   // invariants the dispatcher was supposed to uphold.
+  if (policy === "tick" && result.reason !== "auth-mode" && result.reason !== "stale-approval") {
+    // Launch failures never loop (launch-failures.ts): noted against the task in the same transaction that hands its
+    // claim back, so the next pass backs off instead of trying again at once, forever.
+    const at = clock();
+    const noted = failLaunch(store, { taskRef, taskId, reason: result.reason, message: result.message, lease: leaseId ?? null }, () => { if (leaseId !== undefined) release(store, leaseId, at); }, at);
+    store.finishRun(runId, { outcome: "refused", reason: result.reason, now: clock() });
+    return { kind: "invariant", reason: result.reason, launch: launchVerdictWords(noted, at) };
+  }
   if (leaseId !== undefined) release(store, leaseId, clock());
   store.finishRun(runId, { outcome: "refused", reason: result.reason, now: clock() });
   // A fallback agent not signed in to its plan: the task waits for a person's retry, never loops (fallback.ts).
@@ -473,7 +483,7 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
     return { kind: "skipped", reason: "stale-approval" as never };
   }
 
-  return { kind: "invariant", reason: result.reason };
+  return { kind: "invariant", reason: result.reason, launch: "" };
 }
 
 /** How long a task waits after the storage check couldn't finish before it tries again on its own: doubled for each

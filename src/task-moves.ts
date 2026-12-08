@@ -83,8 +83,16 @@ export function moveTask(db: MoveDatabase, id: string, move: TaskMoveName, now: 
   const rule: MoveRule | undefined = Object.hasOwn(TASK_MOVES, move) ? TASK_MOVES[move] : undefined;
   if (rule === undefined) throw new Error(`unknown task move: ${String(move)}`);
   const state = targetOf(move, rule, to);
-  return Number(db.prepare(moveSql(rule)).run(state, now.toISOString(), id).changes) > 0;
+  const moved = Number(db.prepare(moveSql(rule)).run(state, now.toISOString(), id).changes) > 0;
+  // A finished task has nothing left to launch: its launch hold (launch-failures.ts) goes with it, so a reopened task
+  // never starts out held by an old failure.
+  if (moved && (state === "done" || state === "failed")) db.prepare(CLEAR_LAUNCH_HOLD_SQL).run(id);
+  return moved;
 }
+
+/** Deletes a task's launch hold (launch-failures.ts, owner `launch:<task_ref>`); binds the task's id. */
+export const CLEAR_LAUNCH_HOLD_SQL =
+  "DELETE FROM hold WHERE owner_kind = 'backoff' AND owner_id = 'launch:' || (SELECT id FROM task_ref WHERE backend = 'built-in' AND external_id = ?)";
 
 /**
  * SQL condition, true while a runner holds a live claim on the task: the claim is not released, has not expired, and
