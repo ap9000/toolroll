@@ -160,24 +160,28 @@ describe("safe task stop and resume (v52)", () => {
   });
 
   // Run 3313: a pid-less witness settles only when no group of its run is alive, and macOS had handed three of the
-  // run's recorded group numbers to unrelated processes. T0 + 1 s the group's exit, T0 + 11 min the run's end.
-  const member = (pgid: number, lstart: string) => `${fakePid(9)} ${pgid} ${lstart}\n`;
+  // run's recorded group numbers to unrelated processes. Group reuse is evaluated natively by Rust `toolroll-engine
+  // liveness darwin-reused` (zero `/bin/ps` spawn; all 9 birth-table boundary cases are unit-tested in liveness.rs).
+  const mockEngineReused = (fn: (args: readonly string[]) => { reused: boolean } | null) =>
+    vi.mocked(childProcess.spawnSync).mockClear().mockImplementation(((_bin: string, args?: readonly string[]) => {
+      const result = fn(args ?? []);
+      return result === null
+        ? ({ status: 1, stdout: "", stderr: "unavailable" } as ReturnType<typeof childProcess.spawnSync>)
+        : ({ status: 0, stdout: `${JSON.stringify(result)}\n`, stderr: "" } as ReturnType<typeof childProcess.spawnSync>);
+    }) as typeof childProcess.spawnSync);
+
   test.each([
-    ["all born after the run ended", (pgid: number) => member(pgid, "Sat Sep 12 08:20:00 2026"), 3_600_000, 1],
-    ["born during the run, after the group's recorded exit", (pgid: number) => member(pgid, "Sat Sep 12 08:05:00 2026"), 3_600_000, 1],
-    ["several members, among other groups", (pgid: number) => `${member(pgid + 1, "Sat Sep 12 07:00:00 2026")}${member(pgid, "Sat Sep 12 08:20:00 2026")}${member(pgid, "Sat Sep 12 08:30:00 2026")}`, 3_600_000, 1],
-    ["one member older than the exit", (pgid: number) => `${member(pgid, "Sat Sep 12 08:20:00 2026")}${member(pgid, "Sat Sep 12 08:00:00 2026")}`, 3_600_000, 0],
-    ["a member born in the same second as the exit", (pgid: number) => member(pgid, "Sat Sep 12 08:00:01 2026"), 3_600_000, 0],
-    ["the run only just over", (pgid: number) => member(pgid, "Sat Sep 12 08:12:00 2026"), 11 * 60_000 + 1_000, 0],
-    ["a member with no readable start", (pgid: number) => member(pgid, "yesterday"), 3_600_000, 0],
-    ["a line that can't be read", (pgid: number) => `${member(pgid, "Sat Sep 12 08:20:00 2026")}not a process\n`, 3_600_000, 0],
-    ["no member listed at all", (pgid: number) => member(pgid + 1, "Sat Sep 12 08:20:00 2026"), 3_600_000, 0],
-  ])("a pid-less witness and a recorded group's reused number: %s", (name, table, age, settled) => {
+    ["proven reused by Rust darwin-reused", true, 3_600_000, 1],
+    ["not proven reused (older member / ambiguous / too recent)", false, 3_600_000, 0],
+    ["engine lookup error fails closed", null, 3_600_000, 0],
+  ])("a pid-less witness and a recorded group's reused number: %s", (name, reused, age, settled) => {
     const a = runningAttempt(store, `t-reused-group-${name.replaceAll(/\W+/g, "-")}`), pid = fakePid(2);
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { value: "darwin" });
     const kill = vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); });
-    const ps = vi.mocked(childProcess.execFileSync).mockClear().mockImplementation(((_: string, args: readonly string[]) => args[0] === "-p" ? "" : table(pid)) as typeof childProcess.execFileSync);
+    const seenArgs: (readonly string[])[] = [];
+    const engine = mockEngineReused(args => { seenArgs.push(args); return reused === null ? null : { reused }; });
+    const ps = vi.mocked(childProcess.execFileSync).mockClear();
     const clock = vi.spyOn(Date, "now").mockReturnValue(T0.getTime() + age);
     try {
       store.recordRunProcess(a.runId, pid, T0, true);
@@ -188,21 +192,27 @@ describe("safe task stop and resume (v52)", () => {
       expect(store.settleUnspawnedWitnesses(new Date(T0.getTime() + age))).toBe(settled);
       expect(store.raw().prepare("SELECT exited_at FROM run_process WHERE id=?").get(stranded)?.["exited_at"] !== null).toBe(settled === 1);
       expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
-    } finally { kill.mockRestore(); ps.mockReset(); clock.mockRestore(); Object.defineProperty(process, "platform", platform); }
+      expect(ps).not.toHaveBeenCalled();
+      expect(seenArgs.some(argv => argv[0] === "liveness" && argv[1] === "darwin-reused" && argv.includes("--group") && argv.includes("--exited"))).toBe(true);
+    } finally { kill.mockRestore(); engine.mockRestore(); ps.mockReset(); clock.mockRestore(); Object.defineProperty(process, "platform", platform); }
   });
 
-  test("a group with no recorded exit keeps its OS probe, whenever its members were born", () => {
+  test("a group with no recorded exit forwards no --exited flag to Rust darwin-reused", () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { value: "darwin" });
     const kill = vi.spyOn(process, "kill").mockReturnValue(true);
-    const ps = vi.mocked(childProcess.execFileSync).mockClear().mockImplementation(((_: string, args: readonly string[]) => args[0] === "-p" ? "" : member(fakePid(2), "Sat Sep 12 08:20:00 2026")) as typeof childProcess.execFileSync);
+    const engine = mockEngineReused(args => {
+      const idx = args.indexOf("--exited");
+      const exited = idx >= 0 ? args[idx + 1] : undefined;
+      return { reused: typeof exited === "string" && /^\d{4}-\d{2}-\d{2}T/.test(exited) };
+    });
     const clock = vi.spyOn(Date, "now").mockReturnValue(T0.getTime() + 3_600_000);
     try {
       expect(processMayBeAlive(fakePid(2), true, { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString() })).toBe(true);
       expect(processMayBeAlive(fakePid(2), true, { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString(), exitedAt: null })).toBe(true);
       expect(processMayBeAlive(fakePid(2), true, { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString(), exitedAt: "not a time" })).toBe(true);
       expect(processMayBeAlive(fakePid(2), true, { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString(), exitedAt: later(1_000).toISOString() })).toBe(false);
-    } finally { kill.mockRestore(); ps.mockReset(); clock.mockRestore(); Object.defineProperty(process, "platform", platform); }
+    } finally { kill.mockRestore(); engine.mockRestore(); clock.mockRestore(); Object.defineProperty(process, "platform", platform); }
   });
 
   test.each(["live", "orphan-group", "EPERM", "EIO"])("exit recording retains %s custody", state => {
@@ -257,27 +267,28 @@ describe("safe task stop and resume (v52)", () => {
       if (target < 0) throw Object.assign(new Error("no group"), { code: "ESRCH" });
       return true;
     });
-    const ps = vi.mocked(childProcess.execFileSync).mockReturnValue("Mon Sep 14 14:33:43 2026\n");
+    let engineReused: boolean | null = true;
+    const engine = mockEngineReused(() => engineReused === null ? null : { reused: engineReused });
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-15T00:00:00.000Z"));
     try {
       expect(store.stopQuiescenceProblem(a.runId)).toBeNull();
-      ps.mockReturnValue("");
+      engineReused = null;
       expect(store.stopQuiescenceProblem(a.runId)).toContain("may still be running");
-      ps.mockReturnValue("Sat Sep 12 08:00:00 2026\n");
+      engineReused = false;
       expect(store.stopQuiescenceProblem(a.runId)).toContain("may still be running");
-      ps.mockReturnValue("Mon Sep 14 14:33:43 2026\n");
+      engineReused = true;
       if (group) {
         kill.mockReturnValue(true);
         expect(store.stopQuiescenceProblem(a.runId)).toBeNull();
       }
       kill.mockImplementation(() => { throw Object.assign(new Error("denied"), { code: "EPERM" }); });
       expect(store.stopQuiescenceProblem(a.runId)).toBeNull();
-      ps.mockImplementation(() => { throw Object.assign(new Error("birth denied"), { code: "EPERM" }); });
+      engineReused = null;
       expect(store.stopQuiescenceProblem(a.runId)).toContain("may still be running");
       expect(rows()).toEqual(before);
       expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
     } finally {
-      kill.mockRestore(); ps.mockReset(); clock.mockRestore();
+      kill.mockRestore(); engine.mockRestore(); clock.mockRestore();
       Object.defineProperty(process, "platform", originalPlatform);
     }
   });
@@ -669,7 +680,10 @@ describe("a finished run's processes settle by themselves", () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { value: "darwin" });
     const kill = vi.spyOn(process, "kill").mockReturnValue(true);
-    const ps = vi.mocked(childProcess.execFileSync).mockReturnValue("Sat Sep 12 07:59:00 2026\n");
+    let reused = false;
+    const engine = vi.mocked(childProcess.spawnSync).mockClear().mockImplementation((() => (
+      { status: 0, stdout: `${JSON.stringify({ reused })}\n`, stderr: "" } as ReturnType<typeof childProcess.spawnSync>
+    )) as typeof childProcess.spawnSync);
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-15T00:00:00.000Z"));
     try {
       const runId = finishedWithLiveProcess("t-reused-pid");
@@ -678,12 +692,12 @@ describe("a finished run's processes settle by themselves", () => {
       expect(store.stopQuiescenceProblem(runId)).toContain("may still be running");
       expect(item("t-reused-pid").status.label).toBe("Waiting");
       // Born after: the pid was reused, so the run's process is gone.
-      ps.mockReturnValue("Mon Sep 14 14:33:43 2026\n");
+      reused = true;
       expect(store.stopQuiescenceProblem(runId)).toBeNull();
       expect(store.recordFinishedRunExits(later(3_000))).toBe(1);
       expect(item("t-reused-pid").status.label).toBe("Ready");
     } finally {
-      kill.mockRestore(); ps.mockReset(); clock.mockRestore();
+      kill.mockRestore(); engine.mockRestore(); clock.mockRestore();
       Object.defineProperty(process, "platform", platform);
     }
   });

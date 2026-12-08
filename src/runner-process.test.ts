@@ -6,10 +6,12 @@
 import { test, expect } from "vitest";
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { credentialDigest, holderProvedGone, recordedHolderProvedGone, parseProcessStart, processGone, processStart, readRunnerProcessRecord, runnerProcessFile, sealRunnerProcessRecord, writeRunnerProcessRecord, type ProcessProbe, type RunnerProcessRecord } from "./runner-process.js";
-import type { Runner } from "./runner.js";
+import { credentialDigest, holderProvedGone, parseProcessStart, processGone, processStart, proveRunnerHolderGone, readRunnerProcessRecord, recordedHolderProvedGone, runnerProcessFile, sealRunnerProcessRecord, verifyRunnerRecord, writeRunnerProcessRecord, type ProcessProbe, type RunnerProcessRecord } from "./runner-process.js";
+import { register, type Runner } from "./runner.js";
+import { openStore } from "./store.js";
 import { fakePid } from "../test/fake-pid.js";
 
 const runner: Runner = { name: "w-1", host: "here", capacity: 1, repos: [], agents: [], registeredAt: "2026-10-29T12:00:00.000Z", heartbeatAt: "2026-10-29T12:00:30.000Z", retiredAt: null };
@@ -20,7 +22,7 @@ const record = (patch: Partial<RunnerProcessRecord> = {}): RunnerProcessRecord =
 }, holder.credentialHash);
 /** Each pid: absent, present with this start, present with an unreadable start, unknown to the probe, or present with
  * what each identity provider reads now (a provider missing reads null). */
-type Seen = string | null | "unknown" | { proc?: string; ps?: string };
+type Seen = string | null | "unknown" | { proc?: string; ps?: string; darwin?: string };
 const probe = (world: Record<number, Seen>): ProcessProbe => ({
   exists: pid => !(pid in world) ? "absent" : world[pid] === "unknown" ? "unknown" : "present",
   start: (pid, provider) => {
@@ -149,4 +151,46 @@ test("a database alias stores takeover evidence beside the actual fenced databas
     writeFileSync(file, ""); symlinkSync(file, alias);
     expect(runnerProcessFile(alias, "w-1")).toBe(runnerProcessFile(file, "w-1"));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Rust engine authenticates runner records and proves live/dead holders against SQLite", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-runner-rust-")));
+  const dbPath = join(dir, "orders.db");
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  try {
+    await new Promise<void>(resolve => child.once("spawn", () => resolve()));
+    const childStarted = processStart(child.pid!);
+    expect(childStarted).not.toBeNull();
+    const store = openStore(dbPath);
+    try {
+      register(store, { name: "rust-w1", host: hostname(), now: new Date() });
+      const registered = store.getRunner("rust-w1")!;
+      const file = runnerProcessFile(dbPath, "rust-w1");
+      const base: RunnerProcessRecord = {
+        v: 1,
+        runner: "rust-w1",
+        host: hostname(),
+        registeredAt: registered.runner.registeredAt,
+        credential: credentialDigest(registered.credentialHash),
+        processes: [{ pid: child.pid!, role: "up", started: childStarted! }],
+      };
+      // Forged signature is rejected by Rust.
+      writeRunnerProcessRecord(file, { ...base, signature: "0".repeat(64) });
+      expect(verifyRunnerRecord(dbPath, "rust-w1", hostname()).stands).toBe(false);
+      expect(proveRunnerHolderGone(dbPath, "rust-w1", hostname()).gone).toBe(false);
+      // Properly sealed record authenticates, reports live while child runs, then proved gone after SIGKILL.
+      writeRunnerProcessRecord(file, sealRunnerProcessRecord(base, registered.credentialHash));
+      const verified = verifyRunnerRecord(dbPath, "rust-w1", hostname());
+      expect(verified.stands).toBe(true);
+      expect(proveRunnerHolderGone(dbPath, "rust-w1", hostname()).gone).toBe(false);
+
+      child.kill("SIGKILL");
+      await new Promise<void>(resolve => child.once("exit", () => resolve()));
+      const gone = proveRunnerHolderGone(dbPath, "rust-w1", hostname());
+      expect(gone.gone).toBe(true);
+    } finally { store.close(); }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

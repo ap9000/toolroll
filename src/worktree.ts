@@ -32,7 +32,8 @@ import { lockCheckout } from "./git-views.js";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
-import { currentMachineId, isThisMachine } from "./machine-identity.js";
+import { execEngineLivenessSync } from "./engine-launch.js";
+import { currentMachineId, isThisMachine, thisMachine } from "./machine-identity.js";
 import type { Run, Store, WorktreeRow } from "./store.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX, looksLikeProtocolFile, readMailbox } from "./evidence.js";
 import { parseHandoff } from "./decision.js";
@@ -277,46 +278,23 @@ export function recordWorktreeProcess(store: Store, path: string, runner: string
   writeFileSync(join(path, MARKER), `${pid} ${runner} group ${bootId ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8");
 }
 
-/** Read-only occupancy witness shared with stop settlement. */
+/** Read-only occupancy witness shared with stop settlement (routed through Rust `toolroll-engine liveness`). */
 export function worktreeProcessOccupancy(path: string): { held: true; by: number } | { held: false } {
-  const reserved = reservation(path);
-  if (reserved !== null && (reserved.pid !== process.pid || !isThisMachine(reserved)) && reservationAlive(reserved)) return { held: true, by: reserved.pid };
-  const note = join(path, MARKER);
-  if (!existsSync(note)) return { held: false };
-
-  const parts = readFileSync(note, "utf8").trim().split(/\s+/);
-  const pid = Number(parts[0]);
-  if (!Number.isInteger(pid) || pid <= 0) return { held: false };
-  const noteHost = parts[4];
-  // The sixth word (v150) is the writer's machine id; "unknown", or a note from before it, is matched by name.
-  const noteMachine = parts[5] === undefined || parts[5] === "unknown" ? null : parts[5];
-  if (noteHost !== undefined && !isThisMachine({ host: noteHost, machineId: noteMachine })) return { held: true, by: pid };
-  if (pid === process.pid && parts[2] !== "group") return { held: false };
-  // A note from a previous, VERIFIED boot of this host names a process
-  // that cannot exist any more; a note without a boot id (legacy) or a
-  // boot this host cannot verify keeps the probe below.
-  const noteBoot = parts[3];
-  if (noteBoot !== undefined && noteHost !== undefined && provenDeadByBootChange({ host: noteHost, bootId: noteBoot }, { host: noteHost, bootId: currentBootId() })) return { held: false };
-
-  // A shell/provider can exit before its descendants. A recorded POSIX
-  // process group remains an owner until that whole group has gone.
-  if (parts[2] === "group" && process.platform !== "win32") {
-    try { process.kill(-pid, 0); return { held: true, by: pid }; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return { held: true, by: pid }; }
+  const machine = thisMachine();
+  const bootId = currentBootId();
+  const args = [
+    "worktree-occupancy",
+    "--worktree", path,
+    "--self-pid", String(process.pid),
+    ...(bootId === null ? ["--boot-unknown"] : ["--boot-id", bootId]),
+    ...(machine.id === null ? [] : ["--machine-id", machine.id]),
+    ...(machine.hosts.length === 0 ? [] : ["--hosts", machine.hosts.join(",")]),
+  ];
+  const res = execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args);
+  if (res === null || res.unreadable !== undefined) {
+    return { held: true, by: 0 };
   }
-
-  try {
-    process.kill(pid, 0);
-    return { held: true, by: pid };
-  } catch (error) {
-    // Two different answers hide behind one throw. ESRCH means the process
-    // is gone and the note is what it left behind. EPERM means it is very
-    // much alive and simply not ours to signal — running as another user, or
-    // elevated — and reading that as "gone" would hand somebody's live
-    // checkout to another runner. Only ESRCH frees it.
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "ESRCH" ? { held: false } : { held: true, by: pid };
-  }
+  return res.held ? { held: true, by: typeof res.by === "number" ? res.by : 0 } : { held: false };
 }
 
 /**

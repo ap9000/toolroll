@@ -42,8 +42,7 @@ import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, re
 import { installLaunchdService, launchdPlist, stopLaunchdService, writeFileDurably, type SupervisorRunner } from "./daemon.js";
 import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitCommand, unitFlag } from "./laptop-service.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
-import { processGone, readRunnerProcessRecord, realProcessProbe, recordStandsFor, RUNNER_PROCESS_DIR, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
-import type { Runner } from "./runner.js";
+import { processGone, readRunnerProcessRecord, realProcessProbe, RUNNER_PROCESS_DIR, verifyRunnerRecord, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
 import { NAME, withoutLeadTokenEnv } from "./names.js";
 import { isNewer, REGISTRY } from "./releases.js";
 import { markNeverIndex } from "./never-index.js";
@@ -1821,21 +1820,14 @@ function systemdLaptopService(home: string, sh: Exec, supervise: SupervisorRunne
     let names: string[];
     const folder = join(dirname(db), RUNNER_PROCESS_DIR);
     try { names = readdirSync(folder).filter(one => one.endsWith(".json")); } catch { return null; }
-    let handle: DatabaseSync | null = null;
-    try {
-      handle = new (sqlite().DatabaseSync)(db, { readOnly: true });
-      for (const file of names) {
-        const record = readRunnerProcessRecord(join(folder, file));
-        const up = record?.processes.find(one => one.role === "up" && one.pid === pid);
-        if (record === null || up === undefined) continue;
-        const row = handle.prepare("SELECT name, host, registered_at, credential_hash FROM runner WHERE name = ?").get(record.runner);
-        if (row === undefined) continue;
-        const holder = { runner: { name: String(row["name"]), host: String(row["host"]), registeredAt: String(row["registered_at"]) } as Runner, credentialHash: String(row["credential_hash"]) };
-        if (recordStandsFor(record, holder, host) !== null || probe.start(pid) !== up.started) continue;
-        return record.processes;
-      }
-    } catch { return null; }
-    finally { handle?.close(); }
+    for (const file of names) {
+      const record = readRunnerProcessRecord(join(folder, file));
+      const up = record?.processes.find(one => one.role === "up" && one.pid === pid);
+      if (record === null || up === undefined) continue;
+      const verified = verifyRunnerRecord(db, record.runner, host);
+      if (!verified.stands || probe.start(pid) !== up.started) continue;
+      return verified.record.processes;
+    }
     return null;
   };
   return {
