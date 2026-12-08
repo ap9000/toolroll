@@ -102,6 +102,9 @@ test("every GET and HEAD row only reads: no writes beyond bookkeeping, no proces
       const git = String.raw`(?:git|\/\S+\/git)`;
       const kept = (one: string) => path.startsWith("/settings/knowledge?") && (new RegExp(String.raw`^spawn spawnSync ${git} (config --file \S+ --no-includes|--no-optional-locks config --list|--no-lazy-fetch version$)`).test(one)
         || one === "spawn spawnSync /usr/bin/xcode-select -p"
+        // The hardened git's own checks of the checkout (config includes, links in .git), in the engine binary
+        // (teardown-git.ts engine git-check): they read files only.
+        || new RegExp(String.raw`^spawn spawnSync \S+\/toolroll-engine git-check (config-include --file|pinned --common|lfs-config --checkout|nested --path) `).test(one)
         || new RegExp(String.raw`^spawn spawnSync ${git} .*(--no-lazy-fetch )?--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -c protocol\.allow=never `).test(one));
       // Kept on GET too (the plan, "Kept on GET"): Projects browse and the GitHub page read the person's folders in a
       // child process of this same Node (folder-look.ts), its script fixed and its request the one argument.

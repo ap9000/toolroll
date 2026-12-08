@@ -56,7 +56,7 @@ test("a patched Node goes on; the update, help and version answer on any Node", 
 test("an old Node is refused in plain words, with the Node paths here listed (never run) and the exact command", async () => {
   const w = world({ over: { lastUpdate: () => null } });
   expect(await nodeFloorEntry(["task", "list", "--db", w.db], w.seams)).toBe(1);
-  expect(w.lines).toEqual([expect.stringMatching(/^Toolroll can't run on this Node\. This computer runs Node 22\.22\.0 \(\/nodes\/v22\.22\.0\/bin\/node\), whose SQLite 3\.50\.4 has the WAL-reset bug.*Node 22\.23 or newer, Node 24\.21 or newer, or Node 26 works.*\/nodes\/v24\.21\.0\/bin\/node.*then run: toolroll update --node <path to that node> --yes\. Nothing was changed\.$/)]);
+  expect(w.lines).toEqual([expect.stringMatching(/^Toolroll can't run on this Node\. This computer runs Node 22\.22\.0 \(\/nodes\/v22\.22\.0\/bin\/node\), whose SQLite 3\.50\.4 has the WAL-reset bug.*Node 22\.23 or newer, Node 24\.21 or newer, or Node 26 from nodejs\.org works.*\/nodes\/v24\.21\.0\/bin\/node.*then run: toolroll update --node <path to that node> --yes\. Nothing was changed\.$/)]);
 });
 
 test("the first up or watch after an update switched this release in, for this database, starts the restore; one start claims it", async () => {

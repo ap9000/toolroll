@@ -375,7 +375,7 @@ const HISTORY_RULES: Record<string, HistoryRule> = {
  * cursors, rebuilt from the saved tables whenever the engine starts, and written by the triggers any write to a saved
  * table fires. Their rows are never saved history, so a rehearsal may change them; their shape is checked all the same
  * (still there, every column kept), since the triggers on saved tables write into them. */
-const DERIVED_TABLES: ReadonlySet<string> = new Set(["engine_dirty", "task_dispatch_state", "engine_event", "housekeeping_cursor"]);
+export const DERIVED_TABLES: ReadonlySet<string> = new Set(["engine_dirty", "task_dispatch_state", "engine_event", "housekeeping_cursor"]);
 export type TableDigest = { name: string; columns: string[]; rowid: boolean; count: number; last: number; hash?: string; derived?: true };
 const tableColumns = (db: DatabaseSync, name: string) => db.prepare("PRAGMA table_info(" + quote(name) + ")").all().map(r => String(r["name"]));
 const plainValue = (_: string, v: unknown) => v instanceof Uint8Array ? Buffer.from(v).toString("hex") : typeof v === "bigint" ? String(v) : v;

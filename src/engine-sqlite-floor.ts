@@ -90,7 +90,7 @@ export function nodeCandidates(home: string, read: (dir: string) => string[] = d
 /** Why the Node `who` runs can't run this release, what works, and the one command that moves it ("Nothing was
  * changed." is the caller's to add). `candidates`: Node paths found here (nodeCandidates), listed unchecked. */
 export function nodeFloorWords(who: string, runtime: NodeRuntime, candidates: readonly string[], fix: (node: string) => string): string {
-  const head = `${who} runs Node ${runtime.version} (${runtime.path}), whose SQLite ${runtime.sqlite || "(unknown version)"} has the WAL-reset bug that can corrupt the database once Toolroll's engine shares it. ${PATCHED_NODE_WORDS} works (any Node whose SQLite is 3.51.3 or newer).`;
+  const head = `${who} runs Node ${runtime.version} (${runtime.path}), whose SQLite ${runtime.sqlite || "(unknown version)"} has the WAL-reset bug that can corrupt the database once Toolroll's engine shares it. ${PATCHED_NODE_WORDS} from nodejs.org works: they bundle a fixed SQLite. A distribution's nodejs that uses the system's SQLite works only when that SQLite is 3.51.3 or newer.`;
   const others = candidates.filter(one => one !== runtime.path).slice(0, 6);
   const install = `install one (for example \`nvm install 24\`${process.platform === "darwin" ? " or `brew install node`" : ""})`;
   const listed = others.length > 0 ? ` Node executables on this computer (not checked; \`<path> --version\` says which): ${others.join(", ")}. Pick one whose version is one of those, or ${install},` : ` ${install[0]!.toUpperCase()}${install.slice(1)},`;

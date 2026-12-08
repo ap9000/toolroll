@@ -20,6 +20,7 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { assertPatchedNodeSqliteForCoexistence, isPatchedNodeSqlite } from "./engine-sqlite-floor.js";
 import { BASELINE_SCHEMA_VERSION, BASELINE_SHAPE_SHA256 } from "./store-baseline.js";
+import { withoutLeadTokenEnv } from "./names.js";
 
 const ENGINE_SELF_CHECK = /^toolroll-engine (\S+) schema (\d+) shape ([0-9a-f]{64}) sqlite (\d+\.\d+\.\d+)$/;
 const READY_LINE = '{"ready":"protected"}\n';
@@ -59,9 +60,12 @@ export function resolveEngineBinary(env: NodeJS.ProcessEnv = process.env): strin
   return null;
 }
 
+/** What a one-shot engine check runs with: nothing of this process's environment (it reads none). */
+export const ENGINE_CHECK_ENV: Readonly<Record<string, string>> = Object.freeze({ PATH: "/usr/bin:/bin" });
+
 /** Verify the binary answers `--version` matching this build's schema version, shape hash, and SQLite floor. */
 export function verifyEngineBinary(binary: string): EngineSelfCheckResult {
-  const ran = spawnSync(binary, ["--version"], { encoding: "utf8", timeout: 5_000 });
+  const ran = spawnSync(binary, ["--version"], { encoding: "utf8", timeout: 5_000, env: ENGINE_CHECK_ENV });
   if (ran.status !== 0) {
     return { ok: false, reason: `toolroll-engine --version failed (exit ${ran.status}): ${String(ran.stderr).trim()}` };
   }
@@ -234,7 +238,7 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
   if (withConsole) { consoleFd = stdio.length; stdio.push("pipe"); }
   if (withExecutor) { executorFd = stdio.length; stdio.push("pipe"); }
 
-  const child = spawn(binary, ["serve"], { stdio });
+  const child = spawn(binary, ["serve"], { stdio, env: withoutLeadTokenEnv(process.env) });
   const stderrLines: string[] = [];
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => {

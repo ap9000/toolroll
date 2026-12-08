@@ -44,7 +44,7 @@ test("the refusal says what runs, what works, and the one command that moves to 
   const fix = (node: string) => `toolroll update --node ${node} --yes`;
   const found = nodeFloorWords("The background service", old, [old.path, patched.path], fix);
   expect(found).toContain("The background service runs Node 22.22.0 (/n/v22.22.0/bin/node), whose SQLite 3.50.4 has the WAL-reset bug");
-  expect(found).toContain("Node 22.23 or newer, Node 24.21 or newer, or Node 26 works");
+  expect(found).toContain("Node 22.23 or newer, Node 24.21 or newer, or Node 26 from nodejs.org works: they bundle a fixed SQLite. A distribution's nodejs that uses the system's SQLite works only when that SQLite is 3.51.3 or newer.");
   expect(found).toContain("Node executables on this computer (not checked; `<path> --version` says which): /n/v24.21.0/bin/node. Pick one whose version is one of those, or install one");
   expect(found).toMatch(/then run: toolroll update --node <path to that node> --yes\.$/);
   const none = nodeFloorWords("The background service", old, [], fix);
