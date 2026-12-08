@@ -335,6 +335,7 @@ function rebuildViaTable(db: Database, table: "decision" | "run_stop", expectedO
 
 /** v192's step (called inside an IMMEDIATE transaction with foreign_keys OFF): widens decision & run_stop via checks. */
 export function adoptPhoneVia(db: Database): void {
+  if (phoneViaShapeProblem(db) === null) return;
   rebuildViaTable(db, "decision", 1);
   db.exec(DECISION_V192_INDEXES);
   db.exec(DECISION_V192_TRIGGERS);
@@ -363,7 +364,10 @@ const V192_OBJECTS: ReadonlyMap<string, string> = new Map(
     .map(sql => [/(?:INDEX|TRIGGER)\s+(?:IF NOT EXISTS\s+)?([a-z_]+)/i.exec(sql)![1]!, canonicalObject(sql)] as const));
 
 /** Whether decision and run_stop carry v192's whole shape (Codex Wave 2 #7): their columns, each widened CHECK once and
- * no old one, and every index and trigger exactly as v192 makes it (uniqueness and conditions included). */
+ * no old one, and every index and trigger exactly as v192 makes it (uniqueness and conditions included).
+ * v205 drops the redundant decision_attention index (duplicated by UNIQUE INDEX one_open_decision_per_run): on pre-v205
+ * databases (where task_dispatch_state does not yet exist) decision_attention is still required; on v205+ databases
+ * decision_attention is allowed to be absent (and v205's own shape validator requires its absence). */
 export function phoneViaShapeProblem(db: Database): string | null {
   const decisionSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'decision'").get()?.["sql"] ?? "");
   if (decisionSql.split(VIA_V192).length - 1 !== 1 || decisionSql.includes(VIA_V191)) return "the decision table's phone via check is missing";
@@ -371,9 +375,13 @@ export function phoneViaShapeProblem(db: Database): string | null {
   if (stopSql.split(VIA_V192).length - 1 !== 2 || stopSql.includes(VIA_V191)) return "the run_stop table's phone via check is missing";
   if (shapeOf(columnsOf(db, "decision")) !== shapeOf(DECISION_V192_COLUMNS)) return "the decision table has an unknown shape";
   if (shapeOf(columnsOf(db, "run_stop")) !== shapeOf(RUN_STOP_V192_COLUMNS)) return "the run_stop table has an unknown shape";
+  const pastV205 = tableExists(db, "task_dispatch_state");
   for (const [name, expected] of V192_OBJECTS) {
     const found = db.prepare("SELECT sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND name = ?").get(name);
-    if (found === undefined || found["sql"] === null) return `the ${name} index or trigger is missing`;
+    if (found === undefined || found["sql"] === null) {
+      if (pastV205 && name === "decision_attention") continue;
+      return `the ${name} index or trigger is missing`;
+    }
     if (canonicalObject(String(found["sql"])) !== expected) return `the ${name} index or trigger has an unknown shape`;
   }
   return null;

@@ -1,0 +1,316 @@
+/**
+ * Launcher and multiplexed NDJSON role client for `toolroll-engine` (Rust daemon).
+ *
+ * Topology:
+ * - Supervised (`toolroll up`): spawns `toolroll-engine serve` with FD 3 (bootstrap JSON),
+ *   FD 4 (dump-protected ready handshake), FD 5 (anonymous AF_UNIX socketpair for console),
+ *   and FD 6 (anonymous AF_UNIX socketpair for executor), passing FD 5/6 directly to the
+ *   matching role child and closing the parent's handles immediately after spawn.
+ * - Standalone (`toolroll watch`): spawns an ephemeral `toolroll-engine serve` inheriting one
+ *   anonymous socketpair FD (FD 5 -> executor), automatically exiting when the watch stops.
+ * - Self-check verifies schema version, baseline shape SHA-256, and bundled SQLite >= 3.54.0;
+ *   coexistence preflight refuses unpatched Node SQLite (< 3.51.3 / < 3.50.7).
+ */
+import { randomBytes } from "node:crypto";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { Socket } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import type { Duplex } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { assertPatchedNodeSqliteForCoexistence, isPatchedNodeSqlite } from "./engine-sqlite-floor.js";
+import { BASELINE_SCHEMA_VERSION, BASELINE_SHAPE_SHA256 } from "./store-baseline.js";
+
+const ENGINE_SELF_CHECK = /^toolroll-engine (\S+) schema (\d+) shape ([0-9a-f]{64}) sqlite (\d+\.\d+\.\d+)$/;
+const READY_LINE = '{"ready":"protected"}\n';
+
+export type EngineSelfCheckResult = {
+  ok: true;
+  binary: string;
+  version: string;
+  schemaVersion: number;
+  baselineShapeSha256: string;
+  sqliteVersion: string;
+} | {
+  ok: false;
+  reason: string;
+};
+
+/** Locate the native `toolroll-engine` binary: bundled dist/engine/<platform>-<arch>/ first, then local dev build. */
+export function resolveEngineBinary(env: NodeJS.ProcessEnv = process.env): string | null {
+  const override = env["TOOLROLL_ENGINE_BIN"];
+  if (typeof override === "string" && override !== "" && existsSync(override)) return realpathSync(override);
+  const here = dirname(fileURLToPath(import.meta.url));
+  const pkgRoot = resolve(here, "..");
+  const target = `${process.platform}-${process.arch}`;
+  const candidates = [
+    join(pkgRoot, "dist", "engine", target, "toolroll-engine"),
+    join(here, "engine", target, "toolroll-engine"),
+    join(pkgRoot, "tui", "target", "release", "toolroll-engine"),
+    join(pkgRoot, "tui", "target", "ci", "toolroll-engine"),
+    join(pkgRoot, "tui", "target", "debug", "toolroll-engine"),
+  ];
+  for (const path of candidates) {
+    try {
+      const stat = lstatSync(path);
+      if (stat.isFile() && !stat.isSymbolicLink()) return realpathSync(path);
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
+/** Verify the binary answers `--version` matching this build's schema version, shape hash, and SQLite floor. */
+export function verifyEngineBinary(binary: string): EngineSelfCheckResult {
+  const ran = spawnSync(binary, ["--version"], { encoding: "utf8", timeout: 5_000 });
+  if (ran.status !== 0) {
+    return { ok: false, reason: `toolroll-engine --version failed (exit ${ran.status}): ${String(ran.stderr).trim()}` };
+  }
+  const line = String(ran.stdout).trim();
+  const match = ENGINE_SELF_CHECK.exec(line);
+  if (match === null) return { ok: false, reason: `unexpected self-check line: ${line}` };
+  const [, version, schemaRaw, shape, sqliteVersion] = match;
+  const schemaVersion = Number(schemaRaw);
+  if (schemaVersion !== BASELINE_SCHEMA_VERSION) {
+    return { ok: false, reason: `schema mismatch: engine speaks v${schemaVersion}, build speaks v${BASELINE_SCHEMA_VERSION}` };
+  }
+  if (shape !== BASELINE_SHAPE_SHA256) {
+    return { ok: false, reason: `baseline shape mismatch: engine=${shape}, build=${BASELINE_SHAPE_SHA256}` };
+  }
+  if (!isPatchedNodeSqlite(sqliteVersion)) {
+    return { ok: false, reason: `engine SQLite ${sqliteVersion} is below patched floor` };
+  }
+  return { ok: true, binary, version: version!, schemaVersion, baselineShapeSha256: shape!, sqliteVersion: sqliteVersion! };
+}
+
+export type RolePushEvent = { event: string; payload: unknown };
+
+/** Multiplexed NDJSON client speaking over an inherited anonymous `socketpair` FD or Duplex stream. */
+export class EngineRoleClient {
+  private readonly stream: Duplex;
+  private readonly token: string;
+  private nextId = 1;
+  private buffer = "";
+  private closed = false;
+  private readonly pending = new Map<number, { resolve: (res: { status: number; body: unknown }) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly eventHandlers: ((event: RolePushEvent) => void)[] = [];
+
+  constructor(stream: Duplex, token: string) {
+    this.stream = stream;
+    this.token = token;
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string) => this.onData(chunk));
+    stream.on("error", err => this.failAll(err instanceof Error ? err : new Error(String(err))));
+    stream.on("close", () => this.failAll(new Error("engine channel closed")));
+  }
+
+  static fromInheritedFd(fd: number, token: string): EngineRoleClient {
+    const socket = new Socket({ fd, readable: true, writable: true });
+    socket.unref?.();
+    return new EngineRoleClient(socket, token);
+  }
+
+  onEvent(handler: (event: RolePushEvent) => void): () => void {
+    this.eventHandlers.push(handler);
+    return () => {
+      const idx = this.eventHandlers.indexOf(handler);
+      if (idx >= 0) this.eventHandlers.splice(idx, 1);
+    };
+  }
+
+  request<T = unknown>(method: "GET" | "POST" | "DELETE", path: string, body: unknown = null, timeoutMs = 10_000): Promise<{ status: number; body: T }> {
+    if (this.closed) return Promise.reject(new Error("engine channel closed"));
+    const id = this.nextId++;
+    return new Promise((resolveReq, rejectReq) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectReq(new Error(`engine request ${method} ${path} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      this.pending.set(id, {
+        resolve: res => resolveReq(res as { status: number; body: T }),
+        reject: rejectReq,
+        timer,
+      });
+      const frame = `${JSON.stringify({ id, token: this.token, method, path, body })}\n`;
+      this.stream.write(frame, err => {
+        if (err !== null && err !== undefined) {
+          const entry = this.pending.get(id);
+          if (entry !== undefined) {
+            clearTimeout(entry.timer);
+            this.pending.delete(id);
+            entry.reject(err);
+          }
+        }
+      });
+    });
+  }
+
+  close(): void {
+    this.closed = true;
+    this.failAll(new Error("engine client closed"));
+    this.stream.destroy();
+  }
+
+  private onData(chunk: string): void {
+    this.buffer += chunk;
+    for (;;) {
+      const nl = this.buffer.indexOf("\n");
+      if (nl < 0) break;
+      const line = this.buffer.slice(0, nl).trim();
+      this.buffer = this.buffer.slice(nl + 1);
+      if (line === "") continue;
+      let parsed: Record<string, unknown>;
+      try { parsed = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+      if (typeof parsed["id"] === "number") {
+        const entry = this.pending.get(parsed["id"]);
+        if (entry !== undefined) {
+          clearTimeout(entry.timer);
+          this.pending.delete(parsed["id"]);
+          entry.resolve({ status: Number(parsed["status"] ?? 500), body: parsed["body"] });
+        }
+      } else if (typeof parsed["event"] === "string") {
+        const ev: RolePushEvent = { event: parsed["event"], payload: parsed["payload"] };
+        for (const handler of this.eventHandlers) {
+          try { handler(ev); } catch { /* listener failure must not break transport */ }
+        }
+      }
+    }
+  }
+
+  private failAll(err: Error): void {
+    this.closed = true;
+    for (const [id, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(err);
+    }
+  }
+}
+
+export type SpawnEngineOptions = {
+  dbPath: string;
+  stateDir: string;
+  cliSocketPath?: string;
+  withConsole?: boolean;
+  withExecutor?: boolean;
+  ephemeral?: boolean;
+  runner?: string;
+  repos?: readonly string[];
+  readerThreads?: number;
+  disableCheckpointer?: boolean;
+  skipSqliteFloorCheck?: boolean;
+  onLog?: (line: string) => void;
+};
+
+export type SpawnedEngine = {
+  child: ChildProcess;
+  binary: string;
+  consoleStream: Duplex | null;
+  consoleToken: string | null;
+  executorStream: Duplex | null;
+  executorToken: string | null;
+  stop: (timeoutMs?: number) => Promise<void>;
+};
+
+function mintRoleToken(generation = 1): string {
+  return `${generation}:${randomBytes(32).toString("hex")}`;
+}
+
+/**
+ * Spawn `toolroll-engine serve` with dump-protection FD 4 handshake, FD 3 JSON bootstrap,
+ * and anonymous `socketpair` FDs (5 = console, 6 = executor).
+ */
+export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedEngine> {
+  if (options.skipSqliteFloorCheck !== true) {
+    assertPatchedNodeSqliteForCoexistence();
+  }
+  const binary = resolveEngineBinary();
+  if (binary === null) throw new Error("toolroll-engine binary not found; build tui/crates/toolroll-engine first");
+  const checked = verifyEngineBinary(binary);
+  if (!checked.ok) throw new Error(checked.reason);
+
+  const withConsole = options.withConsole === true;
+  const withExecutor = options.withExecutor === true;
+  const consoleToken = withConsole ? mintRoleToken(1) : null;
+  const executorToken = withExecutor ? mintRoleToken(1) : null;
+
+  const stdio: ("ignore" | "pipe")[] = ["ignore", "pipe", "pipe", "pipe", "pipe"];
+  let consoleFd: number | null = null;
+  let executorFd: number | null = null;
+  if (withConsole) { consoleFd = stdio.length; stdio.push("pipe"); }
+  if (withExecutor) { executorFd = stdio.length; stdio.push("pipe"); }
+
+  const child = spawn(binary, ["serve"], { stdio });
+  const stderrLines: string[] = [];
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    for (const line of chunk.split("\n")) {
+      if (line.trim() === "") continue;
+      stderrLines.push(line);
+      options.onLog?.(line);
+    }
+  });
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    for (const line of chunk.split("\n")) {
+      if (line.trim() !== "") options.onLog?.(line);
+    }
+  });
+
+  const configStream = child.stdio[3] as Duplex;
+  const readyStream = child.stdio[4] as Duplex;
+  const consoleStream = consoleFd !== null ? (child.stdio[consoleFd] as Duplex) : null;
+  const executorStream = executorFd !== null ? (child.stdio[executorFd] as Duplex) : null;
+
+  // Wait for FD 4 dump-protection ready line before sending capability tokens on FD 3.
+  await new Promise<void>((resolveReady, rejectReady) => {
+    let seen = "";
+    const timer = setTimeout(() => {
+      rejectReady(new Error(`toolroll-engine did not report ready within 5s: ${stderrLines.join(" | ")}`));
+    }, 5_000);
+    timer.unref?.();
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      clearTimeout(timer);
+      rejectReady(new Error(`toolroll-engine exited before ready (code=${code}, signal=${signal}): ${stderrLines.join(" | ")}`));
+    };
+    child.once("exit", onExit);
+    readyStream.setEncoding("utf8");
+    readyStream.on("data", (chunk: string) => {
+      seen += chunk;
+      if (seen.includes(READY_LINE)) {
+        clearTimeout(timer);
+        child.off("exit", onExit);
+        readyStream.destroy();
+        resolveReady();
+      }
+    });
+  });
+
+  const bootstrapPayload = {
+    dbPath: options.dbPath,
+    stateDir: options.stateDir,
+    ...(options.cliSocketPath === undefined ? {} : { cliSocketPath: options.cliSocketPath }),
+    ...(consoleFd === null ? {} : { consoleFd, consoleToken }),
+    ...(executorFd === null ? {} : { executorFd, executorToken }),
+    ephemeral: options.ephemeral === true,
+    ...(options.readerThreads === undefined ? {} : { readerThreads: options.readerThreads }),
+    ...(options.runner === undefined ? {} : { runner: options.runner }),
+    ...(options.repos === undefined ? {} : { repos: [...options.repos] }),
+    disableCheckpointer: options.disableCheckpointer === true,
+  };
+  configStream.end(JSON.stringify(bootstrapPayload));
+
+  const stop = async (timeoutMs = 5_000): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    await new Promise<void>(done => {
+      const timer = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* gone */ }
+      }, timeoutMs);
+      timer.unref?.();
+      child.once("exit", () => { clearTimeout(timer); done(); });
+      try { child.kill("SIGTERM"); } catch { clearTimeout(timer); done(); }
+    });
+  };
+
+  return { child, binary, consoleStream, consoleToken, executorStream, executorToken, stop };
+}

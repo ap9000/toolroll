@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, test } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -21,12 +22,8 @@ import { addApprover, approve, propose } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";
 import { CHECK_RECOVERY_HELD } from "./check-recovery-hold.js";
 import { V177_SCHEMA } from "./workspace-identity-schema.js";
-import { V195_WIDENED } from "./acp-providers-schema.js";
-import { V196_WIDENED } from "./every-agent-schema.js";
-import { V196_SKILL_BUNDLE_DDL } from "./plugin-bundles-schema.js";
 import { V197_ACP_CHECK_REQUEST_DDL } from "./acp-check-repo-schema.js";
-import { V198_PROJECT_NETWORK_DDL } from "./fast-owner-schema.js";
-import { narrowFile, V194_SHAPE_SHA256 } from "../test/schema-history.js";
+import { v194Schema, v197Schema, V194_SHAPE_SHA256 } from "../test/schema-history.js";
 import { baselineFile } from "../test/baseline.js";
 
 const require = createRequire(import.meta.url);
@@ -104,14 +101,14 @@ function snapshot(file: string) {
   }
 }
 
-const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads", "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries"];
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads", "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries", "engine-base"];
 
-describe("schema v203 baseline & v190..v203 live compatibility", () => {
-  test("BASELINE_SCHEMA executes cleanly to v203 digest without unused eval tables", () => {
-    expect(BASELINE_SCHEMA_VERSION).toBe(203);
-    expect(SCHEMA_VERSION).toBe(203);
+describe("schema v205 baseline & v190..v205 live compatibility", () => {
+  test("BASELINE_SCHEMA executes cleanly to v205 digest without unused eval tables", () => {
+    expect(BASELINE_SCHEMA_VERSION).toBe(205);
+    expect(SCHEMA_VERSION).toBe(205);
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203]);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205]);
 
     const db = new DatabaseSync(":memory:");
     try {
@@ -124,20 +121,26 @@ describe("schema v203 baseline & v190..v203 live compatibility", () => {
       );
       expect(tables).not.toContain("eval_baseline_pin");
       expect(tables).not.toContain("eval_debt");
-      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(379);
+      expect(tables).not.toContain("execution_slot");
+      expect(tables).not.toContain("check_progress");
+      expect(tables).toContain("task_dispatch_state");
+      expect(tables).toContain("engine_dirty");
+      expect(tables).toContain("engine_event");
+      expect(tables).toContain("housekeeping_cursor");
+      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(382);
     } finally {
       db.close();
     }
   });
 
-  test("fresh open initializes at v203 directly with zero migrations and idempotent reopen", () => {
+  test("fresh open initializes at v205 directly with zero migrations and idempotent reopen", () => {
     const dir = scratch();
     const file = join(dir, "fresh.db");
     const steps: string[] = [];
     const s = openStore(file, { migrationStep: step => steps.push(step) });
     try {
       expect(steps).toEqual([]);
-      expect(readSchemaVersion(s.handle)).toEqual({ ok: true, version: 203 });
+      expect(readSchemaVersion(s.handle)).toEqual({ ok: true, version: 205 });
       expect(schemaShape(s.handle)).toBe(BASELINE_SHAPE_SHA256);
       const id = s.handle.prepare("SELECT singleton, workspace_id, recovery_generation FROM workspace_identity").get();
       expect(id).toMatchObject({ singleton: 1 });
@@ -153,7 +156,7 @@ describe("schema v203 baseline & v190..v203 live compatibility", () => {
     expect(snapshot(file)).toEqual(before);
   });
 
-  test("baselineFile at v203 opens idempotently with zero migrations", () => {
+  test("baselineFile at v205 opens idempotently with zero migrations", () => {
     const dir = scratch();
     const file = baselineFile(join(dir, "seeded.db"));
     const steps: string[] = [];
@@ -163,7 +166,7 @@ describe("schema v203 baseline & v190..v203 live compatibility", () => {
   });
 
   test.each([190, 191, 192, 193, 194, 195, -190, -191, -192, -193, -194, -195])(
-    "v%s database with populated history and leftover legacy tables upgrades to v203 preserving all rows",
+    "v%s database with populated history and leftover legacy tables upgrades to v205 preserving all rows",
     version => {
       const dir = scratch();
       const file = join(dir, `compat-${version}.db`);
@@ -195,7 +198,7 @@ describe("schema v203 baseline & v190..v203 live compatibility", () => {
       const upgraded = openStore(file, { migrationStep: step => steps.push(step) });
       try {
         expect(steps).toEqual(ALL_STEPS);
-        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 203 });
+        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 205 });
         expect(upgraded.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
         expect(upgraded.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       } finally {
@@ -203,7 +206,7 @@ describe("schema v203 baseline & v190..v203 live compatibility", () => {
       }
 
       const after = snapshot(file);
-      expect(after.version?.["version"]).toBe(203);
+      expect(after.version?.["version"]).toBe(205);
       expect(after.rows).toEqual(before.rows);
       expect(statSync(file).ino).toBe(inode.ino);
       expect(statSync(file).dev).toBe(inode.dev);
@@ -217,33 +220,29 @@ describe("schema v203 baseline & v190..v203 live compatibility", () => {
 
   test("a populated v194 file (the v194 baseline's provider CHECKs) migrates to exactly the baseline's shape, keeping every row", () => {
     const dir = scratch();
+    const seedFile = join(dir, "seed.db");
+    makePopulatedDb(seedFile);
+    const seed = new DatabaseSync(seedFile, { readOnly: true });
     const file = join(dir, "true-194.db");
-    makePopulatedDb(file);
     const raw = new DatabaseSync(file);
     try {
-      // Drop v203's column and v200's table; narrow v199's, v198's, v197's and then v195's CHECKs back: the file is then the v194 baseline's shape, byte for byte in its catalog.
-      raw.exec("ALTER TABLE run DROP COLUMN crash_recoveries");
-      raw.exec("DROP TABLE provider_limit_sample");
-      raw.exec("DROP TABLE owner_mode");
-      raw.exec("DROP TABLE pending_local_land");
-      const netTriggers = raw.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'project_network'").all() as { sql: string }[];
-      raw.exec("DROP TABLE project_network");
-      raw.exec(V198_PROJECT_NETWORK_DDL);
-      for (const trigger of netTriggers) raw.exec(trigger.sql);
-      raw.exec("DROP TABLE direct_chat_spend");
-      raw.exec("DROP TABLE direct_chat_tool_delivery");
-      raw.exec("DROP TABLE direct_chat_pi_import");
-      raw.exec("DROP TABLE direct_chat_custody");
-      raw.exec("DROP TABLE acp_check_request");
-      raw.exec(V197_ACP_CHECK_REQUEST_DDL);
-      raw.exec("CREATE UNIQUE INDEX acp_check_running ON acp_check_request (runner) WHERE state = 'running'");
-      raw.exec("DROP TABLE skill_bundle");
-      raw.exec(V196_SKILL_BUNDLE_DDL);
-      narrowFile(raw as never, V196_WIDENED);
-      narrowFile(raw as never, V195_WIDENED);
-      raw.prepare("UPDATE schema_version SET version = 194").run();
+      raw.exec(v194Schema());
+      expect(schemaShape(raw)).toBe(V194_SHAPE_SHA256);
+      raw.exec("PRAGMA foreign_keys = OFF");
+      for (const tbl of ["workspace_identity", "installation_fact", "approver", "credential", "phase_config", "task", "task_ref", "task_scope", "approval_vote", "scope_approval_vote", "scope_author"]) {
+        const exists = raw.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = ?").get(tbl);
+        if (exists === undefined) continue;
+        const rows = seed.prepare(`SELECT * FROM "${tbl}"`).all() as Record<string, unknown>[];
+        if (rows.length === 0) continue;
+        const cols = Object.keys(rows[0]!);
+        const ins = raw.prepare(`INSERT INTO "${tbl}" (${cols.map(c => `"${c}"`).join(",")}) VALUES (${cols.map(() => "?").join(",")})`);
+        for (const r of rows) ins.run(...cols.map(c => r[c] as never));
+      }
+      raw.prepare("INSERT INTO schema_version (version) VALUES (194)").run();
+      raw.exec("PRAGMA foreign_keys = ON");
       expect(schemaShape(raw)).toBe(V194_SHAPE_SHA256);
     } finally {
+      seed.close();
       raw.close();
     }
     const before = snapshot(file);
@@ -266,23 +265,15 @@ describe("schema v203 baseline & v190..v203 live compatibility", () => {
   test("a real v197 file, whose acp_check_request an earlier rebuild stored with a quoted name, migrates to the baseline's shape", () => {
     const dir = scratch();
     const file = join(dir, "quoted-197.db");
-    makePopulatedDb(file);
     const raw = new DatabaseSync(file);
     try {
-      // v200's, v199's and v198's own tables back to v197, and acp_check_request exactly as v195's rebuild left it on real installs.
-      raw.exec("ALTER TABLE run DROP COLUMN crash_recoveries");
-      raw.exec("DROP TABLE provider_limit_sample");
-      raw.exec("DROP TABLE owner_mode");
-      raw.exec("DROP TABLE pending_local_land");
-      const netTriggers = raw.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'project_network'").all() as { sql: string }[];
-      raw.exec("DROP TABLE project_network");
-      raw.exec(V198_PROJECT_NETWORK_DDL);
-      for (const trigger of netTriggers) raw.exec(trigger.sql);
+      raw.exec(v197Schema());
       raw.exec("DROP TABLE acp_check_request");
       raw.exec(V197_ACP_CHECK_REQUEST_DDL.replace(/^CREATE TABLE acp_check_request \(/, 'CREATE TABLE "acp_check_request" ('));
       raw.exec("CREATE UNIQUE INDEX acp_check_running ON acp_check_request (runner) WHERE state = 'running'");
+      raw.prepare("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, ?, ?, '2026-12-04T00:00:00.000Z')").run(randomUUID(), randomBytes(16).toString("hex"));
       raw.prepare("INSERT INTO acp_check_request (provider, runner, model, conformance_version, requested_by, requested_at, expires_at) VALUES ('antigravity', 'r1', 'm1', 1, 'alex', '2026-12-04T00:00:00.000Z', '2026-12-04T00:30:00.000Z')").run();
-      raw.prepare("UPDATE schema_version SET version = 197").run();
+      raw.prepare("INSERT INTO schema_version (version) VALUES (197)").run();
       expect(String((raw.prepare("SELECT sql FROM sqlite_master WHERE name = 'acp_check_request'").get() as { sql: string }).sql)).toMatch(/^CREATE TABLE "acp_check_request"/);
     } finally {
       raw.close();

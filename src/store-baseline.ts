@@ -2,6 +2,7 @@ import { V197_SKILL_BUNDLE_DDL } from "./plugin-bundles-schema.js";
 import { V198_ACP_CHECK_REQUEST_DDL } from "./acp-check-repo-schema.js";
 import { V200_PROVIDER_LIMIT_SAMPLE_DDL, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL } from "./limit-sample-schema.js";
 import { V199_OWNER_MODE_DDL, V199_PENDING_LOCAL_LAND_DDL, V199_PROJECT_NETWORK_DDL } from "./fast-owner-schema.js";
+import { V205_ALL_ADDED_DDL } from "./engine-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -15,10 +16,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 203;
+export const BASELINE_SCHEMA_VERSION = 205;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "953ae2b2e3ba201b2cf0aaee7e33c96ca0954ace0163e9a549e1b6269b1bba56";
+export const BASELINE_SHAPE_SHA256 = "3fe5e164c68011d1b30216927b9269063be57f674a5dd203ffbb87be53d6ace7";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -150,19 +151,6 @@ CREATE TABLE installation_fact (
   value      TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
-CREATE TABLE execution_slot (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  runner        TEXT NOT NULL,
-  state         TEXT NOT NULL DEFAULT 'reserved' CHECK (state IN ('reserved','running','released')),
-  run           INTEGER REFERENCES run(id),
-  contestant    INTEGER,
-  incarnation   TEXT,
-  process_group INTEGER,
-  reserved_at   TEXT NOT NULL,
-  running_at    TEXT,
-  released_at   TEXT
-);
-CREATE INDEX execution_slot_live ON execution_slot (runner, state);
 CREATE TABLE ceremony_nonce (
   hash        TEXT PRIMARY KEY,
   approver    TEXT NOT NULL,
@@ -177,13 +165,6 @@ CREATE INDEX ceremony_nonce_expiry ON ceremony_nonce (expires_at);
 CREATE TABLE spend_defaults (
   id                       INTEGER PRIMARY KEY CHECK (id = 1),
   build_per_run_microusd   INTEGER,
-  race_per_agent_microusd  INTEGER,
-  race_total_microusd      INTEGER,
-  -- How many agents compete by default (v16, operator request). Applies
-  -- only where a filing names ONE agent and no explicit count — an
-  -- explicit list or count always wins, and the race digest binds the
-  -- actual lineup either way.
-  race_agents              INTEGER CHECK (race_agents BETWEEN 2 AND 4),
   updated_at               TEXT NOT NULL,
   updated_by               TEXT NOT NULL
 );
@@ -688,18 +669,12 @@ CREATE TABLE capability (
   worktree      TEXT,
   model         TEXT,
   phase         TEXT,
-  contestant    INTEGER,
-  -- 'interrupted' (v25) is a held attended session cut down mid-flight —
-  -- fence, expiry, crash custody, or shutdown. A real word, never a
-  -- synthesized park; the one-shot road keeps writing failed/interrupted
-  -- as outcome+reason exactly as before.
   outcome       TEXT CHECK (outcome IN ('built','failed','refused','parked','no-change','interrupted')),
   reason        TEXT,
   committed     INTEGER,
   -- The attended authorization this run consumed (v25) — the ruling-12
   -- attempt identity, stamped in the same transaction that consumes the
   -- one attempt. NULL = ordinary approved/tournament dispatch.
-  attended_authorization TEXT,
   started_at    TEXT NOT NULL,
   finished_at   TEXT,
   -- Stamped by the invocation gateway the instant before the provider
@@ -1126,7 +1101,6 @@ CREATE TABLE runner (
   -- contract (live claims) and stays the default; 'processes' counts
   -- worker processes via execution_slot and is an explicit opt-in —
   -- an upgrade never silently changes what an operator's number means.
-  capacity_mode   TEXT NOT NULL DEFAULT 'tasks' CHECK (capacity_mode IN ('tasks','processes')),
   repos           TEXT NOT NULL DEFAULT '[]',
   agents          TEXT NOT NULL DEFAULT '[]',
   registered_at   TEXT NOT NULL,
@@ -4859,7 +4833,6 @@ CREATE TABLE "decision" (
   session_turn   INTEGER,
   delivered_turn INTEGER
 , superseded_reason TEXT CHECK (superseded_reason IN ('scope-changed','cancelled')));
-CREATE INDEX decision_attention ON decision (run, id) WHERE state IN ('open','expired');
 CREATE INDEX work_open_decision ON decision (run, id DESC) WHERE state <> 'answered' AND answered_at IS NULL;
 CREATE UNIQUE INDEX one_open_decision_per_run ON decision (run) WHERE state IN ('open','expired');
 CREATE TRIGGER ledger_decision_opened AFTER INSERT ON decision BEGIN
@@ -4912,6 +4885,7 @@ ${V196_PI_IMPORT_DDL};
 ${V196_DIRECT_CHAT_CUSTODY_DDL};
 ${V199_OWNER_MODE_DDL};
 ${V199_PENDING_LOCAL_LAND_DDL};
+${V205_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

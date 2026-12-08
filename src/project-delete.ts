@@ -114,7 +114,6 @@ export function projectRunning(store: Store, repo: string, now: Date): string[] 
   const at = now.toISOString();
   const count = (sql: string, ...params: unknown[]) => Number(db.prepare(sql).get(...params)?.["n"] ?? 0);
   const building = count(`SELECT COUNT(DISTINCT task_ref) AS n FROM claim WHERE released_at IS NULL AND expires_at > ? AND task_ref IN (SELECT value FROM json_each(?))`, at, json(d.refs));
-  const slots = count("SELECT COUNT(*) AS n FROM execution_slot WHERE state IN ('reserved','running') AND run IN (SELECT value FROM json_each(?))", json(d.runs));
   const chats = count("SELECT COUNT(*) AS n FROM mate_turn WHERE state IN ('queued','running') AND id IN (SELECT value FROM json_each(?))", json(d.turns));
   const steps = count("SELECT COUNT(*) AS n FROM flow_step_run WHERE state = 'running' AND card IN (SELECT value FROM json_each(?))", json(d.cards));
   const calls = count("SELECT COUNT(*) AS n FROM subagent_call WHERE state = 'running' AND subagent IN (SELECT value FROM json_each(?))", json(d.subagents));
@@ -131,7 +130,6 @@ export function projectRunning(store: Store, repo: string, now: Date): string[] 
   return [
     ...(projectRecoveryDeletionProblem(store, repo) !== null ? [PROJECT_RECOVERY_DELETE_MESSAGE] : []),
     ...(building > 0 ? [`${plural(building, "task")} ${building === 1 ? "is" : "are"} being built`] : []),
-    ...(slots > 0 ? ["an agent is working"] : []),
     ...(chats > 0 ? ["a chat is answering"] : []),
     ...(steps > 0 ? ["a flow step is running"] : []),
     ...(calls > 0 ? ["a subagent is working"] : []),
@@ -302,7 +300,7 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   // What happens to a result after its agent finishes (fleet-schema.ts): a project's own rows, answers first.
   del("finding_answer", "finding IN (SELECT id FROM finding WHERE repo = ?)", repo);
   for (const table of ["finding", "check_repair", "evidence_pair", "failing_first", "provider_capture"]) del(table, "repo = ?", repo);
-  for (const table of ["incident", "proof_acceptance", "proof_verdict", "run_process", "run_route", "run_spend", "run_tool", "run_note", "run_stop", "run_checkpoint", "execution_slot"]) del(table, IN("run"), R);
+  for (const table of ["incident", "proof_acceptance", "proof_verdict", "run_process", "run_route", "run_spend", "run_tool", "run_note", "run_stop", "run_checkpoint"]) del(table, IN("run"), R);
   del("code_map_delivery", IN("run"), R);
   del("code_map_snapshot", IN("run"), R);
   del("knowledge_snapshot", `repo = ? OR ${IN("run")}`, repo, R);
