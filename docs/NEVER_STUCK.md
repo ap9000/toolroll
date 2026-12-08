@@ -35,11 +35,13 @@ breaking automation that branches on the code.
    `nextAt` when the system knows it. Unknown reset times become operator work,
    not silent polling. A task whose launch fails (its checkout can't be read,
    the builder loses it before the agent starts) backs off under a `launch:`
-   hold, 30 s doubling to 15 minutes, with the failure's own words; after four
-   identical failures (ten for contention that usually clears) it becomes
-   `launch-blocked` and the person is told once, with Try again. A checkout git
-   refuses is set aside whole (never deleted) and made fresh once per run of
-   failures before that (src/launch-failures.ts).
+   hold written in the same transaction that hands its claim back, 30 s
+   doubling to 15 minutes, with the failure's own words; four persistent
+   failures in a row (of any kind; ten for contention that usually clears)
+   make it `launch-blocked` and the person is told once, with Try again. Only
+   a person lifts that hold; finishing or cancelling the task drops it. A
+   checkout git refuses is never moved or cleaned by Toolroll: the words name
+   what to remove (src/launch-failures.ts).
 5. **Environment recovery is explicit and bounded.** `verify set --self-heal`
    first previews the exact approved setup and its digest. Confirmation must
    echo it with `--setup-digest <shown> --yes`. Only when the project check
