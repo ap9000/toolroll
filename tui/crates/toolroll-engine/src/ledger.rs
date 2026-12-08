@@ -93,12 +93,15 @@ fn value_ref_to_json(v: ValueRef<'_>) -> Result<Value, String> {
         ValueRef::Integer(i) => Value::from(i),
         ValueRef::Real(f) => serde_json::Number::from_f64(f)
             .map(Value::Number)
-            .unwrap_or(Value::Null),
+            // Non-finite floats (Infinity/-Infinity/NaN) are never written by Toolroll; represent as
+            // non-null sentinel so `row_problem` rejects them instead of treating them as SQL NULL.
+            .unwrap_or_else(|| Value::Array(vec![Value::String("__nonfinite__".to_string())])),
         ValueRef::Text(bytes) => {
             let s = std::str::from_utf8(bytes).map_err(|e| format!("non-utf8 ledger text: {e}"))?;
             Value::String(s.to_string())
         }
-        ValueRef::Blob(_) => Value::Null,
+        // Blobs are never written by Toolroll; represent as non-null sentinel so `row_problem` rejects them.
+        ValueRef::Blob(_) => Value::Array(vec![Value::String("__blob__".to_string())]),
     })
 }
 

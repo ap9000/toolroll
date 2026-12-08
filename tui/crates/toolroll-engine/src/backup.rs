@@ -1063,10 +1063,12 @@ fn hold_live_backup_tx(
     now_iso: &str,
     until_iso: &str,
 ) -> Result<bool, String> {
+    conn.execute("INSERT OR IGNORE INTO live_backup (id) VALUES (1)", [])
+        .map_err(|e| format!("ensure live_backup row: {e}"))?;
     let changed = conn
         .execute(
-            "UPDATE live_backup SET lease_holder = ?1, lease_until = ?2 \
-             WHERE id = 1 AND (lease_holder IS NULL OR lease_holder = ?1 OR lease_until IS NULL OR lease_until <= ?3)",
+            "UPDATE live_backup SET holder = ?1, held_until = ?2 \
+             WHERE id = 1 AND (holder IS NULL OR holder = ?1 OR held_until IS NULL OR held_until <= ?3)",
             params![holder, until_iso, now_iso],
         )
         .map_err(|e| format!("hold live_backup: {e}"))?;
@@ -1075,7 +1077,7 @@ fn hold_live_backup_tx(
 
 fn release_live_backup_tx(conn: &Connection, holder: &str) -> Result<(), String> {
     conn.execute(
-        "UPDATE live_backup SET lease_holder = NULL, lease_until = NULL WHERE id = 1 AND lease_holder = ?1",
+        "UPDATE live_backup SET holder = NULL, held_until = NULL WHERE id = 1 AND holder = ?1",
         params![holder],
     )
     .map_err(|e| format!("release live_backup: {e}"))?;
@@ -1639,7 +1641,7 @@ pub fn spawn_live_backup_loop(
 pub fn read_backup_settings(conn: &Connection) -> Result<BackupSettings, String> {
     let row = conn
         .query_row(
-            "SELECT enabled, every_hours, keep, folder FROM backup_setting WHERE id = 1",
+            "SELECT enabled, every_hours, keep, folder FROM backup_settings WHERE id = 1",
             [],
             |r| {
                 Ok(BackupSettings {
@@ -1952,8 +1954,8 @@ pub fn backup_now_conn(
                     words.chars().take(200).collect::<String>()
                 );
                 let _ = tx.execute(
-                    "INSERT OR IGNORE INTO notification (dedupe_key, kind, push_class, subject, body, link, created_at) \
-                     VALUES (?1, 'backup-failed', 'attention', 'A backup failed', ?2, '/settings/backups', ?3)",
+                    "INSERT OR IGNORE INTO notification (dedupe_key, kind, push_class, subject, body, link, created_at, provenance_scope) \
+                     VALUES (?1, 'backup-failed', 'attention', 'A backup failed', ?2, '/settings/backups', ?3, 'installation')",
                     params![dedupe_key, body, finished_iso],
                 );
             }
@@ -2054,17 +2056,17 @@ mod tests {
                 keep INTEGER NOT NULL DEFAULT 24,
                 folder TEXT,
                 latest_file TEXT, latest_sha256 TEXT, latest_bytes INTEGER, latest_schema INTEGER, latest_at TEXT,
-                tried_at TEXT, problem TEXT, lease_holder TEXT, lease_until TEXT
+                tried_at TEXT, problem TEXT, holder TEXT, held_until TEXT
             );
             INSERT INTO live_backup (id) VALUES (1);
-            CREATE TABLE backup_setting (
+            CREATE TABLE backup_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL DEFAULT 1,
                 every_hours INTEGER NOT NULL DEFAULT 24,
                 keep INTEGER NOT NULL DEFAULT 7,
                 folder TEXT
             );
-            INSERT INTO backup_setting (id) VALUES (1);
+            INSERT INTO backup_settings (id) VALUES (1);
             CREATE TABLE backup_run (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 started_at TEXT NOT NULL, finished_at TEXT, trigger TEXT NOT NULL,
@@ -2146,7 +2148,7 @@ mod tests {
         let dir = temp_dir("sched");
         let db_file = dir.join("orders.db");
         let mut conn = make_db(&db_file);
-        conn.execute("UPDATE backup_setting SET keep = 2 WHERE id = 1", [])
+        conn.execute("UPDATE backup_settings SET keep = 2 WHERE id = 1", [])
             .unwrap();
         let t0 = parse_iso_ms("2026-11-01T10:00:00.000Z").unwrap();
 

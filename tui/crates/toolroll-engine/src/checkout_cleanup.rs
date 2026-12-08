@@ -930,7 +930,11 @@ pub fn read_checkout_cleanup_settings(conn: &Connection) -> (String, String) {
         .query_row(
             "SELECT cleanup, idle FROM checkout_cleanup_setting WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                let cleanup: String = r.get(0)?;
+                let idle: Option<String> = r.get(1)?;
+                Ok((cleanup, idle.unwrap_or_else(|| "14d".to_string())))
+            },
         )
         .optional()
         .ok()

@@ -974,11 +974,11 @@ pub fn sweep_remote_main_leftovers(
 
 // ---- Git helpers through hardened FrozenGitView / teardown git --------------------------------
 
-fn teardown_git(repo: &Path, args: &[&str], state_dir: Option<&Path>) -> GitExecResult {
+fn teardown_git(cwd: &Path, args: &[&str], binding_repo: Option<&Path>) -> GitExecResult {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
-    run_teardown_git(repo, args, state_dir, &home, Some("landed cleanup"))
+    run_teardown_git(cwd, args, binding_repo, &home, Some("landed cleanup"))
 }
 
 fn commit_of(git: &dyn Fn(&[&str]) -> GitExecResult, r: &str) -> Result<Option<String>, ()> {
@@ -1111,7 +1111,8 @@ pub fn landed_proof_local(
     if let Some(m) = merged_proof(head, pr) {
         return m;
     }
-    let git = |args: &[&str]| teardown_git(repo, args, state_dir);
+    let _ = state_dir;
+    let git = |args: &[&str]| teardown_git(repo, args, None);
     let main = match commit_of(&git, MAIN_REF) {
         Err(()) => return LandedProof::not_proven("git couldn't read main"),
         Ok(None) => return LandedProof::not_proven("the project has no local main branch"),
@@ -1151,7 +1152,7 @@ pub fn remote_landed_proof_conn(
     proof
 }
 
-pub fn local_branches(repo: &Path, state_dir: Option<&Path>) -> Option<HashMap<String, String>> {
+pub fn local_branches(repo: &Path, _state_dir: Option<&Path>) -> Option<HashMap<String, String>> {
     let listed = teardown_git(
         repo,
         &[
@@ -1159,7 +1160,7 @@ pub fn local_branches(repo: &Path, state_dir: Option<&Path>) -> Option<HashMap<S
             "--format=%(refname)%00%(objectname)",
             "refs/heads/",
         ],
-        state_dir,
+        None,
     );
     if listed.code != 0 {
         return None;
@@ -1178,8 +1179,8 @@ pub fn local_branches(repo: &Path, state_dir: Option<&Path>) -> Option<HashMap<S
     Some(out)
 }
 
-pub fn checked_out(repo: &Path, state_dir: Option<&Path>) -> Option<HashMap<String, String>> {
-    let listed = teardown_git(repo, &["worktree", "list", "--porcelain"], state_dir);
+pub fn checked_out(repo: &Path, _state_dir: Option<&Path>) -> Option<HashMap<String, String>> {
+    let listed = teardown_git(repo, &["worktree", "list", "--porcelain"], None);
     if listed.code != 0 {
         return None;
     }
@@ -1195,7 +1196,7 @@ pub fn checked_out(repo: &Path, state_dir: Option<&Path>) -> Option<HashMap<Stri
     Some(out)
 }
 
-fn branch_birth(repo: &Path, name: &str, state_dir: Option<&Path>) -> Result<i64, String> {
+fn branch_birth(repo: &Path, name: &str, _state_dir: Option<&Path>) -> Result<i64, String> {
     if name.starts_with(SCOUT_PREFIX) {
         return Err("it is a scout's branch".to_string());
     }
@@ -1210,7 +1211,7 @@ fn branch_birth(repo: &Path, name: &str, state_dir: Option<&Path>) -> Result<i64
             &r,
             "--",
         ],
-        state_dir,
+        None,
     );
     let last = log.stdout.trim_end().lines().last().unwrap_or("");
     let (selector, msg) = last.split_once('\0').unwrap_or(("", ""));
@@ -1224,14 +1225,14 @@ fn branch_birth(repo: &Path, name: &str, state_dir: Option<&Path>) -> Result<i64
     }
 }
 
-fn is_default_branch(repo: &Path, name: &str, state_dir: Option<&Path>) -> Option<bool> {
+fn is_default_branch(repo: &Path, name: &str, _state_dir: Option<&Path>) -> Option<bool> {
     if name == "main" || name == "master" {
         return Some(true);
     }
     let origin = teardown_git(
         repo,
         &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-        state_dir,
+        None,
     );
     if origin.code == 0 {
         let r = origin.stdout.trim();
@@ -1242,7 +1243,7 @@ fn is_default_branch(repo: &Path, name: &str, state_dir: Option<&Path>) -> Optio
     if origin.code != 1 {
         return None;
     }
-    let parent = teardown_git(repo, &["symbolic-ref", "--quiet", "HEAD"], state_dir);
+    let parent = teardown_git(repo, &["symbolic-ref", "--quiet", "HEAD"], None);
     let r = parent.stdout.trim();
     if parent.code == 0 {
         r.strip_prefix("refs/heads/").map(|def| def == name)
@@ -1322,13 +1323,19 @@ fn task_family_versions(conn: &Connection, task_id: &str) -> Option<TaskFamilyIn
     })
 }
 
-fn family_branches(versions: &[String]) -> HashSet<String> {
-    let mut names = HashSet::new();
+fn family_branches(versions: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
     for v in versions {
         for b in task_branches(v) {
-            names.insert(b);
+            if seen.insert(b.clone()) {
+                names.push(b);
+            }
         }
-        names.insert(format!("toolroll-plan/{v}"));
+        let plan = format!("toolroll-plan/{v}");
+        if seen.insert(plan.clone()) {
+            names.push(plan);
+        }
     }
     names
 }
@@ -1345,7 +1352,7 @@ fn allowed_branch(conn: &Connection, item: &LandedItem, name: &str) -> bool {
     };
     item.run_id.is_some()
         && fam.cur_repo.as_deref() == Some(item.repo.as_str())
-        && family_branches(&fam.versions).contains(name)
+        && family_branches(&fam.versions).iter().any(|b| b == name)
 }
 
 fn still_current(conn: &Connection, item: &LandedItem) -> bool {
@@ -1442,7 +1449,8 @@ fn landing_problem(
     if let Some(why) = proof.why() {
         return Some(why.to_string());
     }
-    let git = |args: &[&str]| teardown_git(repo, args, state_dir);
+    let _ = state_dir;
+    let git = |args: &[&str]| teardown_git(repo, args, None);
     match within(&git, &item.expect, &item.head) {
         None => return Some("git couldn't compare its commits".to_string()),
         Some(false) => {
@@ -1708,7 +1716,7 @@ pub fn delete_branch_serialized_conn(
         let gone = teardown_git(
             repo_path,
             &["update-ref", "--no-deref", "-d", &r, &item.expect],
-            state_dir,
+            None,
         );
         if gone.code == 0 {
             return BranchDeletionResult {
@@ -1716,7 +1724,7 @@ pub fn delete_branch_serialized_conn(
                 why: None,
             };
         }
-        let git = |args: &[&str]| teardown_git(repo_path, args, state_dir);
+        let git = |args: &[&str]| teardown_git(repo_path, args, None);
         if matches!(commit_of(&git, &r), Ok(None)) {
             BranchDeletionResult {
                 outcome: "already gone".to_string(),
@@ -1807,14 +1815,24 @@ fn remove_landed_checkout(
         };
     }
     let wt_path = Path::new(&row.path);
-    let actual = teardown_git(wt_path, &["symbolic-ref", "--quiet", "HEAD"], state_dir);
+    let actual = teardown_git(
+        wt_path,
+        &["symbolic-ref", "--quiet", "HEAD"],
+        Some(repo_path),
+    );
+    if let Some(why) = actual.refusal() {
+        return BranchDeletionResult {
+            outcome: "waits".to_string(),
+            why: Some(why.to_string()),
+        };
+    }
     if actual.code != 0 || actual.stdout.trim() != format!("refs/heads/{}", row.branch) {
         return BranchDeletionResult {
             outcome: "waits".to_string(),
             why: Some("its checked-out branch changed".to_string()),
         };
     }
-    let wt_git = |args: &[&str]| teardown_git(wt_path, args, state_dir);
+    let wt_git = |args: &[&str]| teardown_git(wt_path, args, Some(repo_path));
     let head = match commit_of(&wt_git, "HEAD") {
         Ok(Some(h)) => h,
         _ => {
@@ -1824,7 +1842,7 @@ fn remove_landed_checkout(
             }
         }
     };
-    let repo_git = |args: &[&str]| teardown_git(repo_path, args, state_dir);
+    let repo_git = |args: &[&str]| teardown_git(repo_path, args, None);
     match within(&repo_git, &head, &item.expect) {
         None => {
             return BranchDeletionResult {
@@ -1907,7 +1925,7 @@ fn delete_branch_full(
     }
     let repo_path = Path::new(&item.repo);
     let r = format!("refs/heads/{}", item.target);
-    let repo_git = |args: &[&str]| teardown_git(repo_path, args, state_dir);
+    let repo_git = |args: &[&str]| teardown_git(repo_path, args, None);
     match commit_of(&repo_git, &r) {
         Ok(None) => {
             return BranchDeletionResult {
@@ -2269,15 +2287,11 @@ pub fn finish_landed_conn(
                 why: Some("its task has newer work".to_string()),
             }
         } else if Path::new(&item.repo).exists() {
-            let probe = teardown_git(
-                Path::new(&item.repo),
-                &["rev-parse", "--git-dir"],
-                state_dir,
-            );
-            if probe.code != 0 && probe.stderr.contains("command-running setting") {
+            let probe = teardown_git(Path::new(&item.repo), &["rev-parse", "--git-dir"], None);
+            if let Some(why) = probe.refusal() {
                 BranchDeletionResult {
                     outcome: "waits".to_string(),
-                    why: Some(probe.stderr.trim().to_string()),
+                    why: Some(why.to_string()),
                 }
             } else if item.kind == "checkout" {
                 remove_landed_checkout(conn, pool, evidence_root, item, now_ms, state_dir)
@@ -2524,7 +2538,7 @@ pub fn scan_landed_results_conn(
         });
         return Ok(LandedScanOutcome { proven, kept });
     };
-    let repo_git = |args: &[&str]| teardown_git(repo, args, state_dir);
+    let repo_git = |args: &[&str]| teardown_git(repo, args, None);
     let main_oid = commit_of(&repo_git, MAIN_REF).ok().flatten();
     let worktrees: Vec<WorktreeRow> = list_worktrees_conn(conn)?
         .into_iter()
@@ -2607,7 +2621,7 @@ pub fn scan_landed_results_conn(
         let names = family_branches(&fam.versions);
         let checkouts: Vec<&WorktreeRow> = worktrees
             .iter()
-            .filter(|w| names.contains(&w.branch))
+            .filter(|w| names.iter().any(|n| n == &w.branch))
             .collect();
         let present: Vec<String> = names
             .iter()

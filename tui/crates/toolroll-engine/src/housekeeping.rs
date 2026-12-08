@@ -244,38 +244,46 @@ async fn run_gate_core(
     // 2. Seal action_ledger in P2 batches (no-op read when already sealed).
     let sealed = seal_ledger_engine(&coord.db).await.unwrap_or(0);
 
-    // 3. Worktree adoption for `repo` (if provided) on blocking pool via EngineDbWorktreeStore.
-    let adoption = if let Some(repo_str) = repo {
-        let db_arc = coord.db.clone();
-        let home = coord.home_dir.clone();
-        let state_dir = coord.state_dir.clone();
-        let machine = coord.effective_machine(body);
-        let iso = now_iso.clone();
-        let handle = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            let store = EngineDbWorktreeStore::new(db_arc, handle);
-            let pool = PoolContext::new(
-                &store,
-                pool_root,
-                home,
-                machine,
-                native_probe(),
-                Some(state_dir),
-            );
-            match pool.adopt(&repo_str, &iso) {
-                Ok((adopted, forgotten)) => json!({
-                    "ok": true,
-                    "adopted": adopted,
-                    "forgotten": forgotten,
-                }),
-                Err(msg) => json!({
-                    "ok": false,
-                    "message": msg,
-                }),
-            }
-        })
-        .await
-        .map_err(|e| format!("adopt join: {e}"))?
+    // 3. Worktree adoption for `repo` (if provided and not skipped) on blocking pool via EngineDbWorktreeStore.
+    let skip_adopt = body
+        .get("skipAdopt")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let adoption = if !skip_adopt {
+        if let Some(repo_str) = repo {
+            let db_arc = coord.db.clone();
+            let home = coord.home_dir.clone();
+            let state_dir = coord.state_dir.clone();
+            let machine = coord.effective_machine(body);
+            let iso = now_iso.clone();
+            let handle = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                let store = EngineDbWorktreeStore::new(db_arc, handle);
+                let pool = PoolContext::new(
+                    &store,
+                    pool_root,
+                    home,
+                    machine,
+                    native_probe(),
+                    Some(state_dir),
+                );
+                match pool.adopt(&repo_str, &iso) {
+                    Ok((adopted, forgotten)) => json!({
+                        "ok": true,
+                        "adopted": adopted,
+                        "forgotten": forgotten,
+                    }),
+                    Err(msg) => json!({
+                        "ok": false,
+                        "message": msg,
+                    }),
+                }
+            })
+            .await
+            .map_err(|e| format!("adopt join: {e}"))?
+        } else {
+            json!({ "ok": true, "adopted": [], "forgotten": [] })
+        }
     } else {
         json!({ "ok": true, "adopted": [], "forgotten": [] })
     };
@@ -429,7 +437,15 @@ async fn run_after_core(
         let proot = Some(pool_root.clone());
         let home_sw = coord.home_dir.clone();
         let machine_sw = coord.effective_machine(body);
-        let temp_roots = default_temp_roots();
+        let temp_roots: Vec<PathBuf> = body
+            .get("tempRoots")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(PathBuf::from))
+                    .collect()
+            })
+            .unwrap_or_else(default_temp_roots);
         tokio::spawn(async move {
             let _ = run_storage_sweep_engine(
                 &db_arc,

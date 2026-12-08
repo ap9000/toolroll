@@ -44,16 +44,16 @@ const LIFECYCLE_KINDS_SQL: &str = "'task-filed', 'scope-approved', 'approval-wit
 /// Exact parity with `finishedTask(r)` in `src/finished-task-sql.ts`.
 pub fn finished_task_sql(r: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM task t WHERE t.id = {r}.external_id AND {r}.backend = 'built-in' AND (t.state = 'cancelled' OR (t.state = 'done' AND EXISTS (\
-          SELECT 1 FROM action_ledger a WHERE a.action = '{COMPLETION_ACTION}' AND (a.task_id = {r}.external_id OR a.run_id IN (SELECT id FROM run WHERE task_ref = {r}.id))))))\
-        AND NOT EXISTS (SELECT 1 FROM hold h WHERE h.task_ref = {r}.id)\
-        AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = {r}.id AND live.finished_at IS NULL)\
-        AND NOT EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id = {r}.external_id AND s.candidate IS NOT NULL)\
-        AND NOT EXISTS (WITH RECURSIVE family(ext) AS (\
-            SELECT rv.external_id FROM task_ref rv WHERE rv.revision_of = {r}.external_id\
-            UNION SELECT rv.external_id FROM task_ref rv JOIN family ON rv.revision_of = family.ext)\
-          SELECT 1 FROM family JOIN task tv ON tv.id = family.ext\
-          WHERE NOT (tv.state = 'cancelled' OR (tv.state = 'done' AND EXISTS (SELECT 1 FROM action_ledger a WHERE a.action = '{COMPLETION_ACTION}'\
+        "EXISTS (SELECT 1 FROM task t WHERE t.id = {r}.external_id AND {r}.backend = 'built-in' AND (t.state = 'cancelled' OR (t.state = 'done' AND EXISTS ( \
+          SELECT 1 FROM action_ledger a WHERE a.action = '{COMPLETION_ACTION}' AND (a.task_id = {r}.external_id OR a.run_id IN (SELECT id FROM run WHERE task_ref = {r}.id)))))) \
+        AND NOT EXISTS (SELECT 1 FROM hold h WHERE h.task_ref = {r}.id) \
+        AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = {r}.id AND live.finished_at IS NULL) \
+        AND NOT EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id = {r}.external_id AND s.candidate IS NOT NULL) \
+        AND NOT EXISTS (WITH RECURSIVE family(ext) AS ( \
+            SELECT rv.external_id FROM task_ref rv WHERE rv.revision_of = {r}.external_id \
+            UNION SELECT rv.external_id FROM task_ref rv JOIN family ON rv.revision_of = family.ext) \
+          SELECT 1 FROM family JOIN task tv ON tv.id = family.ext \
+          WHERE NOT (tv.state = 'cancelled' OR (tv.state = 'done' AND EXISTS (SELECT 1 FROM action_ledger a WHERE a.action = '{COMPLETION_ACTION}' \
             AND (a.task_id = family.ext OR a.run_id IN (SELECT run.id FROM run JOIN task_ref x ON x.id = run.task_ref WHERE x.external_id = family.ext))))))"
     )
 }
@@ -250,7 +250,7 @@ pub fn read_retention_periods(conn: &Connection) -> Result<RetentionPeriods, Str
 fn read_service_cursor(conn: &Connection, name: &str) -> Result<i64, String> {
     let val: Option<i64> = conn
         .query_row(
-            "SELECT cursor FROM service_cursor WHERE name = ?1",
+            "SELECT value FROM service_cursor WHERE key = ?1",
             [name],
             |r| r.get(0),
         )
@@ -266,8 +266,8 @@ fn set_service_cursor_tx(
     now_iso: &str,
 ) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO service_cursor (name, cursor, updated_at) VALUES (?1, ?2, ?3) \
-         ON CONFLICT(name) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at",
+        "INSERT INTO service_cursor (key, value, updated_at) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
         params![name, cursor, now_iso],
     )
     .map_err(|e| format!("set service_cursor {name}: {e}"))?;

@@ -1405,8 +1405,8 @@ pub async fn run_storage_sweep_engine(
         let _ = db
             .write_immediate(WritePriority::P2, move |tx| {
                 tx.execute(
-                    "INSERT INTO service_cursor (name, cursor, updated_at) VALUES (?1, ?2, ?3) \
-                     ON CONFLICT(name) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at",
+                    "INSERT INTO service_cursor (key, value, updated_at) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                     params![SWEEP_CURSOR, retry_cursor, retry_iso],
                 )
                 .map_err(|e| format!("retry cursor: {e}"))?;
@@ -1430,7 +1430,7 @@ pub async fn try_claim_idle_storage_sweep(db: &EngineDb, now_ms: i64) -> Result<
         .read(Duration::from_secs(5), true, move |conn| {
             let cursor: i64 = conn
                 .query_row(
-                    "SELECT cursor FROM service_cursor WHERE name = ?1",
+                    "SELECT value FROM service_cursor WHERE key = ?1",
                     [SWEEP_CURSOR],
                     |r| r.get(0),
                 )
@@ -1448,7 +1448,7 @@ pub async fn try_claim_idle_storage_sweep(db: &EngineDb, now_ms: i64) -> Result<
     db.write_immediate(WritePriority::P2, move |tx| {
         let cursor: i64 = tx
             .query_row(
-                "SELECT cursor FROM service_cursor WHERE name = ?1",
+                "SELECT value FROM service_cursor WHERE key = ?1",
                 [SWEEP_CURSOR],
                 |r| r.get(0),
             )
@@ -1502,8 +1502,8 @@ pub async fn try_claim_idle_storage_sweep(db: &EngineDb, now_ms: i64) -> Result<
             }
         }
         tx.execute(
-            "INSERT INTO service_cursor (name, cursor, updated_at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT(name) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at",
+            "INSERT INTO service_cursor (key, value, updated_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             params![SWEEP_CURSOR, now_ms, now_iso],
         )
         .map_err(|e| format!("update sweep cursor: {e}"))?;

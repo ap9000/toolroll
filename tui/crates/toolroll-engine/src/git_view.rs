@@ -678,11 +678,19 @@ pub fn git_incident_record_path(home: &Path) -> Result<PathBuf, String> {
 /// 100% interoperable with TS `src/git-views.ts` `lockCheckout`.
 pub struct CheckoutLock {
     conn: Connection,
+    lock_file: PathBuf,
+}
+
+std::thread_local! {
+    static HELD_LOCK_FILES: std::cell::RefCell<HashSet<PathBuf>> = std::cell::RefCell::new(HashSet::new());
 }
 
 impl Drop for CheckoutLock {
     fn drop(&mut self) {
         let _ = self.conn.execute_batch("ROLLBACK");
+        HELD_LOCK_FILES.with(|set| {
+            set.borrow_mut().remove(&self.lock_file);
+        });
     }
 }
 
@@ -693,6 +701,21 @@ pub enum CheckoutLockError {
 }
 
 impl CheckoutLock {
+    fn lock_file_for(home: &Path, key: &str) -> Result<PathBuf, String> {
+        let real_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        let views = ensure_git_views_root(&real_home)?;
+        Ok(views
+            .join("locks")
+            .join(format!("{}.lockdb", sha256_hex(key.as_bytes()))))
+    }
+
+    pub fn is_held_by_current_thread(home: &Path, key: &str) -> bool {
+        let Ok(lock_file) = Self::lock_file_for(home, key) else {
+            return false;
+        };
+        HELD_LOCK_FILES.with(|set| set.borrow().contains(&lock_file))
+    }
+
     pub fn acquire(home: &Path, key: &str, timeout_ms: u64) -> Result<Self, CheckoutLockError> {
         let real_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
         let views = ensure_git_views_root(&real_home).map_err(CheckoutLockError::Other)?;
@@ -738,7 +761,12 @@ impl CheckoutLock {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
             match conn.execute_batch("BEGIN IMMEDIATE;") {
-                Ok(()) => return Ok(Self { conn }),
+                Ok(()) => {
+                    HELD_LOCK_FILES.with(|set| {
+                        set.borrow_mut().insert(lock_file.clone());
+                    });
+                    return Ok(Self { conn, lock_file });
+                }
                 Err(err) => {
                     let msg = err.to_string().to_lowercase();
                     if msg.contains("locked") || msg.contains("busy") {
@@ -1972,14 +2000,18 @@ pub fn run_teardown_git(
     let Ok(real_root) = fs::canonicalize(&root) else {
         return GitExecResult::refused("the checkout couldn't be found");
     };
-    let _lock = match CheckoutLock::acquire(home, &real_root.to_string_lossy(), 10 * 60_000) {
-        Ok(l) => l,
-        Err(CheckoutLockError::Busy) => {
-            return GitExecResult::refused(
-                "another of Toolroll's git commands on this checkout is still running",
-            );
+    let _lock = if CheckoutLock::is_held_by_current_thread(home, &real_root.to_string_lossy()) {
+        None
+    } else {
+        match CheckoutLock::acquire(home, &real_root.to_string_lossy(), 10 * 60_000) {
+            Ok(l) => Some(l),
+            Err(CheckoutLockError::Busy) => {
+                return GitExecResult::refused(
+                    "another of Toolroll's git commands on this checkout is still running",
+                );
+            }
+            Err(CheckoutLockError::Other(e)) => return GitExecResult::refused(e),
         }
-        Err(CheckoutLockError::Other(e)) => return GitExecResult::refused(e),
     };
 
     let view = match FrozenGitView::open(&root, binding_repo, home, doing) {
@@ -2066,14 +2098,18 @@ pub fn run_teardown_git(
             let Some(tr) = target_real else {
                 return GitExecResult::refused("the checkout couldn't be found");
             };
-            match CheckoutLock::acquire(home, &tr.to_string_lossy(), 10 * 60_000) {
-                Ok(l) => Some(l),
-                Err(CheckoutLockError::Busy) => {
-                    return GitExecResult::refused(
-                        "another of Toolroll's git commands on this checkout is still running",
-                    );
+            if CheckoutLock::is_held_by_current_thread(home, &tr.to_string_lossy()) {
+                None
+            } else {
+                match CheckoutLock::acquire(home, &tr.to_string_lossy(), 10 * 60_000) {
+                    Ok(l) => Some(l),
+                    Err(CheckoutLockError::Busy) => {
+                        return GitExecResult::refused(
+                            "another of Toolroll's git commands on this checkout is still running",
+                        );
+                    }
+                    Err(CheckoutLockError::Other(e)) => return GitExecResult::refused(e),
                 }
-                Err(CheckoutLockError::Other(e)) => return GitExecResult::refused(e),
             }
         } else {
             None
