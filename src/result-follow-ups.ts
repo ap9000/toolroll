@@ -199,39 +199,77 @@ export function waitingCheckRequests(store: Store, now: Date, only?: (repo: stri
   return waitingRequestsOfAnyKind(store, now, only).filter(one => one.why !== "batch");
 }
 
-/** Each connection's reading of the ledger's check requests and starts, through `through` (its highest id then). */
-type RequestIndex = { through: number; requested: { id: number; run: number }[]; started: Set<string> };
+/** Each connection's reading of the ledger's check requests, starts and recovery holds, through `through` (its highest id then). */
+type RequestIndex = {
+  through: number;
+  unstarted: Map<string, { id: number; run: number }>;
+  runRepo: Map<number, string>;
+  hasRecoveryHeld: boolean;
+};
 const requestIndexes = new WeakMap<object, RequestIndex>();
 
-/** The runs with a check request no start answers yet, oldest request first. The ledger is append-only (its triggers
- * refuse UPDATE and DELETE) and has no index by action, so each connection keeps what it read and reads only the rows
- * added since (by id, a range of its primary key): the NOT EXISTS this replaces scanned the whole ledger once per
- * request ever made, on every follow-up beat. Inside an open transaction (rows that may yet roll back) it reads afresh
- * and keeps nothing. */
-function unstartedRequestRuns(store: Store): number[] {
+/** Advance this connection's incremental action_ledger cursor for check requests/starts and recovery holds.
+ * The ledger is append-only (triggers refuse UPDATE and DELETE) and has no index by action, so scanning only rows
+ * added since `through` keeps every 5 s follow-up beat O(new rows) instead of scanning the whole ledger. Inside an
+ * open transaction (rows that may yet roll back) it reads afresh and keeps nothing. */
+function readRequestIndex(store: Store): RequestIndex {
   const db = store.handle as { isTransaction?: boolean };
   const open = db.isTransaction !== false;
   const kept = open ? undefined : requestIndexes.get(store);
-  const index: RequestIndex = kept ?? { through: 0, requested: [], started: new Set() };
+  const index: RequestIndex = kept ?? { through: 0, unstarted: new Map(), runRepo: new Map(), hasRecoveryHeld: false };
   const top = Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS top FROM action_ledger").get()?.["top"] ?? 0);
   // A ledger that went back (a restored database under the same connection): read it whole again.
-  if (top < index.through) { index.through = 0; index.requested = []; index.started = new Set(); }
-  for (const row of store.handle.prepare("SELECT id, action, run_id, outcome FROM action_ledger WHERE id > ? AND id <= ? AND action IN (?, ?) AND run_id IS NOT NULL ORDER BY id")
-    .all(index.through, top, CHECKS_REQUESTED, CHECKS_STARTED)) {
-    if (row["action"] === CHECKS_REQUESTED) index.requested.push({ id: Number(row["id"]), run: Number(row["run_id"]) });
-    else index.started.add(`${Number(row["run_id"])}:${String(row["outcome"])}`);
+  if (top < index.through) { index.through = 0; index.unstarted.clear(); index.runRepo.clear(); index.hasRecoveryHeld = false; }
+  if (top > index.through) {
+    for (const row of store.handle.prepare("SELECT id, action, run_id, outcome FROM action_ledger WHERE id > ? AND id <= ? AND action IN (?, ?, ?) ORDER BY id")
+      .all(index.through, top, CHECKS_REQUESTED, CHECKS_STARTED, CHECK_RECOVERY_HELD)) {
+      const action = String(row["action"]);
+      if (action === CHECK_RECOVERY_HELD) { index.hasRecoveryHeld = true; continue; }
+      if (row["run_id"] === null || row["run_id"] === undefined) continue;
+      const run = Number(row["run_id"]);
+      if (action === CHECKS_REQUESTED) {
+        const id = Number(row["id"]);
+        index.unstarted.set(`${run}:${id}`, { id, run });
+      } else {
+        index.unstarted.delete(`${run}:${String(row["outcome"])}`);
+      }
+    }
+    index.through = top;
   }
-  index.through = top;
   if (!open) requestIndexes.set(store, index);
+  return index;
+}
+
+/** Whether any CHECK_RECOVERY_HELD row exists in action_ledger (tracked incrementally by id). */
+export function hasCheckRecoveryHeld(store: Store): boolean {
+  return readRequestIndex(store).hasRecoveryHeld;
+}
+
+/** The runs with a check request no start answers yet, oldest request first. */
+function unstartedRequestRuns(store: Store): { runs: number[]; runRepo: Map<number, string> } {
+  const index = readRequestIndex(store);
   const runs: number[] = [];
-  for (const one of index.requested) if (!index.started.has(`${one.run}:${one.id}`) && !runs.includes(one.run)) runs.push(one.run);
-  return runs;
+  const seen = new Set<number>();
+  for (const one of index.unstarted.values()) {
+    if (seen.has(one.run)) continue;
+    seen.add(one.run);
+    runs.push(one.run);
+  }
+  return { runs, runRepo: index.runRepo };
 }
 
 /** Every waiting request, or only those of results whose project `only` takes (each watch loop checks its own). */
 export function waitingRequestsOfAnyKind(store: Store, now: Date, only?: (repo: string | null) => boolean): FollowUpCheck[] {
-  const runs = unstartedRequestRuns(store).filter(runId => only === undefined || only(repoOfRun(store, runId)));
-  return runs.flatMap(runId => recoveryCheckBlock(store, runId) !== null ? [] : followUpChecksOf(store, runId, now).filter(one => one.state === "waiting"));
+  const { runs, runRepo } = unstartedRequestRuns(store);
+  if (runs.length === 0) return [];
+  const filtered = only === undefined ? runs : runs.filter(runId => {
+    const cached = runRepo.get(runId);
+    if (cached !== undefined) return only(cached);
+    const repo = repoOfRun(store, runId);
+    if (repo !== null) runRepo.set(runId, repo);
+    return only(repo);
+  });
+  return filtered.flatMap(runId => recoveryCheckBlock(store, runId) !== null ? [] : followUpChecksOf(store, runId, now).filter(one => one.state === "waiting"));
 }
 
 export type CheckRunDeps = { runner?: Runner; git?: Runner; now?: () => Date; scratch?: string };
@@ -523,7 +561,7 @@ export type RecoveryHeldCheck = Omit<FollowUpCheck, "state"> & { state: "recover
 class CheckRecoveryBlocked extends Error { constructor(readonly control: RecoveryHeldCheck) { super(CHECK_RECOVERY_MESSAGE); } }
 function recoveryCheckBlock(store: Store, runId: number): ReadCheckRecoveryHolds | null {
   // No new event anywhere preserves the existing personal road, including legacy lineage.
-  if (store.handle.prepare("SELECT 1 FROM action_ledger WHERE action = ? LIMIT 1").get(CHECK_RECOVERY_HELD) === undefined) return null;
+  if (!hasCheckRecoveryHeld(store)) return null;
   const evidence = readCheckRecoveryHoldsForRun(store, runId);
   return evidence.kind === "no-evidence" ? null : evidence;
 }

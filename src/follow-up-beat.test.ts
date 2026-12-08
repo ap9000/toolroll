@@ -4,8 +4,15 @@
  * time), each part under its own claim, while each loop checks its own project's results without any claim, so one
  * project's long check or one slow part never holds the others.
  */
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 import { joinFollowUps, SLOW_EVERY_MS } from "./follow-up-beat.js";
+import { startLoopLag } from "./loop-lag.js";
+import { refreshTrustedMains } from "./nightly-check.js";
+import { openStore, shortWriterWait } from "./store.js";
+import { followBridge } from "./telegram.js";
 
 test("eleven project loops run each store-wide part once per beat, and one part that waits never holds another", () => {
   let now = 1_000_000;
@@ -43,4 +50,67 @@ test("each loop checks only its own project; a project no loop watches is checke
   // A test's in-memory store is its own: its loop checks everything and runs every part itself.
   const memory = joinFollowUps(":memory:", ["/p/a"]);
   expect([memory.mine("/p/b"), memory.orphan("/p/b"), memory.claimPart("core", 5_000) !== null, memory.claimPart("core", 5_000) !== null]).toEqual([true, false, true, true]);
+});
+
+test("followBridge waits off-loop when SQLite is locked instead of crashing with database is locked or blocking the event loop", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-tg-busy-")));
+  const db = join(dir, "orders.db");
+  const store = openStore(db);
+  const blocker = openStore(db);
+  const blocks: string[] = [];
+  const lag = startLoopLag({ thresholdMs: 180, everyMs: 25, say: line => blocks.push(line) });
+  try {
+    shortWriterWait(store, 250);
+    blocker.handle.exec("BEGIN IMMEDIATE");
+    const controller = new AbortController();
+    let slept = 0;
+    const ran = followBridge(store, {
+      botId: "bot-1",
+      transport: async () => ({ ok: true, result: [] }),
+      signal: controller.signal,
+      idleFloorMs: 10,
+      sleep: async () => {
+        slept++;
+        if (slept === 1) {
+          blocker.handle.exec("ROLLBACK");
+        } else {
+          controller.abort();
+        }
+        await new Promise(r => setImmediate(r));
+      },
+    });
+    // Must survive the busy window and exit cleanly on abort without throwing SQLITE_BUSY or blocking the loop.
+    const report = await ran;
+    expect(report.cycles).toBeGreaterThanOrEqual(1);
+    expect(blocks).toEqual([]);
+  } finally {
+    lag.stop();
+    try { blocker.handle.exec("ROLLBACK"); } catch { /* not open */ }
+    blocker.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("refreshTrustedMains scans action_ledger incrementally by id instead of full-scanning on every slow beat", async () => {
+  const store = openStore(":memory:");
+  try {
+    const now = new Date("2026-12-08T00:00:00.000Z");
+    for (let i = 0; i < 50; i++) {
+      store.recordAction({ at: now.toISOString(), actor: "toolroll", repo: "/repo/a", taskId: null, runId: null, action: "note", outcome: "ok", source: "work", detail: null });
+    }
+    await refreshTrustedMains(store, "/tmp/unused", now);
+    const seenSql: string[] = [];
+    const origPrepare = store.handle.prepare.bind(store.handle);
+    store.handle.prepare = ((sql: string) => {
+      seenSql.push(sql);
+      return origPrepare(sql);
+    }) as typeof store.handle.prepare;
+    await refreshTrustedMains(store, "/tmp/unused", now);
+    const ledgerQueries = seenSql.filter(s => s.includes("FROM action_ledger"));
+    expect(ledgerQueries.length).toBeGreaterThan(0);
+    expect(ledgerQueries.every(s => /id\s*>\s*\?/.test(s) || /MAX\(id\)/.test(s))).toBe(true);
+  } finally {
+    store.close();
+  }
 });

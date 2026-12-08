@@ -69,6 +69,9 @@ export function joinFollowUps(database: string, own: readonly string[], now: () 
         const count = (at.projects.get(path) ?? 1) - 1;
         if (count <= 0) at.projects.delete(path); else at.projects.set(path, count);
       }
+      if (at.projects.size === 0 && ![...at.parts.values()].some(part => part.running) && shared.get(database) === at) {
+        shared.delete(database);
+      }
     },
   };
 }

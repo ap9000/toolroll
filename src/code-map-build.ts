@@ -5,7 +5,8 @@
  * publication. Every write after the lease is fenced; a worker that lost its lease drops its result.
  */
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -163,6 +164,7 @@ async function buildFromFolder(dir: string, pin: Pin, bounded: BoundedRunner, co
   const secret = flagged(named.map(one => one.path));
   const safe = named.filter((_one, index) => { if (secret.has(index)) { withheld++; return false; } return true; });
   const entries: TreeEntry[] = safe.map(one => ({ path: one.path, mode: one.mode, bytes: one.bytes }));
+  await new Promise<void>(done => setImmediate(done));
 
   const warnings = new Set<MapWarning>();
   const unread = new Map<string, "too-large" | "path-only">();
@@ -202,6 +204,7 @@ async function buildFromFolder(dir: string, pin: Pin, bounded: BoundedRunner, co
   }
   const safeNames = allNames.map(name => name.replace(/[\r\n]/g, " "));
   const secrets = flagged(safeNames);
+  await new Promise<void>(done => setImmediate(done));
   let index = 0;
   const facts = new Map<string, FileFacts>();
   for (const file of parsed.facts) {
@@ -231,6 +234,7 @@ async function buildFromFolder(dir: string, pin: Pin, bounded: BoundedRunner, co
     if (read.name !== null && named2 === null) withheld++;
     manifests.set(one.path, { name: named2, entries: read.entries.filter(entryName => !unsafeName(entryName)) });
   }
+  await new Promise<void>(done => setImmediate(done));
   return buildCodeMap({ repo: context.repo, commit: context.commit, remote: { urlDigest: context.urlDigest, record: context.record }, builtAt: context.builtAt, extractor: context.extractor,
     entries, entryCount: raw.length, withheld, facts, unread, manifests, warnings: [...warnings] });
 }
@@ -308,6 +312,7 @@ export async function checkCodeMap(store: Store, repo: string, deps: MapDeps): P
       return fail("couldn't finish reading", "failed");
     }
     if (!extendLease(store, lease, clock())) return "lease-lost";
+    await new Promise<void>(done => setImmediate(done));
     const encoded = encodeMap(map);
     if (encoded.bytes > LIMITS.storedBytes) return fail("too large to store", "too-large");
     await deps.atStage?.("before-publish");
@@ -319,7 +324,7 @@ export async function checkCodeMap(store: Store, repo: string, deps: MapDeps): P
     if (published.current) tidyVersions(store, repo);
     return published.current ? (map.counts.entries === 0 ? "empty" : "published") : "stored";
   } finally {
-    try { rmSync(folder, { recursive: true, force: true }); } catch { /* a later takeover removes it */ }
+    await rm(folder, { recursive: true, force: true }).catch(() => { /* a later takeover removes it */ });
     releaseLease(store, lease);
   }
 }

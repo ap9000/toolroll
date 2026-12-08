@@ -567,4 +567,52 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       observer?.close();
     }
   });
+
+  test("seven project watches renewing leases under a SQLite write lock never block the worker event loop", async () => {
+    const repos: string[] = [repo];
+    for (let i = 1; i < 7; i++) {
+      const r = join(base, `project-${i}`);
+      await mkdir(r, { recursive: true });
+      await exec("git", ["init", "-q", "-b", "main"], { cwd: r });
+      await exec("git", ["config", "user.email", "test@example.com"], { cwd: r });
+      await exec("git", ["config", "user.name", "Test"], { cwd: r });
+      await writeFile(join(r, "README.md"), `hello ${i}\n`);
+      await exec("git", ["add", "."], { cwd: r });
+      await exec("git", ["commit", "-qm", "first"], { cwd: r });
+      repos.push(r);
+    }
+    let done = false;
+    const running = runOperate(
+      "up",
+      ["--repo", repos.join(","), "--port", String(await freePort()), "--for", "120000"],
+      line => lines.push(line),
+      { databaseFile: db, upSeams: { terminal: false, env: {} }, watchHeartbeatMs: 200, loopRelaunchMs: 50 },
+    ).finally(() => { done = true; });
+    let observer = null as ReturnType<typeof openStore> | null;
+    let storm: ReturnType<typeof lockHolder> | null = null;
+    try {
+      await until(() => {
+        try {
+          observer ??= openStore(db);
+          const rows = observer.handle.prepare("SELECT repo FROM watch_lease WHERE expires_at > ?").all(new Date().toISOString());
+          return rows.length >= repos.length;
+        } catch { return false; }
+      });
+      const runnerRow = observer!.handle.prepare("SELECT runner FROM watch_lease LIMIT 1").get() as { runner: string };
+      // Hold SQLite's write lock until all 7 project loops report busy on their lease heartbeat beat.
+      storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", [runnerRow.runner]);
+      await storm.locked;
+      await until(() => lines.filter(line => /the database is busy, so this worker can't prove it still holds the project yet/.test(line)).length >= repos.length);
+      await storm.release();
+      storm = null;
+      await until(() => lines.filter(line => /proved it still holds the project/.test(line)).length >= repos.length);
+      const blocks = lines.filter(line => /event loop blocked for /.test(line));
+      expect(blocks, lines.join("\n")).toEqual([]);
+    } finally {
+      await storm?.release().catch(() => {});
+      if (!done) process.emit("SIGINT");
+      await running.catch(() => EXIT.failed);
+      observer?.close();
+    }
+  });
 });

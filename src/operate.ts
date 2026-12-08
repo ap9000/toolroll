@@ -160,7 +160,7 @@ import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, remo
 import type { ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -7213,52 +7213,69 @@ async function runWatchLoop(args: {
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatStopped = false;
   let busyBeats = 0;
+  let beating = false;
   const scheduleBeat = (ms: number): void => {
-    if (heartbeatStopped) return;
+    if (heartbeatStopped || leaseLost) return;
     if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
-    heartbeatTimer = setTimeout(beat, ms);
+    heartbeatTimer = setTimeout(() => { void beat(); }, ms);
     heartbeatTimer.unref?.();
   };
-  function beat(): void {
+  async function beat(): Promise<void> {
     heartbeatTimer = null;
-    if (heartbeatStopped || leaseLost) return;
-    const ttlMs = draining ? shutdownLeaseTtlMs : WATCH_LEASE_MS;
-    const nextBeatMs = draining ? drainBeatMs : heartbeatEveryMs;
-    let answer: WatchRenewal | null = null;
-    let problem: string | null = null;
+    if (beating || heartbeatStopped || leaseLost) return;
+    beating = true;
     try {
-      // A short wait at the lock (Store.briefly): fifteen seconds blocked here starves every other timer of the worker.
-      answer = briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs }, new Date()));
-    } catch (error) {
-      if (isDatabaseBusy(error)) {
+      const ttlMs = draining ? shutdownLeaseTtlMs : WATCH_LEASE_MS;
+      const nextBeatMs = draining ? drainBeatMs : heartbeatEveryMs;
+      // Wait off-loop for SQLite's write lock before attempting the renewal so N project loops don't stack N × 250 ms
+      // of synchronous busy_timeout on the worker's single event loop when another process is writing.
+      const free = await writerFree(store, CONTROL_WRITER_WAIT_MS);
+      if (heartbeatStopped || leaseLost) return;
+      let answer: WatchRenewal | null = null;
+      let problem: string | null = null;
+      let busy = !free;
+      if (!busy) {
+        try {
+          answer = await loopLag.during("lease", async () =>
+            briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs }, new Date()), 50));
+        } catch (error) {
+          if (isDatabaseBusy(error)) busy = true;
+          else problem = `renewal could not be proved: ${describe(error)}`;
+        }
+      }
+      if (heartbeatStopped || leaseLost) return;
+      if (busy) {
         busyBeats++;
         if (!custodyUnknown) progress(`watch: ${runner} on ${repo}: the database is busy, so this worker can't prove it still holds the project yet — no new work starts until it can`);
         custodyUnknown = true;
         args.engineCoordinator?.syncAdmission(repo);
-        scheduleBeat(Math.min(nextBeatMs, 1_000 * 2 ** Math.min(busyBeats - 1, 4)));
+        // Tiny jitter spreads retries across project loops after a transient lock so they don't re-align on one tick.
+        const jitterMs = Math.floor(Math.random() * 150);
+        scheduleBeat(Math.min(nextBeatMs, 1_000 * 2 ** Math.min(busyBeats - 1, 4)) + jitterMs);
         return;
       }
-      problem = `renewal could not be proved: ${describe(error)}`;
-    }
-    if (answer !== null && answer.ok) {
-      busyBeats = 0;
-      if (answer.lateMs > 0) progress(`watch: renewal late by ${Math.max(1, Math.round(answer.lateMs / 1000))}s — this worker still holds ${repo}; carrying on`);
-      if (custodyUnknown) {
-        custodyUnknown = false;
-        args.engineCoordinator?.syncAdmission(repo);
-        progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
-        wakes.poke();
+      if (answer !== null && answer.ok) {
+        busyBeats = 0;
+        if (answer.lateMs > 0) progress(`watch: renewal late by ${Math.max(1, Math.round(answer.lateMs / 1000))}s — this worker still holds ${repo}; carrying on`);
+        if (custodyUnknown) {
+          custodyUnknown = false;
+          args.engineCoordinator?.syncAdmission(repo);
+          progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
+          wakes.poke();
+        }
+        scheduleBeat(nextBeatMs);
+        return;
       }
-      scheduleBeat(nextBeatMs);
-      return;
+      leaseLostReason = answer === null ? "error" : answer.reason;
+      leaseLost = true;
+      args.engineCoordinator?.syncAdmission(repo);
+      followController.abort();
+      // A lost lease ends every doze of this loop and its lanes now, not at the next beat (live-wakeups.md).
+      wakes.poke();
+      progress(`watch: ${runner} on ${repo}: ${problem ?? renewalRefusedWords(answer!.reason)} — stopping without admitting more work`);
+    } finally {
+      beating = false;
     }
-    leaseLostReason = answer === null ? "error" : answer.reason;
-    leaseLost = true;
-    args.engineCoordinator?.syncAdmission(repo);
-    followController.abort();
-    // A lost lease ends every doze of this loop and its lanes now, not at the next beat (live-wakeups.md).
-    wakes.poke();
-    progress(`watch: ${runner} on ${repo}: ${problem ?? renewalRefusedWords(answer!.reason)} — stopping without admitting more work`);
   }
   scheduleBeat(heartbeatEveryMs);
   const stopHeartbeat = (): void => {
@@ -7382,6 +7399,15 @@ async function runWatchLoop(args: {
           : deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()),
       )
     : null;
+  // Store-wide maintenance & follow-up parts run once per process and database (follow-up-beat.ts), each under its own
+  // claim and labelled in loopLag, so N watched projects don't run the same whole-store scans N times on one event loop.
+  const followUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalProject(repo) ?? resolve(repo)])]);
+  async function storePart(part: string, everyMs: number, label: string, body: () => Promise<void>): Promise<void> {
+    if (stopping()) return;
+    const release = followUps.claimPart(part, everyMs);
+    if (release === null) return;
+    try { await loopLag.during(label, body); } finally { release(); }
+  }
   const housekeepingLoop = randomUUID();
   const maintenance = startMaintenance({
     intervalMs: reconcileEveryMs,
@@ -7457,7 +7483,7 @@ async function runWatchLoop(args: {
       }
       // Flexible Ships (flexible-ship.ts): settle interrupted imports, then complete each armed result once its check
       // passed on the exact candidate and merge it. An armed merge waits while interactive agent threads are off.
-      if (!stopping()) {
+      await storePart("ships", reconcileEveryMs, "ships", async () => {
         try {
           const shipped = await flexibleArmedPass(store, { root: context.evidenceRoot, ...(context.publishExec === undefined ? {} : { exec: context.publishExec }) });
           if (shipped.ok && shipped.merged > 0) progress(`watch: merged ${shipped.merged} Flexible result(s) whose checks passed`);
@@ -7472,8 +7498,9 @@ async function runWatchLoop(args: {
         } catch (error) {
           progress(`watch: the Direct Chat ship pass failed — ${describe(error)}; retrying on its next interval`);
         }
-      }
-      if (!stopping() && store.openedPublications().length > 0) {
+      });
+      await storePart("ci", reconcileEveryMs, "ci", async () => {
+        if (store.openedPublications().length === 0) return;
         try {
           const checks = await observeChecks(store, context.publishExec === undefined ? {} : { exec: context.publishExec });
           if (checks.failing > 0) progress(`watch: CI is red on ${checks.failing} published PR(s) — the outbox has it`);
@@ -7486,7 +7513,7 @@ async function runWatchLoop(args: {
         } catch (error) {
           progress(`watch: CI observation failed — ${describe(error)}; retrying on its next interval`);
         }
-      }
+      });
     },
   });
 
@@ -7496,12 +7523,10 @@ async function runWatchLoop(args: {
   // each waiting request runs once, on its exact commit, in a fresh checkout.
   // Each loop checks its own project's results; the store-wide parts run once per process and database, each under its
   // own claim (follow-up-beat.ts), so one project's long check or one slow part never holds the others.
-  const followUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalProject(repo) ?? resolve(repo)])]);
   const followUpChecks = startMaintenance({
     intervalMs: FOLLOW_UP_EVERY_MS,
     shouldStop: stopping,
     onError: error => progress(`watch: a follow-up check failed to run — ${describe(error)}; it is recorded on the result`),
-    onStop: () => followUps.leave(),
     run: async () => {
       if (store.isDemo()) return;
       // Each step gives the worker's one loop a turn once a slice of synchronous work has gone by (loop-yield.ts), and
@@ -7551,14 +7576,12 @@ async function runWatchLoop(args: {
   });
   /** One store-wide part, when this loop's claim on it comes up (follow-up-beat.ts), named in the loop monitor. */
   async function followUpPart(part: string, everyMs: number, body: () => Promise<void>): Promise<void> {
-    if (stopping()) return;
-    const release = followUps.claimPart(part, everyMs);
-    if (release === null) return;
-    try { await loopLag.during(`followUps:${part}`, body); } finally { release(); }
+    await storePart(part, everyMs, `followUps:${part}`, body);
   }
   /** The batch and individual checks of the results `only` takes; a finished check may send a build's card down its
    * failure path: now, not on the next beat. */
   async function projectChecks(only: (repo: string | null) => boolean, turn: () => Promise<void>): Promise<void> {
+    await turn();
     // Batch checks first: a cohort that is ready runs one check for all its results.
     const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping, only });
     if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
@@ -7626,24 +7649,26 @@ async function runWatchLoop(args: {
     run: async () => {
       if (paused()) return;
       await awaitWriter(store);
-      // Built work goes out in the same window it was built: the pass is one
-      // SELECT when nothing is owed, and each phase is durable if we crash.
-      // Except under a stop (audit IV-1): once the signal lands, nothing
-      // more is published this incarnation — the durable intent keeps the
-      // work safe for the successor.
-      if (!admissionStopped() && store.pendingPublications().length > 0) {
-        const published = await publishPass(store, {
-          repo,
-          evidenceRoot: context.evidenceRoot,
-          ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
-        });
-        if (published.pushed + published.opened + published.adopted + published.failed > 0) {
-          progress(
-            `watch: published — pushed ${published.pushed}, opened ${published.opened}, adopted ${published.adopted}` +
-              (published.failed > 0 ? `, gave up on ${published.failed}` : ""),
-          );
+      await loopLag.during("publish", async () => {
+        // Built work goes out in the same window it was built: the pass is one
+        // SELECT when nothing is owed, and each phase is durable if we crash.
+        // Except under a stop (audit IV-1): once the signal lands, nothing
+        // more is published this incarnation — the durable intent keeps the
+        // work safe for the successor.
+        if (!admissionStopped() && store.pendingPublications().length > 0) {
+          const published = await publishPass(store, {
+            repo,
+            evidenceRoot: context.evidenceRoot,
+            ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
+          });
+          if (published.pushed + published.opened + published.adopted + published.failed > 0) {
+            progress(
+              `watch: published — pushed ${published.pushed}, opened ${published.opened}, adopted ${published.adopted}` +
+                (published.failed > 0 ? `, gave up on ${published.failed}` : ""),
+            );
+          }
         }
-      }
+      });
     },
   });
 
@@ -7655,8 +7680,11 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: a code map check failed — ${describe(error)}; it tries again`),
     run: async () => {
       if (store.isDemo() || context.agentRunner !== undefined) return;
-      await refreshCodeMaps(store, { scratch: join(context.evidenceRoot, ".code-map"), clock: context.clock });
-      sweepDeliveries(store);
+      await storePart("codeMap", 60_000, "codeMap", async () => {
+        await refreshCodeMaps(store, { scratch: join(context.evidenceRoot, ".code-map"), clock: context.clock });
+        await writerFree(store, WRITER_WAIT_MS);
+        sweepDeliveries(store);
+      });
     },
   });
 
@@ -7678,8 +7706,11 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: flow cards couldn't move — ${describe(error)}; they try again shortly`),
     run: async () => {
       if (paused()) return;
-      const moved = moveCards(store, repo, context.clock(), context.evidenceRoot);
-      flowsDid(moved.moved, moved.filed.length, `moved ${moved.moved} flow card(s), filed ${moved.filed.length} task(s)`);
+      await writerFree(store, WRITER_WAIT_MS);
+      await loopLag.during("flowMoves", async () => {
+        const moved = moveCards(store, repo, context.clock(), context.evidenceRoot);
+        flowsDid(moved.moved, moved.filed.length, `moved ${moved.moved} flow card(s), filed ${moved.filed.length} task(s)`);
+      });
     },
   });
   const flowSteps = startMaintenance({
@@ -7688,16 +7719,18 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: a flow pass failed — ${describe(error)}; it runs again shortly`),
     run: async () => {
       if (paused()) return;
-      let base = text(flags, "base");
-      if (base === undefined) {
-        const head = await flowGit("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: repo });
-        // A detached HEAD: the tick says so; steps wait for a branch rather than guessing one.
-        if (head.code !== 0 || head.stdout.trim() === "") return;
-        base = head.stdout.trim();
-      }
-      const pass = await flowHousekeeping(store, repo, context.clock, flowIoOf(context, flowPool, flowGit, base), admissionStopped);
-      flowsDid(pass.flows.moved + pass.triggers.added + pass.steps.ran + pass.replies.taken, pass.flows.filed.length + pass.youiyoux.filed,
-        `flow pass — ${pass.triggers.added} card(s) added, ${pass.youiyoux.filed} youiyoux request(s) filed, ${pass.replies.taken} reply(ies) taken, ${pass.steps.ran} step(s) run, ${pass.flows.moved} moved`);
+      await loopLag.during("flowSteps", async () => {
+        let base = text(flags, "base");
+        if (base === undefined) {
+          const head = await flowGit("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: repo });
+          // A detached HEAD: the tick says so; steps wait for a branch rather than guessing one.
+          if (head.code !== 0 || head.stdout.trim() === "") return;
+          base = head.stdout.trim();
+        }
+        const pass = await flowHousekeeping(store, repo, context.clock, flowIoOf(context, flowPool, flowGit, base), admissionStopped);
+        flowsDid(pass.flows.moved + pass.triggers.added + pass.steps.ran + pass.replies.taken, pass.flows.filed.length + pass.youiyoux.filed,
+          `flow pass — ${pass.triggers.added} card(s) added, ${pass.youiyoux.filed} youiyoux request(s) filed, ${pass.replies.taken} reply(ies) taken, ${pass.steps.ran} step(s) run, ${pass.flows.moved} moved`);
+      });
     },
   });
 
@@ -7707,7 +7740,11 @@ async function runWatchLoop(args: {
     intervalMs: 15 * 60_000,
     shouldStop: stopping,
     onError: error => { if (!modelCheckStop.signal.aborted) progress(`watch: the model check failed — ${describe(error)}; it retries later`); },
-    run: async () => { if (await modelWatchPass(store, context.clock(), { signal: modelCheckStop.signal })) progress("watch: checked models and CLI versions"); },
+    run: async () => {
+      await storePart("modelWatch", 15 * 60_000, "modelWatch", async () => {
+        if (await modelWatchPass(store, context.clock(), { signal: modelCheckStop.signal })) progress("watch: checked models and CLI versions");
+      });
+    },
   });
 
   // The process's delivery and fast CI beats (live-wakeups.md): one set however many project loops run.
@@ -7983,6 +8020,7 @@ async function runWatchLoop(args: {
     await step("flow steps", () => flowSteps.stop());
     modelCheckStop.abort();
     await step("the model check", () => modelWatch.stop());
+    followUps.leave();
     await step("deliveries and fast CI", () => leaveServiceBeats());
     stopHeartbeat();
     await step("the housekeeping thread", async () => { await housekeeper?.release(); });
@@ -14667,8 +14705,11 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       if (observing || stopping) return;
       observing = true;
       void observeProviderReadiness((file, args, options) => run(file, args, { timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }), process.env, PROVIDER_IDS, provider => store.acpAttestationFor(provider, runnerName))
-        .then(observed => {
-          if (!stopping) reportProviderReadinessAuthed(store, { name: runnerName, token: runnerToken, observations: observed }, clock());
+        .then(async observed => {
+          if (stopping) return;
+          if (await writerFree(store, 1_000)) {
+            if (!stopping) briefly(store, () => reportProviderReadinessAuthed(store, { name: runnerName, token: runnerToken, observations: observed }, clock()), 50);
+          }
         })
         .catch(() => {
           // A probe that cannot run leaves readiness as it was — never a fiction.
@@ -15762,10 +15803,15 @@ async function flakyCommand(positional: readonly string[], flags: Map<string, st
  * 30 minutes through the plane's own gh. A failure here never reaches the loop: it is tried on the next pass. */
 export async function refreshLearning(store: Store, now: () => Date, reads?: GhRead): Promise<void> {
   // Its writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait (loop-yield.ts).
+  const turn = loopSlicer();
   await writerFree(store, WRITER_WAIT_MS);
-  try { backfillMemoryUse(store, now()); } catch { /* advisory: the next pass tries again */ }
+  try { backfillMemoryUse(store, now(), 50); } catch { /* advisory: the next pass tries again */ }
+  await turn();
   // Project memory's clean-up proposals: deterministic, a quiet project at most weekly. Nothing changes until a person accepts.
-  for (const repo of store.knownRepos()) { try { scheduledTidy(store, repo, now()); } catch { /* the next pass tries again */ } }
+  for (const repo of store.knownRepos()) {
+    try { scheduledTidy(store, repo, now()); } catch { /* the next pass tries again */ }
+    await turn();
+  }
   for (const repo of store.knownRepos()) {
     try {
       const key = ciCursorKey(repo), at = now();
@@ -15773,6 +15819,7 @@ export async function refreshLearning(store: Store, now: () => Date, reads?: GhR
       store.setServiceCursor(key, at.getTime(), at);
       await observeCiAttempts(store, repo, reads ?? githubReads(releaseExec, releaseTools().gh, { retry: true }), at);
     } catch { /* advisory: the next pass tries again */ }
+    await turn();
   }
 }
 

@@ -43,6 +43,7 @@ import { closedQuestionWords, validateNote } from "./decision.js";
 import { flowDoneCard } from "./flow-result-card.js";
 import { cleanFlowMessage, fitFlowMessage } from "./flow-items.js";
 import { FLOW_CHOOSE_KEY, FLOW_SEND_KEY, flowChoiceAt, flowSendTail } from "./flow-send.js";
+import { writerFree } from "./loop-yield.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "./lead.js";
 import { TYPED_START_STARTED } from "./lead-doors.js";
 import { LEAD_SAY_KIND, enqueueLeadLapses, leadSayEarlier, leadSayText, leadSubjectOf } from "./lead-voice.js";
@@ -455,10 +456,14 @@ export async function deliverTelegramOutbox(
     return;
   }
   const digest = state.digest(), now = clock();
+  await writerFree(store, 1_000);
   try { enqueueEveningDigests(store, now, evidenceRoot); } catch { report.problems.push("evening digest could not be prepared"); }
   enqueueLeadLapses(store, now);
   const digestDue = digest.everyMs === null || digest.lastSentAt === null || now.getTime() >= new Date(digest.lastSentAt).getTime() + digest.everyMs;
-  for (const binding of bindings) await deliverOutboxTo(store, state, botId, binding, transport, owner, clock, report, digest, digestDue, readProjects, canDeliver, phoneOrigin, evidenceRoot);
+  for (const binding of bindings) {
+    await deliverOutboxTo(store, state, botId, binding, transport, owner, clock, report, digest, digestDue, readProjects, canDeliver, phoneOrigin, evidenceRoot);
+    await new Promise<void>(done => setImmediate(done));
+  }
 }
 
 
@@ -467,6 +472,7 @@ async function deliverOutboxTo(
   clock: () => Date, report: BridgeReport, digest: ReturnType<ChatState["digest"]>, digestDue: boolean,
   readProjects?: TelegramReadProjects, canDeliver?: () => boolean, phoneOrigin?: () => string | null, evidenceRoot?: string,
 ): Promise<void> {
+  await writerFree(store, 500);
   const quiet = store.notificationPreference(binding.approver).mode === "quiet";
   const claimed = state.claimDeliveries(binding, owner, DELIVERY_CLAIM_MS, clock(), quiet || digestDue ? "all" : "urgent");
   const groups: TelegramDelivery[][] = [];
