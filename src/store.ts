@@ -17213,6 +17213,41 @@ export function reviveWatchLease(store: Store, runner: string, repo: string, own
   return Number(changes) > 0;
 }
 
+/** The currently running ACP check claimed by this exact watch (runner, repo, owner), if any. WAL read: never blocks on a writer. */
+export function runningAcpCheckForWatch(store: Store, runner: string, watch: { repo: string; owner: string }): AcpCheckRequest | null {
+  return dbMapOne(
+    store.handle,
+    "SELECT * FROM acp_check_request WHERE runner = ? AND state = 'running' AND watch_repo = ? AND watch_owner = ? ORDER BY id LIMIT 1",
+    readAcpCheck,
+    runner,
+    watch.repo,
+    watch.owner,
+  );
+}
+
+/**
+ * Release a claimed ACP check back to 'pending' when this watch couldn't start it (no task or steps bound yet, still
+ * unexpired), or return false if it already progressed, expired, or no longer belongs to this watch.
+ */
+export function releaseAcpCheck(
+  store: Store,
+  id: number,
+  watch: { repo: string; owner: string },
+  now: Date,
+  options: { restoreRepoNull?: boolean } = {},
+): boolean {
+  return store.transact(() => {
+    const row = store.acpCheck(id);
+    if (row === null || row.state !== "running" || row.watch?.repo !== watch.repo || row.watch?.owner !== watch.owner) return false;
+    if (row.taskRef !== null || row.stepsUsed !== 0 || row.expiresAt <= now.toISOString()) return false;
+    if (store.getTask(`agent-check-${id}`) !== null) return false;
+    const sql = options.restoreRepoNull === true
+      ? "UPDATE acp_check_request SET state = 'pending', watch_repo = NULL, watch_owner = NULL, repo = NULL WHERE id = ? AND state = 'running' AND watch_repo = ? AND watch_owner = ? AND task_ref IS NULL AND steps_used = 0"
+      : "UPDATE acp_check_request SET state = 'pending', watch_repo = NULL, watch_owner = NULL WHERE id = ? AND state = 'running' AND watch_repo = ? AND watch_owner = ? AND task_ref IS NULL AND steps_used = 0";
+    return Number(dbRun(store.handle, sql, id, watch.repo, watch.owner).changes) === 1;
+  });
+}
+
 // ---- shared row-coercion & SQL helpers (appended: ordinals above are pinned) ----------------------------------------
 
 const LIVE_CLAIM_PREDICATE = (refExpr = "task_ref.id", claimAlias = "claim") =>
