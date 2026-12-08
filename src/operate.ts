@@ -18,7 +18,7 @@ import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "./acp-agents.js";
 import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
-import { forgetUnnamedAcpCheck, runAcpChecks, settleAcpChecksForRunner, settleStrandedAcpCheck, settleStrandedAcpCheckInTx } from "./acp-check.js";
+import { runAcpChecks, settleAcpChecksForRunner, settleStrandedAcpCheck, settleStrandedAcpCheckInTx } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
 import { adapterPolicy } from "./server/route-policy.js";
@@ -8007,23 +8007,21 @@ async function runWatchLoop(args: {
       progress("watch: database is busy during shutdown — retrying final writes");
     };
     const commitFinalWrites = (): void => {
-      let clearedAcpId: number | null = null;
       store.transact(() => {
         const now = new Date();
         if (!acpCheckCleared && strandedAtStop !== null) {
-          clearedAcpId = settleStrandedAcpCheckInTx(store, {
+          settleStrandedAcpCheckInTx(store, {
             runner,
             watch: acpWatch,
             id: strandedAtStop.id,
             reason: "the watch stopped while the check was running",
             allowReleaseToPending: strandedAtStop.taskRef === null && strandedAtStop.stepsUsed === 0,
             clock: context.clock,
-          }).clearedId;
+          });
         }
         if (!episodeEnded) store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, now);
         if (!leaseReleased) store.releaseWatchLease(runner, repo, incarnation, now);
       });
-      forgetUnnamedAcpCheck(clearedAcpId);
       acpCheckCleared = true;
       episodeEnded = true;
       leaseReleased = true;
@@ -9105,7 +9103,10 @@ async function upCommand(
   await stopped;
   // An unspent sign-in page goes as `up` stops (eight k1).
   removeSignInPageNow();
-  if (workerRole !== null) await Promise.race([workerRole.done, forced]);
+  const workerClosed = workerRole === null
+    ? { problem: null }
+    : await Promise.race([workerRole.done, forced.then(() => ({ problem: null }))]);
+  if (workerClosed.problem !== null && fatal === null) fatal = workerClosed.problem;
   clearInterval(runnerHeartbeat);
   if (runTimer !== undefined) clearTimeout(runTimer);
   dropSignals();
@@ -13845,7 +13846,8 @@ function startUpRole(args: {
       livePid = null;
       if (!generations.wasReady()) resolveReady({ ok: false, ...(failed ?? { reason: "start" as const, detail: fatal ?? `the ${role} stopped while starting (exit ${code})` }) });
       else endForGood(fatal ?? `the ${role} stopped (exit ${code})`);
-      return { problem: closedProblem };
+      const problem = closedProblem ?? fatal ?? (code !== EXIT.ok ? `the ${role} stopped (exit ${code})` : null);
+      return { problem };
     });
     return {
       ready, done,
@@ -13859,6 +13861,7 @@ function startUpRole(args: {
 
   const controller = new AbortController();
   let child: ChildProcess | null = null;
+  let lastExit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
   const command = upRoleChildCommand(role);
   // The watchdog's facts about the current generation: when it last said anything, and since when it says it stops.
   let heardAt = Date.now();
@@ -13904,6 +13907,9 @@ function startUpRole(args: {
       child = owned;
       fatal = null;
       failed = null;
+      closedProblem = null;
+      lastExit = null;
+      owned.once("close", (code, signal) => { lastExit = { code, signal }; });
       generations.spawned();
       heardAt = Date.now();
       stoppingSince = null;
@@ -13963,7 +13969,10 @@ function startUpRole(args: {
     if (!generations.wasReady()) resolveReady({ ok: false, ...(failed ?? { reason: "start" as const, detail: fatal ?? `the ${role} did not start` }) });
     // The supervisor ended without `up` stopping it (an abort on a refusal emits no backoff): `up` hears it either way.
     else endForGood(generations.refusedWith() ?? fatal ?? `the ${role} stopped`);
-    return { problem: closedProblem };
+    const exitProblem = lastExit !== null && (lastExit.signal !== null || (lastExit.code !== null && lastExit.code !== EXIT.ok))
+      ? `the ${role} stopped (${lastExit.signal ?? `exit ${lastExit.code}`})`
+      : null;
+    return { problem: closedProblem ?? fatal ?? exitProblem };
   });
   return {
     ready, done,

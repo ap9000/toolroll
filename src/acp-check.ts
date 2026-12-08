@@ -28,7 +28,7 @@ import { invokeAgent, type InvokeResult } from "./invoke.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { projectName } from "./project.js";
 import type { ProviderRunner } from "./provider.js";
-import { BUILT_IN, isDatabaseBusy, releaseAcpCheck, runningAcpCheckForWatch, type AcpCheckRequest, type Store } from "./store.js";
+import { BUILT_IN, failAbandonedAcpCheck, isDatabaseBusy, releaseAcpCheck, runningAcpCheckForWatch, type AcpCheckRequest, type Store } from "./store.js";
 import type { WorktreePool } from "./worktree.js";
 
 const CHECK_PROMPTS = {
@@ -80,9 +80,6 @@ export async function runAcpChecks(job: AcpCheckJob): Promise<void> {
 const SETTLE_HOLD_MS = 10 * 60_000;
 /** Bounded retry budget for SQLite writes inside an ACP check pass (short waits, yielding the loop). */
 const ACP_WRITE_RETRY_MS = 1_000;
-/** Originally unnamed check requests (`repo IS NULL`) currently claimed in this process, so releasing them back to
- * `pending` restores `repo = NULL` instead of pinning them to the interrupted watch's project. */
-const claimedUnnamed = new Set<number>();
 
 async function writeOrThrow<T>(store: Store, write: () => T, budgetMs = ACP_WRITE_RETRY_MS): Promise<T> {
   const res = await retryWriteOnBusy(store, write, { budgetMs });
@@ -92,7 +89,6 @@ async function writeOrThrow<T>(store: Store, write: () => T, budgetMs = ACP_WRIT
 
 /**
  * Synchronous inner helper (must run inside a SQLite write transaction) for `settleStrandedAcpCheck`.
- * Call `forgetUnnamedAcpCheck(clearedId)` only after the enclosing transaction commits.
  */
 export function settleStrandedAcpCheckInTx(
   store: Store,
@@ -102,16 +98,15 @@ export function settleStrandedAcpCheckInTx(
     id?: number;
     reason: string;
     allowReleaseToPending?: boolean;
-    restoreRepoNull?: boolean;
     clock?: () => Date;
   },
-): { outcome: "already-closed" | "released" | "failed"; clearedId: number | null } {
+): { outcome: "already-closed" | "released" | "failed" } {
   const clock = args.clock ?? (() => new Date());
   const row = args.id === undefined
     ? runningAcpCheckForWatch(store, args.runner, args.watch)
     : store.acpCheck(args.id);
   if (row === null || row.state !== "running" || row.watch?.repo !== args.watch.repo || row.watch?.owner !== args.watch.owner) {
-    return { outcome: "already-closed", clearedId: args.id ?? null };
+    return { outcome: "already-closed" };
   }
   const now = clock();
   if (row.taskRef !== null) {
@@ -121,19 +116,13 @@ export function settleStrandedAcpCheckInTx(
       }
     }
   }
-  const restoreRepoNull = args.restoreRepoNull ?? claimedUnnamed.has(row.id);
-  if (args.allowReleaseToPending === true && releaseAcpCheck(store, row.id, args.watch, now, { restoreRepoNull })) {
+  if (args.allowReleaseToPending === true && releaseAcpCheck(store, row.id, args.watch, now)) {
     store.bumpWake();
-    return { outcome: "released", clearedId: row.id };
+    return { outcome: "released" };
   }
   store.failAcpCheck(row.id, args.reason, now);
   store.bumpWake();
-  return { outcome: "failed", clearedId: row.id };
-}
-
-/** Drop the in-process unnamed-request marker after a stranded ACP check transaction has committed. */
-export function forgetUnnamedAcpCheck(id: number | null): void {
-  if (id !== null) claimedUnnamed.delete(id);
+  return { outcome: "failed" };
 }
 
 /**
@@ -149,7 +138,6 @@ export async function settleStrandedAcpCheck(
     id?: number;
     reason: string;
     allowReleaseToPending?: boolean;
-    restoreRepoNull?: boolean;
     clock?: () => Date;
     budgetMs?: number;
   },
@@ -157,7 +145,6 @@ export async function settleStrandedAcpCheck(
   const budgetMs = args.budgetMs ?? ACP_WRITE_RETRY_MS;
   const res = await retryWriteOnBusy(store, () => store.transact(() => settleStrandedAcpCheckInTx(store, args)), { budgetMs });
   if (!res.ok) return res;
-  forgetUnnamedAcpCheck(res.value.clearedId);
   return { ok: true, outcome: res.value.outcome };
 }
 
@@ -236,7 +223,7 @@ async function runChecks(job: AcpCheckJob, stopWaitMs: number): Promise<void> {
   const clock = job.clock ?? (() => new Date());
   await writeOrThrow(job.store, () => job.store.expireAcpChecks(clock()));
   for (const abandoned of job.store.abandonedAcpChecks(job.runner, clock())) {
-    await writeOrThrow(job.store, () => job.store.failAcpCheck(abandoned.id, "interrupted", clock()));
+    await writeOrThrow(job.store, () => failAbandonedAcpCheck(job.store, { id: abandoned.id, runner: job.runner, watch: abandoned.watch, words: "interrupted", now: clock() }));
   }
   // Defense in depth: only one check runs at a time per watch. Any check still 'running' under this exact watch
   // when a new pass starts was stranded by an earlier interrupted pass — release it back to 'pending' (if untouched)
@@ -257,19 +244,8 @@ async function runChecks(job: AcpCheckJob, stopWaitMs: number): Promise<void> {
   }
   await settleChecks(job, clock);
   if (process.platform === "win32") return;
-  const claimed = await writeOrThrow(job.store, () => job.store.transact(() => {
-    const now = clock();
-    const peeked = job.store.handle.prepare(
-      "SELECT id, repo FROM acp_check_request WHERE runner = ? AND state = 'pending' AND expires_at > ? AND (repo IS NULL OR repo = ?) ORDER BY id LIMIT 1",
-    ).get(job.runner, now.toISOString(), job.watch.repo) as { id: number; repo: string | null } | undefined;
-    const claimedRow = job.store.claimAcpCheck(job.runner, job.watch, now);
-    return claimedRow === null
-      ? null
-      : { request: claimedRow, restoreRepoNull: peeked !== undefined && Number(peeked.id) === claimedRow.id && peeked.repo === null };
-  }));
-  if (claimed === null) return;
-  const { request, restoreRepoNull } = claimed;
-  if (restoreRepoNull) claimedUnnamed.add(request.id);
+  const request = await writeOrThrow(job.store, () => job.store.claimAcpCheck(job.runner, job.watch, clock()));
+  if (request === null) return;
   const name = isAcpProvider(request.provider) ? ACP_AGENTS[request.provider].name : request.provider;
   job.progress?.(`agents: checking ${name} (${request.model}) on ${job.runner}`);
   try {
@@ -284,7 +260,6 @@ async function runChecks(job: AcpCheckJob, stopWaitMs: number): Promise<void> {
       id: request.id,
       reason,
       allowReleaseToPending: busy,
-      restoreRepoNull,
       clock,
     });
     if (!cleaned.ok) {
@@ -297,9 +272,6 @@ async function runChecks(job: AcpCheckJob, stopWaitMs: number): Promise<void> {
     } else if (cleaned.outcome === "failed") {
       job.progress?.(`agents: ${name} failed its check — ${reason}`);
     }
-  } finally {
-    const stillOurs = runningAcpCheckForWatch(job.store, job.runner, job.watch);
-    if (stillOurs === null || stillOurs.id !== request.id) claimedUnnamed.delete(request.id);
   }
   await settleChecks(job, clock);
 }

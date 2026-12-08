@@ -9247,8 +9247,8 @@ export class Store {
   claimAcpCheck(runner: string, watch: { repo: string; owner: string }, now: Date): AcpCheckRequest | null {
     const at = now.toISOString();
     try {
-      return this.mapOne(`UPDATE acp_check_request SET state = 'running', watch_repo = ?, watch_owner = ?, repo = COALESCE(repo, ?) WHERE id = (SELECT id FROM acp_check_request WHERE runner = ? AND state = 'pending' AND expires_at > ? AND (repo IS NULL OR repo = ?) ORDER BY id
-                           LIMIT 1) AND EXISTS (SELECT 1 FROM watch_lease w WHERE w.runner = ? AND w.repo = ? AND w.owner = ? AND w.expires_at > ?) RETURNING id`, (claimed) => this.acpCheck(Number(claimed["id"])), watch.repo, watch.owner, watch.repo, runner, at, watch.repo, runner, watch.repo, watch.owner, at);
+      return this.mapOne(`UPDATE acp_check_request SET state = 'running', watch_repo = ?, watch_owner = ? WHERE id = (SELECT id FROM acp_check_request WHERE runner = ? AND state = 'pending' AND expires_at > ? AND (repo IS NULL OR repo = ?) ORDER BY id
+                           LIMIT 1) AND EXISTS (SELECT 1 FROM watch_lease w WHERE w.runner = ? AND w.repo = ? AND w.owner = ? AND w.expires_at > ?) RETURNING id`, (claimed) => this.acpCheck(Number(claimed["id"])), watch.repo, watch.owner, runner, at, watch.repo, runner, watch.repo, watch.owner, at);
     } catch (error) {
       if (/UNIQUE constraint failed/.test(String(error))) return null;
       throw error;
@@ -9258,7 +9258,7 @@ export class Store {
   /** Bind a running check, still owned and unexpired, to its task and the launch it inspected. */
   bindAcpCheck(id: number, binding: { taskRef: number; launchJson: string; leaseId: string }, now: Date): boolean {
     const at = now.toISOString();
-    return this.changedOne(`UPDATE acp_check_request SET task_ref = ?, launch_json = ?, lease_id = ? WHERE id = ? AND state = 'running' AND expires_at > ? AND task_ref IS NULL AND ${Store.WATCH_LIVE}`, binding.taskRef, binding.launchJson, binding.leaseId, id, at, at);
+    return this.changedOne(`UPDATE acp_check_request SET task_ref = ?, launch_json = ?, lease_id = ?, repo = COALESCE(repo, watch_repo) WHERE id = ? AND state = 'running' AND expires_at > ? AND task_ref IS NULL AND ${Store.WATCH_LIVE}`, binding.taskRef, binding.launchJson, binding.leaseId, id, at, at);
   }
 
   /** Consume step 1 or 2 for its run: in order, once, owned, unexpired. */
@@ -17234,17 +17234,19 @@ export function releaseAcpCheck(
   id: number,
   watch: { repo: string; owner: string },
   now: Date,
-  options: { restoreRepoNull?: boolean } = {},
 ): boolean {
   return store.transact(() => {
     const row = store.acpCheck(id);
     if (row === null || row.state !== "running" || row.watch?.repo !== watch.repo || row.watch?.owner !== watch.owner) return false;
     if (row.taskRef !== null || row.stepsUsed !== 0 || row.expiresAt <= now.toISOString()) return false;
     if (store.getTask(`agent-check-${id}`) !== null) return false;
-    const sql = options.restoreRepoNull === true
-      ? "UPDATE acp_check_request SET state = 'pending', watch_repo = NULL, watch_owner = NULL, repo = NULL WHERE id = ? AND state = 'running' AND watch_repo = ? AND watch_owner = ? AND task_ref IS NULL AND steps_used = 0"
-      : "UPDATE acp_check_request SET state = 'pending', watch_repo = NULL, watch_owner = NULL WHERE id = ? AND state = 'running' AND watch_repo = ? AND watch_owner = ? AND task_ref IS NULL AND steps_used = 0";
-    return Number(dbRun(store.handle, sql, id, watch.repo, watch.owner).changes) === 1;
+    return Number(dbRun(
+      store.handle,
+      "UPDATE acp_check_request SET state = 'pending', watch_repo = NULL, watch_owner = NULL WHERE id = ? AND state = 'running' AND watch_repo = ? AND watch_owner = ? AND task_ref IS NULL AND steps_used = 0",
+      id,
+      watch.repo,
+      watch.owner,
+    ).changes) === 1;
   });
 }
 
@@ -17989,5 +17991,40 @@ export function bindSendBackResume(store: Store, runId: number, sourceRunId: num
     const bound = store.handle.prepare("UPDATE run SET parent_run = ?, session_id = ? WHERE id = ? AND parent_run IS NULL AND outcome IS NULL AND (session_id IS NULL OR session_id = ?)").run(sourceRunId, sessionId, runId, sessionId);
     if (Number(bound.changes) !== 1) return { ok: false as const, problem: `run #${runId} moved under the binding` };
     return { ok: true as const };
+  });
+}
+
+/**
+ * Fail one abandoned running ACP check only if it is STILL running on this runner, STILL owned by the exact watch
+ * snapshot that recovery read, and STILL expired or lacking a live watch lease — checked and written inside one
+ * transaction so a stale recovery read after a lease revival or reclaim can never fail live work. Appended so reviewed
+ * functions above keep their ordinals (password-freshness.test.ts).
+ */
+export function failAbandonedAcpCheck(
+  store: Store,
+  args: { id: number; runner: string; watch: { repo: string; owner: string } | null; words: string; now: Date },
+): boolean {
+  return store.transact(() => {
+    const at = args.now.toISOString();
+    return Number(dbRun(
+      store.handle,
+      `UPDATE acp_check_request SET state = 'failed', result = ?, finished_at = ?
+       WHERE id = ? AND runner = ? AND state = 'running' AND watch_repo IS ? AND watch_owner IS ?
+         AND (expires_at <= ? OR NOT EXISTS (
+           SELECT 1 FROM watch_lease w
+           WHERE w.runner = acp_check_request.runner
+             AND w.repo = acp_check_request.watch_repo
+             AND w.owner = acp_check_request.watch_owner
+             AND w.expires_at > ?
+         ))`,
+      args.words.slice(0, 2000),
+      at,
+      args.id,
+      args.runner,
+      args.watch?.repo ?? null,
+      args.watch?.owner ?? null,
+      at,
+      at,
+    ).changes) === 1;
   });
 }
