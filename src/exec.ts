@@ -255,6 +255,35 @@ export function ownedCountsBuffer(): SharedArrayBuffer {
   }
   return ownedShared.buffer as SharedArrayBuffer;
 }
+/** In an off-loop dispatch worker thread: write owned child counts into the worker's shared buffer. */
+export function attachSharedOwnedCounts(buffer: SharedArrayBuffer): void {
+  ownedShared = new Int32Array(buffer);
+  for (const [owner, count] of sharedHeld) Atomics.add(ownedShared, ownedBucket(owner), count);
+}
+let sharedLiveProviders: Int32Array | null = null;
+/** Shared atomic live-provider count across the worker main thread and off-loop dispatch thread. */
+export function liveProvidersBuffer(): SharedArrayBuffer {
+  if (sharedLiveProviders === null) {
+    sharedLiveProviders = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.store(sharedLiveProviders, 0, liveProviders.size);
+  }
+  return sharedLiveProviders.buffer as SharedArrayBuffer;
+}
+export function attachSharedLiveProviders(buffer: SharedArrayBuffer): void {
+  sharedLiveProviders = new Int32Array(buffer);
+  if (liveProviders.size > 0) Atomics.add(sharedLiveProviders, 0, liveProviders.size);
+}
+function trackLiveProvider(child: import("node:child_process").ChildProcess): void {
+  if (!liveProviders.has(child)) {
+    liveProviders.add(child);
+    if (sharedLiveProviders !== null) Atomics.add(sharedLiveProviders, 0, 1);
+  }
+}
+function untrackLiveProvider(child: import("node:child_process").ChildProcess): void {
+  if (liveProviders.delete(child)) {
+    if (sharedLiveProviders !== null) Atomics.sub(sharedLiveProviders, 0, 1);
+  }
+}
 /** In the housekeeping thread: read the control loop's registry from its shared counts. */
 export function readOwnedCounts(buffer: SharedArrayBuffer): (owner: string) => number {
   const view = new Int32Array(buffer);
@@ -462,7 +491,7 @@ function startStream(file: string, args: readonly string[], options: RunOptions,
     void reapRejectedSpawn(rejectedChild(error, child), options.processGroup === true).then(() => resolve(refusedResult(error)));
     return null;
   }
-  if (options.processGroup === true) liveProviders.add(child);
+  if (options.processGroup === true) trackLiveProvider(child);
   registerOwned(options.owner, child);
   if (options.processGroup === true && container === null) observeProcessTree(child, options);
   return { child, container, attach };
@@ -598,7 +627,7 @@ export function terminateLiveProviders(): number {
 /** How many providers this process started are still open: each leaves the count only when its own `close` arrived
  * (it exited and its output ended). Zero after a hard stop is the exit proof a forced shutdown waits for. */
 export function liveProviderCount(): number {
-  return liveProviders.size;
+  return sharedLiveProviders !== null ? Math.max(0, Atomics.load(sharedLiveProviders, 0)) : liveProviders.size;
 }
 
 /** The one place a child's environment is decided (audit IV-5). */
@@ -648,10 +677,10 @@ export const TIMEOUT_CODE = 124;
 function reapRejectedSpawn(child: ReturnType<typeof spawn> | undefined, group: boolean): Promise<void> {
   if (child === undefined) return Promise.resolve();
   return new Promise(resolve => {
-    if (group) liveProviders.add(child);
+    if (group) trackLiveProvider(child);
     drainPipesAfterExit(child);
     child.once("close", () => {
-      liveProviders.delete(child);
+      untrackLiveProvider(child);
       const container = containers.get(child);
       if (container === undefined) resolve();
       else void settleContainer(container, {}).then(() => resolve());
@@ -919,7 +948,7 @@ function runBufferedGroup(
       });
       return;
     }
-    liveProviders.add(child);
+    trackLiveProvider(child);
     registerOwned(bag.owner, child);
     if (container === null) observeProcessTree(child, bag);
 
@@ -967,7 +996,7 @@ function runBufferedGroup(
       settled = true;
       clearTimeout(timer);
       bag.signal?.removeEventListener("abort", aborted);
-      liveProviders.delete(child);
+      untrackLiveProvider(child);
       // The OS object is settled BEFORE the answer: a root that exited is
       // not an empty container until the OS says so.
       const settlement = container === null ? Promise.resolve<boolean | null>(null) : settleContainer(container, bag);
@@ -1432,7 +1461,7 @@ export function runStreamJsonl(
       if (settled) return;
       settled = true;
       watchdog.stop();
-      liveProviders.delete(child);
+      untrackLiveProvider(child);
       framing.finish();
       const lines = [
         startedIdentityLine,
@@ -1626,7 +1655,7 @@ export function runGeminiStreamJsonl(
       if (settled) return;
       settled = true;
       watchdog.stop();
-      liveProviders.delete(child);
+      untrackLiveProvider(child);
       framing.finish();
       const lines: string[] = [initLine, initIdentityLine, conflictingInitLine]
         .filter((line): line is string => line !== null)
@@ -2000,7 +2029,7 @@ export function runAcpSession(
       settled = true;
       for (const timer of timers) clearTimeout(timer);
       watchdog.stop();
-      liveProviders.delete(child);
+      untrackLiveProvider(child);
       // Whatever the agent started in its own group and left running ends with it (a group id can't be reused while any
       // member lives, so this reaches only what it left). Escaped groups are the custody observer's, as for every runner.
       const terminal = conversation.terminal();
@@ -2317,7 +2346,7 @@ export function runClaudeStreamJsonl(
       if (settled) return;
       settled = true;
       watchdog.stop();
-      liveProviders.delete(child);
+      untrackLiveProvider(child);
       framing.finish();
       live?.detach();
       const lines = [initLine, initIdentityLine, conflictingInitLine, initModelLine, modelConflictLine, accountedResultLine(), overflowLine]

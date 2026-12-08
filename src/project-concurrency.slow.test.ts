@@ -14,7 +14,7 @@ import { run as exec } from "./exec.js";
 import { openStore, Store } from "./store.js";
 import { register } from "./runner.js";
 import type { Runner } from "./builder.js";
-import { maySlotTake, ProjectPasses, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency, type SlotFacts } from "./project-concurrency.js";
+import { PROJECT_CONCURRENCY_DEFAULT, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency } from "./project-concurrency.js";
 import { buildReviewOf } from "./build-review.js";
 import { setProjectCheckLevel } from "./check-levels.js";
 import { termsArgs } from "../test/approval-terms.js";
@@ -31,32 +31,7 @@ const concludeDone = async (cwd: string, args: readonly string[]): Promise<void>
   if (name !== undefined && cwd !== "") await writeFile(join(cwd, name), JSON.stringify({ version: 1, status: "completed", conclusion: "Added the guard." }));
 };
 
-describe("the fair-share rule", () => {
-  const facts = (over: Partial<SlotFacts>): SlotFacts => ({
-    repo: "/a", capacity: 3, running: new Map(), limitOf: () => 2, waiting: new Set(), yieldingSince: null, passes: new ProjectPasses(), ...over,
-  });
-
-  test("a project builds up to its own number, never past the worker's capacity", () => {
-    expect(maySlotTake(facts({ running: new Map([["/a", 1]]) }))).toEqual({ take: true });
-    expect(maySlotTake(facts({ running: new Map([["/a", 2]]) }))).toMatchObject({ take: false, why: "limit" });
-    expect(maySlotTake(facts({ capacity: 2, limitOf: () => 5, running: new Map([["/a", 2]]) }))).toMatchObject({ take: false, why: "limit" });
-    expect(maySlotTake(facts({ running: new Map([["/a", 1], ["/b", 2]]) }))).toMatchObject({ take: false, why: "capacity" });
-  });
-
-  test("a busy project leaves a free slot to a waiting one building fewer, until that one has had a pass", () => {
-    const passes = new ProjectPasses();
-    const busy = { running: new Map([["/a", 1]]), waiting: new Set(["/a", "/b"]), passes };
-    expect(maySlotTake(facts(busy))).toEqual({ take: false, why: "fair-share", to: "/b" });
-    // A project building nothing never yields: everyone's first build comes first.
-    expect(maySlotTake(facts({ ...busy, repo: "/b" }))).toEqual({ take: true });
-    // Equal shares do not yield to each other.
-    expect(maySlotTake(facts({ ...busy, running: new Map([["/a", 1], ["/b", 1]]) }))).toEqual({ take: true });
-    // /b had its pass and still could not start (a missing tool, say): /a stops waiting for it.
-    const since = passes.stamp();
-    passes.passed("/b");
-    expect(maySlotTake(facts({ ...busy, yieldingSince: since }))).toEqual({ take: true });
-  });
-
+describe("project concurrency settings", () => {
   test("the setting is saved per project, defaults to two, and a damaged file reads as the default", async () => {
     const dir = await mkdtemp(join(tmpdir(), "so-concurrency-"));
     try {

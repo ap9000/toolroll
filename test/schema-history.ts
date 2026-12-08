@@ -8,6 +8,7 @@ import { V197_ACP_CHECK_REQUEST_DDL, V198_ACP_CHECK_REQUEST_DDL } from "../src/a
 import { V198_PROJECT_NETWORK_DDL, V199_OWNER_MODE_DDL, V199_PENDING_LOCAL_LAND_DDL, V199_PROJECT_NETWORK_DDL } from "../src/fast-owner-schema.js";
 import { V200_PROVIDER_LIMIT_SAMPLE_DDL, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL } from "../src/limit-sample-schema.js";
 import { V205_ALL_ADDED_DDL } from "../src/engine-schema.js";
+import { DECISION_V206_CREATE_SQL, V206_ENGINE_DIRTY_TRIGGERS } from "../src/engine-triggers-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -55,9 +56,52 @@ function replaceOnce(schema: string, from: string, to: string, label: string): s
   return schema.replace(from, to);
 }
 
+const V205_DECISION_DDL = `CREATE TABLE "decision" (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  run            INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+  urgency        TEXT NOT NULL CHECK (urgency IN ('blocking')),
+  state          TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','expired','answered')),
+  recap          TEXT NOT NULL,
+  question       TEXT NOT NULL,
+  options        TEXT NOT NULL,
+  recommendation TEXT NOT NULL,
+  assignee       TEXT,
+  -- Attention metadata only. A deadline is never a hold expiry: a blocking
+  -- decision that goes overdue becomes 'expired' and MORE visible, not a
+  -- task that quietly dispatches itself unanswered.
+  deadline       TEXT,
+  created_at     TEXT NOT NULL,
+  answered_at    TEXT,
+  answered_by    TEXT,
+  -- Which racing agent asked (v14); lets one-open-question-per-agent be a
+  -- real database rule instead of a hope (finding 28). NULL = ordinary.
+  contestant     INTEGER,
+  -- Typed closure (v14): 'excluded' = the operator stopped the asking
+  -- agent instead of answering. Never a fake option.
+  closed_reason  TEXT CHECK (closed_reason IN ('excluded')),
+  answered_via   TEXT CHECK (answered_via IN ('cli','web','telegram','slack','discord','teams','phone')),
+  choice         TEXT,
+  note           TEXT,
+  -- v25 held-session linkage. session_turn = the turn whose settlement
+  -- produced this park (causal, held runs only). delivered_turn = the
+  -- answer turn that claimed delivery into the live session — the
+  -- delivery-CAS target: set once (WHERE delivered_turn IS NULL), reverted
+  -- only when that turn terminally never reached acceptance.
+  session_turn   INTEGER,
+  delivered_turn INTEGER
+, superseded_reason TEXT CHECK (superseded_reason IN ('scope-changed','cancelled')))`;
+
+/** The v205 baseline, before v206 cleaned dead decision columns and installed engine_dirty coexistence triggers. */
+export const v205Schema = (): string => {
+  let out = BASELINE_SCHEMA;
+  for (const trig of V206_ENGINE_DIRTY_TRIGGERS) out = withoutAdded(out, trig);
+  out = replaceOnce(out, DECISION_V206_CREATE_SQL, V205_DECISION_DDL, "v206 decision table");
+  return out;
+};
+
 /** The v203 baseline, before v205 added the engine tables and removed retired dead tables/columns/indexes. */
 export const v203Schema = (): string => {
-  let out = BASELINE_SCHEMA;
+  let out = v205Schema();
   for (const added of V205_ALL_ADDED_DDL) out = withoutAdded(out, added);
   out = replaceOnce(
     out,
@@ -111,7 +155,8 @@ export const v197Schema = (): string => v198Schema().replace(V198_ACP_CHECK_REQU
 export const v196Schema = (): string => v197Schema().replace(V197_SKILL_BUNDLE_DDL, V196_SKILL_BUNDLE_DDL);
 export const v195Schema = (): string => narrowSchema(withoutAdded(withoutAdded(withoutAdded(withoutAdded(v196Schema(), V196_DIRECT_CHAT_SPEND_DDL), V196_DIRECT_CHAT_TOOLS_DDL), V196_PI_IMPORT_DDL), V196_DIRECT_CHAT_CUSTODY_DDL), V196_WIDENED);
 export const v194Schema = (): string => narrowSchema(v195Schema(), V195_WIDENED);
-/** schemaShape of each, as 0.9.132 (v194) through v203 shipped it. */
+/** schemaShape of each, as 0.9.132 (v194) through v205 shipped it. */
+export const V205_SHAPE_SHA256 = "3fe5e164c68011d1b30216927b9269063be57f674a5dd203ffbb87be53d6ace7";
 export const V203_SHAPE_SHA256 = "953ae2b2e3ba201b2cf0aaee7e33c96ca0954ace0163e9a549e1b6269b1bba56";
 export const V199_SHAPE_SHA256 = "58022083fd71bec508ecab661ef7198a13a243430bcf7529a7ec2539c96cd345";
 export const V194_SHAPE_SHA256 = "cab72771ae29e3e81f3ed95cbabba6aa9e179537e0b47e6afa832f0804000665";

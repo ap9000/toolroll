@@ -20,6 +20,7 @@ import { acpCheckRepoShapeProblem, adoptAcpCheckRepo, V198_STEPS } from "./acp-c
 import { adoptFastOwner, fastOwnerShapeProblem, V199_STEPS } from "./fast-owner-schema.js";
 import { adoptRunHostSchema, runHostShapeProblem, V203_STEPS } from "./run-host-schema.js";
 import { adoptEngineBaseSchema, engineBaseShapeProblem, V205_STEPS } from "./engine-schema.js";
+import { adoptEngineTriggersSchema, engineTriggersShapeProblem, V206_STEPS } from "./engine-triggers-schema.js";
 import { inspectRunHost } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -293,15 +294,15 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 205;
+export const SCHEMA_VERSION = 206;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206]);
 /** v201, v202 and v204 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1165,8 +1166,8 @@ export type Decision = {
   supersededReason: DecisionClosure | null;
 };
 
-/** Why a question closed without an answer (v119). */
-export type DecisionClosure = "scope-changed" | "cancelled";
+/** Why a question closed without an answer (v119; v206 adds 'contestant' for retired pre-v115 rows). */
+export type DecisionClosure = "scope-changed" | "cancelled" | "contestant";
 
 /** Evidence, by reference. `key` is relative to the evidence root, never absolute. */
 export type Artifact = {
@@ -1629,7 +1630,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1663,7 +1664,10 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
     } finally { if (disableFk) db.exec("PRAGMA foreign_keys = ON"); }
   };
   runStep("chat-attachments", adoptChatAttachments, chatAttachmentShapeProblem);
-  runStep("phone-via", adoptPhoneVia, phoneViaShapeProblem, true);
+  // A file whose v206 step already committed (interrupted upgrade resume) carries v206's cleaned decision columns;
+  // v192's phoneViaShapeProblem stays untouched for v192..v205 and engineTriggersShapeProblem validates v206.
+  const pastV206 = (d: Database) => engineTriggersShapeProblem(d) === null;
+  runStep("phone-via", d => { if (!pastV206(d)) adoptPhoneVia(d); }, d => pastV206(d) ? null : phoneViaShapeProblem(d), true);
   runStep("phone-approvals", adoptPhoneApprovals, phoneApprovalsShapeProblem);
   runStep("companion-push-tokens", adoptCompanionPushTokens, companionPushTokensShapeProblem);
   // A file whose v196 step already committed (an interrupted -195) is past v195: its build CHECKs carry v196's lists.
@@ -1678,6 +1682,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("limit-samples", adoptLimitSamples, limitSampleShapeProblem);
   runStep("run-crash-recoveries", adoptRunHostSchema, runHostShapeProblem);
   runStep("engine-base", adoptEngineBaseSchema, engineBaseShapeProblem);
+  runStep("engine-triggers", adoptEngineTriggersSchema, engineTriggersShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -10005,14 +10010,12 @@ export class Store {
    * fails and a second decision is answered in between.
    */
   attachAnswers(runId: number, taskRef: number): (Decision & { taskId: string })[] {
-    // An answer a raced agent received before v115 removed contests (decision.contestant set) was that agent's
-    // alone; it never reaches an ordinary run.
+    // v119 + v206: closed questions, rewritten scopes, and pre-v115 contestant answers (backfilled to
+    // superseded_reason = 'contestant' in v206) never reach an ordinary run.
     const rows = this.getAll(`SELECT decision.*, task_ref.external_id AS task_id FROM decision
          JOIN run ON run.id = decision.run
          JOIN task_ref ON task_ref.id = run.task_ref
          WHERE run.task_ref = ? AND decision.state = 'answered'
-           AND decision.contestant IS NULL
-           -- v119: a question closed unanswered carries no answer, and one asked about a rewritten scope is history.
            AND decision.superseded_reason IS NULL
            AND run.planning_generation = task_ref.planning_generation
            AND NOT EXISTS (
@@ -14415,7 +14418,7 @@ function readDecision(row: Record<string, unknown>): Decision {
            recap: String(row["recap"]), question: String(row["question"]), options: parseStoreColumn("decision.options", row["options"]),
            recommendation: String(row["recommendation"]), assignee: optStr(row["assignee"]), deadline: optStr(row["deadline"]), createdAt: String(row["created_at"]),
            answeredAt: optStr(row["answered_at"]), answeredBy: optStr(row["answered_by"]), answeredVia: optStr(row["answered_via"]) as Decision["answeredVia"],
-           choice: optStr(row["choice"]), note: optStr(row["note"]), supersededReason: strOr(row["superseded_reason"], ["scope-changed", "cancelled"] as const),
+           choice: optStr(row["choice"]), note: optStr(row["note"]), supersededReason: strOr(row["superseded_reason"], ["scope-changed", "cancelled", "contestant"] as const),
          };
 }
 

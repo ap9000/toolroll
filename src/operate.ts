@@ -52,7 +52,7 @@ import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./rem
 import { startCommitFor, type StartCommit } from "./fresh-start.js";
 import { joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
-import { awaitWriter, writerFree, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
+import { awaitWriter, loopSlicer, writerFree, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
@@ -388,7 +388,7 @@ import { eligibleModelChangeTasks, proposeNetworkChanges, rerouteReplyWords, rer
 import { ownerMode, ownerModeSetting } from "./owner-mode.js";
 import { installModeNow, sessionStandsIn } from "./install-mode.js";
 import { parseDemoUrl, projectDemoUrl, saveProjectDemo } from "./project-demo.js";
-import { effectiveConcurrency, maySlotTake, parseProjectConcurrency, PROJECT_CONCURRENCY_DEFAULT, ProjectPasses, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency, type SlotFacts } from "./project-concurrency.js";
+import { effectiveConcurrency, parseProjectConcurrency, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency } from "./project-concurrency.js";
 import { activeWebhookTargets, webhookPass, LEGACY_WEBHOOK_WARNING, loadWebhookTargets, effectivePrimary, isMessagingChannel, loadConsoleUrl, phoneOrigin, readUpConsoleUrl, saveConsoleUrl, savePrimary, UP_CONSOLE_FILE } from "./webhooks.js";
 import { auditOf, inspectionOf, isProviderId, MONEY_CAPABILITIES, PROVIDER_IDS, validModelId, validateSpec, type ProviderAudit, type ProviderId, ALL_CREDENTIAL_ENV } from "./provider.js";
 import { attestProvider, attestationOf, versionInRange, type AttestOutcome, type AttestationRange } from "./attest.js";
@@ -403,8 +403,11 @@ import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
 import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
-import { run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
-import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL } from "./teardown-git.js";
+import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
+import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
+import { disableNodeAutoCheckpoint } from "./db-tuning.js";
+import { OwnEngine } from "./engine-launch.js";
+import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { noticeGitIncidents } from "./git-incident.js";
 import { containmentNotice, containmentStatus, currentContainment, describeContainment, resolveContainment, type EffectiveContainment } from "./containment.js";
@@ -2658,8 +2661,13 @@ async function tickCommand(
   // housekeeping pass skips builds, reviews and handoff sync (reviews,
   // publishing, handoffs and decision expiry run on their own beat).
   const housekeepingOnly = flags.has("housekeeping-only");
-  const max = flags.has("yield-builds") || housekeepingOnly ? 0 : maxAsked;
-  const buildsOnly = flags.has("builds-only");
+  const targetTaskRefRaw = text(flags, "task-ref");
+  const targetTaskRef = targetTaskRefRaw === undefined ? null : Number(targetTaskRefRaw);
+  if (targetTaskRef !== null && (!Number.isInteger(targetTaskRef) || targetTaskRef <= 0)) {
+    return fail(write, json, "tick", "usage", "--task-ref takes a positive integer", EXIT.usage);
+  }
+  const max = flags.has("yield-builds") || housekeepingOnly ? 0 : targetTaskRef !== null ? 1 : maxAsked;
+  const buildsOnly = flags.has("builds-only") || targetTaskRef !== null;
   const syncAgeGiven = text(flags, "sync-max-age");
   const syncMaxAgeMs = syncAgeGiven === undefined ? SYNC_MAX_AGE_MS : Number(syncAgeGiven) * 1000;
   if (!Number.isInteger(syncMaxAgeMs) || syncMaxAgeMs <= 0) return fail(write, json, "tick", "usage", "--sync-max-age takes whole seconds", EXIT.usage);
@@ -2748,10 +2756,13 @@ async function tickCommand(
   // Probes run at every checkpoint (§3): a key revoked overnight is caught
   // here, before any claim exists — not by the agent, forty thousand tokens
   // in. Statuses land in the store; the gate inside the claim transaction is
-  // what acts on them.
-  await probeRepo(store, repo, runner, clock());
-  // A model pick kept for when its run ended applies before the ready set is read, so the next run is the one it named.
-  applyPendingAgentChanges(store, clock());
+  // what acts on them. Single-task engine dispatches skip repo-wide housekeeping
+  // scans (housekeeping ticks own them).
+  if (targetTaskRef === null) {
+    await probeRepo(store, repo, runner, clock());
+    // A model pick kept for when its run ended applies before the ready set is read, so the next run is the one it named.
+    applyPendingAgentChanges(store, clock());
+  }
 
   // Flows move before the ready set is read: a card entering
   // a build or research zone files its task now (as does a schedule's
@@ -2795,7 +2806,7 @@ async function tickCommand(
   // Expired ceremony nonces are litter with a bound (round-3 finding 30):
   // the mint refuses past 50 open per approver, so the sweep keeps the
   // ceiling meaningful rather than letting dead rows consume it.
-  store.sweepCeremonyNonces(clock());
+  if (targetTaskRef === null) store.sweepCeremonyNonces(clock());
   // v105: monthly budgets, read when first needed and again after any build (its spend counts): a used-up hard-stop
   // budget holds back new work billed to an API key, on every road below.
   let budgetGate: ReturnType<Store["budgetGate"]> | null = null;
@@ -2817,10 +2828,19 @@ async function tickCommand(
     }
     return null;
   };
-  // The DISPATCH view of the queue (queue columns, v19): this runner's own
-  // reserved work first, then the shared queue; work reserved for other
-  // workers is absent. The claim primitive re-proves the reservation.
-  const ready = store.listReady(clock(), runner);
+  // The DISPATCH view of the queue:
+  // - Single-task engine dispatch (`--task-ref`): O(1) lookup of the exact candidate popped by toolroll-engine.
+  // - `--housekeeping-only`: skips queue scan completely (`max = 0`).
+  // - One-shot CLI `toolroll tick`: scans ready queue for this runner.
+  const ready = housekeepingOnly
+    ? []
+    : targetTaskRef !== null
+      ? (() => {
+          const hit = store.refById(targetTaskRef);
+          const full = hit === null ? null : store.lookupRef(hit.externalId);
+          return full === null ? [] : [full];
+        })()
+      : store.listReady(clock(), runner);
   const considered = ready.length;
   const dispatched: TickOutcome[] = [];
   // Every walk settled before anything dispatches: a crash anywhere leaves a state this pass closes the same way.
@@ -2834,18 +2854,20 @@ async function tickCommand(
     "dispatch-revoked": "the tracker's building permission was revoked or narrowed",
     "plane-blocked": "the tracker's plane marker could not be verified — building is paused",
   };
-  for (const skippedMirror of store.ineligibleMirrors(repo, clock(), syncMaxAgeMs)) {
-    dispatched.push({ id: skippedMirror.taskId, outcome: "skipped", reason: skippedMirror.why });
-    store.enqueueNotification(
-      {
-        source: { taskRef: store.lookupRef(skippedMirror.taskId)?.id ?? -1 },
-        dedupeKey: `mirror:${skippedMirror.taskId}:${skippedMirror.why}`,
-        kind: "external-skipped",
-        subject: `${skippedMirror.taskId} cannot dispatch`,
-        body: MIRROR_WORDS[skippedMirror.why] ?? "the tracker item is not dispatchable right now",
-      },
-      clock(),
-    );
+  if (targetTaskRef === null) {
+    for (const skippedMirror of store.ineligibleMirrors(repo, clock(), syncMaxAgeMs)) {
+      dispatched.push({ id: skippedMirror.taskId, outcome: "skipped", reason: skippedMirror.why });
+      store.enqueueNotification(
+        {
+          source: { taskRef: store.lookupRef(skippedMirror.taskId)?.id ?? -1 },
+          dedupeKey: `mirror:${skippedMirror.taskId}:${skippedMirror.why}`,
+          kind: "external-skipped",
+          subject: `${skippedMirror.taskId} cannot dispatch`,
+          body: MIRROR_WORDS[skippedMirror.why] ?? "the tracker item is not dispatchable right now",
+        },
+        clock(),
+      );
+    }
   }
 
   let built = 0;
@@ -7025,8 +7047,10 @@ async function runWatchLoop(args: {
   onReady?: () => void;
   /** The start's containment words; the exact status line when absent. */
   containmentLines?: (effective: EffectiveContainment) => readonly string[];
-  /** Shared by every project loop of one service, for fair scheduling. */
-  passes?: ProjectPasses;
+  /** Engine-backed dispatch coordinator (Rust scheduler + same-boundary landing-hold exclusion). */
+  engineCoordinator?: DispatchCoordinator | null;
+  /** Off-loop dispatch/landing/review worker thread when running without in-memory test seams. */
+  dispatchWorker?: DispatchWorkerHandle | null;
   /** The service sends and receives Telegram itself; this loop never touches the bot. */
   serviceBridge?: boolean;
   /** A restarted worker waits this long for its crashed predecessor's lease to lapse, then takes it over with recovery. */
@@ -7285,9 +7309,16 @@ async function runWatchLoop(args: {
   // The service's reconcile passes run on the housekeeping thread (housekeeper.ts), never on this loop: a pass that
   // waits on the write lock or walks a .git stops that thread, not every project's lease, claims and builds. A watch
   // with in-memory test seams (a fake git, gh or agent runner a thread can't receive) runs them here, as before.
+  const engineCoordinator = args.engineCoordinator ?? null;
+  const dispatchWorker = args.dispatchWorker ?? null;
   const housekeeper: Housekeeper | null = housekeepingOffLoop(context, runFor)
-    ? joinHousekeeper({ databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null }, undefined,
-      item => deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()))
+    ? joinHousekeeper(
+        { databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null, engineActive: engineCoordinator !== null },
+        undefined,
+        item => engineCoordinator !== null
+          ? engineCoordinator.deleteBranch(item, i => deleteBranchHere(store, gitOf(context.gitRunner), i, () => new Date()))
+          : deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()),
+      )
     : null;
   const housekeepingLoop = randomUUID();
   const maintenance = startMaintenance({
@@ -7323,7 +7354,7 @@ async function runWatchLoop(args: {
           const recovered = !reconciliationReady;
           reconciliationFailure = null;
           reconciliationReady = true;
-          if (recovered) wakes.poke();
+          if (recovered) { wakes.poke(); engineCoordinator?.poke(); }
           const after = await pass.after;
           if (after.ok) {
             if (afterFailure !== null) progress("watch: reconciliation cleanup recovered");
@@ -7346,7 +7377,7 @@ async function runWatchLoop(args: {
       reconciliationFailure = null;
       reconciliationReady = true;
       // Admission resumes now: a loop dozing while paused looks again at once.
-      if (recovered) wakes.poke();
+      if (recovered) { wakes.poke(); engineCoordinator?.poke(); }
       // The rest (landed work and its remote fetch, cleanup, retention) runs while the lanes build; it never gates a
       // claim, so its failure is said and never pauses new work.
       try {
@@ -7404,11 +7435,15 @@ async function runWatchLoop(args: {
     intervalMs: 5_000,
     shouldStop: stopping,
     onError: error => progress(`watch: a follow-up check failed to run — ${describe(error)}; it is recorded on the result`),
-    run: async () => {
+    run: () => loopLag.during("followUps", async () => {
       if (store.isDemo()) return;
+      // Every project's beat shares the worker's one loop: each step gives it a turn once a slice of synchronous work
+      // has gone by (loop-yield.ts), so eleven projects' passes interleave instead of stacking into one long block.
+      const turn = loopSlicer();
       // Batch checks first: a cohort that is ready runs one check for all its results.
       const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
       if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
+      await turn();
       // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
       if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
       // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
@@ -7417,27 +7452,35 @@ async function runWatchLoop(args: {
         void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
           .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
       }
+      await turn();
       // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
       requestMissingRechecks(store, context.evidenceRoot, context.clock());
       // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
       resumeParkedRepairs(store, context.evidenceRoot, context.clock());
+      await turn();
       const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
       if (ran > 0) progress(`watch: ran ${ran} follow-up check(s)`);
+      await turn();
       // Plan-v2 §Slice B #5: retry queued "Land when clean" requests once the main checkout is clean.
       const pendingLand = await runPendingLocalLands(store, context.clock(), { root: context.evidenceRoot, ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }) });
       if (pendingLand.landed.length > 0) progress(`watch: landed ${pendingLand.landed.length} queued local task(s)`);
+      await turn();
       // The nightly check of main and the release checks that clear its failures (release-once.md, part 3).
       await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner);
+      await turn();
       const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());
       if (settledChecks > 0) progress(`watch: settled ${settledChecks} release check(s)`);
+      await turn();
       // GitHub's nightly as release debt (nightly-github.ts): each opted-in project at most every 30 minutes, 60 s in
       // all. A test's injected agent runner means a test: no real gh.
       if (context.agentRunner === undefined) await refreshGithubNightlies(store, context.clock);
+      await turn();
       // The flaky tests list's GitHub rows (flaky-ci.ts): read-only, each project at most every 30 minutes.
       if (context.agentRunner === undefined) await refreshLearning(store, context.clock);
+      await turn();
       // A finished check may send a build's card down its failure path: now, not on the next beat.
       if (ran + batched > 0) moveCards(store, repo, context.clock(), context.evidenceRoot);
-    },
+    }),
   });
 
   // Reviews, publishing, assignment handoffs and overdue decisions run on their
@@ -7446,11 +7489,13 @@ async function runWatchLoop(args: {
   // their own small slot budget and start without blocking the beat.
   const reviewEveryMs = context.reviewEveryMs ?? REVIEW_BEAT_MS;
   const canonicalRepo = canonicalProject(repo) ?? resolve(repo);
-  const reviewSlots = startReviewSlots(store, {
+  // In production (`dispatchWorker` active), reviewBeat runs completely off the worker's control loop on the
+  // dedicated DispatchWorker thread. Unit tests with in-memory seams run the same work locally.
+  const reviewSlots = dispatchWorker === null ? startReviewSlots(store, {
     slots: REVIEW_SLOTS,
     onReport: report => progress(`watch: review of run ${report.run} — ${report.outcome} (${report.detail})`),
     onSlotFree: () => { if (!stopping()) void reviewBeat.runNow(); },
-  });
+  }) : null;
   const reviewBeat = startMaintenance({
     intervalMs: reviewEveryMs,
     shouldStop: stopping,
@@ -7458,13 +7503,18 @@ async function runWatchLoop(args: {
     retryAfter: (error, failuresInARow) => busyRetryAfter(busyFailure(error), failuresInARow),
     run: async () => {
       if (paused()) return;
-      // Its writes are synchronous: begun once no other process holds the write lock, or this beat goes as busy.
-      await awaitWriter(store);
-      store.expireOverdueDecisions(context.clock());
-      const auth = authenticate(store, runner, token);
-      if (auth.ok) {
-        const reviewRepos = auth.runner.repos.includes(canonicalRepo) ? [canonicalRepo] : [];
-        reviewSlots.start({
+      if (dispatchWorker !== null) {
+        const res = await dispatchWorker.reviewBeat({ runner, token, repos: [canonicalRepo], watchIncarnation: incarnation });
+        for (const line of res.logs) progress(line);
+        if (res.finished.length > 0) progress(`watch: finished automatically — ${res.finished.join(", ")}`);
+        if (res.error !== undefined) {
+          throw res.busy ? Object.assign(new WriterBusy(), { message: res.error }) : new Error(res.error);
+        }
+        return;
+      }
+      // A watch with in-memory test seams (a thread can't receive a function) runs the same pass here.
+      await loopLag.during("reviewBeat", async () => {
+        const finished = await reviewBeatPass(store, { runner, token, repos: [canonicalRepo], clock: context.clock, evidenceRoot: context.evidenceRoot }, reviewRepos => reviewSlots?.start({
           runner,
           token,
           repos: reviewRepos,
@@ -7475,12 +7525,9 @@ async function runWatchLoop(args: {
           shouldStop: admissionStopped,
           shouldHandoff: handoff,
           ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
-        });
-        syncAssignmentHandoffs(store, context.clock(), auth.runner.repos, context.evidenceRoot);
-        // Fast mode: green results finish on their own (auto-finish.ts), and dispatch wakes for the next task.
-        const finished = finishGreenResults(store, context.clock(), reviewRepos, context.evidenceRoot);
-        if (finished.finished.length > 0) progress(`watch: finished automatically — ${finished.finished.join(", ")}`);
-      }
+        }));
+        if (finished.length > 0) progress(`watch: finished automatically — ${finished.join(", ")}`);
+      });
     },
   });
 
@@ -7582,92 +7629,38 @@ async function runWatchLoop(args: {
   // The fast CI pass runs only while this loop would admit work: not stopping, reconciled, and no update drain.
   const leaveServiceBeats = joinServiceBeats({ context, progress, ciReady: () => !admissionStopped(), stopping });
 
-  // Parallel builds (project-concurrency.ts): every build lane (from index 0,
-  // up to the project's own number and never past the worker's capacity) only
-  // builds — each attempt in its own checkout, each under its own claim, lease
-  // and run, so reconcile, retries, the update drain and status count every
-  // one. The main loop runs housekeeping only; reviews, publishing, handoffs
-  // and decision expiry run on reviewBeat regardless of lanes. A lane over the
-  // project's fair share leaves the free slot to a project building fewer,
-  // until that project has had a pass to take it.
-  const passes = args.passes ?? new ProjectPasses();
-  const slotFacts = (yieldingSince: number | null): SlotFacts => {
-    const now = new Date();
-    const found = store.getRunner(runner);
-    const bound = new Set(found?.runner.repos ?? [repo]);
-    const saved = savedProjectConcurrency(context.databaseFile);
-    return {
-      repo,
-      capacity: found?.runner.capacity ?? 1,
-      running: store.liveClaimCountsByRepo(runner, now),
-      limitOf: one => saved.get(one) ?? PROJECT_CONCURRENCY_DEFAULT,
-      waiting: new Set(store.listReady(now, runner).map(one => one.repo).filter((one): one is string => one !== null && bound.has(one))),
-      yieldingSince,
-      passes,
-    };
-  };
-  const lanes: Promise<void>[] = [];
-  const buildLane = async (index: number): Promise<void> => {
-    const laneLines: string[] = [];
-    const laneContext: Context = { ...quietContext, write: line => laneLines.push(line) };
-    let yieldingSince: number | null = null;
-    let yieldingTo: string | null = null;
-    while (!stopping() && (deadline === null || Date.now() < deadline)) {
-      const seqBefore = store.wakeSeq();
-      let broke = false;
-      if (!paused()) {
-        const facts = slotFacts(yieldingSince);
-        const answer = index < effectiveConcurrency(facts.limitOf(repo), facts.capacity) ? maySlotTake(facts) : null;
-        if (answer !== null && answer.take) {
-          yieldingSince = null;
-          yieldingTo = null;
-          laneLines.length = 0;
-          let code: number = EXIT.failed;
-          try {
-            // A claim's writes are synchronous: taken once no other process holds the write lock, or this turn goes as busy.
-            await awaitWriter(store);
-            code = await loopLag.during("launch", () => tickCommand(passFlags({ "builds-only": "1" }), laneContext));
-          } catch (error) {
-            laneLines.push(JSON.stringify({ dispatched: [{ id: "?", outcome: "failed", reason: "lane", detail: describe(error) }] }));
-          }
-          passes.passed(repo);
-          if (code === EXIT.ok) {
-            built++;
-            void reviewBeat.runNow();
-            void publishBeat.runNow();
-            progress(`watch: build ${index + 1} did work (${new Date().toISOString()})`);
-            continue;
-          }
-          if (code === EXIT.failed) {
-            brokeCount++;
-            broke = true;
-            progress(`watch: build ${index + 1} — ${brokenWords(laneLines)}`);
-          }
-        } else if (answer !== null && !answer.take && answer.why === "fair-share") {
-          if (yieldingSince === null) {
-            yieldingSince = passes.stamp();
-            store.bumpWake();
-          }
-          yieldingTo = answer.to ?? null;
-        } else {
-          yieldingSince = null;
-          yieldingTo = null;
-        }
-      }
-      if (!broke && store.wakeSeq() !== seqBefore) continue;
-      const seqIdle = store.wakeSeq();
-      const dozeUntil = Math.min(Date.now() + tickEveryMs, deadline ?? Number.MAX_SAFE_INTEGER);
-      const theirTurnEnded = (): boolean => yieldingTo !== null && yieldingSince !== null && passes.lastPass(yieldingTo) > yieldingSince;
-      // Doze on the shared poller: a wake, the cadence, a stop, a lost lease or the fair-share turn ending.
-      await hub.changed({ baseline: seqIdle, deadline: dozeUntil, until: () => stopping() || theirTurnEnded(), poker: wakes });
-    }
-  };
-  const ensureLanes = (): void => {
-    const facts = slotFacts(null);
-    const wanted = effectiveConcurrency(facts.limitOf(repo), facts.capacity);
-    // A lane never rejects: its failure is kept, every doze is woken, and the loop's own cleanup runs before it is thrown.
-    while (lanes.length < wanted && !stopping()) lanes.push(buildLane(lanes.length).catch(fail));
-  };
+  // Event-driven Rust scheduling (Slice 1): `toolroll-engine` owns fair-share repo ordering, per-project concurrency,
+  // capacity, landing-hold exclusion, and O(K log N) indexed pops; single-task dispatch runs on the off-loop
+  // DispatchWorker thread (or in-process seams in unit tests).
+  const unregisterDispatch = engineCoordinator === null ? null : engineCoordinator.registerRepo({
+    repo,
+    canonicalRepo,
+    canAdmit: () => !stopping() && !paused() && (deadline === null || Date.now() < deadline),
+    getFlags: () => [...passFlags()],
+    onBuilt: () => {
+      built++;
+      void reviewBeat.runNow();
+      void publishBeat.runNow();
+      progress(`watch: build did work (${new Date().toISOString()})`);
+    },
+    onBroke: lines => {
+      brokeCount++;
+      progress(`watch: build — ${brokenWords(lines)}`);
+    },
+    ...(dispatchWorker !== null ? {} : {
+      inProcessDispatch: async (taskRef, dispatchFlags) => {
+        const lines: string[] = [];
+        const laneContext: Context = { ...quietContext, write: line => lines.push(line) };
+        const merged = new Map<string, string | true>(dispatchFlags);
+        merged.set("builds-only", "1");
+        merged.set("task-ref", String(taskRef));
+        await awaitWriter(store);
+        const code = await loopLag.during("launch", () => tickCommand(merged, laneContext));
+        return { code, lines };
+      },
+      inProcessDeleteBranch: item => deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()),
+    }),
+  });
 
   try {
     // Startup recovery still precedes the first dispatch: admission stays paused until its gate part succeeds, and the
@@ -7680,7 +7673,7 @@ async function runWatchLoop(args: {
         await hub.changed({ baseline: store.wakeSeq(), deadline: Date.now() + 1_000, until: stopping, poker: wakes });
         continue;
       }
-      ensureLanes();
+      engineCoordinator?.poke();
       const seqBefore = store.wakeSeq();
       const now = Date.now();
       // Wake the review/publish/handoff beat immediately when this loop spins on a wake.
@@ -7707,9 +7700,10 @@ async function runWatchLoop(args: {
         const code = housekeeper === null
           ? await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext))
           : await (async () => {
-            // The ACP checks (they claim and start an agent) here, on the control loop; the rest on the thread.
-            const checked = await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" }), quietContext));
-            if (checked !== EXIT.ok) return checked;
+            const acpCode = dispatchWorker !== null
+              ? (await dispatchWorker.acpChecks([...passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" })])).code
+              : await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" }), quietContext));
+            if (acpCode !== EXIT.ok) return acpCode;
             const tick = housekeeper.tick([...passFlags({ "housekeeping-only": "1", "no-acp-checks": "1" })]);
             const stopWatch = setInterval(() => { if (stopping()) tick.stop(); }, 250);
             stopWatch.unref?.();
@@ -7727,10 +7721,9 @@ async function runWatchLoop(args: {
         }
       }
 
-      // v103: seal whatever the ledger gained since the last pass into its chain (a no-op when nothing did).
-      // A short wait at the lock, looked at now (the probe above is from before the tick, which ran elsewhere): a busy
-      // database leaves the seal to the next pass instead of holding this loop at the lock.
-      if (writable) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
+      // v103: seal whatever the ledger gained since the last pass into its chain (when housekeeper runs ticks, it seals
+      // off-loop on the housekeeping thread so the worker control loop avoids sync ledger writes).
+      if (writable && housekeeper === null) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
 
       // Web push and outgoing webhooks ride the service's own delivery beat (joinServiceBeats, live-wakeups.md):
       // every 5 s, and at once when the wake moves with new rows, never behind a build on this path.
@@ -7795,12 +7788,15 @@ async function runWatchLoop(args: {
       slow.unref?.();
       try { await work(); } finally { clearTimeout(slow); }
     };
-    // Every build lane and adopted run-host finishes or hands its attempt back before the
-    // loop's lease and episode end.
-    await step("its builds", () => Promise.all([...lanes, ...adoptedTasks]));
+    // Unregister this repo from Rust dispatch and finish every in-flight build & adopted run-host before closing.
+    unregisterDispatch?.();
+    await step("its builds", () => Promise.all([
+      ...(engineCoordinator === null ? [] : [engineCoordinator.waitForRepo(repo)]),
+      ...adoptedTasks,
+    ]));
     await step("its reviews", async () => {
       await reviewBeat.stop();
-      await reviewSlots.drain();
+      await reviewSlots?.drain();
       // A review that settled while draining still gets its handoff in this incarnation (review of review-lane).
       // Best effort: shutdown never stops here (the lease and episode still close); the next worker pass syncs it.
       try {
@@ -7878,8 +7874,11 @@ async function watchCommand(
   let stopping = false;
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
   let followAbort: AbortController | null = null;
+  // The watch's engine dispatch (startEngineDispatch): a stop ends its admission and hard-stops its dispatch thread too.
+  let engineDispatch: EngineDispatch | null = null;
   const stopGraceMs = Number(text(flags, "stop-grace") ?? 30_000);
   const hardStop = () => {
+    engineDispatch?.coordinator.hardStop();
     const terminated = terminateLiveProviders();
     if (terminated > 0) {
       progress(`Hard stop: ${terminated} provider process group(s) terminated. Their work is saved and kept in each checkout, and each task continues from it; fences keep late output out of every commit. Run \`toolroll\` again to continue.`);
@@ -7892,14 +7891,22 @@ async function watchCommand(
     }
     stopping = true;
     followAbort?.abort();
+    engineDispatch?.coordinator.stopAdmission();
     wakeHubFor(context.store, read => briefly(context.store, read)).poke();
     graceTimer = setTimeout(hardStop, stopGraceMs);
   };
   const dropSignals = onStopSignals(stop);
 
   const startedAt = Date.now();
+  const runForRaw = text(flags, "for");
+  const runFor = runForRaw === undefined ? null : Number(runForRaw);
   let result: WatchLoopResult;
   try {
+    try {
+      engineDispatch = await startEngineDispatch(context, { runner, repos: [canonicalProject(repo) ?? resolve(repo)], runFor, progress });
+    } catch (error) {
+      return fail(write, json, "watch", "failed", `the engine couldn't start: ${describe(error)}`, EXIT.failed);
+    }
     result = await runWatchLoop({
       flags,
       context,
@@ -7907,6 +7914,8 @@ async function watchCommand(
       token,
       repo,
       progress,
+      engineCoordinator: engineDispatch?.coordinator ?? null,
+      dispatchWorker: engineDispatch?.worker ?? null,
       // An injected fence (tests) stops admission exactly as a signal does.
       isStopping: () => stopping || context.shouldStop?.() === true,
       onFollowController: controller => {
@@ -7916,6 +7925,7 @@ async function watchCommand(
   } finally {
     if (graceTimer !== undefined) clearTimeout(graceTimer);
     dropSignals();
+    await engineDispatch?.close();
   }
 
   if (!result.ok) {
@@ -13859,7 +13869,20 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const followControllers: AbortController[] = [];
   let resolveStopped: () => void = () => {};
   const stopped = new Promise<void>(resolveStop => (resolveStopped = resolveStop));
+  // The worker's own engine (scheduling, readiness, git guards) and its off-loop dispatch thread: without them nothing
+  // would ever build, so a worker that can't start them refuses to start, in words, instead of idling silently.
+  let engineDispatch: EngineDispatch | null;
+  try {
+    engineDispatch = await startEngineDispatch(context, { runner: runnerName, repos: config.repos, runFor: config.forMs, progress });
+  } catch (error) {
+    port.send({ type: "failed", reason: "start", detail: `the worker's engine couldn't start: ${describe(error)}` });
+    return EXIT.failed;
+  }
+  const engineCoordinator = engineDispatch?.coordinator ?? null;
+  const dispatchWorker = engineDispatch?.worker ?? null;
+
   const hardStop = (): void => {
+    engineCoordinator?.hardStop();
     const terminated = terminateLiveProviders();
     if (terminated > 0) progress(`Stopped ${terminated} running build(s). Their work is saved, and each resumes when the builder starts again.`);
   };
@@ -13944,8 +13967,6 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     return containmentDetail || effective.refusal !== null ? [`watch: ${describeContainment(effective)}`] : [];
   };
   const loopResults = new Map<string, Promise<{ repo: string; result: WatchLoopResult }>>();
-  // One record of project passes for the whole service: fair scheduling across its projects (project-concurrency.ts).
-  const projectPasses = new ProjectPasses();
   // Projects removed while running: each one's watch stops admitting work, finishes what it holds, then lets go.
   const releasedRepos = new Set<string>();
 
@@ -14070,7 +14091,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       isStopping: () => stopping || releasedRepos.has(repo),
       onFollowController: controller => followControllers.push(controller),
       containmentLines,
-      passes: projectPasses,
+      engineCoordinator,
+      dispatchWorker,
       serviceBridge: true,
       health: read => loopHealth.set(repo, read),
       leaseWaitMs: config.leaseWaitMs,
@@ -14351,6 +14373,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   await registrySupervisor;
   await Promise.all(relaunches.values());
   await Promise.all(loopResults.values());
+  await engineDispatch?.close();
   await stopLiveBackups?.();
   // The follower was aborted with the stop. A send or a chat turn it is still finishing keeps its own durable record;
   // the service does not wait past this for it.
@@ -17766,6 +17789,7 @@ export function hostHousekeeping(port: import("node:worker_threads").MessagePort
   const opened = openStoreNoMigrate(setup.databaseFile);
   if (!opened.ok) throw new Error(opened.message);
   const store = opened.store;
+  if (setup.engineActive === true) disableNodeAutoCheckpoint(store.handle);
   const stoppingPasses = new Set<string>();
   // One storage-sweep owner per watch loop, as each runWatchLoop had its own `sweepOwner`.
   const owners = new Map<string, object>();
@@ -17798,7 +17822,11 @@ export function hostHousekeeping(port: import("node:worker_threads").MessagePort
       tickFlags.set("no-acp-checks", "1");
       tickFlags.delete("acp-checks-only");
       void tickCommand(tickFlags, tickContext)
-        .then(code => post({ type: "tick", id, code, lines }), error => post({ type: "tick", id, code: EXIT.failed, lines: [...lines, JSON.stringify({ ok: false, error: describe(error) })] }))
+        .then(code => {
+          // v103: seal whatever the ledger gained on this housekeeping thread instead of the worker's control loop.
+          try { briefly(store, () => store.sealLedger()); } catch { /* next pass retries */ }
+          post({ type: "tick", id, code, lines });
+        }, error => post({ type: "tick", id, code: EXIT.failed, lines: [...lines, JSON.stringify({ ok: false, error: describe(error) })] }))
         .finally(() => stoppingPasses.delete(id));
       return;
     }
@@ -17830,6 +17858,204 @@ export function hostHousekeeping(port: import("node:worker_threads").MessagePort
       } finally { stoppingPasses.delete(id); }
     })();
   });
+}
+
+/**
+ * One review beat (the watch's reviewBeat): overdue decisions expire, reviews start in their slots, handoffs sync, and
+ * green results finish on their own (auto-finish.ts). Its writes are synchronous: begun once no other process holds the
+ * write lock, or the beat goes as busy. Returns the tasks it finished.
+ */
+async function reviewBeatPass(store: Store, args: { runner: string; token: string; repos: readonly string[]; clock: () => Date; evidenceRoot: string }, startReviews: (repos: string[]) => void): Promise<string[]> {
+  await awaitWriter(store);
+  store.expireOverdueDecisions(args.clock());
+  const auth = authenticate(store, args.runner, args.token);
+  if (!auth.ok) return [];
+  const reviewRepos = args.repos.filter(one => auth.runner.repos.includes(one));
+  startReviews(reviewRepos);
+  syncAssignmentHandoffs(store, args.clock(), auth.runner.repos, args.evidenceRoot);
+  return finishGreenResults(store, args.clock(), reviewRepos, args.evidenceRoot).finished;
+}
+
+/**
+ * Dedicated off-loop Dispatch, Landed-Branch Deletion, Review Beat & ACP Check worker thread
+ * (`src/dispatch-worker.ts`, `src/dispatch-worker-thread.ts`).
+ *
+ * Runs single-task dispatch (`tickCommand --task-ref`), `deleteBranchHere`, `reviewBeat`, and
+ * `acp-checks` on the EXACT SAME V8 thread so `acquireIfReady` and `deleteBranchHere` share
+ * synchronous in-thread `landing-holds.ts` mutual exclusion + `withCheckoutLock` + Rust's
+ * `/v1/landing-holds/{acquire,release}`, while keeping the worker control loop completely free.
+ */
+export function hostDispatchWorker(port: import("node:worker_threads").MessagePort, setup: DispatchWorkerStart): void {
+  attachSharedOwnedCounts(setup.owned);
+  attachSharedLiveProviders(setup.liveProviders);
+  const opened = openStoreNoMigrate(setup.databaseFile);
+  if (!opened.ok) throw new Error(opened.message);
+  const store = opened.store;
+  if (setup.engineActive) disableNodeAutoCheckpoint(store.handle);
+
+  const stoppingIds = new Set<string>();
+  let stopAllFlag = false;
+  const post = (message: FromDispatchWorker): void => port.postMessage(message);
+
+  const reviewSlots = startReviewSlots(store, {
+    slots: REVIEW_SLOTS,
+    onReport: report => post({ type: "log", line: `watch: review of run ${report.run} — ${report.outcome} (${report.detail})` }),
+    onSlotFree: () => {},
+  });
+
+  port.on("message", (message: ToDispatchWorker) => {
+    if (message.type === "stopping") {
+      stoppingIds.add(message.id);
+      return;
+    }
+    if (message.type === "stop-all") {
+      stopAllFlag = true;
+      return;
+    }
+    if (message.type === "hard-stop") {
+      stopAllFlag = true;
+      terminateLiveProviders();
+      return;
+    }
+    if (message.type === "delete-branch") {
+      void deleteBranchHere(store, gitOf(undefined), message.item, () => new Date())
+        .then(
+          result => post({ type: "branch-deleted", id: message.id, result }),
+          () => post({ type: "branch-deleted", id: message.id, result: { outcome: "waits", why: "the deletion failed" } }),
+        );
+      return;
+    }
+    if (message.type === "review-beat") {
+      void (async () => {
+        const logs: string[] = [];
+        try {
+          const finished = await reviewBeatPass(store, { runner: message.runner, token: message.token, repos: message.repos, clock: () => new Date(), evidenceRoot: setup.evidenceRoot }, reviewRepos => reviewSlots.start({
+            runner: message.runner,
+            token: message.token,
+            repos: reviewRepos,
+            root: setup.evidenceRoot,
+            clock: () => new Date(),
+            watchIncarnation: message.watchIncarnation,
+            shouldStop: () => stopAllFlag,
+            shouldHandoff: () => updateHostHandoffActive(dirname(setup.databaseFile)),
+          }));
+          post({ type: "review-done", id: message.id, finished, logs });
+        } catch (error) {
+          post({
+            type: "review-done",
+            id: message.id,
+            finished: [],
+            logs,
+            error: describe(error),
+            busy: busyFailure(error),
+          });
+        }
+      })();
+      return;
+    }
+    if (message.type === "acp-checks") {
+      const lines: string[] = [];
+      const acpContext: Context = {
+        store,
+        write: line => lines.push(line),
+        json: true,
+        now: new Date(),
+        clock: () => new Date(),
+        evidenceRoot: setup.evidenceRoot,
+        databaseFile: setup.databaseFile,
+        telegramTokenFile: setup.telegramTokenFile,
+        offLoop: true,
+        shouldStop: () => stopAllFlag,
+      };
+      const acpFlags = new Map<string, string | true>(message.flags);
+      acpFlags.set("housekeeping-only", "1");
+      acpFlags.set("acp-checks-only", "1");
+      void tickCommand(acpFlags, acpContext).then(
+        code => post({ type: "acp-done", id: message.id, code, lines }),
+        error => post({ type: "acp-done", id: message.id, code: EXIT.failed, lines: [...lines, JSON.stringify({ ok: false, error: describe(error) })] }),
+      );
+      return;
+    }
+    if (message.type === "dispatch") {
+      const { id, taskRef } = message;
+      const lines: string[] = [];
+      const dispatchContext: Context = {
+        store,
+        write: line => lines.push(line),
+        json: true,
+        now: new Date(),
+        clock: () => new Date(),
+        evidenceRoot: setup.evidenceRoot,
+        databaseFile: setup.databaseFile,
+        telegramTokenFile: setup.telegramTokenFile,
+        offLoop: true,
+        shouldStop: () => stopAllFlag || stoppingIds.has(id),
+        shouldPauseAdmission: () => stopAllFlag || stoppingIds.has(id),
+        shouldHandoff: () => updateHostHandoffActive(dirname(setup.databaseFile)),
+      };
+      const dispatchFlags = new Map<string, string | true>(message.flags);
+      dispatchFlags.set("builds-only", "1");
+      dispatchFlags.set("task-ref", String(taskRef));
+      void (async () => {
+        try {
+          await awaitWriter(store);
+          const code = await tickCommand(dispatchFlags, dispatchContext);
+          post({ type: "dispatched", id, code, lines });
+        } catch (error) {
+          post({
+            type: "dispatched",
+            id,
+            code: EXIT.failed,
+            lines: [...lines, JSON.stringify({ dispatched: [{ id: String(taskRef), outcome: "failed", reason: "lane", detail: describe(error) }] })],
+          });
+        } finally {
+          stoppingIds.delete(id);
+        }
+      })();
+    }
+  });
+}
+
+/** Whether dispatch, landing deletion, and reviewBeat run on the off-loop DispatchWorker thread. */
+function dispatchOffLoop(context: Context, runFor: number | null): boolean {
+  return runFor === null && context.databaseFile !== ":memory:" && context.gitRunner === undefined && context.agentRunner === undefined
+    && context.dispatchAdapter === undefined && context.publishExec === undefined && context.hostProbe === undefined && context.upOneProcess !== true;
+}
+
+/** A worker's dispatch: its own engine (scheduling, the readiness projection, the git guards), the off-loop dispatch
+ * thread, and the coordinator between them. One shape for `up`'s worker role and a standalone `watch`. */
+type EngineDispatch = { coordinator: DispatchCoordinator; worker: DispatchWorkerHandle | null; close: () => Promise<void> };
+
+/**
+ * Start a worker's engine dispatch, or say why it can't start (thrown: a missing engine, or a Node whose SQLite is
+ * below the floor — engine-sqlite-floor.ts). Null only for an in-memory database (tests), which no engine can open:
+ * such a watch reconciles and reviews but builds nothing.
+ */
+async function startEngineDispatch(context: Context, args: { runner: string; repos: readonly string[]; runFor: number | null; progress: (line: string) => void }): Promise<EngineDispatch | null> {
+  if (context.databaseFile === ":memory:") return null;
+  const engine = await OwnEngine.start({
+    dbPath: context.databaseFile,
+    stateDir: dirname(context.databaseFile),
+    runner: args.runner,
+    repos: [...args.repos],
+    onLog: line => args.progress(`engine: ${line}`),
+  });
+  setActiveGitEngineClient(engine);
+  disableNodeAutoCheckpoint(context.store.handle);
+  const worker = dispatchOffLoop(context, args.runFor)
+    ? startDispatchWorker({ databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, engineActive: true }, args.progress)
+    : null;
+  const coordinator = new DispatchCoordinator({ runner: args.runner, engine, store: context.store, worker });
+  return {
+    coordinator,
+    worker,
+    close: async () => {
+      await coordinator.close();
+      await worker?.close();
+      setActiveGitEngineClient(null);
+      await engine.stop();
+    },
+  };
 }
 
 /** Whether a watch runs its reconcile passes on the housekeeping thread: a database file (not memory) and none of the

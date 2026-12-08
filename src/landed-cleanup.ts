@@ -731,7 +731,7 @@ export async function deleteBranchHere(store: Store, git: Git, item: Item, now: 
 }
 
 /** The tasks that could take this branch: every task whose runs used it, and the one its name belongs to. */
-function branchTasks(store: Store, item: Item): number[] {
+export function branchTasks(store: Store, item: Item): number[] {
   const refs = new Set(store.handle.prepare("SELECT DISTINCT task_ref FROM run WHERE branch = ?").all(item.target).map(row => Number(row["task_ref"])));
   for (const prefix of TASK_PREFIXES) {
     if (!item.target.startsWith(prefix)) continue;

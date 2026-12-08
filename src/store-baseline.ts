@@ -3,6 +3,12 @@ import { V198_ACP_CHECK_REQUEST_DDL } from "./acp-check-repo-schema.js";
 import { V200_PROVIDER_LIMIT_SAMPLE_DDL, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL } from "./limit-sample-schema.js";
 import { V199_OWNER_MODE_DDL, V199_PENDING_LOCAL_LAND_DDL, V199_PROJECT_NETWORK_DDL } from "./fast-owner-schema.js";
 import { V205_ALL_ADDED_DDL } from "./engine-schema.js";
+import {
+  DECISION_V206_CREATE_SQL,
+  DECISION_V206_INDEXES_SQL,
+  DECISION_V206_TRIGGERS_SQL,
+  V206_ENGINE_DIRTY_TRIGGERS,
+} from "./engine-triggers-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -16,10 +22,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 205;
+export const BASELINE_SCHEMA_VERSION = 206;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "3fe5e164c68011d1b30216927b9269063be57f674a5dd203ffbb87be53d6ace7";
+export const BASELINE_SHAPE_SHA256 = "e79d79f32ab0fb5d1fab135c30fe3eee3c3c9777430e2be82c3a2f4d90a17e63";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4799,53 +4805,9 @@ CREATE TABLE companion_upload (
   UNIQUE (device_id, idempotency_key)
 );
 CREATE INDEX idx_companion_upload_device ON companion_upload (device_id, state);
-CREATE TABLE "decision" (
-  id             INTEGER PRIMARY KEY AUTOINCREMENT,
-  run            INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
-  urgency        TEXT NOT NULL CHECK (urgency IN ('blocking')),
-  state          TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','expired','answered')),
-  recap          TEXT NOT NULL,
-  question       TEXT NOT NULL,
-  options        TEXT NOT NULL,
-  recommendation TEXT NOT NULL,
-  assignee       TEXT,
-  -- Attention metadata only. A deadline is never a hold expiry: a blocking
-  -- decision that goes overdue becomes 'expired' and MORE visible, not a
-  -- task that quietly dispatches itself unanswered.
-  deadline       TEXT,
-  created_at     TEXT NOT NULL,
-  answered_at    TEXT,
-  answered_by    TEXT,
-  -- Which racing agent asked (v14); lets one-open-question-per-agent be a
-  -- real database rule instead of a hope (finding 28). NULL = ordinary.
-  contestant     INTEGER,
-  -- Typed closure (v14): 'excluded' = the operator stopped the asking
-  -- agent instead of answering. Never a fake option.
-  closed_reason  TEXT CHECK (closed_reason IN ('excluded')),
-  answered_via   TEXT CHECK (answered_via IN ('cli','web','telegram','slack','discord','teams','phone')),
-  choice         TEXT,
-  note           TEXT,
-  -- v25 held-session linkage. session_turn = the turn whose settlement
-  -- produced this park (causal, held runs only). delivered_turn = the
-  -- answer turn that claimed delivery into the live session — the
-  -- delivery-CAS target: set once (WHERE delivered_turn IS NULL), reverted
-  -- only when that turn terminally never reached acceptance.
-  session_turn   INTEGER,
-  delivered_turn INTEGER
-, superseded_reason TEXT CHECK (superseded_reason IN ('scope-changed','cancelled')));
-CREATE INDEX work_open_decision ON decision (run, id DESC) WHERE state <> 'answered' AND answered_at IS NULL;
-CREATE UNIQUE INDEX one_open_decision_per_run ON decision (run) WHERE state IN ('open','expired');
-CREATE TRIGGER ledger_decision_opened AFTER INSERT ON decision BEGIN
-  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.created_at,'system',(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision opened',NEW.state,'work');
-END;
-CREATE TRIGGER ledger_decision_answered AFTER UPDATE OF answered_at ON decision
-WHEN NEW.answered_at IS NOT NULL AND OLD.answered_at IS NULL AND NEW.superseded_reason IS NULL BEGIN
-  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.answered_at,COALESCE(NEW.answered_by,'system'),(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision answered',NEW.state,'work');
-END;
-CREATE TRIGGER ledger_decision_closed AFTER UPDATE OF answered_at ON decision
-WHEN NEW.answered_at IS NOT NULL AND OLD.answered_at IS NULL AND NEW.superseded_reason IS NOT NULL BEGIN
-  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.answered_at,COALESCE(NEW.answered_by,'system'),(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision closed',NEW.superseded_reason,'work');
-END;
+${DECISION_V206_CREATE_SQL};
+${DECISION_V206_INDEXES_SQL.join(";\n")};
+${DECISION_V206_TRIGGERS_SQL.join(";\n")};
 CREATE TABLE "run_stop" (
   run           INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE,
   task_ref      INTEGER NOT NULL REFERENCES task_ref(id) ON DELETE CASCADE,
@@ -4886,6 +4848,7 @@ ${V196_DIRECT_CHAT_CUSTODY_DDL};
 ${V199_OWNER_MODE_DDL};
 ${V199_PENDING_LOCAL_LAND_DDL};
 ${V205_ALL_ADDED_DDL.join(";\n")};
+${V206_ENGINE_DIRTY_TRIGGERS.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

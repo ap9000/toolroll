@@ -58,6 +58,7 @@
     "scripts/brand-icons.mjs",
     "scripts/benchmark-team.ts",
     "scripts/chat-stop-resume-journey.mjs",
+    "scripts/shadow-run.mjs",
     // The relay workers (wrangler.jsonc `main`) and the reference relay's Dockerfile entry.
     "relay/aasa/worker.ts",
     "relay/reference/server.ts",

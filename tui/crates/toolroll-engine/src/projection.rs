@@ -1,0 +1,1437 @@
+//! Derived readiness projection (`task_dispatch_state`), snapshot-cursor-first rebuild
+//! with tail replay (fixes Codex Round-1 HIGH 2), `engine_dirty` incremental drainer,
+//! sole-writer orphan deletion (fixes Codex Round-2 MEDIUM 2), runner-specific `GateTable`,
+//! open `fallback_walk` pass-through to TS (Codex plan-3 HIGH: ambiguous fallback cases), and `update_paused`
+//! detection via `PRAGMA schema_version` + `sqlite_master` (`so_desktop_update_*`).
+
+use crate::db::{EngineDb, WritePriority};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const ENGINE_DIRTY_CURSOR_KEY: &str = "engine-dirty:v1";
+pub const AUTH_TRIAL_MS: i64 = 10 * 60_000;
+const REBUILD_BATCH_SIZE: usize = 100;
+const DIRTY_DRAIN_LIMIT: i64 = 500;
+
+/// Format epoch milliseconds as canonical ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SS.sssZ`),
+/// matching JS `Date.prototype.toISOString()` lexicographic ordering.
+pub fn format_utc_ms(epoch_ms: i64) -> String {
+    let total_secs = epoch_ms.div_euclid(1000);
+    let ms = epoch_ms.rem_euclid(1000);
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil-from-days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z")
+}
+
+pub fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn now_iso() -> String {
+    format_utc_ms(now_epoch_ms())
+}
+
+/// Parse RFC-3339 UTC timestamp `YYYY-MM-DDTHH:MM:SS(.sss)?Z` into epoch milliseconds.
+pub fn parse_utc_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let year: i64 = s[0..4].parse().ok()?;
+    let month: i64 = s[5..7].parse().ok()?;
+    let day: i64 = s[8..10].parse().ok()?;
+    let hour: i64 = s[11..13].parse().ok()?;
+    let minute: i64 = s[14..16].parse().ok()?;
+    let second: i64 = s[17..19].parse().ok()?;
+    let mut ms: i64 = 0;
+    if b.len() >= 24 && b[19] == b'.' {
+        let end = s[20..].find('Z').map(|i| 20 + i).unwrap_or(b.len());
+        let frac = &s[20..end];
+        let mut padded = frac.chars().take(3).collect::<String>();
+        while padded.len() < 3 {
+            padded.push('0');
+        }
+        ms = padded.parse().ok()?;
+    }
+    // Howard Hinnant's days-from-civil algorithm.
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m_adj = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    let secs = days * 86_400 + hour * 3600 + minute * 60 + second;
+    Some(secs * 1000 + ms)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectionRow {
+    pub task_ref: i64,
+    pub task_id: String,
+    pub repo: Option<String>,
+    pub runner_slot: String,
+    pub priority: i64,
+    pub created_at: String,
+    pub state: &'static str, // 'ready' | 'blocked' | 'running' | 'terminal'
+    pub dispatch_role: Option<&'static str>, // 'builder' | 'planner' | 'scout'
+    pub blocker_code: Option<&'static str>,
+    pub next_eval_at: Option<String>,
+    pub provider_key: String,
+    pub auth_key: String,
+    pub updated_at: String,
+}
+
+fn read_auth_mode_hint(state_dir: &Path, provider: &str) -> String {
+    if provider.is_empty() {
+        return String::new();
+    }
+    let path = state_dir.join("keys").join(format!("{provider}.auth"));
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        // Absent auth file defaults to subscription for subscription-capable native providers;
+        // return empty string to stay conservative (fail-open to TS) if ambiguous.
+        return match provider {
+            "claude" | "codex" | "gemini" => "subscription".to_string(),
+            "openrouter" => "api-key".to_string(),
+            _ => String::new(),
+        };
+    };
+    match raw.trim() {
+        "subscription" => "subscription".to_string(),
+        "api-key" => "api-key".to_string(),
+        "agent-login" => "agent-login".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn parse_leg_provider(route_json: &str, phase: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(route_json).ok()?;
+    let legs = val.get("legs")?.as_array()?;
+    for leg in legs {
+        if leg.get("phase").and_then(Value::as_str) == Some(phase) {
+            return leg
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(|s| s.to_string());
+        }
+    }
+    None
+}
+
+fn parse_profile_provider(profile_json: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(profile_json).ok()?;
+    val.get("provider")
+        .and_then(Value::as_str)
+        .map(|s| s.to_string())
+}
+
+fn min_future_iso(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if x <= y { x } else { y }),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+/// Pure read-only evaluation of one built-in task's projection row from authoritative source tables.
+/// Returns `Ok(None)` when `task_ref` no longer exists (or is not a built-in task).
+pub fn eval_task_local_state(
+    conn: &Connection,
+    task_ref: i64,
+    state_dir: &Path,
+    now_iso_str: &str,
+) -> Result<Option<ProjectionRow>, String> {
+    #[allow(clippy::type_complexity)]
+    let base: Option<(
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        String,
+        i64,
+        String,
+    )> = conn
+        .query_row(
+            "SELECT tr.external_id, tr.repo, tr.assigned_runner, COALESCE(tr.plan, 'none'),
+                    tr.deliverable, t.state, t.priority, t.created_at
+             FROM task_ref tr
+             JOIN task t ON tr.backend = 'built-in' AND t.id = tr.external_id
+             WHERE tr.id = ?1",
+            [task_ref],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("eval base {task_ref}: {e}"))?;
+
+    let Some((task_id, repo, assigned_runner, plan, deliverable, task_state, priority, created_at)) =
+        base
+    else {
+        return Ok(None);
+    };
+
+    let runner_slot = assigned_runner.unwrap_or_default();
+    let updated_at = now_iso_str.to_string();
+
+    if task_state == "done" || task_state == "cancelled" || task_state == "failed" {
+        return Ok(Some(ProjectionRow {
+            task_ref,
+            task_id,
+            repo,
+            runner_slot,
+            priority,
+            created_at,
+            state: "terminal",
+            dispatch_role: None,
+            blocker_code: Some(match task_state.as_str() {
+                "done" => "complete",
+                "cancelled" => "cancelled",
+                _ => "failed",
+            }),
+            next_eval_at: None,
+            provider_key: String::new(),
+            auth_key: String::new(),
+            updated_at,
+        }));
+    }
+
+    // Archived?
+    let archived: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_archive WHERE task_ref = ?1)",
+            [task_ref],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|v| v != 0)
+        .map_err(|e| format!("eval archive {task_ref}: {e}"))?;
+    if archived {
+        return Ok(Some(ProjectionRow {
+            task_ref,
+            task_id,
+            repo,
+            runner_slot,
+            priority,
+            created_at,
+            state: "blocked",
+            dispatch_role: None,
+            blocker_code: Some("archived"),
+            next_eval_at: None,
+            provider_key: String::new(),
+            auth_key: String::new(),
+            updated_at,
+        }));
+    }
+
+    // Active newest claim?
+    let live_claim_expires: Option<String> = conn
+        .query_row(
+            "SELECT expires_at FROM claim
+             WHERE task_ref = ?1 AND released_at IS NULL AND expires_at > ?2
+               AND lease_generation = (SELECT MAX(lease_generation) FROM claim WHERE task_ref = ?1)
+             LIMIT 1",
+            params![task_ref, now_iso_str],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("eval claim {task_ref}: {e}"))?;
+    if task_state == "running" || live_claim_expires.is_some() {
+        return Ok(Some(ProjectionRow {
+            task_ref,
+            task_id,
+            repo,
+            runner_slot,
+            priority,
+            created_at,
+            state: "running",
+            dispatch_role: None,
+            blocker_code: None,
+            next_eval_at: live_claim_expires,
+            provider_key: String::new(),
+            auth_key: String::new(),
+            updated_at,
+        }));
+    }
+
+    // Active hold?
+    let active_hold: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT owner_kind, until FROM hold
+             WHERE task_ref = ?1 AND (until IS NULL OR until > ?2)
+             ORDER BY (until IS NULL) DESC, until ASC LIMIT 1",
+            params![task_ref, now_iso_str],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("eval hold {task_ref}: {e}"))?;
+    if let Some((owner_kind, _)) = active_hold {
+        // Compute earliest future hold expiry only if NO indefinite hold exists.
+        let has_indefinite: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM hold WHERE task_ref = ?1 AND until IS NULL)",
+                [task_ref],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|v| v != 0)
+            .unwrap_or(true);
+        let next_hold_expiry: Option<String> = if has_indefinite {
+            None
+        } else {
+            conn.query_row(
+                "SELECT MAX(until) FROM hold WHERE task_ref = ?1 AND until > ?2",
+                params![task_ref, now_iso_str],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap_or(None)
+        };
+        return Ok(Some(ProjectionRow {
+            task_ref,
+            task_id,
+            repo,
+            runner_slot,
+            priority,
+            created_at,
+            state: "blocked",
+            dispatch_role: None,
+            blocker_code: Some(match owner_kind.as_str() {
+                "decision" => "waiting-decision",
+                "incident" => "waiting-incident",
+                "backoff" => "retry-scheduled",
+                "stop" => "stopped",
+                _ => "held",
+            }),
+            next_eval_at: next_hold_expiry,
+            provider_key: String::new(),
+            auth_key: String::new(),
+            updated_at,
+        }));
+    }
+
+    // Unfinished dependency?
+    let has_blocker: bool = conn
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM task_edge te
+                JOIN task blocker ON blocker.id = te.blocker
+                WHERE te.blocked = ?1 AND blocker.state <> 'done'
+             )",
+            [&task_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|v| v != 0)
+        .map_err(|e| format!("eval edges {task_ref}: {e}"))?;
+    if has_blocker {
+        return Ok(Some(ProjectionRow {
+            task_ref,
+            task_id,
+            repo,
+            runner_slot,
+            priority,
+            created_at,
+            state: "blocked",
+            dispatch_role: None,
+            blocker_code: Some("waiting-dependency"),
+            next_eval_at: None,
+            provider_key: String::new(),
+            auth_key: String::new(),
+            updated_at,
+        }));
+    }
+
+    // Ineligible external mirror?
+    let bad_mirror: bool = conn
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM external_mirror
+                WHERE local_task_id = ?1 AND (remote_state <> 'open' OR dispatch_ok = 0)
+             )",
+            [&task_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|v| v != 0)
+        .map_err(|e| format!("eval mirror {task_ref}: {e}"))?;
+    if bad_mirror {
+        return Ok(Some(ProjectionRow {
+            task_ref,
+            task_id,
+            repo,
+            runner_slot,
+            priority,
+            created_at,
+            state: "blocked",
+            dispatch_role: None,
+            blocker_code: Some("external-mirror"),
+            next_eval_at: None,
+            provider_key: String::new(),
+            auth_key: String::new(),
+            updated_at,
+        }));
+    }
+
+    // Scope approval & role classification.
+    #[allow(clippy::type_complexity)]
+    let scope_row: Option<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = conn
+        .query_row(
+            "SELECT digest, approved_at, approved_digest, approved_route_json, proposed_route_json,
+                    approved_profile_json
+             FROM task_scope WHERE task_id = ?1",
+            [&task_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("eval scope {task_ref}: {e}"))?;
+
+    let scope_has_seal = scope_row
+        .as_ref()
+        .map(|(digest, approved_at, approved_digest, ..)| {
+            approved_at.is_some() && approved_digest.as_deref() == Some(digest.as_str())
+        })
+        .unwrap_or(false);
+
+    let wants_plan = plan == "requested" && !scope_has_seal;
+    if !wants_plan && !scope_has_seal {
+        return Ok(Some(ProjectionRow {
+            task_ref,
+            task_id,
+            repo,
+            runner_slot,
+            priority,
+            created_at,
+            state: "blocked",
+            dispatch_role: None,
+            blocker_code: Some("unapproved"),
+            next_eval_at: None,
+            provider_key: String::new(),
+            auth_key: String::new(),
+            updated_at,
+        }));
+    }
+
+    let dispatch_role = if wants_plan {
+        "planner"
+    } else if deliverable.as_deref() == Some("report") {
+        "scout"
+    } else {
+        "builder"
+    };
+
+    // Resolve the (provider_key, auth_key) the gate pre-filter may key on; an open fallback walk stays unkeyed.
+    let mut provider_key = String::new();
+    let mut auth_key = String::new();
+
+    if dispatch_role == "builder" {
+        if let Some((_, _, _, ref approved_route, _, ref approved_profile)) = scope_row {
+            // Any open fallback walk is TypeScript's to resolve (fallback.ts dispatchEntryOf): it may move to the next
+            // entry, close the walk because a paid grant was withdrawn, or return to the base route. The projection
+            // keeps such a task unkeyed (provider_key = '') so no Rust gate pre-filter can hide it from that decision.
+            let open_walk: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM fallback_walk WHERE task_ref = ?1 AND state = 'open')",
+                    [task_ref],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|v| v != 0)
+                .map_err(|e| format!("eval fallback_walk {task_ref}: {e}"))?;
+            if !open_walk {
+                if let Some(route_str) = approved_route.as_deref() {
+                    if let Some(p) = parse_leg_provider(route_str, "build") {
+                        provider_key = p;
+                    }
+                } else if let Some(prof_str) = approved_profile.as_deref() {
+                    if let Some(p) = parse_profile_provider(prof_str) {
+                        provider_key = p;
+                    }
+                }
+                if !provider_key.is_empty() {
+                    auth_key = read_auth_mode_hint(state_dir, &provider_key);
+                }
+            }
+        }
+    } else if dispatch_role == "planner" {
+        if let Some((_, _, _, _, ref proposed_route, ..)) = scope_row {
+            if let Some(route_str) = proposed_route.as_deref() {
+                if let Some(p) = parse_leg_provider(route_str, "plan") {
+                    provider_key = p;
+                    auth_key = read_auth_mode_hint(state_dir, &provider_key);
+                }
+            }
+        }
+    } else if dispatch_role == "scout" {
+        if let Some((_, _, _, ref approved_route, _, ref approved_profile)) = scope_row {
+            if let Some(route_str) = approved_route.as_deref() {
+                if let Some(p) = parse_leg_provider(route_str, "build") {
+                    provider_key = p;
+                }
+            } else if let Some(prof_str) = approved_profile.as_deref() {
+                if let Some(p) = parse_profile_provider(prof_str) {
+                    provider_key = p;
+                }
+            }
+            if !provider_key.is_empty() {
+                auth_key = read_auth_mode_hint(state_dir, &provider_key);
+            }
+        }
+    }
+
+    Ok(Some(ProjectionRow {
+        task_ref,
+        task_id,
+        repo,
+        runner_slot,
+        priority,
+        created_at,
+        state: "ready",
+        dispatch_role: Some(dispatch_role),
+        blocker_code: None,
+        next_eval_at: None,
+        provider_key,
+        auth_key,
+        updated_at,
+    }))
+}
+
+fn upsert_projection_row(
+    tx: &rusqlite::Transaction<'_>,
+    row: &ProjectionRow,
+) -> Result<(), String> {
+    tx.execute(
+        "INSERT INTO task_dispatch_state
+          (task_ref, task_id, repo, runner_slot, priority, created_at, state, dispatch_role,
+           blocker_code, next_eval_at, provider_key, auth_key, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT (task_ref) DO UPDATE SET
+           task_id = excluded.task_id,
+           repo = excluded.repo,
+           runner_slot = excluded.runner_slot,
+           priority = excluded.priority,
+           created_at = excluded.created_at,
+           state = excluded.state,
+           dispatch_role = excluded.dispatch_role,
+           blocker_code = excluded.blocker_code,
+           next_eval_at = excluded.next_eval_at,
+           provider_key = excluded.provider_key,
+           auth_key = excluded.auth_key,
+           updated_at = excluded.updated_at",
+        params![
+            row.task_ref,
+            row.task_id,
+            row.repo,
+            row.runner_slot,
+            row.priority,
+            row.created_at,
+            row.state,
+            row.dispatch_role,
+            row.blocker_code,
+            row.next_eval_at,
+            row.provider_key,
+            row.auth_key,
+            row.updated_at,
+        ],
+    )
+    .map_err(|e| format!("upsert task_dispatch_state {}: {e}", row.task_ref))?;
+    Ok(())
+}
+
+/// Global + runner-specific gate snapshot refreshed from DB tables + `PRAGMA schema_version`.
+#[derive(Debug, Default, Clone)]
+pub struct GateTable {
+    pub schema_cookie: i64,
+    pub update_paused: bool,
+    pub runner_capacity: HashMap<String, i64>,
+    pub runner_repos: HashMap<String, HashSet<String>>,
+    /// (runner, provider, auth_mode) -> exhausted (only provider-wide `scope = ''` with future/null reset).
+    pub exhausted_quotas: HashSet<(String, String, String)>,
+    /// (runner, provider) -> probe (only `state = 'unavailable'`).
+    pub unavailable_readiness: HashMap<(String, String), String>,
+    /// provider -> paused without a trial currently due.
+    pub auth_paused_providers: HashSet<String>,
+    /// Earliest time-based gate wake (quota reset, auth trial due).
+    pub next_gate_wake_iso: Option<String>,
+}
+
+impl GateTable {
+    pub fn refresh(conn: &Connection, now_ms: i64) -> Result<Self, String> {
+        let now_str = format_utc_ms(now_ms);
+        let schema_cookie: i64 = conn
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))
+            .map_err(|e| format!("schema_version pragma: {e}"))?;
+        let update_triggers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'so_desktop_update_*'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
+        let mut runner_capacity = HashMap::new();
+        let mut runner_repos = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT name, capacity, repos FROM runner WHERE retired_at IS NULL")
+                .map_err(|e| format!("gate runner: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("gate runner map: {e}"))?;
+            for row in rows.flatten() {
+                runner_capacity.insert(row.0.clone(), row.1.max(1));
+                let parsed: Vec<String> = serde_json::from_str(&row.2).unwrap_or_default();
+                runner_repos.insert(row.0, parsed.into_iter().collect());
+            }
+        }
+
+        let mut next_gate_wake_iso: Option<String> = None;
+
+        // Runner-keyed provider-wide quotas (`scope = ''` and `state = 'exhausted'`).
+        // Model-scoped (`scope <> ''`) and `half-open` quotas are deliberately NOT excluded here
+        // so authoritative TS policy evaluates them without hiding eligible tasks.
+        let mut exhausted_quotas = HashSet::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT runner, provider, auth_mode, reset_at FROM quota
+                     WHERE scope = '' AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?1)",
+                )
+                .map_err(|e| format!("gate quota: {e}"))?;
+            let rows = stmt
+                .query_map([&now_str], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .map_err(|e| format!("gate quota map: {e}"))?;
+            for row in rows.flatten() {
+                exhausted_quotas.insert((row.0, row.1, row.2));
+                if let Some(reset) = row.3 {
+                    next_gate_wake_iso = min_future_iso(next_gate_wake_iso, Some(reset));
+                }
+            }
+        }
+
+        // Runner-keyed provider readiness (`state = 'unavailable'`).
+        let mut unavailable_readiness = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT runner, provider, COALESCE(probe, '') FROM provider_readiness
+                     WHERE state = 'unavailable'",
+                )
+                .map_err(|e| format!("gate readiness: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("gate readiness map: {e}"))?;
+            for row in rows.flatten() {
+                unavailable_readiness.insert((row.0, row.1), row.2);
+            }
+        }
+
+        // Global provider auth pauses — pause ONLY while no trial is due (`COALESCE(last_trial_at, opened_at) > now - AUTH_TRIAL_MS`).
+        let mut auth_paused_providers = HashSet::new();
+        {
+            let due_cutoff = format_utc_ms(now_ms - AUTH_TRIAL_MS);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT provider, COALESCE(last_trial_at, opened_at) FROM provider_auth_pause
+                     WHERE lifted_at IS NULL",
+                )
+                .map_err(|e| format!("gate auth_pause: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("gate auth_pause map: {e}"))?;
+            for row in rows.flatten() {
+                if row.1 > due_cutoff {
+                    auth_paused_providers.insert(row.0);
+                    if let Some(last_ms) = parse_utc_ms(&row.1) {
+                        next_gate_wake_iso = min_future_iso(
+                            next_gate_wake_iso,
+                            Some(format_utc_ms(last_ms + AUTH_TRIAL_MS)),
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            schema_cookie,
+            update_paused: update_triggers > 0,
+            runner_capacity,
+            runner_repos,
+            exhausted_quotas,
+            unavailable_readiness,
+            auth_paused_providers,
+            next_gate_wake_iso,
+        })
+    }
+
+    /// True ONLY when `(provider, auth_mode)` is unambiguously blocked for THIS runner.
+    /// Empty `provider` (legacy/unrouted/dynamic) always returns `false` (fail-open to TS).
+    pub fn is_pair_paused_for_runner(&self, runner: &str, provider: &str, auth_mode: &str) -> bool {
+        if provider.is_empty() {
+            return false;
+        }
+        if self.auth_paused_providers.contains(provider) {
+            return true;
+        }
+        if !auth_mode.is_empty()
+            && self.exhausted_quotas.contains(&(
+                runner.to_string(),
+                provider.to_string(),
+                auth_mode.to_string(),
+            ))
+        {
+            return true;
+        }
+        if let Some(probe) = self
+            .unavailable_readiness
+            .get(&(runner.to_string(), provider.to_string()))
+        {
+            // Exact parity with `src/phase-routing.ts` `readinessRefuses`:
+            // a login probe failure refuses subscription only, never api-key / agent-login.
+            let login_only =
+                probe == "login" && !auth_mode.is_empty() && auth_mode != "subscription";
+            if !login_only {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct DrainSummary {
+    pub processed_dirty: usize,
+    pub updated_tasks: Vec<i64>,
+    pub gates_touched: bool,
+    pub last_seq: i64,
+}
+
+/// Snapshot-consistent full rebuild (Fixes Codex Round-1 HIGH 2):
+/// 1. Pauses admission (`admission_open = false`).
+/// 2. Inside ONE read transaction (`BEGIN DEFERRED`), captures `cursor_0 = MAX(seq)` from `engine_dirty`
+///    TOGETHER with all source rows and evaluates every task's projection row in memory.
+/// 3. Commits rows in 100-row `BEGIN IMMEDIATE` batches, removes stale projection rows, and persists `cursor_0`.
+/// 4. Replays every `engine_dirty` entry with `seq > cursor_0` until drained before returning `GateTable`
+///    and reopening admission (`admission_open = true`).
+pub async fn rebuild_dispatch_projection(
+    db: &Arc<EngineDb>,
+    state_dir: &Path,
+    admission_open: &AtomicBool,
+) -> Result<GateTable, String> {
+    rebuild_dispatch_projection_with_hook(db, state_dir, admission_open, None).await
+}
+
+pub async fn rebuild_dispatch_projection_with_hook(
+    db: &Arc<EngineDb>,
+    state_dir: &Path,
+    admission_open: &AtomicBool,
+    after_snapshot_hook: Option<Box<dyn FnOnce() + Send>>,
+) -> Result<GateTable, String> {
+    admission_open.store(false, Ordering::Release);
+    let started = Instant::now();
+    let state_dir_owned = state_dir.to_path_buf();
+    let now_str = now_iso();
+    let now_str_read = now_str.clone();
+
+    // Step 1: Single consistent WAL read transaction capturing cursor_0 AND all source rows together.
+    let (cursor_0, computed_rows): (i64, Vec<ProjectionRow>) = db
+        .read(Duration::from_secs(15), false, move |conn| {
+            conn.execute_batch("BEGIN DEFERRED;")
+                .map_err(|e| format!("rebuild begin: {e}"))?;
+            let res = (|| {
+                let cursor_0: i64 = conn
+                    .query_row("SELECT COALESCE(MAX(seq), 0) FROM engine_dirty", [], |r| {
+                        r.get(0)
+                    })
+                    .map_err(|e| format!("rebuild max seq: {e}"))?;
+                let mut stmt = conn
+                    .prepare("SELECT id FROM task_ref WHERE backend = 'built-in' ORDER BY id ASC")
+                    .map_err(|e| format!("rebuild list refs: {e}"))?;
+                let refs: Vec<i64> = stmt
+                    .query_map([], |r| r.get::<_, i64>(0))
+                    .map_err(|e| format!("rebuild map refs: {e}"))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("rebuild collect refs: {e}"))?;
+                drop(stmt);
+
+                let mut rows = Vec::with_capacity(refs.len());
+                for task_ref in refs {
+                    if let Some(row) =
+                        eval_task_local_state(conn, task_ref, &state_dir_owned, &now_str_read)?
+                    {
+                        rows.push(row);
+                    }
+                }
+                Ok((cursor_0, rows))
+            })();
+            let _ = conn.execute_batch("COMMIT;");
+            res
+        })
+        .await?;
+
+    if let Some(hook) = after_snapshot_hook {
+        hook();
+    }
+
+    let snapshot_refs: HashSet<i64> = computed_rows.iter().map(|r| r.task_ref).collect();
+
+    // Step 2: Upsert in 100-row short BEGIN IMMEDIATE batches.
+    for chunk in computed_rows.chunks(REBUILD_BATCH_SIZE) {
+        let batch = chunk.to_vec();
+        db.write_immediate(WritePriority::P1, move |tx| {
+            for row in &batch {
+                upsert_projection_row(tx, row)?;
+            }
+            Ok(())
+        })
+        .await?;
+    }
+
+    // Step 3: Prune orphans absent from snapshot and persist cursor_0 (NOT post-scan MAX(seq)!).
+    let now_cursor = now_iso();
+    db.write_immediate(WritePriority::P1, move |tx| {
+        let mut existing_stmt = tx
+            .prepare("SELECT task_ref FROM task_dispatch_state")
+            .map_err(|e| format!("prune select: {e}"))?;
+        let existing: Vec<i64> = existing_stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .map_err(|e| format!("prune map: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("prune collect: {e}"))?;
+        drop(existing_stmt);
+        for task_ref in existing {
+            if !snapshot_refs.contains(&task_ref) {
+                tx.execute(
+                    "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
+                    [task_ref],
+                )
+                .map_err(|e| format!("prune delete {task_ref}: {e}"))?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO housekeeping_cursor (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![ENGINE_DIRTY_CURSOR_KEY, cursor_0.to_string(), now_cursor],
+        )
+        .map_err(|e| format!("save cursor_0: {e}"))?;
+        // Safe to delete engine_dirty entries strictly <= cursor_0 (already reflected in snapshot).
+        tx.execute("DELETE FROM engine_dirty WHERE seq <= ?1", [cursor_0])
+            .map_err(|e| format!("delete drained <= cursor_0: {e}"))?;
+        Ok(())
+    })
+    .await?;
+
+    // Step 4: Replay all subsequent engine_dirty changes (seq > cursor_0) BEFORE reopening admission!
+    loop {
+        let drained = drain_engine_dirty(db, state_dir).await?;
+        if drained.processed_dirty == 0 {
+            break;
+        }
+    }
+
+    let now_ms = now_epoch_ms();
+    let gate_table = db
+        .read(Duration::from_secs(5), false, move |conn| {
+            GateTable::refresh(conn, now_ms)
+        })
+        .await?;
+
+    db.metrics()
+        .record_projection_recompute_us(started.elapsed().as_micros() as u64);
+    admission_open.store(true, Ordering::Release);
+    Ok(gate_table)
+}
+
+/// Drain up to `DIRTY_DRAIN_LIMIT` entries from `engine_dirty`, recompute affected rows,
+/// delete orphaned `task_dispatch_state` rows (sole writer!), and advance `housekeeping_cursor`.
+pub async fn drain_engine_dirty(
+    db: &Arc<EngineDb>,
+    state_dir: &Path,
+) -> Result<DrainSummary, String> {
+    let started = Instant::now();
+    let state_dir_owned = state_dir.to_path_buf();
+    let now_str = now_iso();
+
+    let (batch, lag_rows): (Vec<(i64, String, String)>, i64) = db
+        .read(Duration::from_secs(5), false, |conn| {
+            let lag: i64 = conn
+                .query_row("SELECT COUNT(*) FROM engine_dirty", [], |r| r.get(0))
+                .unwrap_or(0);
+            if lag == 0 {
+                return Ok((Vec::new(), 0));
+            }
+            let mut stmt = conn
+                .prepare("SELECT seq, kind, key_id FROM engine_dirty ORDER BY seq ASC LIMIT ?1")
+                .map_err(|e| format!("drain select: {e}"))?;
+            let rows = stmt
+                .query_map([DIRTY_DRAIN_LIMIT], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("drain map: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("drain collect: {e}"))?;
+            Ok((rows, lag))
+        })
+        .await?;
+
+    db.metrics()
+        .set_engine_dirty_lag_rows(lag_rows.max(0) as u64);
+    if batch.is_empty() {
+        return Ok(DrainSummary::default());
+    }
+
+    let last_seq = batch.last().map(|r| r.0).unwrap_or(0);
+    let processed_dirty = batch.len();
+
+    let mut direct_refs: HashSet<i64> = HashSet::new();
+    let mut task_ids: HashSet<String> = HashSet::new();
+    let mut blocker_ids: HashSet<String> = HashSet::new();
+    let mut gates_touched = false;
+
+    for (_seq, kind, key_id) in &batch {
+        match kind.as_str() {
+            "task" => {
+                if let Ok(r) = key_id.parse::<i64>() {
+                    direct_refs.insert(r);
+                }
+            }
+            "task_id" => {
+                task_ids.insert(key_id.clone());
+            }
+            "blocker_task" => {
+                blocker_ids.insert(key_id.clone());
+            }
+            "gate" => {
+                gates_touched = true;
+            }
+            _ => {}
+        }
+    }
+
+    // Resolve task_ids and blocker_ids + compute fresh ProjectionRows on a reader connection.
+    let (to_upsert, to_delete_refs, affected_refs): (Vec<ProjectionRow>, Vec<i64>, Vec<i64>) = db
+        .read(Duration::from_secs(5), false, move |conn| {
+            let mut refs = direct_refs;
+            for blocker_id in &blocker_ids {
+                if let Ok(mut st) = conn.prepare("SELECT blocked FROM task_edge WHERE blocker = ?1")
+                {
+                    if let Ok(iter) = st.query_map([blocker_id], |r| r.get::<_, String>(0)) {
+                        for blocked in iter.flatten() {
+                            task_ids.insert(blocked);
+                        }
+                    }
+                }
+            }
+            let mut deleted_task_ids = Vec::new();
+            for tid in &task_ids {
+                let found: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM task_ref WHERE backend = 'built-in' AND external_id = ?1",
+                        [tid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .unwrap_or(None);
+                match found {
+                    Some(r) => {
+                        refs.insert(r);
+                    }
+                    None => {
+                        // Task may have been deleted; check task_dispatch_state by task_id for orphan cleanup.
+                        if let Ok(Some(orphan_ref)) = conn
+                            .query_row(
+                                "SELECT task_ref FROM task_dispatch_state WHERE task_id = ?1",
+                                [tid],
+                                |r| r.get::<_, i64>(0),
+                            )
+                            .optional()
+                        {
+                            deleted_task_ids.push(orphan_ref);
+                        }
+                    }
+                }
+            }
+
+            let mut upserts = Vec::new();
+            let mut deletes = deleted_task_ids;
+            let mut affected = Vec::with_capacity(refs.len() + deletes.len());
+            for task_ref in refs {
+                affected.push(task_ref);
+                match eval_task_local_state(conn, task_ref, &state_dir_owned, &now_str)? {
+                    Some(row) => upserts.push(row),
+                    None => deletes.push(task_ref),
+                }
+            }
+            affected.extend(deletes.iter().copied());
+            Ok((upserts, deletes, affected))
+        })
+        .await?;
+
+    let now_commit = now_iso();
+    db.write_immediate(WritePriority::P1, move |tx| {
+        for row in &to_upsert {
+            upsert_projection_row(tx, row)?;
+        }
+        for orphan_ref in &to_delete_refs {
+            tx.execute(
+                "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
+                [orphan_ref],
+            )
+            .map_err(|e| format!("delete orphan projection {orphan_ref}: {e}"))?;
+        }
+        tx.execute("DELETE FROM engine_dirty WHERE seq <= ?1", [last_seq])
+            .map_err(|e| format!("delete drained dirty <= {last_seq}: {e}"))?;
+        tx.execute(
+            "INSERT INTO housekeeping_cursor (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![ENGINE_DIRTY_CURSOR_KEY, last_seq.to_string(), now_commit],
+        )
+        .map_err(|e| format!("advance cursor {last_seq}: {e}"))?;
+        Ok(())
+    })
+    .await?;
+
+    db.metrics()
+        .record_projection_recompute_us(started.elapsed().as_micros() as u64);
+
+    Ok(DrainSummary {
+        processed_dirty,
+        updated_tasks: affected_refs,
+        gates_touched,
+        last_seq,
+    })
+}
+
+/// Re-evaluate any `task_dispatch_state` rows whose `next_eval_at <= now` (e.g. hold/claim expiry).
+pub async fn refresh_due_timers(db: &Arc<EngineDb>, state_dir: &Path) -> Result<Vec<i64>, String> {
+    let now_str = now_iso();
+    let now_read = now_str.clone();
+    let state_dir_owned = state_dir.to_path_buf();
+
+    let (upserts, deletes, touched): (Vec<ProjectionRow>, Vec<i64>, Vec<i64>) = db
+        .read(Duration::from_secs(5), false, move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT task_ref FROM task_dispatch_state
+                     WHERE next_eval_at IS NOT NULL AND next_eval_at <= ?1
+                     ORDER BY next_eval_at ASC LIMIT 200",
+                )
+                .map_err(|e| format!("due timers select: {e}"))?;
+            let refs: Vec<i64> = stmt
+                .query_map([&now_read], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("due timers map: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("due timers collect: {e}"))?;
+            drop(stmt);
+
+            let mut up = Vec::new();
+            let mut del = Vec::new();
+            for task_ref in &refs {
+                match eval_task_local_state(conn, *task_ref, &state_dir_owned, &now_read)? {
+                    Some(row) => up.push(row),
+                    None => del.push(*task_ref),
+                }
+            }
+            Ok((up, del, refs))
+        })
+        .await?;
+
+    if touched.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    db.write_immediate(WritePriority::P1, move |tx| {
+        for row in &upserts {
+            upsert_projection_row(tx, row)?;
+        }
+        for orphan in &deletes {
+            tx.execute(
+                "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
+                [orphan],
+            )
+            .map_err(|e| format!("due timer delete {orphan}: {e}"))?;
+        }
+        Ok(())
+    })
+    .await?;
+
+    Ok(touched)
+}
+
+/// Bounded 60 s reconciliation slice (max 200 tasks per slice), repairing any drift and incrementing
+/// `projection_drift_repaired_total`.
+pub async fn reconcile_slice(
+    db: &Arc<EngineDb>,
+    state_dir: &Path,
+    after_task_ref: i64,
+    limit: i64,
+) -> Result<(i64, usize), String> {
+    let state_dir_owned = state_dir.to_path_buf();
+    let now_str = now_iso();
+    let (next_cursor, drifts, orphans): (i64, Vec<ProjectionRow>, Vec<i64>) = db
+        .read(Duration::from_secs(5), true, move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT tr.id FROM task_ref tr
+                     JOIN task t ON tr.backend = 'built-in' AND t.id = tr.external_id
+                     WHERE tr.id > ?1 AND t.state IN ('queued', 'running')
+                     ORDER BY tr.id ASC LIMIT ?2",
+                )
+                .map_err(|e| format!("reconcile select: {e}"))?;
+            let refs: Vec<i64> = stmt
+                .query_map(params![after_task_ref, limit], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("reconcile map: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("reconcile collect: {e}"))?;
+            drop(stmt);
+
+            let next_cur = refs.last().copied().unwrap_or(0);
+            let mut to_fix = Vec::new();
+            for task_ref in refs {
+                let Some(expected) =
+                    eval_task_local_state(conn, task_ref, &state_dir_owned, &now_str)?
+                else {
+                    continue;
+                };
+                #[allow(clippy::type_complexity)]
+                let stored: Option<(
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    String,
+                    String,
+                    String,
+                )> = conn
+                    .query_row(
+                        "SELECT state, repo, dispatch_role, runner_slot, provider_key, auth_key
+                         FROM task_dispatch_state WHERE task_ref = ?1",
+                        [task_ref],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .unwrap_or(None);
+                let matches = stored
+                    .map(|(st, rp, role, slot, prov, auth)| {
+                        st == expected.state
+                            && rp == expected.repo
+                            && role.as_deref() == expected.dispatch_role
+                            && slot == expected.runner_slot
+                            && prov == expected.provider_key
+                            && auth == expected.auth_key
+                    })
+                    .unwrap_or(false);
+                if !matches {
+                    to_fix.push(expected);
+                }
+            }
+
+            // Also detect orphaned task_dispatch_state rows whose task_ref no longer exists.
+            let mut orph_stmt = conn
+                .prepare(
+                    "SELECT tds.task_ref FROM task_dispatch_state tds
+                     WHERE NOT EXISTS (SELECT 1 FROM task_ref tr WHERE tr.id = tds.task_ref)
+                     LIMIT 50",
+                )
+                .map_err(|e| format!("reconcile orphans: {e}"))?;
+            let orphans: Vec<i64> = orph_stmt
+                .query_map([], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("reconcile orphan map: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("reconcile orphan collect: {e}"))?;
+            Ok((next_cur, to_fix, orphans))
+        })
+        .await?;
+
+    let repaired = drifts.len() + orphans.len();
+    if repaired > 0 {
+        db.write_immediate(WritePriority::P2, move |tx| {
+            for row in &drifts {
+                upsert_projection_row(tx, row)?;
+            }
+            for o in &orphans {
+                tx.execute("DELETE FROM task_dispatch_state WHERE task_ref = ?1", [o])
+                    .map_err(|e| format!("reconcile delete orphan {o}: {e}"))?;
+            }
+            Ok(())
+        })
+        .await?;
+        db.metrics().add_projection_drift_repaired(repaired as u64);
+    }
+    Ok((next_cursor, repaired))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::EngineMetrics;
+    use std::path::PathBuf;
+
+    fn seed_minimal_schema(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, assigned_runner TEXT, plan TEXT, deliverable TEXT);
+             CREATE TABLE task_scope (task_id TEXT PRIMARY KEY, digest TEXT NOT NULL, approved_at TEXT, approved_digest TEXT, approved_route_json TEXT, proposed_route_json TEXT, approved_profile_json TEXT, approved_chain_json TEXT);
+             CREATE TABLE task_archive (task_ref INTEGER PRIMARY KEY);
+             CREATE TABLE hold (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, reason TEXT NOT NULL, until TEXT, held_at TEXT NOT NULL);
+             CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, lease_generation INTEGER NOT NULL, runner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, released_at TEXT);
+             CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
+             CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
+             CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
+             CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
+             CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
+             CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', state TEXT NOT NULL, reset_at TEXT);
+             CREATE TABLE provider_readiness (runner TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL, probe TEXT);
+             CREATE TABLE provider_auth_pause (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, opened_at TEXT NOT NULL, lifted_at TEXT, last_trial_at TEXT);
+             CREATE TABLE task_dispatch_state (
+               task_ref INTEGER PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, repo TEXT, runner_slot TEXT NOT NULL DEFAULT '',
+               priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, state TEXT NOT NULL, dispatch_role TEXT,
+               blocker_code TEXT, next_eval_at TEXT, provider_key TEXT NOT NULL DEFAULT '', auth_key TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+             );
+             CREATE INDEX task_dispatch_ready_slot_idx ON task_dispatch_state (repo, runner_slot, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+             CREATE INDEX task_dispatch_ready_provider_idx ON task_dispatch_state (repo, runner_slot, provider_key, auth_key, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+             CREATE INDEX task_dispatch_next_eval_idx ON task_dispatch_state (next_eval_at) WHERE next_eval_at IS NOT NULL;
+             CREATE TABLE engine_dirty (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key_id TEXT NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+             CREATE TRIGGER engine_dirty_hold_ins AFTER INSERT ON hold BEGIN
+               INSERT INTO engine_dirty(kind, key_id, created_at) VALUES ('task', CAST(NEW.task_ref AS TEXT), NEW.held_at);
+             END;",
+        )
+        .expect("seed schema");
+    }
+
+    /// Proves Codex Round-1 HIGH 2 fix: a concurrent `hold` committed AFTER the rebuild snapshot
+    /// scanned task 1 (but BEFORE rebuild commits its chunks) MUST be replayed before admission opens!
+    #[tokio::test]
+    async fn rebuild_captures_cursor_with_snapshot_and_replays_concurrent_hold() {
+        let dir = std::env::temp_dir().join(format!("tr-rebuild-race-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+            seed_minimal_schema(&conn);
+            conn.execute_batch(
+                "INSERT INTO task VALUES ('t1', 'Task 1', 'queued', '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', 10);
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't1', '/repo');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t1', 'd1', '2026-12-07T00:00:00.000Z', 'd1');",
+            )
+            .unwrap();
+        }
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let admission = AtomicBool::new(false);
+
+        // Hook fires strictly AFTER the rebuild's snapshot read (which saw t1 = ready at cursor_0 = 0),
+        // and BEFORE the rebuild's batch upserts and tail replay!
+        let concurrent_path: PathBuf = db_path.clone();
+        let hook = Box::new(move || {
+            let ext = Connection::open(&concurrent_path).unwrap();
+            ext.execute(
+                "INSERT INTO hold (task_ref, owner_kind, owner_id, reason, until, held_at)
+                 VALUES (1, 'operator', '1', 'paused during rebuild', NULL, '2026-12-07T00:01:00.000Z')",
+                [],
+            )
+            .expect("concurrent hold insert");
+        });
+
+        let _gates = rebuild_dispatch_projection_with_hook(&db, &dir, &admission, Some(hook))
+            .await
+            .expect("rebuild");
+        assert!(admission.load(Ordering::Acquire));
+
+        let state: String = db
+            .read(Duration::from_secs(2), false, |conn| {
+                conn.query_row(
+                    "SELECT state FROM task_dispatch_state WHERE task_ref = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .expect("read projection");
+        assert_eq!(
+            state, "blocked",
+            "concurrent hold after snapshot must be replayed before admission opens"
+        );
+
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Proves Codex plan-3 HIGH (ambiguous fallback cases): a task with an open `fallback_walk` is left unkeyed
+    /// (`provider_key = ''`) so no gate pre-filter hides it — e.g. a paused paid fallback whose grant was revoked must
+    /// still reach TS, which closes the walk and retries the base route — while runner-specific `GateTable` keys
+    /// still isolate runner A's quota exhaustion from runner B.
+    #[tokio::test]
+    async fn open_fallback_walk_passes_through_and_gates_stay_runner_specific() {
+        let dir = std::env::temp_dir().join(format!("tr-fb-gate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+            seed_minimal_schema(&conn);
+            let route_json =
+                r#"{"legs":[{"phase":"build","provider":"claude","model":"claude-sonnet"}]}"#;
+            let chain_json = r#"{"version":2,"entries":[{"profile":{"provider":"claude","model":"claude-sonnet"},"authMode":"subscription"},{"profile":{"provider":"codex","model":"gpt-5-codex"},"authMode":"api-key"}]}"#;
+            conn.execute(
+                "INSERT INTO task VALUES ('t-fb', 'Fallback task', 'queued', '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', 5)",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't-fb', '/repo')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO task_scope (task_id, digest, approved_at, approved_digest, approved_route_json, approved_chain_json)
+                 VALUES ('t-fb', 'dig1', '2026-12-07T00:00:00.000Z', 'dig1', ?1, ?2)",
+                params![route_json, chain_json],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO fallback_walk (task_ref, scope_digest, chain_digest, cursor, tail_run, state)
+                 VALUES (1, 'dig1', 'c1', 1, 99, 'open')",
+                [],
+            ).unwrap();
+            // Runner A has claude/subscription exhausted AND login unavailable; runner B is unaffected.
+            conn.execute(
+                "INSERT INTO quota (runner, provider, scope, auth_mode, state, reset_at) VALUES ('runner-a', 'claude', '', 'subscription', 'exhausted', NULL)",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO provider_readiness (runner, provider, state, probe) VALUES ('runner-a', 'codex', 'unavailable', 'login')",
+                [],
+            ).unwrap();
+        }
+
+        let conn = Connection::open(&db_path).unwrap();
+        let row = eval_task_local_state(&conn, 1, &dir, "2026-12-07T00:05:00.000Z")
+            .unwrap()
+            .expect("row");
+        assert_eq!(row.state, "ready");
+        assert_eq!(
+            row.provider_key, "",
+            "an open walk is TS's to resolve: never keyed for the pre-filter"
+        );
+        assert_eq!(row.auth_key, "");
+
+        let gates0 =
+            GateTable::refresh(&conn, parse_utc_ms("2026-12-07T00:05:00.000Z").unwrap()).unwrap();
+        // runner-a's codex login probe failure refuses subscription, but MUST NOT refuse api-key!
+        assert!(gates0.is_pair_paused_for_runner("runner-a", "codex", "subscription"));
+        assert!(!gates0.is_pair_paused_for_runner("runner-a", "codex", "api-key"));
+
+        // The fallback entry's provider is paused (its paid grant revoked, its login gone): still never filtered.
+        conn.execute(
+            "INSERT INTO provider_auth_pause (provider, opened_at) VALUES ('codex', '2026-12-07T00:04:00.000Z')",
+            [],
+        )
+        .unwrap();
+        let gates =
+            GateTable::refresh(&conn, parse_utc_ms("2026-12-07T00:05:00.000Z").unwrap()).unwrap();
+        assert!(gates.is_pair_paused_for_runner("runner-a", "codex", "api-key"));
+        assert!(!gates.is_pair_paused_for_runner("runner-a", &row.provider_key, &row.auth_key));
+
+        // Without the walk the same task keys on its sealed build leg (claude) and runner-a's exhaustion applies.
+        conn.execute(
+            "UPDATE fallback_walk SET state = 'closed' WHERE task_ref = 1",
+            [],
+        )
+        .unwrap();
+        let base = eval_task_local_state(&conn, 1, &dir, "2026-12-07T00:05:00.000Z")
+            .unwrap()
+            .expect("row");
+        assert_eq!(base.provider_key, "claude");
+
+        // runner-a's claude/subscription is paused, while runner-b's is NOT!
+        assert!(gates.is_pair_paused_for_runner("runner-a", "claude", "subscription"));
+        assert!(!gates.is_pair_paused_for_runner("runner-b", "claude", "subscription"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

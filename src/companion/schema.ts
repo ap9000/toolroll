@@ -351,6 +351,12 @@ const DECISION_V192_COLUMNS: Column[] = [
   ["answered_at", "TEXT", 0, 0], ["answered_by", "TEXT", 0, 0], ["contestant", "INTEGER", 0, 0], ["closed_reason", "TEXT", 0, 0], ["answered_via", "TEXT", 0, 0],
   ["choice", "TEXT", 0, 0], ["note", "TEXT", 0, 0], ["session_turn", "INTEGER", 0, 0], ["delivered_turn", "INTEGER", 0, 0], ["superseded_reason", "TEXT", 0, 0],
 ];
+const DECISION_V206_COLUMNS: Column[] = [
+  ["id", "INTEGER", 0, 1], ["run", "INTEGER", 1, 0], ["urgency", "TEXT", 1, 0], ["state", "TEXT", 1, 0], ["recap", "TEXT", 1, 0], ["question", "TEXT", 1, 0],
+  ["options", "TEXT", 1, 0], ["recommendation", "TEXT", 1, 0], ["assignee", "TEXT", 0, 0], ["deadline", "TEXT", 0, 0], ["created_at", "TEXT", 1, 0],
+  ["answered_at", "TEXT", 0, 0], ["answered_by", "TEXT", 0, 0], ["answered_via", "TEXT", 0, 0],
+  ["choice", "TEXT", 0, 0], ["note", "TEXT", 0, 0], ["superseded_reason", "TEXT", 0, 0],
+];
 const RUN_STOP_V192_COLUMNS: Column[] = [
   ["run", "INTEGER", 0, 1], ["task_ref", "INTEGER", 1, 0], ["requested_by", "TEXT", 1, 0], ["requested_via", "TEXT", 1, 0], ["requested_at", "TEXT", 1, 0],
   ["settled_at", "TEXT", 0, 0], ["settlement", "TEXT", 0, 0], ["resumed_at", "TEXT", 0, 0], ["resumed_by", "TEXT", 0, 0], ["resumed_via", "TEXT", 0, 0],
@@ -373,7 +379,9 @@ export function phoneViaShapeProblem(db: Database): string | null {
   if (decisionSql.split(VIA_V192).length - 1 !== 1 || decisionSql.includes(VIA_V191)) return "the decision table's phone via check is missing";
   const stopSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'run_stop'").get()?.["sql"] ?? "");
   if (stopSql.split(VIA_V192).length - 1 !== 2 || stopSql.includes(VIA_V191)) return "the run_stop table's phone via check is missing";
-  if (shapeOf(columnsOf(db, "decision")) !== shapeOf(DECISION_V192_COLUMNS)) return "the decision table has an unknown shape";
+  const pastV206Decision = decisionSql.includes("IN ('scope-changed','cancelled','contestant')");
+  const actualDecisionShape = shapeOf(columnsOf(db, "decision"));
+  if (actualDecisionShape !== shapeOf(pastV206Decision ? DECISION_V206_COLUMNS : DECISION_V192_COLUMNS)) return "the decision table has an unknown shape";
   if (shapeOf(columnsOf(db, "run_stop")) !== shapeOf(RUN_STOP_V192_COLUMNS)) return "the run_stop table has an unknown shape";
   const pastV205 = tableExists(db, "task_dispatch_state");
   for (const [name, expected] of V192_OBJECTS) {

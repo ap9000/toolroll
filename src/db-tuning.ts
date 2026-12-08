@@ -49,3 +49,12 @@ export function tuneConnection(db: Database): void {
     try { db.exec(pragma); } catch { /* this one keeps its default */ }
   }
 }
+
+/**
+ * Disable Node's synchronous WAL autocheckpoint (`PRAGMA wal_autocheckpoint = 0`) ONLY when paired
+ * with a live `toolroll-engine` checkpointer process (console, worker, housekeeper, dispatch worker).
+ * One-shot CLI commands and standalone tests keep SQLite's default (1000 pages).
+ */
+export function disableNodeAutoCheckpoint(db: Database): void {
+  try { db.exec('PRAGMA wal_autocheckpoint = 0'); } catch { /* read-only or in-memory */ }
+}
