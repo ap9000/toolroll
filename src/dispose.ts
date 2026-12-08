@@ -482,7 +482,7 @@ const STORAGE_RETRY_MS = 10 * 60_000;
 const STORAGE_RETRY_CAP_MS = 2 * 60 * 60_000;
 
 /** How many of the task's latest attempts in a row the storage check stopped (the one just refused included). */
-export function storageStreak(store: Store, taskRef: number): number {
+function storageStreak(store: Store, taskRef: number): number {
   let count = 0;
   for (const one of store.runsFor(taskRef)) {
     if (one.outcome === "refused" && one.reason === "protected-storage") count++;

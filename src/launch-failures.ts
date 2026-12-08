@@ -26,8 +26,8 @@ const REASON_SHAPE = /^launch — (\S+) ×(\d+): ([\s\S]*)$/;
 
 /** Failures that usually clear by themselves: someone else holds the checkout or the task this instant. */
 const TRANSIENT = new Set(["in-use", "no-claim", "not-yours", "held", "runner-custody"]);
-export type LaunchFailureKind = "transient" | "persistent";
-export const launchFailureKind = (reason: string): LaunchFailureKind => TRANSIENT.has(reason) ? "transient" : "persistent";
+type LaunchFailureKind = "transient" | "persistent";
+const launchFailureKind = (reason: string): LaunchFailureKind => TRANSIENT.has(reason) ? "transient" : "persistent";
 
 /** The first wait after a failure that backs off, doubling each time. */
 export const LAUNCH_BACKOFF_BASE_MS = 30_000;
@@ -47,7 +47,7 @@ export function launchBackoffMs(backedOff: number): number {
 export type LaunchStreak = { reason: string; count: number; sentence: string; until: string | null };
 
 /** The streak a hold row records, or null for none (or a row this module didn't write). */
-export function parseLaunchHold(hold: Pick<Hold, "reason" | "until"> | null): LaunchStreak | null {
+function parseLaunchHold(hold: Pick<Hold, "reason" | "until"> | null): LaunchStreak | null {
   if (hold === null) return null;
   const match = REASON_SHAPE.exec(hold.reason);
   if (match === null) return null;
