@@ -647,6 +647,8 @@ pub struct GateTable {
     pub unavailable_readiness: HashMap<(String, String), String>,
     /// provider -> paused without a trial currently due.
     pub auth_paused_providers: HashSet<String>,
+    /// repo -> per-project build concurrency from SQLite `project.concurrency` (v207).
+    pub project_limits: HashMap<String, usize>,
     /// Earliest time-based gate wake (quota reset, auth trial due).
     pub next_gate_wake_iso: Option<String>,
 }
@@ -768,6 +770,21 @@ impl GateTable {
             }
         }
 
+        let mut project_limits = HashMap::new();
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT path, concurrency FROM project WHERE concurrency IS NOT NULL")
+        {
+            if let Ok(rows) =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            {
+                for row in rows.flatten() {
+                    if (1..=64).contains(&row.1) {
+                        project_limits.insert(row.0, row.1 as usize);
+                    }
+                }
+            }
+        }
+
         Ok(Self {
             schema_cookie,
             update_paused: update_triggers > 0,
@@ -776,6 +793,7 @@ impl GateTable {
             exhausted_quotas,
             unavailable_readiness,
             auth_paused_providers,
+            project_limits,
             next_gate_wake_iso,
         })
     }

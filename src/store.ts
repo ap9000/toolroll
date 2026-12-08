@@ -21,6 +21,7 @@ import { adoptFastOwner, fastOwnerShapeProblem, V199_STEPS } from "./fast-owner-
 import { adoptRunHostSchema, runHostShapeProblem, V203_STEPS } from "./run-host-schema.js";
 import { adoptEngineBaseSchema, engineBaseShapeProblem, V205_STEPS } from "./engine-schema.js";
 import { adoptEngineTriggersSchema, engineTriggersShapeProblem, V206_STEPS } from "./engine-triggers-schema.js";
+import { adoptProjectConcurrencySchema, projectConcurrencyShapeProblem, V207_STEPS } from "./project-concurrency-schema.js";
 import { inspectRunHost } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -294,15 +295,30 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 206;
+export const SCHEMA_VERSION = 207;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207]);
 /** v201, v202 and v204 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V207_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V207_STEPS)[number];
+
+/** Default concurrent builds per project when no value is saved in `project.concurrency`. */
+export const PROJECT_CONCURRENCY_DEFAULT = 2;
+const PROJECT_CONCURRENCY_MAX = 64;
+
+/** Parse a per-project concurrency setting (1..64), or null. */
+export function parseProjectConcurrency(value: string): number | null {
+  const n = Number(value.trim());
+  return value.trim() !== "" && Number.isInteger(n) && n >= 1 && n <= PROJECT_CONCURRENCY_MAX ? n : null;
+}
+
+/** What a project actually gets on one worker: its number, never above the worker's capacity. */
+export function effectiveConcurrency(setting: number, capacity: number): number {
+  return Math.max(1, Math.min(setting, capacity));
+}
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1680,6 +1696,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("run-crash-recoveries", adoptRunHostSchema, runHostShapeProblem);
   runStep("engine-base", adoptEngineBaseSchema, engineBaseShapeProblem);
   runStep("engine-triggers", adoptEngineTriggersSchema, engineTriggersShapeProblem);
+  runStep("project-concurrency", d => adoptProjectConcurrencySchema(d, file), projectConcurrencyShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -13360,7 +13377,57 @@ export class Store {
     return counts;
   }
 
-  /** A project's build concurrency changed (project-concurrency.ts): the ledger keeps before → after. */
+  /** Saved per-project build concurrency numbers (v207, `project.concurrency`). */
+  savedProjectConcurrency(): Map<string, number> {
+    const saved = new Map<string, number>();
+    const rows = this.getAll("SELECT path, concurrency FROM project WHERE concurrency IS NOT NULL");
+    for (const row of rows) {
+      const n = Number(row["concurrency"]);
+      if (Number.isInteger(n) && n >= 1 && n <= PROJECT_CONCURRENCY_MAX) {
+        saved.set(String(row["path"]), n);
+      }
+    }
+    return saved;
+  }
+
+  /** One project's build concurrency: saved in `project.concurrency`, or PROJECT_CONCURRENCY_DEFAULT (2). */
+  projectConcurrency(repo: string): number {
+    const row = this.getOne("SELECT concurrency FROM project WHERE path = ?", repo);
+    const n = row === undefined || row["concurrency"] === null ? NaN : Number(row["concurrency"]);
+    return Number.isInteger(n) && n >= 1 && n <= PROJECT_CONCURRENCY_MAX ? n : PROJECT_CONCURRENCY_DEFAULT;
+  }
+
+  /** Save one project's build concurrency atomically in SQLite; returns before and after. */
+  setProjectConcurrency(repo: string, n: number, now: Date = new Date()): { before: number; after: number } {
+    if (!Number.isInteger(n) || n < 1 || n > PROJECT_CONCURRENCY_MAX) {
+      throw new Error(`Invalid project concurrency ${n}`);
+    }
+    return this.transact(() => {
+      const before = this.projectConcurrency(repo);
+      const iso = now.toISOString();
+      const label = repo.replace(/\/+$/, "").split("/").at(-1) || repo;
+      this.runSql(
+        `INSERT INTO project (path, name, added_at, last_opened_at, concurrency) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (path) DO UPDATE SET concurrency = excluded.concurrency`,
+        repo, label, iso, iso, n,
+      );
+      return { before, after: n };
+    });
+  }
+
+  /** Whether a task branch currently holds an active SQLite landing-hold sentinel (serialized with Rust landed_cleanup). */
+  isLandingHeld(taskRef: number, now: Date = new Date()): boolean {
+    const row = this.getOne("SELECT value FROM housekeeping_cursor WHERE key = ?", `landing_hold:${taskRef}`);
+    if (row === undefined) return false;
+    try {
+      const parsed = JSON.parse(String(row["value"])) as { expiresMs?: unknown };
+      return typeof parsed.expiresMs === "number" && parsed.expiresMs > now.getTime();
+    } catch {
+      return false;
+    }
+  }
+
+  /** A project's build concurrency changed: the ledger keeps before → after. */
   /** A project's network (egress.ts): its saved setting, or the default when none is saved or it doesn't read. */
   projectNetwork(repo: string): ProjectNetwork {
     const row = this.getOne("SELECT network_json FROM project_network WHERE repo = ?", repo);

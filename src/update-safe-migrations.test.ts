@@ -70,9 +70,10 @@ describe("update-safe migrations", () => {
     // v204 is claimed by other open branches; this build has no step for it.
     // v205 adds engine tables (task_dispatch_state, engine_dirty, engine_event, housekeeping_cursor), strictly additive.
     // v206 installs engine_dirty coexistence triggers (with overflow marker), strictly additive.
+    // v207 adds project.concurrency and engine_dirty_project_conc_upd, migrating project-concurrency.json into SQLite.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(206);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206]);
+    expect(SCHEMA_VERSION).toBe(207);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {

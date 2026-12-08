@@ -24,7 +24,6 @@ import { createSweepSupervisor, storageSweepSupervisor } from "./storage-sweep-p
 import { hangingSweep } from "../test/sweep-process.js";
 import { sweepSchedule } from "./storage-sweep-schedule.js";
 import { lastSweep } from "./storage-sweep.js";
-import { saveProjectConcurrency } from "./project-concurrency.js";
 import { INSTALLATION_SCOPE } from "./agentconfig.js";
 import { recordCatalog } from "./model-catalog.js";
 import { saveResultRecord, liveEarnedRules, type RuleDoor } from "./route-store.js";
@@ -144,7 +143,7 @@ describe("watch — the loop, zero tokens idle", () => {
     // A vanished build retries only inside a budget (vanished-retry.ts).
     await approved("t-orphan", approverToken, undefined, ["--budget-usd", "1"]);
     // One build at a time: t-orphan is the abandoned worker's, not a second lane's.
-    saveProjectConcurrency(db, realpathSync(repo), 1);
+    { const s = openStore(db); try { s.setProjectConcurrency(realpathSync(repo), 1); } finally { s.close(); } }
     let spawns = 0;
     let recoveredDuringBuild = false;
     const busyAgent: Runner = async (_file, args, options) => {

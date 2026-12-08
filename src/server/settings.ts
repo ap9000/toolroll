@@ -159,7 +159,7 @@ import { monitoringChange,readMonitoring,saveMonitoring, type MonitoringSettings
 import { targetOf } from "../monitoring.js";
 import type { LedgerEntry } from "../action-ledger.js";
 import { checkPolicy,chosenProviders, LEVEL_HINTS as POLICY_LEVEL_HINTS, LEVEL_NAMES as POLICY_LEVEL_NAMES, parseList, PERMISSION_LEVELS, POLICY_PROVIDERS, policyParts, PROVIDER_NAMES, type SavedPolicy } from "../policy.js";
-import { parseProjectConcurrency,saveProjectConcurrency } from "../project-concurrency.js";
+import { parseProjectConcurrency } from "../store.js";
 import { MAX_NETWORK_HOSTS, normalizeHost } from "../egress.js";
 import { isWritesMode } from "../writes-mode.js";
 import { isCheckAccess, signInHostsMissing, signInsUnavailableWords, widerThan } from "../check-access.js";
@@ -1245,9 +1245,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const back = sayTo(response, `/settings/project?repo=${encodeURIComponent(repo)}`);
     const n = parseProjectConcurrency(body.get("concurrency") ?? "");
     if (n === null) return back("problem", "Builds at once is a whole number from 1 to 64. Nothing changed.");
-    const databaseFile = store.databaseFile();
-    if (databaseFile === null) return back("problem", "This database keeps no settings files. Nothing changed.");
-    const changed = saveProjectConcurrency(databaseFile, repo, n);
+    const changed = store.setProjectConcurrency(repo, n, now);
     store.recordProjectConcurrency(who.name, repo, changed.before, changed.after, now);
     store.bumpWake();
     return back("said", changed.before === changed.after ? "Nothing changed." : `Saved. Up to ${n} at once.`);

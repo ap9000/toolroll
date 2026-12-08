@@ -162,7 +162,6 @@ import { discoverOidc,type OidcClaims,type OidcProvider,type OidcVisit } from ".
 import { openRouterModelsCache } from "./openrouter-models.js";
 import { REMOTE_MESSAGES,type Principal } from "./operate-remote.js";
 import { verifyApproverStanding,type VerifiedApprover } from "./principal.js";
-import { PROJECT_CONCURRENCY_DEFAULT,projectConcurrency } from "./project-concurrency.js";
 import { projectHoldings,projectRunning } from "./project-delete.js";
 import {
 projectName,
@@ -633,7 +632,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const projectBuildsOf = (repo: string, who: Who): NonNullable<ProjectSettingsView["builds"]> => {
     const capacities = store.listRunners().filter(one => one.retiredAt === null && one.repos.includes(repo)).map(one => one.capacity);
     return {
-      setting: (() => { const file = store.databaseFile(); return file === null ? PROJECT_CONCURRENCY_DEFAULT : projectConcurrency(file, repo); })(),
+      setting: store.projectConcurrency(repo),
       capacity: capacities.length === 0 ? null : Math.max(...capacities),
       building: store.runningBuildsByRepo(clock()).get(repo) ?? 0,
       canChange: who.via === "cookie" && who.role === "approver" && store.accountCanAccess(who.name, repo),

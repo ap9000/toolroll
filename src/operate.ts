@@ -388,7 +388,7 @@ import { eligibleModelChangeTasks, proposeNetworkChanges, rerouteReplyWords, rer
 import { ownerMode, ownerModeSetting } from "./owner-mode.js";
 import { installModeNow, sessionStandsIn } from "./install-mode.js";
 import { parseDemoUrl, projectDemoUrl, saveProjectDemo } from "./project-demo.js";
-import { effectiveConcurrency, parseProjectConcurrency, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency } from "./project-concurrency.js";
+import { effectiveConcurrency, parseProjectConcurrency, PROJECT_CONCURRENCY_DEFAULT } from "./store.js";
 import { activeWebhookTargets, webhookPass, LEGACY_WEBHOOK_WARNING, loadWebhookTargets, effectivePrimary, isMessagingChannel, loadConsoleUrl, phoneOrigin, readUpConsoleUrl, saveConsoleUrl, savePrimary, UP_CONSOLE_FILE } from "./webhooks.js";
 import { auditOf, inspectionOf, isProviderId, MONEY_CAPABILITIES, PROVIDER_IDS, validModelId, validateSpec, type ProviderAudit, type ProviderId, ALL_CREDENTIAL_ENV } from "./provider.js";
 import { attestProvider, attestationOf, versionInRange, type AttestOutcome, type AttestationRange } from "./attest.js";
@@ -9814,7 +9814,7 @@ function unsentRepliesLine(unsent: readonly { since: string; error: string | nul
 function projectBuildsStatus(context: Context): { repo: string; name: string; running: number; limit: number; builder?: "restarting" }[] {
   const now = context.clock();
   const running = context.store.runningBuildsByRepo(now);
-  const saved = savedProjectConcurrency(context.databaseFile);
+  const saved = context.store.savedProjectConcurrency();
   const workers = context.store.listRunners().filter(one => one.retiredAt === null);
   const repos = [...new Set([...context.store.listProjects().map(one => one.path), ...context.store.knownRepos(), ...running.keys()])].sort();
   return repos.map(repo => {
@@ -12501,7 +12501,7 @@ async function projectConcurrencyCommand(positional: readonly string[], flags: M
     `${repo}: builds up to ${n} at once${capacity !== null && capacity < n ? ` (its worker runs ${capacity} at once, so ${capacity} for now)` : ""}.`;
   const given = positional[1];
   if (given === undefined) {
-    const current = projectConcurrency(context.databaseFile, repo);
+    const current = context.store.projectConcurrency(repo);
     return succeed(context.write, context.json, command, { repo, concurrency: current, workerCapacity: capacity }, () => [words(current)]);
   }
   const n = parseProjectConcurrency(given);
@@ -12509,7 +12509,7 @@ async function projectConcurrencyCommand(positional: readonly string[], flags: M
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(context.store, acting.name, acting.token);
   if (acting === null || !verified?.ok || !context.store.accountCanAccess(acting.name, repo)) return fail(context.write, context.json, command, "refused", "An approver for this project changes how many tasks build at once: pass --as and --token (or use the remembered login).", EXIT.refused);
-  const changed = saveProjectConcurrency(context.databaseFile, repo, n);
+  const changed = context.store.setProjectConcurrency(repo, n, context.clock());
   context.store.recordProjectConcurrency(acting.name, repo, changed.before, changed.after, context.clock());
   context.store.bumpWake();
   return succeed(context.write, context.json, command, { repo, before: changed.before, concurrency: changed.after, workerCapacity: capacity }, () => [

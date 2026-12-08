@@ -11,10 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
-import { openStore, Store } from "./store.js";
+import { openStore, PROJECT_CONCURRENCY_DEFAULT, Store } from "./store.js";
 import { register } from "./runner.js";
 import type { Runner } from "./builder.js";
-import { PROJECT_CONCURRENCY_DEFAULT, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency } from "./project-concurrency.js";
 import { buildReviewOf } from "./build-review.js";
 import { setProjectCheckLevel } from "./check-levels.js";
 import { termsArgs } from "../test/approval-terms.js";
@@ -32,16 +31,37 @@ const concludeDone = async (cwd: string, args: readonly string[]): Promise<void>
 };
 
 describe("project concurrency settings", () => {
-  test("the setting is saved per project, defaults to two, and a damaged file reads as the default", async () => {
+  test("the setting is saved per project in SQLite, defaults to two, and v207 imports legacy project-concurrency.json", async () => {
     const dir = await mkdtemp(join(tmpdir(), "so-concurrency-"));
     try {
       const db = join(dir, "orders.db");
-      expect(projectConcurrency(db, "/a")).toBe(PROJECT_CONCURRENCY_DEFAULT);
-      expect(saveProjectConcurrency(db, "/a", 3)).toEqual({ before: 2, after: 3 });
-      expect(projectConcurrency(db, "/a")).toBe(3);
-      expect(projectConcurrency(db, "/b")).toBe(2);
-      await writeFile(join(dir, "project-concurrency.json"), "{not json");
-      expect(savedProjectConcurrency(db).size).toBe(0);
+      const store = openStore(db);
+      try {
+        expect(store.projectConcurrency("/a")).toBe(PROJECT_CONCURRENCY_DEFAULT);
+        expect(store.setProjectConcurrency("/a", 3)).toEqual({ before: 2, after: 3 });
+        expect(store.projectConcurrency("/a")).toBe(3);
+        expect(store.projectConcurrency("/b")).toBe(2);
+        expect(store.savedProjectConcurrency().get("/a")).toBe(3);
+      } finally {
+        store.close();
+      }
+      // Verify v206 -> v207 migration imports legacy project-concurrency.json (and ignores a damaged file).
+      const { DatabaseSync } = await import("node:sqlite");
+      const { v206Schema } = await import("../test/schema-history.js");
+      const legacyDb = join(dir, "legacy.db");
+      const raw = new DatabaseSync(legacyDb);
+      raw.exec(v206Schema());
+      raw.exec("INSERT INTO schema_version (version) VALUES (206)");
+      raw.exec("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, '00000000-0000-4000-8000-000000000206', '00000000000000000000000000000207', '2026-11-20T00:00:00.000Z')");
+      raw.close();
+      await writeFile(join(dir, "project-concurrency.json"), JSON.stringify({ version: 1, projects: { "/migrated": 4, "/bad": 999 } }));
+      const migrated = openStore(legacyDb);
+      try {
+        expect(migrated.projectConcurrency("/migrated")).toBe(4);
+        expect(migrated.projectConcurrency("/bad")).toBe(PROJECT_CONCURRENCY_DEFAULT);
+      } finally {
+        migrated.close();
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

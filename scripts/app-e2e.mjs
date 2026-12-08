@@ -3991,7 +3991,7 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
   const { realProcessProbe } = await import(pathToFileURL(join(distDir, "runner-process.js")).href);
   const { updateAdmissionPaused } = await import(pathToFileURL(join(distDir, "update-gate.js")).href);
   const { REGISTRY } = await import(pathToFileURL(join(distDir, "releases.js")).href);
-  const { saveProjectConcurrency } = await import(pathToFileURL(join(distDir, "project-concurrency.js")).href);
+  const { openStore: openE2eStore } = await import(pathToFileURL(join(distDir, "store.js")).href);
 
   const VERSION_A = "0.9.140";
   const VERSION_B = "0.9.999";
@@ -4145,7 +4145,7 @@ async function readBrief() {
   writeFileSync(runnerTokenFile, runner.token, { mode: 0o600 });
   for (const phase of ["build", "plan", "repair", "review"]) runCli(["config", "set", phase, "--provider", "claude", "--model", "sonnet", ...authArgs]);
   runCli(["verify", "set", "--repo", shop, "--command", "npm test", "--timeout-seconds", "60", "--yes", ...authArgs]);
-  saveProjectConcurrency(dbFile, shop, 2);
+  { const s = openE2eStore(dbFile); try { s.setProjectConcurrency(shop, 2); } finally { s.close(); } }
 
   // Build signed Fulcio-shaped test provenance bundle (real checkProvenance verifies it; zero product checks weakened).
   const TARBALL = new TextEncoder().encode(`toolroll-${VERSION_B}-scratch-tarball`);

@@ -2,7 +2,7 @@
 //! in `src/operate.ts` and `ProjectPasses`/`maySlotTake` in `src/project-concurrency.ts`).
 //!
 //! Features:
-//! - In-memory per-project concurrency (read from `<stateDir>/project-concurrency.json`, default 2)
+//! - In-memory per-project concurrency (read from SQLite `project.concurrency` via `GateTable`, default 2)
 //! - Fair-share repo ordering (fewest active builds first, deterministic round-robin tie-break)
 //! - Two-pass covering partial-index pop (`task_dispatch_ready_slot_idx` fast path when 0 pairs
 //!   are paused for this runner; `task_dispatch_ready_provider_idx` K-unpaused-pair seek otherwise —
@@ -72,8 +72,6 @@ struct PendingSlot {
 struct SchedulerInner {
     gates: GateTable,
     initialized: bool,
-    project_limits: HashMap<String, usize>,
-    project_limits_mtime: Option<std::time::SystemTime>,
     /// (runner, task_ref) -> active reservation while TS worker claims/launches
     pending: HashMap<(String, i64), PendingSlot>,
     /// task_ref -> active landed-branch deletion refcount (executor RPC)
@@ -118,8 +116,6 @@ impl Scheduler {
             inner: Mutex::new(SchedulerInner {
                 gates: GateTable::default(),
                 initialized: false,
-                project_limits: HashMap::new(),
-                project_limits_mtime: None,
                 pending: HashMap::new(),
                 landing_holds: HashMap::new(),
                 engine_landing_holds: HashMap::new(),
@@ -174,7 +170,6 @@ impl Scheduler {
     /// Returns `Ok(true)` if any projection row, timer, or gate changed.
     pub async fn sync_state(&self) -> Result<bool, String> {
         let _guard = self.sync_lock.lock().await;
-        self.reload_project_limits_if_changed();
         if !self.holds_projection_lock() {
             return self.follow_projection().await;
         }
@@ -369,41 +364,6 @@ impl Scheduler {
             iso <= now_iso()
         } else {
             false
-        }
-    }
-
-    fn reload_project_limits_if_changed(&self) {
-        let path = self.state_dir.join("project-concurrency.json");
-        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let same = self
-            .inner
-            .lock()
-            .map(|g| g.project_limits_mtime == mtime)
-            .unwrap_or(false);
-        if same {
-            return;
-        }
-        let mut limits = HashMap::new();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                let obj = val
-                    .get("projects")
-                    .and_then(|v| v.as_object())
-                    .or_else(|| val.as_object());
-                if let Some(map) = obj {
-                    for (k, v) in map {
-                        if let Some(n) = v.as_u64() {
-                            if n >= 1 {
-                                limits.insert(k.clone(), n as usize);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Ok(mut g) = self.inner.lock() {
-            g.project_limits = limits;
-            g.project_limits_mtime = mtime;
         }
     }
 
@@ -627,7 +587,7 @@ impl Scheduler {
             (
                 g.gates.clone(),
                 capacity,
-                g.project_limits.clone(),
+                g.gates.project_limits.clone(),
                 skip,
                 p_by_repo,
                 p_total,
