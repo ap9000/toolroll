@@ -210,11 +210,10 @@ function registerOwned(owner: string | undefined, child: import("node:child_proc
     ownedChildren.set(owner, set);
   }
   set.add(child);
-  sharedOwned(owner, 1);
   child.once("close", () => {
     const owned = ownedChildren.get(owner);
     if (owned === undefined) return;
-    if (owned.delete(child)) sharedOwned(owner, -1);
+    owned.delete(child);
     if (owned.size === 0) ownedChildren.delete(owner);
   });
 }
@@ -232,12 +231,27 @@ function ownedBucket(owner: string): number {
   for (let at = 0; at < owner.length; at++) hash = Math.imul(hash ^ owner.charCodeAt(at), 0x01000193);
   return (hash >>> 0) % OWNED_BUCKETS;
 }
-function sharedOwned(owner: string, by: number): void { if (ownedShared !== null) Atomics.add(ownedShared, ownedBucket(owner), by); }
+/** Every owner-tagged child from the moment its spawn returns until it has closed (spawnStream). */
+const sharedHeld = new Map<string, number>();
+function holdShared(owner: string | undefined, child: import("node:child_process").ChildProcess): void {
+  if (owner === undefined || child.pid === undefined) return;
+  sharedHeld.set(owner, (sharedHeld.get(owner) ?? 0) + 1);
+  if (ownedShared !== null) Atomics.add(ownedShared, ownedBucket(owner), 1);
+  let done = false;
+  const release = (): void => {
+    if (done) return;
+    done = true;
+    const left = (sharedHeld.get(owner) ?? 1) - 1;
+    if (left <= 0) sharedHeld.delete(owner); else sharedHeld.set(owner, left);
+    if (ownedShared !== null) Atomics.sub(ownedShared, ownedBucket(owner), 1);
+  };
+  child.once("close", release);
+}
 /** The shared counts (made on first ask, filled from the registry as it stands). */
 export function ownedCountsBuffer(): SharedArrayBuffer {
   if (ownedShared === null) {
     ownedShared = new Int32Array(new SharedArrayBuffer(OWNED_BUCKETS * 4));
-    for (const [owner, set] of ownedChildren) Atomics.add(ownedShared, ownedBucket(owner), set.size);
+    for (const [owner, count] of sharedHeld) Atomics.add(ownedShared, ownedBucket(owner), count);
   }
   return ownedShared.buffer as SharedArrayBuffer;
 }
@@ -326,7 +340,7 @@ function spawnContained(
   args: readonly string[],
   spawnOptions: { cwd?: string | undefined; env?: Record<string, string | undefined> | undefined; stdio: ("pipe" | "ignore")[]; detached: boolean },
   label: string,
-  bag: { beforeSpawn?: (() => boolean) | undefined; onSpawn?: ((pid: number) => void) | undefined; onSpawnFailed?: (() => void) | undefined; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onUnknown?: RunOptions["onUnknown"]; fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; confinement?: "required" | undefined },
+  bag: { owner?: string | undefined; beforeSpawn?: (() => boolean) | undefined; onSpawn?: ((pid: number) => void) | undefined; onSpawnFailed?: (() => void) | undefined; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onUnknown?: RunOptions["onUnknown"]; fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; confinement?: "required" | undefined },
   contain = true,
 ): ContainedSpawn {
   // The agent fence wraps the target itself (sandbox-exec then execs it, same pid).
@@ -368,6 +382,9 @@ function spawnContained(
     neverStarted();
     throw error;
   }
+  // Counted for the housekeeping thread before its pid is visible anywhere (onSpawn below records the witness), and until
+  // the child has closed, whatever its transport does with it after (a rejected spawn is reaped first).
+  holdShared(bag.owner, child);
   if (container !== null) {
     containers.set(child, container);
     // A descendant may keep stdout/stderr open after the root exits. Begin
@@ -464,7 +481,7 @@ function spawnStream(
     args,
     { cwd: options.cwd, env: childEnv, stdio, detached: options.processGroup === true && process.platform !== "win32" },
     options.owner ?? "stream",
-    { beforeSpawn: options.beforeSpawn, onSpawn: options.onSpawn, onSpawnFailed: options.onSpawnFailed, onContainer: options.onContainer, onContainerEmpty: options.onContainerEmpty, onUnknown: options.onUnknown, fence: options.fence, fenceGrants: options.fenceGrants, confinement: options.confinement },
+    { owner: options.owner, beforeSpawn: options.beforeSpawn, onSpawn: options.onSpawn, onSpawnFailed: options.onSpawnFailed, onContainer: options.onContainer, onContainerEmpty: options.onContainerEmpty, onUnknown: options.onUnknown, fence: options.fence, fenceGrants: options.fenceGrants, confinement: options.confinement },
     options.processGroup === true,
   );
 }
@@ -887,7 +904,7 @@ function runBufferedGroup(
         args,
         { cwd: bag.cwd, env: bag.childEnv, stdio: [bag.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
         bag.owner ?? "buffered",
-        { beforeSpawn: bag.beforeSpawn, onSpawn: bag.onSpawn, onSpawnFailed: bag.onSpawnFailed, onContainer: bag.onContainer, onContainerEmpty: bag.onContainerEmpty, onUnknown: bag.onUnknown, fence: bag.fence, fenceGrants: bag.fenceGrants, confinement: bag.confinement },
+        { owner: bag.owner, beforeSpawn: bag.beforeSpawn, onSpawn: bag.onSpawn, onSpawnFailed: bag.onSpawnFailed, onContainer: bag.onContainer, onContainerEmpty: bag.onContainerEmpty, onUnknown: bag.onUnknown, fence: bag.fence, fenceGrants: bag.fenceGrants, confinement: bag.confinement },
       );
       child = spawned.child;
       container = spawned.container;

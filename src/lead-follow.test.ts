@@ -10,7 +10,7 @@ import { register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { mintCoordinator } from "./coordinator.js";
 import { ReadExecutor } from "./read-executor.js";
-import { carryLeadFollow, configureLeadFollow, leadFollowStatus, recordLeadFollowFailure, runLeadFollowPass } from "./lead-follow.js";
+import { carryLeadFollow, configureLeadFollow, leadObservations, leadFollowStatus, recordLeadFollowFailure, runLeadFollowPass } from "./lead-follow.js";
 import { ASSIGNMENT_STATUS_ACTION, LEAD_STALL_STATES, parseAssignmentStatusEvent, syncAssignmentStatuses } from "./assignment-status.js";
 import { assignmentInbox } from "./assignment-delivery.js";
 import { recordCommitment } from "./lead-commitments.js";
@@ -169,6 +169,25 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.transact(() => store.bumpWake());
     await pass(at(3));
     for (let i = 0; i < 8; i++) expect(followEvents().filter(([task]) => task === `c${i}`).at(-1)).toEqual([`c${i}`, "cancelled"]);
+  });
+
+  test("access revoked while the scan reads saves nothing it read under the old grant", async () => {
+    for (let i = 0; i < 3; i++) file(`r${i}`, at(-10));
+    follow(t0);
+    await pass(at(1));
+    for (let i = 0; i < 3; i++) store.setTaskState(`r${i}`, "cancelled", at(2));
+    store.transact(() => store.bumpWake());
+    const before = followEvents().length;
+    let off = false;
+    store.touchRunner("builder-1", at(3));
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(3), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
+      observe: async job => {
+        // Turned off as the scan reads (once): what it then reads again and would write was read for a grant now gone.
+        if (!off) { off = true; if (!configureLeadFollow(store, who, store.getLeadSession(session)!, store.getLeadThread(thread)!, false, at(3))) throw Error("off"); }
+        return leadObservations(store, job);
+      } });
+    expect(off).toBe(true);
+    expect(followEvents().length).toBe(before);
   });
 
   test("a baseline is remembered, so a later transition that stamps no time still wakes the lead", async () => {

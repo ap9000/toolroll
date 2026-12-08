@@ -633,6 +633,56 @@ describe("review regressions: eligibility and teardown fences", () => {
   });
 });
 
+describe("the housekeeping thread runs beside the builds: teardown is serialized with them", () => {
+  test.each(["checkout", "run", "lease"])("a branch a %s takes while its deletion runs is put back, and stays pending", async (kind) => {
+    const work = await built("raced", { "src/raced.ts": "raced\n" });
+    merge("toolroll/raced");
+    const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
+    expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
+    const saved = store.getWorktree(work.path)!;
+    await finishLanded(store, pool, git, () => NOW, { limit: 1 });
+    let claimed = false;
+    // A build claims the task at the very moment the deletion runs, after every look before it passed.
+    const racing: Git = async (cwd, args) => {
+      if (!claimed && args.includes("update-ref") && args.includes("-d") && args.includes("refs/heads/toolroll/raced")) {
+        claimed = true;
+        const other = openStore(file);
+        try {
+          if (kind === "checkout") other.saveWorktree({ ...saved, path: join(poolRoot, "new-claim"), repo, branch: "toolroll/raced", taskRef: null, runner: "builder-1", releasedAt: null });
+          if (kind === "run") {
+            const route = other.routeAuthorityFor(work.ref, "builder");
+            if (!route?.ok) throw new Error("route");
+            other.startRun({ taskRef: work.ref, leaseId: "new-run", runner: "builder-1", branch: "toolroll/raced", worktree: work.path, route: route.stamp, now: NOW });
+          }
+          if (kind === "lease") other.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
+            .run("new-lease", work.ref, NOW.toISOString(), new Date(NOW.getTime() + DAY).toISOString(), NOW.toISOString());
+        } finally { other.close(); }
+      }
+      return git(cwd, args);
+    };
+    await finishLanded(store, pool, racing, () => NOW);
+    expect(claimed).toBe(true);
+    expect(branch("toolroll/raced")).toBe(work.head);
+    expect(store.handle.prepare("SELECT state FROM landed_cleanup_item WHERE target = 'toolroll/raced'").get()).toMatchObject({ state: "pending" });
+  });
+
+  test("a landed result's intent projects nothing inside its write transaction", async () => {
+    await built("outside", { "src/outside.ts": "outside\n" });
+    merge("toolroll/outside");
+    const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
+    const transact = store.transact.bind(store), getTask = store.getTask.bind(store);
+    let inside = false, projectedInside = 0, projected = 0;
+    store.transact = (<T>(body: () => T): T => { if (inside) return transact(body); inside = true; try { return transact(body); } finally { inside = false; } }) as typeof store.transact;
+    store.getTask = ((id: string) => { projected++; if (inside) projectedInside++; return getTask(id); }) as typeof store.getTask;
+    try {
+      expect(recordLandedIntent(store, candidate, NOW, root)).toMatchObject({ ok: true, completed: true });
+    } finally { store.transact = transact as typeof store.transact; store.getTask = getTask as typeof store.getTask; }
+    expect(projected).toBeGreaterThan(0);
+    expect(projectedInside).toBe(0);
+    expect(ledger(COMPLETION_ACTION)).toHaveLength(1);
+  });
+});
+
 describe("c3: an interrupted teardown finishes at the next reconcile", () => {
   async function intended(id: string): Promise<Built> {
     const work = await built(id, { [`src/${id}.ts`]: `${id}\n` });

@@ -48,14 +48,23 @@ parentPort.on("message", message => {
 test("the thread reads the control loop's owned children from shared counts that move with the spawn itself", async () => {
   const counts = readOwnedCounts(ownedCountsBuffer());
   expect(counts("lab-run-tag")).toBe(0);
-  let spawned = false;
-  const running = run(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], { owner: "lab-run-tag", processGroup: true, timeoutMs: 10_000, onSpawn: () => { spawned = true; } });
-  // Registered with the spawn itself (exec.ts registerOwned): once the child exists, the count says so.
-  while (!spawned) await new Promise(done => setImmediate(done));
-  await new Promise(done => setImmediate(done));
-  expect(counts("lab-run-tag")).toBe(1);
+  // Counted before its pid is visible anywhere: onSpawn (which records the witness a close-out reads) already sees it.
+  let atSpawn = -1;
+  const running = run(process.execPath, ["-e", "setTimeout(() => {}, 300)"], { owner: "lab-run-tag", processGroup: true, timeoutMs: 10_000, onSpawn: () => { atSpawn = counts("lab-run-tag"); } });
   await running;
+  expect(atSpawn).toBe(1);
   expect(counts("lab-run-tag")).toBe(0);
+});
+
+test("a spawn its transport rejects stays counted while it is reaped, and only then reads zero", async () => {
+  const counts = readOwnedCounts(ownedCountsBuffer());
+  let pid = 0;
+  const running = run(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { owner: "lab-rejected-tag", processGroup: true, timeoutMs: 10_000,
+    onSpawn: spawned => { pid = spawned; throw new Error("custody refused"); } });
+  expect(pid).toBeGreaterThan(0);
+  expect(counts("lab-rejected-tag")).toBe(1);
+  await running;
+  expect(counts("lab-rejected-tag")).toBe(0);
 });
 
 test("a thread that dies answers its passes: the gate fails (the loop retries) instead of waiting forever", async () => {

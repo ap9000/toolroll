@@ -151,7 +151,9 @@ async function observe(input: LeadFollowInput, grant: Grant, now: Date): Promise
       const seen = one.seen;
       // A commit since it was read: read it again (outside the lock) on the next round.
       let at = -1;
-      const written = writeObserved(store, one.revision, seen, value => noteFollowStatus(store, grant.id, value.assignment, now, value.action, value.override),
+      // Saved only while the grant still stands (read again inside the transaction): access revoked during the scan
+      // saves nothing it read under the old grant.
+      const written = writeObserved(store, one.revision, seen, value => { if (authorized(store, grant, input.repos()) !== null) noteFollowStatus(store, grant.id, value.assignment, now, value.action, value.override); },
         current => { at = current; return own.stands(one.revision, current); });
       if (written) own.wrote(store, at); else moved.push(one.externalId);
     }
