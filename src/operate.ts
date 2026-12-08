@@ -450,6 +450,8 @@ export type Write = (line: string) => void;
 export const EXIT = { ok: 0, failed: 1, usage: 2, refused: 3 } as const;
 
 export type OperateOptions = {
+  /** The running Node's SQLite version (tests); `up` and `watch` refuse an unpatched one before the database opens. */
+  nodeSqlite?: string;
   /** Native-shell proof key, passed in memory rather than command-line arguments. */
   desktopIdentity?: string;
   /** A desktop service directory is state, never an implicitly enrolled project. */
@@ -1335,6 +1337,15 @@ async function runOperateLocal(
   if (command === "plugin" && positional[0] === "validate") {
     if (positional.length !== 2) return fail(write, json, "plugin validate", "usage", "toolroll plugin validate <folder>", EXIT.usage);
     return validatePluginCommand(file, positional[1]!, write, json);
+  }
+
+  // `up` and `watch` start the engine, which shares the database with this Node: one whose SQLite has the WAL-reset
+  // bug is refused here, before the migrating open below can move the database to this release's schema without an
+  // updater's backup (engine-sqlite-floor.ts; a process entry already ran node-floor-entry.ts, this covers the rest).
+  const nodeSqlite = "nodeSqlite" in options ? options.nodeSqlite : process.versions.sqlite;
+  if ((command === "up" || command === "watch") && options.upRole === undefined && file !== ":memory:" && !isPatchedNodeSqlite(nodeSqlite)) {
+    const runtime = { path: process.execPath, version: process.versions.node, sqlite: nodeSqlite ?? "", arch: process.arch };
+    return fail(write, json, command, "refused", `${nodeFloorWords("This Toolroll", runtime, patchedNodesNearby(homedir()), node => `toolroll update --node ${node} --yes`)} Nothing was changed.`, EXIT.refused);
   }
 
   let store: Store;
@@ -8277,12 +8288,6 @@ async function upCommand(
   if (context.upRole !== undefined) return upRoleCommand(context, context.upRole);
   const demoFence = refuseDemo(context, "up");
   if (demoFence !== null) return demoFence;
-  // The engine shares the database with this service's Node processes: a Node whose SQLite has the WAL-reset bug never
-  // starts it (engine-sqlite-floor.ts). Said before anything starts, with the patched Nodes already here and the fix.
-  if (context.databaseFile !== ":memory:" && !isPatchedNodeSqlite(process.versions.sqlite)) {
-    const runtime = { path: process.execPath, version: process.versions.node, sqlite: process.versions.sqlite ?? "", arch: process.arch };
-    return fail(write, json, "up", "refused", nodeFloorWords("This Toolroll", runtime, patchedNodesNearby(homedir()), node => `toolroll update --node ${node} --yes (for the background service), or start Toolroll with that node`), EXIT.refused);
-  }
 
   // 1. Validation, before anything at all.
   const portGiven = text(flags, "port");

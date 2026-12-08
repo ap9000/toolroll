@@ -146,3 +146,55 @@ test("the CLI refuses at preview, validates --node, and offers the patched Node 
     expect(unitNode(readFileSync(f.unit, "utf8"))).toBe(NEW);
   } finally { f.close(); }
 });
+
+test("a Node installed under another name (node24) is found by what it runs, and a later --node replaces it", () => {
+  const named = serviceText("/rt/dist", "/opt/node24/bin/node24");
+  expect(unitNode(named)).toBe("/opt/node24/bin/node24");
+  const moved = pointUnitNode(named, NEW);
+  expect(unitNode(moved)).toBe(NEW);
+  expect(moved).not.toContain("/opt/node24/bin/node24<");
+});
+
+test("the next update moves the service onto the patched Node this release already ran itself again under", async () => {
+  const { f, system } = engineFixture();
+  try {
+    writeFileSync(join(f.stateDir, "service-node.json"), JSON.stringify({ version: 1, node: NEW }));
+    const done = await f.start(system);
+    expect(done.phase).toBe("complete");
+    expect(done.journal!.node).toBe(NEW);
+    expect(unitNode(readFileSync(f.unit, "utf8"))).toBe(NEW);
+  } finally { f.close(); }
+});
+
+test("a watch-only install takes --node too: its watch definitions move", async () => {
+  const { f, system } = engineFixture();
+  try {
+    const watch = join(f.root, "com.toolroll.watch.repo.plist");
+    writeFileSync(watch, readFileSync(f.unit, "utf8"));
+    writeFileSync(f.unit, "");
+    const watchOnly: UpdateSystem = { ...system, serviceUnit: () => null, watchUnits: () => [watch], serviceLoaded: async () => false,
+      attestations: async () => provenance({ version: "0.6.0" }) };
+    const lines: string[] = [];
+    const code = await runUpdateCommand(["--version", "0.6.0", "--node", NEW, "--yes"], line => lines.push(line),
+      { system: watchOnly, current: f.current, method: { kind: "npm" } as never, latest: async () => ({ version: "0.6.0" }), databaseFile: f.databaseFile });
+    expect({ code, text: lines.join("\n") }).toMatchObject({ code: 0 });
+    expect(unitNode(readFileSync(watch, "utf8"))).toBe(NEW);
+  } finally { f.close(); }
+});
+
+test("the rehearsal skips the engine's derived rows but not their shape", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { historySnapshot, changedHistory } = await import("./toolroll-update.js");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT); CREATE TABLE engine_dirty (seq INTEGER PRIMARY KEY, kind TEXT, key_id TEXT);");
+    db.exec("INSERT INTO engine_dirty (kind, key_id) VALUES ('task', '1')");
+    const before = historySnapshot(db as never);
+    db.exec("DELETE FROM engine_dirty; INSERT INTO engine_dirty (kind, key_id) VALUES ('gate', 'g'), ('gate', 'h')");
+    expect(changedHistory(db as never, before)).toEqual([]);
+    db.exec("ALTER TABLE engine_dirty DROP COLUMN key_id");
+    expect(changedHistory(db as never, before)).toEqual(["engine_dirty"]);
+    db.exec("DROP TABLE engine_dirty");
+    expect(changedHistory(db as never, before)).toEqual(["engine_dirty"]);
+  } finally { db.close(); }
+});
