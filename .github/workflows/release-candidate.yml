@@ -218,7 +218,9 @@ jobs:
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: actions/download-artifact@v4
         with:
-          name: engine-22-linux-x64-a${{ github.run_attempt }}
+          # Any attempt's engine for this commit: a rerun of only the failed jobs keeps the first attempt's.
+          pattern: engine-22-linux-x64-a*
+          merge-multiple: true
           path: dist/engine
       - name: Make engine binary executable
         shell: bash
@@ -350,7 +352,9 @@ jobs:
           cache: npm
       - uses: actions/download-artifact@v4
         with:
-          name: engine-22-darwin-arm64-a${{ github.run_attempt }}
+          # Any attempt's engine for this commit: a rerun of only the failed jobs keeps the first attempt's.
+          pattern: engine-22-darwin-arm64-a*
+          merge-multiple: true
           path: dist/engine
       - name: Make engine binary executable
         shell: bash
