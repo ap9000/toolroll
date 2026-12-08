@@ -184,14 +184,19 @@ async function reserveCheckout(path: string, cannotWrite?: (why: string) => void
       // itself, never as "in use", so it is counted as the persistent failure it is (launch-failures.ts).
       cannotWrite?.(error instanceof Error ? error.message : String(error));
       return null;
+    } finally {
+      if (!held) {
+        try { rmSync(temp, { force: true }); } catch { /* best-effort cleanup: never mask publish error */ }
+      }
     }
-    finally { rmSync(temp, { force: true }); }
   } finally { unlock(); }
   if (!held) return null;
   return async () => {
     let unlockRelease: () => void;
     try { unlockRelease = await lockCheckout(realpathSync(homedir()), key, RESERVATION_RELEASE_LOCK_MS); } catch { return; }
-    try { if (reservation(path)?.token === note.token) rmSync(file, { force: true }); } finally { unlockRelease(); }
+    try { if (reservation(path)?.token === note.token) rmSync(file, { force: true }); }
+    catch { /* best-effort cleanup: never mask the lease outcome */ }
+    finally { unlockRelease(); }
   };
 }
 
@@ -450,15 +455,24 @@ export class WorktreePool {
     if (!safePoolPath(this.options.root, target)) return { ok: false, reason: "git", message: "The checkout pool contains a symlink or an unreadable folder." };
     if (busy.has(target)) return { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` };
     busy.set(target, "leasing");
-    let unwritable: string | null = null;
-    const release = await reserveCheckout(target, why => { unwritable = why; });
-    if (release === null) {
-      busy.delete(target);
-      return unwritable === null
-        ? { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` }
-        : { ok: false, reason: "reservation", message: `${target} could not be reserved: ${unwritable}` };
+    let release: (() => Promise<void>) | null = null;
+    try {
+      let unwritable: string | null = null;
+      try {
+        release = await reserveCheckout(target, why => { unwritable = why; });
+      } catch (error) {
+        const why = unwritable ?? (error instanceof Error ? error.message : String(error));
+        return { ok: false, reason: "reservation", message: `${target} could not be reserved: ${why}` };
+      }
+      if (release === null) {
+        return unwritable === null
+          ? { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` }
+          : { ok: false, reason: "reservation", message: `${target} could not be reserved: ${unwritable}` };
+      }
+      return await this.leaseNow(request);
+    } finally {
+      try { if (release !== null) await release(); } finally { busy.delete(target); }
     }
-    try { return await this.leaseNow(request); } finally { await release(); busy.delete(target); }
   }
 
   private async leaseNow(request: LeaseRequest): Promise<LeaseResult> {
