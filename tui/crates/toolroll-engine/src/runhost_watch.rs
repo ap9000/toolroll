@@ -353,20 +353,7 @@ impl PrivateDir {
             unsafe { libc::close(sfd) };
             return Err(err);
         }
-        let mut names = Vec::new();
-        loop {
-            let e = unsafe { libc::readdir(dirp) };
-            if e.is_null() {
-                break;
-            }
-            if let Ok(s) = unsafe { CStr::from_ptr((*e).d_name.as_ptr()) }.to_str() {
-                if s != "." && s != ".." {
-                    names.push(s.to_string());
-                }
-            }
-        }
-        unsafe { libc::closedir(dirp) };
-        Ok(names)
+        read_dir_names_from_dirp(dirp)
     }
 
     pub fn read_events(
@@ -408,25 +395,46 @@ impl PrivateDir {
             if n == 0 || !line.ends_with(b"\n") {
                 break;
             }
-            pos += n as u64;
             let text = String::from_utf8_lossy(&line);
-            let Ok(v) = serde_json::from_str::<Value>(text.trim()) else {
-                continue;
+            let trimmed = text.trim();
+            let v: Value = serde_json::from_str(trimmed).map_err(|e| {
+                StorageError::Invalid(format!("malformed JSON line in {name}: {e}"))
+            })?;
+            let Some(o) = v.as_object() else {
+                return Err(StorageError::Invalid(format!(
+                    "non-object event line in {name}"
+                )));
             };
-            let Some(o) = v.as_object() else { continue };
             if o.get("v").and_then(Value::as_u64) != Some(u64::from(RUN_HOST_PROTOCOL_VERSION)) {
+                return Err(StorageError::Invalid(format!(
+                    "unsupported or missing event version in {name}"
+                )));
+            }
+            let Some(seq) = o.get("seq").and_then(Value::as_u64).filter(|&s| s >= 1) else {
+                return Err(StorageError::Invalid(format!(
+                    "missing or invalid event sequence in {name}"
+                )));
+            };
+            let Some(kind) = o
+                .get("kind")
+                .and_then(Value::as_str)
+                .filter(|k| !k.is_empty())
+            else {
+                return Err(StorageError::Invalid(format!(
+                    "missing or invalid event kind in {name}"
+                )));
+            };
+            if seq <= after_seq || seq <= last_seq {
+                pos += n as u64;
                 continue;
             }
-            let Some(seq) = o
-                .get("seq")
-                .and_then(Value::as_u64)
-                .filter(|&s| s > after_seq && s > last_seq)
-            else {
-                continue;
-            };
-            let Some(kind) = o.get("kind").and_then(Value::as_str) else {
-                continue;
-            };
+            let expected = last_seq.saturating_add(1);
+            if seq != expected {
+                return Err(StorageError::Invalid(format!(
+                    "event sequence gap in {name}: expected {expected}, got {seq}"
+                )));
+            }
+            pos += n as u64;
             let at = o
                 .get("at")
                 .and_then(Value::as_str)
@@ -446,6 +454,45 @@ impl PrivateDir {
             last_seq,
         })
     }
+}
+
+#[cfg(target_vendor = "apple")]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    libc::__error()
+}
+
+#[cfg(not(target_vendor = "apple"))]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    libc::__errno_location()
+}
+
+fn read_dir_names_from_dirp(dirp: *mut libc::DIR) -> Result<Vec<String>, StorageError> {
+    let mut names = Vec::new();
+    let mut read_err: Option<i32> = None;
+    loop {
+        unsafe { *errno_ptr() = 0 };
+        let e = unsafe { libc::readdir(dirp) };
+        if e.is_null() {
+            let err = unsafe { *errno_ptr() };
+            if err != 0 {
+                read_err = Some(err);
+            }
+            break;
+        }
+        if let Ok(s) = unsafe { CStr::from_ptr((*e).d_name.as_ptr()) }.to_str() {
+            if s != "." && s != ".." {
+                names.push(s.to_string());
+            }
+        }
+    }
+    unsafe { libc::closedir(dirp) };
+    if let Some(err) = read_err {
+        return Err(StorageError::Io(format!(
+            "readdir .: {}",
+            std::io::Error::from_raw_os_error(err)
+        )));
+    }
+    Ok(names)
 }
 
 // ---- Run-Host Types, Binding, Inspection & Revalidated Stop ----------------
@@ -683,12 +730,25 @@ fn verify_bound_spec(
     }
     let raw: Value = serde_json::from_slice(&bytes)
         .map_err(|_| (false, "spec.json is not valid JSON".to_string()))?;
-    if raw.get("v").and_then(Value::as_u64) != Some(u64::from(RUN_HOST_PROTOCOL_VERSION)) {
-        let got = raw
-            .get("v")
-            .map(Value::to_string)
-            .unwrap_or_else(|| "missing".to_string());
-        return Err((true, format!("Unsupported run-host protocol version {got}; runtime speaks v{RUN_HOST_PROTOCOL_VERSION}.")));
+    let Some(spec_obj) = raw.as_object() else {
+        return Err((false, "spec.json is not a JSON object".to_string()));
+    };
+    match spec_obj.get("v") {
+        Some(v) if v.as_u64() == Some(u64::from(RUN_HOST_PROTOCOL_VERSION)) => {}
+        Some(v) if v.as_u64().is_some_and(|n| n > 0) => {
+            return Err((
+                true,
+                format!(
+                    "Unsupported run-host protocol version {v}; runtime speaks v{RUN_HOST_PROTOCOL_VERSION}."
+                ),
+            ));
+        }
+        _ => {
+            return Err((
+                false,
+                "spec.json is missing or has invalid protocol version".to_string(),
+            ));
+        }
     }
     let spec: RunHostSpec = serde_json::from_value(raw)
         .map_err(|e| (false, format!("spec.json schema invalid: {e}")))?;
@@ -931,29 +991,38 @@ fn inspect_private_run_host_in_json(
         }
     };
     let spec_digest = sha256_hex(&spec_bytes);
+    // Always verify spec digest BEFORE parsing/checking protocol version (for both durable
+    // bindings and legacy pointers) so a damaged/modified spec.json never becomes unsupported-version.
+    if spec_digest != effective_binding.spec_digest || spec_digest != record.spec_digest {
+        let label = if binding.is_some() {
+            "spec.json digest does not match durable launch"
+        } else {
+            "Run-host spec digest does not match the recorded launch"
+        };
+        return serde_json::json!({ "status": "storage-error", "reason": format!("{label}{pid_note}") });
+    }
     let raw_spec: Value = match serde_json::from_slice(&spec_bytes) {
         Ok(v) => v,
         Err(_) => {
             return serde_json::json!({ "status": "storage-error", "reason": format!("spec.json is not valid JSON{pid_note}") })
         }
     };
-    // When bound to a durable launch, check digest BEFORE protocol version (Codex round-3 HIGH 1).
-    if binding.is_some() && spec_digest != effective_binding.spec_digest {
-        return serde_json::json!({ "status": "storage-error", "reason": format!("spec.json digest does not match durable launch{pid_note}") });
-    }
-    if raw_spec.get("v").and_then(Value::as_u64) != Some(u64::from(RUN_HOST_PROTOCOL_VERSION)) {
-        let got = raw_spec
-            .get("v")
-            .map(Value::to_string)
-            .unwrap_or_else(|| "missing".to_string());
-        return serde_json::json!({
-            "status": "unsupported-version",
-            "record": raw_record,
-            "message": format!("Unsupported run-host protocol version {got}; this runtime speaks v{RUN_HOST_PROTOCOL_VERSION}."),
-        });
-    }
-    if spec_digest != record.spec_digest {
-        return serde_json::json!({ "status": "storage-error", "reason": format!("Run-host spec digest does not match the recorded launch{pid_note}") });
+    let Some(spec_obj) = raw_spec.as_object() else {
+        return serde_json::json!({ "status": "storage-error", "reason": format!("spec.json is not a JSON object{pid_note}") });
+    };
+    match spec_obj.get("v") {
+        Some(v) if v.as_u64() == Some(u64::from(RUN_HOST_PROTOCOL_VERSION)) => {}
+        Some(v) if v.as_u64().is_some_and(|n| n > 0) => {
+            return serde_json::json!({
+                "status": "unsupported-version",
+                "record": raw_record,
+                "hostGone": matches!(liveness, ProcessLiveness::ProvenGone { .. }),
+                "message": format!("Unsupported run-host protocol version {v}; this runtime speaks v{RUN_HOST_PROTOCOL_VERSION}."),
+            });
+        }
+        _ => {
+            return serde_json::json!({ "status": "storage-error", "reason": format!("spec.json is missing or has invalid protocol version{pid_note}") });
+        }
     }
     if let Err((_, msg)) = verify_bound_spec(&host_dir, &record, &effective_binding) {
         return serde_json::json!({ "status": "storage-error", "reason": format!("{msg}{pid_note}") });
@@ -3092,6 +3161,127 @@ mod tests {
             state_dir.join(RUN_HOSTS_DIR),
             std::fs::Permissions::from_mode(0o700),
         );
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn offline_inspect_legacy_pointer_checks_digest_and_valid_version_before_unsupported_version() {
+        let state_dir = scratch_private_dir("s2wire-r2-r1-1");
+        let probe = FakeProbe::new(Some(BOOT_A));
+        let started = format!("darwin:{BOOT_A}:1796719000:111111");
+        probe.set_alive(4711, IdentityProvider::DarwinLibproc, &started);
+        let (host, _binding) = setup_valid_host(&state_dir, 81, 4711, &started, 1);
+
+        // Legacy pointer (no DB binding): valid JSON missing `v` (mismatched digest) must return
+        // storage-error, NEVER unsupported-version.
+        host.write_atomic("spec.json", b"{}").unwrap();
+        let empty_obj = inspect_private_run_host_json(&state_dir, 81, None, &probe);
+        assert_eq!(empty_obj["status"], "storage-error");
+
+        // Legacy pointer: valid JSON with v:99 but mismatched digest must also return storage-error.
+        host.write_atomic("spec.json", br#"{"v":99}"#).unwrap();
+        let wrong_digest_v99 = inspect_private_run_host_json(&state_dir, 81, None, &probe);
+        assert_eq!(wrong_digest_v99["status"], "storage-error");
+
+        // Even with a matching pointer digest, JSON missing `v` is damaged (storage-error), not unsupported-version.
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let host_dir_str = host.path().to_string_lossy().to_string();
+        let spec_path_str = host.path().join("spec.json").to_string_lossy().to_string();
+        let write_ptr_for = |spec_bytes: &[u8]| {
+            host.write_atomic("spec.json", spec_bytes).unwrap();
+            let digest = sha256_hex(spec_bytes);
+            let ptr = serde_json::json!({
+                "v": 1, "runId": 81, "hostDir": host_dir_str, "specPath": spec_path_str,
+                "specDigest": digest, "runtimeDist": "/tmp/dist", "pid": 4711, "started": started,
+            });
+            root.write_atomic("run-81.json", &serde_json::to_vec(&ptr).unwrap())
+                .unwrap();
+        };
+        write_ptr_for(b"{}");
+        let missing_v_matching_digest = inspect_private_run_host_json(&state_dir, 81, None, &probe);
+        assert_eq!(missing_v_matching_digest["status"], "storage-error");
+
+        // Genuine future protocol version (v: 99) with matching digest returns unsupported-version
+        // and accurately reports hostGone=false while live, hostGone=true once gone.
+        write_ptr_for(br#"{"v":99}"#);
+        let live_v99 = inspect_private_run_host_json(&state_dir, 81, None, &probe);
+        assert_eq!(live_v99["status"], "unsupported-version");
+        assert_eq!(live_v99["hostGone"], false);
+
+        probe.remove(4711);
+        let gone_v99 = inspect_private_run_host_json(&state_dir, 81, None, &probe);
+        assert_eq!(gone_v99["status"], "unsupported-version");
+        assert_eq!(gone_v99["hostGone"], true);
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn read_events_rejects_malformed_line_and_interior_sequence_gap() {
+        let state_dir = scratch_private_dir("s2wire-r2-r1-6");
+        let root_path = state_dir.join(RUN_HOSTS_DIR);
+        mkdir_700(&root_path);
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let l1 = r#"{"v":1,"seq":1,"at":"2026-12-08T00:00:01.000Z","kind":"host-started"}"#;
+        let l3 = r#"{"v":1,"seq":3,"at":"2026-12-08T00:00:03.000Z","kind":"descendant","pid":7002,"group":false}"#;
+
+        // Malformed line 2 between seq 1 and seq 3 must fail closed, never skip line 2 and emit [1, 3].
+        root.write_atomic(
+            "events.jsonl",
+            format!("{l1}\n{{corrupt\n{l3}\n").as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(
+            root.read_events("events.jsonl", 0, 0),
+            Err(StorageError::Invalid(_))
+        ));
+
+        // Direct interior sequence gap [1, 3] (missing seq 2) must also fail closed.
+        root.write_atomic("events.jsonl", format!("{l1}\n{l3}\n").as_bytes())
+            .unwrap();
+        assert!(matches!(
+            root.read_events("events.jsonl", 0, 0),
+            Err(StorageError::Invalid(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn list_names_fails_closed_when_readdir_sets_errno() {
+        let state_dir = scratch_private_dir("s2wire-r2-r1-8");
+        let root_path = state_dir.join(RUN_HOSTS_DIR);
+        mkdir_700(&root_path);
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        // Create enough entries to exceed one getdirentries buffer so readdir must refill from dfd.
+        for i in 0..600 {
+            let p = root_path.join(format!(
+                "entry-{i:04}-padding-filename-for-dirent-buffer.json"
+            ));
+            std::fs::File::create(&p).unwrap();
+        }
+
+        let sfd = unsafe {
+            libc::openat(
+                root.fd,
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        assert!(sfd >= 0);
+        let dirp = unsafe { libc::fdopendir(sfd) };
+        assert!(!dirp.is_null());
+        // Closing the underlying fd causes readdir(dirp)'s buffer refill to fail with EBADF and return NULL.
+        let dfd = unsafe { libc::dirfd(dirp) };
+        assert!(dfd >= 0);
+        assert_eq!(unsafe { libc::close(dfd) }, 0);
+
+        let res = read_dir_names_from_dirp(dirp);
+        assert!(
+            matches!(res, Err(StorageError::Io(_))),
+            "expected StorageError::Io on readdir EBADF, got {res:?}"
+        );
+
         let _ = std::fs::remove_dir_all(&state_dir);
     }
 }

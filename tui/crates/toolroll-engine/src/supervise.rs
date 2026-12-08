@@ -41,6 +41,9 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
 pub const DEFAULT_SAFETY_LIVENESS_INTERVAL: Duration = Duration::from_secs(2);
 pub const DEFAULT_ABSENCE_GRACE: Duration = Duration::from_secs(30);
 pub const DEFAULT_STORAGE_ERROR_WINDOW: Duration = Duration::from_secs(30);
+pub const DEFAULT_EVENT_GAP_GRACE: Duration = Duration::from_secs(2);
+
+static NEXT_ENGINE_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Engine-owned live direct-child registry per run; `None` in `SupervisorConfig` fails closed.
 #[derive(Debug, Default)]
@@ -86,6 +89,7 @@ pub struct SupervisorConfig {
     pub safety_liveness_interval: Duration,
     pub absence_grace: Duration,
     pub storage_error_window: Duration,
+    pub event_gap_grace: Duration,
     pub owned_subprocesses: Option<Arc<OwnedSubprocessRegistry>>,
 }
 
@@ -97,6 +101,7 @@ impl SupervisorConfig {
             safety_liveness_interval: DEFAULT_SAFETY_LIVENESS_INTERVAL,
             absence_grace: DEFAULT_ABSENCE_GRACE,
             storage_error_window: DEFAULT_STORAGE_ERROR_WINDOW,
+            event_gap_grace: DEFAULT_EVENT_GAP_GRACE,
             owned_subprocesses: None,
         }
     }
@@ -151,6 +156,16 @@ impl From<&RunHostExitRecord> for ExitSummary {
     }
 }
 
+/// Explicit unrecoverable event-sequence gap recorded when terminal closeout commits past grace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventGap {
+    pub committed_seq: u64,
+    pub exit_last_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackedRunSummary {
@@ -160,6 +175,8 @@ pub struct TrackedRunSummary {
     pub role: String,
     pub provider: String,
     pub pid: u32,
+    pub started: String,
+    pub spec_digest: String,
     pub last_seq: u64,
     #[serde(default)]
     pub applied_seq: u64,
@@ -167,6 +184,8 @@ pub struct TrackedRunSummary {
     pub stop_requested: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit: Option<ExitSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_gap: Option<EventGap>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -268,6 +287,8 @@ struct PersistedCursor {
     applied_seq: u64,
     engine_event_seq: Option<i64>,
     terminal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event_gap: Option<EventGap>,
 }
 
 pub fn launch_cursor_key_from_binding(run_id: i64, b: &LaunchBinding) -> String {
@@ -352,6 +373,17 @@ pub fn filter_role_event(role: Role, seq: i64, kind: &str, payload: &Value) -> O
                 }),
             );
         }
+        if let Some(gap) = payload.get("eventGap") {
+            if let (Some(c), Some(e)) = (
+                gap.get("committedSeq").and_then(Value::as_u64),
+                gap.get("exitLastSeq").and_then(Value::as_u64),
+            ) {
+                out.insert(
+                    "eventGap".to_string(),
+                    json!({ "committedSeq": c, "exitLastSeq": e }),
+                );
+            }
+        }
     }
     Some(RoleEvent {
         event: kind.to_string(),
@@ -369,6 +401,7 @@ pub struct SupervisionEvent {
 }
 
 struct SharedCtx {
+    instance_id: String,
     config: SupervisorConfig,
     db: Arc<EngineDb>,
     metrics: Arc<EngineMetrics>,
@@ -497,6 +530,7 @@ struct TrackedRun {
     host_dir_name: String,
     launch_key: String,
     byte_offset: u64,
+    gap_first_seen: Option<Instant>,
     summary: TrackedRunSummary,
     dir_watch: Option<WatchedPath>,
     events_watch: Option<WatchedPath>,
@@ -517,11 +551,14 @@ impl TrackedRun {
             role: record.role.clone(),
             provider: record.provider.clone(),
             pid: record.pid,
+            started: record.started.clone(),
+            spec_digest: record.spec_digest.clone(),
             last_seq,
             applied_seq: 0,
             status: SupervisedStatus::Alive,
             stop_requested: false,
             exit: None,
+            event_gap: None,
             detail: None,
         };
         Self {
@@ -529,6 +566,7 @@ impl TrackedRun {
             host_dir_name,
             launch_key,
             byte_offset: 0,
+            gap_first_seen: None,
             summary,
             dir_watch: None,
             events_watch: None,
@@ -572,7 +610,7 @@ impl TrackedRun {
 }
 
 enum SupervisorCmd {
-    Reconcile(oneshot::Sender<Vec<TrackedRunSummary>>),
+    Reconcile(oneshot::Sender<Result<Vec<TrackedRunSummary>, String>>),
     Handoff(oneshot::Sender<Vec<i64>>),
 }
 
@@ -665,13 +703,21 @@ impl SupervisionHandle {
     /// cross-engine wake notifications, and on periodic durable-state checks so commits by
     /// another engine process are always observed from SQLite.
     pub fn subscribe_role_events(&self, role: Role, after_seq: i64) -> mpsc::Receiver<RoleEvent> {
-        let (mut rx, mut stop, db, replay_notify, replay_gen) = (
+        let (mut rx, mut stop, db, replay_notify, replay_gen, instance_id) = (
             self.ctx.event_tx.subscribe(),
             self.stop_tx.subscribe(),
             self.ctx.db.clone(),
             self.ctx.replay_notify.clone(),
             self.ctx.replay_gen.clone(),
+            self.ctx.instance_id.clone(),
         );
+        let should_forward = move |rev: &RoleEvent| -> bool {
+            if role == Role::Executor && rev.event == "run_host.handed_off" {
+                return rev.payload.get("engineInstance").and_then(Value::as_str)
+                    == Some(instance_id.as_str());
+            }
+            true
+        };
         let durable_interval = self
             .ctx
             .config
@@ -698,7 +744,8 @@ impl SupervisionHandle {
                                 if seq <= cursor {
                                     continue;
                                 }
-                                if !send_or_stop(&tx, &mut stop, rev).await {
+                                if should_forward(&rev) && !send_or_stop(&tx, &mut stop, rev).await
+                                {
                                     return;
                                 }
                                 cursor = seq;
@@ -740,7 +787,7 @@ impl SupervisionHandle {
                                 continue;
                             }
                             if let Some(rev) = filter_role_event(role, e.seq, &e.kind, &e.payload) {
-                                if !send_or_stop(&tx, &mut stop, rev).await { break; }
+                                if should_forward(&rev) && !send_or_stop(&tx, &mut stop, rev).await { break; }
                             }
                             cursor = e.seq;
                         }
@@ -787,7 +834,7 @@ impl SupervisionHandle {
     }
 
     pub async fn reconcile(&self) -> Result<Vec<TrackedRunSummary>, String> {
-        self.send_cmd(SupervisorCmd::Reconcile).await
+        self.send_cmd(SupervisorCmd::Reconcile).await?
     }
 
     pub async fn handoff(&self) -> Result<Vec<i64>, String> {
@@ -893,85 +940,88 @@ impl SupervisionHandle {
         after_seq: u64,
     ) -> Result<(Vec<Value>, Option<TrackedRunSummary>, u64, u64), String> {
         let local_summary = self.get_run_summary(run_id);
-        let (events, durable_term, durable_host_seq, durable_applied_seq, max_ev_seq) = self
-            .ctx
-            .db
-            .read(Duration::from_secs(5), false, move |conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT seq, kind, payload_json FROM engine_event
-                         WHERE run_id = ?1
-                           AND kind IN (
-                             'run_host.event','run_host.exited','run_host.crashed',
-                             'run_host.unsupported_version','run_host.handed_off'
-                           )
-                         ORDER BY seq ASC",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let rows = stmt
-                    .query_map([run_id], |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                        ))
-                    })
-                    .map_err(|e| e.to_string())?;
-                let mut out = Vec::new();
-                let mut max_ev_seq = 0u64;
-                let mut durable_term: Option<(String, Value)> = None;
-                for row in rows {
-                    let (eng_seq, kind, raw) = row.map_err(|e| e.to_string())?;
-                    let Ok(mut payload) = serde_json::from_str::<Value>(&raw) else {
-                        continue;
-                    };
-                    if kind == "run_host.event" {
-                        let host_seq = payload.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                        max_ev_seq = max_ev_seq.max(host_seq);
-                        if host_seq <= after_seq {
+        let (events, durable_term, durable_host_seq, durable_applied_seq, durable_gap, max_ev_seq) =
+            self.ctx
+                .db
+                .read(Duration::from_secs(5), false, move |conn| {
+                    // Only true run-terminal events are merged from SQLite. `run_host.handed_off`
+                    // is an engine-instance transition (never run-terminal), so a replacement
+                    // engine's adoption must never be overwritten by an earlier engine's handoff.
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT seq, kind, payload_json FROM engine_event
+                             WHERE run_id = ?1
+                               AND kind IN (
+                                 'run_host.event','run_host.exited','run_host.crashed',
+                                 'run_host.unsupported_version'
+                               )
+                             ORDER BY seq ASC",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let rows = stmt
+                        .query_map([run_id], |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        })
+                        .map_err(|e| e.to_string())?;
+                    let mut out = Vec::new();
+                    let mut max_ev_seq = 0u64;
+                    let mut durable_term: Option<(String, Value)> = None;
+                    for row in rows {
+                        let (eng_seq, kind, raw) = row.map_err(|e| e.to_string())?;
+                        let Ok(mut payload) = serde_json::from_str::<Value>(&raw) else {
                             continue;
+                        };
+                        if kind == "run_host.event" {
+                            let host_seq = payload.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                            max_ev_seq = max_ev_seq.max(host_seq);
+                            if host_seq <= after_seq {
+                                continue;
+                            }
+                            if let Some(obj) = payload.as_object_mut() {
+                                obj.entry("engineEventSeq")
+                                    .or_insert_with(|| json!(eng_seq));
+                            }
+                            out.push(payload);
+                        } else {
+                            if let Some(ls) = payload.get("lastSeq").and_then(Value::as_u64) {
+                                max_ev_seq = max_ev_seq.max(ls);
+                            }
+                            durable_term = Some((kind, payload));
                         }
-                        if let Some(obj) = payload.as_object_mut() {
-                            obj.entry("engineEventSeq")
-                                .or_insert_with(|| json!(eng_seq));
-                        }
-                        out.push(payload);
-                    } else {
-                        if let Some(ls) = payload.get("lastSeq").and_then(Value::as_u64) {
-                            max_ev_seq = max_ev_seq.max(ls);
-                        }
-                        durable_term = Some((kind, payload));
                     }
-                }
-                let cursor = match read_cursor_json::<DurableLaunchRecord>(
-                    conn,
-                    &format!("run_launch:{run_id}"),
-                )?
-                .and_then(|r| r.require_binding().ok())
-                {
-                    Some(b) => read_cursor_json::<PersistedCursor>(
+                    let cursor = match read_cursor_json::<DurableLaunchRecord>(
                         conn,
-                        &launch_cursor_key_from_binding(run_id, &b),
-                    )?,
-                    None => {
-                        let raw_cur: Option<String> = conn
-                            .query_row(
-                                "SELECT value FROM housekeeping_cursor WHERE key GLOB ?1 ORDER BY updated_at DESC LIMIT 1",
-                                [format!("run_host_cursor:{run_id}:*")],
-                                |r| r.get(0),
-                            )
-                            .optional()
-                            .map_err(|e| e.to_string())?;
-                        raw_cur
-                            .and_then(|s| serde_json::from_str::<PersistedCursor>(&s).ok())
-                    }
-                };
-                let (d_host, d_applied) = cursor
-                    .map(|c| (c.host_seq, c.applied_seq))
-                    .unwrap_or((0, 0));
-                Ok((out, durable_term, d_host, d_applied, max_ev_seq))
-            })
-            .await?;
+                        &format!("run_launch:{run_id}"),
+                    )?
+                    .and_then(|r| r.require_binding().ok())
+                    {
+                        Some(b) => read_cursor_json::<PersistedCursor>(
+                            conn,
+                            &launch_cursor_key_from_binding(run_id, &b),
+                        )?,
+                        None => {
+                            let raw_cur: Option<String> = conn
+                                .query_row(
+                                    "SELECT value FROM housekeeping_cursor WHERE key GLOB ?1 ORDER BY updated_at DESC LIMIT 1",
+                                    [format!("run_host_cursor:{run_id}:*")],
+                                    |r| r.get(0),
+                                )
+                                .optional()
+                                .map_err(|e| e.to_string())?;
+                            raw_cur
+                                .and_then(|s| serde_json::from_str::<PersistedCursor>(&s).ok())
+                        }
+                    };
+                    let (d_host, d_applied, d_gap) = cursor
+                        .map(|c| (c.host_seq, c.applied_seq, c.event_gap))
+                        .unwrap_or((0, 0, None));
+                    Ok((out, durable_term, d_host, d_applied, d_gap, max_ev_seq))
+                })
+                .await?;
 
         let ingested_seq = durable_host_seq
             .max(max_ev_seq)
@@ -980,9 +1030,13 @@ impl SupervisionHandle {
             durable_applied_seq.max(local_summary.as_ref().map(|s| s.applied_seq).unwrap_or(0));
         let mut summary = local_summary;
         if let Some((term_kind, term_payload)) = durable_term {
+            let payload_gap: Option<EventGap> = term_payload
+                .get("eventGap")
+                .and_then(|v| serde_json::from_value::<EventGap>(v.clone()).ok());
+            let effective_gap = payload_gap.or_else(|| durable_gap.clone());
             let needs_terminal = summary.as_ref().is_none_or(|s| !s.status.is_terminal());
             if needs_terminal {
-                let (status, exit, detail) = match term_kind.as_str() {
+                let (status, exit, event_gap, detail) = match term_kind.as_str() {
                     "run_host.exited" => {
                         let ex = term_payload.get("exit").map(|e| ExitSummary {
                             code: e.get("code").and_then(Value::as_i64).unwrap_or(0) as i32,
@@ -1004,29 +1058,31 @@ impl SupervisionHandle {
                                 .to_string(),
                             has_error: e.get("error").is_some_and(|v| !v.is_null()),
                         });
-                        (SupervisedStatus::Exited, ex, None)
+                        (SupervisedStatus::Exited, ex, effective_gap, None)
                     }
                     "run_host.crashed" => (
                         SupervisedStatus::Crashed,
+                        None,
                         None,
                         term_payload
                             .get("reason")
                             .and_then(Value::as_str)
                             .map(str::to_string),
                     ),
-                    "run_host.unsupported_version" => (
+                    _ => (
                         SupervisedStatus::UnsupportedVersion,
+                        None,
                         None,
                         term_payload
                             .get("message")
                             .and_then(Value::as_str)
                             .map(str::to_string),
                     ),
-                    _ => (SupervisedStatus::HandedOff, None, None),
                 };
                 if let Some(ref mut s) = summary {
                     s.status = status;
                     s.exit = exit;
+                    s.event_gap = event_gap;
                     s.detail = detail;
                     s.last_seq = s.last_seq.max(ingested_seq);
                     s.applied_seq = s.applied_seq.max(applied_seq);
@@ -1045,19 +1101,29 @@ impl SupervisionHandle {
                         role: String::new(),
                         provider: String::new(),
                         pid: term_payload.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32,
+                        started: String::new(),
+                        spec_digest: String::new(),
                         last_seq: ingested_seq,
                         applied_seq,
                         status,
                         stop_requested: false,
                         exit,
+                        event_gap,
                         detail,
                     });
+                }
+            } else if let Some(ref mut s) = summary {
+                if s.event_gap.is_none() && effective_gap.is_some() {
+                    s.event_gap = effective_gap;
                 }
             }
         }
         if let Some(ref mut s) = summary {
             s.last_seq = s.last_seq.max(ingested_seq);
             s.applied_seq = s.applied_seq.max(applied_seq);
+            if s.event_gap.is_none() && durable_gap.is_some() {
+                s.event_gap = durable_gap;
+            }
         }
         Ok((events, summary, applied_seq, ingested_seq))
     }
@@ -1084,6 +1150,7 @@ impl SupervisionHandle {
                         applied_seq: 0,
                         engine_event_seq: None,
                         terminal: false,
+                        event_gap: None,
                     });
                 cur.applied_seq = cur.applied_seq.max(seq);
                 upsert_cursor_json(txn, &key, &cur, &now)?;
@@ -1644,7 +1711,13 @@ impl RunHostSupervisor {
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
         let (event_tx, _) = broadcast::channel(broadcast_cap);
         let (stop_tx, stop_rx) = watch::channel(false);
+        let instance_id = format!(
+            "{}:{}",
+            std::process::id(),
+            NEXT_ENGINE_INSTANCE_ID.fetch_add(1, Ordering::Relaxed)
+        );
         let ctx = Arc::new(SharedCtx {
+            instance_id,
             config,
             db,
             metrics,
@@ -1693,11 +1766,13 @@ impl RunHostSupervisor {
                 Some(dirty) = watch_rx.recv() => { self.handle_dirty(dirty).await; }
                 Some(cmd) = cmd_rx.recv() => match cmd {
                     SupervisorCmd::Reconcile(reply) => {
-                        if !self.handed_off {
+                        if self.handed_off {
+                            let _ = reply.send(Err("supervisor has handed off".to_string()));
+                        } else {
                             self.rearm_watches(false);
                             self.reconcile_run_hosts(None).await;
+                            let _ = reply.send(Ok(self.ctx.list_runs()));
                         }
-                        let _ = reply.send(self.ctx.list_runs());
                     }
                     SupervisorCmd::Handoff(reply) => { let _ = reply.send(self.handoff_inner().await); }
                 },
@@ -1826,10 +1901,32 @@ impl RunHostSupervisor {
                 return;
             }
         };
-        let mut ids: BTreeSet<i64> = scan_run_host_ids(&root_dir)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        let mut ids: BTreeSet<i64> = match scan_run_host_ids(&root_dir) {
+            Ok(found) => found.into_iter().collect(),
+            Err(err) => {
+                let reason = format!("scan run-hosts: {err}");
+                let now = Instant::now();
+                if self.storage_errors.should_emit(
+                    None,
+                    &reason,
+                    now,
+                    self.ctx.config.storage_error_window,
+                ) && self
+                    .ctx
+                    .emit_event(
+                        "run_host.storage_error",
+                        None,
+                        None,
+                        json!({ "reason": reason }),
+                    )
+                    .await
+                    .is_ok()
+                {
+                    self.storage_errors.record_emitted(None, reason, now);
+                }
+                BTreeSet::new()
+            }
+        };
         ids.extend(
             self.runs
                 .iter()
@@ -1990,9 +2087,12 @@ impl RunHostSupervisor {
             self.runs.insert(run_id, t);
         }
         let read_res = {
-            let Some(t) = self.runs.get(&run_id) else {
+            let Some(t) = self.runs.get_mut(&run_id) else {
                 return;
             };
+            if t.summary.status == SupervisedStatus::StorageError {
+                t.byte_offset = 0;
+            }
             let res = root_dir
                 .open_subdir(&t.host_dir_name)
                 .and_then(|d| d.read_events("events.jsonl", t.summary.last_seq, t.byte_offset));
@@ -2046,7 +2146,7 @@ impl RunHostSupervisor {
         record: &RunHostRecord,
         launch_key: &str,
         events: Vec<RunHostEventLine>,
-        terminal: Option<(&str, Value)>,
+        terminal: Option<(&str, Value, Option<EventGap>)>,
     ) -> Result<(u64, Vec<SupervisionEvent>), String> {
         let now = now_iso_utc();
         let prepared: Vec<(u64, Value)> = events
@@ -2064,7 +2164,7 @@ impl RunHostSupervisor {
         let (key, rec, term) = (
             launch_key.to_string(),
             record.clone(),
-            terminal.map(|(k, v)| (k.to_string(), v)),
+            terminal.map(|(k, v, g)| (k.to_string(), v, g)),
         );
 
         self.ctx
@@ -2074,17 +2174,20 @@ impl RunHostSupervisor {
                 let was_term = existing.as_ref().is_some_and(|c| c.terminal);
                 let mut host_seq = existing.as_ref().map(|c| c.host_seq).unwrap_or(0);
                 let applied_seq = existing.as_ref().map(|c| c.applied_seq).unwrap_or(0);
+                let existing_gap = existing.as_ref().and_then(|c| c.event_gap.clone());
                 if term.is_some() && was_term {
                     return Ok((host_seq, Vec::new()));
                 }
                 let mut last_eng = existing.as_ref().and_then(|c| c.engine_event_seq);
                 let is_term = term.is_some();
+                let mut new_gap = existing_gap;
                 let mut items: Vec<(Option<u64>, String, Value)> = prepared
                     .into_iter()
                     .filter(|(seq, _)| *seq > host_seq)
                     .map(|(seq, p)| (Some(seq), "run_host.event".to_string(), p))
                     .collect();
-                if let Some((kind, payload)) = term {
+                if let Some((kind, payload, gap)) = term {
+                    new_gap = gap;
                     items.push((None, kind, payload));
                 }
                 let mut out = Vec::with_capacity(items.len());
@@ -2114,6 +2217,7 @@ impl RunHostSupervisor {
                         applied_seq,
                         engine_event_seq: last_eng,
                         terminal: is_term || was_term,
+                        event_gap: new_gap,
                     };
                     upsert_cursor_json(txn, &key, &cur, &now)?;
                 }
@@ -2154,19 +2258,35 @@ impl RunHostSupervisor {
         };
         if existing.as_ref().is_some_and(|c| c.terminal) {
             self.storage_errors.clear_dedup(Some(run_id));
+            t.summary.event_gap = existing.as_ref().and_then(|c| c.event_gap.clone());
             t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
             // Another engine already committed the terminal event in SQLite; wake local subscribers to replay it.
             self.ctx.wake_subscribers();
             return;
         }
         // Gap recovery: re-read events.jsonl from offset 0 starting at committed DB cursor.
-        let recovered = match root_dir
+        let (recovered_events, mut final_seq, next_offset, invalid_reason) = match root_dir
             .open_subdir(&host_dir_name)
             .and_then(|d| d.read_events("events.jsonl", committed_before, 0))
         {
             Ok(r) => {
-                self.storage_errors.clear_dedup(Some(run_id));
-                r
+                let ls = r.last_seq.max(committed_before);
+                (r.events, ls, r.next_byte_offset, None)
+            }
+            Err(StorageError::Invalid(msg)) if exit.is_some() => {
+                let first_seen = {
+                    let t = self.runs.get_mut(&run_id).unwrap();
+                    *t.gap_first_seen.get_or_insert_with(Instant::now)
+                };
+                if first_seen.elapsed() < self.ctx.config.event_gap_grace {
+                    self.record_storage_error(run_id, format!("closeout events read: {msg}"))
+                        .await;
+                    if let Some(t) = self.runs.get_mut(&run_id) {
+                        t.ensure_watches(&self.watcher, root_dir.path(), false);
+                    }
+                    return;
+                }
+                (Vec::new(), committed_before, 0, Some(msg))
             }
             Err(err) => {
                 self.record_storage_error(run_id, format!("closeout events read: {err}"))
@@ -2174,7 +2294,60 @@ impl RunHostSupervisor {
                 return;
             }
         };
-        let final_seq = recovered.last_seq.max(committed_before);
+
+        let mut terminal_gap: Option<EventGap> = None;
+        let batch_events = recovered_events;
+        if let Some(ref e) = exit {
+            if invalid_reason.is_some() || e.last_seq > final_seq {
+                if invalid_reason.is_none() && e.last_seq > final_seq {
+                    let first_seen = {
+                        let t = self.runs.get_mut(&run_id).unwrap();
+                        *t.gap_first_seen.get_or_insert_with(Instant::now)
+                    };
+                    if first_seen.elapsed() < self.ctx.config.event_gap_grace {
+                        // Commit any contiguous events already readable without prematurely locking terminal state.
+                        if !batch_events.is_empty() {
+                            if let Ok((committed_seq, committed)) = self
+                                .commit_run_batch(&record, &lk, batch_events, None)
+                                .await
+                            {
+                                final_seq = final_seq.max(committed_seq);
+                                if let Some(t) = self.runs.get_mut(&run_id) {
+                                    t.summary.last_seq = final_seq;
+                                    t.byte_offset = next_offset;
+                                    self.ctx.sync_summary(&mut t.summary);
+                                }
+                                if committed.is_empty() && committed_seq > committed_before {
+                                    self.ctx.wake_subscribers();
+                                } else {
+                                    for ev in committed {
+                                        let _ = self.ctx.event_tx.send(ev);
+                                    }
+                                }
+                            }
+                        }
+                        self.record_storage_error(
+                            run_id,
+                            format!(
+                                "closeout event gap: committed seq {final_seq} < exit.lastSeq {}",
+                                e.last_seq
+                            ),
+                        )
+                        .await;
+                        if let Some(t) = self.runs.get_mut(&run_id) {
+                            t.ensure_watches(&self.watcher, root_dir.path(), false);
+                        }
+                        return;
+                    }
+                }
+                terminal_gap = Some(EventGap {
+                    committed_seq: final_seq,
+                    exit_last_seq: e.last_seq,
+                    reason: invalid_reason,
+                });
+            }
+        }
+        self.storage_errors.clear_dedup(Some(run_id));
         let (kind, payload) = if let Some(ref e) = exit {
             let mut p = json!({
                 "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id, "lastSeq": final_seq,
@@ -2185,8 +2358,10 @@ impl RunHostSupervisor {
                     "error": e.error, "egressCounts": e.egress_counts,
                 },
             });
-            if e.last_seq > final_seq {
-                p["eventGap"] = json!({ "committedSeq": final_seq, "exitLastSeq": e.last_seq });
+            if let Some(ref gap) = terminal_gap {
+                p["eventGap"] = serde_json::to_value(gap).unwrap_or_else(|_| {
+                    json!({ "committedSeq": gap.committed_seq, "exitLastSeq": gap.exit_last_seq })
+                });
             }
             ("run_host.exited", p)
         } else {
@@ -2199,7 +2374,12 @@ impl RunHostSupervisor {
             )
         };
         if let Ok((committed_seq, events)) = self
-            .commit_run_batch(&record, &lk, recovered.events, Some((kind, payload)))
+            .commit_run_batch(
+                &record,
+                &lk,
+                batch_events,
+                Some((kind, payload, terminal_gap.clone())),
+            )
             .await
         {
             if let Some(obs) = observed_at {
@@ -2208,8 +2388,10 @@ impl RunHostSupervisor {
                     .record_run_host_event_lag_ms(obs.elapsed().as_millis() as u64);
             }
             if let Some(t) = self.runs.get_mut(&run_id) {
+                t.gap_first_seen = None;
                 t.summary.last_seq = committed_seq.max(final_seq);
-                t.byte_offset = recovered.next_byte_offset;
+                t.summary.event_gap = terminal_gap;
+                t.byte_offset = next_offset;
                 t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
             }
             if events.is_empty() {
@@ -2284,6 +2466,7 @@ impl RunHostSupervisor {
                 let payload = json!({
                     "runId": run_id, "taskRef": t.record.task_ref, "taskId": t.record.task_id,
                     "pid": t.record.pid, "lastSeq": t.summary.last_seq,
+                    "engineInstance": self.ctx.instance_id,
                 });
                 let task_ref = t.record.task_ref;
                 let _ = self
@@ -2386,6 +2569,7 @@ pub async fn handle_supervision_route(
         ("POST", "/v1/supervise/reconcile") if role == Role::Executor => {
             Some(match handle.reconcile().await {
                 Ok(runs) => (200, json!({ "runs": runs })),
+                Err(e) if e.contains("handed off") => (503, json!({ "error": e })),
                 Err(e) => (500, json!({ "error": e })),
             })
         }
@@ -3100,6 +3284,7 @@ mod tests {
             safety_liveness_interval: Duration::from_millis(120),
             absence_grace: DEFAULT_ABSENCE_GRACE,
             storage_error_window: DEFAULT_STORAGE_ERROR_WINDOW,
+            event_gap_grace: DEFAULT_EVENT_GAP_GRACE,
             owned_subprocesses: None,
         };
         let (handle, task) =
@@ -3246,6 +3431,7 @@ mod tests {
             safety_liveness_interval: Duration::from_millis(80),
             absence_grace: DEFAULT_ABSENCE_GRACE,
             storage_error_window: DEFAULT_STORAGE_ERROR_WINDOW,
+            event_gap_grace: DEFAULT_EVENT_GAP_GRACE,
             owned_subprocesses: None,
         };
         let (handle, task) =
@@ -3358,6 +3544,7 @@ mod tests {
             safety_liveness_interval: Duration::from_millis(120),
             absence_grace: DEFAULT_ABSENCE_GRACE,
             storage_error_window: DEFAULT_STORAGE_ERROR_WINDOW,
+            event_gap_grace: DEFAULT_EVENT_GAP_GRACE,
             owned_subprocesses: None,
         };
         let (sup_handle, sup_task) =
@@ -3870,6 +4057,7 @@ mod tests {
             safety_liveness_interval: Duration::from_secs(60),
             absence_grace: DEFAULT_ABSENCE_GRACE,
             storage_error_window: Duration::from_secs(30),
+            event_gap_grace: DEFAULT_EVENT_GAP_GRACE,
             owned_subprocesses: None,
         };
         let (handle, task) =
@@ -4445,6 +4633,271 @@ mod tests {
         let _ = task_b.await;
         db_b.shutdown();
         db_a.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn reconcile_refuses_after_handoff_and_replacement_engine_stays_alive() {
+        let state_dir = scratch_state_dir("s2wire-r2-handoff");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db_a = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1796723000:11");
+        probe.set_alive(9601, IdentityProvider::DarwinLibproc, &started);
+        let (_host_path, host_name, digest) =
+            setup_host_fixture(&state_dir, 961, 9601, &started, 1);
+        record_bound_launch(&db_a, 961, &host_name, &digest, 9601, &started).await;
+
+        let mut cfg_a = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg_a.safety_liveness_interval = Duration::from_secs(60);
+        let (handle_a, task_a) =
+            RunHostSupervisor::spawn(cfg_a, db_a.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup A");
+        let runs_a = handle_a.reconcile().await.unwrap();
+        assert_eq!(runs_a.len(), 1);
+        assert_eq!(runs_a[0].status, SupervisedStatus::Alive);
+
+        // Old engine hands off run 961 -> writes run_host.handed_off to SQLite.
+        assert_eq!(handle_a.handoff().await.unwrap(), vec![961]);
+
+        // R1-5: reconcile on a handed-off engine must fail (not return 200 with skipped reconcile).
+        let (st_rec, _) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/reconcile",
+            Value::Null,
+            &handle_a,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st_rec, 503);
+
+        // New-1: replacement Engine B starts on same DB and adopts live host 961.
+        let db_b = EngineDb::open(&state_dir.join("orders.db"), 2, metrics.clone(), false)
+            .expect("open db B");
+        let mut cfg_b = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg_b.safety_liveness_interval = Duration::from_secs(60);
+        let (handle_b, task_b) =
+            RunHostSupervisor::spawn(cfg_b, db_b.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup B");
+
+        // Even before Engine B finishes reconcile, Engine A's historical handed_off must not make Engine B return HandedOff.
+        let (_, pre_summary, _, _) = handle_b.read_run_events_with_state(961, 0).await.unwrap();
+        assert!(
+            pre_summary
+                .as_ref()
+                .is_none_or(|s| s.status != SupervisedStatus::HandedOff),
+            "replacement engine before reconcile must not report HandedOff, got {pre_summary:?}"
+        );
+
+        let runs_b = handle_b.reconcile().await.unwrap();
+        assert_eq!(runs_b.len(), 1);
+        assert_eq!(runs_b[0].status, SupervisedStatus::Alive);
+
+        // After Engine B adopts run 961 (emits run_host.adopted), read_run_events_with_state must remain Alive (NOT HandedOff!).
+        let (_, post_summary, _, _) = handle_b.read_run_events_with_state(961, 0).await.unwrap();
+        assert_eq!(
+            post_summary.as_ref().map(|s| s.status),
+            Some(SupervisedStatus::Alive),
+            "replacement engine after adoption must stay Alive, got {post_summary:?}"
+        );
+
+        // Engine B's Executor event stream must also ignore Engine A's historical run_host.handed_off
+        // while still delivering Engine B's run_host.adopted.
+        let mut exec_b = handle_b.subscribe_role_events(Role::Executor, 0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut saw_adopted = false;
+        while tokio::time::Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, exec_b.recv()).await {
+                Ok(Some(ev)) if ev.event == "run_host.handed_off" => {
+                    panic!(
+                        "Engine B Executor subscriber must not receive Engine A's run_host.handed_off: {}",
+                        ev.payload
+                    );
+                }
+                Ok(Some(ev)) if ev.event == "run_host.adopted" => {
+                    saw_adopted = true;
+                    break;
+                }
+                Ok(Some(_)) => continue,
+                _ => break,
+            }
+        }
+        assert!(saw_adopted);
+
+        handle_a.shutdown();
+        handle_b.shutdown();
+        let _ = task_a.await;
+        let _ = task_b.await;
+        db_b.shutdown();
+        db_a.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn missing_final_event_recovers_before_terminal_commit() {
+        let state_dir = scratch_state_dir("s2wire-r2-gap-recover");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1796723100:22");
+        probe.set_alive(9602, IdentityProvider::DarwinLibproc, &started);
+        let (_host_path, host_name, digest) =
+            setup_host_fixture(&state_dir, 962, 9602, &started, 1);
+        record_bound_launch(&db, 962, &host_name, &digest, 9602, &started).await;
+
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let host = root.open_subdir(&host_name).unwrap();
+        let l1 = r#"{"v":1,"seq":1,"at":"2026-12-08T00:00:01.000Z","kind":"host-started","hostPid":9602,"hostStarted":"s"}"#;
+        let l2 = r#"{"v":1,"seq":2,"at":"2026-12-08T00:00:02.000Z","kind":"agent-spawned","pid":9603,"group":true}"#;
+        let l3 = r#"{"v":1,"seq":3,"at":"2026-12-08T00:00:03.000Z","kind":"exited","code":0,"timedOut":false,"notFound":false,"stopped":false,"stoppedByPlane":false}"#;
+        host.write_atomic("events.jsonl", format!("{l1}\n{l2}\n").as_bytes())
+            .unwrap();
+        let exit_rec = json!({
+            "v": 1, "runId": 962, "hostPid": 9602, "hostStarted": started,
+            "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false,
+            "stdout": "ok", "stderr": "", "sessionId": null, "lastSeq": 3,
+            "egressCounts": null, "finishedAt": "2026-12-08T00:00:04.000Z", "error": null,
+        });
+        host.write_atomic("exit.json", &serde_json::to_vec(&exit_rec).unwrap())
+            .unwrap();
+
+        let mut cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg.safety_liveness_interval = Duration::from_secs(60);
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup");
+
+        // Reconcile 1: seq 3 is missing -> must NOT commit terminal Exited yet (must remain recoverable).
+        let runs1 = handle.reconcile().await.unwrap();
+        let s1 = runs1.iter().find(|r| r.run_id == 962).unwrap();
+        assert_eq!(
+            s1.status,
+            SupervisedStatus::StorageError,
+            "missing final event must hold as recoverable StorageError before terminal commit, got {s1:?}"
+        );
+        assert_eq!(s1.last_seq, 2);
+
+        // Missing event seq 3 now becomes readable -> next reconcile must ingest it and commit clean Exited.
+        host.write_atomic("events.jsonl", format!("{l1}\n{l2}\n{l3}\n").as_bytes())
+            .unwrap();
+        let runs2 = handle.reconcile().await.unwrap();
+        let s2 = runs2.iter().find(|r| r.run_id == 962).unwrap();
+        assert_eq!(s2.status, SupervisedStatus::Exited);
+        assert_eq!(s2.last_seq, 3);
+        let (events, summary, _, ingested) =
+            handle.read_run_events_with_state(962, 0).await.unwrap();
+        assert_eq!(ingested, 3);
+        assert_eq!(events.len(), 3);
+        assert_eq!(summary.unwrap().status, SupervisedStatus::Exited);
+
+        handle.shutdown();
+        let _ = task.await;
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn permanent_missing_final_event_commits_terminal_event_gap_after_grace() {
+        let state_dir = scratch_state_dir("s2wire-r2-gap-term");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1796723200:33");
+        probe.set_alive(9604, IdentityProvider::DarwinLibproc, &started);
+        let (_host_path, host_name, digest) =
+            setup_host_fixture(&state_dir, 963, 9604, &started, 1);
+        record_bound_launch(&db, 963, &host_name, &digest, 9604, &started).await;
+
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let host = root.open_subdir(&host_name).unwrap();
+        let l1 = r#"{"v":1,"seq":1,"at":"2026-12-08T00:00:01.000Z","kind":"host-started","hostPid":9604,"hostStarted":"s"}"#;
+        let l2 = r#"{"v":1,"seq":2,"at":"2026-12-08T00:00:02.000Z","kind":"agent-spawned","pid":9605,"group":true}"#;
+        host.write_atomic("events.jsonl", format!("{l1}\n{l2}\n").as_bytes())
+            .unwrap();
+        let exit_rec = json!({
+            "v": 1, "runId": 963, "hostPid": 9604, "hostStarted": started,
+            "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false,
+            "stdout": "ok", "stderr": "", "sessionId": null, "lastSeq": 3,
+            "egressCounts": null, "finishedAt": "2026-12-08T00:00:04.000Z", "error": null,
+        });
+        host.write_atomic("exit.json", &serde_json::to_vec(&exit_rec).unwrap())
+            .unwrap();
+
+        let mut cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg.safety_liveness_interval = Duration::from_millis(25);
+        cfg.event_gap_grace = Duration::from_millis(40);
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup");
+        let mut rx = handle.subscribe();
+
+        let runs1 = handle.reconcile().await.unwrap();
+        let s1 = runs1.iter().find(|r| r.run_id == 963).unwrap();
+        assert_eq!(s1.status, SupervisedStatus::StorageError);
+        assert_eq!(s1.event_gap, None);
+
+        // Fact-based wait: backstop reconcile commits terminal Exited with explicit eventGap once grace elapses.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut saw_exited_gap = false;
+        while tokio::time::Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, rx.recv()).await {
+                Ok(Ok(ev)) if ev.kind == "run_host.exited" && ev.run_id == Some(963) => {
+                    assert_eq!(ev.payload["eventGap"]["committedSeq"], 2);
+                    assert_eq!(ev.payload["eventGap"]["exitLastSeq"], 3);
+                    saw_exited_gap = true;
+                    break;
+                }
+                Ok(Ok(_)) => continue,
+                _ => break,
+            }
+        }
+        assert!(
+            saw_exited_gap,
+            "expected terminal run_host.exited with eventGap after grace"
+        );
+        let s2 = handle.get_run_summary(963).unwrap();
+        assert_eq!(s2.status, SupervisedStatus::Exited);
+        assert_eq!(
+            s2.event_gap,
+            Some(EventGap {
+                committed_seq: 2,
+                exit_last_seq: 3,
+                reason: None,
+            })
+        );
+
+        // Durable read on a second engine also surfaces summary.eventGap from SQLite.
+        let db2 = EngineDb::open(&state_dir.join("orders.db"), 2, metrics.clone(), false).unwrap();
+        let mut cfg2 = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg2.safety_liveness_interval = Duration::from_secs(60);
+        let (handle2, task2) =
+            RunHostSupervisor::spawn(cfg2, db2.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup 2");
+        let (evs2, sum2, _, ingested2) = handle2.read_run_events_with_state(963, 0).await.unwrap();
+        assert_eq!(evs2.len(), 2);
+        assert_eq!(ingested2, 2);
+        let sum2 = sum2.expect("durable summary from SQLite");
+        assert_eq!(sum2.status, SupervisedStatus::Exited);
+        assert_eq!(
+            sum2.event_gap,
+            Some(EventGap {
+                committed_seq: 2,
+                exit_last_seq: 3,
+                reason: None,
+            })
+        );
+
+        handle2.shutdown();
+        handle.shutdown();
+        let _ = task2.await;
+        let _ = task.await;
+        db2.shutdown();
+        db.shutdown();
         let _ = std::fs::remove_dir_all(&state_dir);
     }
 }
