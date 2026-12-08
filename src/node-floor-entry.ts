@@ -1,48 +1,49 @@
 /**
  * The Node SQLite floor at the process door (engine-sqlite-floor.ts): before a command opens the database, a Node
- * whose SQLite has the WAL-reset bug never goes further. It is never weakened; this only decides what happens instead.
+ * whose SQLite has the WAL-reset bug never goes further. The floor is never weakened, and nothing here runs, trusts or
+ * switches to another Node: that happens only when a person names one (`toolroll update --node <path>`).
  *
- * 1. A patched Node for this machine is already installed (nvm, fnm, Homebrew, /usr/local, /usr/bin): this process
- *    runs itself again under it, same arguments and environment (once: TOOLROLL_NODE_REEXEC stops a loop), and records
- *    it beside the database so the next update writes it into the service definitions (toolroll-update.ts).
- * 2. None is, and this release was just switched in by an update (an older updater has no Node preflight and can switch
- *    a service or its watches onto it on an old Node): `up` or `watch` starts the automatic restore to the release it
- *    replaced, once per update, and says why and how to fix it.
- * 3. Otherwise it refuses, in words: what runs, what works, and how to get there.
+ * 1. `up` or `watch` started for the first time after an update switched THIS release in (an older updater has no Node
+ *    preflight and can switch a service or its watches onto it on an old Node): the automatic restore to the release
+ *    it replaced, claimed by exactly one start, and words saying why and how to fix it.
+ * 2. Otherwise refused, in words: the Node and its SQLite, which Nodes work, the Node paths found here (listed, never
+ *    run), and the exact command.
  *
  * `toolroll update` (the way out), help and the version answer on any Node.
  */
-import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { isPatchedNodeSqlite, nodeFloorWords, patchedNodesNearby, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
+import { fileURLToPath } from "node:url";
+import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords, type NodeRuntime } from "./engine-sqlite-floor.js";
 
-/** Set on the process this one runs again under a patched Node: it never runs itself again. */
-export const REEXEC_ENV = "TOOLROLL_NODE_REEXEC";
-/** Beside the database: the patched Node this installation last ran itself again under (readServiceNode). */
-export const SERVICE_NODE_FILE = "service-node.json";
-/** Beside the database: the update whose automatic restore an old Node already started (once per update). */
-const RESTORE_MARK_FILE = "node-floor-restore.json";
+/** Beside the database, per update: the claim on that update's automatic restore (one start makes it). */
+export const restoreMarkFile = (updateId: string): string => `node-floor-restore.${updateId.replace(/[^A-Za-z0-9-]/g, "_")}.json`;
+/** How soon after an update's switch a start still counts as its first: later, a restart is an ordinary one. */
+export const FRESH_SWITCH_MS = 15 * 60_000;
 
 /** Commands that answer on any Node: the update (how to move to a patched one) and what reads nothing. */
 const ANY_NODE = new Set(["update", "help", "--help", "-h", "--version", "-v", "version"]);
 /** Commands that start Toolroll's long-running service: the ones an updater switches in. */
 const SERVICE = new Set(["up", "watch"]);
 
+/** The completed update a restore would undo, as its journal says (toolroll-update.ts lastCompletedUpdate). */
+export type SwitchedIn = { id: string; kind: string; from: string; to: string; toDist: string; databaseFile: string; finishedAt: string | null; backupPath: string | null };
+
 export type NodeFloorSeams = {
   sqlite?: string | undefined;
   node?: { path: string; version: string; arch: string };
   env?: NodeJS.ProcessEnv;
   home?: string;
-  /** The script this process runs (process.argv[1]): what a patched Node runs again. */
-  script?: string;
-  nearby?: (arch: string) => NodeRuntime[];
-  reexec?: (node: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number>;
-  /** Start the automatic restore of the update that switched this release in; its words, or why it couldn't. */
+  now?: () => Date;
+  /** This release's own dist folder (where this module runs from). */
+  dist?: string;
+  /** This release's version. */
+  version?: string;
+  candidates?: () => string[];
+  lastUpdate?: (stateDir: string) => SwitchedIn | null;
+  /** Start the automatic restore of `updateId`; its words, or why it couldn't. */
   restore?: (o: { stateDir: string; databaseFile: string; updateId: string }) => Promise<{ ok: boolean; message: string }>;
-  /** The update that switched this release in, if it may still be restored (toolroll-update.ts lastCompletedUpdate). */
-  justSwitched?: (stateDir: string) => { id: string; from: string; to: string } | null;
   write?: (line: string) => void;
 };
 
@@ -55,59 +56,35 @@ async function databaseOf(argv: readonly string[], env: NodeJS.ProcessEnv, home:
   return (await import("./store.js")).databasePath(env, home);
 }
 
-/** The patched Node this installation ran itself again under, if it still runs as one (null otherwise). */
-export function readServiceNode(stateDir: string, read: (path: string) => NodeRuntime | { problem: string } = readNodeRuntime): NodeRuntime | null {
-  let path: unknown;
-  try { path = (JSON.parse(readFileSync(join(stateDir, SERVICE_NODE_FILE), "utf8")) as { node?: unknown }).node; } catch { return null; }
-  if (typeof path !== "string") return null;
-  const runtime = read(path);
-  return "problem" in runtime || !isPatchedNodeSqlite(runtime.sqlite) ? null : runtime;
+const real = (path: string): string | null => { try { return realpathSync(path); } catch { return null; } };
+
+/**
+ * Whether this start is the first one after an update switched THIS release in, for THIS database: the update finished
+ * within FRESH_SWITCH_MS, its `to` runtime is the one running now, its database is this one, and its backup is there.
+ * A normal restart, another database beside it, or any older update never qualifies.
+ */
+export function restoreEligible(last: SwitchedIn | null, o: { version: string; dist: string; databaseFile: string; now: Date }): last is SwitchedIn {
+  if (last === null || last.kind !== "update" || last.to !== o.version || last.finishedAt === null || last.backupPath === null) return false;
+  const finished = Date.parse(last.finishedAt);
+  if (!Number.isFinite(finished) || o.now.getTime() - finished > FRESH_SWITCH_MS || finished > o.now.getTime() + 60_000) return false;
+  const toDist = real(last.toDist), journalDb = real(last.databaseFile);
+  return toDist !== null && toDist === real(o.dist) && journalDb !== null && journalDb === real(o.databaseFile) && real(last.backupPath) !== null;
 }
 
-function recordServiceNode(stateDir: string, node: NodeRuntime, now: Date): void {
-  try {
-    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(stateDir, SERVICE_NODE_FILE), `${JSON.stringify({ version: 1, node: node.path, nodeVersion: node.version, sqlite: node.sqlite, at: now.toISOString() })}\n`, { mode: 0o600 });
-  } catch { /* a run without the record still runs on the patched Node */ }
+/** One start claims the restore: an exclusive create of the mark. Already there (another start, or an earlier claim):
+ * not claimed. Returns what lets the claim go again (a restore that couldn't be launched). */
+export function claimRestore(stateDir: string, updateId: string, now: Date): (() => void) | null {
+  const mark = join(stateDir, restoreMarkFile(updateId));
+  let fd: number;
+  try { fd = openSync(mark, "wx", 0o600); } catch { return null; }
+  try { writeSync(fd, `${JSON.stringify({ id: updateId, at: now.toISOString() })}\n`); } finally { closeSync(fd); }
+  return () => { rmSync(mark, { force: true }); };
 }
 
-/** Claims the restore for this update; false when another start already did (a service and its watches start together). */
-function claimRestore(stateDir: string, updateId: string): boolean {
-  try {
-    if ((JSON.parse(readFileSync(join(stateDir, RESTORE_MARK_FILE), "utf8")) as { id?: unknown }).id === updateId) return false;
-  } catch { /* none yet */ }
-  try {
-    writeFileSync(join(stateDir, RESTORE_MARK_FILE), `${JSON.stringify({ id: updateId, at: new Date().toISOString() })}\n`, { mode: 0o600, flag: "wx" });
-    return true;
-  } catch {
-    // Written by another start just now, or a mark for an earlier update: replaced only when it names another one.
-    try {
-      if ((JSON.parse(readFileSync(join(stateDir, RESTORE_MARK_FILE), "utf8")) as { id?: unknown }).id === updateId) return false;
-      writeFileSync(join(stateDir, RESTORE_MARK_FILE), `${JSON.stringify({ id: updateId, at: new Date().toISOString() })}\n`, { mode: 0o600 });
-      return true;
-    } catch { return false; }
-  }
-}
-
-async function defaultReexec(node: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
-  const child = spawn(node, [...process.execArgv, ...args], { stdio: "inherit", env });
-  const forward = (signal: NodeJS.Signals) => () => { try { child.kill(signal); } catch { /* gone */ } };
-  const handlers = (["SIGTERM", "SIGINT", "SIGHUP"] as const).map(signal => [signal, forward(signal)] as const);
-  for (const [signal, handler] of handlers) process.on(signal, handler);
-  try {
-    return await new Promise<number>(done => {
-      child.once("error", () => done(1));
-      child.once("exit", (code, signal) => done(code ?? (signal === null ? 1 : 128 + (({ SIGTERM: 15, SIGINT: 2, SIGHUP: 1, SIGKILL: 9 } as Record<string, number>)[signal] ?? 1))));
-    });
-  } finally { for (const [signal, handler] of handlers) process.off(signal, handler); }
-}
-
-async function defaultJustSwitched(stateDir: string): Promise<{ id: string; from: string; to: string } | null> {
-  const update = await import("./toolroll-update.js");
-  const { PACKAGE_VERSION } = await import("./version.js");
-  const last = update.lastCompletedUpdate(stateDir);
-  if (last === null || last.kind !== "update" || last.to.version !== PACKAGE_VERSION || !update.distNeedsSqliteFloor(last.to.dist)) return null;
-  return { id: last.id, from: last.from.version, to: last.to.version };
+async function defaultLastUpdate(stateDir: string): Promise<SwitchedIn | null> {
+  const last = (await import("./toolroll-update.js")).lastCompletedUpdate(stateDir);
+  return last === null ? null : { id: last.id, kind: last.kind, from: last.from.version, to: last.to.version, toDist: last.to.dist, databaseFile: last.databaseFile,
+    finishedAt: last.finishedAt ?? null, backupPath: last.backupPath ?? null };
 }
 
 async function defaultRestore(o: { stateDir: string; databaseFile: string }): Promise<{ ok: boolean; message: string }> {
@@ -115,14 +92,14 @@ async function defaultRestore(o: { stateDir: string; databaseFile: string }): Pr
   const prepared = update.prepareRuntimeRollback({ stateDir: o.stateDir, databaseFile: o.databaseFile, actor: "toolroll", when: "now" }, new Date());
   if ("refused" in prepared) return { ok: false, message: prepared.refused };
   try { await update.launchRuntimeUpdate({ databaseFile: o.databaseFile, id: prepared.id }); }
-  catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+  catch (error) {
+    update.abandonRuntimeUpdate(o.stateDir, prepared.id, "The restore couldn't be started.", new Date());
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
   return { ok: true, message: `Restoring Toolroll ${prepared.to.version}.` };
 }
 
-/**
- * Run before a process opens the database: null to go on, or the exit code when this process ran itself again under a
- * patched Node, started the automatic restore, or refused.
- */
+/** Run before a process opens the database: null to go on, or the exit code when it started the restore or refused. */
 export async function nodeFloorEntry(argv: readonly string[], seams: NodeFloorSeams = {}): Promise<number | null> {
   const sqlite = "sqlite" in seams ? seams.sqlite : process.versions.sqlite;
   if (isPatchedNodeSqlite(sqlite)) return null;
@@ -133,33 +110,23 @@ export async function nodeFloorEntry(argv: readonly string[], seams: NodeFloorSe
   const write = seams.write ?? (line => { process.stderr.write(`${line}\n`); });
   const node = seams.node ?? { path: process.execPath, version: process.versions.node, arch: process.arch };
   const runtime: NodeRuntime = { ...node, sqlite: sqlite ?? "" };
-  const databaseFile = await databaseOf(argv, env, home);
-  const stateDir = dirname(databaseFile);
+  const words = nodeFloorWords("This computer", runtime, (seams.candidates ?? (() => nodeCandidates(home)))(), path => `toolroll update --node ${path} --yes`);
 
-  // 1. A patched Node already here: run again under it (never twice).
-  if (env[REEXEC_ENV] !== "1") {
-    const found = (seams.nearby ?? (arch => patchedNodesNearby(home, arch)))(node.arch);
-    const best = found[0];
-    if (best !== undefined) {
-      recordServiceNode(stateDir, best, new Date());
-      const script = seams.script ?? process.argv[1] ?? "";
-      const pathEnv = [dirname(best.path), ...String(env["PATH"] ?? "").split(":").filter(one => one !== "" && one !== dirname(best.path))].join(":");
-      return (seams.reexec ?? defaultReexec)(best.path, [script, ...argv], { ...env, PATH: pathEnv, [REEXEC_ENV]: "1" });
-    }
-  }
-
-  const fix = (path: string) => `toolroll update --node ${path} --yes`;
-  // 2. Just switched in by an update, with no patched Node to run on: the service goes back to what it replaced.
-  const service = command === undefined || SERVICE.has(command);
-  if (service) {
-    const switched = await (seams.justSwitched ?? defaultJustSwitched)(stateDir);
-    if (switched !== null && claimRestore(stateDir, switched.id)) {
-      const restore = await (seams.restore ?? defaultRestore)({ stateDir, databaseFile, updateId: switched.id });
-      write(`Toolroll ${switched.to} can't start on this Node, so ${restore.ok ? `it is going back to ${switched.from}, which the update replaced (${restore.message})` : `it couldn't go back to ${switched.from} by itself (${restore.message})`}. ${nodeFloorWords("This computer", runtime, [], fix)} After that, update again.`);
+  const asksHelp = argv.some(one => one === "--help" || one === "-h" || one === "--version");
+  if (command !== undefined && SERVICE.has(command) && !asksHelp) {
+    const databaseFile = await databaseOf(argv, env, home);
+    const stateDir = dirname(databaseFile);
+    const last = await (seams.lastUpdate ?? defaultLastUpdate)(stateDir);
+    const now = (seams.now ?? (() => new Date()))();
+    const here = { version: seams.version ?? (await import("./version.js")).PACKAGE_VERSION, dist: seams.dist ?? dirname(fileURLToPath(import.meta.url)), databaseFile, now };
+    const release = restoreEligible(last, here) ? claimRestore(stateDir, last.id, now) : null;
+    if (last !== null && release !== null) {
+      const restore = await (seams.restore ?? defaultRestore)({ stateDir, databaseFile, updateId: last.id });
+      if (!restore.ok) release();
+      write(`Toolroll ${last.to} can't start on this Node, so ${restore.ok ? `it is going back to ${last.from}, which the update replaced (${restore.message})` : `it couldn't go back to ${last.from} by itself (${restore.message})`}. ${words} After that, update again.`);
       return 1;
     }
   }
-  // 3. Refused, before anything opens the database.
-  write(`Toolroll can't run on this Node. ${nodeFloorWords("This computer", runtime, [], fix)} Nothing was changed.`);
+  write(`Toolroll can't run on this Node. ${words} Nothing was changed.`);
   return 1;
 }

@@ -9,7 +9,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, readdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 type SqliteVersion = readonly [major: number, minor: number, patch: number];
@@ -73,51 +73,28 @@ export function readNodeRuntime(path: string, run: Spawn = spawnSync as unknown 
   } catch { return { problem: `${path} didn't answer as Node` }; }
 }
 
-/** Where a Node is usually installed on this computer: nvm's versions, Homebrew's, and the common system places. */
-export function nodeCandidates(home: string, read: (dir: string) => string[] = dir => { try { return readdirSync(dir); } catch { return []; } }): string[] {
+/** Where a Node is usually installed on this computer (nvm's versions, fnm's, Homebrew's and the common system
+ * places): the paths that exist, listed only. Nothing found is run, trusted or chosen: these folders can be written by
+ * anything running as this user, so a Node is switched to only when a person names it (`toolroll update --node`). */
+export function nodeCandidates(home: string, read: (dir: string) => string[] = dir => { try { return readdirSync(dir); } catch { return []; } },
+  exists: (path: string) => boolean = path => { try { return lstatSync(path).isFile() || lstatSync(path).isSymbolicLink(); } catch { return false; } }): string[] {
   const out = [
     ...read(join(home, ".nvm", "versions", "node")).map(one => join(home, ".nvm", "versions", "node", one, "bin", "node")),
     ...read(join(home, ".local", "share", "fnm", "node-versions")).map(one => join(home, ".local", "share", "fnm", "node-versions", one, "installation", "bin", "node")),
     ...["/opt/homebrew/opt", "/usr/local/opt"].flatMap(root => read(root).filter(one => one === "node" || one.startsWith("node@")).map(one => join(root, one, "bin", "node"))),
     "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node",
   ];
-  return [...new Set(out)];
+  return [...new Set(out)].filter(exists);
 }
 
-const versionKey = (v: string): number[] => v.split(".").map(part => Number.parseInt(part, 10) || 0);
-const newerFirst = (a: NodeRuntime, b: NodeRuntime): number => {
-  const [x, y] = [versionKey(a.version), versionKey(b.version)];
-  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0);
-  return a.path.localeCompare(b.path);
-};
-
-/** Patched Nodes already installed here, for `arch`, newest first (one per real executable). */
-export function patchedNodesNearby(home: string, arch: string = process.arch, read: (path: string) => NodeRuntime | { problem: string } = readNodeRuntime,
-  candidates: readonly string[] = nodeCandidates(home)): NodeRuntime[] {
-  const seen = new Set<string>();
-  const found: NodeRuntime[] = [];
-  for (const path of candidates) {
-    let real = path;
-    try { real = realpathSync(path); } catch { continue; }
-    if (seen.has(real)) continue;
-    seen.add(real);
-    const one = read(path);
-    if ("problem" in one || one.arch !== arch || !isPatchedNodeSqlite(one.sqlite)) continue;
-    found.push(one);
-  }
-  return found.sort(newerFirst);
-}
-
-/** Why the Node `who` runs can't run this release, what works, and the one step that fixes it ("Nothing was changed."
- * is the caller's to add). `found`: patched Nodes already here (patchedNodesNearby). */
-export function nodeFloorWords(who: string, runtime: NodeRuntime, found: readonly NodeRuntime[], fix: (node: string) => string): string {
+/** Why the Node `who` runs can't run this release, what works, and the one command that moves it ("Nothing was
+ * changed." is the caller's to add). `candidates`: Node paths found here (nodeCandidates), listed unchecked. */
+export function nodeFloorWords(who: string, runtime: NodeRuntime, candidates: readonly string[], fix: (node: string) => string): string {
   const head = `${who} runs Node ${runtime.version} (${runtime.path}), whose SQLite ${runtime.sqlite || "(unknown version)"} has the WAL-reset bug that can corrupt the database once Toolroll's engine shares it. ${PATCHED_NODE_WORDS} works (any Node whose SQLite is 3.51.3 or newer).`;
-  const best = found[0];
-  if (best !== undefined) {
-    const others = found.slice(1, 3).map(one => `${one.path} (Node ${one.version})`);
-    return `${head} A patched Node is already installed: ${best.path} (Node ${best.version}, SQLite ${best.sqlite}). To move to it, run: ${fix(best.path)}${others.length > 0 ? ` (also patched: ${others.join(", ")})` : ""}.`;
-  }
-  return `${head} Install one (for example \`nvm install 24\`${process.platform === "darwin" ? " or `brew install node`" : ""}), then run: ${fix("<path to its node>")}.`;
+  const others = candidates.filter(one => one !== runtime.path).slice(0, 6);
+  const install = `install one (for example \`nvm install 24\`${process.platform === "darwin" ? " or `brew install node`" : ""})`;
+  const listed = others.length > 0 ? ` Node executables on this computer (not checked; \`<path> --version\` says which): ${others.join(", ")}. Pick one whose version is one of those, or ${install},` : ` ${install[0]!.toUpperCase()}${install.slice(1)},`;
+  return `${head}${listed} then run: ${fix("<path to that node>")}.`;
 }
 
 /** Throws if the running Node runtime bundles an unpatched SQLite version. */

@@ -21,9 +21,9 @@ const RUNTIMES: Record<string, NodeRuntime> = {
   [NEW]: { path: NEW, version: "24.21.0", sqlite: "3.53.4", arch: "arm64" },
   "/nodes/x64/bin/node": { path: "/nodes/x64/bin/node", version: "24.21.0", sqlite: "3.53.4", arch: "x64" },
 };
-const nodeSeams: Pick<UpdateSystem, "nodeRuntime" | "nearbyNodes"> = {
+const nodeSeams: Pick<UpdateSystem, "nodeRuntime" | "nodeCandidates"> = {
   nodeRuntime: path => RUNTIMES[path] ?? { problem: `${path} doesn't exist or can't be run` },
-  nearbyNodes: arch => arch === "arm64" ? [RUNTIMES[NEW]!] : [],
+  nodeCandidates: () => [OLD, NEW],
 };
 
 /** The fixture's service, as daemon.ts writes it: the launcher Node, the controller, the Node it hands the CLI. */
@@ -54,7 +54,8 @@ test("a service Node whose SQLite has the WAL-reset bug is refused before anythi
       const outcome = await f.start(system, when);
       expect(outcome.phase).toBe("refused");
       expect(outcome.message).toContain("Toolroll 0.7.0 can't run on this Node. The background service runs Node 22.22.0 (/nodes/v22.22.0/bin/node), whose SQLite 3.50.4 has the WAL-reset bug");
-      expect(outcome.message).toContain(`run: toolroll update --node ${NEW} --yes`);
+      expect(outcome.message).toContain(`Node executables on this computer (not checked; \`<path> --version\` says which): ${NEW}.`);
+      expect(outcome.message).toContain("then run: toolroll update --node <path to that node> --yes.");
       expect(outcome.message).toMatch(/Nothing was changed\.$/);
       // Downloaded and verified only: nothing stopped, backed up, rehearsed or switched.
       expect(f.calls.filter(one => one !== "install")).toEqual([]);
@@ -125,8 +126,8 @@ test("the CLI refuses at preview, validates --node, and offers the patched Node 
     };
     const preview = await run();
     expect(preview.code).toBe(1);
-    expect(preview.text).toContain(`run: toolroll update --node ${NEW} --yes`);
-    expect((await run("--version", "0.7.0", "--yes")).text).toContain(`toolroll update --version 0.7.0 --node ${NEW} --yes`);
+    expect(preview.text).toContain("run: toolroll update --node <path to that node> --yes.");
+    expect((await run("--version", "0.7.0", "--yes")).text).toContain("toolroll update --version 0.7.0 --node <path to that node> --yes");
     expect(await run("--node")).toMatchObject({ code: 2, text: "--node takes the path to a node executable." });
     expect((await run("--node", "/nowhere/node")).text).toBe("--node: /nowhere/node doesn't exist or can't be run. Nothing was changed.");
     expect((await run("--node", "/nodes/x64/bin/node")).text).toContain("is built for x64, but the service runs on arm64");
@@ -153,17 +154,6 @@ test("a Node installed under another name (node24) is found by what it runs, and
   const moved = pointUnitNode(named, NEW);
   expect(unitNode(moved)).toBe(NEW);
   expect(moved).not.toContain("/opt/node24/bin/node24<");
-});
-
-test("the next update moves the service onto the patched Node this release already ran itself again under", async () => {
-  const { f, system } = engineFixture();
-  try {
-    writeFileSync(join(f.stateDir, "service-node.json"), JSON.stringify({ version: 1, node: NEW }));
-    const done = await f.start(system);
-    expect(done.phase).toBe("complete");
-    expect(done.journal!.node).toBe(NEW);
-    expect(unitNode(readFileSync(f.unit, "utf8"))).toBe(NEW);
-  } finally { f.close(); }
 });
 
 test("a watch-only install takes --node too: its watch definitions move", async () => {
