@@ -199,10 +199,37 @@ export function waitingCheckRequests(store: Store, now: Date): FollowUpCheck[] {
   return waitingRequestsOfAnyKind(store, now).filter(one => one.why !== "batch");
 }
 
+/** Each connection's reading of the ledger's check requests and starts, through `through` (its highest id then). */
+type RequestIndex = { through: number; requested: { id: number; run: number }[]; started: Set<string> };
+const requestIndexes = new WeakMap<object, RequestIndex>();
+
+/** The runs with a check request no start answers yet, oldest request first. The ledger is append-only (its triggers
+ * refuse UPDATE and DELETE) and has no index by action, so each connection keeps what it read and reads only the rows
+ * added since (by id, a range of its primary key): the NOT EXISTS this replaces scanned the whole ledger once per
+ * request ever made, on every follow-up beat. Inside an open transaction (rows that may yet roll back) it reads afresh
+ * and keeps nothing. */
+function unstartedRequestRuns(store: Store): number[] {
+  const db = store.handle as { isTransaction?: boolean };
+  const open = db.isTransaction !== false;
+  const kept = open ? undefined : requestIndexes.get(store);
+  const index: RequestIndex = kept ?? { through: 0, requested: [], started: new Set() };
+  const top = Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS top FROM action_ledger").get()?.["top"] ?? 0);
+  // A ledger that went back (a restored database under the same connection): read it whole again.
+  if (top < index.through) { index.through = 0; index.requested = []; index.started = new Set(); }
+  for (const row of store.handle.prepare("SELECT id, action, run_id, outcome FROM action_ledger WHERE id > ? AND id <= ? AND action IN (?, ?) AND run_id IS NOT NULL ORDER BY id")
+    .all(index.through, top, CHECKS_REQUESTED, CHECKS_STARTED)) {
+    if (row["action"] === CHECKS_REQUESTED) index.requested.push({ id: Number(row["id"]), run: Number(row["run_id"]) });
+    else index.started.add(`${Number(row["run_id"])}:${String(row["outcome"])}`);
+  }
+  index.through = top;
+  if (!open) requestIndexes.set(store, index);
+  const runs: number[] = [];
+  for (const one of index.requested) if (!index.started.has(`${one.run}:${one.id}`) && !runs.includes(one.run)) runs.push(one.run);
+  return runs;
+}
+
 export function waitingRequestsOfAnyKind(store: Store, now: Date): FollowUpCheck[] {
-  const runs = store.handle.prepare(`SELECT DISTINCT r.run_id AS run FROM action_ledger r WHERE r.action = ? AND r.run_id IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM action_ledger s WHERE s.run_id = r.run_id AND s.action = ? AND s.outcome = CAST(r.id AS TEXT)) ORDER BY r.id`)
-    .all(CHECKS_REQUESTED, CHECKS_STARTED).map(row => Number(row["run"]));
+  const runs = unstartedRequestRuns(store);
   return runs.flatMap(runId => recoveryCheckBlock(store, runId) !== null ? [] : followUpChecksOf(store, runId, now).filter(one => one.state === "waiting"));
 }
 

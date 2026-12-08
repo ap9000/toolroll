@@ -414,6 +414,7 @@ import { noticeGitIncidents } from "./git-incident.js";
 import { containmentNotice, containmentStatus, currentContainment, describeContainment, resolveContainment, type EffectiveContainment } from "./containment.js";
 import { readPulls } from "./pulls.js";
 import { startMaintenance, busyRetryAfter } from "./maintenance.js";
+import { followUpTurn } from "./follow-up-beat.js";
 import { WakePoker, wakeHubFor } from "./wake-hub.js";
 import { livePin, modelWatchPass } from "./model-catalog.js";
 import { runModelsCommand } from "./models-cli.js";
@@ -437,6 +438,13 @@ import { ruleHoldOf } from "./route-store.js";
 import { wasInterrupted } from "./run-ending.js";
 import { loginFileOf, migrateLegacyLogin, removeStaleSavedLogin, savedLoginFile, writableLoginFile } from "./login-secrets.js";
 import { runWords } from "./needs-you.js";
+
+/** The follow-up beat (follow-up checks, batch checks, release checks): one pass per process every 5 s. */
+const FOLLOW_UP_EVERY_MS = 5_000;
+/** How often the worker proves again a saved project it refused, while its recorded admission stays as it was. */
+const REFUSED_RETRY_MS = 30_000;
+/** The longest a saved project that doesn't answer waits between proofs (upDeferredRetry). */
+const DEFERRED_RETRY_MAX_MS = 5 * 60_000;
 
 export type Write = (line: string) => void;
 
@@ -7457,57 +7465,74 @@ async function runWatchLoop(args: {
   // versions, only when the person turned it on. It never touches work.
   // Follow-up checks (Run checks, and the full check a pull request waits for):
   // each waiting request runs once, on its exact commit, in a fresh checkout.
+  // The pass reads the whole store, so it runs once per process and database (follow-up-beat.ts): the first project
+  // loop due leads it for every project; the others move their own cards when it settled something.
+  let followUpsSeen = 0;
   const followUpChecks = startMaintenance({
-    intervalMs: 5_000,
+    intervalMs: FOLLOW_UP_EVERY_MS,
     shouldStop: stopping,
     onError: error => progress(`watch: a follow-up check failed to run — ${describe(error)}; it is recorded on the result`),
-    run: () => loopLag.during("followUps", async () => {
+    run: async () => {
       if (store.isDemo()) return;
-      // Every project's beat shares the worker's one loop: each step gives it a turn once a slice of synchronous work
-      // has gone by (loop-yield.ts), so eleven projects' passes interleave instead of stacking into one long block.
-      const turn = loopSlicer();
-      // Batch checks first: a cohort that is ready runs one check for all its results.
-      const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
-      if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
-      await turn();
-      // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
-      if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
-      // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
-      // same command a person would type, at most every minute (release-resume.ts).
-      if (context.agentRunner === undefined && context.databaseFile !== ":memory:") {
-        void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
-          .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
+      const pass = followUpTurn(context.databaseFile, FOLLOW_UP_EVERY_MS);
+      if (!pass.lead) {
+        if (pass.settled > followUpsSeen) { followUpsSeen = pass.settled; loopLag.during("followUps:cards", () => moveCards(store, repo, context.clock(), context.evidenceRoot)); }
+        return;
       }
-      await turn();
-      // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
-      requestMissingRechecks(store, context.evidenceRoot, context.clock());
-      // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
-      resumeParkedRepairs(store, context.evidenceRoot, context.clock());
-      await turn();
-      const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
-      if (ran > 0) progress(`watch: ran ${ran} follow-up check(s)`);
-      await turn();
-      // Plan-v2 §Slice B #5: retry queued "Land when clean" requests once the main checkout is clean.
-      const pendingLand = await runPendingLocalLands(store, context.clock(), { root: context.evidenceRoot, ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }) });
-      if (pendingLand.landed.length > 0) progress(`watch: landed ${pendingLand.landed.length} queued local task(s)`);
-      await turn();
-      // The nightly check of main and the release checks that clear its failures (release-once.md, part 3).
-      await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner);
-      await turn();
-      const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());
-      if (settledChecks > 0) progress(`watch: settled ${settledChecks} release check(s)`);
-      await turn();
-      // GitHub's nightly as release debt (nightly-github.ts): each opted-in project at most every 30 minutes, 60 s in
-      // all. A test's injected agent runner means a test: no real gh.
-      if (context.agentRunner === undefined) await refreshGithubNightlies(store, context.clock);
-      await turn();
-      // The flaky tests list's GitHub rows (flaky-ci.ts): read-only, each project at most every 30 minutes.
-      if (context.agentRunner === undefined) await refreshLearning(store, context.clock);
-      await turn();
-      // A finished check may send a build's card down its failure path: now, not on the next beat.
-      if (ran + batched > 0) moveCards(store, repo, context.clock(), context.evidenceRoot);
-    }),
+      let settledHere = 0;
+      try {
+        await loopLag.during("followUps", async () => { settledHere = await followUpPass(pass.slow); });
+      } finally { pass.done(settledHere); followUpsSeen = pass.settled + settledHere; }
+    },
   });
+  async function followUpPass(slow: boolean): Promise<number> {
+    // The pass gives the worker's one loop a turn once a slice of synchronous work has gone by (loop-yield.ts), and its
+    // writes wait at SQLite's write lock synchronously: it looks first, off the loop, so they rarely wait.
+    const turn = loopSlicer();
+    await writerFree(store, WRITER_WAIT_MS);
+    // Batch checks first: a cohort that is ready runs one check for all its results.
+    const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
+    if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
+    await turn();
+    // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
+    if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
+    // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
+    // same command a person would type, at most every minute (release-resume.ts).
+    if (context.agentRunner === undefined && context.databaseFile !== ":memory:") {
+      void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
+        .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
+    }
+    await turn();
+    // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
+    requestMissingRechecks(store, context.evidenceRoot, context.clock());
+    // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
+    resumeParkedRepairs(store, context.evidenceRoot, context.clock());
+    await turn();
+    const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
+    if (ran > 0) progress(`watch: ran ${ran} follow-up check(s)`);
+    await turn();
+    // Plan-v2 §Slice B #5: retry queued "Land when clean" requests once the main checkout is clean.
+    const pendingLand = await runPendingLocalLands(store, context.clock(), { root: context.evidenceRoot, ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }) });
+    if (pendingLand.landed.length > 0) progress(`watch: landed ${pendingLand.landed.length} queued local task(s)`);
+    await turn();
+    // The nightly check of main and the release checks that clear its failures (release-once.md, part 3). The trusted
+    // mains are read at most every 30 minutes per project; whether one is due is looked at every SLOW_EVERY_MS.
+    if (slow) await loopLag.during("followUps:trustedMains", () => refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner));
+    await turn();
+    const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());
+    if (settledChecks > 0) progress(`watch: settled ${settledChecks} release check(s)`);
+    await turn();
+    // GitHub's nightly as release debt (nightly-github.ts): each opted-in project at most every 30 minutes, 60 s in
+    // all. A test's injected agent runner means a test: no real gh.
+    if (slow && context.agentRunner === undefined) await loopLag.during("followUps:githubNightlies", () => refreshGithubNightlies(store, context.clock));
+    await turn();
+    // The flaky tests list's GitHub rows (flaky-ci.ts): read-only, each project at most every 30 minutes.
+    if (slow && context.agentRunner === undefined) await loopLag.during("followUps:learning", () => refreshLearning(store, context.clock));
+    await turn();
+    // A finished check may send a build's card down its failure path: now, not on the next beat.
+    if (ran + batched > 0) moveCards(store, repo, context.clock(), context.evidenceRoot);
+    return ran + batched;
+  }
 
   // Reviews, publishing, assignment handoffs and overdue decisions run on their
   // own beat regardless of what the build lanes are doing, so a long build in
@@ -14217,6 +14242,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   // The start's own projects and folders were resolved by `up`: taken as they are, never read again on this thread.
   const dynamicCeiling = resolveCeiling(config.repos, config.projectRoots, path => resolve(path)).ceiling;
   const rejected = new Set<string>();
+  /** When each refused saved line was last proved, and whether its admission was recorded then. */
+  const refused = new Map<string, { at: number; recorded: boolean }>();
   // Saved lines' identities, resolved off the thread under a deadline (project-identity.ts): a line whose folder
   // doesn't answer is skipped this pass, and never holds up the others.
   const lineIdentities = projectIdentities();
@@ -14225,6 +14252,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const deferred = upDeferredRetry(config.deferredRepos ?? [], input => upProveSaved(gitRun, input));
   const deferredGenerations = config.deferredGenerations ?? {};
   const reportDeferred = (): void => port.send({ type: "deferred", repos: deferred.list() });
+  // The saved-projects pass, named in the worker's event-loop monitor (loop-lag.ts) like every other pass.
+  const registryLag = joinLoopLag("registry", line => progress(`watch: ${line}`));
   const registrySupervisor = (async (): Promise<void> => {
     const sleep = (ms: number) => new Promise(resolveSleep => setTimeout(resolveSleep, ms));
     while (!stopping) {
@@ -14256,7 +14285,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (stopping) break;
         // Skipped at start because it didn't answer: connected on the start's own authority once it does.
         if (deferred.has(candidate)) {
-          await connectDeferred(candidate);
+          await registryLag.during("deferred", () => connectDeferred(candidate));
           continue;
         }
         const canonical = lineIdentities.known(candidate);
@@ -14264,6 +14293,10 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (canonical === undefined) continue;
         // Still letting go of an earlier removal: it rejoins on the next pass after its watch has stopped.
         if (canonical !== null && (activeRepos.has(canonical) || releasedRepos.has(canonical))) continue;
+        // Refused a moment ago and nothing about its admission changed: its folder is proved again (a git process)
+        // every REFUSED_RETRY_MS, not on every 500 ms pass.
+        const refusedAt = refused.get(candidate);
+        if (refusedAt !== undefined && Date.now() - refusedAt.at < REFUSED_RETRY_MS && refusedAt.recorded === admissionRecorded(store, canonical ?? candidate)) continue;
         const approvedAdditions = context.additionalProjectRepos?.() ?? [];
         // A start serving nothing yet (its saved projects all away) is an empty ceiling, never the unscoped mode: a
         // name that matches no path stands in, so a line saved later still needs its recorded admission.
@@ -14271,17 +14304,20 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         const admittedCeiling = { repos: admittedRepos.length === 0 && dynamicCeiling.roots.length === 0 ? ["/\0nothing-admitted"] : admittedRepos, roots: dynamicCeiling.roots, canon: (path: string) => lineIdentities.known(path) ?? null };
         // A project added after this start (`repos add`, the lead, the console) carries its recorded admission; a
         // registry line alone is not authority. Either way the folder is proved to be that Git checkout again.
-        const allowed = canonical !== null &&
-          ((await authorizedProject(admittedCeiling, canonical)) || admissionRecorded(store, canonical)) &&
-          (await proveRepo(canonical)) === canonical;
+        const proving: string = canonical ?? "";
+        const allowed = canonical !== null && await registryLag.during("projects", async () =>
+          ((await authorizedProject(admittedCeiling, proving)) || admissionRecorded(store, proving)) &&
+          (await proveRepo(proving)) === proving);
         if (!allowed) {
           if (!rejected.has(candidate)) {
             rejected.add(candidate);
             progress(`project not connected — ${candidate} isn't a Git repository added with \`toolroll repos add\` or the console`);
           }
+          refused.set(candidate, { at: Date.now(), recorded: admissionRecorded(store, canonical ?? candidate) });
           continue;
         }
         rejected.delete(candidate);
+        refused.delete(candidate);
         admittedLines.set(canonical, [...new Set([...admittedLines.get(canonical) ?? [], candidate])]);
         await launchRepo(canonical, true);
       }
@@ -14290,7 +14326,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   })().catch(error => {
     fatal = `the project registry stopped (${describe(error)})`;
     stop();
-  });
+  }).finally(() => registryLag.stop());
   /**
    * A saved project the start couldn't reach, back now: connected only as the very folder that was saved (a parent
    * checkout found because the saved one lost its .git is another project, needing its own admission), and only while
@@ -14550,7 +14586,7 @@ async function evalsAbandonCommand(flags: Map<string, string | true>, context: C
  * (`keepOnly`) or come back as some other checkout (`revoke`) is gone for good, so a line saved again later needs its
  * recorded admission like any other addition. `retry` answers the proof when one is due and answered, else null.
  */
-export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: string) => Promise<T | null>, everyMs = 5_000, now: () => number = Date.now): {
+export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: string) => Promise<T | null>, everyMs = 5_000, now: () => number = Date.now, maxEveryMs = DEFERRED_RETRY_MAX_MS): {
   has: (input: string) => boolean;
   list: () => string[];
   retry: (input: string) => Promise<T | null>;
@@ -14559,20 +14595,31 @@ export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: str
 } {
   // Wall time, not the store's clock (a test's may stand still): this is only how often a folder is asked.
   const nextAt = new Map<string, number>(inputs.map(input => [input, now() + everyMs]));
+  // Each proof is a git process started from this thread, and starting one in a folder the service can't read (macOS
+  // privacy folders: ~/Documents) took up to 1.9 s on 0.9.152, the worker's loop stopped meanwhile. A folder that keeps
+  // not answering is asked half as often each time, at least every `maxEveryMs`.
+  const waits = new Map<string, number>(inputs.map(input => [input, everyMs]));
   return {
     has: input => nextAt.has(input),
     list: () => [...nextAt.keys()],
     retry: async input => {
       const due = nextAt.get(input);
       if (due === undefined || now() < due) return null;
-      nextAt.set(input, now() + everyMs);
-      return prove(input);
+      const wait = waits.get(input) ?? everyMs;
+      nextAt.set(input, now() + wait);
+      const proved = await prove(input);
+      if (proved === null && nextAt.has(input)) {
+        const next = Math.min(maxEveryMs, wait * 2);
+        waits.set(input, next);
+        nextAt.set(input, now() + next);
+      }
+      return proved;
     },
-    revoke: input => { nextAt.delete(input); },
+    revoke: input => { nextAt.delete(input); waits.delete(input); },
     keepOnly: saved => {
       const keep = new Set(saved);
       let changed = false;
-      for (const input of [...nextAt.keys()]) if (!keep.has(input)) { nextAt.delete(input); changed = true; }
+      for (const input of [...nextAt.keys()]) if (!keep.has(input)) { nextAt.delete(input); waits.delete(input); changed = true; }
       return changed;
     },
   };
@@ -15346,6 +15393,8 @@ async function flakyCommand(positional: readonly string[], flags: Map<string, st
 /** The watch loop's background learning pass (docs/plans/learning-loops.md): advisory reads, each project at most every
  * 30 minutes through the plane's own gh. A failure here never reaches the loop: it is tried on the next pass. */
 export async function refreshLearning(store: Store, now: () => Date, reads?: GhRead): Promise<void> {
+  // Its writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait (loop-yield.ts).
+  await writerFree(store, WRITER_WAIT_MS);
   try { backfillMemoryUse(store, now()); } catch { /* advisory: the next pass tries again */ }
   // Project memory's clean-up proposals: deterministic, a quiet project at most weekly. Nothing changes until a person accepts.
   for (const repo of store.knownRepos()) { try { scheduledTidy(store, repo, now()); } catch { /* the next pass tries again */ } }
