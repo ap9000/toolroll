@@ -229,14 +229,14 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
     const logs: string[] = [];
     const engine = await OwnEngine.start({ dbPath: dbFile, stateDir: dir, runner: "r-own", repos: [], onLog: line => logs.push(line) });
     try {
-      const ready: string[] = [];
-      engine.onEvent(event => { if (event.event === "dispatch.ready") ready.push(String((event.payload as { reason?: unknown } | null)?.reason)); });
+      let restarted: () => void = () => {};
+      const announced = new Promise<void>(done => { restarted = done; });
+      engine.onEvent(event => { if (event.event === "dispatch.ready" && (event.payload as { reason?: unknown } | null)?.reason === "restart") restarted(); });
       expect((await engine.request("POST", "/v1/dispatch/poke", {})).status).toBe(200);
       const first = (engine as unknown as { engine: { child: { pid: number } } }).engine.child.pid;
       process.kill(first, "SIGKILL");
-      const deadline = Date.now() + 15_000;
-      while (!ready.includes("restart") && Date.now() < deadline) await new Promise(done => setTimeout(done, 100));
-      expect(ready).toContain("restart");
+      // The new engine's own announcement is the fact waited on (the test's timeout bounds it).
+      await announced;
       expect(logs.some(line => line.includes("stopped on its own"))).toBe(true);
       expect((engine as unknown as { engine: { child: { pid: number } } }).engine.child.pid).not.toBe(first);
       expect((await engine.request("POST", "/v1/dispatch/poke", {})).status).toBe(200);

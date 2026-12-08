@@ -667,7 +667,6 @@ describe("the housekeeping thread runs beside the builds: teardown is serialized
     let tried: ReturnType<typeof acquireIfReady> | null = null;
     const racing: Git = async (cwd, args) => {
       if (tried === null && args.includes("update-ref") && args.includes("-d") && args.includes("refs/heads/toolroll/dispatched")) {
-        await new Promise(resolve => setTimeout(resolve, 5));
         tried = acquireIfReady(store, work.ref, "builder-1", { now: NOW, token: "tok-builder-1" });
       }
       return git(cwd, args);
