@@ -31,7 +31,7 @@ test("install.sh, the README and the guides say 22.23+, 24.21+ or 26, and nothin
   const install = read("install.sh");
   expect(install).toContain('[ "$minor" -lt 20 ]');
   expect(install).toContain('[ "$sqlite_ok" != "yes" ]');
-  expect(install.match(/Node\.js 22\.23\+, 24\.21\+ or 26/g)?.length).toBe(3);
+  expect(install.match(/Node\.js 22\.23\+, 24\.21\+ or 26/g)?.length).toBe(4);
   expect(read("README.md")).toContain("Node.js 22.23+, 24.21+ or 26");
   for (const file of ["README.md", "install.sh", "llms.txt", "CONTRIBUTING.md", "docs/team-server.md", "docs/guide/getting-started.md", "docs/guide/linux.md", "src/guides.ts"]) {
     expect(read(file), file).not.toMatch(/22\.13(?![\d])/);

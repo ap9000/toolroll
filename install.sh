@@ -56,10 +56,25 @@ else
   rest=${version#*.}
   minor=${rest%%.*}
   # Its bundled SQLite must have the WAL-reset fix (3.51.3, or 3.50.7 / 3.44.6): Toolroll's engine shares the database
-  # with its Node processes and refuses one without it (src/engine-sqlite-floor.ts).
-  sqlite_ok=$(node -e 'const [a,b,c]=(process.versions.sqlite||"0.0.0").split(".").map(Number);process.stdout.write(a>3||(a===3&&(b>51||(b===51&&c>=3)||(b===50&&c>=7)||(b===44&&c>=6)))?"yes":"no")' 2>/dev/null)
-  if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 20 ]; } || [ "$sqlite_ok" != "yes" ]; then
-    need "Node.js 22.23+, 24.21+ or 26 (this computer has $version, whose SQLite has the WAL-reset bug)"
+  # with its Node processes and refuses one without it (src/engine-sqlite-floor.ts). A distribution's own nodejs often
+  # links the system's SQLite instead, so the version Node reports is the one that counts.
+  sqlite=$(node -p 'process.versions.sqlite' 2>/dev/null)
+  smajor=${sqlite%%.*}
+  srest=${sqlite#*.}
+  sminor=${srest%%.*}
+  spatch=${srest#*.}
+  spatch=${spatch%%.*}
+  sqlite_ok=no
+  case "$smajor.$sminor.$spatch" in
+    *[!0-9.]*|.*|*..*|*.) ;;
+    *) if [ "$smajor" -gt 3 ] || { [ "$smajor" -eq 3 ] && { [ "$sminor" -gt 51 ] || { [ "$sminor" -eq 51 ] && [ "$spatch" -ge 3 ]; } \
+         || { [ "$sminor" -eq 50 ] && [ "$spatch" -ge 7 ]; } || { [ "$sminor" -eq 44 ] && [ "$spatch" -ge 6 ]; }; }; }; then sqlite_ok=yes; fi ;;
+  esac
+  if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 20 ]; }; then
+    need "Node.js 22.23+, 24.21+ or 26 (this computer has $version)"
+    how "Node.js: $node_how"
+  elif [ "$sqlite_ok" != "yes" ]; then
+    need "Node.js 22.23+, 24.21+ or 26 (this computer has $version, whose SQLite ${sqlite:-of an unknown version} has the WAL-reset bug)"
     how "Node.js: $node_how"
   elif ! command -v npm >/dev/null 2>&1; then
     need "npm, which comes with Node.js"
