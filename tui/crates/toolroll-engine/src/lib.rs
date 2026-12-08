@@ -1,7 +1,10 @@
 pub mod db;
 pub mod guard;
 pub mod ipc;
+pub mod liveness;
 pub mod metrics;
+pub mod runhost_watch;
+pub mod supervise;
 
 use serde::Deserialize;
 
