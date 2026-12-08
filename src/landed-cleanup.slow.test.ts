@@ -11,6 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
+import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { run, type ExecResult } from "./exec.js";
@@ -634,36 +635,46 @@ describe("review regressions: eligibility and teardown fences", () => {
 });
 
 describe("the housekeeping thread runs beside the builds: teardown is serialized with them", () => {
-  test.each(["checkout", "run", "lease"])("a branch a %s takes while its deletion runs is put back, and stays pending", async (kind) => {
+  test("a claim racing the deletion never loses the branch: refused while the deletion runs, or the branch stays", async () => {
     const work = await built("raced", { "src/raced.ts": "raced\n" });
     merge("toolroll/raced");
     const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
     expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
-    const saved = store.getWorktree(work.path)!;
     await finishLanded(store, pool, git, () => NOW, { limit: 1 });
-    let claimed = false;
-    // A build claims the task at the very moment the deletion runs, after every look before it passed.
+    // A build of this process tries to claim the task at the very moment the deletion runs: it is refused as held, so no
+    // build ever has the branch it deletes.
+    let tried: ReturnType<typeof acquire> | null = null;
     const racing: Git = async (cwd, args) => {
-      if (!claimed && args.includes("update-ref") && args.includes("-d") && args.includes("refs/heads/toolroll/raced")) {
-        claimed = true;
-        const other = openStore(file);
-        try {
-          if (kind === "checkout") other.saveWorktree({ ...saved, path: join(poolRoot, "new-claim"), repo, branch: "toolroll/raced", taskRef: null, runner: "builder-1", releasedAt: null });
-          if (kind === "run") {
-            const route = other.routeAuthorityFor(work.ref, "builder");
-            if (!route?.ok) throw new Error("route");
-            other.startRun({ taskRef: work.ref, leaseId: "new-run", runner: "builder-1", branch: "toolroll/raced", worktree: work.path, route: route.stamp, now: NOW });
-          }
-          if (kind === "lease") other.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
-            .run("new-lease", work.ref, NOW.toISOString(), new Date(NOW.getTime() + DAY).toISOString(), NOW.toISOString());
-        } finally { other.close(); }
+      if (tried === null && args.includes("update-ref") && args.includes("-d") && args.includes("refs/heads/toolroll/raced")) {
+        tried = acquire(store, work.ref, "builder-1", { now: NOW, token: "tok-builder-1" });
       }
       return git(cwd, args);
     };
     await finishLanded(store, pool, racing, () => NOW);
-    expect(claimed).toBe(true);
-    expect(branch("toolroll/raced")).toBe(work.head);
-    expect(store.handle.prepare("SELECT state FROM landed_cleanup_item WHERE target = 'toolroll/raced'").get()).toMatchObject({ state: "pending" });
+    expect(tried).toMatchObject({ ok: false, reason: "held" });
+    expect(store.currentLiveLease(work.ref, NOW)).toBeNull();
+    expect(branch("toolroll/raced")).toBeNull();
+  });
+
+  test("a claim that lands before the deletion's last looks keeps the branch, which stays pending", async () => {
+    const work = await built("kept", { "src/kept.ts": "kept\n" });
+    merge("toolroll/kept");
+    const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
+    expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
+    await finishLanded(store, pool, git, () => NOW, { limit: 1 });
+    let lists = 0;
+    const racing: Git = async (cwd, args) => {
+      // The last look (inside the lock) is the deletion's second worktree listing: the lease lands just before it.
+      if (args[0] === "worktree" && args[1] === "list" && ++lists === 2) {
+        store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
+          .run("late-lease", work.ref, NOW.toISOString(), new Date(NOW.getTime() + DAY).toISOString(), NOW.toISOString());
+      }
+      return git(cwd, args);
+    };
+    await finishLanded(store, pool, racing, () => NOW);
+    expect(lists).toBeGreaterThanOrEqual(2);
+    expect(branch("toolroll/kept")).toBe(work.head);
+    expect(store.handle.prepare("SELECT state FROM landed_cleanup_item WHERE target = 'toolroll/kept'").get()).toMatchObject({ state: "pending" });
   });
 
   test("a landed result's intent projects nothing inside its write transaction", async () => {

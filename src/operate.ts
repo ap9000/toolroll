@@ -45,13 +45,13 @@ import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
 import { lastSweep, saveSweep, sweepDetails, sweepWords as storageSweepWords, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse } from "./shared-deps.js";
-import { cleanLandedBacklog, gitOf, landedBacklog, reconcileLanded, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
+import { cleanLandedBacklog, deleteBranchHere, gitOf, landedBacklog, reconcileLanded, setBranchDeleter, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
 import { startCommitFor, type StartCommit } from "./fresh-start.js";
 import { joinLoopLag, type LoopLag } from "./loop-lag.js";
-import { joinHousekeeper, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
+import { joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
 import { awaitWriter, writerFree, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
@@ -159,7 +159,7 @@ import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, remo
 import type { ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -7286,7 +7286,8 @@ async function runWatchLoop(args: {
   // waits on the write lock or walks a .git stops that thread, not every project's lease, claims and builds. A watch
   // with in-memory test seams (a fake git, gh or agent runner a thread can't receive) runs them here, as before.
   const housekeeper: Housekeeper | null = housekeepingOffLoop(context, runFor)
-    ? joinHousekeeper({ databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null })
+    ? joinHousekeeper({ databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null }, undefined,
+      item => deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()))
     : null;
   const housekeepingLoop = randomUUID();
   const maintenance = startMaintenance({
@@ -13829,6 +13830,11 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
  * port and mints no console secret. */
 async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: RolePort, build: string): Promise<number> {
   const { store, clock } = context;
+  // The control loop's connection waits at most CONTROL_WRITER_WAIT_MS at SQLite's write lock (store.ts shortWriterWait):
+  // a write that can't happen now fails busy into its own retry instead of holding every project's lease renewals,
+  // claims and builds for fifteen seconds behind a stalled writer elsewhere (the housekeeping thread has its own
+  // connection and keeps the ordinary wait).
+  if (context.databaseFile !== ":memory:") shortWriterWait(store);
   const progress = (line: string): void => port.send({ type: "log", line });
   const runnerName = config.runner;
   const runnerToken = config.token;
@@ -17767,8 +17773,16 @@ export function hostHousekeeping(port: import("node:worker_threads").MessagePort
   // The control loop's builds' children (exec.ts ownedProcessCount), read from its shared counts at each decision: a run
   // still tracked there is never closed out or proved stopped from here.
   mirrorOwnedProcesses(readOwnedCounts(setup.owned));
+  // Landed branches are deleted by the control loop (the thread that takes claims): handed over and waited for.
+  const deletions = new Map<string, (result: BranchDeletionResult) => void>();
+  setBranchDeleter(item => new Promise<BranchDeletionResult>(done => {
+    const id = randomUUID();
+    deletions.set(id, done);
+    post({ type: "delete-branch", id, item });
+  }));
   port.on("message", (message: ToHousekeeper) => {
     if (message.type === "ping") { post({ type: "pong", id: message.id }); return; }
+    if (message.type === "branch-deleted") { deletions.get(message.id)?.(message.result); deletions.delete(message.id); return; }
     if (message.type === "stopping") { stoppingPasses.add(message.id); return; }
     if (message.type === "stop-sweep") { const owner = owners.get(message.loop); if (owner !== undefined) storageSweepSupervisor(setup.databaseFile).stop(owner); return; }
     if (message.type === "tick") {

@@ -33,6 +33,7 @@ import { loopSlicer, writerFree, WRITER_WAIT_MS } from "./loop-yield.js";
 import { commitObserved, OBSERVE_ROUNDS } from "./sweep-gate.js";
 import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
 import { CheckoutBusy, withCheckoutLock } from "./git-views.js";
+import { holdLanding } from "./landing-holds.js";
 import { homedir } from "node:os";
 import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
 import { COMPLETION_ACTION, LANDED_ACTOR, familyChangedFiles, pullRequestMerge } from "./result-completion.js";
@@ -687,30 +688,57 @@ async function deleteBranch(store: Store, git: Git, remotes: RemoteMains, item: 
   if (firstOut.has(item.target)) return { outcome: "waits", why: `it is checked out at ${firstOut.get(item.target)}` };
   const landingHold = await landingProblem(store, git, remotes, item);
   if (landingHold !== null) return { outcome: "waits", why: landingHold };
-  // The last looks and the deletion under the project's checkout lock (git-views.ts), the one every plane git write in
-  // it takes, a build's `worktree add` included: no build checks the branch out between the last look and the
-  // deletion. A build whose claim lands in between (it then waits at the lock for its checkout) gets the branch back.
+  // The last looks and the deletion run on the worker's control loop, the thread that takes its claims (a housekeeping
+  // thread hands them over: setBranchDeleter), one step with no claim of this process in between.
+  return branchDeleter !== null ? branchDeleter(item) : deleteBranchHere(store, git, item, now);
+}
+
+/** What deletes a landed branch: on the housekeeping thread, a hand-over to the control loop (housekeeper.ts). */
+let branchDeleter: ((item: Item) => Promise<{ outcome: LandedStep["outcome"]; why: string | null }>) | null = null;
+/** The housekeeping thread's hand-over of each branch deletion to the control loop. */
+export function setBranchDeleter(deleter: ((item: LandedBranchDeletion) => Promise<{ outcome: LandedStep["outcome"]; why: string | null }>) | null): void { branchDeleter = deleter; }
+/** One landed branch to delete at its expected commit (an Item: plain data, sent between threads). */
+export type LandedBranchDeletion = Item;
+
+/**
+ * The deletion's last looks and the deletion, on the thread that takes this process's claims: the task's claims are
+ * held (landing-holds.ts, refused as held) from before the looks until the deletion is done, and the whole step runs
+ * under the project's checkout lock, the one a build's `worktree add` takes. Nothing of this process claims the task or
+ * checks the branch out in between, so the branch never goes while a build has it; nothing is ever put back.
+ */
+export async function deleteBranchHere(store: Store, git: Git, item: Item, now: () => Date): Promise<{ outcome: LandedStep["outcome"]; why: string | null }> {
+  const ref = `refs/heads/${item.target}`;
   let key: string;
   try { key = realpathSync(item.repo); } catch { return { outcome: "waits", why: "the project couldn't be found" }; }
   try {
     return await withCheckoutLock(realpathSync(homedir()), key, async () => {
-      const out = await checkedOut(git, item.repo);
-      if (out === null) return { outcome: "waits" as const, why: "git couldn't read it" };
-      if (out.has(item.target)) return { outcome: "waits" as const, why: `it is checked out at ${out.get(item.target)}` };
-      const use = branchUseProblem(store, item, now());
-      if (use !== null) return { outcome: "waits" as const, why: use };
-      // Deleted only while it still names the expected commit: git checks that and the deletion in one step.
-      const gone = await git(item.repo, ["update-ref", "--no-deref", "-d", ref, item.expect]);
-      if (gone.code !== 0) return (await commitOf(git, item.repo, ref)) === null ? { outcome: "already gone" as const, why: null } : { outcome: "waits" as const, why: "git refused" };
-      const after = branchUseProblem(store, item, now());
-      if (after === null) return { outcome: "removed" as const, why: null };
-      // Still under the lock: put it back exactly where it was, only if nothing made it again meanwhile.
-      await git(item.repo, ["update-ref", "--no-deref", ref, item.expect, "0".repeat(item.expect.length)]);
-      return { outcome: "waits" as const, why: after };
+      const release = holdLanding(branchTasks(store, item));
+      try {
+        const out = await checkedOut(git, item.repo);
+        if (out === null) return { outcome: "waits" as const, why: "git couldn't read it" };
+        if (out.has(item.target)) return { outcome: "waits" as const, why: `it is checked out at ${out.get(item.target)}` };
+        const use = branchUseProblem(store, item, now());
+        if (use !== null) return { outcome: "waits" as const, why: use };
+        // Deleted only while it still names the expected commit: git checks that and the deletion in one step.
+        const gone = await git(item.repo, ["update-ref", "--no-deref", "-d", ref, item.expect]);
+        if (gone.code === 0) return { outcome: "removed" as const, why: null };
+        return (await commitOf(git, item.repo, ref)) === null ? { outcome: "already gone" as const, why: null } : { outcome: "waits" as const, why: "git refused" };
+      } finally { release(); }
     });
   } catch (error) {
     return { outcome: "waits", why: error instanceof CheckoutBusy ? "the project is busy" : "the project's lock couldn't be taken" };
   }
+}
+
+/** The tasks that could take this branch: every task whose runs used it, and the one its name belongs to. */
+function branchTasks(store: Store, item: Item): number[] {
+  const refs = new Set(store.handle.prepare("SELECT DISTINCT task_ref FROM run WHERE branch = ?").all(item.target).map(row => Number(row["task_ref"])));
+  for (const prefix of TASK_PREFIXES) {
+    if (!item.target.startsWith(prefix)) continue;
+    const found = store.lookupRef(item.target.slice(prefix.length));
+    if (found !== null) refs.add(found.id);
+  }
+  return [...refs];
 }
 
 // ---- reconcile -------------------------------------------------------------

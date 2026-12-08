@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { ownedCountsBuffer } from "./exec.js";
 import { withoutLeadTokenEnv } from "./names.js";
+import type { LandedBranchDeletion } from "./landed-cleanup.js";
 
 /** What the thread says about a pass's gate (the part that must finish before any claim). */
 type HousekeepingGate = { ok: true; lines: string[] } | { ok: false; lines: string[]; error: string | null; busy: boolean };
@@ -41,11 +42,16 @@ export type ToHousekeeper =
   | { type: "tick"; id: string; flags: [string, string | true][] }
   | { type: "stopping"; id: string }
   | { type: "stop-sweep"; loop: string }
-  | { type: "ping"; id: string };
+  | { type: "ping"; id: string }
+  | { type: "branch-deleted"; id: string; result: BranchDeletionResult };
 /** Housekeeping thread → main thread. */
 export type FromHousekeeper = ({ type: "gate"; id: string } & HousekeepingGate) | ({ type: "after"; id: string } & HousekeepingAfter)
   | { type: "tick"; id: string; code: number; lines: string[] }
-  | { type: "pong"; id: string };
+  | { type: "pong"; id: string }
+  // A landed branch to delete: the control loop does the last looks and the deletion (landed-cleanup.ts deleteBranchHere).
+  | { type: "delete-branch"; id: string; item: LandedBranchDeletion };
+/** What the control loop answers a branch deletion with. */
+export type BranchDeletionResult = { outcome: "removed" | "already gone" | "kept" | "waits"; why: string | null };
 /** A housekeeping tick's outcome: its exit code and the envelope lines it wrote. */
 type HousekeepingTick = { code: number; lines: string[] };
 
@@ -60,7 +66,7 @@ export type Housekeeper = {
 };
 
 type Pending = { gate: (answer: HousekeepingGate) => void; after: (answer: HousekeepingAfter) => void; gated: boolean };
-type Shared = { worker: Worker | null; pending: Map<string, Pending>; ticks: Map<string, (answer: HousekeepingTick) => void>; pongs: Map<string, () => void>; members: number; setup: HousekeeperSetup; entry: URL | string | undefined };
+type Shared = { deleteBranch: ((item: LandedBranchDeletion) => Promise<BranchDeletionResult>) | null; worker: Worker | null; pending: Map<string, Pending>; ticks: Map<string, (answer: HousekeepingTick) => void>; pongs: Map<string, () => void>; members: number; setup: HousekeeperSetup; entry: URL | string | undefined };
 const shared = new Map<string, Shared>();
 
 /** The thread's entry: the built sibling, or the TypeScript source through tsx (tests and source checkouts). */
@@ -92,6 +98,12 @@ function workerOf(state: Shared): Worker {
   state.worker = worker;
   worker.on("message", (message: FromHousekeeper) => {
     if (message.type === "pong") { state.pongs.get(message.id)?.(); state.pongs.delete(message.id); return; }
+    if (message.type === "delete-branch") {
+      const answer = (result: BranchDeletionResult): void => { try { worker.postMessage({ type: "branch-deleted", id: message.id, result } satisfies ToHousekeeper); } catch { /* ended */ } };
+      if (state.deleteBranch === null) { answer({ outcome: "waits", why: "the worker can't delete branches now" }); return; }
+      state.deleteBranch(message.item).then(answer, () => answer({ outcome: "waits", why: "the deletion failed" }));
+      return;
+    }
     if (message.type === "tick") { state.ticks.get(message.id)?.({ code: message.code, lines: message.lines }); state.ticks.delete(message.id); return; }
     const one = state.pending.get(message.id);
     if (one === undefined) return;
@@ -113,11 +125,14 @@ function workerOf(state: Shared): Worker {
 }
 
 /** Join the process's housekeeping thread for `setup.databaseFile` (`entry`: a test's own thread program). */
-export function joinHousekeeper(setup: HousekeeperSetup, entry?: URL | string): Housekeeper {
+export function joinHousekeeper(setup: HousekeeperSetup, entry?: URL | string,
+  /** The control loop's own branch deletion (landed-cleanup.ts deleteBranchHere on its store), run for the thread. */
+  deleteBranch?: (item: LandedBranchDeletion) => Promise<BranchDeletionResult>): Housekeeper {
   const key = setup.databaseFile;
   let state = shared.get(key);
-  if (state === undefined) { state = { worker: null, pending: new Map(), ticks: new Map(), pongs: new Map(), members: 0, setup, entry }; shared.set(key, state); }
+  if (state === undefined) { state = { deleteBranch: deleteBranch ?? null, worker: null, pending: new Map(), ticks: new Map(), pongs: new Map(), members: 0, setup, entry }; shared.set(key, state); }
   const joined = state;
+  if (joined.deleteBranch === null && deleteBranch !== undefined) joined.deleteBranch = deleteBranch;
   joined.members++;
   let released = false;
   const send = (message: ToHousekeeper): void => { try { workerOf(joined).postMessage(message); } catch { /* an ended thread answers its passes itself */ } };
