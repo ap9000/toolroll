@@ -34,12 +34,14 @@ import { isVerifiedApprover, reproveApprover } from "./principal.js";
 import {
   LEAD_MAX_CALLS_PER_STEP,
   LEAD_MAX_STEPS,
+  LEAD_THINKING_CAP_BYTES,
   LEAD_TOOL_RESULT_CAP_BYTES,
   TURN_WALL_CLOCK_MS,
   composeLeadRequest,
   credentialKeyOf,
   isDirectChatProvider,
   leadWorstCaseForPrice,
+  maxOutputTokensForModel,
   performLeadRequest,
   priceForConfig,
   cacheWorstPrice,
@@ -422,7 +424,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   // right after the static system prefix so P2 prompt caching stays high.
   const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
   const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && config.model.startsWith("anthropic/"));
-  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true): { url: string; headers: Record<string, string>; body: string } => {
+  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } => {
     if (!direct) throw new Error("not a direct chat provider");
     // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint, system the second,
     // history before DATA the third, and the growing tail the fourth (docs/plans/token-efficiency.md #2).
@@ -441,9 +443,11 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   // Each chosen step retains the same worst-case call/output accounting.
   let maxSteps = LEAD_MAX_STEPS;
   const baseBytes = Buffer.byteLength(base, "utf8");
+  const maxOutputTokens = maxOutputTokensForModel(config.model);
+  const thinkingCap = directProvider === "anthropic-api" ? LEAD_THINKING_CAP_BYTES : 0;
   // With prompt caching on (Anthropic direct or via OpenRouter), the worst case reserves every input token at the cache-write rate (the dearest).
   const reservePrice = direct && anthropicCached ? cacheWorstPrice(price as NonNullable<typeof price>) : price;
-  const reserveFor = (steps: number) => direct ? leadWorstCaseForPrice(reservePrice as NonNullable<typeof price>, baseBytes, { steps }) : 0;
+  const reserveFor = (steps: number) => direct ? leadWorstCaseForPrice(reservePrice as NonNullable<typeof price>, baseBytes, { steps, maxOutputTokens, thinkingCap }) : 0;
   if (direct) {
     const remaining = Math.min(liveSession.ceilingMicrousd - liveSession.spentMicrousd,
       config.weeklyCeilingMicrousd - store.chatWeeklySpendMicrousd(credentialKey, now));
@@ -640,7 +644,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
         ? { ok: false as const, problem: "timeout", ...(!value.ok && "quiet" in value && typeof value.quiet === "boolean" ? { quiet: value.quiet } : {}) } : value)
       .finally(() => clearTimeout(abortAt));
     if (direct) {
-      result = await settle(performLeadRequest(request as { url: string; headers: Record<string, string>; body: string }, directProvider, controller.signal, fetcher)
+      result = await settle(performLeadRequest(request as { url: string; headers: Record<string, string>; body: string; maxOutputTokens?: number }, directProvider, controller.signal, fetcher)
         .catch(() => ({ ok: false as const, problem: "network" })));
     } else {
       const runner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
@@ -750,6 +754,13 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       continue;
     }
 
+    const assistantEntry = (calls: typeof answer.calls): LeadHistoryMessage => ({
+      role: "assistant",
+      text: answer.text,
+      calls,
+      ...(answer.thinking === undefined ? {} : { thinking: answer.thinking }),
+      ...(answer.assistantBlocks === undefined ? {} : { blocks: answer.assistantBlocks }),
+    });
     if (answer.calls.length === 0) {
       if (answer.text.trim() === "") return fail("malformed-reply", LEAD_FAILURE_COPY.empty, false);
       // "Here's the screenshot" with nothing attached or linked: one repair step to attach it or drop the claim; never the claim alone.
@@ -757,7 +768,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       if (claim !== null && !repaired && steps < maxSteps) {
         repaired = true;
         nextReason = "repair";
-        history.push({ role: "assistant", text: answer.text, calls: [] });
+        history.push(assistantEntry([]));
         history.push({ role: "operator", text: deliverableRepair(claim) });
         continue;
       }
@@ -765,7 +776,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       if (replyLimit !== null && candidate.length > replyLimit && !shortened && steps < maxSteps) {
         shortened = true;
         nextReason = "shorten";
-        history.push({ role: "assistant", text: answer.text, calls: [] });
+        history.push(assistantEntry([]));
         history.push({ role: "operator", text: shortenAsk([{ field: "Your reply", limit: replyLimit, length: candidate.length }]) });
         continue;
       }
@@ -776,7 +787,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     for (const call of answer.calls) {
       if (!isLeadTool(call.name)) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
     }
-    history.push({ role: "assistant", text: answer.text, calls: answer.calls });
+    history.push(assistantEntry(answer.calls));
     for (const [index, call] of answer.calls.entries()) {
       if (index > 0) {
         const changed = guard(await revalidated());

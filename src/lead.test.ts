@@ -4,7 +4,7 @@ import { chatTurnAccounting, leadTimeoutNotice, openStore, type ChatConfig, type
 import { fileTaskProposal } from "./proposal.js";
 import { propose } from "./scope.js";
 import { ceilingDigestOf, isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
-import { LEAD_MAX_STEPS, LEAD_STEP_TEXT_CAP_BYTES, TURN_WALL_CLOCK_MS, LEAD_TOOL_CALL_CAP_BYTES, LEAD_TOOL_RESULT_CAP_BYTES, MAX_OUTPUT_TOKENS, credentialKeyOf, leadWorstCaseForPrice, parseLeadProviderWrapper, subscriptionCredentialKey } from "./converse.js";
+import { LEAD_MAX_STEPS, LEAD_STEP_TEXT_CAP_BYTES, LEAD_THINKING_CAP_BYTES, TURN_WALL_CLOCK_MS, LEAD_TOOL_CALL_CAP_BYTES, LEAD_TOOL_RESULT_CAP_BYTES, MAX_OUTPUT_TOKENS, credentialKeyOf, leadWorstCaseForPrice, maxOutputTokensForModel, parseLeadProviderWrapper, subscriptionCredentialKey } from "./converse.js";
 import { leadToolLabel } from "./lead-progress.js";
 import { settleWithCache } from "./converse.js";
 import { retentionPlan, sweepRetention } from "./retention.js";
@@ -42,7 +42,11 @@ const CONFIG: ChatConfig = {
 const PRICE = { inMicrousd: 3, outMicrousd: 15 };
 const PER_STEP = 100 * PRICE.inMicrousd + 20 * PRICE.outMicrousd;
 
-type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
+type Block =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "thinking"; thinking: string; signature: string }
+  | { type: "redacted_thinking"; data: string };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const answer = (blocks: Block[], usage: unknown = { input_tokens: 100, output_tokens: 20 }) => json({ type: "message", content: blocks, usage });
 const text = (value: string) => answer([{ type: "text", text: value }]);
@@ -108,7 +112,7 @@ describe("the lead's turn", () => {
   afterEach(() => store.close());
 
   // Successful fixture sessions allow the current worst-case tool envelope; explicit exhaustion cases keep their exact caps.
-  const session = (ceilingMicrousd = 10_000_000, approver = "alex", credentialKey = CREDENTIAL) => {
+  const session = (ceilingMicrousd = 20_000_000, approver = "alex", credentialKey = CREDENTIAL) => {
     const id = store.mintLeadSession(
       { approver, approverGeneration: who.generation, credentialKey, ceilingMicrousd, ceilingDigest: who.ceilingDigest, termsDigest: "t".repeat(64) },
       clock(),
@@ -238,6 +242,42 @@ describe("the lead's turn", () => {
     expect(script.bodies[1]).toContain("\"queued\"");
     // The key rides in the header, never the body.
     expect(script.bodies[0]).not.toContain(KEY);
+  });
+
+  test("Anthropic thinking and redacted_thinking blocks pass through unchanged to the next request, with output budget scaled and secret scan intact", async () => {
+    const redacted = { type: "redacted_thinking" as const, data: "EmwKAhgB_redacted_opaque_blob" };
+    const thought = { type: "thinking" as const, thinking: "Checking r1 tasks before answering.", signature: "EqoBCk_exact_signature_token" };
+    const toolCall = call("list_tasks", { repo: "r1" }, "toolu_think_1");
+    const script = scripted([
+      answer([redacted, thought, { type: "text", text: "Let me look." }, toolCall], { input_tokens: 200, output_tokens: 4_500 }),
+      answer([{ type: "thinking", thinking: "Got the tasks.", signature: "EqoBCk_second_sig" }, { type: "text", text: "Three tasks are queued in r1." }], { input_tokens: 300, output_tokens: 600 }),
+    ]);
+    const live = session(25_000_000);
+    const outcome = await turn("what is in r1?", script.fetcher, { session: live });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 2, reply: "Three tasks are queued in r1." });
+    const req1 = JSON.parse(script.bodies[0]!) as { max_tokens: number };
+    expect(req1.max_tokens).toBe(16_384);
+    const req2 = JSON.parse(script.bodies[1]!) as { messages: { role: string; content: unknown }[] };
+    const assistantMsg = req2.messages.find(m => m.role === "assistant")!;
+    expect(assistantMsg.content).toEqual([
+      redacted,
+      thought,
+      { type: "text", text: "Let me look." },
+      { type: "tool_use", id: "toolu_think_1", name: "list_tasks", input: { repo: "r1" } },
+    ]);
+    // Persisted messages contain only the final reply, never thinking text or signatures.
+    const saved = JSON.stringify(store.listLeadMessages(thread().id, 10));
+    expect(saved).not.toContain("EqoBCk_exact_signature_token");
+    expect(saved).not.toContain("EmwKAhgB_redacted_opaque_blob");
+
+    // Secret scan still blocks a thinking block carrying a credential before the next request leaves.
+    const secretScript = scripted([
+      answer([{ type: "thinking", thinking: "Found key AKIAABCDEFGHIJKLMNOP in notes.", signature: "sig-secret" }, call("recap", {}, "toolu_sec")]),
+      text("never sent"),
+    ]);
+    const refused = await turn("check notes", secretScript.fetcher, { session: session(25_000_000) });
+    expect(refused).toMatchObject({ ok: false, failed: "secret-refused", unknownSpend: false });
+    expect(secretScript.bodies).toHaveLength(1);
   });
 
   test("a conversation remains live across days until it is explicitly ended", async () => {
@@ -854,7 +894,7 @@ describe("the lead's turn", () => {
       const bodies: string[] = [];
       const fetcher = (async (_url: unknown, init?: { body?: unknown }) => {
         const body = String(init?.body ?? ""); bodies.push(body);
-        return answer([{ type: "text", text: "hi" }], { input_tokens: 0, cache_creation_input_tokens: Buffer.byteLength(body, "utf8"), cache_read_input_tokens: 0, output_tokens: MAX_OUTPUT_TOKENS });
+        return answer([{ type: "text", text: "hi" }], { input_tokens: 0, cache_creation_input_tokens: Buffer.byteLength(body, "utf8"), cache_read_input_tokens: 0, output_tokens: maxOutputTokensForModel(CONFIG.model) });
       }) as unknown as typeof fetch;
       return { fetcher, bodies };
     };
@@ -986,7 +1026,7 @@ describe("the lead's turn", () => {
     test("a reply is never charged past its reservation: usage reported beyond it ends the turn with its cost unknown", async () => {
       // Every byte reported as a token and as a cache write: more than the reservation's estimate allows.
       // A tight ceiling leaves room for one step, so the reservation is one step's worst case (as in Codex's probe).
-      const live = session(300_000);
+      const live = session(500_000);
       const script = overReporting();
       const outcome = await turn("hello", script.fetcher, { session: live });
       expect(script.bodies).toHaveLength(1);
@@ -1012,7 +1052,7 @@ describe("the lead's turn", () => {
       expect(findLeadTools("sweeps").map(one => one.name)).toEqual(expect.arrayContaining(["propose_sweep", "get_sweep", "propose_sweep_cancel"]));
     });
     test("the person paused by an unknown cost is told to confirm it, and the confirmation names the reply's real charge", async () => {
-      const live = session(300_000);
+      const live = session(500_000);
       const outcome = await turn("hello", overReporting().fetcher, { session: live });
       if (outcome.ok || !("failed" in outcome) || outcome.failed !== "over-reservation") throw new Error("expected the over-reservation path: " + JSON.stringify(outcome));
       expect(store.leadTurnCostUnconfirmed(outcome.turn)).toBe(true);
@@ -1163,10 +1203,17 @@ describe("the lead's turn", () => {
     const worst = leadWorstCaseForPrice(PRICE, 1_000);
     let expected = 0;
     for (let s = 1; s <= LEAD_MAX_STEPS; s++) {
-      expected += Math.ceil((1_000 + (s - 1) * (4 * 2 * (LEAD_TOOL_RESULT_CAP_BYTES + LEAD_TOOL_CALL_CAP_BYTES) + 2 * LEAD_STEP_TEXT_CAP_BYTES)) / 3) * PRICE.inMicrousd;
+      expected += Math.ceil((1_000 + (s - 1) * (4 * 2 * (LEAD_TOOL_RESULT_CAP_BYTES + LEAD_TOOL_CALL_CAP_BYTES) + 2 * LEAD_STEP_TEXT_CAP_BYTES + LEAD_THINKING_CAP_BYTES)) / 3) * PRICE.inMicrousd;
     }
     expected += LEAD_MAX_STEPS * MAX_OUTPUT_TOKENS * PRICE.outMicrousd;
     expect(worst).toBe(expected);
+    const opusWorst = leadWorstCaseForPrice(PRICE, 1_000, { maxOutputTokens: maxOutputTokensForModel("claude-opus-5-5"), thinkingCap: 0 });
+    let expectedNoThinking = 0;
+    for (let s = 1; s <= LEAD_MAX_STEPS; s++) {
+      expectedNoThinking += Math.ceil((1_000 + (s - 1) * (4 * 2 * (LEAD_TOOL_RESULT_CAP_BYTES + LEAD_TOOL_CALL_CAP_BYTES) + 2 * LEAD_STEP_TEXT_CAP_BYTES)) / 3) * PRICE.inMicrousd;
+    }
+    expectedNoThinking += LEAD_MAX_STEPS * 32_000 * PRICE.outMicrousd;
+    expect(opusWorst).toBe(expectedNoThinking);
     // The pathological result — every byte escapes — still fits twice its cap.
     const escaped = JSON.stringify("\"".repeat(LEAD_TOOL_RESULT_CAP_BYTES / 2));
     expect(Buffer.byteLength(escaped, "utf8")).toBeLessThanOrEqual(2 * LEAD_TOOL_RESULT_CAP_BYTES);

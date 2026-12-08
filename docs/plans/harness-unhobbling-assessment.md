@@ -350,7 +350,7 @@ Where Toolroll **still heavily hobbles frontier models** is in its **unattended 
 - [x] **1. Fix hidden 15s hard kill on Direct Chat ACP turns** (pass explicit idle timeout / remove `DEFAULT_TIMEOUT_MS` fallback; surface `result.timedOut`)
   - *Targets:* `src/agent-thread/acp-turn.ts`, `src/exec.ts`
   - *Fixes:* #8 No sense of time (live bug) · *Impact:* Critical (stops ACP Direct Chats from dying at 15s) · *Effort:* XS · *Safety:* Keep OS confinement & process custody
-- [ ] **2. Scale Direct-API `MAX_OUTPUT_TOKENS` to the model & allow Anthropic `thinking` / `redacted_thinking` blocks** (plus raise `LEAD_TOOL_CALL_CAP_BYTES` from `2_048`)
+- [x] **2. Scale Direct-API `MAX_OUTPUT_TOKENS` to the model & allow Anthropic `thinking` / `redacted_thinking` blocks** (plus raise `LEAD_TOOL_CALL_CAP_BYTES` from `2_048`)
   - *Targets:* `src/converse.ts`, `src/lead.ts`
   - *Fixes:* #7 Undersized token budgets, #3 Native thinking · *Impact:* Very High (unblocks always-on thinking models and prevents truncated/rejected Lead replies) · *Effort:* XS–S · *Safety:* Keep reservation math & secret scan
 - [ ] **3. Remove `memoryUnsearched` & `capabilitiesUnread` multi-step pre-call gates in Lead** (put compact capabilities summary in `DATA`; decisions are already in `DATA`)
