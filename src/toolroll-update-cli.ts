@@ -15,7 +15,7 @@ import { neverAnswered, unreachableWhy } from "./unreachable.js";
 import { PACKAGE_VERSION } from "./version.js";
 import {
   currentRuntime, driftFact, lastCompletedUpdate, machineSystem, serviceDrift, requestRuntimeUpdateCancel, resumeRuntimeUpdate, retireUpdateJob,
-  readRuntimeUpdate, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitNode, type RuntimeRef, type UpdateSystem, type When,
+  readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitNode, type RuntimeRef, type UpdateSystem, type When,
 } from "./toolroll-update.js";
 import { updateStatus, updateStatusLines } from "./update-status.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords, readNodeRuntime } from "./engine-sqlite-floor.js";
@@ -115,10 +115,11 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   if (has("rollback")) {
     const last = lastCompletedUpdate(stateDir);
     if (!last) { write("There is no completed update to roll back."); return 1; }
-    const old = oldReleaseProblem(last.from.version, deps.sqlite ?? process.versions.sqlite);
+    const back = replacedRuntime(last);
+    const old = oldReleaseProblem(back.version, deps.sqlite ?? process.versions.sqlite);
     if (old !== null) { write(old); return 1; }
     if (!has("yes")) {
-      write(`Roll back ${last.to.version} → ${last.from.version}, with the database as it was before the update (${last.finishedAt?.slice(0, 16).replace("T", " ") ?? "unknown"} UTC).`);
+      write(`Roll back ${last.to.version} → ${back.version}, with the database as it was before the update (${last.finishedAt?.slice(0, 16).replace("T", " ") ?? "unknown"} UTC).`);
       const since = recordsSince(databaseFile, last.finishedAt ?? last.updatedAt);
       if (since > 0) write(`${since} ledger ${since === 1 ? "entry was" : "entries were"} recorded since then. They are set aside in a backup of the current database, not merged back.`);
       write("Running agents carry over when supported, or stop safely with their work kept. Add --yes to roll back.");

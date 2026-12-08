@@ -59,6 +59,9 @@ export const runtimeUpdateJournalSchema = z.object({
   kind: z.string(),
   databaseFile: z.string(),
   from: runtimeRefSchema, to: runtimeRefSchema,
+  /** The runtime the `toolroll` command ran when it was another build than the service's (`from`): its links are
+   * switched from it too. `from` is always what the service ran, so it is what `--rollback` returns to. */
+  command: runtimeRefSchema.exactOptional(),
   when: z.enum(RUNTIME_WHEN_MODES), at: z.string().nullable(), actor: z.string().catch(""),
   phase: z.string(), detail: z.string().catch(""), error: z.string().optional().catch(undefined),
   steps: z.array(z.object({ phase: z.string(), at: z.string() })),

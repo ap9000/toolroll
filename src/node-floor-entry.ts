@@ -82,8 +82,9 @@ export function claimRestore(stateDir: string, updateId: string, now: Date): (()
 }
 
 async function defaultLastUpdate(stateDir: string): Promise<SwitchedIn | null> {
-  const last = (await import("./toolroll-update.js")).lastCompletedUpdate(stateDir);
-  return last === null ? null : { id: last.id, kind: last.kind, from: last.from.version, to: last.to.version, toDist: last.to.dist, databaseFile: last.databaseFile,
+  const update = await import("./toolroll-update.js");
+  const last = update.lastCompletedUpdate(stateDir);
+  return last === null ? null : { id: last.id, kind: last.kind, from: update.replacedRuntime(last).version, to: last.to.version, toDist: last.to.dist, databaseFile: last.databaseFile,
     finishedAt: last.finishedAt ?? null, backupPath: last.backupPath ?? null };
 }
 

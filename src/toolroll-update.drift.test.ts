@@ -8,7 +8,7 @@
  */
 import { listenLocal } from "../test/test-world.js";
 import { expect, test } from "vitest";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { launchdPlist } from "./daemon.js";
@@ -19,7 +19,7 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore } from "./store.js";
 import { mixedRuntimeWords } from "./release.js";
-import { commandRuntime, consoleDriftWords, machineSystem, pointUnitAt, serviceDrift, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
+import { commandRuntime, consoleDriftWords, lastCompletedUpdate, machineSystem, pointUnitAt, readRuntimeUpdate, replacedRuntime, serviceDrift, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FormToken } from "./browser/ui/index.js";
@@ -237,4 +237,75 @@ test("the release preflight's mixed-runtime stop names the command that fixes it
   expect(words).toContain("Run `toolroll update --yes` to bring them to one verified build, then release again.");
   // An adapter too old to say versions still gets the command.
   expect(mixedRuntimeWords({ services: [OLD], clis: [{ name: "toolroll", runtime: NEW }] })).toContain("toolroll update --yes");
+});
+
+test("a command already on release N updating a service still on N-1 records N-1 as what it replaced, and --rollback returns there", async () => {
+  // The 0.9.152 incident: `npm i -g toolroll@0.9.152`, then `toolroll update --node … --yes` from that new command while
+  // the service still ran a staged 0.9.151. The journal said 0.9.152 → 0.9.152, so --rollback aimed at 0.9.152.
+  const f = fixture();
+  try {
+    const home = join(f.root, "home");
+    const previous = runtimeAt(f.root, "release-0.5.0-aaaaaaaa", "0.5.0");
+    const unit = servicePlist(home, previous, f.databaseFile);
+    const machine = machineSystem(home, {}, { platform: "darwin" });
+    const node = { path: "/nodes/v24/bin/node", version: "24.21.0", sqlite: "3.53.4", arch: process.arch };
+    const system = { ...f.system, serviceUnit: machine.serviceUnit, attestations: async () => provenance({ version: "0.6.0" }),
+      nodeRuntime: (path: string) => ({ ...node, path }), nodeCandidates: () => [] };
+    let current = f.current;
+    const run = async (...args: string[]) => {
+      const lines: string[] = [];
+      const code = await runUpdateCommand(args, line => lines.push(line), { system, current, method: { kind: "npm", updateCommand: "" }, latest: async () => ({ version: "0.6.0" }), databaseFile: f.databaseFile, sqlite: "3.50.4" });
+      return { code, text: lines.join("\n") };
+    };
+    const updated = await run("--yes");
+    expect(updated.code, updated.text).toBe(0);
+    const update = readRuntimeUpdate(f.stateDir)!;
+    expect(update.from).toEqual({ version: "0.5.0", dist: previous });
+    expect(update.command).toEqual(f.current);
+    expect(updated.text).toContain("Your previous version (0.5.0) and its backup are kept");
+    expect(lastCompletedUpdate(f.stateDir)?.id).toBe(update.id);
+    // The command's links were switched from the command's own runtime, the service from its own.
+    for (const link of f.links) expect(realpathSync(link)).toBe(realpathSync(join(update.to.dist, "bin.js")));
+    expect(unitRuntimes(readFileSync(unit, "utf8"))).toEqual([update.to.dist]);
+
+    // The same release again with --node only (from the command, which now runs the new runtime): it changes no
+    // release, so --rollback still returns to 0.5.0.
+    current = update.to;
+    const moved = await run("--version", "0.6.0", "--node", node.path, "--yes");
+    expect(moved.code, moved.text).toBe(0);
+    expect(moved.text).toContain("toolroll update --rollback still returns to 0.5.0.");
+    const realigned = readRuntimeUpdate(f.stateDir)!;
+    expect(realigned.id).not.toBe(update.id);
+    expect(lastCompletedUpdate(f.stateDir)?.id).toBe(update.id);
+    current = realigned.to;
+    expect((await run("--rollback")).text).toContain("Roll back 0.6.0 → 0.5.0,");
+
+    const back = await run("--rollback", "--yes");
+    expect(back.code, back.text).toBe(0);
+    const rollback = readRuntimeUpdate(f.stateDir)!;
+    expect(rollback).toMatchObject({ kind: "rollback", phase: "complete", from: realigned.to, to: { version: "0.5.0", dist: previous } });
+    expect(unitRuntimes(readFileSync(unit, "utf8"))).toEqual([previous]);
+    for (const link of f.links) expect(realpathSync(link)).toBe(realpathSync(join(previous, "bin.js")));
+  } finally { f.close(); }
+});
+
+test("a journal 0.9.152 wrote with the command's version as `from` still rolls back to what the service ran", async () => {
+  const f = fixture();
+  try {
+    const home = join(f.root, "home");
+    const previous = runtimeAt(f.root, "release-0.5.0-aaaaaaaa", "0.5.0");
+    servicePlist(home, previous, f.databaseFile);
+    const machine = machineSystem(home, {}, { platform: "darwin" });
+    const system = { ...f.system, serviceUnit: machine.serviceUnit, attestations: async () => provenance({ version: "0.6.0" }) };
+    const code = await runUpdateCommand(["--yes"], () => {}, { system, current: f.current, method: { kind: "npm", updateCommand: "" }, latest: async () => ({ version: "0.6.0" }), databaseFile: f.databaseFile });
+    expect(code).toBe(0);
+    // Rewrite it as 0.9.152 recorded it: `from` the command's own runtime, the same release as `to`.
+    const file = join(f.stateDir, "toolroll-update.last.json");
+    const saved = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    delete saved["command"];
+    writeFileSync(file, JSON.stringify({ ...saved, from: { version: "0.6.0", dist: f.oldDist } }));
+    const last = lastCompletedUpdate(f.stateDir)!;
+    expect(last.from.version).toBe("0.6.0");
+    expect(replacedRuntime(last)).toEqual({ version: "0.5.0", dist: previous });
+  } finally { f.close(); }
 });
