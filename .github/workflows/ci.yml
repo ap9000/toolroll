@@ -68,7 +68,7 @@ jobs:
       - uses: actions/setup-node@v5
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
-          node-version: "24"
+          node-version: "24.22"
       - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
@@ -133,7 +133,7 @@ jobs:
       - uses: actions/setup-node@v5
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
-          node-version: "24"
+          node-version: "24.22"
       - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
@@ -682,7 +682,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: "24"
+          node-version: "24.22"
       - name: Documentation-only or not
         id: decide
         shell: bash
@@ -762,7 +762,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: "24"
+          node-version: "24.22"
       - name: Reuse proven check from base
         if: ${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}
         shell: bash
@@ -817,7 +817,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: "24"
+          node-version: "24.22"
       - name: Reuse proven check from base
         if: ${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}
         shell: bash
@@ -872,7 +872,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: "24"
+          node-version: "24.22"
       - name: Reuse proven check from base
         if: ${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}
         shell: bash

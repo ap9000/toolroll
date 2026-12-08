@@ -96,7 +96,7 @@ jobs:
           echo "tested commit: $TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: "22"
+          node-version: "22.23"
           check-latest: true
           cache: npm
       # Linux: the fence's tools Toolroll needs before it starts (bubblewrap, socat, ripgrep), and sqlite3 for the

@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: "22"
+          node-version: "22.23"
           # The newest patch release: a cached older one hid SQLite 3.54.1 from the suite (0.9.105).
           check-latest: true
           cache: npm
