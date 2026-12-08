@@ -2,7 +2,7 @@
 //! HMAC-sealed runner-process verification, and coalesced OS watch hints (`kqueue` / `inotify`).
 
 use crate::liveness::{
-    hex_encode, hmac_sha256, now_iso_utc, parse_identity_provider, parse_iso_timestamp_ms,
+    hex_encode, now_iso_utc, parse_identity_provider, parse_iso_timestamp_ms,
     verify_hmac_sha256_hex, verify_process_liveness, GoneReason, IdentityProvider, MachineContext,
     ProcessLiveness, ProcessProbe,
 };
@@ -264,6 +264,20 @@ impl PrivateDir {
         &self.path
     }
 
+    pub fn entry_exists(&self, name: &str) -> Result<bool, StorageError> {
+        let c_name = single_name_cstr(name)?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatat(self.fd, c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
+            == 0
+        {
+            return Ok(true);
+        }
+        match map_os_err("fstatat", name, false) {
+            StorageError::NotFound => Ok(false),
+            err => Err(err),
+        }
+    }
+
     pub fn read_file(&self, name: &str, max_bytes: usize) -> Result<Vec<u8>, StorageError> {
         let (fd, st) = open_verified_at(self.fd, &self.path, name, false, Some(max_bytes))?;
         let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
@@ -518,12 +532,35 @@ pub enum StopMode {
     Hard,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Complete durable launch identity required for every run-host pointer inspection or stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchBinding {
-    pub host_dir_name: Option<String>,
-    pub spec_digest: Option<String>,
-    pub pid: Option<u32>,
-    pub started: Option<String>,
+    pub host_dir_name: String,
+    pub spec_digest: String,
+    pub pid: u32,
+    pub started: String,
+}
+
+impl LaunchBinding {
+    pub fn is_valid(&self) -> bool {
+        !self.host_dir_name.is_empty()
+            && !self.spec_digest.is_empty()
+            && self.pid > 1
+            && self.pid <= i32::MAX as u32
+            && !self.started.is_empty()
+    }
+}
+
+/// Confirm the private `run-hosts/` root is valid and contains no pointer for `run_id`.
+/// Used only when durable state proves `BeforeHostSpawn`; an unexpected pointer fails closed.
+pub fn confirm_no_host_pointer(state_dir: &Path, run_id: i64) -> Result<(), StorageError> {
+    let root = PrivateDir::open_root(state_dir, RUN_HOSTS_DIR)?;
+    if root.entry_exists(&format!("run-{run_id}.json"))? {
+        return Err(StorageError::Untrusted(format!(
+            "unexpected unbound pointer run-{run_id}.json"
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -580,34 +617,33 @@ fn bound_host_dir_name(
         .and_then(|n| n.to_str())
         .ok_or_else(|| StorageError::Untrusted("invalid hostDir name".to_string()))?;
     single_name_cstr(name)?;
-    let suffix = name
-        .strip_prefix(&format!("run-{run_id}-"))
-        .filter(|s| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-        .ok_or_else(|| {
-            StorageError::Untrusted(format!("hostDir {name} not bound to run #{run_id}"))
-        })?;
-    let _ = suffix;
+    let suffix = name.strip_prefix(&format!("run-{run_id}-")).filter(|s| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    });
+    if suffix.is_none() {
+        return Err(StorageError::Untrusted(format!(
+            "hostDir {name} not bound to run #{run_id}"
+        )));
+    }
     Ok(name.to_string())
 }
 
 fn read_bound_pointer(
     root_dir: &PrivateDir,
     run_id: i64,
-    binding: Option<&LaunchBinding>,
+    binding: &LaunchBinding,
 ) -> Result<(RunHostRecord, String), StorageError> {
+    if !binding.is_valid() {
+        return Err(StorageError::Untrusted(format!(
+            "incomplete or invalid launch binding for run #{run_id}"
+        )));
+    }
     let bytes = root_dir.read_file(&format!("run-{run_id}.json"), MAX_RECORD_BYTES)?;
     let rec: RunHostRecord = serde_json::from_slice(&bytes)
         .map_err(|e| StorageError::Invalid(format!("invalid pointer: {e}")))?;
-    if rec.v != RUN_HOST_PROTOCOL_VERSION
-        || rec.run_id != run_id
-        || rec.pid <= 1
-        || rec.spec_digest.is_empty()
-        || rec.started.is_empty()
-    {
+    if rec.v != RUN_HOST_PROTOCOL_VERSION || rec.run_id != run_id {
         return Err(StorageError::Untrusted(format!(
             "pointer failed binding checks for run #{run_id}"
         )));
@@ -618,18 +654,14 @@ fn read_bound_pointer(
             "specPath not bound to hostDir/spec.json".to_string(),
         ));
     }
-    if let Some(b) = binding {
-        let matches = b.host_dir_name.as_deref().is_none_or(|v| v == dir_name)
-            && b.spec_digest
-                .as_deref()
-                .is_none_or(|v| v == rec.spec_digest)
-            && b.pid.is_none_or(|v| v == rec.pid)
-            && b.started.as_deref().is_none_or(|v| v == rec.started);
-        if !matches {
-            return Err(StorageError::Untrusted(
-                "pointer disagrees with durable launch".to_string(),
-            ));
-        }
+    if dir_name != binding.host_dir_name
+        || rec.spec_digest != binding.spec_digest
+        || rec.pid != binding.pid
+        || rec.started != binding.started
+    {
+        return Err(StorageError::Untrusted(
+            "pointer disagrees with durable launch".to_string(),
+        ));
     }
     Ok((rec, dir_name))
 }
@@ -700,7 +732,7 @@ fn read_bound_exit(
 fn inspect_run_host_with_dir(
     root_dir: &PrivateDir,
     run_id: i64,
-    binding: Option<&LaunchBinding>,
+    binding: &LaunchBinding,
     probe: &dyn ProcessProbe,
 ) -> (InspectedRunHost, Option<PrivateDir>) {
     let storage_err = |reason: String, dir| (InspectedRunHost::StorageError { reason }, dir);
@@ -772,7 +804,7 @@ fn inspect_run_host_with_dir(
 pub fn inspect_run_host_in(
     root_dir: &PrivateDir,
     run_id: i64,
-    binding: Option<&LaunchBinding>,
+    binding: &LaunchBinding,
     probe: &dyn ProcessProbe,
 ) -> InspectedRunHost {
     inspect_run_host_with_dir(root_dir, run_id, binding, probe).0
@@ -781,29 +813,24 @@ pub fn inspect_run_host_in(
 pub fn inspect_run_host(
     state_dir: &Path,
     run_id: i64,
-    binding: Option<&LaunchBinding>,
+    binding: &LaunchBinding,
     probe: &dyn ProcessProbe,
 ) -> InspectedRunHost {
-    let root_dir = match PrivateDir::open_root(state_dir, RUN_HOSTS_DIR) {
-        Ok(d) => d,
-        Err(StorageError::NotFound) => {
-            return InspectedRunHost::StorageError {
-                reason: "run-hosts root is missing".to_string(),
-            }
-        }
-        Err(e) => {
-            return InspectedRunHost::StorageError {
-                reason: e.to_string(),
-            }
-        }
-    };
-    inspect_run_host_in(&root_dir, run_id, binding, probe)
+    match PrivateDir::open_root(state_dir, RUN_HOSTS_DIR) {
+        Ok(root) => inspect_run_host_in(&root, run_id, binding, probe),
+        Err(StorageError::NotFound) => InspectedRunHost::StorageError {
+            reason: "run-hosts root is missing".to_string(),
+        },
+        Err(e) => InspectedRunHost::StorageError {
+            reason: e.to_string(),
+        },
+    }
 }
 
 pub fn write_run_host_stop_verified(
     state_dir: &Path,
     run_id: i64,
-    binding: Option<&LaunchBinding>,
+    binding: &LaunchBinding,
     reason: &str,
     mode: StopMode,
     probe: &dyn ProcessProbe,
@@ -841,16 +868,6 @@ pub enum RunnerProcessRole {
     Up,
     Console,
     Worker,
-}
-
-impl RunnerProcessRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RunnerProcessRole::Up => "up",
-            RunnerProcessRole::Console => "console",
-            RunnerProcessRole::Worker => "worker",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -901,20 +918,6 @@ fn canonical_runner_payload(r: &RunnerProcessRecord) -> Result<Vec<u8>, String> 
         ..r.clone()
     })
     .map_err(|e| format!("serialize runner record: {e}"))
-}
-
-pub fn seal_runner_process_record(
-    record: &RunnerProcessRecord,
-    credential_hash: &str,
-) -> RunnerProcessRecord {
-    let payload = canonical_runner_payload(record).unwrap_or_default();
-    RunnerProcessRecord {
-        signature: Some(hex_encode(&hmac_sha256(
-            credential_hash.as_bytes(),
-            &payload,
-        ))),
-        ..record.clone()
-    }
 }
 
 fn read_runner_process_in(
@@ -1008,7 +1011,14 @@ pub fn holder_proved_gone(
     let procs: Vec<String> = rec
         .processes
         .iter()
-        .map(|p| format!("{} ({})", p.pid, p.role.as_str()))
+        .map(|p| {
+            let role = match p.role {
+                RunnerProcessRole::Up => "up",
+                RunnerProcessRole::Console => "console",
+                RunnerProcessRole::Worker => "worker",
+            };
+            format!("{} ({role})", p.pid)
+        })
         .collect();
     HolderGoneProof::Gone {
         detail: format!("{}: process {} proved gone", rec.runner, procs.join(", ")),
@@ -1262,6 +1272,87 @@ fn drain_pipe(fd: RawFd) {
     while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
 }
 
+#[cfg(any(target_os = "linux", test))]
+mod inotify_state {
+    use super::*;
+
+    pub const INO_DELETE_SELF: u32 = 0x0000_0400;
+    pub const INO_MOVE_SELF: u32 = 0x0000_0800;
+    pub const INO_Q_OVERFLOW: u32 = 0x0000_4000;
+    pub const INO_IGNORED: u32 = 0x0000_8000;
+
+    /// Tracks Linux inotify `wd`s deliberately removed via `inotify_rm_watch` so kernel-generated
+    /// `IN_IGNORED` never triggers a rearm-all/reconcile loop.
+    #[derive(Default)]
+    pub struct InotifyWatchState {
+        by_handle: HashMap<WatchHandle, (i32, WatchTarget)>,
+        by_wd: HashMap<i32, Vec<WatchHandle>>,
+        deliberately_removed: HashMap<i32, usize>,
+    }
+
+    impl InotifyWatchState {
+        pub fn add(&mut self, h: WatchHandle, wd: i32, target: WatchTarget) {
+            self.by_wd.entry(wd).or_default().push(h);
+            self.by_handle.insert(h, (wd, target));
+        }
+
+        pub fn remove(&mut self, h: WatchHandle) -> Option<i32> {
+            let (wd, _) = self.by_handle.remove(&h)?;
+            let list = self.by_wd.get_mut(&wd)?;
+            list.retain(|&x| x != h);
+            list.is_empty().then(|| {
+                self.by_wd.remove(&wd);
+                wd
+            })
+        }
+
+        pub fn note_rm_watch_succeeded(&mut self, wd: i32) {
+            *self.deliberately_removed.entry(wd).or_insert(0) += 1;
+        }
+
+        pub fn classify_event(&mut self, wd: i32, mask: u32) -> (bool, bool, bool) {
+            if (mask & INO_Q_OVERFLOW) != 0 {
+                self.deliberately_removed.clear();
+                return (true, true, true);
+            }
+            let ignored = (mask & INO_IGNORED) != 0;
+            if ignored {
+                if let Some(n) = self.deliberately_removed.get_mut(&wd) {
+                    *n -= 1;
+                    if *n == 0 {
+                        self.deliberately_removed.remove(&wd);
+                    }
+                    return (false, false, false);
+                }
+            }
+            let handles = if ignored {
+                self.by_wd.remove(&wd)
+            } else {
+                self.by_wd.get(&wd).cloned()
+            };
+            let Some(handles) = handles else {
+                return (false, false, false);
+            };
+            let (mut rh, mut rp) = (false, false);
+            for h in handles {
+                let entry = if ignored {
+                    self.by_handle.remove(&h)
+                } else {
+                    self.by_handle.get(&h).copied()
+                };
+                if let Some((_, t)) = entry {
+                    rh |= t == WatchTarget::RunHosts;
+                    rp |= t == WatchTarget::RunnerProcesses;
+                }
+            }
+            let rearm = ignored || (mask & (INO_DELETE_SELF | INO_MOVE_SELF)) != 0;
+            (rh, rp, rearm)
+        }
+    }
+}
+#[cfg(any(target_os = "linux", test))]
+use inotify_state::*;
+
 #[cfg(target_os = "macos")]
 mod os_watch {
     use super::*;
@@ -1479,6 +1570,13 @@ mod os_watch {
 mod os_watch {
     use super::*;
 
+    const _: () = {
+        assert!(INO_DELETE_SELF == libc::IN_DELETE_SELF);
+        assert!(INO_MOVE_SELF == libc::IN_MOVE_SELF);
+        assert!(INO_Q_OVERFLOW == libc::IN_Q_OVERFLOW);
+        assert!(INO_IGNORED == libc::IN_IGNORED);
+    };
+
     const INO_MASK: u32 = libc::IN_CREATE
         | libc::IN_MODIFY
         | libc::IN_MOVED_TO
@@ -1489,7 +1587,6 @@ mod os_watch {
         | libc::IN_DELETE_SELF
         | libc::IN_MOVE_SELF
         | libc::IN_DONT_FOLLOW;
-    const REARM_MASK: u32 = libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED;
 
     fn add_inotify_watch(ino_fd: RawFd, path: &Path) -> Result<libc::c_int, String> {
         let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| "NUL in path".to_string())?;
@@ -1507,8 +1604,7 @@ mod os_watch {
     fn drain_inotify(
         ino_fd: RawFd,
         buf: &mut [u8; 8192],
-        by_handle: &mut HashMap<WatchHandle, (libc::c_int, WatchTarget)>,
-        by_wd: &mut HashMap<libc::c_int, Vec<WatchHandle>>,
+        state: &mut InotifyWatchState,
         signal: &WatchSignal,
         now: Instant,
     ) {
@@ -1525,25 +1621,10 @@ mod os_watch {
                     std::ptr::read_unaligned(buf.as_ptr().add(off).cast::<libc::inotify_event>())
                 };
                 off = off.saturating_add(hdr + ev.len as usize);
-                if (ev.mask & libc::IN_Q_OVERFLOW) != 0 {
-                    (rh, rp, rearm) = (true, true, true);
-                    continue;
-                }
-                for h in by_wd.get(&ev.wd).into_iter().flatten() {
-                    if let Some(&(_, t)) = by_handle.get(h) {
-                        if t == WatchTarget::RunHosts {
-                            rh = true;
-                        } else {
-                            rp = true;
-                        }
-                    }
-                }
-                rearm |= (ev.mask & REARM_MASK) != 0;
-                if (ev.mask & libc::IN_IGNORED) != 0 {
-                    for h in by_wd.remove(&ev.wd).into_iter().flatten() {
-                        by_handle.remove(&h);
-                    }
-                }
+                let (e_rh, e_rp, e_rearm) = state.classify_event(ev.wd, ev.mask);
+                rh |= e_rh;
+                rp |= e_rp;
+                rearm |= e_rearm;
             }
         }
         if rh || rp || rearm {
@@ -1568,8 +1649,7 @@ mod os_watch {
         }
         let _ = init_tx.send(Ok(()));
 
-        let mut by_handle: HashMap<WatchHandle, (libc::c_int, WatchTarget)> = HashMap::new();
-        let mut by_wd: HashMap<libc::c_int, Vec<WatchHandle>> = HashMap::new();
+        let mut state = InotifyWatchState::default();
         let (mut buf, mut running) = ([0u8; 8192], true);
 
         while running {
@@ -1592,14 +1672,7 @@ mod os_watch {
                 break;
             }
             if (pfds[0].revents & libc::POLLIN) != 0 {
-                drain_inotify(
-                    ino_fd,
-                    &mut buf,
-                    &mut by_handle,
-                    &mut by_wd,
-                    &signal,
-                    Instant::now(),
-                );
+                drain_inotify(ino_fd, &mut buf, &mut state, &signal, Instant::now());
             }
             if (pfds[1].revents & libc::POLLIN) == 0 {
                 continue;
@@ -1613,19 +1686,14 @@ mod os_watch {
                     }
                     WatchCmd::AddPath(h, path, target, reply) => {
                         let res = add_inotify_watch(ino_fd, &path).map(|wd| {
-                            by_wd.entry(wd).or_default().push(h);
-                            by_handle.insert(h, (wd, target));
+                            state.add(h, wd, target);
                         });
                         let _ = reply.send(res);
                     }
                     WatchCmd::RemovePath(h) => {
-                        if let Some((wd, _)) = by_handle.remove(&h) {
-                            if let Some(list) = by_wd.get_mut(&wd) {
-                                list.retain(|&x| x != h);
-                                if list.is_empty() {
-                                    by_wd.remove(&wd);
-                                    unsafe { libc::inotify_rm_watch(ino_fd, wd) };
-                                }
+                        if let Some(wd) = state.remove(h) {
+                            if unsafe { libc::inotify_rm_watch(ino_fd, wd) } == 0 {
+                                state.note_rm_watch_succeeded(wd);
                             }
                         }
                     }
@@ -1654,6 +1722,21 @@ mod os_watch {
     ) {
         unsafe { libc::close(wake_r) };
         let _ = init_tx.send(Err("native watcher unsupported".to_string()));
+    }
+}
+
+#[cfg(test)]
+pub fn seal_runner_process_record(
+    record: &RunnerProcessRecord,
+    credential_hash: &str,
+) -> RunnerProcessRecord {
+    let payload = canonical_runner_payload(record).unwrap_or_default();
+    RunnerProcessRecord {
+        signature: Some(hex_encode(&crate::liveness::hmac_sha256(
+            credential_hash.as_bytes(),
+            &payload,
+        ))),
+        ..record.clone()
     }
 }
 
@@ -1717,7 +1800,7 @@ mod tests {
         pid: u32,
         started: &str,
         protocol_v: u32,
-    ) -> (PrivateDir, String, String) {
+    ) -> (PrivateDir, LaunchBinding) {
         let root_path = state_dir.join(RUN_HOSTS_DIR);
         if !root_path.exists() {
             mkdir_700(&root_path);
@@ -1753,24 +1836,36 @@ mod tests {
             &serde_json::to_vec(&ptr).unwrap(),
         )
         .expect("write ptr");
-        (host, host_name, digest)
+        let binding = LaunchBinding {
+            host_dir_name: host_name,
+            spec_digest: digest,
+            pid,
+            started: started.to_string(),
+        };
+        (host, binding)
     }
 
     #[test]
     fn storage_errors_never_classify_as_crashed_or_no_pointer() {
         let state_dir = scratch_private_dir("high1-storage");
         let probe = FakeProbe::new(Some(BOOT_A));
+        let started = "2026-12-08T00:00:00.000Z";
+        let dummy = LaunchBinding {
+            host_dir_name: "run-55-11112222".to_string(),
+            spec_digest: "a".repeat(64),
+            pid: 4500,
+            started: started.to_string(),
+        };
 
         assert!(matches!(
-            inspect_run_host(&state_dir, 55, None, &probe),
+            inspect_run_host(&state_dir, 55, &dummy, &probe),
             InspectedRunHost::StorageError { ref reason } if reason.contains("missing")
         ));
 
-        let started = "2026-12-08T00:00:00.000Z";
         probe.set_alive(4500, IdentityProvider::PsIso, started);
-        let (host, _, digest) = setup_valid_host(&state_dir, 55, 4500, started, 1);
+        let (host, binding) = setup_valid_host(&state_dir, 55, 4500, started, 1);
         assert!(matches!(
-            inspect_run_host(&state_dir, 55, None, &probe),
+            inspect_run_host(&state_dir, 55, &binding, &probe),
             InspectedRunHost::Alive { .. }
         ));
 
@@ -1785,33 +1880,33 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 55, None, &probe),
+            inspect_run_host(&state_dir, 55, &binding, &probe),
             InspectedRunHost::StorageError { ref reason } if reason.contains("digest")
         ));
 
         host.write_atomic("spec.json", b"{corrupt").unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 55, None, &probe),
+            inspect_run_host(&state_dir, 55, &binding, &probe),
             InspectedRunHost::StorageError { .. }
         ));
 
         std::fs::remove_file(host.path().join("spec.json")).unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 55, None, &probe),
+            inspect_run_host(&state_dir, 55, &binding, &probe),
             InspectedRunHost::StorageError { .. }
         ));
 
-        let (_, _, good_digest) = setup_valid_host(&state_dir, 55, 4500, started, 1);
-        assert_eq!(good_digest, digest);
+        let (_, good_binding) = setup_valid_host(&state_dir, 55, 4500, started, 1);
+        assert_eq!(good_binding, binding);
 
         host.write_atomic("exit.json", b"{not valid json").unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 55, None, &probe),
+            inspect_run_host(&state_dir, 55, &binding, &probe),
             InspectedRunHost::StorageError { ref reason } if reason.contains("exit.json")
         ));
         probe.remove(4500);
         assert!(matches!(
-            inspect_run_host(&state_dir, 55, None, &probe),
+            inspect_run_host(&state_dir, 55, &binding, &probe),
             InspectedRunHost::StorageError { ref reason } if reason.contains("exit.json")
         ));
 
@@ -1828,19 +1923,19 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 55, None, &probe),
+            inspect_run_host(&state_dir, 55, &binding, &probe),
             InspectedRunHost::StorageError { ref reason } if reason.contains("exit.json")
         ));
 
         std::fs::remove_file(host.path().join("exit.json")).unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 55, None, &probe),
+            inspect_run_host(&state_dir, 55, &binding, &probe),
             InspectedRunHost::Crashed { .. }
         ));
 
-        let _ = setup_valid_host(&state_dir, 56, 4501, started, 99);
+        let (_, binding56) = setup_valid_host(&state_dir, 56, 4501, started, 99);
         assert!(matches!(
-            inspect_run_host(&state_dir, 56, None, &probe),
+            inspect_run_host(&state_dir, 56, &binding56, &probe),
             InspectedRunHost::UnsupportedVersion { .. }
         ));
 
@@ -1872,21 +1967,23 @@ mod tests {
         assert!(moved.join("stop.json").exists());
         assert!(!decoy.join("stop.json").exists());
 
-        let (host, host_name, digest) = setup_valid_host(&state_dir, 10, 4600, started, 1);
+        let (host, right_binding) = setup_valid_host(&state_dir, 10, 4600, started, 1);
         let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        assert!(confirm_no_host_pointer(&state_dir, 10).is_err());
+        assert!(confirm_no_host_pointer(&state_dir, 777).is_ok());
 
         root.write_atomic(
             "run-10.json",
             &serde_json::to_vec(&serde_json::json!({
                 "v": 1, "runId": 99, "hostDir": host.path().display().to_string(),
                 "specPath": host.path().join("spec.json").display().to_string(),
-                "specDigest": digest, "runtimeDist": "/tmp/dist", "pid": 4600, "started": started
+                "specDigest": right_binding.spec_digest, "runtimeDist": "/tmp/dist", "pid": 4600, "started": started
             }))
             .unwrap(),
         )
         .unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 10, None, &probe),
+            inspect_run_host(&state_dir, 10, &right_binding, &probe),
             InspectedRunHost::StorageError { .. }
         ));
 
@@ -1914,13 +2011,13 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 10, None, &probe),
+            inspect_run_host(&state_dir, 10, &right_binding, &probe),
             InspectedRunHost::StorageError { .. }
         ));
         assert!(write_run_host_stop_verified(
             &state_dir,
             10,
-            None,
+            &right_binding,
             "stop",
             StopMode::SafePoint,
             &probe
@@ -1935,13 +2032,13 @@ mod tests {
             &serde_json::to_vec(&serde_json::json!({
                 "v": 1, "runId": 10, "hostDir": other_host.display().to_string(),
                 "specPath": other_host.join("spec.json").display().to_string(),
-                "specDigest": digest, "runtimeDist": "/tmp/dist", "pid": 4600, "started": started
+                "specDigest": right_binding.spec_digest, "runtimeDist": "/tmp/dist", "pid": 4600, "started": started
             }))
             .unwrap(),
         )
         .unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 10, None, &probe),
+            inspect_run_host(&state_dir, 10, &right_binding, &probe),
             InspectedRunHost::StorageError { .. }
         ));
 
@@ -1957,42 +2054,53 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 10, None, &probe),
+            inspect_run_host(&state_dir, 10, &right_binding, &probe),
             InspectedRunHost::StorageError { .. }
         ));
 
-        let (_, _, valid_digest) = setup_valid_host(&state_dir, 10, 4600, started, 1);
-        let wrong_binding = LaunchBinding {
-            host_dir_name: Some("run-10-deadbeef".to_string()),
-            spec_digest: Some(valid_digest.clone()),
-            pid: Some(4600),
-            started: Some(started.to_string()),
-        };
-        assert!(matches!(
-            inspect_run_host(&state_dir, 10, Some(&wrong_binding), &probe),
-            InspectedRunHost::StorageError { .. }
-        ));
-        assert!(write_run_host_stop_verified(
-            &state_dir,
-            10,
-            Some(&wrong_binding),
-            "stop",
-            StopMode::SafePoint,
-            &probe
-        )
-        .is_err());
+        let (_, valid_binding) = setup_valid_host(&state_dir, 10, 4600, started, 1);
+        for bad in [
+            LaunchBinding {
+                host_dir_name: "run-10-deadbeef".to_string(),
+                ..valid_binding.clone()
+            },
+            LaunchBinding {
+                spec_digest: "f".repeat(64),
+                ..valid_binding.clone()
+            },
+            LaunchBinding {
+                pid: 4601,
+                ..valid_binding.clone()
+            },
+            LaunchBinding {
+                started: "2026-12-08T00:00:01.000Z".to_string(),
+                ..valid_binding.clone()
+            },
+            LaunchBinding {
+                started: String::new(),
+                ..valid_binding.clone()
+            },
+        ] {
+            assert!(matches!(
+                inspect_run_host(&state_dir, 10, &bad, &probe),
+                InspectedRunHost::StorageError { .. }
+            ));
+            assert!(write_run_host_stop_verified(
+                &state_dir,
+                10,
+                &bad,
+                "stop",
+                StopMode::SafePoint,
+                &probe
+            )
+            .is_err());
+        }
         assert!(!host.path().join("stop.json").exists());
 
-        let right_binding = LaunchBinding {
-            host_dir_name: Some(host_name),
-            spec_digest: Some(valid_digest),
-            pid: Some(4600),
-            started: Some(started.to_string()),
-        };
         write_run_host_stop_verified(
             &state_dir,
             10,
-            Some(&right_binding),
+            &valid_binding,
             "stop",
             StopMode::SafePoint,
             &probe,
@@ -2107,16 +2215,22 @@ mod tests {
         let probe = FakeProbe::new(Some(BOOT_A));
 
         let root_path = state_dir.join(RUN_HOSTS_DIR);
+        let b = LaunchBinding {
+            host_dir_name: "run-1-11112222".to_string(),
+            spec_digest: "a".repeat(64),
+            pid: 4500,
+            started: "2026-12-08T00:00:00.000Z".to_string(),
+        };
         std::fs::create_dir(&root_path).unwrap();
         std::fs::set_permissions(&root_path, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(
-            inspect_run_host(&state_dir, 1, None, &probe),
+            inspect_run_host(&state_dir, 1, &b, &probe),
             InspectedRunHost::StorageError { .. }
         ));
 
         std::fs::set_permissions(&root_path, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
-            inspect_run_host(&state_dir, 1, None, &probe),
+            inspect_run_host(&state_dir, 1, &b, &probe),
             InspectedRunHost::NoPointer
         );
 
@@ -2199,5 +2313,51 @@ mod tests {
         watcher.unwatch(h);
         watcher.shutdown();
         let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn inotify_deliberate_rm_watch_ignored_does_not_rearm_and_handles_unexpected_and_overflow() {
+        let mut st = InotifyWatchState::default();
+        let (h1, h2, h3, h4) = (
+            WatchHandle(1),
+            WatchHandle(2),
+            WatchHandle(3),
+            WatchHandle(4),
+        );
+        // Shared wd refcounting: removing only one of two handles keeps wd active.
+        st.add(h1, 10, WatchTarget::RunHosts);
+        st.add(h2, 10, WatchTarget::RunnerProcesses);
+        assert_eq!(st.remove(h1), None);
+        assert_eq!(st.classify_event(10, 0x0000_0002), (false, true, false));
+        // Removing final handle returns wd; kernel IN_IGNORED after rm_watch must NOT rearm or reconcile.
+        assert_eq!(st.remove(h2), Some(10));
+        st.note_rm_watch_succeeded(10);
+        assert_eq!(st.classify_event(10, INO_IGNORED), (false, false, false));
+
+        // Reuse of wd=10 before delayed IN_IGNORED from a deliberate remove must not kill new handle or rearm.
+        st.add(h3, 10, WatchTarget::RunHosts);
+        assert_eq!(st.remove(h3), Some(10));
+        st.note_rm_watch_succeeded(10);
+        st.add(h4, 10, WatchTarget::RunHosts);
+        assert_eq!(st.classify_event(10, INO_IGNORED), (false, false, false));
+        assert_eq!(st.classify_event(10, 0x0000_0002), (true, false, false));
+
+        // Unexpected kernel IN_IGNORED (e.g. unmount) on an active watch DOES trigger rearm and removes it.
+        assert_eq!(st.classify_event(10, INO_IGNORED), (true, false, true));
+        assert_eq!(st.classify_event(10, INO_IGNORED), (false, false, false));
+
+        // Active IN_DELETE_SELF / IN_MOVE_SELF triggers rearm; if rm_watch then fails (EINVAL), trailing IN_IGNORED does not double-rearm.
+        st.add(h1, 20, WatchTarget::RunHosts);
+        assert_eq!(st.classify_event(20, INO_DELETE_SELF), (true, false, true));
+        assert_eq!(st.remove(h1), Some(20)); // rm_watch returns -1 so note_rm_watch_succeeded is NOT called
+        assert_eq!(st.classify_event(20, INO_IGNORED), (false, false, false));
+
+        // IN_Q_OVERFLOW clears stale pending deliberate removals and triggers full rearm + reconcile.
+        st.add(h2, 30, WatchTarget::RunnerProcesses);
+        assert_eq!(st.remove(h2), Some(30));
+        st.note_rm_watch_succeeded(30);
+        assert_eq!(st.classify_event(-1, INO_Q_OVERFLOW), (true, true, true));
+        st.add(h3, 30, WatchTarget::RunnerProcesses);
+        assert_eq!(st.classify_event(30, INO_IGNORED), (false, true, true));
     }
 }
