@@ -8,6 +8,7 @@ import type { BrowserProjectState } from './browser-workspace.js';
 import type { SidebarProject } from './console-chrome.js';
 import type { WorkSummaryAccess } from './work-summary.js';
 import type { SnapshotJob, WorkSnapshot } from './work-snapshots.js';
+import type { LeadObservation, LeadObservationJob } from './lead-follow.js';
 
 /**
  * Heavy, read-only database work for the server, run on worker threads (docs/server-performance.md).
@@ -21,7 +22,8 @@ export type ReadJob =
   | { kind: 'work-index-page'; now: string; access: WorkSummaryAccess; options: WorkIndexOptions }
   | { kind: 'work-counts'; now: string; access: WorkSummaryAccess }
   | { kind: 'project-summary'; now: string; access: WorkSummaryAccess; actor: string; projects: SidebarProject[]; evidenceRoot: string | null }
-  | { kind: 'snapshot'; now: string; job: SnapshotJob };
+  | { kind: 'snapshot'; now: string; job: SnapshotJob }
+  | { kind: 'lead-observations'; now: string; job: LeadObservationJob };
 export type ReadReply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: { name: string; message: string } };
 
 /** More queued reads than this fail at once instead of growing without bound. */
@@ -59,7 +61,7 @@ function readCacheKey(job: ReadJob): string {
   if (job.kind === 'work-counts') {
     return JSON.stringify(['wc', secondBucket, canonicalAccess(job.access)]);
   }
-  if (job.kind === 'snapshot') throw new Error('Snapshots are never cached by data version.');
+  if (job.kind === 'snapshot' || job.kind === 'lead-observations') throw new Error('Snapshots and lead observations are never cached by data version.');
   return JSON.stringify(['ps', secondBucket, canonicalAccess(job.access), job.actor, job.projects, job.evidenceRoot]);
 }
 
@@ -131,9 +133,15 @@ export class ReadExecutor {
     return await this.#run({ kind: 'snapshot', now: job.now, job }) as WorkSnapshot;
   }
 
+  /** lead-follow.ts leadObservations on a worker: the lead follow scan's projections, off the console's event loop. Never
+   * cached or coalesced: each root carries the workspace revision it was read at, and the write is decided on that. */
+  async leadObservations(job: LeadObservationJob): Promise<LeadObservation[]> {
+    return await this.#run({ kind: 'lead-observations', now: job.now, job }) as LeadObservation[];
+  }
+
   #run(job: ReadJob): Promise<unknown> {
     if (this.#closed) return Promise.reject(new ReadExecutorError('The server is closing.'));
-    const version = job.kind === 'snapshot' ? null : this.#dataVersion();
+    const version = job.kind === 'snapshot' || job.kind === 'lead-observations' ? null : this.#dataVersion();
     const key = version === null ? null : readCacheKey(job);
     const nowMs = Date.now();
     if (key !== null && version !== null) {

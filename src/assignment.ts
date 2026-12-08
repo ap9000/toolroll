@@ -14,7 +14,7 @@ import { approvalOf, liveReleaseOf, localWorkEligible, machineActing } from "./s
 import { LOCAL_OWNER_LAPSED, currentLocalOwner, localActNow, localOwnerInFlight, localOwnerRefusal, localOwnerStandsNow } from "./local-owner.js";
 import { openWorkDecisionOf, taskWorkSummaryOf, workDecisionAction, type WorkAction, type WorkSummaryAccess } from "./work-summary.js";
 import { evidenceRoot, readVerifiedArtifact, readVerifiedReport, verifyArtifact } from "./evidence.js";
-import { sweepIfMoved } from "./sweep-gate.js";
+import { commitObserved, moveSweepCursor, sweepIfMoved } from "./sweep-gate.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { noteAssignmentStatus } from "./assignment-status.js";
@@ -833,21 +833,23 @@ function noteAssignmentHandoff(store: Store, assignment: AssignmentSnapshot, now
 export function syncAssignmentHandoffs(store: Store, now: Date, repos: readonly string[], root?: string): void {
   if (repos.length === 0) return;
   const key = `assignment-handoff:${digest([...new Set(repos)].sort())}`;
-  sweepIfMoved(store, key, now, () => store.transact(() => {
-  const cursor = store.serviceCursor(key);
-  const rows = store.handle.prepare(`SELECT t.id,t.external_id FROM task_ref t WHERE t.backend = 'built-in' AND t.revision_of IS NULL
-    AND t.repo IN (SELECT value FROM json_each(?)) AND t.id > ?
-    AND (t.coordinator_cid IS NOT NULL OR EXISTS(SELECT 1 FROM team_task_owner o WHERE o.task_ref=t.id) OR EXISTS (SELECT 1 FROM action_ledger a WHERE a.task_id = t.external_id AND a.action = ?))
-    ORDER BY t.id LIMIT 50`).all(JSON.stringify(repos), cursor, OWNER_ACTION);
-  for (const row of rows) {
-    const assignment = assignmentOf(store, String(row["external_id"]), now, { principal: "operator", repos }, root);
-    if (assignment !== null) {
-      noteAssignmentHandoff(store, assignment, now);
-      noteAssignmentStatus(store, assignment, now);
+  sweepIfMoved(store, key, now, () => {
+    const rows = store.handle.prepare(`SELECT t.id,t.external_id FROM task_ref t WHERE t.backend = 'built-in' AND t.revision_of IS NULL
+      AND t.repo IN (SELECT value FROM json_each(?)) AND t.id > ?
+      AND (t.coordinator_cid IS NOT NULL OR EXISTS(SELECT 1 FROM team_task_owner o WHERE o.task_ref=t.id) OR EXISTS (SELECT 1 FROM action_ledger a WHERE a.task_id = t.external_id AND a.action = ?))
+      ORDER BY t.id LIMIT 50`).all(JSON.stringify(repos), store.serviceCursor(key), OWNER_ACTION);
+    // Each root projected before any write lock, then written in a short transaction of its own (sweep-gate.ts
+    // commitObserved): the whole page in one transaction held the write lock for 0.4 s on an owner-size copy, and
+    // every other process's writes waited behind it. An unowned root writes nothing and takes no lock.
+    let left = false;
+    for (const row of rows) {
+      if (!commitObserved(store, () => assignmentOf(store, String(row["external_id"]), now, { principal: "operator", repos }, root),
+        assignment => { noteAssignmentHandoff(store, assignment, now); noteAssignmentStatus(store, assignment, now); },
+        assignment => !assignment.owner?.active)) left = true;
     }
-  }
-  store.setServiceCursor(key, rows.length < 50 ? 0 : Number(rows.at(-1)!["id"]), now);
-  }));
+    // A root that kept moving is left for the next pass: the page stays where it is until every root on it is recorded.
+    if (!left) moveSweepCursor(store, key, rows.length < 50 ? 0 : Number(rows.at(-1)!["id"]), now);
+  });
 }
 
 /** The history of assignment handoffs sent to people (the `assignment-handoff` notifications), read by cursor. It is

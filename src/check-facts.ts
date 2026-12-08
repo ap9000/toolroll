@@ -238,8 +238,9 @@ export function recordCheckFacts(store: Store, root: string, input: CheckFactsIn
 }
 
 /** The storage sweep's own step: results older than the retention window go; their fact rows stay. */
-export function pruneCheckResults(store: Store, now: Date): number {
+export function pruneCheckResults(store: Store, now: Date, limit?: number): number {
   const cut = new Date(now.getTime() - RESULT_RETAIN_MS).toISOString();
+  if (limit !== undefined) return Number(store.handle.prepare("DELETE FROM check_result WHERE rowid IN (SELECT rowid FROM check_result WHERE recorded_at < ? LIMIT ?)").run(cut, limit).changes);
   return Number(store.handle.prepare("DELETE FROM check_result WHERE recorded_at < ?").run(cut).changes);
 }
 

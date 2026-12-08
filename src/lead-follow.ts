@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { LEAD_FOLLOW_MESSAGE, type Store, type LeadSession, type LeadThread, type ChatConfig } from './store.js';
 import { isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from './principal.js';
 import { assignmentOf, type AssignmentSnapshot } from './assignment.js';
-import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, LEAD_WAKE_STATES, noteFollowStatus, type FollowStatusOverride } from './assignment-status.js';
+import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, followStatusCurrent, LEAD_WAKE_STATES, noteFollowStatus, type FollowStatusOverride } from './assignment-status.js';
 import { acknowledgeLeadFollowDelivery, leadFollowInbox, type AssignmentDeliveryEvent, leadFollowUnread } from './assignment-delivery.js';
 import { diagnoseTaskDispatch } from './dispatch.js';
 import { sweepLine, sweepTable } from './lead-sweep.js';
@@ -16,7 +16,9 @@ import { publicChatText } from './chat-display.js';
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
 import { updateAdmissionPaused } from './update-gate.js';
 import { checkLeadCommitments, commitmentMetLine, getCommitment, type Commitment } from './lead-commitments.js';
-import { sweepIfMoved } from './sweep-gate.js';
+import { moveSweepCursor, OBSERVE_ROUNDS, OwnWrites, sweepIfMovedAsync, writeObserved } from './sweep-gate.js';
+import { WORKSPACE_REVISION_KEY } from './workspace-revision.js';
+import { loopSlicer } from './loop-yield.js';
 
 const CONFIG = 'lead follow configured';
 /** What follow status reads while nothing is waiting on the lead. */
@@ -127,26 +129,80 @@ function dispatchStallOverride(store: Store, a: AssignmentSnapshot, grant: Grant
 /** Observe bounded pages; first sight of work that has not moved since follow
  * was enabled is only a baseline (unless dispatch reads it as stalled or skipped), recorded so the next change is compared to it. Every later transition — cancellation too —
  * becomes an immutable status event in the grant's own inbox. */
-function observe(store: Store, grant: Grant, now: Date, root: string): void {
-  store.transact(() => {
-    const cursor = `lead:${grant.id}:scan`, after = store.serviceCursor(cursor);
-    const roots = store.handle.prepare(`SELECT id,external_id FROM task_ref WHERE backend='built-in' AND revision_of IS NULL
-      AND repo IN (SELECT value FROM json_each(?)) AND id>? ORDER BY id LIMIT 50`).all(JSON.stringify(grant.repos), after);
-    const since = baselineOf(store, grant);
-    for (const row of roots) {
-      const a = assignmentOf(store, String(row['external_id']), now, { principal: 'operator', repos: grant.repos }, root);
-      if (!a || !a.repo) continue;
-      const seen = store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id=? AND action IN (?,?) AND source='work' AND actor=? LIMIT 1")
-        .get(a.rootId, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor(grant.id)) !== undefined;
-      const undelivered = !seen && store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND task_id=? AND source='work' AND id>? LIMIT 1")
-        .get(grant.actor, `lead update:${grant.id}`, a.rootId, store.serviceCursor(`lead:${grant.id}:events`)) !== undefined;
-      // A stall or skip is always news, even on work untouched since follow began: the lead must act on it.
-      // The per-reader state digest still keeps it to one event per distinct status.
-      const override = dispatchStallOverride(store, a, grant, now);
-      noteFollowStatus(store, grant.id, a, now, override !== undefined || seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE, override);
+async function observe(input: LeadFollowInput, grant: Grant, now: Date): Promise<void> {
+  const { store } = input, root = input.evidenceRoot;
+  const cursor = `lead:${grant.id}:scan`;
+  const roots = store.handle.prepare(`SELECT id,external_id FROM task_ref WHERE backend='built-in' AND revision_of IS NULL
+    AND repo IN (SELECT value FROM json_each(?)) AND id>? ORDER BY id LIMIT 50`).all(JSON.stringify(grant.repos), store.serviceCursor(cursor));
+  // Each root is projected with no write lock held (its artifact and folder checks included): on a read worker when the
+  // console has them (read-executor.ts), never on the console's event loop, and otherwise here with a turn between roots.
+  // Only a root whose status changed is written, in a short transaction of its own that projects nothing (sweep-gate.ts
+  // writeObserved). The whole page in one transaction held the write lock 1-7 s every 5 s on the live service.
+  let pending = roots.map(row => String(row['external_id']));
+  // This scan's own status events change no other root's reading: a root read before one of them still stands after it.
+  const own = new OwnWrites();
+  for (let round = 0; round < OBSERVE_ROUNDS && pending.length > 0; round++) {
+    const observed = input.observe !== undefined
+      ? await input.observe({ grant, now: now.toISOString(), root, ids: pending })
+      : await leadObservationsHere(store, grant, now, root, pending);
+    const moved: string[] = [];
+    for (const one of observed) {
+      if (one.seen === null || followStatusCurrent(store, grant.id, one.seen.assignment, one.seen.override)) continue;
+      const seen = one.seen;
+      // A commit since it was read: read it again (outside the lock) on the next round.
+      let at = -1;
+      // Saved only while the grant still stands (read again inside the transaction): access revoked during the scan
+      // saves nothing it read under the old grant.
+      const written = writeObserved(store, one.revision, seen, value => { if (authorized(store, grant, input.repos()) !== null) noteFollowStatus(store, grant.id, value.assignment, now, value.action, value.override); },
+        current => { at = current; return own.stands(one.revision, current); });
+      if (written) own.wrote(store, at); else moved.push(one.externalId);
     }
-    store.setServiceCursor(cursor, roots.length < 50 ? 0 : Number(roots.at(-1)!['id']), now);
+    pending = moved;
+  }
+  // The page's position once every root on it is recorded; a root still moving keeps the page for the next pass (each
+  // status is written once per distinct state, so a root seen twice adds nothing).
+  if (pending.length === 0) moveSweepCursor(store, cursor, roots.length < 50 ? 0 : Number(roots.at(-1)!['id']), now);
+}
+
+/** One root as a read worker (or leadObservationsHere) saw it: the workspace revision before its read, and what observe
+ * would record (null: nothing). */
+export type LeadObservation = { externalId: string; revision: number; seen: ReturnType<typeof observation> };
+/** The job a read worker runs for observe (read-executor.ts 'lead-observations'). */
+export type LeadObservationJob = { grant: Grant; now: string; root: string; ids: string[] };
+
+/** observe's reads for these roots, each after the revision it was read at. Reads only (a read worker's connection
+ * refuses writes). */
+export function leadObservations(store: Store, job: LeadObservationJob): LeadObservation[] {
+  const now = new Date(job.now);
+  return job.ids.map(externalId => {
+    const revision = store.serviceCursor(WORKSPACE_REVISION_KEY);
+    return { externalId, revision, seen: observation(store, job.grant, now, job.root, externalId) };
   });
+}
+
+/** leadObservations on this connection, a root at a time with the event loop's turn between them. */
+async function leadObservationsHere(store: Store, grant: Grant, now: Date, root: string, ids: readonly string[]): Promise<LeadObservation[]> {
+  const slice = loopSlicer();
+  const out: LeadObservation[] = [];
+  for (const id of ids) { await slice(); out.push(...leadObservations(store, { grant, now: now.toISOString(), root, ids: [id] })); }
+  return out;
+}
+
+/** What observe would record for one root: its assignment, whether it is news or a baseline, and any dispatch
+ * override. Reads only. */
+function observation(store: Store, grant: Grant, now: Date, root: string, externalId: string) {
+  const a = assignmentOf(store, externalId, now, { principal: 'operator', repos: grant.repos }, root);
+  if (!a || !a.repo) return null;
+  const since = baselineOf(store, grant);
+  const seen = store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id=? AND action IN (?,?) AND source='work' AND actor=? LIMIT 1")
+    .get(a.rootId, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor(grant.id)) !== undefined;
+  const undelivered = !seen && store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND task_id=? AND source='work' AND id>? LIMIT 1")
+    .get(grant.actor, `lead update:${grant.id}`, a.rootId, store.serviceCursor(`lead:${grant.id}:events`)) !== undefined;
+  // A stall or skip is always news, even on work untouched since follow began: the lead must act on it.
+  // The per-reader state digest still keeps it to one event per distinct status.
+  const override = dispatchStallOverride(store, a, grant, now);
+  const action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = override !== undefined || seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE;
+  return { assignment: a, action, override };
 }
 
 /** Scope, question, result and completion writes do not necessarily update
@@ -213,6 +269,8 @@ export type LeadFollowInput = {
   provider: () => { config: ChatConfig; key: string | null } | null;
   runTurn?: (input: LeadTurnInput) => Promise<LeadTurnOutcome>;
   subscriptionRunner?: LeadTurnInput['subscriptionRunner']; fetcher?: typeof fetch;
+  /** The console's read workers (read-executor.ts): observe's projections run there, off the console's event loop. */
+  observe?: (job: LeadObservationJob) => Promise<LeadObservation[]>;
 };
 
 export async function runLeadFollowPass(input: LeadFollowInput): Promise<void> {
@@ -284,7 +342,7 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   const access = authorized(store, grant, input.repos());
   if (!access || updateAdmissionPaused(store.raw())) return false;
   const now = clock();
-  sweepIfMoved(store, `lead:${grant.id}:scan`, now, () => observe(store, grant, now, input.evidenceRoot));
+  await sweepIfMovedAsync(store, `lead:${grant.id}:scan`, now, () => observe(input, grant, now));
   // A burst of one sweep's updates waits (bounded) so it lands on one page.
   if (holdForSweeps(store, grant, clock())) return true;
   const page = leadFollowInbox(store, grant, { consumer: CONSUMER, limit: PAGE }, clock());

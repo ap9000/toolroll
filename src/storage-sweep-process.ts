@@ -61,6 +61,29 @@ export function enterSweepBackground(run: (file: string, args: string[]) => void
   try { run(command.file, command.args); return true; } catch { return false; }
 }
 
+/**
+ * In the child: each write transaction runs out of the background policy (taskpolicy -B on its own pid) and the policy
+ * returns after it. Under PRIO_DARWIN_BG the child's commits and their fsyncs are throttled, and a throttled commit
+ * holds SQLite's write lock for every other process meanwhile (measured: 0.7 s holds for a few rows). Its scans and the
+ * rm/du it starts, outside any transaction, stay in the background. Without taskpolicy (or off macOS) it changes nothing.
+ */
+export function foregroundWrites(store: { transact: <T>(body: () => T) => T }, run: (file: string, args: string[]) => void = (file, args) => { execFileSync(file, args, { stdio: "ignore", timeout: 5_000, env: withoutLeadTokenEnv(process.env) }); }): void {
+  const command = sweepBackground(process.pid);
+  if (command === null) return;
+  const plain = store.transact.bind(store);
+  let depth = 0;
+  store.transact = <T>(body: () => T): T => {
+    if (depth > 0) return plain(body);
+    depth++;
+    try { run(command.file, ["-B", "-p", String(process.pid)]); } catch { /* stays in the background: only slower */ }
+    try { return plain(body); }
+    finally {
+      depth--;
+      try { run(command.file, command.args); } catch { /* the nice still holds it back */ }
+    }
+  };
+}
+
 /** Only source checkouts need tsx; installed builds use the sibling child and the same Node. */
 export function forkSweep(modulePath?: string): ChildProcess {
   const source = import.meta.url.endsWith(".ts");

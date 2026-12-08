@@ -4,7 +4,7 @@ import { withoutLeadTokenEnv } from "./names.js";
 import { openStoreNoMigrate, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
 import { executeSweep } from "./storage-sweep.js";
-import { enterSweepBackground, sweepRequest } from "./storage-sweep-process.js";
+import { enterSweepBackground, foregroundWrites, sweepRequest } from "./storage-sweep-process.js";
 
 const parent = process.ppid;
 let store: Store | undefined;
@@ -52,6 +52,8 @@ process.once("message", async (request: unknown) => {
     const opened = openStoreNoMigrate(request.databaseFile);
     if (!opened.ok) throw new Error("Sweep database unavailable");
     store = opened.store;
+    // Its commits out of the background policy, so a throttled fsync never holds the write lock (storage-sweep-process.ts).
+    foregroundWrites(store);
     const started = Date.now();
     const now = () => new Date(Date.parse(request.at) + Date.now() - started);
     const pool = request.poolRoot === null ? null : new WorktreePool(store, { root: request.poolRoot });

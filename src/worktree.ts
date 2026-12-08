@@ -27,7 +27,8 @@ import { INCIDENT_QUIET_MS, recentGitIncident } from "./git-incident.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync, readdirSync, renameSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
+import { lockCheckout } from "./git-views.js";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
@@ -154,24 +155,39 @@ function reservationAlive(note: Reservation): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
-/** A short store transaction arbitrates marker creation/recovery, never git, a scan or deletion.
- * Atomic rename publishes a complete owner; a crash cannot leave a half-written reservation. */
-function reserveCheckout(store: Store, path: string): (() => void) | null {
+/** How long a reservation waits for another reservation of the same checkout to finish its file step. */
+const RESERVATION_LOCK_MS = 10_000;
+/** How long letting a reservation go waits for that step (longer: a reservation left behind names this live process). */
+const RESERVATION_RELEASE_LOCK_MS = 60_000;
+
+/** Marker creation and recovery are arbitrated by the operating system's own lock for this checkout's reservation
+ * (git-views.ts lockCheckout: dropped the moment its process dies), never by a SQLite write transaction: a stalled
+ * filesystem then holds this checkout's reservation, never every other process's database writes. Never git, a scan or
+ * deletion. Atomic rename publishes a complete owner; a crash cannot leave a half-written reservation. */
+async function reserveCheckout(path: string): Promise<(() => Promise<void>) | null> {
   const note: Reservation = { pid: process.pid, host: hostname(), bootId: currentBootId(), token: randomBytes(12).toString("hex"), machineId: currentMachineId() };
   const file = reservationPath(path), temp = `${file}.${note.token}`;
-  const held = store.transact(() => {
+  const key = `reservation:${path}`;
+  let unlock: () => void;
+  try { unlock = await lockCheckout(realpathSync(homedir()), key, RESERVATION_LOCK_MS); } catch { return null; }
+  let held = false;
+  try {
     const prior = reservation(path);
-    if (prior !== null && reservationAlive(prior)) return false;
+    if (prior !== null && reservationAlive(prior)) return null;
     try {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(temp, JSON.stringify(note), { flag: "wx", mode: 0o600 });
       renameSync(temp, file);
-      return true;
-    } catch { return false; }
+      held = true;
+    } catch { return null; }
     finally { rmSync(temp, { force: true }); }
-  });
+  } finally { unlock(); }
   if (!held) return null;
-  return () => store.transact(() => { if (reservation(path)?.token === note.token) rmSync(file, { force: true }); });
+  return async () => {
+    let unlockRelease: () => void;
+    try { unlockRelease = await lockCheckout(realpathSync(homedir()), key, RESERVATION_RELEASE_LOCK_MS); } catch { return; }
+    try { if (reservation(path)?.token === note.token) rmSync(file, { force: true }); } finally { unlockRelease(); }
+  };
 }
 
 /** What a kept checkout drops once its run ends (only where .gitignore hides it): dependencies and build output. */
@@ -407,10 +423,10 @@ export class WorktreePool {
     const target = worktreePath(this.options.root, request.repo, request.branch);
     if (!safePoolPath(this.options.root, target)) return { ok: false, reason: "git", message: "The checkout pool contains a symlink or an unreadable folder." };
     if (busy.has(target)) return { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` };
-    const release = reserveCheckout(this.store, target);
-    if (release === null) return { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` };
     busy.set(target, "leasing");
-    try { return await this.leaseNow(request); } finally { release(); busy.delete(target); }
+    const release = await reserveCheckout(target);
+    if (release === null) { busy.delete(target); return { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` }; }
+    try { return await this.leaseNow(request); } finally { await release(); busy.delete(target); }
   }
 
   private async leaseNow(request: LeaseRequest): Promise<LeaseResult> {
@@ -957,9 +973,9 @@ export class WorktreePool {
       const found = await this.inspect(row.path, git);
       if (found !== "clean") { kept.push({ path: row.path, why: found }); continue; }
       if (busy.has(row.path)) continue;
-      const release = reserveCheckout(this.store, row.path);
-      if (release === null) continue;
       busy.set(row.path, "removing");
+      const release = await reserveCheckout(row.path);
+      if (release === null) { busy.delete(row.path); continue; }
       try {
         // A lease, or a task coming back, since the listing wins: look again right before removing.
         const now = this.store.getWorktree(row.path);
@@ -972,7 +988,7 @@ export class WorktreePool {
         const gone = await this.removeCleanCopy(row, git);
         if (gone !== "removed") { kept.push({ path: row.path, why: gone }); continue; }
         removed.push(row);
-      } finally { release(); busy.delete(row.path); }
+      } finally { await release(); busy.delete(row.path); }
     }
     return { removed, kept };
   }
@@ -995,9 +1011,9 @@ export class WorktreePool {
     // Measure uncached build-output folders asynchronously before holding the checkout so the hold stays short (node_modules counts 0).
     const bytes = await slimBytes(targets, storageSizes);
     if (busy.has(row.path)) return { ok: false, message: `${row.path} is in use` };
-    const release = reserveCheckout(this.store, row.path);
-    if (release === null) return { ok: false, message: `${row.path} is in use` };
     busy.set(row.path, "removing");
+    const release = await reserveCheckout(row.path);
+    if (release === null) { busy.delete(row.path); return { ok: false, message: `${row.path} is in use` }; }
     const note = join(row.path, MARKER);
     let held = false;
     try {
@@ -1011,7 +1027,7 @@ export class WorktreePool {
       return { ok: true, dropped: drop, bytes };
     } finally {
       if (held) rmSync(note, { force: true });
-      release();
+      await release();
       busy.delete(row.path);
     }
   }
@@ -1026,9 +1042,9 @@ export class WorktreePool {
     if (row.releasedAt === null || row.runner !== null || busy.has(path)) return { ok: false, message: `${path} is in use — it can't be discarded now` };
     const occupied = this.inUse(path);
     if (occupied.held) return { ok: false, message: `${path} is being used by process ${occupied.by} — it can't be discarded now` };
-    const release = reserveCheckout(this.store, path);
-    if (release === null) return { ok: false, message: `${path} is in use` };
     busy.set(path, "removing");
+    const release = await reserveCheckout(path);
+    if (release === null) { busy.delete(path); return { ok: false, message: `${path} is in use` }; }
     try {
       const fresh = this.store.getWorktree(path);
       if (fresh === null || fresh.runner !== null || fresh.releasedAt !== row.releasedAt || this.inUse(path).held) return { ok: false, message: `${path} is in use` };
@@ -1037,7 +1053,7 @@ export class WorktreePool {
         return { ok: true, row };
       }
       return (await this.removeWorkingCopy(row)) ? { ok: true, row } : { ok: false, message: `git would not remove ${path}` };
-    } finally { release(); busy.delete(path); }
+    } finally { await release(); busy.delete(path); }
   }
 
   /** Throw away one idle checkout's working copy, changes and all (the caller holds it in `busy`), and forget its row.

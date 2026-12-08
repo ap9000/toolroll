@@ -11,6 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
+import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { run, type ExecResult } from "./exec.js";
@@ -630,6 +631,66 @@ describe("review regressions: eligibility and teardown fences", () => {
     expect(claimed).toBe(true);
     expect(branch("toolroll/claimed")).toBe(work.head);
     expect(store.handle.prepare("SELECT state FROM landed_cleanup_item WHERE target = 'toolroll/claimed'").get()).toMatchObject({ state: "pending" });
+  });
+});
+
+describe("the housekeeping thread runs beside the builds: teardown is serialized with them", () => {
+  test("a claim racing the deletion never loses the branch: refused while the deletion runs, or the branch stays", async () => {
+    const work = await built("raced", { "src/raced.ts": "raced\n" });
+    merge("toolroll/raced");
+    const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
+    expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
+    await finishLanded(store, pool, git, () => NOW, { limit: 1 });
+    // A build of this process tries to claim the task at the very moment the deletion runs: it is refused as held, so no
+    // build ever has the branch it deletes.
+    let tried: ReturnType<typeof acquire> | null = null;
+    const racing: Git = async (cwd, args) => {
+      if (tried === null && args.includes("update-ref") && args.includes("-d") && args.includes("refs/heads/toolroll/raced")) {
+        tried = acquire(store, work.ref, "builder-1", { now: NOW, token: "tok-builder-1" });
+      }
+      return git(cwd, args);
+    };
+    await finishLanded(store, pool, racing, () => NOW);
+    expect(tried).toMatchObject({ ok: false, reason: "held" });
+    expect(store.currentLiveLease(work.ref, NOW)).toBeNull();
+    expect(branch("toolroll/raced")).toBeNull();
+  });
+
+  test("a claim that lands before the deletion's last looks keeps the branch, which stays pending", async () => {
+    const work = await built("kept", { "src/kept.ts": "kept\n" });
+    merge("toolroll/kept");
+    const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
+    expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
+    await finishLanded(store, pool, git, () => NOW, { limit: 1 });
+    let lists = 0;
+    const racing: Git = async (cwd, args) => {
+      // The last look (inside the lock) is the deletion's second worktree listing: the lease lands just before it.
+      if (args[0] === "worktree" && args[1] === "list" && ++lists === 2) {
+        store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
+          .run("late-lease", work.ref, NOW.toISOString(), new Date(NOW.getTime() + DAY).toISOString(), NOW.toISOString());
+      }
+      return git(cwd, args);
+    };
+    await finishLanded(store, pool, racing, () => NOW);
+    expect(lists).toBeGreaterThanOrEqual(2);
+    expect(branch("toolroll/kept")).toBe(work.head);
+    expect(store.handle.prepare("SELECT state FROM landed_cleanup_item WHERE target = 'toolroll/kept'").get()).toMatchObject({ state: "pending" });
+  });
+
+  test("a landed result's intent projects nothing inside its write transaction", async () => {
+    await built("outside", { "src/outside.ts": "outside\n" });
+    merge("toolroll/outside");
+    const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
+    const transact = store.transact.bind(store), getTask = store.getTask.bind(store);
+    let inside = false, projectedInside = 0, projected = 0;
+    store.transact = (<T>(body: () => T): T => { if (inside) return transact(body); inside = true; try { return transact(body); } finally { inside = false; } }) as typeof store.transact;
+    store.getTask = ((id: string) => { projected++; if (inside) projectedInside++; return getTask(id); }) as typeof store.getTask;
+    try {
+      expect(recordLandedIntent(store, candidate, NOW, root)).toMatchObject({ ok: true, completed: true });
+    } finally { store.transact = transact as typeof store.transact; store.getTask = getTask as typeof store.getTask; }
+    expect(projected).toBeGreaterThan(0);
+    expect(projectedInside).toBe(0);
+    expect(ledger(COMPLETION_ACTION)).toHaveLength(1);
   });
 });
 

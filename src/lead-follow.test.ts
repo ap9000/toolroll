@@ -9,7 +9,8 @@ import { fileTaskProposal } from "./proposal.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { mintCoordinator } from "./coordinator.js";
-import { carryLeadFollow, configureLeadFollow, leadFollowStatus, recordLeadFollowFailure, runLeadFollowPass } from "./lead-follow.js";
+import { ReadExecutor } from "./read-executor.js";
+import { carryLeadFollow, configureLeadFollow, leadObservations, leadFollowStatus, recordLeadFollowFailure, runLeadFollowPass } from "./lead-follow.js";
 import { ASSIGNMENT_STATUS_ACTION, LEAD_STALL_STATES, parseAssignmentStatusEvent, syncAssignmentStatuses } from "./assignment-status.js";
 import { assignmentInbox } from "./assignment-delivery.js";
 import { recordCommitment } from "./lead-commitments.js";
@@ -106,6 +107,87 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     await pass(at(1));
     expect(asked).toEqual([]);
     expect(followEvents()).toEqual([]);
+  });
+
+  test("a scan takes the write lock only for a root whose status changed, never around the whole page", async () => {
+    for (let i = 0; i < 12; i++) file(`t${i}`, at(-10));
+    follow(t0);
+    await pass(at(1));
+    const count = () => Number(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE actor LIKE 'follow:%'").get()!["n"]);
+    const original = store.transact.bind(store), getTask = store.getTask.bind(store);
+    let inside = false, projectedInside = 0, projected = 0, mostInOne = 0;
+    store.transact = (<T>(body: () => T): T => {
+      if (inside) return original(body);
+      const before = count();
+      inside = true;
+      try { return original(body); } finally { inside = false; mostInOne = Math.max(mostInOne, count() - before); }
+    }) as Store["transact"];
+    store.getTask = ((id: string) => { projected++; if (inside) projectedInside++; return getTask(id); }) as Store["getTask"];
+    try {
+      // Nothing changed since: the scan projects its twelve roots (the wake moved), none inside a write transaction.
+      original(() => store.bumpWake());
+      await pass(at(2));
+      expect(projected).toBeGreaterThanOrEqual(12);
+      expect(projectedInside).toBe(0);
+      // One task changes: it alone is written, and no transaction writes more than one status.
+      store.setTaskState("t3", "cancelled", at(2));
+      original(() => store.bumpWake());
+      await pass(at(3));
+      expect(followEvents().filter(([task]) => task === "t3").at(-1)).toEqual(["t3", "cancelled"]);
+      expect(mostInOne).toBeLessThanOrEqual(1);
+    } finally { store.transact = original as Store["transact"]; store.getTask = getTask as Store["getTask"]; }
+  });
+
+  test("on the console's read workers the scan projects off the event loop and records exactly what it records here", async () => {
+    for (let i = 0; i < 4; i++) file(`w${i}`, at(-10));
+    store.setTaskState("w2", "cancelled", at(-5));
+    follow(t0);
+    const reads = new ReadExecutor(join(root, "state.db"), 1);
+    try {
+      let jobs = 0;
+      store.touchRunner("builder-1", at(1));
+      await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(1), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
+        observe: job => { jobs++; return reads.leadObservations(job); } });
+      expect(jobs).toBeGreaterThan(0);
+      const viaWorkers = followEvents();
+      // A transition after: seen through the workers too, once.
+      store.setTaskState("w1", "cancelled", at(2));
+      store.transact(() => store.bumpWake());
+      store.touchRunner("builder-1", at(3));
+      await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(3), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
+        observe: job => reads.leadObservations(job) });
+      expect(followEvents().filter(([task]) => task === "w1").at(-1)).toEqual(["w1", "cancelled"]);
+      expect(viaWorkers.length).toBeLessThanOrEqual(followEvents().length);
+    } finally { await reads.close(); }
+  });
+
+  test("a scan's own status events don't spoil the rest of its page: every changed root on it is recorded in one pass", async () => {
+    for (let i = 0; i < 8; i++) file(`c${i}`, at(-10));
+    follow(t0);
+    await pass(at(1));
+    for (let i = 0; i < 8; i++) store.setTaskState(`c${i}`, "cancelled", at(2));
+    store.transact(() => store.bumpWake());
+    await pass(at(3));
+    for (let i = 0; i < 8; i++) expect(followEvents().filter(([task]) => task === `c${i}`).at(-1)).toEqual([`c${i}`, "cancelled"]);
+  });
+
+  test("access revoked while the scan reads saves nothing it read under the old grant", async () => {
+    for (let i = 0; i < 3; i++) file(`r${i}`, at(-10));
+    follow(t0);
+    await pass(at(1));
+    for (let i = 0; i < 3; i++) store.setTaskState(`r${i}`, "cancelled", at(2));
+    store.transact(() => store.bumpWake());
+    const before = followEvents().length;
+    let off = false;
+    store.touchRunner("builder-1", at(3));
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(3), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
+      observe: async job => {
+        // Turned off as the scan reads (once): what it then reads again and would write was read for a grant now gone.
+        if (!off) { off = true; if (!configureLeadFollow(store, who, store.getLeadSession(session)!, store.getLeadThread(thread)!, false, at(3))) throw Error("off"); }
+        return leadObservations(store, job);
+      } });
+    expect(off).toBe(true);
+    expect(followEvents().length).toBe(before);
   });
 
   test("a baseline is remembered, so a later transition that stamps no time still wakes the lead", async () => {

@@ -30,6 +30,11 @@ import { noteAssignmentStatus } from "./assignment-status.js";
 import { checkoutKeepWhy, taskStatuses, whyWords, type KeepWhy } from "./checkout-cleanup.js";
 import { taskBranches } from "./names.js";
 import { loopSlicer, writerFree, WRITER_WAIT_MS } from "./loop-yield.js";
+import { commitObserved, OBSERVE_ROUNDS } from "./sweep-gate.js";
+import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
+import { CheckoutBusy, withCheckoutLock } from "./git-views.js";
+import { holdLanding } from "./landing-holds.js";
+import { homedir } from "node:os";
 import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
 import { COMPLETION_ACTION, LANDED_ACTOR, familyChangedFiles, pullRequestMerge } from "./result-completion.js";
 import type { Store, WorktreeRow } from "./store.js";
@@ -349,31 +354,48 @@ export async function landedResults(store: Store, git: Git, remotes: RemoteMains
  * teardown's id; a result already taken returns its existing teardown.
  */
 export function recordLandedIntent(store: Store, candidate: LandedCandidate, now: Date, root: string, actor: string = LANDED_ACTOR): { ok: true; id: number; completed: boolean } | { ok: false; why: string } {
-  return store.transact(() => {
-    const existing = store.handle.prepare("SELECT id FROM landed_cleanup WHERE run_id = ?").get(candidate.runId);
-    if (existing !== undefined) return { ok: true as const, id: Number(existing["id"]), completed: false };
+  const existing = (): number | null => { const row = store.handle.prepare("SELECT id FROM landed_cleanup WHERE run_id = ?").get(candidate.runId); return row === undefined ? null : Number(row["id"]); };
+  // The result is projected and its completion requirements (artifact checks included) are read before any write lock;
+  // the transaction writes only while no meaningful commit landed since they were read (the workspace revision,
+  // sweep-gate.ts), and otherwise they are read again outside it. Projecting inside the transaction held every other
+  // writer (the control loop's included) behind artifact reads.
+  for (let round = 0; round < OBSERVE_ROUNDS; round++) {
+    const taken = existing();
+    if (taken !== null) return { ok: true, id: taken, completed: false };
+    const revision = store.serviceCursor(WORKSPACE_REVISION_KEY);
     const assignment = assignmentOf(store, candidate.taskId, now, { principal: "operator", repos: null, includeUnplaced: true }, root);
     if (assignment === null || assignment.receipt?.digest !== candidate.receipt || assignment.receipt.runId !== candidate.runId || assignment.receipt.head !== candidate.head || assignment.repo !== candidate.repo || assignment.activeTaskId !== candidate.taskId) {
-      return { ok: false as const, why: "its result changed since it was read" };
+      return { ok: false, why: "its result changed since it was read" };
     }
     const problem = resultProblem(store, candidate.runId, candidate.head) ?? completionProblem(store, assignment, root);
-    if (problem !== null) return { ok: false as const, why: problem };
+    if (problem !== null) return { ok: false, why: problem };
     const completes = assignment.state === "ready-to-check";
-    if (completes && !candidate.trusted) return { ok: false as const, why: UNTRUSTED };
-    if (completes) {
-      store.recordAction({ at: now.toISOString(), actor: LANDED_ACTOR, repo: candidate.repo, taskId: assignment.rootId, runId: candidate.runId,
-        action: COMPLETION_ACTION, outcome: candidate.receipt, source: "work", detail: candidate.reason });
-      const ref = store.lookupRef(assignment.rootId);
-      if (ref !== null) store.noteTaskAct(ref.id, "completed", now, undefined, { account: LANDED_ACTOR, lead: false });
-      store.bumpWake();
-    }
-    const id = Number(store.handle.prepare(`INSERT INTO landed_cleanup (repo, task_id, run_id, receipt, head, how, reason, completed, actor, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(candidate.repo, assignment.rootId, candidate.runId, candidate.receipt, candidate.head,
-      candidate.how, candidate.reason, completes ? 1 : 0, actor, now.toISOString()).lastInsertRowid);
-    addItems(store, id, candidate.repo, candidate.targets, now.toISOString());
-    if (completes) noteAssignmentStatus(store, assignmentOf(store, assignment.rootId, now, { principal: "operator", repos: null, includeUnplaced: true }, root)!, now);
-    return { ok: true as const, id, completed: completes };
-  });
+    if (completes && !candidate.trusted) return { ok: false, why: UNTRUSTED };
+    const recorded = store.transact((): { ok: true; id: number; completed: boolean } | null => {
+      const already = existing();
+      if (already !== null) return { ok: true, id: already, completed: false };
+      if (store.serviceCursor(WORKSPACE_REVISION_KEY) !== revision) return null;
+      if (completes) {
+        store.recordAction({ at: now.toISOString(), actor: LANDED_ACTOR, repo: candidate.repo, taskId: assignment.rootId, runId: candidate.runId,
+          action: COMPLETION_ACTION, outcome: candidate.receipt, source: "work", detail: candidate.reason });
+        const ref = store.lookupRef(assignment.rootId);
+        if (ref !== null) store.noteTaskAct(ref.id, "completed", now, undefined, { account: LANDED_ACTOR, lead: false });
+        store.bumpWake();
+      }
+      const id = Number(store.handle.prepare(`INSERT INTO landed_cleanup (repo, task_id, run_id, receipt, head, how, reason, completed, actor, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(candidate.repo, assignment.rootId, candidate.runId, candidate.receipt, candidate.head,
+        candidate.how, candidate.reason, completes ? 1 : 0, actor, now.toISOString()).lastInsertRowid);
+      addItems(store, id, candidate.repo, candidate.targets, now.toISOString());
+      return { ok: true, id, completed: completes };
+    });
+    if (recorded === null) continue;
+    // The completed assignment's status, projected after the commit and written in a short transaction of its own (the
+    // status sweep records it too, should this be cut short).
+    if (recorded.completed) commitObserved(store, () => assignmentOf(store, assignment.rootId, now, { principal: "operator", repos: null, includeUnplaced: true }, root),
+      completed => { noteAssignmentStatus(store, completed, now); });
+    return recorded;
+  }
+  return { ok: false, why: "its result changed since it was read" };
 }
 
 /**
@@ -666,15 +688,57 @@ async function deleteBranch(store: Store, git: Git, remotes: RemoteMains, item: 
   if (firstOut.has(item.target)) return { outcome: "waits", why: `it is checked out at ${firstOut.get(item.target)}` };
   const landingHold = await landingProblem(store, git, remotes, item);
   if (landingHold !== null) return { outcome: "waits", why: landingHold };
-  const out = await checkedOut(git, item.repo);
-  if (out === null) return { outcome: "waits", why: "git couldn't read it" };
-  if (out.has(item.target)) return { outcome: "waits", why: `it is checked out at ${out.get(item.target)}` };
-  const use = branchUseProblem(store, item, now());
-  if (use !== null) return { outcome: "waits", why: use };
-  // Deleted only while it still names the expected commit: git checks that and the deletion in one step.
-  const gone = await git(item.repo, ["update-ref", "--no-deref", "-d", ref, item.expect]);
-  if (gone.code === 0) return { outcome: "removed", why: null };
-  return (await commitOf(git, item.repo, ref)) === null ? { outcome: "already gone", why: null } : { outcome: "waits", why: "git refused" };
+  // The last looks and the deletion run on the worker's control loop, the thread that takes its claims (a housekeeping
+  // thread hands them over: setBranchDeleter), one step with no claim of this process in between.
+  return branchDeleter !== null ? branchDeleter(item) : deleteBranchHere(store, git, item, now);
+}
+
+/** What deletes a landed branch: on the housekeeping thread, a hand-over to the control loop (housekeeper.ts). */
+let branchDeleter: ((item: Item) => Promise<{ outcome: LandedStep["outcome"]; why: string | null }>) | null = null;
+/** The housekeeping thread's hand-over of each branch deletion to the control loop. */
+export function setBranchDeleter(deleter: ((item: LandedBranchDeletion) => Promise<{ outcome: LandedStep["outcome"]; why: string | null }>) | null): void { branchDeleter = deleter; }
+/** One landed branch to delete at its expected commit (an Item: plain data, sent between threads). */
+export type LandedBranchDeletion = Item;
+
+/**
+ * The deletion's last looks and the deletion, on the thread that takes this process's claims: the task's claims are
+ * held (landing-holds.ts, refused as held) from before the looks until the deletion is done, and the whole step runs
+ * under the project's checkout lock, the one a build's `worktree add` takes. Nothing of this process claims the task or
+ * checks the branch out in between, so the branch never goes while a build has it; nothing is ever put back.
+ */
+export async function deleteBranchHere(store: Store, git: Git, item: Item, now: () => Date): Promise<{ outcome: LandedStep["outcome"]; why: string | null }> {
+  const ref = `refs/heads/${item.target}`;
+  let key: string;
+  try { key = realpathSync(item.repo); } catch { return { outcome: "waits", why: "the project couldn't be found" }; }
+  try {
+    return await withCheckoutLock(realpathSync(homedir()), key, async () => {
+      const release = holdLanding(branchTasks(store, item));
+      try {
+        const out = await checkedOut(git, item.repo);
+        if (out === null) return { outcome: "waits" as const, why: "git couldn't read it" };
+        if (out.has(item.target)) return { outcome: "waits" as const, why: `it is checked out at ${out.get(item.target)}` };
+        const use = branchUseProblem(store, item, now());
+        if (use !== null) return { outcome: "waits" as const, why: use };
+        // Deleted only while it still names the expected commit: git checks that and the deletion in one step.
+        const gone = await git(item.repo, ["update-ref", "--no-deref", "-d", ref, item.expect]);
+        if (gone.code === 0) return { outcome: "removed" as const, why: null };
+        return (await commitOf(git, item.repo, ref)) === null ? { outcome: "already gone" as const, why: null } : { outcome: "waits" as const, why: "git refused" };
+      } finally { release(); }
+    });
+  } catch (error) {
+    return { outcome: "waits", why: error instanceof CheckoutBusy ? "the project is busy" : "the project's lock couldn't be taken" };
+  }
+}
+
+/** The tasks that could take this branch: every task whose runs used it, and the one its name belongs to. */
+function branchTasks(store: Store, item: Item): number[] {
+  const refs = new Set(store.handle.prepare("SELECT DISTINCT task_ref FROM run WHERE branch = ?").all(item.target).map(row => Number(row["task_ref"])));
+  for (const prefix of TASK_PREFIXES) {
+    if (!item.target.startsWith(prefix)) continue;
+    const found = store.lookupRef(item.target.slice(prefix.length));
+    if (found !== null) refs.add(found.id);
+  }
+  return [...refs];
 }
 
 // ---- reconcile -------------------------------------------------------------

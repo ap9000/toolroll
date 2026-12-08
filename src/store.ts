@@ -1472,8 +1472,26 @@ export const CONCURRENT_WRITER_WAIT_MS = 15_000;
 
 /** The short wait briefly() gives main-thread, timer-driven statements: SQLITE_BUSY then means "try the next beat". */
 export const BRIEF_WRITER_WAIT_MS = 500;
-/** Each connection's wait while briefly() runs on it (read by Store.transact); absent: CONCURRENT_WRITER_WAIT_MS. */
+/** Each connection's wait while briefly() runs on it (read by Store.transact); absent: the connection's own wait. */
 const briefBudgets = new WeakMap<object, number>();
+/** A connection's own wait at the lock when not CONCURRENT_WRITER_WAIT_MS (shortWriterWait). */
+const ownWaits = new WeakMap<object, number>();
+const ownWait = (db: object): number => ownWaits.get(db) ?? CONCURRENT_WRITER_WAIT_MS;
+
+/** The control loop's writer wait (operate.ts runUpWorkerRole): how long the worker's control loop waits at SQLite's write lock. */
+export const CONTROL_WRITER_WAIT_MS = 250;
+
+/**
+ * Give this connection a short wait at the write lock, for good: every statement and transaction on it waits at most
+ * `waitMs`, then fails as busy (isDatabaseBusy). For the worker's control loop, whose one event loop carries every
+ * project's lease renewals, claims and builds: a write that can't happen now fails busy and is tried again by its own
+ * busy path, instead of holding that loop for the ordinary fifteen seconds behind a stalled writer elsewhere.
+ */
+export function shortWriterWait(store: Store, waitMs: number = CONTROL_WRITER_WAIT_MS): void {
+  const db = store.raw();
+  ownWaits.set(db, waitMs);
+  waitForConcurrentWriter(db, waitMs);
+}
 
 /** A brief competing CLI/worker write queues at SQLite's lock boundary.
  * This is per connection, including non-migrating desktop/MCP connections.
@@ -1516,9 +1534,9 @@ export function isDatabaseBusy(error: unknown): boolean { const code = (error as
  * (the baseline, the per-version steps and table rebuilds) keep the plain busy_timeout
  * wait, which is still counted in nominal sleep.
  */
-function beginWriteWithin(db: Database, budgetMs: number, restoreMs: number = CONCURRENT_WRITER_WAIT_MS): void { measureWriteWait(db, () => beginWriteAttempt(db, budgetMs, restoreMs)); }
+function beginWriteWithin(db: Database, budgetMs: number, restoreMs: number = ownWait(db)): void { measureWriteWait(db, () => beginWriteAttempt(db, budgetMs, restoreMs)); }
 
-function beginWriteAttempt(db: Database, budgetMs: number, restoreMs: number = CONCURRENT_WRITER_WAIT_MS): void {
+function beginWriteAttempt(db: Database, budgetMs: number, restoreMs: number = ownWait(db)): void {
   const deadline = performance.now() + budgetMs;
   db.exec(`PRAGMA busy_timeout = ${WRITE_WAIT_SLICE_MS}`);
   try {
@@ -2531,7 +2549,7 @@ export class Store {
   transact<T>(body: () => T): T {
     if (this.transacting) return body();
     // briefly(): a timer-driven write gives up after its short budget, and the connection keeps that wait inside.
-    const budget = briefBudgets.get(this.db) ?? CONCURRENT_WRITER_WAIT_MS;
+    const budget = briefBudgets.get(this.db) ?? ownWait(this.db);
     beginWriteWithin(this.db, budget, budget);
     this.transacting = true;
     let result: T;
@@ -4070,15 +4088,24 @@ export class Store {
   // ---- The ledger chain (v103) --------------------------------------------
 
   /** Seal every ledger entry written since the last seal (the worker does this each pass; readers before they read). */
-  sealLedger(): number { return this.transact(() => sealLedger(this.db)); }
+  sealLedger(): number {
+    // Nothing written since the last seal: no write lock at all (every project's pass calls this; sealIfFree's check).
+    if (!this.transacting && this.ledgerSealed()) return 0;
+    return this.transact(() => sealLedger(this.db));
+  }
+
+  /** Whether every ledger entry is already sealed (one read, no lock). */
+  private ledgerSealed(): boolean {
+    const ends = this.getOne(`SELECT (SELECT MAX(id) FROM action_ledger WHERE id ${IN_RANGE}) AS entry, (SELECT MAX(id) FROM ledger_seal WHERE id ${IN_RANGE}) AS seal`);
+    return ends !== undefined && ends["entry"] === ends["seal"];
+  }
 
   /** Seal if the database is free within a moment; a reader never waits on (or fails for) a busy worker, and what's
    * left is sealed on the worker's next pass (the report counts it as unsealed). */
   private sealIfFree(): void {
     if (this.transacting) { sealLedger(this.db); return; }
     // Nothing new: no lock at all.
-    const ends = this.getOne(`SELECT (SELECT MAX(id) FROM action_ledger WHERE id ${IN_RANGE}) AS entry, (SELECT MAX(id) FROM ledger_seal WHERE id ${IN_RANGE}) AS seal`);
-    if (ends !== undefined && ends["entry"] === ends["seal"]) return;
+    if (this.ledgerSealed()) return;
     try { beginWriteWithin(this.db, 200); }
     catch (error) { if (isDatabaseBusy(error)) return; throw error; }
     this.transacting = true;
@@ -13297,8 +13324,9 @@ export class Store {
 
   /** A structured all-clear (or an operator's), by name. */
   clearQuota(runner: string, provider: string, scope: string, authMode: "subscription" | "api-key" | "agent-login" = "subscription", credentialFp = ""): boolean {
-    const { changes } = this.runSql("DELETE FROM quota WHERE runner = ? AND provider = ? AND scope = ? AND auth_mode = ? AND credential_fp = ?", runner, provider, scope, authMode, credentialFp);
-    return Number(changes) > 0;
+    // One transaction with the workspace revision it moves: a reader that checks the revision (sweep-gate.ts
+    // writeObserved) never sees the quota gone while the revision still says it stands.
+    return this.transact(() => Number(this.runSql("DELETE FROM quota WHERE runner = ? AND provider = ? AND scope = ? AND auth_mode = ? AND credential_fp = ?", runner, provider, scope, authMode, credentialFp).changes) > 0);
   }
 
   /**
@@ -17139,13 +17167,15 @@ function queryIndexShapeProblem(db: Database): string | null {
 export function briefly<T>(store: Store, body: () => T, budgetMs: number = BRIEF_WRITER_WAIT_MS): T {
   const db = store.raw();
   if (briefBudgets.has(db) || (db as { isTransaction?: unknown }).isTransaction === true) return body();
-  briefBudgets.set(db, budgetMs);
-  db.exec(`PRAGMA busy_timeout = ${budgetMs}`);
+  // Never longer than the connection's own wait (a control loop's short one stays short).
+  const budget = Math.min(budgetMs, ownWait(db));
+  briefBudgets.set(db, budget);
+  db.exec(`PRAGMA busy_timeout = ${budget}`);
   try {
     return body();
   } finally {
     briefBudgets.delete(db);
-    waitForConcurrentWriter(db);
+    waitForConcurrentWriter(db, ownWait(db));
   }
 }
 

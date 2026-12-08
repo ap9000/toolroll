@@ -329,3 +329,13 @@ test("a retention sweep reclaims a file over 25% free without changing kept hist
   expect(store.handle.prepare("SELECT * FROM run_process_summary").all()).toEqual(summaries);
   expect(store.ledgerChain({ full: true }).ok).toBe(true);
 });
+
+test("on the service's housekeeping thread the daily sweep leaves the file as it is: no VACUUM holding the write lock", async () => {
+  store.handle.exec("CREATE TABLE reclaim_fixture(id INTEGER PRIMARY KEY, payload BLOB); INSERT INTO reclaim_fixture VALUES(1, zeroblob(8000000)); PRAGMA wal_checkpoint(TRUNCATE)");
+  store.handle.exec("DELETE FROM reclaim_fixture");
+  const free = Number(store.handle.prepare("PRAGMA freelist_count").get()?.["freelist_count"]);
+  expect(free).toBeGreaterThan(0);
+  const sweep = (await dailyRetention(store, root, NOW, { reclaim: false }))!;
+  expect(sweep.ledgerId).toBeGreaterThan(0);
+  expect(Number(store.handle.prepare("PRAGMA freelist_count").get()?.["freelist_count"])).toBe(free);
+});

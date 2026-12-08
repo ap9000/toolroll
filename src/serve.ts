@@ -49,6 +49,7 @@ import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFol
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
 import { startMaintenance } from './maintenance.js';
+import { checkoutPlanOffLoop } from './checkout-plan-off-loop.js';
 import { asReadOnlyRequest } from './read-only-request.js';
 import { connectionsOf,localConnectOf,oneClickOf,type ConnectVisit } from "./mcp-connect.js";
 import { MOBILE_VIEWPORT_SCRIPT } from "./mobile-viewport.js";
@@ -2310,7 +2311,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     leadMaintenance = startMaintenance({ intervalMs: 5_000, shouldStop: () => leadClosing,
       run: () => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock,
         provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
-        fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}) }),
+        fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
+        // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
+        ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) }),
       // Pending delivery is durable and is read again on the next pass; a failure is said where follow status is read.
       onError: error => recordLeadFollowFailure(store, error, clock()),
     });
@@ -2406,7 +2409,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           }
         }
         if (databaseFile !== null && lastChecks.due("storage", 30 * 60_000)) {
-          waits.push(lastChecks.run("storage", () => checkoutPlan(store, storagePool(databaseFile), clock(), { manual: true })));
+          // On a thread of its own (checkout-plan-off-loop.ts): each checkout's look is a whole synchronous .git walk.
+          waits.push(lastChecks.run("storage", () => databaseFile === ":memory:" ? checkoutPlan(store, storagePool(databaseFile), clock(), { manual: true })
+            : checkoutPlanOffLoop(databaseFile, options.poolRoot ?? join(dirname(databaseFile), "worktrees"), clock(), { manual: true })));
         }
         // The same reading the chrome does, outside a page visit, so it releases a stalled `toolroll update` and a stalled
         // desktop update in every folder the chrome looks in.

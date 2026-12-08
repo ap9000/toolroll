@@ -10,6 +10,26 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 - In Fast mode, changing a project's fallback agents needs no password; turning on paid fallback still does
   (Settings → Project → Fallback agents, or `toolroll project fallback` from your own shell).
 
+## 0.9.151 — 2026-12-08
+
+The worker and the console stop freezing.
+
+### Fixed
+- The worker's housekeeping (recovery, close-out, landed work, slimming, retention, storage sweeps) runs on its own
+  thread with its own database connection, so it can never stall the worker's control loop: leases, dispatch and
+  watching runs stay responsive. Before this, the worker froze for 20–86 seconds at a time and was restarted every few
+  minutes, interrupting planners and builds.
+- The console no longer holds the database's write lock for seconds every few seconds: it works out task statuses
+  off its main loop and writes only what changed, in short transactions. Its checkout plan runs off its main loop.
+- The control loop waits at most a quarter second for the write lock and retries, so nothing can freeze it.
+- A landed branch is deleted on the control loop with claims for its task held off, so a build that picks the branch
+  up at the same moment never loses it.
+- Bulk retention and check-history deletes run in small batches; the storage sweep commits outside macOS's
+  background I/O policy; daily retention no longer compacts the database.
+
+Measured on a copy of a real install (650 checkouts, 3.4 GB of evidence): longest worker stall 24 s → 0.07 s, longest
+write-lock hold 7.2 s → 0.04 s, dispatch up to 13 s → under 0.1 s.
+
 ## 0.9.150 — 2026-12-07
 
 The worker no longer freezes.

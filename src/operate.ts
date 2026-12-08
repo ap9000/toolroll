@@ -45,12 +45,13 @@ import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
 import { lastSweep, saveSweep, sweepDetails, sweepWords as storageSweepWords, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse } from "./shared-deps.js";
-import { cleanLandedBacklog, gitOf, landedBacklog, reconcileLanded, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
+import { cleanLandedBacklog, deleteBranchHere, gitOf, landedBacklog, reconcileLanded, setBranchDeleter, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
 import { startCommitFor, type StartCommit } from "./fresh-start.js";
-import { startLoopLag, type LoopLag } from "./loop-lag.js";
+import { joinLoopLag, type LoopLag } from "./loop-lag.js";
+import { joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
 import { awaitWriter, writerFree, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
@@ -158,7 +159,7 @@ import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, remo
 import type { ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -402,7 +403,7 @@ import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
 import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
-import { run, terminateLiveProviders, liveProviderCount, run as execRun } from "./exec.js";
+import { run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL } from "./teardown-git.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { noticeGitIncidents } from "./git-incident.js";
@@ -1581,6 +1582,8 @@ type Context = Pick<OperateOptions, Seam> & {
   upOneProcess?: boolean;
   /** Test seam: this computer's tailnet names (production reads them in tailnet.ts). */
   tailnetNames?: () => Promise<readonly string[]>;
+  /** A pass on the housekeeping thread (housekeeper.ts), not on a watch's control loop. */
+  offLoop?: boolean;
 };
 
 
@@ -2689,13 +2692,17 @@ async function tickCommand(
   // ACP agent checks (acp-check.ts) run in a watch's own pass, under its lease, before anything is dispatched — one
   // at a time per runner. Only a watch's full pass runs them (never a build lane, never a bare tick).
   const watchOwner = text(flags, "incarnation");
-  if (watchOwner !== undefined && !buildsOnly) {
+  // A watch whose housekeeping tick runs on its housekeeping thread runs this part on its control loop alone
+  // (--acp-checks-only there, --no-acp-checks on the thread): a check claims and starts an agent, and only the control
+  // loop's registry is what its hard stop and exit proof stop and count.
+  if (watchOwner !== undefined && !buildsOnly && !flags.has("no-acp-checks")) {
     await runAcpChecks({
       store, runner, token, pool: worktrees, clock,
       watch: { repo: canonicalProject(repo) ?? resolve(repo), owner: watchOwner },
       progress: line => { if (!json) write(line); },
     });
   }
+  if (flags.has("acp-checks-only")) return EXIT.ok;
 
   // Where a first attempt's branch grows from, resolved once per pass. A
   // detached HEAD refuses the pass rather than guessing: an unattended commit
@@ -7269,14 +7276,23 @@ async function runWatchLoop(args: {
   let brokeCount = 0;
 
   // Event-loop lag monitor: logs any block over 1 s together with the labelled work active at the time.
-  const loopLag = startLoopLag({ say: line => progress(`watch: ${line}`) });
+  // One monitor per process, shared by every project loop on it (they share its one event loop): a block is said once.
+  const loopLag = joinLoopLag(projectName(repo), line => progress(`watch: ${line}`));
 
   // Reconciliation has its own cadence and sink. Sharing tick's sink would
   // interleave envelopes while a build awaits its provider or project check.
   const sweepOwner = {};
+  // The service's reconcile passes run on the housekeeping thread (housekeeper.ts), never on this loop: a pass that
+  // waits on the write lock or walks a .git stops that thread, not every project's lease, claims and builds. A watch
+  // with in-memory test seams (a fake git, gh or agent runner a thread can't receive) runs them here, as before.
+  const housekeeper: Housekeeper | null = housekeepingOffLoop(context, runFor)
+    ? joinHousekeeper({ databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null }, undefined,
+      item => deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()))
+    : null;
+  const housekeepingLoop = randomUUID();
   const maintenance = startMaintenance({
     intervalMs: reconcileEveryMs,
-    onStop: () => storageSweepSupervisor(context.databaseFile).stop(sweepOwner),
+    onStop: () => { storageSweepSupervisor(context.databaseFile).stop(sweepOwner); housekeeper?.stopSweep(housekeepingLoop); },
     shouldStop: stopping,
     onError: error => {
       reconciliationReady = false;
@@ -7291,6 +7307,34 @@ async function runWatchLoop(args: {
       const maintenanceLines: string[] = [];
       const maintenanceContext: Context = { ...quietContext, ...(runFor === null ? { sweepOwner } : {}), write: line => maintenanceLines.push(line) };
       if (runFor !== null) delete maintenanceContext.sweepOwner;
+      if (housekeeper !== null) {
+        const pass = housekeeper.pass({ repo, loop: housekeepingLoop, flags: [...passFlags()], json: maintenanceContext.json });
+        // The pass ends at its next step once this loop is stopping, as reconcileAfterPart's `stopping` did here.
+        const stopWatch = setInterval(() => { if (stopping()) pass.stop(); }, 250);
+        stopWatch.unref?.();
+        try {
+          const gate = await loopLag.during("reconcile:gate", () => pass.gate);
+          if (!gate.ok) {
+            const message = gate.error ?? gate.lines.join(" ");
+            // A busy database is the busy failure it was here (WriterBusy, or SQLITE_BUSY from a statement).
+            throw gate.busy ? Object.assign(new WriterBusy(), { message }) : new Error(message);
+          }
+          if (reconciliationFailure !== null) progress("watch: reconciliation recovered — new work may resume");
+          const recovered = !reconciliationReady;
+          reconciliationFailure = null;
+          reconciliationReady = true;
+          if (recovered) wakes.poke();
+          const after = await pass.after;
+          if (after.ok) {
+            if (afterFailure !== null) progress("watch: reconciliation cleanup recovered");
+            afterFailure = null;
+          } else {
+            if (after.stopped) return;
+            if (after.error !== afterFailure) progress(`watch: reconciliation cleanup failed — ${after.error}; new work continues and the next pass tries again`);
+            afterFailure = after.error;
+          }
+        } finally { clearInterval(stopWatch); }
+      } else {
       // Recovery, close-out and worktree adoption precede any claim; only they decide whether new work may start.
       // Their writes are synchronous: begun once no other process holds the write lock, or this round is let go as busy
       // (retried in seconds) instead of waiting it out with the whole worker stopped (loop-yield.ts).
@@ -7315,6 +7359,7 @@ async function runWatchLoop(args: {
         const detail = describe(error);
         if (detail !== afterFailure) progress(`watch: reconciliation cleanup failed — ${detail}; new work continues and the next pass tries again`);
         afterFailure = detail;
+      }
       }
       // Flexible Ships (flexible-ship.ts): settle interrupted imports, then complete each armed result once its check
       // passed on the exact candidate and merge it. An armed merge waits while interactive agent threads are off.
@@ -7657,7 +7702,19 @@ async function runWatchLoop(args: {
       } else {
         lastTick = now;
         quiet.length = 0;
-        const code = await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext));
+        // On the housekeeping thread when the service has one (housekeeper.ts): the tick's reads and writes never hold
+        // this loop. Its envelope lines come back for the pass's words.
+        const code = housekeeper === null
+          ? await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext))
+          : await (async () => {
+            // The ACP checks (they claim and start an agent) here, on the control loop; the rest on the thread.
+            const checked = await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" }), quietContext));
+            if (checked !== EXIT.ok) return checked;
+            const tick = housekeeper.tick([...passFlags({ "housekeeping-only": "1", "no-acp-checks": "1" })]);
+            const stopWatch = setInterval(() => { if (stopping()) tick.stop(); }, 250);
+            stopWatch.unref?.();
+            try { const done = await tick.done; quiet.push(...done.lines); return done.code; } finally { clearInterval(stopWatch); }
+          })();
         ticks++;
         lastPassAt = new Date().toISOString();
         if (code === EXIT.failed) {
@@ -7671,7 +7728,9 @@ async function runWatchLoop(args: {
       }
 
       // v103: seal whatever the ledger gained since the last pass into its chain (a no-op when nothing did).
-      if (writable) try { store.sealLedger(); } catch (error) { progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
+      // A short wait at the lock, looked at now (the probe above is from before the tick, which ran elsewhere): a busy
+      // database leaves the seal to the next pass instead of holding this loop at the lock.
+      if (writable) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
 
       // Web push and outgoing webhooks ride the service's own delivery beat (joinServiceBeats, live-wakeups.md):
       // every 5 s, and at once when the wake moves with new rows, never behind a build on this path.
@@ -7759,6 +7818,7 @@ async function runWatchLoop(args: {
     await step("the model check", () => modelWatch.stop());
     await step("deliveries and fast CI", () => leaveServiceBeats());
     stopHeartbeat();
+    await step("the housekeeping thread", async () => { await housekeeper?.release(); });
     loopLag.stop();
     followController.abort();
     if (follower !== null) await step("the Telegram follower", () => follower);
@@ -13770,6 +13830,11 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
  * port and mints no console secret. */
 async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: RolePort, build: string): Promise<number> {
   const { store, clock } = context;
+  // The control loop's connection waits at most CONTROL_WRITER_WAIT_MS at SQLite's write lock (store.ts shortWriterWait):
+  // a write that can't happen now fails busy into its own retry instead of holding every project's lease renewals,
+  // claims and builds for fifteen seconds behind a stalled writer elsewhere (the housekeeping thread has its own
+  // connection and keeps the ordinary wait).
+  if (context.databaseFile !== ":memory:") shortWriterWait(store);
   const progress = (line: string): void => port.send({ type: "log", line });
   const runnerName = config.runner;
   const runnerToken = config.token;
@@ -17669,7 +17734,9 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
 
   // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
   let retention: RetentionSweep | null = null;
-  try { retention = await step("reconcile:retention", () => dailyRetention(store, context.evidenceRoot, clock())); } catch { retention = null; /* the next pass tries again */ }
+  // On the housekeeping thread the daily sweep doesn't VACUUM: that holds the write lock for seconds while the control
+  // loop writes. Free pages are reused as they are; a sweep by hand (`toolroll retention`) still reclaims the file.
+  try { retention = await step("reconcile:retention", () => dailyRetention(store, context.evidenceRoot, clock(), { reclaim: context.offLoop !== true })); } catch { retention = null; /* the next pass tries again */ }
   const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
 
   // The storage sweep (storage-sweep.ts): stale test temp folders, orphans Toolroll left running, finished
@@ -17687,4 +17754,87 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
 
 
   return { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained, storageSwept, swept };
+}
+
+/**
+ * The housekeeping thread's side (housekeeper.ts, housekeeper-thread.ts): each project's reconcile pass, run exactly as
+ * the watch ran it on its loop (the gate, then the rest), on this thread's own connection. The gate's verdict is
+ * answered as soon as it is known; the rest of the pass follows. A loop that is stopping ends its pass at the next step
+ * (AfterPartStopped), and a loop's storage sweep belongs to that loop (its own owner, stopped with its maintenance).
+ */
+export function hostHousekeeping(port: import("node:worker_threads").MessagePort, setup: HousekeeperStart): void {
+  const opened = openStoreNoMigrate(setup.databaseFile);
+  if (!opened.ok) throw new Error(opened.message);
+  const store = opened.store;
+  const stoppingPasses = new Set<string>();
+  // One storage-sweep owner per watch loop, as each runWatchLoop had its own `sweepOwner`.
+  const owners = new Map<string, object>();
+  const post = (message: FromHousekeeper): void => port.postMessage(message);
+  // The control loop's builds' children (exec.ts ownedProcessCount), read from its shared counts at each decision: a run
+  // still tracked there is never closed out or proved stopped from here.
+  mirrorOwnedProcesses(readOwnedCounts(setup.owned));
+  // Landed branches are deleted by the control loop (the thread that takes claims): handed over and waited for.
+  const deletions = new Map<string, (result: BranchDeletionResult) => void>();
+  setBranchDeleter(item => new Promise<BranchDeletionResult>(done => {
+    const id = randomUUID();
+    deletions.set(id, done);
+    post({ type: "delete-branch", id, item });
+  }));
+  port.on("message", (message: ToHousekeeper) => {
+    if (message.type === "ping") { post({ type: "pong", id: message.id }); return; }
+    if (message.type === "branch-deleted") { deletions.get(message.id)?.(message.result); deletions.delete(message.id); return; }
+    if (message.type === "stopping") { stoppingPasses.add(message.id); return; }
+    if (message.type === "stop-sweep") { const owner = owners.get(message.loop); if (owner !== undefined) storageSweepSupervisor(setup.databaseFile).stop(owner); return; }
+    if (message.type === "tick") {
+      // The housekeeping tick, as a cron `toolroll tick --housekeeping-only` in another process would run it: it starts
+      // no build (max 0) and admits nothing from here.
+      const { id } = message;
+      const lines: string[] = [];
+      const tickContext: Context = { store, write: line => lines.push(line), json: true, now: new Date(), clock: () => new Date(), evidenceRoot: setup.evidenceRoot,
+        databaseFile: setup.databaseFile, telegramTokenFile: setup.telegramTokenFile, offLoop: true, shouldStop: () => stoppingPasses.has(id), shouldPauseAdmission: () => true };
+      // Nothing that claims or starts an agent runs here (the ACP checks stay on the control loop, whose registry its hard
+      // stop and exit proof stop and count), whatever the message asked.
+      const tickFlags = new Map(message.flags);
+      tickFlags.set("no-acp-checks", "1");
+      tickFlags.delete("acp-checks-only");
+      void tickCommand(tickFlags, tickContext)
+        .then(code => post({ type: "tick", id, code, lines }), error => post({ type: "tick", id, code: EXIT.failed, lines: [...lines, JSON.stringify({ ok: false, error: describe(error) })] }))
+        .finally(() => stoppingPasses.delete(id));
+      return;
+    }
+    void (async () => {
+      const { id } = message;
+      const lines: string[] = [];
+      let owner = owners.get(message.loop);
+      if (owner === undefined) { owner = {}; owners.set(message.loop, owner); }
+      const now = new Date();
+      const passContext: Context = { store, write: line => lines.push(line), json: message.json, now, clock: () => new Date(), evidenceRoot: setup.evidenceRoot,
+        databaseFile: setup.databaseFile, telegramTokenFile: setup.telegramTokenFile, offLoop: true, ...(setup.service ? { sweepOwner: owner } : {}) };
+      const stopping = (): boolean => stoppingPasses.has(id);
+      let gated: Awaited<ReturnType<typeof reconcileGatePart>>;
+      try {
+        await awaitWriter(store);
+        gated = await reconcileGatePart(new Map(message.flags), passContext, awaitWriter);
+      } catch (error) {
+        stoppingPasses.delete(id);
+        post({ type: "gate", id, ok: false, lines, error: describe(error), busy: isDatabaseBusy(error) });
+        return;
+      }
+      if (!gated.ok) { stoppingPasses.delete(id); post({ type: "gate", id, ok: false, lines, error: null, busy: false }); return; }
+      post({ type: "gate", id, ok: true, lines });
+      try {
+        await reconcileAfterPart(gated.gate, passContext, undefined, stopping, awaitWriter);
+        post({ type: "after", id, ok: true });
+      } catch (error) {
+        post({ type: "after", id, ok: false, stopped: error instanceof AfterPartStopped, busy: isDatabaseBusy(error), error: describe(error) });
+      } finally { stoppingPasses.delete(id); }
+    })();
+  });
+}
+
+/** Whether a watch runs its reconcile passes on the housekeeping thread: a database file (not memory) and none of the
+ * in-memory seams tests inject (a thread can't receive a function), and not a bounded test watch. */
+function housekeepingOffLoop(context: Context, runFor: number | null): boolean {
+  return runFor === null && context.databaseFile !== ":memory:" && context.gitRunner === undefined && context.agentRunner === undefined
+    && context.dispatchAdapter === undefined && context.publishExec === undefined && context.upOneProcess !== true;
 }
