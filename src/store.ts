@@ -13400,7 +13400,7 @@ export class Store {
       const parsed = JSON.parse(String(row["value"])) as { expiresMs?: unknown };
       return typeof parsed.expiresMs === "number" && parsed.expiresMs > now.getTime();
     } catch {
-      return false;
+      return true;
     }
   }
 

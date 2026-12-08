@@ -13,7 +13,9 @@ use crate::checkout_cleanup::{
     kept_for, list_worktrees_conn, pull_request_merge_for_run, task_branches, task_statuses,
     TaskStatuses,
 };
-use crate::git_view::{run_teardown_git, CheckoutLock, GitExecResult};
+use crate::git_view::{
+    run_teardown_git, run_teardown_git_with_timeout, CheckoutLock, GitExecResult,
+};
 use crate::retention::COMPLETION_ACTION;
 use crate::scheduler::Scheduler;
 use crate::worktree_pool::{
@@ -25,18 +27,23 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const LANDED_CLEANED_ACTION: &str = "landed work cleaned up";
 pub const LANDED_ACTOR: &str = "system:landed";
 pub const AUTO_LOOKS: usize = 20;
 pub const AUTO_ITEMS: usize = 40;
 pub const LANDED_PASS_MS: u64 = 60_000;
-pub const LANDING_HOLD_TTL_MS: i64 = 30_000;
+pub const LANDING_HOLD_TTL_MS: i64 = 60_000;
+pub const UPDATE_REF_TIMEOUT_MS: u64 = 10_000;
+pub const REMOTE_LS_TIMEOUT_MS: u64 = 20_000;
+pub const REMOTE_FETCH_TIMEOUT_MS: u64 = 60_000;
+pub const LOCAL_PRIVATE_GIT_TIMEOUT_MS: u64 = 20_000;
+const MAX_PRIVATE_GIT_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 pub const REMOTE_MAINS_FOLDER: &str = ".remote-mains";
 pub const NO_RECORDED_REMOTE: &str = "the project has no recorded remote";
 pub const REMOTE_MOVED: &str = "The repository moved: its address now redirects. Update the project's remote in Toolroll (Settings → Projects), then try again.";
@@ -452,8 +459,30 @@ fn hardened_remote_git_args(
     out
 }
 
+fn effective_timeout_ms(default_ms: u64, deadline: Option<Instant>) -> Option<u64> {
+    match deadline {
+        None => Some(default_ms),
+        Some(dl) => {
+            let now = Instant::now();
+            if now >= dl {
+                None
+            } else {
+                Some((dl - now).as_millis().min(default_ms as u128).max(1) as u64)
+            }
+        }
+    }
+}
+
 fn run_private_git(cwd: &Path, args: &[String]) -> GitExecResult {
+    run_private_git_with_timeout(cwd, args, LOCAL_PRIVATE_GIT_TIMEOUT_MS)
+}
+
+fn run_private_git_with_timeout(cwd: &Path, args: &[String], timeout_ms: u64) -> GitExecResult {
     let mut cmd = Command::new("git");
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.args(args)
         .current_dir(cwd)
         .env_clear()
@@ -471,21 +500,75 @@ fn run_private_git(cwd: &Path, args: &[String]) -> GitExecResult {
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("GIT_ASKPASS", "");
     cmd.env("SSH_ASKPASS", "");
-    cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    cmd.env(
+        "GIT_SSH_COMMAND",
+        "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2",
+    );
 
-    match cmd.output() {
-        Ok(out) => GitExecResult {
-            code: out.status.code().unwrap_or(1),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-            timed_out: false,
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return GitExecResult {
+                code: 1,
+                stdout: String::new(),
+                stderr: e.to_string(),
+                timed_out: false,
+            };
+        }
+    };
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stdout_pipe {
+            let _ = p.take(MAX_PRIVATE_GIT_OUTPUT_BYTES).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = stderr_pipe {
+            let _ = p.take(MAX_PRIVATE_GIT_OUTPUT_BYTES).read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let child_pid = child.id();
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    if child_pid > 1 {
+                        // Kill the entire process group so git-remote-https / ssh helpers cannot linger or hold pipes open.
+                        unsafe {
+                            libc::kill(-(child_pid as libc::pid_t), libc::SIGKILL);
+                        }
+                    }
+                    let _ = child.kill();
+                    break child.wait().ok();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let stdout_bytes = out_handle.join().unwrap_or_default();
+    let stderr_bytes = err_handle.join().unwrap_or_default();
+    GitExecResult {
+        code: if timed_out {
+            124
+        } else {
+            status.and_then(|s| s.code()).unwrap_or(1)
         },
-        Err(e) => GitExecResult {
-            code: 1,
-            stdout: String::new(),
-            stderr: e.to_string(),
-            timed_out: false,
-        },
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        timed_out,
     }
 }
 
@@ -721,6 +804,15 @@ pub enum RemoteMainRead {
 }
 
 pub fn read_remote_main(conn: &Connection, evidence_root: &Path, repo: &Path) -> RemoteMainRead {
+    read_remote_main_with_deadline(conn, evidence_root, repo, None)
+}
+
+pub fn read_remote_main_with_deadline(
+    conn: &Connection,
+    evidence_root: &Path,
+    repo: &Path,
+    deadline: Option<Instant>,
+) -> RemoteMainRead {
     let repo_str = repo.to_string_lossy().into_owned();
     let url: Option<String> = conn
         .query_row(
@@ -786,10 +878,23 @@ pub fn read_remote_main(conn: &Connection, evidence_root: &Path, repo: &Path) ->
     }
 
     let helper = default_credential_helper().to_string();
-    let peek = run_private_git(
+    let Some(ls_timeout_ms) = effective_timeout_ms(REMOTE_LS_TIMEOUT_MS, deadline) else {
+        return RemoteMainRead::Err {
+            why: REMOTE_UNREAD.to_string(),
+            moved: false,
+        };
+    };
+    let peek = run_private_git_with_timeout(
         &dir,
         &hardened_remote_git_args(&dir, &helper, "never", &["ls-remote", "--", &url, MAIN_REF]),
+        ls_timeout_ms,
     );
+    if peek.timed_out {
+        return RemoteMainRead::Err {
+            why: REMOTE_UNREAD.to_string(),
+            moved: false,
+        };
+    }
     if peek.code != 0 && redirected_stderr(&peek.stderr) {
         return RemoteMainRead::Err {
             why: REMOTE_MOVED.to_string(),
@@ -861,7 +966,13 @@ pub fn read_remote_main(conn: &Connection, evidence_root: &Path, repo: &Path) ->
 
     let _ = fs::remove_file(main_file_path(&dir));
     let refspec = format!("+{MAIN_REF}:{REMOTE_MAIN_REF}");
-    let fetched = run_private_git(
+    let Some(fetch_timeout_ms) = effective_timeout_ms(REMOTE_FETCH_TIMEOUT_MS, deadline) else {
+        return RemoteMainRead::Err {
+            why: REMOTE_UNREAD.to_string(),
+            moved: false,
+        };
+    };
+    let fetched = run_private_git_with_timeout(
         &dir,
         &hardened_remote_git_args(
             &dir,
@@ -877,7 +988,15 @@ pub fn read_remote_main(conn: &Connection, evidence_root: &Path, repo: &Path) ->
                 &refspec,
             ],
         ),
+        fetch_timeout_ms,
     );
+    if fetched.timed_out {
+        let _ = fs::remove_file(main_file_path(&dir));
+        return RemoteMainRead::Err {
+            why: REMOTE_UNREAD.to_string(),
+            moved: false,
+        };
+    }
     if fetched.code != 0 && redirected_stderr(&fetched.stderr) {
         return RemoteMainRead::Err {
             why: REMOTE_MOVED.to_string(),
@@ -974,11 +1093,37 @@ pub fn sweep_remote_main_leftovers(
 
 // ---- Git helpers through hardened FrozenGitView / teardown git --------------------------------
 
+fn teardown_git_in_home(
+    cwd: &Path,
+    args: &[&str],
+    binding_repo: Option<&Path>,
+    home: &Path,
+) -> GitExecResult {
+    run_teardown_git(cwd, args, binding_repo, home, Some("landed cleanup"))
+}
+
+fn teardown_git_in_home_with_timeout(
+    cwd: &Path,
+    args: &[&str],
+    binding_repo: Option<&Path>,
+    home: &Path,
+    timeout_ms: u64,
+) -> GitExecResult {
+    run_teardown_git_with_timeout(
+        cwd,
+        args,
+        binding_repo,
+        home,
+        Some("landed cleanup"),
+        timeout_ms,
+    )
+}
+
 fn teardown_git(cwd: &Path, args: &[&str], binding_repo: Option<&Path>) -> GitExecResult {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
-    run_teardown_git(cwd, args, binding_repo, &home, Some("landed cleanup"))
+    teardown_git_in_home(cwd, args, binding_repo, &home)
 }
 
 fn commit_of(git: &dyn Fn(&[&str]) -> GitExecResult, r: &str) -> Result<Option<String>, ()> {
@@ -1132,13 +1277,24 @@ pub fn remote_landed_proof_conn(
     head: Option<&str>,
     pr: Option<&PullRequestFact>,
 ) -> LandedProof {
+    remote_landed_proof_with_deadline(conn, evidence_root, repo, head, pr, None)
+}
+
+pub fn remote_landed_proof_with_deadline(
+    conn: &Connection,
+    evidence_root: &Path,
+    repo: &Path,
+    head: Option<&str>,
+    pr: Option<&PullRequestFact>,
+    deadline: Option<Instant>,
+) -> LandedProof {
     let Some(head) = head.filter(|h| is_sha40(h)) else {
         return LandedProof::not_proven("it has no saved commit");
     };
     if let Some(m) = merged_proof(head, pr) {
         return m;
     }
-    let mut handle = match read_remote_main(conn, evidence_root, repo) {
+    let mut handle = match read_remote_main_with_deadline(conn, evidence_root, repo, deadline) {
         RemoteMainRead::Ok(h) => h,
         RemoteMainRead::Err { why, .. } => return LandedProof::not_proven(why),
     };
@@ -1179,8 +1335,19 @@ pub fn local_branches(repo: &Path, _state_dir: Option<&Path>) -> Option<HashMap<
     Some(out)
 }
 
-pub fn checked_out(repo: &Path, _state_dir: Option<&Path>) -> Option<HashMap<String, String>> {
-    let listed = teardown_git(repo, &["worktree", "list", "--porcelain"], None);
+pub fn checked_out(repo: &Path, state_dir: Option<&Path>) -> Option<HashMap<String, String>> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    checked_out_in_home(repo, state_dir, &home)
+}
+
+fn checked_out_in_home(
+    repo: &Path,
+    _state_dir: Option<&Path>,
+    home: &Path,
+) -> Option<HashMap<String, String>> {
+    let listed = teardown_git_in_home(repo, &["worktree", "list", "--porcelain"], None, home);
     if listed.code != 0 {
         return None;
     }
@@ -1430,6 +1597,7 @@ fn landing_problem(
     evidence_root: &Path,
     item: &LandedItem,
     state_dir: Option<&Path>,
+    deadline: Option<Instant>,
 ) -> Option<String> {
     if !still_current(conn, item) {
         return Some("its task has newer work".to_string());
@@ -1442,7 +1610,14 @@ fn landing_problem(
     let pr = item.run_id.and_then(|rid| pull_request_fact(conn, rid));
     let repo = Path::new(&item.repo);
     let proof = if item.completed {
-        remote_landed_proof_conn(conn, evidence_root, repo, Some(&item.head), pr.as_ref())
+        remote_landed_proof_with_deadline(
+            conn,
+            evidence_root,
+            repo,
+            Some(&item.head),
+            pr.as_ref(),
+            deadline,
+        )
     } else {
         landed_proof_local(repo, Some(&item.head), pr.as_ref(), state_dir)
     };
@@ -1577,19 +1752,20 @@ fn branch_use_problem(conn: &Connection, item: &LandedItem, now_ms: i64) -> Opti
 
 // ---- Durable + Scheduler + OS-Lock serialized branch deletion ---------------------------------
 
-fn set_landing_hold_cursors(
-    conn: &mut Connection,
+fn set_landing_hold_cursors_in_tx(
+    tx: &Connection,
     task_refs: &[i64],
-    now_ms: i64,
-) -> Result<(), String> {
+    pass_now_ms: i64,
+) -> Result<i64, String> {
+    // Always base expiry on the later of pass_now_ms and current wall clock so earlier pass work,
+    // remote checks, and lock waits can NEVER cause the durable hold to expire before/at write.
+    let base_ms = pass_now_ms.max(now_epoch_ms());
+    let expires_ms = base_ms + LANDING_HOLD_TTL_MS;
     if task_refs.is_empty() {
-        return Ok(());
+        return Ok(expires_ms);
     }
-    let now_iso = iso_from_ms(now_ms);
-    let val = json!({ "expiresMs": now_ms + LANDING_HOLD_TTL_MS }).to_string();
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| format!("landing hold tx: {e}"))?;
+    let now_iso = iso_from_ms(base_ms);
+    let val = json!({ "expiresMs": expires_ms }).to_string();
     for &tr in task_refs {
         let key = format!("landing_hold:{tr}");
         tx.execute(
@@ -1599,9 +1775,22 @@ fn set_landing_hold_cursors(
         )
         .map_err(|e| format!("set landing_hold:{tr}: {e}"))?;
     }
+    Ok(expires_ms)
+}
+
+#[cfg(test)]
+fn set_landing_hold_cursors(
+    conn: &mut Connection,
+    task_refs: &[i64],
+    pass_now_ms: i64,
+) -> Result<i64, String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("landing hold tx: {e}"))?;
+    let expires_ms = set_landing_hold_cursors_in_tx(&tx, task_refs, pass_now_ms)?;
     tx.commit()
         .map_err(|e| format!("landing hold commit: {e}"))?;
-    Ok(())
+    Ok(expires_ms)
 }
 
 fn clear_landing_hold_cursors(conn: &mut Connection, task_refs: &[i64]) {
@@ -1621,8 +1810,10 @@ fn clear_landing_hold_cursors(conn: &mut Connection, task_refs: &[i64]) {
 
 /// Perform the final serialized checks & `git update-ref --no-deref -d` under:
 /// 1. `Scheduler::try_acquire_engine_landing_holds` (if daemon scheduler present)
-/// 2. Durable `housekeeping_cursor('landing_hold:<task_ref>')` (checked inside `claim.ts`)
-/// 3. OS `CheckoutLock` on `realpath(repo)`.
+/// 2. OS `CheckoutLock` on `realpath(repo)`
+/// 3. Atomic `BEGIN IMMEDIATE` transaction that writes a FRESH durable
+///    `housekeeping_cursor('landing_hold:<task_ref>')` (TTL starting NOW, >= wall clock + 60s)
+///    AND verifies `branch_use_problem` in the same serialized transaction as `claim.ts`.
 pub fn delete_branch_serialized_conn(
     conn: &mut Connection,
     home: &Path,
@@ -1685,38 +1876,68 @@ pub fn delete_branch_serialized_conn(
         }
     };
 
-    // Layer 3: Durable SQLite landing_hold:<task_ref> (checked atomically inside claim.ts BEGIN IMMEDIATE).
-    if set_landing_hold_cursors(conn, &task_refs, now_ms).is_err() {
+    // Check worktree checkout list under Scheduler hold + CheckoutLock BEFORE taking the durable SQLite hold,
+    // so git worktree listing never consumes any of the durable hold's TTL.
+    let Some(out) = checked_out_in_home(repo_path, state_dir, &real_home) else {
         return BranchDeletionResult {
             outcome: "waits".to_string(),
-            why: Some("the database was busy".to_string()),
+            why: Some("git couldn't read it".to_string()),
+        };
+    };
+    if let Some(where_at) = out.get(&item.target) {
+        return BranchDeletionResult {
+            outcome: "waits".to_string(),
+            why: Some(format!("it is checked out at {where_at}")),
         };
     }
 
-    let result = (|| -> BranchDeletionResult {
-        let Some(out) = checked_out(repo_path, state_dir) else {
+    // Layer 3: Atomically verify `branch_use_problem` AND publish a fresh durable `landing_hold:<task_ref>`
+    // in ONE `BEGIN IMMEDIATE` transaction (strictly serialized against `claim.ts`'s `BEGIN IMMEDIATE`!).
+    let expires_ms = {
+        let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate) else {
             return BranchDeletionResult {
                 outcome: "waits".to_string(),
-                why: Some("git couldn't read it".to_string()),
+                why: Some("the database was busy".to_string()),
             };
         };
-        if let Some(where_at) = out.get(&item.target) {
-            return BranchDeletionResult {
-                outcome: "waits".to_string(),
-                why: Some(format!("it is checked out at {where_at}")),
-            };
-        }
-        if let Some(use_prob) = branch_use_problem(conn, item, now_ms) {
+        if let Some(use_prob) = branch_use_problem(&tx, item, now_ms) {
+            drop(tx);
             return BranchDeletionResult {
                 outcome: "waits".to_string(),
                 why: Some(use_prob),
             };
         }
+        let Ok(exp) = set_landing_hold_cursors_in_tx(&tx, &task_refs, now_ms) else {
+            drop(tx);
+            return BranchDeletionResult {
+                outcome: "waits".to_string(),
+                why: Some("the database was busy".to_string()),
+            };
+        };
+        if tx.commit().is_err() {
+            return BranchDeletionResult {
+                outcome: "waits".to_string(),
+                why: Some("the database was busy".to_string()),
+            };
+        }
+        exp
+    };
+
+    let result = (|| -> BranchDeletionResult {
+        // Confirm the durable hold still covers the full bounded update-ref window before deleting the ref.
+        if !task_refs.is_empty() && now_epoch_ms() + (UPDATE_REF_TIMEOUT_MS as i64) >= expires_ms {
+            return BranchDeletionResult {
+                outcome: "waits".to_string(),
+                why: Some("the landing hold expired before ref deletion".to_string()),
+            };
+        }
         let r = format!("refs/heads/{}", item.target);
-        let gone = teardown_git(
+        let gone = teardown_git_in_home_with_timeout(
             repo_path,
             &["update-ref", "--no-deref", "-d", &r, &item.expect],
             None,
+            &real_home,
+            UPDATE_REF_TIMEOUT_MS,
         );
         if gone.code == 0 {
             return BranchDeletionResult {
@@ -1724,7 +1945,15 @@ pub fn delete_branch_serialized_conn(
                 why: None,
             };
         }
-        let git = |args: &[&str]| teardown_git(repo_path, args, None);
+        let git = |args: &[&str]| {
+            teardown_git_in_home_with_timeout(
+                repo_path,
+                args,
+                None,
+                &real_home,
+                UPDATE_REF_TIMEOUT_MS,
+            )
+        };
         if matches!(commit_of(&git, &r), Ok(None)) {
             BranchDeletionResult {
                 outcome: "already gone".to_string(),
@@ -1749,6 +1978,7 @@ fn remove_landed_checkout(
     item: &LandedItem,
     now_ms: i64,
     state_dir: Option<&Path>,
+    deadline: Option<Instant>,
 ) -> BranchDeletionResult {
     let row = match list_worktrees_conn(conn)
         .ok()
@@ -1877,7 +2107,7 @@ fn remove_landed_checkout(
     let outcome = pool.remove_clean_if_still_clean(
         &row,
         |fresh: &WorktreeRow| {
-            hold_reason = landing_problem(conn, evidence_root, item, state_dir);
+            hold_reason = landing_problem(conn, evidence_root, item, state_dir, deadline);
             if hold_reason.is_some() {
                 return false;
             }
@@ -1908,6 +2138,7 @@ fn remove_landed_checkout(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn delete_branch_full(
     conn: &mut Connection,
     home: &Path,
@@ -1916,6 +2147,7 @@ fn delete_branch_full(
     now_ms: i64,
     scheduler: Option<&Scheduler>,
     state_dir: Option<&Path>,
+    deadline: Option<Instant>,
 ) -> BranchDeletionResult {
     if !allowed_branch(conn, item, &item.target) {
         return BranchDeletionResult {
@@ -1980,7 +2212,7 @@ fn delete_branch_full(
             why: Some(format!("it is checked out at {at}")),
         };
     }
-    if let Some(hold) = landing_problem(conn, evidence_root, item, state_dir) {
+    if let Some(hold) = landing_problem(conn, evidence_root, item, state_dir, deadline) {
         return BranchDeletionResult {
             outcome: "waits".to_string(),
             why: Some(hold),
@@ -2258,6 +2490,7 @@ pub fn finish_landed_conn(
     };
 
     let started = Instant::now();
+    let pass_deadline = budget_ms.map(|b| started + Duration::from_millis(b));
     let mut steps = Vec::new();
     let mut touched: HashSet<i64> = HashSet::new();
     let mut settled = 0usize;
@@ -2294,7 +2527,15 @@ pub fn finish_landed_conn(
                     why: Some(why.to_string()),
                 }
             } else if item.kind == "checkout" {
-                remove_landed_checkout(conn, pool, evidence_root, item, now_ms, state_dir)
+                remove_landed_checkout(
+                    conn,
+                    pool,
+                    evidence_root,
+                    item,
+                    now_ms,
+                    state_dir,
+                    pass_deadline,
+                )
             } else if !allowed_branch(conn, item, &item.target) {
                 BranchDeletionResult {
                     outcome: "kept".to_string(),
@@ -2324,11 +2565,20 @@ pub fn finish_landed_conn(
                         now_ms,
                         scheduler,
                         state_dir,
+                        pass_deadline,
                     )
                 }
             }
         } else if item.kind == "checkout" {
-            remove_landed_checkout(conn, pool, evidence_root, item, now_ms, state_dir)
+            remove_landed_checkout(
+                conn,
+                pool,
+                evidence_root,
+                item,
+                now_ms,
+                state_dir,
+                pass_deadline,
+            )
         } else {
             delete_branch_full(
                 conn,
@@ -2338,6 +2588,7 @@ pub fn finish_landed_conn(
                 now_ms,
                 scheduler,
                 state_dir,
+                pass_deadline,
             )
         };
 
@@ -2521,6 +2772,26 @@ pub fn scan_landed_results_conn(
     limit: Option<usize>,
     state_dir: Option<&Path>,
 ) -> Result<LandedScanOutcome, String> {
+    scan_landed_results_with_deadline(
+        conn,
+        evidence_root,
+        repo,
+        before_iso,
+        limit,
+        state_dir,
+        None,
+    )
+}
+
+pub fn scan_landed_results_with_deadline(
+    conn: &Connection,
+    evidence_root: &Path,
+    repo: &Path,
+    before_iso: Option<&str>,
+    limit: Option<usize>,
+    state_dir: Option<&Path>,
+    deadline: Option<Instant>,
+) -> Result<LandedScanOutcome, String> {
     let repo_str = repo.to_string_lossy().into_owned();
     let mut proven = Vec::new();
     let mut kept = Vec::new();
@@ -2643,7 +2914,12 @@ pub fn scan_landed_results_conn(
             m
         } else {
             if remote_cache.is_none() {
-                remote_cache = Some(read_remote_main(conn, evidence_root, repo));
+                remote_cache = Some(read_remote_main_with_deadline(
+                    conn,
+                    evidence_root,
+                    repo,
+                    deadline,
+                ));
             }
             match remote_cache.as_mut().unwrap() {
                 RemoteMainRead::Err { why, .. } => LandedProof::not_proven(why.clone()),
@@ -2796,5 +3072,175 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM housekeeping_cursor", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn landing_hold_stays_active_against_wall_clock_when_pass_timestamp_is_stale() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        // Simulate 45 seconds of earlier pass work, remote checks, and lock waits consuming pass `now_ms`.
+        let stale_pass_now_ms = now_epoch_ms() - 45_000;
+        set_landing_hold_cursors(&mut conn, &[42], stale_pass_now_ms).unwrap();
+        let raw: String = conn
+            .query_row(
+                "SELECT value FROM housekeeping_cursor WHERE key = 'landing_hold:42'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let expires_ms = val["expiresMs"].as_i64().unwrap();
+        let wall_now = now_epoch_ms();
+        assert!(
+            expires_ms > wall_now + 15_000,
+            "durable landing hold expired before/at write! expires_ms={expires_ms}, wall_now={wall_now}"
+        );
+    }
+
+    #[test]
+    fn delete_branch_serialized_blocks_live_claim_and_succeeds_with_stale_pass_clock() {
+        let dir = std::env::temp_dir().join(format!("tr-delbr-hold-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        let repo = dir.join("repo");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        let real_repo = fs::canonicalize(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&real_repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        fs::write(real_repo.join("a.txt"), "hi\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-m", "init"]);
+        git(&["branch", "toolroll/t-landed"]);
+        let sha = git(&["rev-parse", "refs/heads/toolroll/t-landed"]);
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE task (id TEXT PRIMARY KEY, state TEXT NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, revision_of TEXT);
+             CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, role TEXT NOT NULL, branch TEXT, finished_at TEXT);
+             CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, released_at TEXT, expires_at TEXT NOT NULL);
+             CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);
+             CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        let past_iso = iso_from_ms(now_epoch_ms() - 120_000);
+        conn.execute(
+            "INSERT INTO task (id, state, created_at) VALUES ('t-landed', 'done', ?1)",
+            [&past_iso],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_ref (id, backend, external_id, repo) VALUES (9, 'built-in', 't-landed', ?1)",
+            [real_repo.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO run (id, task_ref, role, branch, finished_at) VALUES (10, 9, 'builder', 'toolroll/t-landed', ?1)",
+            [&past_iso],
+        )
+        .unwrap();
+        let future_iso = iso_from_ms(now_epoch_ms() + 120_000);
+        conn.execute(
+            "INSERT INTO claim (lease_id, task_ref, released_at, expires_at) VALUES ('l1', 9, NULL, ?1)",
+            [&future_iso],
+        )
+        .unwrap();
+
+        let item = LandedItem {
+            id: 1,
+            cleanup: 1,
+            kind: "branch".to_string(),
+            repo: real_repo.to_string_lossy().into_owned(),
+            target: "toolroll/t-landed".to_string(),
+            expect: sha.clone(),
+            task_id: Some("t-landed".to_string()),
+            run_id: Some(10),
+            head: sha,
+            reason: "landed".to_string(),
+            actor: "worker".to_string(),
+            why: None,
+            completed: true,
+        };
+        let stale_now_ms = now_epoch_ms() - 45_000;
+
+        // 1. Live claim present -> MUST refuse and leave branch intact.
+        let blocked =
+            delete_branch_serialized_conn(&mut conn, &home, &item, stale_now_ms, None, None);
+        assert_eq!(blocked.outcome, "waits");
+        assert!(
+            blocked.why.as_deref().unwrap_or("").contains("live lease"),
+            "expected live lease refusal, got {blocked:?}"
+        );
+        assert!(!git(&["rev-parse", "--verify", "refs/heads/toolroll/t-landed"]).is_empty());
+
+        // 2. Claim released -> stale pass timestamp must NOT falsely expire the durable hold; branch deletes cleanly.
+        conn.execute(
+            "UPDATE claim SET released_at = ?1 WHERE lease_id = 'l1'",
+            [&future_iso],
+        )
+        .unwrap();
+        let deleted =
+            delete_branch_serialized_conn(&mut conn, &home, &item, stale_now_ms, None, None);
+        assert_eq!(
+            deleted.outcome, "removed",
+            "expected removed, got {deleted:?}"
+        );
+        let leftover: i64 = conn
+            .query_row("SELECT COUNT(*) FROM housekeeping_cursor", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            leftover, 0,
+            "landing hold cursor must be cleared after ref deletion"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_git_has_deadline_and_does_not_hang_on_stalled_command() {
+        let dir = std::env::temp_dir().join(format!("tr-privgit-stall-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("child.pid");
+        let cmd_str = format!(
+            "alias.stall=!sh -c 'sleep 30 & echo $! > {}; wait'",
+            pid_file.display()
+        );
+        let args = vec!["-c".to_string(), cmd_str, "stall".to_string()];
+        let started = Instant::now();
+        let res = run_private_git_with_timeout(&dir, &args, 300);
+        let elapsed = started.elapsed();
+        assert!(
+            res.timed_out,
+            "stalled git command must report timed_out=true"
+        );
+        assert_eq!(res.code, 124);
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "stalled git command took too long: {elapsed:?}"
+        );
+        // Verify descendant `sleep 30` in the process group was also killed!
+        if let Ok(pid_txt) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = pid_txt.trim().parse::<libc::pid_t>() {
+                std::thread::sleep(Duration::from_millis(50));
+                let rc = unsafe { libc::kill(pid, 0) };
+                assert_ne!(rc, 0, "descendant process {pid} must be killed on timeout");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
