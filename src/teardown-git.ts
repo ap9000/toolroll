@@ -712,8 +712,12 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
       return "the checkout's repository changed while git ran";
     }
     if (now.status === "unavailable") {
-      // Distinguish check unavailability from a detected repository swap (Codex HIGH d): never record a false swap
-      // incident and never carry back unverified worktree state.
+      // Not read as a swap (Codex HIGH d) and nothing unverified is carried back; a write is still recorded and told as
+      // unverified, since a swap that also stopped the check would otherwise go unseen.
+      if (kind === "write") {
+        gitIncident({ checkout: dirs.checkout, repository: dirs.common, swapped: [{ path: join(dirs.checkout, ".git"), leadsTo: null }],
+          cause: "unverified", ...(doing === undefined ? {} : { doing }), record: gitIncidentRecord() });
+      }
       return `the checkout's repository couldn't be verified after git ran (${now.detail})`;
     }
     if (now.status === "swapped") {

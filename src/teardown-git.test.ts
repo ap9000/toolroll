@@ -505,7 +505,8 @@ test("HIGH (d): engine outage during post-write pinned check retries via CLI, ca
     expect(headBranch).toBe("feature-outage");
     expect(incidents).toEqual([]);
 
-    // Now test total check unavailability (both engine RPC AND CLI binary fail): MUST distinguish unavailable from swap (0 incidents, not "changed while git ran").
+    // Total check unavailability (both engine RPC AND CLI binary fail): never read as a swap ("changed while git ran"),
+    // but the write is still recorded and told as unverified, so a swap that also stopped the check isn't missed.
     const brokenBin = join(dir, "..", `broken-engine-${process.pid}-${Date.now()}`);
     writeFileSync(brokenBin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const prevBin = process.env["TOOLROLL_ENGINE_BIN"];
@@ -517,7 +518,7 @@ test("HIGH (d): engine outage during post-write pinned check retries via CLI, ca
       expect(why).not.toBeNull();
       expect(why).not.toContain("changed while git ran");
       expect(why).toMatch(/verified|unavailable|checked/i);
-      expect(incidents).toEqual([]);
+      expect(incidents.map(one => one.cause)).toEqual(["unverified"]);
     } finally {
       if (prevBin === undefined) delete process.env["TOOLROLL_ENGINE_BIN"];
       else process.env["TOOLROLL_ENGINE_BIN"] = prevBin;
