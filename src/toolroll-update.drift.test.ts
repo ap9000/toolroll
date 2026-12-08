@@ -19,7 +19,7 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore } from "./store.js";
 import { mixedRuntimeWords } from "./release.js";
-import { commandRuntime, consoleDriftWords, lastCompletedUpdate, machineSystem, pointUnitAt, readRuntimeUpdate, replacedRuntime, serviceDrift, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
+import { commandRuntime, consoleDriftWords, lastCompletedUpdate, machineSystem, pointUnitAt, prepareRuntimeRollback, prepareRuntimeUpdate, readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateCancel, resumeRuntimeUpdate, serviceDrift, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FormToken } from "./browser/ui/index.js";
@@ -292,6 +292,66 @@ test("a command already on release N updating a service still on N-1 records N-1
     expect(back.code, back.text).toBe(0);
     const rollback = readRuntimeUpdate(f.stateDir)!;
     expect(rollback).toMatchObject({ kind: "rollback", phase: "complete", from: latest.to, to: { version: "0.5.0", dist: previous } });
+    expect(unitRuntimes(readFileSync(unit, "utf8"))).toEqual([previous]);
+    for (const link of f.links) expect(realpathSync(link)).toBe(realpathSync(join(previous, "bin.js")));
+  } finally { f.close(); }
+});
+
+for (const attempt of ["cancelled", "failed", "misread"] as const) test(`an update ${attempt} after a --node update leaves --rollback switching from what runs now`, async () => {
+  // Review round 2: the newest journal was the cancelled (or restored) attempt, so a rollback started from the release
+  // update's own runtime instead of the --node update's, and refused the command links that point at what runs.
+  const f = fixture();
+  try {
+    const home = join(f.root, "home");
+    const previous = runtimeAt(f.root, "release-0.5.0-aaaaaaaa", "0.5.0");
+    const unit = servicePlist(home, previous, f.databaseFile);
+    const machine = machineSystem(home, {}, { platform: "darwin" });
+    const node = { path: "/nodes/v24/bin/node", version: "24.21.0", sqlite: "3.53.4", arch: process.arch };
+    const system = { ...f.system, serviceUnit: machine.serviceUnit, attestations: async (url: string) => provenance({ version: url.endsWith("@0.7.0") ? "0.7.0" : "0.6.0" }),
+      nodeRuntime: (path: string) => ({ ...node, path }), nodeCandidates: () => [], healthy: async (j: { to: { version: string } }) => j.to.version !== "0.7.0",
+      // An installed runtime says its version beside dist, as a real one does.
+      install: async (runtime: string, release: { version: string; tarball: string; integrity: string; attestations: string | null }) => {
+        const dist = await f.system.install(runtime, release);
+        writeFileSync(join(dist, "..", "package.json"), JSON.stringify({ name: "toolroll", version: release.version }));
+        return dist;
+      } };
+    let current = f.current;
+    const run = async (...args: string[]) => {
+      const lines: string[] = [];
+      const code = await runUpdateCommand(args, line => lines.push(line), { system, current, method: { kind: "npm", updateCommand: "" }, latest: async () => ({ version: "0.6.0" }), databaseFile: f.databaseFile, sqlite: "3.50.4" });
+      return { code, text: lines.join("\n") };
+    };
+    expect((await run("--yes")).code).toBe(0);
+    const update = readRuntimeUpdate(f.stateDir)!;
+    current = update.to;
+    expect((await run("--version", "0.6.0", "--node", node.path, "--yes")).code).toBe(0);
+    const running = readRuntimeUpdate(f.stateDir)!.to;
+    current = running;
+    if (attempt === "cancelled") {
+      const scheduled = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current, actor: "ada", version: "0.7.0", when: "at", at: "03:00" }, system.now());
+      expect("refused" in scheduled).toBe(false);
+      requestRuntimeUpdateCancel(f.stateDir, system.now());
+    } else if (attempt === "failed") {
+      const failed = await run("--version", "0.7.0", "--yes");
+      expect(failed.code, failed.text).toBe(1);
+    } else {
+      // Whatever the saved journal says, the service definition says what runs.
+      const file = join(f.stateDir, "toolroll-update.json");
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")) as object, to: update.to }));
+    }
+    expect(readRuntimeUpdate(f.stateDir)!.phase).toBe({ cancelled: "cancelled", failed: "restored", misread: "complete" }[attempt]);
+    expect(unitRuntimes(readFileSync(unit, "utf8"))).toEqual([running.dist]);
+    // The console's road (no command named) for the cancelled one, the CLI's for the failed one.
+    const back = attempt === "cancelled"
+      ? await (async () => {
+        const prepared = prepareRuntimeRollback({ stateDir: f.stateDir, databaseFile: f.databaseFile, actor: "ada", when: "now" }, system.now());
+        if ("refused" in prepared) throw new Error(prepared.refused);
+        const outcome = await resumeRuntimeUpdate(f.stateDir, system, prepared.id);
+        return { code: outcome.ok ? 0 : 1, text: outcome.message };
+      })()
+      : await run("--rollback", "--yes");
+    expect(back.code, back.text).toBe(0);
+    expect(readRuntimeUpdate(f.stateDir)).toMatchObject({ kind: "rollback", phase: "complete", from: running, to: { version: "0.5.0", dist: previous } });
     expect(unitRuntimes(readFileSync(unit, "utf8"))).toEqual([previous]);
     for (const link of f.links) expect(realpathSync(link)).toBe(realpathSync(join(previous, "bin.js")));
   } finally { f.close(); }

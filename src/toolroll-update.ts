@@ -753,6 +753,15 @@ const runtimesReplaced = (j: RuntimeUpdateJournal): RuntimeRef[] => j.command &&
 /** What runs the current version: its service definition (or this database's own service, whatever build it runs)
  * and every command on PATH. */
 function switchable(j: RuntimeUpdateJournal, system: UpdateSystem): { unit: string | null; watches: string[]; links: string[] } {
+  // A rollback switches from what the service definition runs now, whatever the journals said: the runtime it found
+  // there stays as `from`, and the one it was told (the command's, then) is kept as `command`.
+  if (j.kind === "rollback") {
+    const drift = serviceDrift(system.serviceUnit(j.from, j.databaseFile), j.from);
+    if (drift !== null && drift.service.version !== null) {
+      if (j.command === undefined) j.command = j.from;
+      j.from = { version: drift.service.version, dist: drift.service.dist };
+    }
+  }
   const sources = runtimesReplaced(j);
   const unit = system.serviceUnit(j.from, j.databaseFile) ?? (j.command ? system.serviceUnit(j.command, j.databaseFile) : null);
   const watches = [...new Set(sources.flatMap(one => system.watchUnits(one)))], links = [...new Set(sources.flatMap(one => system.commands(one)))];
@@ -910,22 +919,27 @@ function serviceRuntimeOf(system: UpdateSystem, o: { current: RuntimeRef; databa
 
 /** Return to the runtime and database backup an update replaced. */
 export async function startRuntimeRollback(o: { stateDir: string; databaseFile: string; current: RuntimeRef; actor: string; when: When }, system: UpdateSystem): Promise<UpdateOutcome> {
-  const j = prepareRuntimeRollback(o, system.now());
+  // The `toolroll` command asking runs `current`: its links are switched from it too.
+  const j = prepareRuntimeRollback({ ...o, command: o.current }, system.now());
   if ("refused" in j) return { ok: false, phase: "refused", message: j.refused, journal: null };
   return driveRuntimeUpdate(j, system);
 }
 
 /** Record a rollback without running it (the console's job resumes exactly this journal id, as for an update). */
-export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When }, now: Date): RuntimeUpdateJournal | { refused: string } {
+export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When; command?: RuntimeRef }, now: Date): RuntimeUpdateJournal | { refused: string } {
   let last: RuntimeUpdateJournal | null, saved: RuntimeUpdateJournal | null;
   try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); last = lastCompletedUpdate(o.stateDir); saved = readRuntimeUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
   if (!last || !last.backupPath || !last.backupHash) return { refused: "There is no completed update to roll back." };
   const back = replacedRuntime(last);
   if (!existsSync(join(back.dist, "bin.js")) || !existsSync(last.backupPath) || (last.codingBackupPath && !existsSync(last.codingBackupPath))) return { refused: `The previous runtime (${back.version}) or its backup is no longer on this machine. Nothing was changed.` };
-  // What runs now: the newest completed update's runtime. It is `last` itself, or a later one that kept the release
-  // (`--node` alone) and moved the service to its own runtime; the journal always holds the newest attempt.
-  const running = saved?.kind === "update" && saved.phase === "complete" ? saved.to : last.to;
+  // What runs now, never what a later attempt only tried: the newest completed update's runtime (`last` itself, or a
+  // later one that kept the release, `--node` alone), or what a cancelled, refused or restored attempt left in place
+  // (its `from`, and its command's). The switch reads the service definition again before it changes anything.
+  const leftInPlace = saved !== null && saved.kind === "update" && saved.id !== last.id && ["cancelled", "refused", "restored"].includes(saved.phase) ? saved : null;
+  const running = saved?.kind === "update" && saved.phase === "complete" ? saved.to : leftInPlace !== null ? leftInPlace.from : last.to;
   const j = newJournal("rollback", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: running, to: back, when: o.when, at: null, actor: o.actor }, now);
+  const command = o.command ?? leftInPlace?.command;
+  if (command !== undefined && realOr(command.dist) !== realOr(running.dist)) j.command = command;
   j.restoreFrom = { path: last.backupPath, hash: last.backupHash, updateId: last.id, ...(last.codingBackupPath && last.codingBackupHash ? { codingPath: last.codingBackupPath, codingHash: last.codingBackupHash } : {}) };
   save(j, "scheduled", `Rolling back to ${j.to.version}.`, now);
   return j;
