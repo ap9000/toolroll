@@ -481,6 +481,8 @@ export type OperateOptions = {
   publishExec?: PublishExec;
   /** Injected by tests: the stop fence a watch would set. */
   shouldStop?: () => boolean;
+  /** Injected by tests: pause new admissions without stopping already-running work. */
+  shouldPauseAdmission?: () => boolean;
   /** Injected by tests: the external-dispatch gh surface. */
   dispatchAdapter?: DispatchAdapter;
   /** Injected by tests: how flow triggers reach GitHub (gh) and Linear (fetch), and where their secrets live. */
@@ -1552,7 +1554,7 @@ const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignmen
 const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
   "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "loopRelaunchMs",
-  "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "leadSeams", "waitSleep", "releaseIo", "installBin",
+  "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "releaseIo", "installBin",
   "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent",
 ] as const;
 type Seam = typeof SEAMS[number];
@@ -3180,6 +3182,13 @@ async function tickCommand(
     if (!wantsPlan && runningReleaseCheck(store, clock(), ref.id) !== null) {
       dispatched.push({ id, outcome: "skipped", reason: "release-check", detail: RELEASE_CHECK_WAIT });
       continue;
+    }
+
+    // Recheck live stop/pause after any async attestation and right before reserving a daily start or claiming (Codex HIGH a).
+    if (context.shouldStop?.() === true || context.shouldPauseAdmission?.() === true) {
+      untakenTrial?.giveBack();
+      untakenTrial = null;
+      break;
     }
 
     // THE DAILY RAIL (modes chain D4): a live mode's run cap reserves at
@@ -7149,6 +7158,7 @@ async function runWatchLoop(args: {
   const fail = (error: unknown): void => {
     if (!failed) failure = error;
     failed = true;
+    args.engineCoordinator?.syncAdmission(repo);
     wakes.poke();
   };
   const stopping = (): boolean => args.isStopping() || leaseLost || failed;
@@ -7175,6 +7185,7 @@ async function runWatchLoop(args: {
         busyBeats++;
         if (!custodyUnknown) progress(`watch: ${runner} on ${repo}: the database is busy, so this worker can't prove it still holds the project yet — no new work starts until it can`);
         custodyUnknown = true;
+        args.engineCoordinator?.syncAdmission(repo);
         scheduleBeat(Math.min(heartbeatEveryMs, 1_000 * 2 ** Math.min(busyBeats - 1, 4)));
         return;
       }
@@ -7185,6 +7196,7 @@ async function runWatchLoop(args: {
       if (answer.lateMs > 0) progress(`watch: renewal late by ${Math.max(1, Math.round(answer.lateMs / 1000))}s — this worker still holds ${repo}; carrying on`);
       if (custodyUnknown) {
         custodyUnknown = false;
+        args.engineCoordinator?.syncAdmission(repo);
         progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
         wakes.poke();
       }
@@ -7193,6 +7205,7 @@ async function runWatchLoop(args: {
     }
     leaseLostReason = answer === null ? "error" : answer.reason;
     leaseLost = true;
+    args.engineCoordinator?.syncAdmission(repo);
     followController.abort();
     // A lost lease ends every doze of this loop and its lanes now, not at the next beat (live-wakeups.md).
     wakes.poke();
@@ -7327,6 +7340,7 @@ async function runWatchLoop(args: {
     shouldStop: stopping,
     onError: error => {
       reconciliationReady = false;
+      engineCoordinator?.syncAdmission(repo);
       const detail = describe(error);
       if (detail !== reconciliationFailure) progress(`watch: reconciliation failed — ${detail}; new work is paused until a recovery pass succeeds`);
       reconciliationFailure = detail;
@@ -7354,7 +7368,7 @@ async function runWatchLoop(args: {
           const recovered = !reconciliationReady;
           reconciliationFailure = null;
           reconciliationReady = true;
-          if (recovered) { wakes.poke(); engineCoordinator?.poke(); }
+          if (recovered) { engineCoordinator?.syncAdmission(repo); wakes.poke(); engineCoordinator?.poke(); }
           const after = await pass.after;
           if (after.ok) {
             if (afterFailure !== null) progress("watch: reconciliation cleanup recovered");
@@ -7377,7 +7391,7 @@ async function runWatchLoop(args: {
       reconciliationFailure = null;
       reconciliationReady = true;
       // Admission resumes now: a loop dozing while paused looks again at once.
-      if (recovered) { wakes.poke(); engineCoordinator?.poke(); }
+      if (recovered) { engineCoordinator?.syncAdmission(repo); wakes.poke(); engineCoordinator?.poke(); }
       // The rest (landed work and its remote fetch, cleanup, retention) runs while the lanes build; it never gates a
       // claim, so its failure is said and never pauses new work.
       try {
@@ -7797,6 +7811,7 @@ async function runWatchLoop(args: {
     await step("its reviews", async () => {
       await reviewBeat.stop();
       await reviewSlots?.drain();
+      await dispatchWorker?.drainReviews([canonicalRepo], true);
       // A review that settled while draining still gets its handoff in this incarnation (review of review-lane).
       // Best effort: shutdown never stops here (the lease and episode still close); the next worker pass syncs it.
       try {
@@ -13915,6 +13930,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       return;
     }
     stopping = true;
+    engineCoordinator?.stopAdmission();
     armDeadline();
     resolveStopped();
     for (const controller of followControllers) controller.abort();
@@ -17893,8 +17909,13 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
   const store = opened.store;
   if (setup.engineActive) disableNodeAutoCheckpoint(store.handle);
 
+  const admissionView = new Int32Array(setup.admissionState);
+  const stateDir = dirname(setup.databaseFile);
   const stoppingIds = new Set<string>();
+  const stoppingReviewRepos = new Set<string>();
+  const activeReviewBeats = new Set<Promise<void>>();
   let stopAllFlag = false;
+  const isGloballyStopped = (): boolean => stopAllFlag || Atomics.load(admissionView, 0) !== 0;
   const post = (message: FromDispatchWorker): void => port.postMessage(message);
 
   const reviewSlots = startReviewSlots(store, {
@@ -17917,6 +17938,19 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
       terminateLiveProviders();
       return;
     }
+    if (message.type === "drain-reviews") {
+      if (message.stop === true) {
+        if (message.repos === undefined) stopAllFlag = true;
+        else for (const r of message.repos) stoppingReviewRepos.add(r);
+      }
+      void (async () => {
+        while (activeReviewBeats.size > 0) await Promise.allSettled([...activeReviewBeats]);
+        await reviewSlots.drain(message.repos);
+        if (message.repos !== undefined) for (const r of message.repos) stoppingReviewRepos.delete(r);
+        post({ type: "reviews-drained", id: message.id });
+      })();
+      return;
+    }
     if (message.type === "delete-branch") {
       void deleteBranchHere(store, gitOf(undefined), message.item, () => new Date())
         .then(
@@ -17926,7 +17960,11 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
       return;
     }
     if (message.type === "review-beat") {
-      void (async () => {
+      if (isGloballyStopped() || message.repos.every(r => stoppingReviewRepos.has(r))) {
+        post({ type: "review-done", id: message.id, finished: [], logs: [] });
+        return;
+      }
+      const beatPromise = (async () => {
         const logs: string[] = [];
         try {
           const finished = await reviewBeatPass(store, { runner: message.runner, token: message.token, repos: message.repos, clock: () => new Date(), evidenceRoot: setup.evidenceRoot }, reviewRepos => reviewSlots.start({
@@ -17936,8 +17974,8 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
             root: setup.evidenceRoot,
             clock: () => new Date(),
             watchIncarnation: message.watchIncarnation,
-            shouldStop: () => stopAllFlag,
-            shouldHandoff: () => updateHostHandoffActive(dirname(setup.databaseFile)),
+            shouldStop: () => isGloballyStopped() || message.repos.some(r => stoppingReviewRepos.has(r)),
+            shouldHandoff: () => updateHostHandoffActive(stateDir),
           }));
           post({ type: "review-done", id: message.id, finished, logs });
         } catch (error) {
@@ -17950,7 +17988,8 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
             busy: busyFailure(error),
           });
         }
-      })();
+      })().finally(() => { activeReviewBeats.delete(beatPromise); });
+      activeReviewBeats.add(beatPromise);
       return;
     }
     if (message.type === "acp-checks") {
@@ -17965,7 +18004,7 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
         databaseFile: setup.databaseFile,
         telegramTokenFile: setup.telegramTokenFile,
         offLoop: true,
-        shouldStop: () => stopAllFlag,
+        shouldStop: isGloballyStopped,
       };
       const acpFlags = new Map<string, string | true>(message.flags);
       acpFlags.set("housekeeping-only", "1");
@@ -17977,8 +18016,14 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
       return;
     }
     if (message.type === "dispatch") {
-      const { id, taskRef } = message;
+      const { id, taskRef, pauseSlot } = message;
       const lines: string[] = [];
+      const isDispatchPaused = (): boolean =>
+        isGloballyStopped()
+        || stoppingIds.has(id)
+        || (pauseSlot > 0 && Atomics.load(admissionView, pauseSlot) !== 0)
+        || updateAdmissionPaused(store.raw())
+        || updateActivationGated(stateDir);
       const dispatchContext: Context = {
         store,
         write: line => lines.push(line),
@@ -17989,9 +18034,9 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
         databaseFile: setup.databaseFile,
         telegramTokenFile: setup.telegramTokenFile,
         offLoop: true,
-        shouldStop: () => stopAllFlag || stoppingIds.has(id),
-        shouldPauseAdmission: () => stopAllFlag || stoppingIds.has(id),
-        shouldHandoff: () => updateHostHandoffActive(dirname(setup.databaseFile)),
+        shouldStop: () => isGloballyStopped() || stoppingIds.has(id),
+        shouldPauseAdmission: isDispatchPaused,
+        shouldHandoff: () => updateHostHandoffActive(stateDir),
       };
       const dispatchFlags = new Map<string, string | true>(message.flags);
       dispatchFlags.set("builds-only", "1");
@@ -17999,6 +18044,10 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
       void (async () => {
         try {
           await awaitWriter(store);
+          if (isDispatchPaused()) {
+            post({ type: "dispatched", id, code: EXIT.refused, lines: [] });
+            return;
+          }
           const code = await tickCommand(dispatchFlags, dispatchContext);
           post({ type: "dispatched", id, code, lines });
         } catch (error) {
