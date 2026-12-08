@@ -4,6 +4,7 @@ import { openReadWorkerStore } from './read-worker-connection.js';
 import { workCountsByProject, workIndexPage } from './work-index.js';
 import { projectSummaryOf } from './console-chrome.js';
 import { readSnapshot } from './work-snapshots.js';
+import { leadObservations } from './lead-follow.js';
 import { proveReadOnly, type ReadJob, type ReadReply } from './read-executor.js';
 import { cacheStatements } from './worker-statement-cache.js';
 
@@ -30,6 +31,7 @@ parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
       : job.kind === 'work-counts' ? workCountsByProject(connection(), now, job.access)
       : job.kind === 'project-summary' ? projectSummaryOf(connection(), now, job.access, job.actor, job.projects, job.evidenceRoot ?? undefined)
       : job.kind === 'snapshot' ? readSnapshot(connection(), job.job)
+      : job.kind === 'lead-observations' ? leadObservations(connection(), job.job)
       : (() => { throw new Error('Unknown read.'); })();
     reply = { id, ok: true, value };
   } catch (error) {

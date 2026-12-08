@@ -40,6 +40,7 @@
     "scripts/db-lock-lab/roles.ts",
     "scripts/db-lock-lab/console-passes.ts",
     "scripts/db-lock-lab/worker-passes.ts",
+    "scripts/db-lock-lab/fixture.ts",
     "scripts/benchmark-workspace.ts",
     "scripts/ci-candidate-probe.cjs",
     "scripts/ci-no-skips.mjs",

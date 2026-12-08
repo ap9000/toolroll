@@ -224,23 +224,26 @@ export async function sweepRetention(store: Store, evidenceRoot: string, now: Da
     }
   }
 
-  store.transact(() => {
-    if (periods.checkouts !== null) {
-      const forget = db.prepare("DELETE FROM worktree WHERE path = ? AND runner IS NULL AND released_at = ?");
-      for (const one of plan.items.checkouts) {
-        if (existsSync(one.path)) continue;
-        if (Number(forget.run(one.path, one.releasedAt).changes) === 1) { done.checkouts.count++; done.checkouts.bytes += one.bytes; }
-      }
+  // Short transactions of at most RETENTION_BATCH rows each, never one for the whole sweep (up to 2,000 checkouts, chat
+  // messages and notifications, with a folder check per checkout, held every other process's writes behind it). A
+  // checkout's folder is looked at before the lock: its row goes only while it is still that released, unowned row.
+  const goneCheckouts = periods.checkouts === null ? [] : plan.items.checkouts.filter(one => !existsSync(one.path));
+  const forget = db.prepare("DELETE FROM worktree WHERE path = ? AND runner IS NULL AND released_at = ?");
+  for (const batch of batches(goneCheckouts)) store.transact(() => {
+    for (const one of batch) {
+      if (Number(forget.run(one.path, one.releasedAt).changes) === 1) { done.checkouts.count++; done.checkouts.bytes += one.bytes; }
     }
-    if (periods.chat !== null) {
-      const team = db.prepare("DELETE FROM team_message WHERE message = ? AND status NOT IN ('queued', 'running', 'uncertain')");
-      const message = db.prepare(`DELETE FROM lead_message WHERE id = ? AND NOT EXISTS (SELECT 1 FROM team_message WHERE message = ?)
-        AND NOT EXISTS (SELECT 1 FROM ${KEPT_QUEUE_ROW("lead_message.id")})`);
-      const asked = db.prepare("SELECT turn FROM lead_message WHERE id = ? AND role = 'assistant' AND turn IS NOT NULL");
-      const searchCopy = db.prepare("DELETE FROM memory_search WHERE kind = 'conversation' AND ref = ?");
-      // The lead's question goes with the reply that asked it; its buttons then say it expired.
-      const ask = db.prepare("DELETE FROM lead_ask WHERE turn = ? AND NOT EXISTS (SELECT 1 FROM lead_message WHERE turn = ? AND role = 'assistant')");
-      for (const one of plan.items.chat) {
+  });
+  if (periods.chat !== null) {
+    const team = db.prepare("DELETE FROM team_message WHERE message = ? AND status NOT IN ('queued', 'running', 'uncertain')");
+    const message = db.prepare(`DELETE FROM lead_message WHERE id = ? AND NOT EXISTS (SELECT 1 FROM team_message WHERE message = ?)
+      AND NOT EXISTS (SELECT 1 FROM ${KEPT_QUEUE_ROW("lead_message.id")})`);
+    const asked = db.prepare("SELECT turn FROM lead_message WHERE id = ? AND role = 'assistant' AND turn IS NOT NULL");
+    const searchCopy = db.prepare("DELETE FROM memory_search WHERE kind = 'conversation' AND ref = ?");
+    // The lead's question goes with the reply that asked it; its buttons then say it expired.
+    const ask = db.prepare("DELETE FROM lead_ask WHERE turn = ? AND NOT EXISTS (SELECT 1 FROM lead_message WHERE turn = ? AND role = 'assistant')");
+    for (const batch of batches(plan.items.chat)) store.transact(() => {
+      for (const one of batch) {
         team.run(one.id);
         const turn = asked.get(one.id)?.["turn"];
         if (Number(message.run(one.id, one.id).changes) === 1) {
@@ -250,18 +253,20 @@ export async function sweepRetention(store: Store, evidenceRoot: string, now: Da
           if (turn !== undefined && turn !== null) ask.run(Number(turn), Number(turn));
         }
       }
-    }
-    if (periods.notifications !== null) {
-      const deliveries = db.prepare("DELETE FROM notification_delivery WHERE notification = ?");
-      const outbound = db.prepare("DELETE FROM chat_message_ref WHERE notification = ?");
-      const pushes = db.prepare("DELETE FROM push_delivery WHERE notification = ?");
-      const notification = db.prepare("DELETE FROM notification WHERE id = ?");
-      for (const one of plan.items.notifications) {
+    });
+  }
+  if (periods.notifications !== null) {
+    const deliveries = db.prepare("DELETE FROM notification_delivery WHERE notification = ?");
+    const outbound = db.prepare("DELETE FROM chat_message_ref WHERE notification = ?");
+    const pushes = db.prepare("DELETE FROM push_delivery WHERE notification = ?");
+    const notification = db.prepare("DELETE FROM notification WHERE id = ?");
+    for (const batch of batches(plan.items.notifications)) store.transact(() => {
+      for (const one of batch) {
         deliveries.run(one.id); outbound.run(one.id); pushes.run(one.id);
         if (Number(notification.run(one.id).changes) === 1) { done.notifications.count++; done.notifications.bytes += one.bytes; }
       }
-    }
-  });
+    });
+  }
 
   const counts = plan.counts.map(one => ({ ...one, count: done[one.kind].count, bytes: done[one.kind].bytes }));
   const freed = counts.reduce((sum, one) => sum + one.bytes, 0) + lifecycle.bytes;
@@ -308,4 +313,12 @@ export function countWords(one: Pick<RetentionCount, "kind" | "count">): string 
 export function sweepWords(counts: readonly RetentionCount[], freed: number): string {
   const parts = counts.filter(one => one.count > 0).map(countWords);
   return parts.length === 0 ? "nothing was due" : `${parts.join(", ")}; about ${bytesWords(freed)} freed`;
+}
+
+/** Rows a retention transaction removes at most. */
+const RETENTION_BATCH = 100;
+function batches<T>(items: readonly T[]): T[][] {
+  const out: T[][] = [];
+  for (let at = 0; at < items.length; at += RETENTION_BATCH) out.push(items.slice(at, at + RETENTION_BATCH));
+  return out;
 }

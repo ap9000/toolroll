@@ -17,6 +17,17 @@ import { fileURLToPath } from "node:url";
 import { briefly, isDatabaseBusy, openStore, type Store } from "../../src/store.js";
 import { loopSlicer, writerFree, WRITER_WAIT_MS } from "../../src/loop-yield.js";
 import { assignmentOf } from "../../src/assignment.js";
+import { ReadExecutor } from "../../src/read-executor.js";
+import { diagnoseTaskDispatch } from "../../src/dispatch.js";
+import { checkoutPlan } from "../../src/checkout-cleanup.js";
+import { checkoutPlanOffLoop } from "../../src/checkout-plan-off-loop.js";
+import { WorktreePool } from "../../src/worktree.js";
+import { enterSweepBackground, foregroundWrites, SWEEP_NICE } from "../../src/storage-sweep-process.js";
+import { pruneCheckResults } from "../../src/check-facts.js";
+import { pruneObservations } from "../../src/flaky.js";
+import { pruneCiObservations } from "../../src/flaky-ci.js";
+import { execFile } from "node:child_process";
+import { setPriority } from "node:os";
 
 const env = process.env;
 const role = isMainThread ? process.argv[2] : (workerData as { role: string }).role;
@@ -63,8 +74,34 @@ async function consoleRole(): Promise<void> {
     let began = 0;
     depth++;
     try { return original(() => { began = performance.now(); return body(); }); }
-    finally { depth--; if (began > 0) say({ hold: performance.now() - began }); }
+    finally {
+      depth--;
+      if (began > 0) {
+        const held = performance.now() - began;
+        // Who held it: the first frames outside the store, for any hold over 100 ms.
+        say(held > 100 ? { hold: held, by: (new Error().stack ?? "").split("\n").slice(2, 9).map(line => line.trim().replace(/^at /, "").replace(/\(.*\/(src|scripts)\//, "($1/")).join(" < ") } : { hold: held });
+      }
+    }
   }) as Store["transact"];
+  // The console's read workers (serve.ts ReadExecutor): the fixed lead follow projects there, as the live console does.
+  const reads = env.LAB_CONSOLE === "fixed" ? new ReadExecutor(dbFile, Number(env.LAB_READ_WORKERS ?? 2)) : null;
+  // The console's background checks plan the checkouts (serve.ts checkoutPlan, every 30 min; here every LAB_PLAN_MS) on
+  // its own loop: the fixture's checkouts, through the real pool.
+  const planEvery = Number(env.LAB_PLAN_MS ?? 300_000);
+  let planning = false;
+  const plan = async () => {
+    if (planning || env.LAB_FIXTURE_POOL === undefined) return;
+    planning = true;
+    const started = performance.now();
+    try {
+      if (env.LAB_CONSOLE === "fixed") await checkoutPlanOffLoop(dbFile, env.LAB_FIXTURE_POOL, new Date(), { manual: true });
+      else await checkoutPlan(store, new WorktreePool(store, { root: env.LAB_FIXTURE_POOL }), new Date(), { manual: true });
+      say({ plan: performance.now() - started });
+    }
+    catch (error) { say({ error: `plan: ${String(error)}` }); } finally { planning = false; }
+  };
+  const planTimer = setInterval(() => void plan(), planEvery);
+  setTimeout(() => void plan(), 20_000).unref();
   let running = false;
   const beat = async () => {
     if (running) return;
@@ -73,7 +110,7 @@ async function consoleRole(): Promise<void> {
       // On the live service something always moved in 5 s (the worker writes constantly): the scan runs every beat.
       store.transact(() => store.raw().exec("UPDATE wake SET seq = seq + 1 WHERE id = 1"));
       const started = performance.now();
-      await runLeadFollowPass({ store, repos: () => repos, evidenceRoot, provider: () => null });
+      await runLeadFollowPass({ store, repos: () => repos, evidenceRoot, provider: () => null, ...(reads === null ? {} : { observe: (job: never) => reads.leadObservations(job) }) });
       say({ pass: performance.now() - started });
     } catch (error) { say({ error: String(error) }); } finally { running = false; }
   };
@@ -81,8 +118,10 @@ async function consoleRole(): Promise<void> {
   const timer = setInterval(() => void beat(), 5_000);
   await new Promise(done => setTimeout(done, runMs));
   clearInterval(timer);
+  clearInterval(planTimer);
   while (running) await new Promise(done => setTimeout(done, 50));
   say({ consoleLag: lag.stop() });
+  await reads?.close();
   store.close();
 }
 
@@ -177,14 +216,21 @@ async function walk(root: string, budget: number): Promise<number> {
 }
 
 /** Housekeeping and reconcile for one project: the heavy part (in a thread for C). */
-async function housekeeping(store: Store, write: Write, project: number, until: number, gate: boolean): Promise<void> {
+async function housekeeping(store: Store, write: Write, project: number, until: number, gate: boolean, parts: "all" | "ticks" | "reconcile" = "all"): Promise<void> {
   const project_ = projector(store);
   const walkRoot = env.LAB_WALK ?? join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "node_modules");
   // The acceptance run's cold-restart burst: every project's reconcile at once, as after a restart.
   let nextReconcile = env.LAB_PHASES === "1" ? Date.now() : Date.now() + 5_000 + project * 2_000;
   let retained = false;
+  // With the fixture: the real teardown inspection of the next checkout (gitView's .git walks over 650 worktrees, the
+  // nested-repository walk of its node_modules, git status), as landed work, cleanup and slimming do.
+  const fixture = env.LAB_FIXTURE_POOL;
+  const paths = fixture === undefined ? [] : store.listWorktrees().map(one => one.path);
+  const pool = fixture === undefined ? null : new WorktreePool(store, { root: fixture });
+  let nextPath = project * 50;
+  const inspect = pool === null || paths.length === 0 ? null : async () => { await pool.inspect(paths[nextPath++ % paths.length]!); };
   while (Date.now() < until) {
-    if (phase() === "retention" && !retained && project === 0) {
+    if (parts !== "ticks" && phase() === "retention" && !retained && project === 0) {
       retained = true;
       // The daily retention sweep: one transaction removing up to 2,000 rows (retention.ts sweepRetention).
       await write(project, "retention", inner => {
@@ -194,19 +240,19 @@ async function housekeeping(store: Store, write: Write, project: number, until: 
       });
     }
     // The tick: writerFree first (0.9.150), then a run of synchronous transactions around projection reads.
-    if (!gate || await writerFree(store, WRITER_WAIT_MS)) {
+    if (parts !== "reconcile" && (!gate || await writerFree(store, WRITER_WAIT_MS))) {
       // Live, the worker held the lock 1-3% of the time (F_GETLK poll): its projection reads run before its short
       // transactions, so here too the read comes first and the transaction itself is a small write.
       const writes = phase() === "idle" ? 1 : Number(env.LAB_TICK_WRITES ?? 6);
       for (let i = 0; i < writes; i++) { project_(store); await write(project, "tick", () => {}); }
     }
-    if (Date.now() >= nextReconcile) {
+    if (parts !== "ticks" && Date.now() >= nextReconcile) {
       nextReconcile = Date.now() + Number(env.LAB_RECONCILE_MS ?? 60_000);
       if (!gate || await writerFree(store, WRITER_WAIT_MS)) {
         for (let i = 0; i < Number(env.LAB_RECONCILE_WRITES ?? 20); i++) {
           project_(store);
           await write(project, "reconcile", () => {});
-          if (i % 5 === 4) await walk(walkRoot, 2_000);
+          if (i % 5 === 4) await (inspect === null ? walk(walkRoot, 2_000) : inspect());
         }
       }
     }
@@ -253,29 +299,37 @@ async function workerRole(): Promise<void> {
     }
   })());
 
-  // Dispatch: a task arrives every ~10 s on a random project; the loop claims it (one transaction around a projection).
+  // Dispatch: a task arrives every ~10 s on a random project; the loop reads admission's facts and claims it.
   const latencies: number[] = [];
   const claims = (async () => {
-    const project_ = projector(store);
     while (Date.now() < until) {
       await new Promise(done => setTimeout(done, 8_000 + Math.random() * 4_000));
       if (phase() === "idle") continue;
       const arrived = performance.now();
       await new Promise(done => setImmediate(done));
-      try { await write(Math.floor(Math.random() * projects), "claim", project_); latencies.push(performance.now() - arrived); }
+      // The claim reads first and re-proves inside its transaction with indexed reads (claim.ts acquire's fences).
+      // Admission's own reads (dispatch.ts): the ready set and each candidate's dispatch diagnosis.
+      try {
+        const now = new Date();
+        for (const ref of store.listReady(now).slice(0, 3)) diagnoseTaskDispatch(store, ref.externalId, now);
+        await write(Math.floor(Math.random() * projects), "claim", inner => { inner.raw().prepare("SELECT COUNT(*) AS n FROM claim WHERE released_at IS NULL").get(); });
+        latencies.push(performance.now() - arrived);
+      }
       catch (error) { if (!isDatabaseBusy(error)) throw error; latencies.push(performance.now() - arrived); }
     }
   })();
 
   // Housekeeping: in this loop (sync, async, ipc) or in a thread with its own connection (C).
   const heavy: Promise<void>[] = [];
-  let threadWait = 0;
-  if (mode.startsWith("thread")) {
+  let threadWait = 0, threadHold = 0;
+  // "split" is the build: reconcile passes on the housekeeping thread(s), the housekeeping tick still on this loop.
+  if (mode === "split") for (let p = 0; p < projects; p++) heavy.push(housekeeping(store, write, p, until, true, "ticks"));
+  if (mode.startsWith("thread") || mode === "split") {
     for (let p = 0; p < projects; p++) heavy.push(new Promise<void>((done, fail) => {
       // tsx's loader is registered in the thread itself (a thread doesn't inherit `--import tsx`).
       const boot = `import("tsx/esm/api").then(api => { api.register(); return import(${JSON.stringify(import.meta.url)}); })`;
-      const thread = new Worker(boot, { eval: true, workerData: { role: "housekeeper", db: dbFile, project: p }, env: { ...env, LAB_RUN_MS: String(until - Date.now()) } });
-      thread.on("message", (line: string) => { const event = JSON.parse(line) as { lockWaitMs?: number }; threadWait += event.lockWaitMs ?? 0; });
+      const thread = new Worker(boot, { eval: true, workerData: { role: "housekeeper", db: dbFile, project: p, parts: mode === "split" ? "reconcile" : "all" }, env: { ...env, LAB_RUN_MS: String(until - Date.now()) } });
+      thread.on("message", (line: string) => { const event = JSON.parse(line) as { lockWaitMs?: number; maxHoldMs?: number }; threadWait += event.lockWaitMs ?? 0; threadHold = Math.max(threadHold, event.maxHoldMs ?? 0); });
       thread.on("error", fail);
       thread.on("exit", () => done());
     }));
@@ -290,7 +344,7 @@ async function workerRole(): Promise<void> {
   const q = (list: number[], p: number) => Math.round(list[Math.min(list.length - 1, Math.floor(list.length * p))] ?? 0);
   say({ result: true, mode, maxStallMs: Math.round(stalls.at(-1) ?? 0), p99StallMs: q(stalls, 0.99), stallsOver1s: stalls.filter(s => s > 1_000).length,
     lockWaitMs: Math.round(lockWaitMs + threadWait), dispatchP50Ms: q(latencies, 0.5), dispatchP95Ms: q(latencies, 0.95), dispatchMaxMs: q(latencies, 1), claims: latencies.length, busyBeats,
-    lateRenewals, restarts: stalls.filter(s => s >= 60_000).length, workerMaxHoldMs: Math.round(maxHoldMs) });
+    lateRenewals, restarts: stalls.filter(s => s >= 60_000).length, workerMaxHoldMs: Math.round(Math.max(maxHoldMs, threadHold)) });
   store.close();
 }
 
@@ -298,8 +352,9 @@ async function workerRole(): Promise<void> {
 async function housekeeperRole(): Promise<void> {
   const store = open();
   const project = (workerData as { project: number }).project;
-  await housekeeping(store, env.LAB_WORKER === "thread-async2" ? asyncWriter2(store) : env.LAB_WORKER === "thread-async" ? asyncWriter(store) : syncWriter(store), project, Date.now() + runMs, env.LAB_WORKER === "thread");
-  say({ lockWaitMs });
+  await housekeeping(store, env.LAB_WORKER === "thread-async2" ? asyncWriter2(store) : env.LAB_WORKER === "thread-async" ? asyncWriter(store) : syncWriter(store), project, Date.now() + runMs, env.LAB_WORKER === "thread" || env.LAB_WORKER === "split",
+    (workerData as { parts?: "all" | "reconcile" }).parts ?? "all");
+  say({ lockWaitMs, maxHoldMs });
   store.close();
 }
 
@@ -314,7 +369,32 @@ async function writerRole(): Promise<void> {
   });
 }
 
+/** The storage sweep child's stand-in: the real background policy (taskpolicy -b on its own pid, nice 10) and the sweep's
+ * database passes (check history pruning, a forget per removed checkout) plus its du scans of the fixture's checkouts,
+ * every LAB_SWEEP_MS. The real child's orphan part is left out: on this machine it could signal live processes. */
+async function sweepRole(): Promise<void> {
+  try { setPriority(process.pid, SWEEP_NICE); } catch { /* default priority */ }
+  const background = enterSweepBackground();
+  const store = open();
+  if (env.LAB_SWEEP_FOREGROUND !== "0") foregroundWrites(store);
+  const holds: number[] = [];
+  const until = Date.now() + runMs;
+  while (Date.now() < until) {
+    const fixture = env.LAB_FIXTURE_POOL;
+    if (fixture !== undefined) await new Promise<void>(done => execFile("du", ["-sk", fixture], () => done()));
+    let began = 0;
+    store.transact(() => { began = performance.now(); pruneCheckResults(store, new Date()); pruneObservations(store, new Date()); pruneCiObservations(store, new Date()); });
+    holds.push(performance.now() - began);
+    for (let i = 0; i < 20; i++) { store.transact(() => { began = performance.now(); insert(store, -1, "sweep forget"); }); holds.push(performance.now() - began); }
+    await new Promise(done => setTimeout(done, Number(env.LAB_SWEEP_MS ?? 60_000)));
+  }
+  holds.sort((a, b) => a - b);
+  say({ sweep: true, background, holdMaxMs: Math.round(holds.at(-1) ?? 0) });
+  store.close();
+}
+
 if (role === "console") await consoleRole();
+else if (role === "sweep") await sweepRole();
 else if (role === "worker") await workerRole();
 else if (role === "housekeeper") await housekeeperRole();
 else if (role === "writer") await writerRole();

@@ -112,8 +112,9 @@ export function recordObservations(store: Store, runId: number, now: Date): numb
 }
 
 /** The storage sweep's own step: observations older than the retention window go; nothing else deletes them. */
-export function pruneObservations(store: Store, now: Date): number {
+export function pruneObservations(store: Store, now: Date, limit?: number): number {
   const cut = new Date(now.getTime() - FLAKY_RETAIN_DAYS * DAY_MS).toISOString();
+  if (limit !== undefined) return Number(store.handle.prepare("DELETE FROM local_observation WHERE rowid IN (SELECT rowid FROM local_observation WHERE observed_at < ? LIMIT ?)").run(cut, limit).changes);
   return Number(store.handle.prepare("DELETE FROM local_observation WHERE observed_at < ?").run(cut).changes);
 }
 

@@ -7695,7 +7695,16 @@ async function runWatchLoop(args: {
       } else {
         lastTick = now;
         quiet.length = 0;
-        const code = await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext));
+        // On the housekeeping thread when the service has one (housekeeper.ts): the tick's reads and writes never hold
+        // this loop. Its envelope lines come back for the pass's words.
+        const code = housekeeper === null
+          ? await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext))
+          : await (async () => {
+            const tick = housekeeper.tick([...passFlags({ "housekeeping-only": "1" })]);
+            const stopWatch = setInterval(() => { if (stopping()) tick.stop(); }, 250);
+            stopWatch.unref?.();
+            try { const done = await tick.done; quiet.push(...done.lines); return done.code; } finally { clearInterval(stopWatch); }
+          })();
         ticks++;
         lastPassAt = new Date().toISOString();
         if (code === EXIT.failed) {
@@ -17750,6 +17759,18 @@ export function hostHousekeeping(port: import("node:worker_threads").MessagePort
     if (message.type === "owned") { for (const [owner, count] of message.entries) { if (count > 0) owned.set(owner, count); else owned.delete(owner); } return; }
     if (message.type === "stopping") { stoppingPasses.add(message.id); return; }
     if (message.type === "stop-sweep") { const owner = owners.get(message.loop); if (owner !== undefined) storageSweepSupervisor(setup.databaseFile).stop(owner); return; }
+    if (message.type === "tick") {
+      // The housekeeping tick, as a cron `toolroll tick --housekeeping-only` in another process would run it: it starts
+      // no build (max 0) and admits nothing from here.
+      const { id } = message;
+      const lines: string[] = [];
+      const tickContext: Context = { store, write: line => lines.push(line), json: true, now: new Date(), clock: () => new Date(), evidenceRoot: setup.evidenceRoot,
+        databaseFile: setup.databaseFile, telegramTokenFile: setup.telegramTokenFile, shouldStop: () => stoppingPasses.has(id), shouldPauseAdmission: () => true };
+      void tickCommand(new Map(message.flags), tickContext)
+        .then(code => post({ type: "tick", id, code, lines }), error => post({ type: "tick", id, code: EXIT.failed, lines: [...lines, JSON.stringify({ ok: false, error: describe(error) })] }))
+        .finally(() => stoppingPasses.delete(id));
+      return;
+    }
     void (async () => {
       const { id } = message;
       const lines: string[] = [];

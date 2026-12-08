@@ -121,8 +121,13 @@ export async function observeCiAttempts(store: Store, repo: string, gh: GhRead, 
 }
 
 /** The storage sweep's own step: CI rows older than the retention window go; nothing else deletes them. */
-export function pruneCiObservations(store: Store, now: Date): number {
+export function pruneCiObservations(store: Store, now: Date, limit?: number): number {
   const cut = new Date(now.getTime() - RETAIN_MS).toISOString();
+  if (limit !== undefined) {
+    const observed = store.handle.prepare("DELETE FROM ci_flaky_observation WHERE rowid IN (SELECT rowid FROM ci_flaky_observation WHERE observed_at < ? LIMIT ?)").run(cut, limit);
+    const rejected = store.handle.prepare("DELETE FROM ci_pairing_rejected WHERE rowid IN (SELECT rowid FROM ci_pairing_rejected WHERE at < ? LIMIT ?)").run(cut, limit);
+    return Number(observed.changes) + Number(rejected.changes);
+  }
   const observed = store.handle.prepare("DELETE FROM ci_flaky_observation WHERE observed_at < ?").run(cut);
   const rejected = store.handle.prepare("DELETE FROM ci_pairing_rejected WHERE at < ?").run(cut);
   return Number(observed.changes) + Number(rejected.changes);

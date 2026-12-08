@@ -36,16 +36,22 @@ export type HousekeeperSetup = { databaseFile: string; evidenceRoot: string; tel
 /** Main thread → housekeeping thread. */
 export type ToHousekeeper =
   | ({ type: "pass"; id: string } & HousekeepingRequest)
+  | { type: "tick"; id: string; flags: [string, string | true][] }
   | { type: "stopping"; id: string }
   | { type: "stop-sweep"; loop: string }
   // The control loop's live children by owner tag (exec.ts ownedProcessCount): the whole registry when the thread
   // starts, before any pass, then each change.
   | { type: "owned"; entries: [string, number][] };
 /** Housekeeping thread → main thread. */
-export type FromHousekeeper = ({ type: "gate"; id: string } & HousekeepingGate) | ({ type: "after"; id: string } & HousekeepingAfter);
+export type FromHousekeeper = ({ type: "gate"; id: string } & HousekeepingGate) | ({ type: "after"; id: string } & HousekeepingAfter)
+  | { type: "tick"; id: string; code: number; lines: string[] };
+/** A housekeeping tick's outcome: its exit code and the envelope lines it wrote. */
+type HousekeepingTick = { code: number; lines: string[] };
 
 export type Housekeeper = {
   pass: (request: HousekeepingRequest) => HousekeepingPass;
+  /** One housekeeping tick (operate.ts tickCommand --housekeeping-only) on the thread; `stop` as a pass's. */
+  tick: (flags: [string, string | true][]) => { done: Promise<HousekeepingTick>; stop: () => void };
   /** The loop's storage sweep stops (its maintenance stopped), as storageSweepSupervisor(...).stop(owner) did. */
   stopSweep: (loop: string) => void;
   /** Let go; the last loop to let go ends the thread. */
@@ -53,7 +59,7 @@ export type Housekeeper = {
 };
 
 type Pending = { gate: (answer: HousekeepingGate) => void; after: (answer: HousekeepingAfter) => void; gated: boolean };
-type Shared = { worker: Worker | null; pending: Map<string, Pending>; members: number; setup: HousekeeperSetup; entry: URL | string | undefined; unmirror: (() => void) | null };
+type Shared = { worker: Worker | null; pending: Map<string, Pending>; ticks: Map<string, (answer: HousekeepingTick) => void>; members: number; setup: HousekeeperSetup; entry: URL | string | undefined; unmirror: (() => void) | null };
 const shared = new Map<string, Shared>();
 
 /** The thread's entry: the built sibling, or the TypeScript source through tsx (tests and source checkouts). */
@@ -70,6 +76,7 @@ function lost(state: Shared, why: string): void {
   state.worker = null;
   state.unmirror?.();
   state.unmirror = null;
+  for (const [id, done] of state.ticks) { done({ code: 1, lines: [JSON.stringify({ ok: false, error: why })] }); state.ticks.delete(id); }
   for (const [id, one] of state.pending) {
     if (!one.gated) one.gate({ ok: false, lines: [], error: why, busy: false });
     one.after({ ok: false, stopped: false, busy: false, error: why });
@@ -86,6 +93,7 @@ function workerOf(state: Shared): Worker {
   worker.postMessage({ type: "owned", entries: ownedSnapshot() } satisfies ToHousekeeper);
   state.unmirror = onOwnedChange((owner, count) => { try { worker.postMessage({ type: "owned", entries: [[owner, count]] } satisfies ToHousekeeper); } catch { /* ended */ } });
   worker.on("message", (message: FromHousekeeper) => {
+    if (message.type === "tick") { state.ticks.get(message.id)?.({ code: message.code, lines: message.lines }); state.ticks.delete(message.id); return; }
     const one = state.pending.get(message.id);
     if (one === undefined) return;
     if (message.type === "gate") {
@@ -109,7 +117,7 @@ function workerOf(state: Shared): Worker {
 export function joinHousekeeper(setup: HousekeeperSetup, entry?: URL | string): Housekeeper {
   const key = setup.databaseFile;
   let state = shared.get(key);
-  if (state === undefined) { state = { worker: null, pending: new Map(), members: 0, setup, entry, unmirror: null }; shared.set(key, state); }
+  if (state === undefined) { state = { worker: null, pending: new Map(), ticks: new Map(), members: 0, setup, entry, unmirror: null }; shared.set(key, state); }
   const joined = state;
   joined.members++;
   let released = false;
@@ -123,6 +131,12 @@ export function joinHousekeeper(setup: HousekeeperSetup, entry?: URL | string): 
       joined.pending.set(id, { gate: answerGate, after: answerAfter, gated: false });
       send({ type: "pass", id, ...request });
       return { gate, after, stop: () => { if (joined.pending.has(id)) send({ type: "stopping", id }); } };
+    },
+    tick(flags) {
+      const id = randomUUID();
+      const done = new Promise<HousekeepingTick>(answer => joined.ticks.set(id, answer));
+      send({ type: "tick", id, flags });
+      return { done, stop: () => { if (joined.ticks.has(id)) send({ type: "stopping", id }); } };
     },
     stopSweep(loop) { if (joined.worker !== null) send({ type: "stop-sweep", loop }); },
     async release() {

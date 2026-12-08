@@ -44,32 +44,34 @@ function cycleStart(store: Store, cursorKey: string, now: Date): { record: () =>
 /**
  * One root of a sweep, written in a short write transaction with no projection inside it. `read` projects the root with
  * plain reads (its folder and artifact checks included) before any lock is taken; `unchanged` says, still without the
- * lock, that there is nothing to write. Otherwise the write transaction uses what was read when no meaningful commit
- * landed since it was read (the workspace revision, workspace-revision.ts, didn't move), and reads it again inside the
- * transaction when one did, so what is written is always decided from the state as it stands at the commit. Projecting
- * a page of roots inside one BEGIN IMMEDIATE held the write lock for seconds every few seconds (lead-follow.ts observe,
- * assignment.ts syncAssignmentHandoffs), and every other process's writes waited behind it.
+ * lock, that there is nothing to write. The write transaction writes what was read only when no meaningful commit landed
+ * since it was read (the workspace revision, workspace-revision.ts, didn't move), so what is written is always decided
+ * from the state as it stands at the commit. When one did, the lock is let go and the root is read again outside it;
+ * after OBSERVE_ROUNDS such rounds the root is left for the sweep's next pass (false), never projected under the lock.
+ * Projecting a page of roots inside one BEGIN IMMEDIATE held the write lock for seconds every few seconds (lead-follow.ts
+ * observe, assignment.ts syncAssignmentHandoffs), and every other process's writes waited behind it.
  */
-export function commitObserved<T>(store: Store, read: () => T | null, write: (value: T) => void, unchanged: (value: T) => boolean = () => false): void {
-  // A commit that landed between the read and the lock sends the read round again, outside the lock (a busy database
-  // moves the revision often); only the last round reads inside the transaction.
-  for (let round = 1; ; round++) {
+export function commitObserved<T>(store: Store, read: () => T | null, write: (value: T) => void, unchanged: (value: T) => boolean = () => false): boolean {
+  for (let round = 0; round < OBSERVE_ROUNDS; round++) {
     const revision = store.serviceCursor(WORKSPACE_REVISION_KEY);
     const seen = read();
-    if (seen === null || unchanged(seen)) return;
-    const last = round >= OBSERVE_ROUNDS;
-    const written = store.transact(() => {
-      if (store.serviceCursor(WORKSPACE_REVISION_KEY) === revision) { write(seen); return true; }
-      if (!last) return false;
-      const current = read();
-      if (current !== null) write(current);
-      return true;
-    });
-    if (written) return;
+    if (seen === null || unchanged(seen)) return true;
+    if (writeObserved(store, revision, seen, write)) return true;
   }
+  return false;
 }
-/** How many times commitObserved reads a root outside the write lock before it reads it inside. */
-const OBSERVE_ROUNDS = 3;
+
+/** The write half of commitObserved for a root read elsewhere (a read worker) at `revision`: written, or false when a
+ * meaningful commit landed since (nothing is written; the caller reads it again). */
+export function writeObserved<T>(store: Store, revision: number, seen: T, write: (value: T) => void): boolean {
+  return store.transact(() => {
+    if (store.serviceCursor(WORKSPACE_REVISION_KEY) !== revision) return false;
+    write(seen);
+    return true;
+  });
+}
+/** How many times commitObserved reads a root before leaving it for the next pass. */
+export const OBSERVE_ROUNDS = 3;
 
 /** Moves a sweep's page cursor, in a write transaction of its own and only when it changes. */
 export function moveSweepCursor(store: Store, key: string, value: number, now: Date): void {

@@ -7,7 +7,7 @@
  * live state folder. A scenario is console=<0150|fixed>,worker=<sync|async|thread|thread-async|ipc>[,tune=normal].
  */
 import { spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,15 +34,24 @@ for (const scenario of scenarios) {
   mkdirSync(join(dir, "evidence"), { recursive: true });
   copyFileSync(join(snapshot, "orders.db"), join(dir, "orders.db"));
   symlinkSync(join(snapshot, "repos.json"), join(dir, "repos.json"));
-  const envs = { LAB_RUN_MS: String(runMs), LAB_CONSOLE: options.console ?? "0150", LAB_WORKER: options.worker ?? "sync", ...(options.tune ? { LAB_TUNE: options.tune } : {}), ...(options.phases ? { LAB_PHASES: "1" } : {}), LAB_T0: String(Date.now()) };
+  // A realistic snapshot (fixture.ts): its evidence and checkouts are shared read-mostly between runs; git's views and
+  // locks go to a home of the run's own, never the person's.
+  const realistic = existsSync(join(snapshot, "fixture", "worktrees"));
+  if (realistic) { rmSync(join(dir, "evidence"), { recursive: true, force: true }); symlinkSync(join(snapshot, "evidence"), join(dir, "evidence")); }
+  mkdirSync(join(dir, "home"), { recursive: true });
+  const envs = { LAB_RUN_MS: String(runMs), LAB_CONSOLE: options.console ?? "0150", LAB_WORKER: options.worker ?? "sync", ...(options.tune ? { LAB_TUNE: options.tune } : {}), ...(options.phases ? { LAB_PHASES: "1" } : {}), LAB_T0: String(Date.now()), HOME: join(dir, "home"),
+    ...(realistic ? { LAB_FIXTURE_POOL: join(snapshot, "fixture", "worktrees") } : {}) };
   const db = join(dir, "orders.db");
-  const [consoleEvents, workerEvents] = await Promise.all([runRole("console", db, envs), runRole("worker", db, envs)]);
+  const [consoleEvents, workerEvents, sweepEvents] = await Promise.all([runRole("console", db, envs), runRole("worker", db, envs), realistic ? runRole("sweep", db, envs) : Promise.resolve([])]);
+  const holders = consoleEvents.filter(e => typeof e.by === "string").map(e => `${Math.round(e.hold as number)}ms ${String(e.by).slice(0, 300)}`);
   const holdList = consoleEvents.filter(e => typeof e.hold === "number").map(e => e.hold as number).sort((a, b) => a - b);
   const passes = consoleEvents.filter(e => typeof e.pass === "number").map(e => e.pass as number);
   const result = workerEvents.find(e => e.result === true) ?? { error: "no worker result" };
   const row = { scenario, ...result, consoleHoldMaxMs: Math.round(holdList.at(-1) ?? 0), consoleHoldP99Ms: Math.round(holdList[Math.floor(holdList.length * 0.99)] ?? 0),
     consoleHeldMs: Math.round(holdList.reduce((a, b) => a + b, 0)), consolePasses: passes.length, consoleErrors: consoleEvents.filter(e => e.error !== undefined).length, consoleError: String(consoleEvents.find(e => e.error !== undefined)?.error ?? "").slice(0, 120),
-    consoleLag: consoleEvents.find(e => e.consoleLag !== undefined)?.consoleLag ?? null };
+    consoleLag: consoleEvents.find(e => e.consoleLag !== undefined)?.consoleLag ?? null,
+    plans: consoleEvents.filter(e => typeof e.plan === "number").map(e => Math.round(e.plan as number)),
+    sweep: sweepEvents.find(e => e.sweep === true) ?? null, consoleHoldsOver100ms: holders.length, consoleTopHolders: holders.slice(0, 5) };
   rows.push(row);
   console.log(JSON.stringify(row));
   rmSync(dir, { recursive: true, force: true });

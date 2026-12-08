@@ -267,7 +267,17 @@ export async function executeSweep(store: Store, deps: SweepDeps, now: () => Dat
   // Learning rows past their retention (docs/plans/learning-loops.md): the only DELETE on them. A lesson note's tallies
   // are written with each check and never pruned, so what they say doesn't change here.
   await part("check history", async () => {
-    const count = store.transact(() => pruneCheckResults(store, now()) + pruneObservations(store, now()) + pruneCiObservations(store, now()));
+    // A batch of PRUNE_BATCH rows per transaction, never the whole backlog in one (each transaction holds every other
+    // process's writes behind it, and this child runs under the background I/O policy).
+    let count = 0;
+    for (const prune of [pruneCheckResults, pruneObservations, pruneCiObservations]) {
+      for (;;) {
+        const removed = store.transact(() => prune(store, now(), PRUNE_BATCH));
+        count += removed;
+        if (removed === 0) break;
+        await nextTurn();
+      }
+    }
     return { count, bytes: 0, failed: 0, items: [] };
   });
 
@@ -357,3 +367,6 @@ export function sweepDetails(parts: readonly SweepPart[]): string[] {
   }
   return lines;
 }
+
+/** Rows one check-history pruning transaction removes at most. */
+const PRUNE_BATCH = 500;
