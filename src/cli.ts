@@ -1863,12 +1863,11 @@ async function runRemoteTuiCommand(argv: readonly string[], write: Write, connec
 /** The process entry the bin calls: the SQLite notice hushed, the exit code set. */
 export async function runCliProcess(argv: readonly string[]): Promise<void> {
   hushExperimentalSqlite();
-  process.exitCode = await main(argv);
+  // The Node SQLite floor at the door, before anything opens the database (node-floor-entry.ts).
+  const floor = await (await import("./node-floor-entry.js")).nodeFloorEntry(argv);
+  process.exitCode = floor ?? await main(argv);
 }
 
 if (isDirectInvocation(import.meta.url, process.argv[1])) {
-  hushExperimentalSqlite();
-  main(process.argv.slice(2)).then(code => {
-    process.exitCode = code;
-  });
+  void runCliProcess(process.argv.slice(2));
 }

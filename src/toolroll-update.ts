@@ -42,6 +42,7 @@ import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, re
 import { installLaunchdService, launchdPlist, stopLaunchdService, writeFileDurably, type SupervisorRunner } from "./daemon.js";
 import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitCommand, unitFlag } from "./laptop-service.js";
 import { isPatchedNodeSqlite, nodeFloorWords, patchedNodesNearby, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
+import { readServiceNode } from "./node-floor-entry.js";
 import { processGone, readRunnerProcessRecord, realProcessProbe, recordStandsFor, RUNNER_PROCESS_DIR, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
 import type { Runner } from "./runner.js";
 import { NAME, withoutLeadTokenEnv } from "./names.js";
@@ -373,9 +374,10 @@ const HISTORY_RULES: Record<string, HistoryRule> = {
 };
 /** The engine's derived tables (engine-schema.ts, engine-triggers-schema.ts): a projection, a change feed and their
  * cursors, rebuilt from the saved tables whenever the engine starts, and written by the triggers any write to a saved
- * table fires. They are never saved history, so a rehearsal that changes them changes nothing a person kept. */
+ * table fires. Their rows are never saved history, so a rehearsal may change them; their shape is checked all the same
+ * (still there, every column kept), since the triggers on saved tables write into them. */
 const DERIVED_TABLES: ReadonlySet<string> = new Set(["engine_dirty", "task_dispatch_state", "engine_event", "housekeeping_cursor"]);
-export type TableDigest = { name: string; columns: string[]; rowid: boolean; count: number; last: number; hash?: string };
+export type TableDigest = { name: string; columns: string[]; rowid: boolean; count: number; last: number; hash?: string; derived?: true };
 const tableColumns = (db: DatabaseSync, name: string) => db.prepare("PRAGMA table_info(" + quote(name) + ")").all().map(r => String(r["name"]));
 const plainValue = (_: string, v: unknown) => v instanceof Uint8Array ? Buffer.from(v).toString("hex") : typeof v === "bigint" ? String(v) : v;
 /** Rows streamed into a sha256, never held together: through a rowid in rowid order, or a WITHOUT ROWID table whole. */
@@ -391,9 +393,9 @@ function rowsHash(db: DatabaseSync, name: string, columns: string[], through?: n
  * Bounded: only the ledger and small tables are read row by row. */
 export function historySnapshot(db: DatabaseSync): TableDigest[] {
   return db.prepare("SELECT name, wr FROM pragma_table_list WHERE schema='main' AND type IN ('table','shadow') AND name NOT LIKE 'sqlite_%' AND name <> 'schema_version' ORDER BY name").all()
-    .filter(row => !DERIVED_TABLES.has(String(row["name"])))
     .map(row => {
       const name = String(row["name"]), rowid = row["wr"] === 0, columns = tableColumns(db, name), rule = HISTORY_RULES[name];
+      if (DERIVED_TABLES.has(name)) return { name, columns, rowid, count: 0, last: 0, derived: true as const };
       if (!rowid) return { name, columns, rowid, last: 0, ...rowsHash(db, name, columns) };
       const r = db.prepare("SELECT count(*) AS n, coalesce(max(rowid),0) AS last FROM " + quote(name)).get()!;
       const t: TableDigest = { name, columns, rowid, count: Number(r["n"]), last: Number(r["last"]) };
@@ -425,6 +427,7 @@ export function changedHistory(db: DatabaseSync, before: TableDigest[]): string[
     const rule = HISTORY_RULES[t.name], present = new Set(tableColumns(db, t.name));
     const allowedDroppedCols = ALLOWED_RETIRED_DROPS.columns[t.name];
     if (t.columns.some(c => !present.has(c) && !allowedDroppedCols?.has(c))) return true;
+    if (t.derived === true) return false;
     const columns = t.columns.filter(c => present.has(c));
     if (!t.rowid) { const after = rowsHash(db, t.name, columns); return after.count !== t.count || after.hash !== t.hash; }
     if (rule?.appendOnly) { const after = rowsHash(db, t.name, columns, t.last); return after.count !== t.count || after.hash !== t.hash; }
@@ -650,11 +653,12 @@ export function pointUnitAt(text: string, from: string, to: string): string {
   return text.replace(new RegExp(runtimes.map(one => one.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), () => to);
 }
 
-/** The Node a service definition runs (the first argument of its command), or null when it names none: a desktop
- * app's own runtime, or a definition whose first argument isn't a node executable. */
+/** The Node a service definition runs (the first argument of its command, which runs the script after it), or null
+ * when it names none: a desktop app's own runtime, or a command whose first argument runs no script. */
 export function unitNode(text: string): string | null {
-  const first = unitCommand(text, text.includes("<plist") || text.includes("ProgramArguments") ? "darwin" : "linux")[0];
-  return first !== undefined && isAbsolute(first) && /^node(?:js)?(?:\.exe)?$/.test(basename(first)) ? first : null;
+  const [first, script] = unitCommand(text, text.includes("<plist") || text.includes("ProgramArguments") ? "darwin" : "linux");
+  // By shape, not by name: the interpreter is what runs a script (a Node installed as `node24` is still the Node).
+  return first !== undefined && isAbsolute(first) && script !== undefined && /\.(?:c|m)?js$/.test(script) ? first : null;
 }
 
 const xmlText = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
@@ -702,6 +706,14 @@ function nodeFloorPreflight(j: RuntimeUpdateJournal, system: UpdateSystem): void
     const runtime = read(node);
     if ("problem" in runtime) throw new Refusal(`The background service's Node can't be checked: ${runtime.problem}. Run toolroll update --node <path to a patched node> --yes. Nothing was changed.`);
     if (isPatchedNodeSqlite(runtime.sqlite)) continue;
+    // This release already ran itself again under a patched Node here (node-floor-entry.ts): the update moves the
+    // service and its watches onto that one in the same switch, as `--node` would.
+    const recorded = j.node === undefined ? readServiceNode(j.stateDir, read) : null;
+    if (recorded !== null && recorded.arch === runtime.arch) {
+      j.node = recorded.path;
+      save(j, null, `Moving the service onto ${recorded.path} (Node ${recorded.version}), the patched Node Toolroll already runs on here.`, system.now());
+      return;
+    }
     const found = (system.nearbyNodes ?? (arch => patchedNodesNearby(homedir(), arch)))(runtime.arch);
     throw new Refusal(`Toolroll ${j.to.version} can't run on this Node. ${nodeFloorWords("The background service", runtime, found, path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
   }

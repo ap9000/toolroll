@@ -144,12 +144,14 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   // The Node the service runs now, and the one it will run (`--node`), checked before anything is previewed or staged:
   // a release with the engine refuses a Node whose SQLite has the WAL-reset bug (engine-sqlite-floor.ts).
   const readNode = deps.system?.nodeRuntime ?? readNodeRuntime;
+  // The service, or on a watch-only install its watch daemons: the Node the first one that names one runs.
+  const units = [serviceUnit, ...system().watchUnits(current)].filter((one): one is string => one !== null);
   let serviceNode: string | null = null;
-  try { serviceNode = serviceUnit === null ? null : unitNode(readFileSync(serviceUnit, "utf8")); } catch { serviceNode = null; }
+  for (const unit of units) { try { serviceNode = unitNode(readFileSync(unit, "utf8")); } catch { serviceNode = null; } if (serviceNode !== null) break; }
   const nodeAsked = value("node");
   if (has("node")) {
     if (nodeAsked === undefined || nodeAsked.startsWith("--")) { write("--node takes the path to a node executable."); return 2; }
-    if (serviceUnit === null) { write("No background service runs Toolroll here, so there is no service Node to change. The toolroll command runs on the node first on your PATH. Nothing was changed."); return 1; }
+    if (units.length === 0) { write("No background service or watch runs Toolroll here, so there is no service Node to change. The toolroll command runs on the node first on your PATH. Nothing was changed."); return 1; }
     const asked = readNode(nodeAsked);
     if ("problem" in asked) { write(`--node: ${asked.problem}. Nothing was changed.`); return 1; }
     const now = serviceNode === null ? null : readNode(serviceNode);
