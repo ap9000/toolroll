@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import type { FenceGrants } from "./agent-fence.js";
 import { startEgressProxy, proxyEnv, type EgressProxy, type LoopbackMode, type RunNetworkRecord } from "./egress.js";
 import {
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   run as runPlain, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runStreamJsonl,
   terminateOwnedProcesses, type ExecResult, type RunOptions,
 } from "./exec.js";
@@ -960,6 +961,9 @@ function waitForStartGate(): Promise<boolean> {
   });
 }
 
+/** Fallback wall-clock limit for `transport: "plain"` when a run-host spec omits both timeoutMs and idleTimeoutMs. */
+const DEFAULT_RUN_HOST_PLAIN_TIMEOUT_MS = 30 * 60_000;
+
 function selectTransport(transport: RunHostTransport): (file: string, args: readonly string[], options?: RunOptions) => Promise<ExecResult> {
   switch (transport) {
     case "claude-stream-jsonl": return runClaudeStreamJsonl;
@@ -1147,6 +1151,7 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
     }
 
     const transportFn = selectTransport(spec.transport);
+    const missingClocks = spec.timeoutMs === undefined && spec.idleTimeoutMs === undefined;
     const runOpts: RunOptions = {
       ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }),
       env: childEnv,
@@ -1154,8 +1159,8 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
       ...(spec.envAllowlist === undefined ? {} : { envAllowlist: spec.envAllowlist }),
       ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
       ...(liveInput === null ? {} : { liveInput }),
-      ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
-      ...(spec.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: spec.idleTimeoutMs }),
+      ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : missingClocks && spec.transport === "plain" ? { timeoutMs: DEFAULT_RUN_HOST_PLAIN_TIMEOUT_MS } : {}),
+      ...(spec.idleTimeoutMs !== undefined ? { idleTimeoutMs: spec.idleTimeoutMs } : missingClocks && spec.transport !== "plain" ? { idleTimeoutMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS } : {}),
       ...(spec.maxBuffer === undefined ? {} : { maxBuffer: spec.maxBuffer }),
       processGroup: spec.processGroup ?? true,
       owner: spec.owner,

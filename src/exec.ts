@@ -696,6 +696,8 @@ function reapRejectedSpawn(child: ReturnType<typeof spawn> | undefined, group: b
 export const OVERFLOW_CODE = 125;
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
+/** Default no-progress watchdog for streaming agent transports when a caller supplies neither timeoutMs nor idleTimeoutMs. */
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 20 * 60_000;
 export const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024;
 
 /**
@@ -712,8 +714,10 @@ function streamWatchdog(
    * stdin), so the same limit runs again for the process to exit before it is killed. */
   onIdle?: () => boolean,
 ): { touch: () => void; stop: () => void } {
-  const hardMs = options.timeoutMs ?? (options.idleTimeoutMs === undefined ? DEFAULT_TIMEOUT_MS : undefined);
-  const idleMs = options.idleTimeoutMs;
+  // Streaming transports run long-lived agents, never short shell commands: when neither clock is supplied, arm an
+  // activity-based idle watchdog rather than falling back to DEFAULT_TIMEOUT_MS (15 s hard wall-clock kill).
+  const hardMs = options.timeoutMs;
+  const idleMs = options.idleTimeoutMs ?? (options.timeoutMs === undefined ? DEFAULT_STREAM_IDLE_TIMEOUT_MS : undefined);
   let fired = false;
   let hardTimer: ReturnType<typeof setTimeout> | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;

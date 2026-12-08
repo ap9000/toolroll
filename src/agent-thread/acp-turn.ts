@@ -16,7 +16,7 @@ import { ACP_AGENTS } from "../acp-agents.js";
 import { verifyLaunch } from "../acp-attest.js";
 import { acpParse } from "../acp-client.js";
 import { proxyEnv, startEgressProxy, type EgressProxy } from "../egress.js";
-import { runAcpSession, type AcpControl, type ExecResult } from "../exec.js";
+import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, runAcpSession, type AcpControl, type ExecResult } from "../exec.js";
 import { startToolSecrets, type ToolLaunchArgs } from "../project-tools.js";
 import { openStoreNoMigrate, openStoreReadOnly } from "../store.js";
 import { acpTurnSpecFrom, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
@@ -27,6 +27,8 @@ import type { DirectChatProvider } from "./providers.js";
 
 /** How long a stopped agent has to answer its cancel and leave before it is killed (the host's own grace is longer). */
 const STOP_GRACE_MS = 2_500;
+/** Idle watchdog for interactive Direct Chat ACP turns: no wall-clock cap; resets on any output from the agent. */
+export const ACP_TURN_IDLE_TIMEOUT_MS = DEFAULT_STREAM_IDLE_TIMEOUT_MS;
 
 type Line = Record<string, unknown>;
 const TOOL_NAMES: Readonly<Record<string, string>> = { read: "Read", edit: "Edit", delete: "Delete", move: "Move", search: "Search", execute: "Run", think: "Think", fetch: "Fetch", switch_mode: "Mode" };
@@ -79,9 +81,20 @@ function reportedUsage(raw: string | null): Line | null {
 }
 
 /** How a turn that didn't end with `end_turn` ended, in plain words. */
-export function acpTurnFailure(spec: Pick<AcpTurnSpec, "provider" | "model">, result: Pick<ExecResult, "code" | "stderr" | "notFound">, stdout: string): string {
+export function acpTurnFailure(
+  spec: Pick<AcpTurnSpec, "provider" | "model">,
+  result: Pick<ExecResult, "code" | "stderr" | "notFound" | "timedOut">,
+  stdout: string,
+  idleTimeoutMs = ACP_TURN_IDLE_TIMEOUT_MS,
+): string {
   const agent = ACP_AGENTS[spec.provider], env = acpParse(stdout), why = env.diagnostic ?? "";
   if (result.notFound) return `${agent.name} isn't where it was checked any more. Check it again: run \`toolroll agents check ${spec.provider} --model ${spec.model}\`.`;
+  if (result.timedOut) {
+    const minutes = Math.round(idleTimeoutMs / 60_000);
+    const seconds = Math.max(1, Math.round(idleTimeoutMs / 1_000));
+    const window = idleTimeoutMs >= 60_000 ? `${minutes} minute${minutes === 1 ? "" : "s"}` : `${seconds} second${seconds === 1 ? "" : "s"}`;
+    return `${agent.name} made no progress for ${window} and was stopped. Send your message again to retry.`;
+  }
   const ended: Readonly<Record<string, string>> = {
     "auth-required": `${agent.name} wants you to sign in: run \`${agent.signIn}\`, then send your message again.`,
     identity: `${agent.name} isn't the one that was checked (${why}). Check it again: run \`toolroll agents check ${spec.provider} --model ${spec.model}\`.`,
@@ -126,7 +139,12 @@ export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFil
 }
 
 /** The turn itself: from the spec to the log's last line. Returns the process's exit code. */
-export async function runAcpTurn(specPath: string, out: (line: Line) => void = line => { writeSync(1, `${JSON.stringify({ acpTurn: 1, ...line })}\n`); }): Promise<number> {
+export async function runAcpTurn(
+  specPath: string,
+  out: (line: Line) => void = line => { writeSync(1, `${JSON.stringify({ acpTurn: 1, ...line })}\n`); },
+  options: { idleTimeoutMs?: number } = {},
+): Promise<number> {
+  const idleTimeoutMs = options.idleTimeoutMs ?? ACP_TURN_IDLE_TIMEOUT_MS;
   let spec: AcpTurnSpec | null = null;
   try { spec = acpTurnSpecFrom(JSON.parse(readFileSync(specPath, "utf8")) as unknown); } catch { spec = null; }
   // Read once: the spec carries the prompt, and nothing reads it again.
@@ -154,7 +172,14 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
   const stateRoot = turn.stateRoot;
   let proxy: EgressProxy | null = null, stopping = false, control: AcpControl | null = null, tools: ToolLaunchArgs | null = null;
   const ownedPath = `${specPath.replace(/\.acp\.json$/, "")}.owned.json`;
+  const onStop = () => {
+    if (stopping) return;
+    stopping = true;
+    control?.stop(STOP_GRACE_MS);
+  };
   const end = async (line: Line | null, code: number): Promise<number> => {
+    process.removeListener("SIGTERM", onStop);
+    process.removeListener("SIGINT", onStop);
     // Its tools first: the broker closes and the turn's own sign-ins are revoked before anything else goes.
     try { tools?.cleanup(); } catch {}
     try { await proxy?.close(); } catch {}
@@ -163,11 +188,6 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
     try { rmSync(ownedPath, { force: true }); } catch {}
     if (line !== null) out(line);
     return code;
-  };
-  const onStop = () => {
-    if (stopping) return;
-    stopping = true;
-    control?.stop(STOP_GRACE_MS);
   };
   process.on("SIGTERM", onStop);
   process.on("SIGINT", onStop);
@@ -198,6 +218,7 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
   if (!verified.ok) return end({ kind: "failed", message: `${agent.name} changed since it was checked, so nothing was started. Check it again: run \`toolroll agents check ${turn.provider} --model ${turn.model}\`.` }, 1);
   const result = await runAcpSession(turn.launch.file, [...turn.launch.prefix, ...turn.argv], {
     cwd: turn.cwd,
+    idleTimeoutMs,
     // Exactly the turn's environment: nothing of this process's own, and its proxy in every spelling.
     envAllowlist: [], env: { ...turn.env, ...proxyEnv(proxy, turn.network.loopback) },
     fence: turn.fence.fence, fenceGrants, confinement: "required", processGroup: true,
@@ -228,7 +249,7 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
   if (stopping) return end(null, 0);
   const envelope = acpParse(result.stdout), usage = reportedUsage(envelope.reportedUsage);
   if (usage !== null) out(usage);
-  return envelope.promptConsumed && result.code === 0 ? end({ kind: "done" }, 0) : end({ kind: "failed", message: acpTurnFailure(turn, result, result.stdout) }, 1);
+  return envelope.promptConsumed && result.code === 0 ? end({ kind: "done" }, 0) : end({ kind: "failed", message: acpTurnFailure(turn, result, result.stdout, idleTimeoutMs) }, 1);
 }
 
 /** The command: `toolroll internal acp-turn --spec <file>`. */

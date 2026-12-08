@@ -20,6 +20,7 @@ import { addApprover } from "../scope.js";
 import { directChatTools, openStore, type Store } from "../store.js";
 import { cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import { DirectChatHost, type DirectChatTurnRow } from "./direct-host.js";
+import { runAcpTurn } from "./acp-turn.js";
 import { directChatAcpFence, withChatTools } from "./fence.js";
 
 const T0 = new Date();
@@ -110,6 +111,54 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
       expect(leftovers(w.stateRoot, made.thread.id)).toEqual([]);
     } finally { host.close(); w.store.close(); }
   }, 180_000);
+
+  test("an ACP turn running past 15 s completes (no hidden DEFAULT_TIMEOUT_MS kill)", async () => {
+    const w = world(), host = w.host();
+    try {
+      const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "4".repeat(32), repo: w.repo, provider: "opencode", modelId: "fake/model", prompt: "delay 16000" });
+      if (!made.ok) throw new Error(made.error);
+      const turn = await settled(host, made.thread.id, 60_000);
+      expect(turn.status, said(turn)).toBe("completed");
+      expect(turn.assistantText).toBe("Finished after delay.");
+      expect(leftovers(w.stateRoot, made.thread.id)).toEqual([]);
+    } finally { host.close(); w.store.close(); }
+  }, 120_000);
+
+  test("an ACP turn resets its idle watchdog on activity and fails plainly when silent", async () => {
+    const w = world();
+    let capturedSpec = "";
+    const host = new DirectChatHost(w.store, {
+      stateRoot: w.stateRoot,
+      spawnTurn: input => {
+        capturedSpec = input.args[input.args.indexOf("--spec") + 1]!;
+        // Hand custody to runAcpTurn itself (pid null until runAcpTurn starts).
+        return { pid: process.pid, pgid: process.pid, startIdentity: "test" };
+      },
+    });
+    try {
+      // 1. Active agent pulsing past a short idle limit completes (no wall-clock cap).
+      const active = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "5".repeat(32), repo: w.repo, provider: "opencode", modelId: "fake/model", prompt: "pulse 5 350" });
+      if (!active.ok) throw new Error(active.error);
+      const activeLines: Record<string, unknown>[] = [];
+      expect(await runAcpTurn(capturedSpec, line => activeLines.push(line), { idleTimeoutMs: 1_000 })).toBe(0);
+      expect(activeLines.at(-1)).toEqual({ kind: "done" });
+      expect(activeLines.filter(l => l["kind"] === "text").map(l => l["delta"]).join("")).toBe("Step 1 Step 2 Step 3 Step 4 Step 5");
+      expect(leftovers(w.stateRoot, active.thread.id)).toEqual([]);
+
+      // 2. Silent agent exceeds the idle limit and surfaces a plain timeout message.
+      w.store.handle.prepare("UPDATE direct_chat_turn SET status = 'completed', finished_at = ? WHERE id = ?").run(T0.toISOString(), active.turn.id);
+      w.store.handle.prepare("UPDATE direct_chat_custody SET settled_at = ? WHERE turn_id = ?").run(T0.toISOString(), active.turn.id);
+      const silent = await host.sendMessage({ owner: "alex", threadId: active.thread.id, requestId: "6".repeat(32), prompt: "stall silently" });
+      if (!silent.ok) throw new Error(silent.error);
+      const silentLines: Record<string, unknown>[] = [];
+      expect(await runAcpTurn(capturedSpec, line => silentLines.push(line), { idleTimeoutMs: 1_000 })).toBe(1);
+      expect(silentLines.at(-1)).toEqual({
+        kind: "failed",
+        message: "OpenCode made no progress for 1 second and was stopped. Send your message again to retry.",
+      });
+      expect(leftovers(w.stateRoot, active.thread.id)).toEqual([]);
+    } finally { host.close(); w.store.close(); }
+  }, 120_000);
 
   test("a stop cancels the turn and ends the command its agent started", async () => {
     const w = world(), host = w.host();
