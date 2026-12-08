@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test } from "vitest";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -144,5 +144,34 @@ describe("update-safe migrations", () => {
     await expect(
       verifiedDatabaseBackup(file, join(dir, "older.backup.db"), GATE, undefined, undefined, updateSafeSchema),
     ).rejects.toThrow(/older than v190 \(Toolroll 0\.9\.131\): update through v0\.9\.131 first/);
+  });
+
+  test("v207 imports legacy project-concurrency.json only for existing projects without inserting rows or changing saved history", async () => {
+    const { v206Schema } = await import("../test/schema-history.js");
+    const dir = scratch();
+    const file = join(dir, "orders.db");
+    const raw = new DatabaseSync(file);
+    raw.exec(v206Schema());
+    raw.exec("INSERT INTO schema_version (version) VALUES (206)");
+    raw.exec("INSERT INTO direct_chat_pi_import (outcome, file_sha256, threads, at) VALUES ('created', NULL, 0, '2026-11-20T00:00:00.000Z')");
+    raw.exec("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, '00000000-0000-4000-8000-000000000206', '00000000000000000000000000000207', '2026-11-20T00:00:00.000Z')");
+    raw.exec("INSERT INTO project (path, name, added_at, last_opened_at) VALUES ('/existing', 'existing', '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z')");
+    const beforeHistory = historySnapshot(raw);
+    raw.close();
+
+    writeFileSync(join(dir, "project-concurrency.json"), JSON.stringify({
+      version: 1,
+      projects: { "/existing": 4, "/absent-legacy-project": 5, "/bad": 999 },
+    }));
+
+    const migrated = openStore(file);
+    try {
+      expect(changedHistory(migrated.handle as unknown as DatabaseSync, beforeHistory)).toEqual([]);
+      expect(migrated.projectConcurrency("/existing")).toBe(4);
+      expect(migrated.handle.prepare("SELECT COUNT(*) AS n FROM project WHERE path = ?").get("/absent-legacy-project")).toEqual({ n: 0 });
+      expect(migrated.handle.prepare("SELECT COUNT(*) AS n FROM project").get()).toEqual({ n: 1 });
+    } finally {
+      migrated.close();
+    }
   });
 });

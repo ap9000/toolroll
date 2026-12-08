@@ -54,12 +54,16 @@ describe("project concurrency settings", () => {
       raw.exec(v206Schema());
       expect(schemaShape(raw as never)).toBe(V206_SHAPE_SHA256);
       raw.exec("INSERT INTO schema_version (version) VALUES (206)");
+      raw.exec("INSERT INTO direct_chat_pi_import (outcome, file_sha256, threads, at) VALUES ('created', NULL, 0, '2026-11-20T00:00:00.000Z')");
       raw.exec("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, '00000000-0000-4000-8000-000000000206', '00000000000000000000000000000207', '2026-11-20T00:00:00.000Z')");
+      raw.exec("INSERT INTO project (path, name, added_at, last_opened_at) VALUES ('/migrated', 'migrated', '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z')");
       raw.close();
-      await writeFile(join(dir, "project-concurrency.json"), JSON.stringify({ version: 1, projects: { "/migrated": 4, "/bad": 999 } }));
+      await writeFile(join(dir, "project-concurrency.json"), JSON.stringify({ version: 1, projects: { "/migrated": 4, "/absent": 5, "/bad": 999 } }));
       const migrated = openStore(legacyDb);
       try {
         expect(migrated.projectConcurrency("/migrated")).toBe(4);
+        expect(migrated.projectConcurrency("/absent")).toBe(PROJECT_CONCURRENCY_DEFAULT);
+        expect(migrated.handle.prepare("SELECT COUNT(*) AS n FROM project WHERE path = ?").get("/absent")).toEqual({ n: 0 });
         expect(migrated.projectConcurrency("/bad")).toBe(PROJECT_CONCURRENCY_DEFAULT);
       } finally {
         migrated.close();

@@ -9,7 +9,7 @@
  * once into `project.concurrency` (only when `concurrency IS NULL`, preserving any SQLite value).
  */
 import { lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Database } from "./store.js";
 
 export const V207_STEPS = Object.freeze(["project-concurrency"] as const);
@@ -62,14 +62,19 @@ function importLegacyProjectConcurrency(db: Database, file: string): void {
     return;
   }
   if (entries.length === 0) return;
-  const now = new Date().toISOString();
-  const upsert = db.prepare(
-    "INSERT INTO project (path, name, added_at, last_opened_at, concurrency) VALUES (?, ?, ?, ?, ?) "
-    + "ON CONFLICT(path) DO UPDATE SET concurrency = COALESCE(project.concurrency, excluded.concurrency)",
+  // Only update already-recorded project rows so v207 never fabricates saved project history
+  // (toolroll-update.ts changedHistory requires project row count and max(rowid) to stay intact).
+  const update = db.prepare(
+    "UPDATE project SET concurrency = ? WHERE path = ? AND concurrency IS NULL",
   );
   for (const [repo, n] of entries) {
-    const label = basename(repo.replace(/\/+$/, "")) || repo;
-    upsert.run(repo, label, now, now, n);
+    const res = update.run(n, repo);
+    if (Number(res.changes ?? 0) === 0) {
+      const trimmed = repo.replace(/\/+$/, "");
+      if (trimmed !== "" && trimmed !== repo) {
+        update.run(n, trimmed);
+      }
+    }
   }
 }
 
