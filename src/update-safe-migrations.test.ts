@@ -68,8 +68,8 @@ describe("update-safe migrations", () => {
     // v201 and v202 are claimed by other open branches; this build has no step for them.
     // v203 adds run.crash_recoveries for bounded detached run-host crash recovery.
     // v204 is claimed by other open branches; this build has no step for it.
-    // v205 adds engine tables (task_dispatch_state, engine_dirty, engine_event, housekeeping_cursor) and conditionally drops retired dead tables/columns/indexes.
-    // v206 cleans retired decision columns (preserving historical contestant exclusion) and installs engine_dirty coexistence triggers.
+    // v205 adds engine tables (task_dispatch_state, engine_dirty, engine_event, housekeeping_cursor), strictly additive.
+    // v206 installs engine_dirty coexistence triggers (with overflow marker), strictly additive.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
     expect(SCHEMA_VERSION).toBe(206);
     expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206]);

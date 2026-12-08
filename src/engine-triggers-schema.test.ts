@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test } from "vitest";
+import { ENGINE_DIRTY_OVERFLOW_KEY, ENGINE_DIRTY_SPAN_CAP } from "./engine-triggers-schema.js";
 import { openStore, readSchemaVersion, SCHEMA_VERSION } from "./store.js";
 import { BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
 import { v205Schema, V205_SHAPE_SHA256 } from "../test/schema-history.js";
@@ -371,7 +372,7 @@ describe("Slice 1: schema v206 triggers & decision cleanup", () => {
     }
   });
 
-  test("v205 -> v206 backfills historical contestant decisions to superseded_reason='contestant' so attachAnswers excludes them", () => {
+  test("v205 -> v206 is strictly additive on decision and attachAnswers still excludes historical contestant decisions", () => {
     const dir = scratch("tr-v206-contestant-");
     const file = join(dir, "orders.db");
     const now = "2026-12-07T00:00:00.000Z";
@@ -411,22 +412,41 @@ describe("Slice 1: schema v206 triggers & decision cleanup", () => {
     try {
       expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
       expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
-      // Dead columns dropped
+      // Decision columns stay intact for 0.9.151 rehearsal compatibility.
       const cols = (store.handle.prepare("PRAGMA table_info('decision')").all() as { name: unknown }[]).map(r => String(r.name));
-      for (const dead of ["contestant", "closed_reason", "session_turn", "delivered_turn"]) {
-        expect(cols).not.toContain(dead);
+      for (const kept of ["contestant", "closed_reason", "session_turn", "delivered_turn"]) {
+        expect(cols).toContain(kept);
       }
-
-      const all = store.decisionsForTask(refId);
-      expect(all.length).toBe(2);
-      const raced = all.find(d => d.question === "Raced agent question");
-      const ordinary = all.find(d => d.question === "Ordinary question");
-      expect(raced?.supersededReason).toBe("contestant");
-      expect(ordinary?.supersededReason).toBeNull();
-
-      // attachAnswers MUST exclude the historical contestant decision and deliver only the ordinary one!
+      // attachAnswers MUST still exclude the historical contestant decision and deliver only the ordinary one.
       const attached = store.attachAnswers(nextRunId, refId);
       expect(attached.map(d => d.question)).toEqual(["Ordinary question"]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("dirty-queue cap overflow never silently discards invalidations: marks housekeeping_cursor for full rebuild", () => {
+    const dir = scratch("tr-v206-overflow-");
+    const store = openStore(join(dir, "orders.db"));
+    const db = store.handle as unknown as DatabaseSync;
+    const now = "2026-12-07T00:00:00.000Z";
+    try {
+      db.exec("DELETE FROM engine_dirty; DELETE FROM housekeeping_cursor;");
+      // Seed engine_dirty at the exact span cap (MAX(seq) - MIN(seq) == ENGINE_DIRTY_SPAN_CAP).
+      db.prepare("INSERT INTO engine_dirty (seq, kind, key_id, created_at) VALUES (1, 'gate', 'runner', ?)").run(now);
+      db.prepare("INSERT INTO engine_dirty (seq, kind, key_id, created_at) VALUES (?, 'gate', 'runner', ?)").run(1 + ENGINE_DIRTY_SPAN_CAP, now);
+
+      // Mutate a gate table while at cap: engine_dirty must NOT grow, and overflow cursor MUST increment.
+      db.prepare("INSERT INTO project (path, name, added_at, last_opened_at) VALUES ('/cap-repo', 'Cap', ?, ?)").run(now, now);
+      expect(Number((db.prepare("SELECT COUNT(*) AS n FROM engine_dirty").get() as { n: number }).n)).toBe(2);
+      const ov1 = db.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(ENGINE_DIRTY_OVERFLOW_KEY) as { value: string } | undefined;
+      expect(ov1?.value).toBe("1");
+
+      // A second mutation increments the monotonic overflow counter so concurrent rebuilds cannot miss it.
+      db.prepare("UPDATE project SET fast_start = 1 WHERE path = '/cap-repo'").run();
+      const ov2 = db.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(ENGINE_DIRTY_OVERFLOW_KEY) as { value: string } | undefined;
+      expect(ov2?.value).toBe("2");
+      expect(Number((db.prepare("SELECT COUNT(*) AS n FROM engine_dirty").get() as { n: number }).n)).toBe(2);
     } finally {
       store.close();
     }

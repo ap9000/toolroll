@@ -121,13 +121,13 @@ describe("schema v206 baseline & v190..v206 live compatibility", () => {
       );
       expect(tables).not.toContain("eval_baseline_pin");
       expect(tables).not.toContain("eval_debt");
-      expect(tables).not.toContain("execution_slot");
       expect(tables).not.toContain("check_progress");
+      expect(tables).toContain("execution_slot");
       expect(tables).toContain("task_dispatch_state");
       expect(tables).toContain("engine_dirty");
       expect(tables).toContain("engine_event");
       expect(tables).toContain("housekeeping_cursor");
-      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(382);
+      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(383);
     } finally {
       db.close();
     }

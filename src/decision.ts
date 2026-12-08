@@ -44,15 +44,13 @@ export const LIMITS = {
 /** Bytes an operator's note may occupy — the UTF-8 backstop under LIMITS.note. */
 export const NOTE_BYTE_CAP = TEXT_LIMITS.noteBytes;
 
-/** Why a question closed without an answer (v119; v206 backfills retired contestant rows), in plain words. */
-export function closedQuestionReason(reason: "scope-changed" | "cancelled" | "contestant"): string {
-  if (reason === "scope-changed") return "The scope changed, so planning started again.";
-  if (reason === "contestant") return "This question belonged to a retired racing attempt.";
-  return "The task was cancelled.";
+/** Why a question closed without an answer (v119), in plain words. */
+export function closedQuestionReason(reason: "scope-changed" | "cancelled"): string {
+  return reason === "scope-changed" ? "The scope changed, so planning started again." : "The task was cancelled.";
 }
 
 /** The same, said once on one line wherever its answer would show. */
-export function closedQuestionWords(reason: "scope-changed" | "cancelled" | "contestant"): string {
+export function closedQuestionWords(reason: "scope-changed" | "cancelled"): string {
   return `Closed without an answer. ${closedQuestionReason(reason)}`;
 }
 

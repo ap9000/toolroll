@@ -52,8 +52,8 @@ describe("Slice 0: SQLite WAL-reset floor", () => {
   });
 });
 
-describe("Slice 0: schema v205 conditional cleanup & single-writer projection", () => {
-  test("clean v203 baseline (no eval_baseline_pin/eval_debt/check_progress) upgrades cleanly to v205", () => {
+describe("Slice 0: schema v205 additive engine tables & single-writer projection", () => {
+  test("clean v203 baseline upgrades additively to v206 without dropping existing tables or columns", () => {
     const dir = scratch("tr-v205-clean-");
     const file = join(dir, "orders.db");
     const raw = new DatabaseSync(file);
@@ -72,18 +72,17 @@ describe("Slice 0: schema v205 conditional cleanup & single-writer projection", 
       expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
       expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
       expect(store.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-      // deploy_in_flight and agent_board_open MUST remain present.
+      // Strictly additive so 0.9.151's update rehearsal accepts the migration.
       expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='deploy_in_flight'").get()).toBeDefined();
       expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='agent_board_open'").get()).toBeDefined();
-      // execution_slot and decision_attention are retired.
-      expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='execution_slot'").get()).toBeUndefined();
-      expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='decision_attention'").get()).toBeUndefined();
+      expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='execution_slot'").get()).toBeDefined();
+      expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='decision_attention'").get()).toBeDefined();
     } finally {
       store.close();
     }
   });
 
-  test("v203 DB carrying legacy orphan tables drops them conditionally without touching surviving rows", () => {
+  test("v203 DB carrying legacy orphan tables upgrades additively leaving saved tables untouched for 0.9.151 rehearsal", () => {
     const dir = scratch("tr-v205-legacy-");
     const file = join(dir, "orders.db");
     const raw = new DatabaseSync(file);
@@ -103,9 +102,10 @@ describe("Slice 0: schema v205 conditional cleanup & single-writer projection", 
 
     const store = openStore(file);
     try {
-      expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
-      for (const gone of ["check_progress", "eval_baseline_pin", "eval_debt", "execution_slot"]) {
-        expect(store.handle.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(gone)).toBeUndefined();
+      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
+      expect(store.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      for (const kept of ["check_progress", "eval_baseline_pin", "eval_debt", "execution_slot"]) {
+        expect(store.handle.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(kept)).toBeDefined();
       }
     } finally {
       store.close();

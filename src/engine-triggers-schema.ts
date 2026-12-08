@@ -1,71 +1,34 @@
 /**
- * v206 (Slice 1): Coexistence invalidation triggers (`engine_dirty_*`) and `decision` column cleanup.
+ * v206 (Slice 1): Coexistence invalidation triggers (`engine_dirty_*`), strictly additive.
  *
- * 1. Atomically rebuilds `decision` (preserving `v192`'s `phoneViaShapeProblem` untouched for v192..v205):
- *    - Widens `superseded_reason` CHECK to `IN ('scope-changed','cancelled','contestant')`.
- *    - Backfills `superseded_reason = COALESCE(superseded_reason, CASE WHEN contestant IS NOT NULL THEN 'contestant' ELSE NULL END)`
- *      so historical pre-v115 contestant answers remain permanently excluded by `attachAnswers`.
- *    - Drops dead columns `contestant`, `closed_reason`, `session_turn`, `delivered_turn`.
- *    - Recreates `work_open_decision`, `one_open_decision_per_run`, and the 3 `ledger_decision_*` triggers.
- * 2. Installs all 34 audited `engine_dirty_*` coexistence triggers covering every dispatch/gate source table
- *    so `toolroll-engine` maintains `task_dispatch_state` incrementally while TS still owns domain writes.
- *    Each trigger uses an O(1) B-tree span guard (`MAX(seq) - MIN(seq) < 50000`) so offline CLI usage
- *    cannot grow `engine_dirty` without bound.
+ * Installs all 34 audited `engine_dirty_*` coexistence triggers covering every dispatch/gate source table
+ * so `toolroll-engine` maintains `task_dispatch_state` incrementally while TS still owns domain writes.
  *
- * `deploy_in_flight` is intentionally preserved (actively written by deploy-browser/deploy-candidate).
+ * Bounded queue without silent drops: each trigger checks the O(1) B-tree span `MAX(seq) - MIN(seq) < 50000`.
+ * When the span reaches the cap (e.g. heavy offline CLI writes), the trigger stops appending to `engine_dirty`
+ * and atomically increments `housekeeping_cursor('engine-dirty:overflow')` so the engine runs a snapshot-consistent
+ * full rebuild (and never silently drops a task or gate invalidation).
+ *
+ * Strictly additive so 0.9.151's update rehearsal passes; deferred `decision` column cleanup is tracked in
+ * docs/plans/deferred-schema-cleanup.md.
  */
 import type { Database } from "./store.js";
 
 export const V206_STEPS = Object.freeze(["engine-triggers"] as const);
+export const ENGINE_DIRTY_SPAN_CAP = 50000;
+export const ENGINE_DIRTY_OVERFLOW_KEY = "engine-dirty:overflow";
 
 const NOW_ISO = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
-const CAP_GUARD = "COALESCE((SELECT MAX(seq) - MIN(seq) FROM engine_dirty), 0) < 50000";
-
-export const DECISION_V206_CREATE_SQL = `CREATE TABLE "decision" (
-  id             INTEGER PRIMARY KEY AUTOINCREMENT,
-  run            INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
-  urgency        TEXT NOT NULL CHECK (urgency IN ('blocking')),
-  state          TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','expired','answered')),
-  recap          TEXT NOT NULL,
-  question       TEXT NOT NULL,
-  options        TEXT NOT NULL,
-  recommendation TEXT NOT NULL,
-  assignee       TEXT,
-  -- Attention metadata only. A deadline is never a hold expiry: a blocking
-  -- decision that goes overdue becomes 'expired' and MORE visible, not a
-  -- task that quietly dispatches itself unanswered.
-  deadline       TEXT,
-  created_at     TEXT NOT NULL,
-  answered_at    TEXT,
-  answered_by    TEXT,
-  answered_via   TEXT CHECK (answered_via IN ('cli','web','telegram','slack','discord','teams','phone')),
-  choice         TEXT,
-  note           TEXT,
-  superseded_reason TEXT CHECK (superseded_reason IN ('scope-changed','cancelled','contestant'))
-)`;
-
-export const DECISION_V206_INDEXES_SQL = [
-  "CREATE INDEX work_open_decision ON decision (run, id DESC) WHERE state <> 'answered' AND answered_at IS NULL",
-  "CREATE UNIQUE INDEX one_open_decision_per_run ON decision (run) WHERE state IN ('open','expired')",
-] as const;
-
-export const DECISION_V206_TRIGGERS_SQL = [
-  `CREATE TRIGGER ledger_decision_opened AFTER INSERT ON decision BEGIN
-  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.created_at,'system',(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision opened',NEW.state,'work');
-END`,
-  `CREATE TRIGGER ledger_decision_answered AFTER UPDATE OF answered_at ON decision
-WHEN NEW.answered_at IS NOT NULL AND OLD.answered_at IS NULL AND NEW.superseded_reason IS NULL BEGIN
-  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.answered_at,COALESCE(NEW.answered_by,'system'),(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision answered',NEW.state,'work');
-END`,
-  `CREATE TRIGGER ledger_decision_closed AFTER UPDATE OF answered_at ON decision
-WHEN NEW.answered_at IS NOT NULL AND OLD.answered_at IS NULL AND NEW.superseded_reason IS NOT NULL BEGIN
-  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.answered_at,COALESCE(NEW.answered_by,'system'),(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision closed',NEW.superseded_reason,'work');
-END`,
-] as const;
+const UNDER_CAP = `COALESCE((SELECT MAX(seq) - MIN(seq) FROM engine_dirty), 0) < ${ENGINE_DIRTY_SPAN_CAP}`;
+const AT_OR_OVER_CAP = `COALESCE((SELECT MAX(seq) - MIN(seq) FROM engine_dirty), 0) >= ${ENGINE_DIRTY_SPAN_CAP}`;
 
 function dirtyInsert(kind: "task" | "task_id" | "blocker_task" | "gate", keyExpr: string, extraWhere?: string): string {
-  const cond = extraWhere === undefined ? CAP_GUARD : `(${extraWhere}) AND ${CAP_GUARD}`;
-  return `INSERT INTO engine_dirty(kind,key_id,created_at) SELECT '${kind}',${keyExpr},${NOW_ISO} WHERE ${cond};`;
+  const overCond = extraWhere === undefined ? AT_OR_OVER_CAP : `(${extraWhere}) AND ${AT_OR_OVER_CAP}`;
+  const underCond = extraWhere === undefined ? UNDER_CAP : `(${extraWhere}) AND ${UNDER_CAP}`;
+  return [
+    `INSERT INTO housekeeping_cursor(key,value,updated_at) SELECT '${ENGINE_DIRTY_OVERFLOW_KEY}','1',${NOW_ISO} WHERE ${overCond} ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(housekeeping_cursor.value AS INTEGER)+1 AS TEXT),updated_at=excluded.updated_at;`,
+    `INSERT INTO engine_dirty(kind,key_id,created_at) SELECT '${kind}',${keyExpr},${NOW_ISO} WHERE ${underCond};`,
+  ].join(" ");
 }
 
 function gateTriggers(table: string, gateKey: string, updateCols: readonly string[]): string[] {
@@ -234,53 +197,8 @@ export const V206_ENGINE_DIRTY_TRIGGERS: readonly string[] = [
   ...gateTriggers("project", "project", ["path", "fast_start"]),
 ];
 
-type Column = readonly [name: string, type: string, notnull: number, pk: number];
-
-const DECISION_V206_COLUMNS: readonly Column[] = [
-  ["id", "INTEGER", 0, 1],
-  ["run", "INTEGER", 1, 0],
-  ["urgency", "TEXT", 1, 0],
-  ["state", "TEXT", 1, 0],
-  ["recap", "TEXT", 1, 0],
-  ["question", "TEXT", 1, 0],
-  ["options", "TEXT", 1, 0],
-  ["recommendation", "TEXT", 1, 0],
-  ["assignee", "TEXT", 0, 0],
-  ["deadline", "TEXT", 0, 0],
-  ["created_at", "TEXT", 1, 0],
-  ["answered_at", "TEXT", 0, 0],
-  ["answered_by", "TEXT", 0, 0],
-  ["answered_via", "TEXT", 0, 0],
-  ["choice", "TEXT", 0, 0],
-  ["note", "TEXT", 0, 0],
-  ["superseded_reason", "TEXT", 0, 0],
-];
-
-const RUN_STOP_V192_COLUMNS: readonly Column[] = [
-  ["run", "INTEGER", 0, 1],
-  ["task_ref", "INTEGER", 1, 0],
-  ["requested_by", "TEXT", 1, 0],
-  ["requested_via", "TEXT", 1, 0],
-  ["requested_at", "TEXT", 1, 0],
-  ["settled_at", "TEXT", 0, 0],
-  ["settlement", "TEXT", 0, 0],
-  ["resumed_at", "TEXT", 0, 0],
-  ["resumed_by", "TEXT", 0, 0],
-  ["resumed_via", "TEXT", 0, 0],
-];
-
-const VIA_V192 = "IN ('cli','web','telegram','slack','discord','teams','phone')";
-const SUPERSEDED_V206 = "IN ('scope-changed','cancelled','contestant')";
-
 const canonicalSql = (sql: string): string =>
   sql.replace(/IF NOT EXISTS\s+/gi, "").replace(/\s+/g, " ").replace(/\s*([(),;])\s*/g, "$1").replace(/;$/, "").trim();
-
-const EXPECTED_DECISION_OBJECTS: ReadonlyMap<string, string> = new Map(
-  [...DECISION_V206_INDEXES_SQL, ...DECISION_V206_TRIGGERS_SQL].map(sql => [
-    /(?:INDEX|TRIGGER)\s+([a-z0-9_]+)/i.exec(sql)![1]!,
-    canonicalSql(sql),
-  ]),
-);
 
 const EXPECTED_DIRTY_TRIGGERS: ReadonlyMap<string, string> = new Map(
   V206_ENGINE_DIRTY_TRIGGERS.map(sql => [
@@ -289,116 +207,19 @@ const EXPECTED_DIRTY_TRIGGERS: ReadonlyMap<string, string> = new Map(
   ]),
 );
 
-function tableExists(db: Database, name: string): boolean {
-  return db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
-}
-
-function columnsOf(db: Database, table: string): Column[] {
-  const rows = db.prepare(`PRAGMA table_info("${table}")`).all() as { name: unknown; type: unknown; notnull: unknown; pk: unknown }[];
-  return rows.map(r => [String(r.name), String(r.type), Number(r.notnull), Number(r.pk)] as const);
-}
-
-function shapeOf(cols: readonly Column[]): string {
-  return cols.map(c => c.join(":")).join("|");
-}
-
-function hasColumn(db: Database, table: string, column: string): boolean {
-  return columnsOf(db, table).some(([name]) => name === column);
-}
-
-/** Whether the database carries v206's exact decision cleanup and coexistence triggers (null = valid). */
+/** Whether the database carries v206's exact coexistence triggers (null = valid). */
 export function engineTriggersShapeProblem(db: Database): string | null {
-  const decisionSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'decision'").get()?.["sql"] ?? "");
-  if (decisionSql.split(VIA_V192).length - 1 !== 1) return "the decision table's phone via check is missing";
-  if (!decisionSql.includes(SUPERSEDED_V206)) return "the decision table's widened superseded_reason check is missing";
-  if (shapeOf(columnsOf(db, "decision")) !== shapeOf(DECISION_V206_COLUMNS)) return "the decision table has an unknown shape";
-  const stopSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'run_stop'").get()?.["sql"] ?? "");
-  if (stopSql.split(VIA_V192).length - 1 !== 2) return "the run_stop table's phone via check is missing";
-  if (shapeOf(columnsOf(db, "run_stop")) !== shapeOf(RUN_STOP_V192_COLUMNS)) return "the run_stop table has an unknown shape";
-  if (db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'index' AND name = 'run_stop_by_task'").get() === undefined) {
-    return "the run_stop_by_task index is missing";
-  }
-
-  for (const [name, expected] of EXPECTED_DECISION_OBJECTS) {
-    const found = db.prepare("SELECT sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND name = ?").get(name);
-    if (found === undefined || found["sql"] === null) return `the ${name} index or trigger is missing`;
-    if (canonicalSql(String(found["sql"])) !== expected) return `the ${name} index or trigger has an unknown shape`;
-  }
-
   for (const [name, expected] of EXPECTED_DIRTY_TRIGGERS) {
     const found = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name);
     if (found === undefined || found["sql"] === null) return `the ${name} trigger is missing`;
     if (canonicalSql(String(found["sql"])) !== expected) return `the ${name} trigger has an unknown shape`;
   }
-
   return null;
 }
 
-function rebuildDecisionV206(db: Database): void {
-  const sequenceBefore = tableExists(db, "sqlite_sequence")
-    ? (db.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY rowid").all() as { name: string; seq: number | bigint }[])
-    : [];
-  const hadContestant = hasColumn(db, "decision", "contestant");
-  const temp = "decision_v206";
-  const tempSql = DECISION_V206_CREATE_SQL.replace(/^CREATE TABLE "decision"/, `CREATE TABLE "${temp}"`);
-  db.exec(`DROP TABLE IF EXISTS "${temp}"`);
-  db.exec(tempSql);
-  const supersededExpr = hadContestant
-    ? "COALESCE(superseded_reason, CASE WHEN contestant IS NOT NULL THEN 'contestant' ELSE NULL END)"
-    : "superseded_reason";
-  db.exec(`INSERT INTO "${temp}" (
-    id, run, urgency, state, recap, question, options, recommendation,
-    assignee, deadline, created_at, answered_at, answered_by, answered_via,
-    choice, note, superseded_reason
-  ) SELECT
-    id, run, urgency, state, recap, question, options, recommendation,
-    assignee, deadline, created_at, answered_at, answered_by, answered_via,
-    choice, note, ${supersededExpr}
-  FROM "decision"`);
-  db.exec('DROP TABLE "decision"');
-  db.exec(`ALTER TABLE "${temp}" RENAME TO "decision"`);
-  if (sequenceBefore.some(item => item.name === "decision")) {
-    db.exec("DELETE FROM sqlite_sequence");
-    const restore = db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)");
-    for (const item of sequenceBefore) restore.run(item.name, typeof item.seq === "bigint" ? item.seq : BigInt(item.seq));
-  } else if (tableExists(db, "sqlite_sequence")) {
-    db.prepare("DELETE FROM sqlite_sequence WHERE name = ?").run("decision");
-  }
-  for (const ddl of DECISION_V206_INDEXES_SQL) db.exec(ddl);
-  for (const ddl of DECISION_V206_TRIGGERS_SQL) db.exec(ddl);
-  const broken = db.prepare("PRAGMA foreign_key_check").all();
-  if (broken.length > 0) throw new Error("foreign keys did not survive the v206 decision rebuild");
-}
-
-/** Runs inside openStore's IMMEDIATE migration transaction with foreign_keys OFF. Idempotent on resume. */
+/** Runs inside openStore's IMMEDIATE migration transaction. Strictly additive and idempotent on resume. */
 export function adoptEngineTriggersSchema(db: Database): void {
   if (engineTriggersShapeProblem(db) === null) return;
-
-  const decisionSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'decision'").get()?.["sql"] ?? "");
-  const needDecisionRebuild =
-    shapeOf(columnsOf(db, "decision")) !== shapeOf(DECISION_V206_COLUMNS)
-    || !decisionSql.includes(SUPERSEDED_V206);
-  if (needDecisionRebuild) {
-    rebuildDecisionV206(db);
-  } else {
-    for (const ddl of DECISION_V206_INDEXES_SQL) {
-      const name = /INDEX\s+([a-z0-9_]+)/i.exec(ddl)![1]!;
-      const found = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?").get(name);
-      if (found === undefined || canonicalSql(String(found["sql"] ?? "")) !== canonicalSql(ddl)) {
-        db.exec(`DROP INDEX IF EXISTS "${name}"`);
-        db.exec(ddl);
-      }
-    }
-    for (const ddl of DECISION_V206_TRIGGERS_SQL) {
-      const name = /TRIGGER\s+([a-z0-9_]+)/i.exec(ddl)![1]!;
-      const found = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name);
-      if (found === undefined || canonicalSql(String(found["sql"] ?? "")) !== canonicalSql(ddl)) {
-        db.exec(`DROP TRIGGER IF EXISTS "${name}"`);
-        db.exec(ddl);
-      }
-    }
-  }
-
   for (const ddl of V206_ENGINE_DIRTY_TRIGGERS) {
     const name = /CREATE TRIGGER\s+([a-z0-9_]+)/i.exec(ddl)![1]!;
     const found = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name);

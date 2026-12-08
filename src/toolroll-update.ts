@@ -390,13 +390,30 @@ export function historySnapshot(db: DatabaseSync): TableDigest[] {
       return t;
     });
 }
-/** The tables whose saved history the migration changed beyond what HISTORY_RULES declares. */
+/** Reviewed allowlist of retired dead schema objects (docs/plans/deferred-schema-cleanup.md) that a future release's
+ * migration may drop without failing the rehearsal's saved-history check. Tables in `tables` may be dropped outright;
+ * columns in `columns[table]` may be dropped while every surviving column and row count/last rowid stays intact.
+ * Nothing outside this reviewed list may be dropped. */
+export const ALLOWED_RETIRED_DROPS: {
+  readonly tables: ReadonlySet<string>;
+  readonly columns: Readonly<Record<string, ReadonlySet<string>>>;
+} = {
+  tables: new Set(["check_progress", "eval_baseline_pin", "eval_debt", "execution_slot"]),
+  columns: {
+    run: new Set(["contestant", "attended_authorization"]),
+    runner: new Set(["capacity_mode"]),
+    spend_defaults: new Set(["race_per_agent_microusd", "race_total_microusd", "race_agents"]),
+    decision: new Set(["contestant", "closed_reason", "session_turn", "delivered_turn"]),
+  },
+};
+/** The tables whose saved history the migration changed beyond what HISTORY_RULES and ALLOWED_RETIRED_DROPS declare. */
 export function changedHistory(db: DatabaseSync, before: TableDigest[]): string[] {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => String(r["name"])));
   return before.filter(t => {
-    if (!tables.has(t.name)) return true;
+    if (!tables.has(t.name)) return !ALLOWED_RETIRED_DROPS.tables.has(t.name);
     const rule = HISTORY_RULES[t.name], present = new Set(tableColumns(db, t.name));
-    if (t.columns.some(c => !present.has(c))) return true;
+    const allowedDroppedCols = ALLOWED_RETIRED_DROPS.columns[t.name];
+    if (t.columns.some(c => !present.has(c) && !allowedDroppedCols?.has(c))) return true;
     const columns = t.columns.filter(c => present.has(c));
     if (!t.rowid) { const after = rowsHash(db, t.name, columns); return after.count !== t.count || after.hash !== t.hash; }
     if (rule?.appendOnly) { const after = rowsHash(db, t.name, columns, t.last); return after.count !== t.count || after.hash !== t.hash; }
