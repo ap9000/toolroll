@@ -79,7 +79,7 @@ You can route different agents or models per phase (planning, building, review) 
 
 ### CLI and Rust TUI (macOS or Linux)
 
-Requires Node.js 22.20+, git 2.41+, and at least one supported coding agent signed in locally.
+Requires Node.js 22.23+, 24.21+ or 26 (a Node whose SQLite has the WAL-reset fix), git 2.41+, and at least one supported coding agent signed in locally.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ap9000/toolroll/main/install.sh | sh

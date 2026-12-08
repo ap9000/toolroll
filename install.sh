@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/ap9000/toolroll/main/install.sh | sh
 #
-# It checks everything it needs first (Node.js 22.20 or newer, git 2.41 or newer,
+# It checks everything it needs first (Node.js 22.23+, 24.21+ or 26, git 2.41 or newer,
 # and on Linux the sandbox tools); if anything is missing, it lists all of it with
 # the commands that install it, and stops. Then it installs
 # the `toolroll` command with npm (`standing-orders`, the older name, still
@@ -48,15 +48,18 @@ else
   node_how="install it from https://nodejs.org/en/download, or with \`brew install node\`"
 fi
 if ! command -v node >/dev/null 2>&1; then
-  need "Node.js 22.20 or newer (none was found)"
+  need "Node.js 22.23+, 24.21+ or 26 (none was found)"
   how "Node.js: $node_how"
 else
   version=$(node -p 'process.versions.node')
   major=${version%%.*}
   rest=${version#*.}
   minor=${rest%%.*}
-  if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 20 ]; }; then
-    need "Node.js 22.20 or newer (this computer has $version)"
+  # Its bundled SQLite must have the WAL-reset fix (3.51.3, or 3.50.7 / 3.44.6): Toolroll's engine shares the database
+  # with its Node processes and refuses one without it (src/engine-sqlite-floor.ts).
+  sqlite_ok=$(node -e 'const [a,b,c]=(process.versions.sqlite||"0.0.0").split(".").map(Number);process.stdout.write(a>3||(a===3&&(b>51||(b===51&&c>=3)||(b===50&&c>=7)||(b===44&&c>=6)))?"yes":"no")' 2>/dev/null)
+  if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 20 ]; } || [ "$sqlite_ok" != "yes" ]; then
+    need "Node.js 22.23+, 24.21+ or 26 (this computer has $version, whose SQLite has the WAL-reset bug)"
     how "Node.js: $node_how"
   elif ! command -v npm >/dev/null 2>&1; then
     need "npm, which comes with Node.js"

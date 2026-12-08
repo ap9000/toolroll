@@ -51,7 +51,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: "24"
+          node-version: "24.22"
       # Until the base revision has the rule (the change that introduces it), the test simply runs.
       - name: Can this change affect an upgrade
         id: decide

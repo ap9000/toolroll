@@ -15,9 +15,11 @@ import { neverAnswered, unreachableWhy } from "./unreachable.js";
 import { PACKAGE_VERSION } from "./version.js";
 import {
   currentRuntime, driftFact, lastCompletedUpdate, machineSystem, serviceDrift, requestRuntimeUpdateCancel, resumeRuntimeUpdate, retireUpdateJob,
-  readRuntimeUpdate, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, type RuntimeRef, type UpdateSystem, type When,
+  readRuntimeUpdate, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitNode, type RuntimeRef, type UpdateSystem, type When,
 } from "./toolroll-update.js";
 import { updateStatus, updateStatusLines } from "./update-status.js";
+import { isPatchedNodeSqlite, nodeFloorWords, patchedNodesNearby, readNodeRuntime } from "./engine-sqlite-floor.js";
+import { readFileSync } from "node:fs";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
  * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
@@ -33,6 +35,7 @@ toolroll update --yes           update: verify, snapshot, switch, restart, adopt
   --when-idle                   wait until no agent, chat turn or coding session is live (new work is not paused), then update
   --at HH:MM                    wait until then (e.g. --at 03:00)
   --allow-downgrade             with --version, go back to an older release
+  --node PATH                   run the service on this Node from now on (it must have a patched SQLite: Node 22.23+, 24.21+ or 26)
 toolroll update --now           while an update is scheduled or waiting for idle: update now; running agents continue
 toolroll update --rollback [--yes]   return to the previous version and its database backup
 toolroll update --status [--json]    the update's state in the console's words (--json: GET /engine/update's payload)
@@ -62,8 +65,8 @@ export type UpdateCliDeps = {
 export async function runUpdateCommand(args: readonly string[], write: (line: string) => void, deps: UpdateCliDeps = {}): Promise<number> {
   const has = (name: string) => args.includes(`--${name}`);
   const value = (name: string) => { const at = args.indexOf(`--${name}`); return at >= 0 ? args[at + 1] : undefined; };
-  const known = new Set(["--yes", "--now", "--when-idle", "--at", "--version", "--rollback", "--resume", "--cancel", "--status", "--json", "--by", "--db", "--id", "--allow-downgrade", "--help"]);
-  const unknown = args.filter((arg, i) => arg.startsWith("--") && !known.has(arg) && !["--at", "--version", "--by", "--db", "--id"].includes(args[i - 1] ?? ""));
+  const known = new Set(["--yes", "--now", "--when-idle", "--at", "--version", "--rollback", "--resume", "--cancel", "--status", "--json", "--by", "--db", "--id", "--allow-downgrade", "--node", "--help"]);
+  const unknown = args.filter((arg, i) => arg.startsWith("--") && !known.has(arg) && !["--at", "--version", "--by", "--db", "--id", "--node"].includes(args[i - 1] ?? ""));
   if (has("help")) { write(UPDATE_HELP); return 0; }
   if (unknown.length > 0) { write(`Unknown option ${unknown[0]}.\n${UPDATE_HELP}`); return 2; }
   const modes = ["now", "when-idle", "at"].filter(has);
@@ -135,17 +138,46 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   }
   // The service may run another build than this command (it drifted): the update brings it along, and a command that
   // is already current reinstalls its own release, verified, so both run one build.
-  const drift = serviceDrift(system().serviceUnit(current, databaseFile), current);
+  const serviceUnit = system().serviceUnit(current, databaseFile);
+  const drift = serviceDrift(serviceUnit, current);
   const driftLine = drift === null ? null : driftFact(drift.service, current);
-  if (version === current.version && drift === null) { write(`Toolroll ${version} is current.`); return 0; }
+  // The Node the service runs now, and the one it will run (`--node`), checked before anything is previewed or staged:
+  // a release with the engine refuses a Node whose SQLite has the WAL-reset bug (engine-sqlite-floor.ts).
+  const readNode = deps.system?.nodeRuntime ?? readNodeRuntime;
+  let serviceNode: string | null = null;
+  try { serviceNode = serviceUnit === null ? null : unitNode(readFileSync(serviceUnit, "utf8")); } catch { serviceNode = null; }
+  const nodeAsked = value("node");
+  if (has("node")) {
+    if (nodeAsked === undefined || nodeAsked.startsWith("--")) { write("--node takes the path to a node executable."); return 2; }
+    if (serviceUnit === null) { write("No background service runs Toolroll here, so there is no service Node to change. The toolroll command runs on the node first on your PATH. Nothing was changed."); return 1; }
+    const asked = readNode(nodeAsked);
+    if ("problem" in asked) { write(`--node: ${asked.problem}. Nothing was changed.`); return 1; }
+    const now = serviceNode === null ? null : readNode(serviceNode);
+    const arch = now !== null && !("problem" in now) ? now.arch : process.arch;
+    if (asked.arch !== arch) { write(`--node: ${nodeAsked} is built for ${asked.arch}, but the service runs on ${arch}. Choose a ${arch} Node. Nothing was changed.`); return 1; }
+    if (!isPatchedNodeSqlite(asked.sqlite)) {
+      write(`--node: ${nodeFloorWords(`${nodeAsked}`, asked, (deps.system?.nearbyNodes ?? (one => patchedNodesNearby(homedir(), one)))(arch).filter(one => one.path !== nodeAsked), path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
+      return 1;
+    }
+  } else if (serviceNode !== null && !isNewer(current.version, version)) {
+    const now = readNode(serviceNode);
+    if (!("problem" in now) && !isPatchedNodeSqlite(now.sqlite)) {
+      const found = (deps.system?.nearbyNodes ?? (one => patchedNodesNearby(homedir(), one)))(now.arch);
+      write(`Toolroll ${version} can't run on this Node. ${nodeFloorWords("The background service", now, found, path => `toolroll update${has("version") ? ` --version ${version}` : ""} --node ${path} --yes`)} Nothing was changed.`);
+      return 1;
+    }
+  }
+  const node = nodeAsked !== undefined && nodeAsked !== serviceNode ? nodeAsked : undefined;
+  if (version === current.version && drift === null && node === undefined) { write(`Toolroll ${version} is current.`); return 0; }
   if (version === current.version) {
     if (!has("yes")) {
-      write(driftLine!);
+      if (driftLine !== null) write(driftLine);
+      if (node !== undefined) write(`The background service runs on ${serviceNode ?? "its own Node"}; this moves it to ${node}.`);
       write(`Add --yes to bring them together: Toolroll ${version} is downloaded again and verified as an update is, ${when === "when-idle" ? "waiting until no run is live without pausing admission" : when === "at" ? `waiting until ${at}` : "carrying running agents over without pausing work"}, the database is backed up and rehearsed, and the service and the toolroll command are pointed at it.`);
       return 0;
     }
     if (when === "at") write(`Waiting until ${at}. Keep this running.`);
-    const outcome = await startRuntimeUpdate({ stateDir, databaseFile, current, actor, version, when, at: at ?? null, realign: true }, system());
+    const outcome = await startRuntimeUpdate({ stateDir, databaseFile, current, actor, version, when, at: at ?? null, realign: true, ...(node === undefined ? {} : { node }) }, system());
     write(outcome.message);
     return outcome.ok ? 0 : 1;
   }
@@ -159,6 +191,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
     const agents = preview.carryingOver;
     write(`Update Toolroll ${current.version} → ${version}.`);
     if (driftLine !== null) write(`${driftLine} This update moves both to ${version}.`);
+    if (node !== undefined) write(`The background service moves from ${serviceNode ?? "its own Node"} to ${node}.`);
     const mode = when === "when-idle" ? "Update when idle: waits until no agent is running; new work is not paused"
       : when === "at" ? `Scheduled for ${at}: work continues normally until then`
       : "Update now: downloads and verifies while work continues";
@@ -171,7 +204,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
     return 0;
   }
   if (when === "at") write(`Waiting until ${at}. Keep this running, or schedule it from Settings → Updates in the console.`);
-  const outcome = await startRuntimeUpdate({ stateDir, databaseFile, current, actor, version, when, at: at ?? null, allowDowngrade: downgrade }, system());
+  const outcome = await startRuntimeUpdate({ stateDir, databaseFile, current, actor, version, when, at: at ?? null, allowDowngrade: downgrade, ...(node === undefined ? {} : { node }) }, system());
   write(outcome.message);
   return outcome.ok ? 0 : 1;
 }

@@ -407,6 +407,7 @@ import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveP
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
 import { disableNodeAutoCheckpoint } from "./db-tuning.js";
 import { OwnEngine } from "./engine-launch.js";
+import { isPatchedNodeSqlite, nodeFloorWords, patchedNodesNearby } from "./engine-sqlite-floor.js";
 import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { noticeGitIncidents } from "./git-incident.js";
@@ -8276,6 +8277,12 @@ async function upCommand(
   if (context.upRole !== undefined) return upRoleCommand(context, context.upRole);
   const demoFence = refuseDemo(context, "up");
   if (demoFence !== null) return demoFence;
+  // The engine shares the database with this service's Node processes: a Node whose SQLite has the WAL-reset bug never
+  // starts it (engine-sqlite-floor.ts). Said before anything starts, with the patched Nodes already here and the fix.
+  if (context.databaseFile !== ":memory:" && !isPatchedNodeSqlite(process.versions.sqlite)) {
+    const runtime = { path: process.execPath, version: process.versions.node, sqlite: process.versions.sqlite ?? "", arch: process.arch };
+    return fail(write, json, "up", "refused", nodeFloorWords("This Toolroll", runtime, patchedNodesNearby(homedir()), node => `toolroll update --node ${node} --yes (for the background service), or start Toolroll with that node`), EXIT.refused);
+  }
 
   // 1. Validation, before anything at all.
   const portGiven = text(flags, "port");

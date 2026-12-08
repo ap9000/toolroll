@@ -40,7 +40,8 @@ import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
 import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
 import { installLaunchdService, launchdPlist, stopLaunchdService, writeFileDurably, type SupervisorRunner } from "./daemon.js";
-import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitFlag } from "./laptop-service.js";
+import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitCommand, unitFlag } from "./laptop-service.js";
+import { isPatchedNodeSqlite, nodeFloorWords, patchedNodesNearby, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
 import { processGone, readRunnerProcessRecord, realProcessProbe, recordStandsFor, RUNNER_PROCESS_DIR, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
 import type { Runner } from "./runner.js";
 import { NAME, withoutLeadTokenEnv } from "./names.js";
@@ -94,8 +95,13 @@ export type UpdateSystem = {
    * registry signature and attestation there, checks the installed bytes are
    * `release.integrity`, and returns the package's dist. */
   install: (runtimeDir: string, release: PackageRelease) => Promise<string>;
-  /** Opens `copy` with the runtime at `dist`, which migrates it as that build would. */
-  rehearse: (dist: string, copy: string) => Promise<void>;
+  /** Opens `copy` with the runtime at `dist`, which migrates it as that build would, run by `node` (the Node the
+   * service will run it on; this process's own when no service names one). */
+  rehearse: (dist: string, copy: string, node?: string) => Promise<void>;
+  /** What the Node at `path` says it is (engine-sqlite-floor.ts readNodeRuntime). */
+  nodeRuntime?: (path: string) => NodeRuntime | { problem: string };
+  /** Patched Nodes already installed on this computer, newest first (offered when the service's Node is too old). */
+  nearbyNodes?: (arch: string) => NodeRuntime[];
   /** Every `toolroll` and `standing-orders` command on PATH: each must be a link into `from` to be switched. */
   commands: (from: RuntimeRef) => string[];
   /** The background service's definition: one that runs `from`, or Toolroll's own service (by its label) for
@@ -365,6 +371,10 @@ const HISTORY_RULES: Record<string, HistoryRule> = {
   ledger_seal: { appendOnly: true },
   ledger_checkpoint: { appendOnly: true },
 };
+/** The engine's derived tables (engine-schema.ts, engine-triggers-schema.ts): a projection, a change feed and their
+ * cursors, rebuilt from the saved tables whenever the engine starts, and written by the triggers any write to a saved
+ * table fires. They are never saved history, so a rehearsal that changes them changes nothing a person kept. */
+const DERIVED_TABLES: ReadonlySet<string> = new Set(["engine_dirty", "task_dispatch_state", "engine_event", "housekeeping_cursor"]);
 export type TableDigest = { name: string; columns: string[]; rowid: boolean; count: number; last: number; hash?: string };
 const tableColumns = (db: DatabaseSync, name: string) => db.prepare("PRAGMA table_info(" + quote(name) + ")").all().map(r => String(r["name"]));
 const plainValue = (_: string, v: unknown) => v instanceof Uint8Array ? Buffer.from(v).toString("hex") : typeof v === "bigint" ? String(v) : v;
@@ -381,6 +391,7 @@ function rowsHash(db: DatabaseSync, name: string, columns: string[], through?: n
  * Bounded: only the ledger and small tables are read row by row. */
 export function historySnapshot(db: DatabaseSync): TableDigest[] {
   return db.prepare("SELECT name, wr FROM pragma_table_list WHERE schema='main' AND type IN ('table','shadow') AND name NOT LIKE 'sqlite_%' AND name <> 'schema_version' ORDER BY name").all()
+    .filter(row => !DERIVED_TABLES.has(String(row["name"])))
     .map(row => {
       const name = String(row["name"]), rowid = row["wr"] === 0, columns = tableColumns(db, name), rule = HISTORY_RULES[name];
       if (!rowid) return { name, columns, rowid, last: 0, ...rowsHash(db, name, columns) };
@@ -429,7 +440,7 @@ async function rehearse(j: RuntimeUpdateJournal, system: UpdateSystem, source: s
     let db = new (sqlite().DatabaseSync)(copy, { readOnly: true });
     const orphans = (): Set<string> => new Set([...db.prepare("PRAGMA foreign_key_check").iterate()].map(row => JSON.stringify({ table: row["table"], rowid: row["rowid"], parent: row["parent"], fkid: row["fkid"] })));
     const before = historySnapshot(db), orphaned = orphans(); db.close();
-    await system.rehearse(j.to.dist, copy);
+    await system.rehearse(j.to.dist, copy, serviceNodes(j, system)[0]);
     db = new (sqlite().DatabaseSync)(copy, { readOnly: true });
     try {
       const changed = changedHistory(db, before);
@@ -639,6 +650,63 @@ export function pointUnitAt(text: string, from: string, to: string): string {
   return text.replace(new RegExp(runtimes.map(one => one.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), () => to);
 }
 
+/** The Node a service definition runs (the first argument of its command), or null when it names none: a desktop
+ * app's own runtime, or a definition whose first argument isn't a node executable. */
+export function unitNode(text: string): string | null {
+  const first = unitCommand(text, text.includes("<plist") || text.includes("ProgramArguments") ? "darwin" : "linux")[0];
+  return first !== undefined && isAbsolute(first) && /^node(?:js)?(?:\.exe)?$/.test(basename(first)) ? first : null;
+}
+
+const xmlText = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+const systemdWord = (part: string, command = true): string => { const text = command ? part.replace(/%/g, "%%").replace(/\$/g, "$$$$") : part.replace(/%/g, "%%"); return /[\s"'\\]/.test(text) || text === "" ? `"${text.replace(/(["\\])/g, "\\$1")}"` : text; };
+
+/** A definition whose command runs `node` instead of the Node it names (every argument that was that Node: the
+ * launcher and the Node it hands the CLI), with `node`'s folder first on its PATH. Nothing else changes. */
+export function pointUnitNode(text: string, node: string): string {
+  const old = unitNode(text);
+  if (old === null || old === node) return text;
+  const dir = dirname(node);
+  if (text.includes("ProgramArguments")) {
+    const pointed = text.replaceAll(`<string>${xmlText(old)}</string>`, `<string>${xmlText(node)}</string>`);
+    return pointed.replace(/(<key>PATH<\/key>\s*<string>)([^<]*)(<\/string>)/, (_all, open: string, path: string, close: string) =>
+      `${open}${[xmlText(dir), ...path.split(":").filter(one => one !== "" && one !== xmlText(dir))].join(":")}${close}`);
+  }
+  return text.split("\n").map(line => {
+    if (line.startsWith("ExecStart=")) return `ExecStart=${(line.slice("ExecStart=".length).match(/"(?:[^"\\]|\\.)*"|\S+/g) ?? []).map(word => word === systemdWord(old) ? systemdWord(node) : word).join(" ")}`;
+    const env = /^Environment=("?)PATH=(.*?)\1$/.exec(line);
+    if (env === null) return line;
+    return `Environment=${systemdWord(`PATH=${[dir, ...env[2]!.split(":").filter(one => one !== "" && one !== dir)].join(":")}`, false)}`;
+  }).join("\n");
+}
+
+/** The Nodes the new release will run on: `--node` when given, else each one the service and watch definitions name. */
+function serviceNodes(j: RuntimeUpdateJournal, system: UpdateSystem): string[] {
+  if (j.node !== undefined) return [j.node];
+  const units = [system.serviceUnit(j.from, j.databaseFile), ...system.watchUnits(j.from)].filter((one): one is string => one !== null);
+  const nodes = units.map(unit => { try { return unitNode(readFileSync(unit, "utf8")); } catch { return null; } }).filter((one): one is string => one !== null);
+  return [...new Set(nodes)];
+}
+
+/** Whether the release at `dist` runs the engine and so needs a Node whose SQLite has the WAL-reset fix. */
+export function distNeedsSqliteFloor(dist: string): boolean {
+  return existsSync(join(dist, "engine-sqlite-floor.js"));
+}
+
+/** Refuses, before anything is stopped or switched, an update whose service would run the new release on a Node whose
+ * SQLite has the WAL-reset bug: what it runs, what works, and the one command that moves it to a patched Node already
+ * here. A commands-only install has no service to check (its `toolroll up` refuses in the same words). */
+function nodeFloorPreflight(j: RuntimeUpdateJournal, system: UpdateSystem): void {
+  if (!distNeedsSqliteFloor(j.to.dist)) return;
+  const read = system.nodeRuntime ?? readNodeRuntime;
+  for (const node of serviceNodes(j, system)) {
+    const runtime = read(node);
+    if ("problem" in runtime) throw new Refusal(`The background service's Node can't be checked: ${runtime.problem}. Run toolroll update --node <path to a patched node> --yes. Nothing was changed.`);
+    if (isPatchedNodeSqlite(runtime.sqlite)) continue;
+    const found = (system.nearbyNodes ?? (arch => patchedNodesNearby(homedir(), arch)))(runtime.arch);
+    throw new Refusal(`Toolroll ${j.to.version} can't run on this Node. ${nodeFloorWords("The background service", runtime, found, path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
+  }
+}
+
 /** The Toolroll version a runtime folder holds (its package.json beside it), or null when it says none. */
 export function runtimeVersionAt(dist: string): string | null {
   try {
@@ -692,7 +760,11 @@ async function switchRuntime(j: RuntimeUpdateJournal, system: UpdateSystem): Pro
     restoreDatabase(j, j.restoreFrom);
     j.switched.databaseRestored = true; save(j, "switching", j.detail, system.now());
   }
-  for (const one of [j.switched.unit, ...j.switched.watches ?? []]) if (one) writeFileDurably(one.path, pointUnitAt(readFileSync(one.saved, "utf8"), j.from.dist, j.to.dist), 0o644);
+  for (const one of [j.switched.unit, ...j.switched.watches ?? []]) {
+    if (!one) continue;
+    const pointed = pointUnitAt(readFileSync(one.saved, "utf8"), j.from.dist, j.to.dist);
+    writeFileDurably(one.path, j.node === undefined ? pointed : pointUnitNode(pointed, j.node), 0o644);
+  }
   for (const link of j.switched.links) pointLink(link.path, join(j.to.dist, "bin.js"));
 }
 
@@ -742,6 +814,8 @@ export type StartOptions = {
   /** The service runs another build than the current one: reinstall the current release, verified, and point the
    * service and the commands at it (`toolroll update --yes` when the command is already current). */
   realign?: boolean;
+  /** `toolroll update --node <path>`: the Node the service and every watch run from now on (already validated). */
+  node?: string;
 };
 
 function nextAt(hhmm: string, now: Date): Date {
@@ -773,6 +847,7 @@ export function prepareRuntimeUpdate(o: StartOptions, now: Date): RuntimeUpdateJ
   try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
   const at = o.when === "at" ? nextAt(o.at ?? "03:00", now).toISOString() : null;
   const j = newJournal("update", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: o.current, to: { version: o.version, dist: "" }, when: o.when, at, actor: o.actor }, now);
+  if (o.node !== undefined) j.node = o.node;
   save(j, "scheduled", at ? `Scheduled for ${at}.` : o.when === "when-idle" ? "Waiting for running work to finish before starting. New work stays open." : "Starting update. Running agents will carry over.", now);
   if (at) ledger(j.databaseFile, now, j.actor, "toolroll update scheduled", "scheduled", `${j.from.version} → ${j.to.version} at ${at}`);
   return j;
@@ -780,7 +855,7 @@ export function prepareRuntimeUpdate(o: StartOptions, now: Date): RuntimeUpdateJ
 
 /** Start an update: stage, verify, then run the journaled steps. */
 export async function startRuntimeUpdate(o: StartOptions, system: UpdateSystem): Promise<UpdateOutcome> {
-  if (o.version === o.current.version && o.realign !== true) return { ok: true, phase: "complete", message: `Toolroll ${o.version} is current.`, journal: null };
+  if (o.version === o.current.version && o.realign !== true && o.node === undefined) return { ok: true, phase: "complete", message: `Toolroll ${o.version} is current.`, journal: null };
   const j = prepareRuntimeUpdate(o, system.now());
   if ("refused" in j) return { ok: false, phase: "refused", message: j.refused, journal: null };
   return driveRuntimeUpdate(j, system);
@@ -917,6 +992,8 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
           return finish(true, "cancelled", `The ${noun} to ${j.to.version} was cancelled. Nothing changed.`, `toolroll ${noun} cancelled`, "cancelled", verb);
         }
       }
+      // The Node the new release will run on, before anything waits, stops or switches (engine-sqlite-floor.ts).
+      if (j.kind === "update") nodeFloorPreflight(j, system);
       // --when-idle: its own waiting-for-idle phase, never pausing admission (c8-no-drain); Update now ends the wait.
       if (j.when === "when-idle" && resumedAt < at("backing-up")) {
         await waitForIdle(j, system);
@@ -1418,9 +1495,9 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
       if (!/\b[1-9]\d* packages? ha(?:s|ve) (?:a )?verified attestations?\b/.test(output)) throw new Refusal(`npm did not verify Toolroll ${release.version}'s provenance attestation. Nothing was changed.`);
       return join(runtime, "node_modules", NAME, "dist");
     },
-    rehearse: async (dist, copy) => {
+    rehearse: async (dist, copy, node) => {
       const script = `import(${JSON.stringify(pathToFileURL(join(dist, "store.js")).href)}).then(m => { m.openStore(${JSON.stringify(copy)}).close(); })`;
-      const done = sh(process.execPath, ["--no-warnings", "--input-type=module", "-e", script], { timeout: 600_000 });
+      const done = sh(node ?? process.execPath, ["--no-warnings", "--input-type=module", "-e", script], { timeout: 600_000 });
       if (done.status !== 0) throw new Refusal(`The new version could not open a copy of the database: ${(done.stderr || "").trim().slice(-400)} Nothing was changed.`);
     },
     commands: () => {
@@ -1443,6 +1520,8 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
       if (checked.status !== 0) throw new Refusal(`Sigstore did not verify Toolroll's provenance for ${identity.identity}: ${(checked.stderr || checked.stdout).trim().slice(-400)} Nothing was changed.`);
     },
     serviceUnit: (from, databaseFile) => ownServiceUnit(home, from, databaseFile),
+    nodeRuntime: path => readNodeRuntime(path),
+    nearbyNodes: arch => patchedNodesNearby(home, arch),
     watchUnits: from => {
       const dir = join(home, "Library", "LaunchAgents");
       let names: string[] = [];

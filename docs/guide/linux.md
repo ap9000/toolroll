@@ -9,7 +9,7 @@ curl -fsSL https://raw.githubusercontent.com/ap9000/toolroll/main/install.sh | s
 ```
 
 It checks everything it needs first and, if anything is missing, lists all of
-it with the commands that install it. It needs Node.js 22.20 or newer, git 2.41
+it with the commands that install it. It needs Node.js 22.23+, 24.21+ or 26, git 2.41
 or newer (`sudo apt update && sudo apt install git`; Ubuntu 22.04's and Debian
 12's are older, so get one from https://git-scm.com/downloads/linux there), and
 the sandbox tools below. Your distribution's own `nodejs`
