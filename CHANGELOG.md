@@ -16,8 +16,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ### Action needed
 - Toolroll now needs Node 22.23+, 24.21+ or 26: an older Node's SQLite has the WAL-reset bug that can corrupt the
-  database. `toolroll update` checks the service's Node first, names a patched one already installed, and says the
-  one command (`toolroll update --node <path> --yes`); nothing is switched until it passes.
+  database. `toolroll update` checks the service's Node first, lists the Node paths it finds, and says the one
+  command (`toolroll update --node <path> --yes`); nothing is switched until it passes.
 
 ## 0.9.151 — 2026-12-08
 

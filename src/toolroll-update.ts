@@ -41,8 +41,7 @@ import { removeTerminalUpdateGate } from "./terminal-catalog.js";
 import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
 import { installLaunchdService, launchdPlist, stopLaunchdService, writeFileDurably, type SupervisorRunner } from "./daemon.js";
 import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitCommand, unitFlag } from "./laptop-service.js";
-import { isPatchedNodeSqlite, nodeFloorWords, patchedNodesNearby, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
-import { readServiceNode } from "./node-floor-entry.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
 import { processGone, readRunnerProcessRecord, realProcessProbe, recordStandsFor, RUNNER_PROCESS_DIR, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
 import type { Runner } from "./runner.js";
 import { NAME, withoutLeadTokenEnv } from "./names.js";
@@ -101,8 +100,8 @@ export type UpdateSystem = {
   rehearse: (dist: string, copy: string, node?: string) => Promise<void>;
   /** What the Node at `path` says it is (engine-sqlite-floor.ts readNodeRuntime). */
   nodeRuntime?: (path: string) => NodeRuntime | { problem: string };
-  /** Patched Nodes already installed on this computer, newest first (offered when the service's Node is too old). */
-  nearbyNodes?: (arch: string) => NodeRuntime[];
+  /** Node paths found on this computer, listed in a refusal and never run (engine-sqlite-floor.ts nodeCandidates). */
+  nodeCandidates?: () => string[];
   /** Every `toolroll` and `standing-orders` command on PATH: each must be a link into `from` to be switched. */
   commands: (from: RuntimeRef) => string[];
   /** The background service's definition: one that runs `from`, or Toolroll's own service (by its label) for
@@ -706,15 +705,7 @@ function nodeFloorPreflight(j: RuntimeUpdateJournal, system: UpdateSystem): void
     const runtime = read(node);
     if ("problem" in runtime) throw new Refusal(`The background service's Node can't be checked: ${runtime.problem}. Run toolroll update --node <path to a patched node> --yes. Nothing was changed.`);
     if (isPatchedNodeSqlite(runtime.sqlite)) continue;
-    // This release already ran itself again under a patched Node here (node-floor-entry.ts): the update moves the
-    // service and its watches onto that one in the same switch, as `--node` would.
-    const recorded = j.node === undefined ? readServiceNode(j.stateDir, read) : null;
-    if (recorded !== null && recorded.arch === runtime.arch) {
-      j.node = recorded.path;
-      save(j, null, `Moving the service onto ${recorded.path} (Node ${recorded.version}), the patched Node Toolroll already runs on here.`, system.now());
-      return;
-    }
-    const found = (system.nearbyNodes ?? (arch => patchedNodesNearby(homedir(), arch)))(runtime.arch);
+    const found = (system.nodeCandidates ?? (() => nodeCandidates(homedir())))();
     throw new Refusal(`Toolroll ${j.to.version} can't run on this Node. ${nodeFloorWords("The background service", runtime, found, path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
   }
 }
@@ -1533,7 +1524,7 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
     },
     serviceUnit: (from, databaseFile) => ownServiceUnit(home, from, databaseFile),
     nodeRuntime: path => readNodeRuntime(path),
-    nearbyNodes: arch => patchedNodesNearby(home, arch),
+    nodeCandidates: () => nodeCandidates(home),
     watchUnits: from => {
       const dir = join(home, "Library", "LaunchAgents");
       let names: string[] = [];

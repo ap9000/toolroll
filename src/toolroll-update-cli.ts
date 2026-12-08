@@ -18,7 +18,7 @@ import {
   readRuntimeUpdate, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitNode, type RuntimeRef, type UpdateSystem, type When,
 } from "./toolroll-update.js";
 import { updateStatus, updateStatusLines } from "./update-status.js";
-import { isPatchedNodeSqlite, nodeFloorWords, patchedNodesNearby, readNodeRuntime } from "./engine-sqlite-floor.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords, readNodeRuntime } from "./engine-sqlite-floor.js";
 import { readFileSync } from "node:fs";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
@@ -158,13 +158,13 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
     const arch = now !== null && !("problem" in now) ? now.arch : process.arch;
     if (asked.arch !== arch) { write(`--node: ${nodeAsked} is built for ${asked.arch}, but the service runs on ${arch}. Choose a ${arch} Node. Nothing was changed.`); return 1; }
     if (!isPatchedNodeSqlite(asked.sqlite)) {
-      write(`--node: ${nodeFloorWords(`${nodeAsked}`, asked, (deps.system?.nearbyNodes ?? (one => patchedNodesNearby(homedir(), one)))(arch).filter(one => one.path !== nodeAsked), path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
+      write(`--node: ${nodeFloorWords(`${nodeAsked}`, asked, (deps.system?.nodeCandidates ?? (() => nodeCandidates(homedir())))().filter(one => one !== nodeAsked), path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
       return 1;
     }
   } else if (serviceNode !== null && !isNewer(current.version, version)) {
     const now = readNode(serviceNode);
     if (!("problem" in now) && !isPatchedNodeSqlite(now.sqlite)) {
-      const found = (deps.system?.nearbyNodes ?? (one => patchedNodesNearby(homedir(), one)))(now.arch);
+      const found = (deps.system?.nodeCandidates ?? (() => nodeCandidates(homedir())))();
       write(`Toolroll ${version} can't run on this Node. ${nodeFloorWords("The background service", now, found, path => `toolroll update${has("version") ? ` --version ${version}` : ""} --node ${path} --yes`)} Nothing was changed.`);
       return 1;
     }

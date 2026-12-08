@@ -407,7 +407,7 @@ import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveP
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
 import { disableNodeAutoCheckpoint } from "./db-tuning.js";
 import { OwnEngine } from "./engine-launch.js";
-import { isPatchedNodeSqlite, nodeFloorWords, patchedNodesNearby } from "./engine-sqlite-floor.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords } from "./engine-sqlite-floor.js";
 import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { noticeGitIncidents } from "./git-incident.js";
@@ -1345,7 +1345,7 @@ async function runOperateLocal(
   const nodeSqlite = "nodeSqlite" in options ? options.nodeSqlite : process.versions.sqlite;
   if ((command === "up" || command === "watch") && options.upRole === undefined && file !== ":memory:" && !isPatchedNodeSqlite(nodeSqlite)) {
     const runtime = { path: process.execPath, version: process.versions.node, sqlite: nodeSqlite ?? "", arch: process.arch };
-    return fail(write, json, command, "refused", `${nodeFloorWords("This Toolroll", runtime, patchedNodesNearby(homedir()), node => `toolroll update --node ${node} --yes`)} Nothing was changed.`, EXIT.refused);
+    return fail(write, json, command, "refused", `${nodeFloorWords("This Toolroll", runtime, nodeCandidates(homedir()), node => `toolroll update --node ${node} --yes`)} Nothing was changed.`, EXIT.refused);
   }
 
   let store: Store;
