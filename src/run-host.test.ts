@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -236,7 +237,8 @@ describe("detached run host (src/run-host.ts)", () => {
       secretEnv: [],
       owner: "test-202",
     };
-    writeFileSync(badSpecPath, JSON.stringify(badSpec), { mode: 0o600 });
+    const badSpecRaw = JSON.stringify(badSpec);
+    writeFileSync(badSpecPath, badSpecRaw, { mode: 0o600 });
 
     const parsed = parseRunHostSpec(badSpec);
     expect(parsed.ok).toBe(false);
@@ -267,7 +269,13 @@ describe("detached run host (src/run-host.ts)", () => {
       lastSeq: 0,
       createdAt: new Date().toISOString(),
     };
+    // Mismatched digest fails closed as storage-error even when spec has v: 99.
     writeRunHostRecord(stateDir, rec);
+    expect(inspectRunHost(stateDir, 202).status).toBe("storage-error");
+
+    // Matching digest with genuine future protocol version returns unsupported-version.
+    const matchingDigest = createHash("sha256").update(badSpecRaw).digest("hex");
+    writeRunHostRecord(stateDir, { ...rec, specDigest: matchingDigest });
     const inspected = inspectRunHost(stateDir, 202);
     expect(inspected.status).toBe("unsupported-version");
 

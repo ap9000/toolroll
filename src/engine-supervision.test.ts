@@ -12,6 +12,7 @@
  * - `bridgeEngineToPort` + `PortEngineChannel` bridges requests and pushed events across a `MessageChannel`.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -66,6 +67,7 @@ import {
   type RunnerProcessRecord,
 } from "./runner-process.js";
 import { register } from "./runner.js";
+import { adoptStartupRunsForRepo } from "./operate.js";
 import { adoptableRunsOfRunner, openStore } from "./store.js";
 import { pruneRuntimes, startRuntimeUpdate } from "./toolroll-update.js";
 import { createRunHostTracker, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
@@ -842,13 +844,29 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         now,
       });
       let launchCallsB = 0;
+      let launchedBodyB: Record<string, unknown> = {};
       const rejectAfterReleaseEngine: EngineChannel = {
-        async request<T>(method: "GET" | "POST" | "DELETE", path: string): Promise<{ status: number; body: T }> {
+        async request<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; body: T }> {
           if (method === "POST" && path.endsWith("/launch")) {
             launchCallsB += 1;
+            launchedBodyB = (body ?? {}) as Record<string, unknown>;
             return { status: 200, body: { ok: true } as T };
           }
-          if (method === "POST" && path === "/v1/supervise/reconcile") return { status: 200, body: { runs: [] } as T };
+          if (method === "POST" && path === "/v1/supervise/reconcile") {
+            return {
+              status: 200,
+              body: {
+                runs: [{
+                  runId: runB,
+                  pid: launchedBodyB["pid"],
+                  started: launchedBodyB["started"],
+                  specDigest: launchedBodyB["specDigest"],
+                  status: "alive",
+                  lastSeq: 0,
+                }],
+              } as T,
+            };
+          }
           if (method === "GET" && path.includes("/events")) {
             return { status: 200, body: { runId: runB, summary: { runId: runB, lastSeq: 0, status: "exited" }, events: [] } as T };
           }
@@ -1007,20 +1025,23 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const runId = Number(store.handle.prepare(
         "INSERT INTO run (task_ref, role, lease_id, runner, provider, branch, worktree, started_at) VALUES (?, 'builder', 'lease-c1', 'w-1', 'claude', 'task/c1', ?, ?)",
       ).run(taskRef, stateDir, now.toISOString()).lastInsertRowid);
-      const cb = runHostCustodyCallbacks(store, runId, () => now);
+      const launch = { runId, pid: 9101, started: "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796718000:1", specDigest: "a".repeat(64) };
+      const cb = runHostCustodyCallbacks(store, runId, () => now, launch);
 
-      // Apply once, mark descendant exited, then replay the exact same custody events as on abrupt worker restart.
-      cb.onAgentSpawn(8101, true);
-      cb.onDescendant(8102, false);
-      cb.onDescendantExit(8102, false);
-      cb.onContainer({ backend: "cgroup", id: "cg-1", identity: "id-1" });
-      cb.onContainerEmpty();
-      cb.onUnknown();
+      // Apply once with monotonic seqs, mark descendant exited, then replay the exact same custody events as on abrupt worker restart.
+      cb.onAgentSpawn(8101, true, 2);
+      cb.onDescendant(8102, false, 3);
+      cb.onDescendantExit(8102, false, 4);
+      cb.onContainer({ backend: "cgroup", id: "cg-1", identity: "id-1" }, 5);
+      cb.onContainerEmpty({ backend: "cgroup", id: "cg-1", identity: "id-1" }, 6);
+      cb.onUnknown(7);
       // Replay pass: must insert zero duplicates and must not resurrect the exited descendant.
-      cb.onAgentSpawn(8101, true);
-      cb.onDescendant(8102, false);
-      cb.onContainer({ backend: "cgroup", id: "cg-1", identity: "id-1" });
-      cb.onUnknown();
+      cb.onAgentSpawn(8101, true, 2);
+      cb.onDescendant(8102, false, 3);
+      cb.onDescendantExit(8102, false, 4);
+      cb.onContainer({ backend: "cgroup", id: "cg-1", identity: "id-1" }, 5);
+      cb.onContainerEmpty({ backend: "cgroup", id: "cg-1", identity: "id-1" }, 6);
+      cb.onUnknown(7);
       const rows = store.handle.prepare("SELECT pid, containment, container, container_empty_at FROM run_process WHERE run = ? ORDER BY id").all(runId) as {
         pid: number | null; containment: string | null; container: string | null; container_empty_at: string | null;
       }[];
@@ -1223,4 +1244,639 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       else process.env["TOOLROLL_ENGINE_BIN"] = prevBin;
     }
   });
+
+  test("Round-2 R1-1: startup recovery must confirm stop before handing back a live unsupported-version host", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-08T12:00:00.000Z");
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000);"], {
+      detached: true,
+      stdio: "ignore",
+    });
+    const probe = sandboxAwareProbe();
+    let stopFlag = false;
+    try {
+      expect(sleeper.pid).toBeDefined();
+      const pid = sleeper.pid!;
+      const started = probe.start(pid);
+      expect(started).not.toBeNull();
+      register(store, { name: "w-r2-r1", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-r2-r1" });
+      store.createTask({ id: "T-R2-R1", title: "Round 2 R1-1" }, now);
+      const taskRef = store.refFor("built-in", "T-R2-R1").id;
+      store.placeTask(taskRef, repoDir);
+      const took = acquire(store, taskRef, "w-r2-r1", { now, token: "tok-r2-r1", newLeaseId: () => "lease-r2-r1", ttlMs: 3_600_000 });
+      expect(took.ok).toBe(true);
+      const runId = store.startRun({
+        taskRef,
+        leaseId: "lease-r2-r1",
+        runner: "w-r2-r1",
+        branch: "task/r2-r1",
+        worktree: repoDir,
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        ...bareLegacy("build", "claude", "claude-sonnet-4-6"),
+        now,
+      });
+      const hostDir = createRunHostDir(stateDir, runId);
+      const specPath = runHostSpecPath(hostDir);
+      const v99Spec = JSON.stringify({ v: 99, runId, hostDir, runtimeDist: join(stateDir, "dist") });
+      writeFileSync(specPath, v99Spec, { mode: 0o600 });
+      const specDigest = createHash("sha256").update(v99Spec).digest("hex");
+      writeRunHostRecord(stateDir, {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        hostDir,
+        specPath,
+        specDigest,
+        runtimeDist: join(stateDir, "dist"),
+        pid,
+        started: started!,
+        role: "builder",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        taskRef,
+        taskId: "T-R2-R1",
+        leaseId: "lease-r2-r1",
+        branch: "task/r2-r1",
+        worktree: repoDir,
+        phase: "build",
+        lastSeq: 0,
+        createdAt: now.toISOString(),
+      });
+
+      const adoption = await adoptStartupRunsForRepo(store, {
+        stateDir,
+        repo: repoDir,
+        runner: "w-r2-r1",
+        token: "tok-r2-r1",
+        incarnation: "inc-r2-r1",
+        pool: join(stateDir, "pool"),
+        evidenceRoot: join(stateDir, "evidence"),
+        clock: () => now,
+        shouldStop: () => stopFlag,
+        shouldHandoff: () => false,
+        hostProbe: probe,
+        progress: () => {},
+      });
+
+      // Stop was requested, but because the live host has NOT exited yet, the run MUST stay open
+      // and the pointer MUST remain intact.
+      expect(existsSync(runHostStopPath(hostDir))).toBe(true);
+      expect(store.getRun(runId)?.outcome).toBeNull();
+      expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
+
+      // Once the host actually exits, startup recovery confirms stop and hands the run back.
+      try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ }
+      await waitForHostExit({ pid, started: started! }, probe, 3_000);
+      await Promise.all(adoption.tasks);
+      expect(store.getRun(runId)?.outcome).toBe("failed");
+      expect(store.getRun(runId)?.reason).toBe("interrupted");
+      expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(false);
+    } finally {
+      stopFlag = true;
+      if (sleeper.pid !== undefined) {
+        try { process.kill(-sleeper.pid, "SIGKILL"); } catch { /* ignore */ }
+      }
+      store.close();
+    }
+  }, 15_000);
+
+  test("Round-2 R1-5: invokeAgent refuses to open start gate when reconcile 200 omits or misidentifies this host", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    const home = join(stateDir, "home");
+    const binDir = join(stateDir, "bin");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    mkdirSync(binDir, { recursive: true, mode: 0o700 });
+    saveProviderKey("gemini", "AIzaFakeKeyForTesting123", home);
+    const ranMarker = join(stateDir, "agent-ran-r1-5.txt");
+    writeFileSync(
+      join(binDir, "gemini"),
+      `#!/bin/sh\necho ran >> ${JSON.stringify(ranMarker)}\nsleep 10\n`,
+      { mode: 0o700 },
+    );
+
+    const store = openStore(dbPath);
+    const prevPath = process.env["PATH"];
+    process.env["PATH"] = `${binDir}:${prevPath ?? "/usr/bin:/bin"}`;
+    const probe = sandboxAwareProbe();
+    const now = new Date("2026-12-08T12:05:00.000Z");
+    try {
+      register(store, { name: "w-r2-r5", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-r2-r5" });
+      store.createTask({ id: "T-R2-R5", title: "Round 2 R1-5" }, now);
+      const taskRef = store.refFor("built-in", "T-R2-R5").id;
+      store.placeTask(taskRef, repoDir);
+      expect(acquire(store, taskRef, "w-r2-r5", { now, token: "tok-r2-r5", newLeaseId: () => "lease-r2-r5", ttlMs: 3_600_000 }).ok).toBe(true);
+      const sourceRun = store.startRun({
+        taskRef, leaseId: "lease-r2-r5", runner: "w-r2-r5", branch: "task/r2-r5-src",
+        worktree: repoDir, provider: "gemini", model: "gemini-2.5-pro",
+        ...bareLegacy("build", "gemini", "gemini-2.5-pro"), now,
+      });
+      store.finishRun(sourceRun, { outcome: "built", reason: "done", now });
+      storeEvidence(store, join(stateDir, "evidence"), sourceRun, "terminal-diff", "terminal-diff.patch", Buffer.from("diff --git a/x b/x\n"), "git diff (exit 0)", now, { captureStatus: "ok" });
+
+      const cases: { label: string; reconcileRuns: (runId: number, reg: Record<string, unknown>) => unknown[] }[] = [
+        { label: "absent from runs", reconcileRuns: () => [] },
+        { label: "handed-off status", reconcileRuns: (runId, reg) => [{ runId, pid: reg["pid"], started: reg["started"], specDigest: reg["specDigest"], status: "handed-off", lastSeq: 0 }] },
+        { label: "wrong pid", reconcileRuns: (runId, reg) => [{ runId, pid: Number(reg["pid"]) + 1, started: reg["started"], specDigest: reg["specDigest"], status: "alive", lastSeq: 0 }] },
+      ];
+
+      for (const c of cases) {
+        const revReq = store.requestReview(sourceRun, "alex", now);
+        if (!revReq.ok) throw Error(`review request failed: ${revReq.reason}`);
+        const runId = store.startRun({
+          taskRef, role: "reviewer", parentRun: sourceRun, request: revReq.id,
+          leaseId: "lease-r2-r5", runner: "w-r2-r5", provider: "gemini", model: "gemini-2.5-pro",
+          ...bareLegacy("review", "gemini", "gemini-2.5-pro"), now,
+        });
+        let registeredBody: Record<string, unknown> = {};
+        const engine: EngineChannel = {
+          async request<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; body: T }> {
+            if (method === "POST" && path.endsWith("/launch")) {
+              registeredBody = (body ?? {}) as Record<string, unknown>;
+              return { status: 200, body: { ok: true } as T };
+            }
+            if (method === "POST" && path === "/v1/supervise/reconcile") {
+              return { status: 200, body: { runs: c.reconcileRuns(runId, registeredBody) } as T };
+            }
+            return { status: 404, body: {} as T };
+          },
+          onEvent() { return () => {}; },
+        };
+        setActiveEngineClient(engine);
+        await expect(invokeAgent(
+          store,
+          runId,
+          { provider: "gemini", model: "gemini-2.5-pro" },
+          { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
+          {
+            keyHome: home,
+            clock: () => now,
+            hostProbe: probe,
+            versionProbe: async () => ({ code: 0, stdout: "0.57.0\n" }),
+          },
+        ), `case ${c.label}`).rejects.toThrow(/supervision/i);
+        expect(existsSync(runHostPointerPath(stateDir, runId)), `pointer cleaned for ${c.label}`).toBe(false);
+        expect(existsSync(ranMarker), `gated agent never ran for ${c.label}`).toBe(false);
+        store.finishRun(runId, { outcome: "failed", reason: "aborted", now });
+      }
+    } finally {
+      setActiveEngineClient(null);
+      if (prevPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = prevPath;
+      store.close();
+    }
+  }, 20_000);
+
+  test("Round-2 R1-6: superviseRunHost rejects interior event sequence gap [1, 3] instead of returning exited", async () => {
+    const stateDir = scratch();
+    const runId = 706;
+    const hostDir = createRunHostDir(stateDir, runId);
+    const specDigest = "e".repeat(64);
+    const started = "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796724000:111";
+    const record: RunHostRecord = {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      hostDir,
+      specPath: runHostSpecPath(hostDir),
+      specDigest,
+      runtimeDist: join(stateDir, "dist"),
+      pid: 424706,
+      started,
+      role: "builder",
+      provider: "claude",
+      model: null,
+      taskRef: 1,
+      taskId: "t-706",
+      leaseId: "lease-706",
+      branch: null,
+      worktree: null,
+      phase: "build",
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const gapEvents = [
+      { seq: 1, event: { v: 1, seq: 1, at: new Date().toISOString(), kind: "host-started", hostPid: record.pid, hostStarted: started } },
+      // seq 2 is missing!
+      { seq: 3, event: { v: 1, seq: 3, at: new Date().toISOString(), kind: "descendant", pid: 7703, group: false } },
+    ];
+    const mockEngine: EngineChannel = {
+      async request<T>(method: "GET" | "POST" | "DELETE", path: string): Promise<{ status: number; body: T }> {
+        if (method === "POST" && path.endsWith("/launch")) return { status: 200, body: { ok: true } as T };
+        if (method === "POST" && path.endsWith("/ack")) return { status: 200, body: { ok: true } as T };
+        if (method === "GET" && path.includes("/events")) {
+          const afterSeq = Number(new URL(`http://x${path}`).searchParams.get("afterSeq") ?? "0");
+          return {
+            status: 200,
+            body: {
+              runId,
+              summary: { runId, lastSeq: 3, status: "exited" },
+              events: gapEvents.filter(e => e.seq > afterSeq),
+            } as T,
+          };
+        }
+        if (method === "GET" && path.endsWith("/exit")) {
+          return {
+            status: 200,
+            body: {
+              v: 1, runId, hostPid: record.pid, hostStarted: started, specDigest,
+              code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false,
+              stdout: "done", stderr: "", sessionId: null, lastSeq: 3,
+              egressCounts: null, finishedAt: new Date().toISOString(), error: null,
+            } as T,
+          };
+        }
+        return { status: 404, body: {} as T };
+      },
+      onEvent() { return () => {}; },
+    };
+
+    const appliedSeqs: number[] = [];
+    await expect(superviseRunHost(stateDir, record, {
+      engine: mockEngine,
+      controlPollMs: 25,
+      deadlineMs: 2_000,
+      onEvent: ev => appliedSeqs.push(ev.seq),
+    })).rejects.toThrow(/gap|sequence/i);
+    expect(appliedSeqs).toEqual([1]);
+  });
+
+  test("Round-2 New-2: custody replay preserves reused PID witness and marks only the witnessed container empty", () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const store = openStore(dbPath);
+    try {
+      const now = new Date("2026-12-08T12:10:00.000Z");
+      const taskRef = store.refFor("built-in", "T-CUST-R2").id;
+      store.handle.prepare(
+        "INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, heartbeat_at, expires_at) VALUES ('lease-c2', ?, 1, 'w-1', ?, ?, ?)",
+      ).run(taskRef, now.toISOString(), now.toISOString(), now.toISOString());
+      const runId = Number(store.handle.prepare(
+        "INSERT INTO run (task_ref, role, lease_id, runner, provider, branch, worktree, started_at) VALUES (?, 'builder', 'lease-c2', 'w-1', 'claude', 'task/c2', ?, ?)",
+      ).run(taskRef, stateDir, now.toISOString()).lastInsertRowid);
+
+      const launch = { runId, pid: 9801, started: "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796724500:1", specDigest: "b".repeat(64) };
+      const cb = runHostCustodyCallbacks(store, runId, () => now, launch);
+      // 1) PID 8801 spawns (seq 2), exits (seq 3), then is reused by a genuinely new process (seq 4).
+      cb.onAgentSpawn(8801, true, 2);
+      cb.onDescendantExit(8801, true, 3);
+      cb.onDescendant(8801, true, 4);
+      const openFor8801 = store.handle.prepare(
+        "SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND pid = 8801 AND exited_at IS NULL",
+      ).get(runId) as { n: number };
+      expect(openFor8801.n).toBe(1);
+
+      // Replaying seq 2, 3, 4 after an abrupt restart must neither duplicate nor let replayed seq 3 close seq 4's open witness.
+      cb.onAgentSpawn(8801, true, 2);
+      cb.onDescendantExit(8801, true, 3);
+      cb.onDescendant(8801, true, 4);
+      const allFor8801 = store.handle.prepare(
+        "SELECT exited_at FROM run_process WHERE run = ? AND pid = 8801 ORDER BY id",
+      ).all(runId) as { exited_at: string | null }[];
+      expect(allFor8801).toHaveLength(2);
+      expect(allFor8801[0]!.exited_at).not.toBeNull();
+      expect(allFor8801[1]!.exited_at).toBeNull();
+
+      // 2) Two containers open concurrently: targeted container-empty marks ONLY cg-r2-1 empty, leaving cg-r2-2 open.
+      cb.onContainer({ backend: "cgroup", id: "cg-r2-1", identity: "id-1" }, 5);
+      cb.onContainer({ backend: "cgroup", id: "cg-r2-2", identity: "id-2" }, 6);
+      cb.onContainerEmpty({ backend: "cgroup", id: "cg-r2-1", identity: "id-1" }, 7);
+      const containersAfterTargeted = store.handle.prepare(
+        "SELECT container, container_empty_at FROM run_process WHERE run = ? AND container IS NOT NULL ORDER BY id",
+      ).all(runId) as { container: string; container_empty_at: string | null }[];
+      expect(containersAfterTargeted).toHaveLength(2);
+      expect(containersAfterTargeted[0]!.container).toBe("cg-r2-1");
+      expect(containersAfterTargeted[0]!.container_empty_at).not.toBeNull();
+      expect(containersAfterTargeted[1]!.container).toBe("cg-r2-2");
+      expect(containersAfterTargeted[1]!.container_empty_at).toBeNull();
+
+      // 3) Re-opening a container after cg-r2-1 emptied creates a brand-new open witness (seq 8).
+      cb.onContainer({ backend: "cgroup", id: "cg-r2-1", identity: "id-1" }, 8);
+      // 4) Legacy container-empty with no container info fails closed when 2+ containers are open (marks NEITHER empty).
+      cb.onContainerEmpty(undefined, 9);
+      const stillOpen = store.handle.prepare(
+        "SELECT container FROM run_process WHERE run = ? AND container IS NOT NULL AND container_empty_at IS NULL ORDER BY id",
+      ).all(runId) as { container: string }[];
+      expect(stillOpen.map(r => r.container)).toEqual(["cg-r2-2", "cg-r2-1"]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Round-2 New-3: persistent stop refusal backs off independently of healthy event reads", async () => {
+    const stateDir = scratch();
+    const runId = 703;
+    const hostDir = createRunHostDir(stateDir, runId);
+    const specDigest = "f".repeat(64);
+    const started = "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796724100:222";
+    const record: RunHostRecord = {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      hostDir,
+      specPath: runHostSpecPath(hostDir),
+      specDigest,
+      runtimeDist: join(stateDir, "dist"),
+      pid: 424703,
+      started,
+      role: "builder",
+      provider: "claude",
+      model: null,
+      taskRef: 1,
+      taskId: "t-703",
+      leaseId: "lease-703",
+      branch: null,
+      worktree: null,
+      phase: "build",
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    let stopCalls = 0;
+    let eventCalls = 0;
+    const ac = new AbortController();
+    const mockEngine: EngineChannel = {
+      async request<T>(method: "GET" | "POST" | "DELETE", path: string): Promise<{ status: number; body: T }> {
+        if (method === "POST" && path.endsWith("/launch")) return { status: 200, body: { ok: true } as T };
+        if (method === "POST" && path.endsWith("/stop")) {
+          stopCalls += 1;
+          if (stopCalls >= 25) ac.abort();
+          return { status: 503, body: { error: "persistent refusal" } as T };
+        }
+        if (method === "GET" && path.includes("/events")) {
+          eventCalls += 1;
+          return {
+            status: 200,
+            body: { runId, summary: { runId, lastSeq: 0, status: "alive" }, events: [] } as T,
+          };
+        }
+        return { status: 404, body: {} as T };
+      },
+      onEvent() { return () => {}; },
+    };
+
+    await expect(superviseRunHost(stateDir, record, {
+      engine: mockEngine,
+      controlPollMs: 250,
+      deadlineMs: 220,
+      signal: ac.signal,
+      shouldStopRun: () => "operator stop",
+    })).rejects.toThrow(/Timed out|Aborted/);
+    expect(stopCalls).toBeGreaterThanOrEqual(1);
+    expect(stopCalls).toBeLessThanOrEqual(4);
+    expect(eventCalls).toBeLessThanOrEqual(6);
+  });
+
+  test("Round-2 New-4: terminal-with-gap fails closed immediately instead of retrying forever", async () => {
+    const stateDir = scratch();
+    const runId = 704;
+    const hostDir = createRunHostDir(stateDir, runId);
+    const specDigest = "a".repeat(64);
+    const started = "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796724200:333";
+    const record: RunHostRecord = {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      hostDir,
+      specPath: runHostSpecPath(hostDir),
+      specDigest,
+      runtimeDist: join(stateDir, "dist"),
+      pid: 424704,
+      started,
+      role: "builder",
+      provider: "claude",
+      model: null,
+      taskRef: 1,
+      taskId: "t-704",
+      leaseId: "lease-704",
+      branch: null,
+      worktree: null,
+      phase: "build",
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    const partialEvents = [
+      { seq: 1, event: { v: 1, seq: 1, at: new Date().toISOString(), kind: "host-started", hostPid: record.pid, hostStarted: started } },
+      { seq: 2, event: { v: 1, seq: 2, at: new Date().toISOString(), kind: "agent-spawned", pid: 7704, group: true } },
+    ];
+    let eventCalls = 0;
+    const acked: number[] = [];
+    const mockEngine: EngineChannel = {
+      async request<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; body: T }> {
+        if (method === "POST" && path.endsWith("/launch")) return { status: 200, body: { ok: true } as T };
+        if (method === "POST" && path.endsWith("/ack")) {
+          const seq = (body as { seq?: number } | null)?.seq;
+          if (typeof seq === "number") acked.push(seq);
+          return { status: 200, body: { ok: true } as T };
+        }
+        if (method === "GET" && path.includes("/events")) {
+          eventCalls += 1;
+          const afterSeq = Number(new URL(`http://x${path}`).searchParams.get("afterSeq") ?? "0");
+          return {
+            status: 200,
+            body: {
+              runId,
+              summary: {
+                runId,
+                lastSeq: 2,
+                status: "exited",
+                eventGap: { committedSeq: 2, exitLastSeq: 3 },
+              },
+              events: partialEvents.filter(e => e.seq > afterSeq),
+            } as T,
+          };
+        }
+        if (method === "GET" && path.endsWith("/exit")) {
+          return {
+            status: 200,
+            body: {
+              v: 1, runId, hostPid: record.pid, hostStarted: started, specDigest,
+              code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false,
+              stdout: "done", stderr: "", sessionId: null, lastSeq: 3,
+              egressCounts: null, finishedAt: new Date().toISOString(), error: null,
+            } as T,
+          };
+        }
+        return { status: 404, body: {} as T };
+      },
+      onEvent() { return () => {}; },
+    };
+
+    const appliedSeqs: number[] = [];
+    await expect(superviseRunHost(stateDir, record, {
+      engine: mockEngine,
+      controlPollMs: 25,
+      deadlineMs: 2_000,
+      onEvent: ev => appliedSeqs.push(ev.seq),
+    })).rejects.toThrow(/event gap/i);
+    expect(appliedSeqs).toEqual([1, 2]);
+    expect(acked).toContain(2);
+    expect(eventCalls).toBeLessThanOrEqual(4);
+  });
+
+  test("Round-2 New-1: replacement engine adopts live host after prior handoff without re-handing off", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    openStore(dbPath).close();
+    const probe = sandboxAwareProbe();
+    const runId = 708;
+    const hostDir = createRunHostDir(stateDir, runId);
+    const markerFile = join(stateDir, "release-r2-new1.txt");
+    const spawned = spawnRunHost({
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      runtimeDist: join(stateDir, "dist"),
+      hostDir,
+      transport: "plain",
+      file: process.execPath,
+      args: [
+        "-e",
+        `const fs = require('node:fs'); const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(markerFile)})) { clearInterval(t); process.stdout.write('ADOPTED_AFTER_HANDOFF\\n'); process.exit(0); } }, 30);`,
+      ],
+      cwd: stateDir,
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+      secretEnv: [],
+      owner: "s2-r2-new1-708",
+      processGroup: true,
+      timeoutMs: 12_000,
+    }, { probe });
+    hosts.track({ pid: spawned.pid, started: spawned.started, hostDir }, probe);
+    const record = makeRecord(stateDir, runId, hostDir, spawned);
+
+    const engineA = await OwnEngine.start({ dbPath, stateDir, disableCheckpointer: true });
+    let engineB: OwnEngine | null = null;
+    try {
+      const reg = await registerRunHostLaunch(engineA, runId, {
+        phase: "host-launch-started",
+        hostDirName: basename(hostDir),
+        specDigest: spawned.specDigest,
+        pid: spawned.pid,
+        started: spawned.started,
+      });
+      expect(reg.ok).toBe(true);
+      writeRunHostRecord(stateDir, record);
+      const recA = await engineA.request<{ runs: Record<string, unknown>[] }>("POST", "/v1/supervise/reconcile", null, 5_000);
+      expect(recA.status).toBe(200);
+      expect(recA.body.runs.some(r => r["runId"] === runId && r["status"] === "alive" && r["pid"] === spawned.pid)).toBe(true);
+      spawned.releaseGate();
+
+      // Engine A hands off run 708 -> writes run_host.handed_off into SQLite.
+      const ho = await engineA.request<{ handedOff: number[] }>("POST", "/v1/supervise/handoff", {}, 5_000);
+      expect(ho.status).toBe(200);
+      expect(ho.body.handedOff).toContain(runId);
+      // Handed-off Engine A refuses new reconciles with 503.
+      expect((await engineA.request("POST", "/v1/supervise/reconcile", null, 5_000)).status).toBe(503);
+      await engineA.stop();
+
+      // Replacement Engine B starts on same DB and adopts live host 708 -> must finish exited, NOT handed-off!
+      engineB = await OwnEngine.start({ dbPath, stateDir, disableCheckpointer: true });
+      const supPromise = superviseRunHost(stateDir, record, {
+        engine: engineB,
+        alreadyRegistered: true,
+        resumeFromCursor: true,
+        controlPollMs: 40,
+        deadlineMs: 12_000,
+      });
+      // Confirm Engine B sees run 708 as Alive (not overwritten by Engine A's handed_off).
+      const recB = await engineB.request<{ runs: Record<string, unknown>[] }>("POST", "/v1/supervise/reconcile", null, 5_000);
+      expect(recB.status).toBe(200);
+      expect(recB.body.runs.find(r => r["runId"] === runId)?.["status"]).toBe("alive");
+
+      // Now let the host exit cleanly and verify Engine B's superviseRunHost resolves exited (not handed-off).
+      writeFileSync(markerFile, "go\n");
+      const outcome = await supPromise;
+      expect(outcome.kind).toBe("exited");
+      if (outcome.kind === "exited") {
+        expect(outcome.exit.code).toBe(0);
+        expect(outcome.exit.stdout).toContain("ADOPTED_AFTER_HANDOFF");
+      }
+    } finally {
+      await engineA.stop().catch(() => {});
+      if (engineB !== null) await engineB.stop().catch(() => {});
+    }
+  }, 20_000);
+
+  test("Round-2 New-4b: real Rust engine and TS superviseRunHost agree on permanent missing final event", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    openStore(dbPath).close();
+    const runId = 709;
+    const hostDir = createRunHostDir(stateDir, runId);
+    const specPath = runHostSpecPath(hostDir);
+    const specObj = {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      runtimeDist: join(stateDir, "dist"),
+      hostDir,
+      transport: "plain",
+      file: process.execPath,
+      args: ["-e", "process.exit(0)"],
+      env: {},
+      secretEnv: [],
+      owner: "s2-r2-new4b-709",
+    };
+    const specRaw = JSON.stringify(specObj);
+    writeFileSync(specPath, specRaw, { mode: 0o600 });
+    const specDigest = createHash("sha256").update(specRaw).digest("hex");
+    const started = processStart(process.pid)!;
+    const record: RunHostRecord = {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      hostDir,
+      specPath,
+      specDigest,
+      runtimeDist: join(stateDir, "dist"),
+      pid: process.pid,
+      started,
+      role: "builder",
+      provider: "claude",
+      model: null,
+      taskRef: 1,
+      taskId: "t-709",
+      leaseId: "lease-709",
+      branch: null,
+      worktree: null,
+      phase: "build",
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const ev1 = JSON.stringify({ v: 1, seq: 1, at: new Date().toISOString(), kind: "host-started", hostPid: process.pid, hostStarted: started });
+    const ev2 = JSON.stringify({ v: 1, seq: 2, at: new Date().toISOString(), kind: "agent-spawned", pid: 7709, group: true });
+    // seq 3 is permanently missing while exit.json claims lastSeq: 3.
+    writeFileSync(join(hostDir, "events.jsonl"), `${ev1}\n${ev2}\n`, { mode: 0o600 });
+    writeFileSync(runHostExitPath(hostDir), JSON.stringify({
+      v: 1, runId, hostPid: process.pid, hostStarted: started, specDigest,
+      code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false,
+      stdout: "done", stderr: "", sessionId: null, lastSeq: 3,
+      egressCounts: null, finishedAt: new Date().toISOString(), error: null,
+    }), { mode: 0o600 });
+    writeRunHostRecord(stateDir, record);
+
+    const engine = await OwnEngine.start({ dbPath, stateDir, disableCheckpointer: true });
+    try {
+      const reg = await registerRunHostLaunch(engine, runId, {
+        phase: "host-launch-started",
+        hostDirName: basename(hostDir),
+        specDigest,
+        pid: process.pid,
+        started,
+      });
+      expect(reg.ok).toBe(true);
+      const appliedSeqs: number[] = [];
+      await expect(superviseRunHost(stateDir, record, {
+        engine,
+        alreadyRegistered: true,
+        controlPollMs: 50,
+        deadlineMs: 12_000,
+        onEvent: ev => appliedSeqs.push(ev.seq),
+      })).rejects.toThrow(/event gap/i);
+      expect(appliedSeqs).toEqual([1, 2]);
+    } finally {
+      await engine.stop();
+    }
+  }, 20_000);
 });

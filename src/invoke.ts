@@ -323,7 +323,7 @@ export async function invokeAgent(
     let adoptTransportConflict = false;
     const stateDir = store.databaseFile() !== null ? dirname(store.databaseFile()!) : dirname(dirname(adoptRecord.hostDir));
     const tailed = await superviseRunHost(stateDir, adoptRecord, {
-      ...runHostCustodyCallbacks(store, runId, clock),
+      ...runHostCustodyCallbacks(store, runId, clock, adoptRecord),
       ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
       resumeFromCursor: true,
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
@@ -1324,9 +1324,27 @@ export async function invokeAgent(
             }
             writeRunHostRecord(stateDir, hostRecord);
             try {
-              const armed = await runEngine.request("POST", "/v1/supervise/reconcile", null, 10_000);
+              const armed = await runEngine.request<{ runs?: unknown }>("POST", "/v1/supervise/reconcile", null, 10_000);
               if (armed.status !== 200) {
                 throw Error(`Could not arm supervision for run #${runId}: status ${armed.status}`);
+              }
+              const runs = Array.isArray(armed.body?.runs) ? armed.body.runs : null;
+              const supervised = runs?.find((entry): entry is Record<string, unknown> =>
+                entry !== null && typeof entry === "object" && (entry as Record<string, unknown>)["runId"] === runId,
+              );
+              const startedOk = typeof supervised?.["started"] === "string" && supervised["started"] === spawned.started;
+              const digestOk = typeof supervised?.["specDigest"] === "string" && supervised["specDigest"] === spawned.specDigest;
+              if (
+                supervised === undefined
+                || supervised["status"] !== "alive"
+                || supervised["pid"] !== spawned.pid
+                || !startedOk
+                || !digestOk
+              ) {
+                const detail = supervised === undefined
+                  ? "run absent from supervised set"
+                  : `status=${String(supervised["status"])}, pid=${String(supervised["pid"])}`;
+                throw Error(`Could not confirm supervision for run #${runId} (pid ${spawned.pid}): ${detail}`);
               }
             } catch (err) {
               removeRunHostRecord(stateDir, runId);
@@ -1338,7 +1356,7 @@ export async function invokeAgent(
         // Gate is now open: the detached host owns its private launch resources until proven exited or crashed.
         hostMayRun = true;
         tailed = await superviseRunHost(stateDir, hostRecord, {
-          ...runHostCustodyCallbacks(store, runId, clock),
+          ...runHostCustodyCallbacks(store, runId, clock, hostRecord),
           engine: runEngine,
           databaseFile: databaseFileForHost,
           alreadyRegistered: true,

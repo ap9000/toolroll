@@ -129,7 +129,7 @@ export type RunHostEvent =
   | { v: 1; seq: number; at: string; kind: "stdout"; data: string }
   | { v: 1; seq: number; at: string; kind: "stderr"; data: string }
   | { v: 1; seq: number; at: string; kind: "container"; backend: string; id: string; identity: string | null }
-  | { v: 1; seq: number; at: string; kind: "container-empty" }
+  | { v: 1; seq: number; at: string; kind: "container-empty"; backend?: string; id?: string; identity?: string | null }
   | { v: 1; seq: number; at: string; kind: "unknown-process" }
   | { v: 1; seq: number; at: string; kind: "stop-received"; reason: string }
   | { v: 1; seq: number; at: string; kind: "exited"; code: number; timedOut: boolean; notFound: boolean; stopped: boolean; stoppedByPlane: boolean };
@@ -372,11 +372,15 @@ export type ParseSpecResult =
 
 export function parseRunHostSpec(raw: unknown, digest = ""): ParseSpecResult {
   if (!isObj(raw)) return { ok: false, reason: "invalid", message: "Run-host spec is not a JSON object." };
-  if (raw["v"] !== RUN_HOST_PROTOCOL_VERSION) {
+  const version = raw["v"];
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version <= 0) {
+    return { ok: false, reason: "invalid", message: "Run-host spec is missing or has an invalid protocol version." };
+  }
+  if (version !== RUN_HOST_PROTOCOL_VERSION) {
     return {
       ok: false,
       reason: "unsupported-version",
-      message: `Unsupported run-host protocol version ${String(raw["v"])}; this runtime speaks v${RUN_HOST_PROTOCOL_VERSION}.`,
+      message: `Unsupported run-host protocol version ${String(version)}; this runtime speaks v${RUN_HOST_PROTOCOL_VERSION}.`,
     };
   }
   if (
@@ -494,7 +498,7 @@ export type InspectedRunHost =
   | { status: "alive"; record: RunHostRecord; spec: RunHostSpec }
   | { status: "exited"; record: RunHostRecord; spec: RunHostSpec; exit: RunHostExitRecord }
   | { status: "crashed"; record: RunHostRecord; reason: string }
-  | { status: "unsupported-version"; record: RunHostRecord; message: string }
+  | { status: "unsupported-version"; record: RunHostRecord; message: string; hostGone?: boolean }
   | { status: "storage-error"; reason: string }
   | { status: "no-host" };
 
@@ -763,12 +767,12 @@ export type SuperviseRunHostCallbacks = {
   onEvent?: (event: RunHostEvent) => void;
   onSessionId?: (sessionId: string) => void;
   onStreamEvent?: (event: Record<string, unknown>) => void;
-  onDescendant?: (pid: number, group: boolean) => void;
-  onDescendantExit?: (pid: number, group: boolean) => void;
-  onAgentSpawn?: (pid: number, group: boolean) => void;
-  onContainer?: (info: { backend: string; id: string; identity: string | null }) => void;
-  onContainerEmpty?: () => void;
-  onUnknown?: () => void;
+  onDescendant?: (pid: number, group: boolean, seq?: number) => void;
+  onDescendantExit?: (pid: number, group: boolean, seq?: number) => void;
+  onAgentSpawn?: (pid: number, group: boolean, seq?: number) => void;
+  onContainer?: (info: { backend: string; id: string; identity: string | null }, seq?: number) => void;
+  onContainerEmpty?: (info?: { backend: string; id: string; identity: string | null }, seq?: number) => void;
+  onUnknown?: (seq?: number) => void;
   /** When this returns true, stop supervising IMMEDIATELY without stopping the host (worker handoff for update). */
   shouldHandoff?: () => boolean;
   /** When this returns non-null, ask the engine to write the verified stop file (explicit operator stop of this run). */
@@ -796,14 +800,45 @@ export type SuperviseRunHostOutcome =
   | { kind: "handed-off"; lastSeq: number }
   | { kind: "crashed"; reason: string; lastSeq: number };
 
+type EngineEventGap = {
+  committedSeq: number;
+  exitLastSeq: number;
+  reason?: string;
+};
+
 type EngineRunSummary = {
   runId: number;
+  pid?: number;
+  started?: string;
+  specDigest?: string;
   lastSeq: number;
   appliedSeq?: number;
   status: "alive" | "exited" | "crashed" | "unsupported-version" | "storage-error" | "handed-off";
   exit?: { lastSeq?: number };
+  eventGap?: EngineEventGap;
   detail?: string;
 };
+
+function parseEventGap(raw: unknown): EngineEventGap | null {
+  if (!isObj(raw)) return null;
+  const committedSeq = raw["committedSeq"];
+  const exitLastSeq = raw["exitLastSeq"];
+  if (
+    typeof committedSeq !== "number"
+    || !Number.isSafeInteger(committedSeq)
+    || committedSeq < 0
+    || typeof exitLastSeq !== "number"
+    || !Number.isSafeInteger(exitLastSeq)
+    || exitLastSeq < 0
+  ) {
+    return null;
+  }
+  return {
+    committedSeq,
+    exitLastSeq,
+    ...(typeof raw["reason"] === "string" && raw["reason"] !== "" ? { reason: raw["reason"] } : {}),
+  };
+}
 
 type EngineEventsResponse = {
   runId: number;
@@ -829,14 +864,19 @@ function exitMatchesHostRecord(exit: unknown, record: RunHostRecord): exit is Ru
 
 function dispatchHostEvent(ev: RunHostEvent, callbacks: SuperviseRunHostCallbacks): void {
   callbacks.onEvent?.(ev);
-  if (ev.kind === "agent-spawned") callbacks.onAgentSpawn?.(ev.pid, ev.group);
-  else if (ev.kind === "descendant") callbacks.onDescendant?.(ev.pid, ev.group);
-  else if (ev.kind === "descendant-exit") callbacks.onDescendantExit?.(ev.pid, ev.group);
+  if (ev.kind === "agent-spawned") callbacks.onAgentSpawn?.(ev.pid, ev.group, ev.seq);
+  else if (ev.kind === "descendant") callbacks.onDescendant?.(ev.pid, ev.group, ev.seq);
+  else if (ev.kind === "descendant-exit") callbacks.onDescendantExit?.(ev.pid, ev.group, ev.seq);
   else if (ev.kind === "session") callbacks.onSessionId?.(ev.sessionId);
   else if (ev.kind === "stream-event") callbacks.onStreamEvent?.(ev.event);
-  else if (ev.kind === "container") callbacks.onContainer?.({ backend: ev.backend, id: ev.id, identity: ev.identity });
-  else if (ev.kind === "container-empty") callbacks.onContainerEmpty?.();
-  else if (ev.kind === "unknown-process") callbacks.onUnknown?.();
+  else if (ev.kind === "container") callbacks.onContainer?.({ backend: ev.backend, id: ev.id, identity: ev.identity }, ev.seq);
+  else if (ev.kind === "container-empty") {
+    const info = typeof ev.backend === "string" && ev.backend !== "" && typeof ev.id === "string" && ev.id !== ""
+      ? { backend: ev.backend, id: ev.id, identity: typeof ev.identity === "string" ? ev.identity : null }
+      : undefined;
+    callbacks.onContainerEmpty?.(info, ev.seq);
+  }
+  else if (ev.kind === "unknown-process") callbacks.onUnknown?.(ev.seq);
 }
 
 function sortEventRows(rows: readonly { seq?: number; event?: unknown }[]): { seq?: number; event?: unknown }[] {
@@ -878,8 +918,11 @@ export async function superviseRunHost(
   const runId = record.runId;
   let lastSeq = initialAfterSeq;
   let failedSeq: number | null = null;
+  let observedEventGap: EngineEventGap | null = null;
   let stopSent = false;
   let stopInFlight = false;
+  let stopFailures = 0;
+  let nextStopAttemptAt = 0;
   let settled = false;
   let ready = false;
   let launchRegistered = callbacks.alreadyRegistered === true;
@@ -901,6 +944,7 @@ export async function superviseRunHost(
       let controlTimer: ReturnType<typeof setInterval> | null = null;
       let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let stopRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
       const cleanup = () => {
         offEvent?.();
@@ -908,6 +952,7 @@ export async function superviseRunHost(
         if (controlTimer !== null) { clearInterval(controlTimer); controlTimer = null; }
         if (deadlineTimer !== null) { clearTimeout(deadlineTimer); deadlineTimer = null; }
         if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+        if (stopRetryTimer !== null) { clearTimeout(stopRetryTimer); stopRetryTimer = null; }
         signal?.removeEventListener("abort", onAbort);
       };
 
@@ -976,15 +1021,35 @@ export async function superviseRunHost(
         retryTimer.unref?.();
       };
 
+      const scheduleStopRetry = () => {
+        if (settled || stopSent) return;
+        const delay = Math.min(retryBaseMs * (2 ** Math.min(stopFailures, 5)), 2_000);
+        stopFailures += 1;
+        nextStopAttemptAt = Date.now() + delay;
+        if (stopRetryTimer !== null) return;
+        stopRetryTimer = setTimeout(() => {
+          stopRetryTimer = null;
+          if (settled) return;
+          checkControls();
+          triggerSync();
+        }, delay);
+        stopRetryTimer.unref?.();
+      };
+
       // Commit the event callback BEFORE advancing `lastSeq` so a thrown custody write is never skipped,
+      // enforce strict contiguity (`seq === lastSeq + 1`) so interior gaps can never pass silently,
       // and hold later sequence numbers until replay retries and commits `failedSeq` in order.
-      const deliverRawEvent = (raw: unknown): boolean => {
-        if (!isObj(raw) || raw["v"] !== RUN_HOST_PROTOCOL_VERSION) return false;
+      const deliverRawEvent = (raw: unknown): "applied" | "ignored" | "held" | { kind: "gap"; expected: number; got: number } => {
+        if (!isObj(raw) || raw["v"] !== RUN_HOST_PROTOCOL_VERSION) return "ignored";
         const seq = raw["seq"];
-        if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= lastSeq) return false;
+        if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0 || seq <= lastSeq) return "ignored";
         if (failedSeq !== null && seq > failedSeq) {
           scheduleRetry();
-          return false;
+          return "held";
+        }
+        const expected = lastSeq + 1;
+        if (seq > expected) {
+          return { kind: "gap", expected, got: seq };
         }
         try {
           dispatchHostEvent(raw as unknown as RunHostEvent, callbacks);
@@ -996,7 +1061,7 @@ export async function superviseRunHost(
         lastSeq = seq;
         if (failedSeq !== null && seq >= failedSeq) failedSeq = null;
         scheduleAck(lastSeq);
-        return true;
+        return "applied";
       };
 
       const checkControls = () => {
@@ -1005,7 +1070,7 @@ export async function superviseRunHost(
           finish({ kind: "handed-off", lastSeq });
           return;
         }
-        if (!stopSent && !stopInFlight) {
+        if (!stopSent && !stopInFlight && Date.now() >= nextStopAttemptAt) {
           const stopReason = callbacks.shouldStopRun?.() ?? null;
           if (stopReason !== null) {
             stopInFlight = true;
@@ -1017,24 +1082,27 @@ export async function superviseRunHost(
               if (settled) return;
               if (res.status === 200) {
                 stopSent = true;
+                stopFailures = 0;
+                nextStopAttemptAt = 0;
+                if (stopRetryTimer !== null) { clearTimeout(stopRetryTimer); stopRetryTimer = null; }
               } else {
-                // Non-200 (e.g. transient 503 or 409 before registration settled): keep stopSent false so next tick retries.
+                // Non-200 (e.g. 503 or 409): keep stopSent false and back off stop retries independently of healthy reads.
                 stopSent = false;
-                triggerSync();
+                scheduleStopRetry();
               }
             }).catch(() => {
               stopInFlight = false;
               if (!settled) {
                 stopSent = false;
-                scheduleRetry();
+                scheduleStopRetry();
               }
             });
           }
         }
       };
 
-      const replayUpTo = async (targetSeq: number): Promise<"ok" | "retry"> => {
-        if (lastSeq >= targetSeq && failedSeq === null) return "ok";
+      const replayUpTo = async (targetSeq: number): Promise<{ kind: "ok" } | { kind: "retry" } | { kind: "gap"; reason: string }> => {
+        if (lastSeq >= targetSeq && failedSeq === null) return { kind: "ok" };
         let evRes: { status: number; body: EngineEventsResponse };
         try {
           evRes = await engine.request<EngineEventsResponse>(
@@ -1044,20 +1112,37 @@ export async function superviseRunHost(
             5_000,
           );
         } catch {
-          return "retry";
+          return { kind: "retry" };
         }
-        if (settled) return "ok";
+        if (settled) return { kind: "ok" };
         if (evRes.status !== 200 || !isObj(evRes.body) || !Array.isArray(evRes.body.events)) {
-          return "retry";
+          return { kind: "retry" };
         }
+        const gapFromSummary = parseEventGap(evRes.body.summary?.eventGap);
+        if (gapFromSummary !== null) observedEventGap = gapFromSummary;
         for (const row of sortEventRows(evRes.body.events)) {
+          let delivered: ReturnType<typeof deliverRawEvent>;
           try {
-            deliverRawEvent(row.event);
+            delivered = deliverRawEvent(row.event);
           } catch {
-            return "retry";
+            return { kind: "retry" };
+          }
+          if (typeof delivered === "object" && delivered.kind === "gap") {
+            return {
+              kind: "gap",
+              reason: `Run host #${runId} event stream has a sequence gap (expected seq ${delivered.expected}, got seq ${delivered.got}).`,
+            };
           }
         }
-        return lastSeq >= targetSeq && failedSeq === null ? "ok" : "retry";
+        if (lastSeq >= targetSeq && failedSeq === null) return { kind: "ok" };
+        if (observedEventGap !== null && failedSeq === null && lastSeq >= observedEventGap.committedSeq) {
+          const extra = observedEventGap.reason ? `: ${observedEventGap.reason}` : "";
+          return {
+            kind: "gap",
+            reason: `Run host #${runId} exited with an unrecoverable event gap (applied seq ${lastSeq}, committed ${observedEventGap.committedSeq}, exit.lastSeq ${observedEventGap.exitLastSeq}${extra}).`,
+          };
+        }
+        return { kind: "retry" };
       };
 
       const fetchAndFinishExited = async (expectedLastSeq?: number): Promise<"done" | "retry"> => {
@@ -1083,7 +1168,12 @@ export async function superviseRunHost(
         const targetSeq = Math.max(expectedLastSeq ?? 0, exRes.body.lastSeq);
         const caughtUp = await replayUpTo(targetSeq);
         if (settled) return "done";
-        if (caughtUp !== "ok") return "retry";
+        if (caughtUp.kind === "gap") {
+          await flushAck();
+          fail(Error(caughtUp.reason));
+          return "done";
+        }
+        if (caughtUp.kind !== "ok") return "retry";
         await flushAck();
         finish({ kind: "exited", exit: exRes.body, lastSeq });
         return "done";
@@ -1094,7 +1184,12 @@ export async function superviseRunHost(
         if (expectedLastSeq !== undefined && (lastSeq < expectedLastSeq || failedSeq !== null)) {
           const caughtUp = await replayUpTo(expectedLastSeq);
           if (settled) return "done";
-          if (caughtUp !== "ok") return "retry";
+          if (caughtUp.kind === "gap") {
+            await flushAck();
+            fail(Error(caughtUp.reason));
+            return "done";
+          }
+          if (caughtUp.kind !== "ok") return "retry";
         }
         await flushAck();
         finish({ kind: "crashed", reason, lastSeq });
@@ -1105,7 +1200,10 @@ export async function superviseRunHost(
         if (settled) return;
         if (ev.event === "dispatch.ready" && isObj(ev.payload) && ev.payload["reason"] === "restart") {
           retryFailures = 0;
+          stopFailures = 0;
+          nextStopAttemptAt = 0;
           if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+          if (stopRetryTimer !== null) { clearTimeout(stopRetryTimer); stopRetryTimer = null; }
           triggerSync();
           return;
         }
@@ -1113,13 +1211,17 @@ export async function superviseRunHost(
         if (ev.payload["runId"] !== runId) return;
         if (ev.event === "run_host.event") {
           try {
-            if (deliverRawEvent(ev.payload["event"])) checkControls();
+            const delivered = deliverRawEvent(ev.payload["event"]);
+            if (delivered === "applied") checkControls();
+            else if (typeof delivered === "object" && delivered.kind === "gap") triggerSync();
           } catch {
             scheduleRetry();
           }
           return;
         }
         if (ev.event === "run_host.exited") {
+          const gapFromPush = parseEventGap(ev.payload["eventGap"]);
+          if (gapFromPush !== null) observedEventGap = gapFromPush;
           const topSeq = typeof ev.payload["lastSeq"] === "number" ? ev.payload["lastSeq"] : 0;
           const exitSeq = isObj(ev.payload["exit"]) && typeof ev.payload["exit"]["lastSeq"] === "number" ? ev.payload["exit"]["lastSeq"] : 0;
           const expectedLast = Math.max(topSeq, exitSeq);
@@ -1203,12 +1305,20 @@ export async function superviseRunHost(
             pendingAckSeq = Math.max(pendingAckSeq, durableApplied);
           }
         }
+        const gapFromSync = parseEventGap(evRes.body.summary?.eventGap);
+        if (gapFromSync !== null) observedEventGap = gapFromSync;
         if (Array.isArray(evRes.body.events)) {
           for (const row of sortEventRows(evRes.body.events)) {
+            let delivered: ReturnType<typeof deliverRawEvent>;
             try {
-              deliverRawEvent(row.event);
+              delivered = deliverRawEvent(row.event);
             } catch {
               scheduleRetry();
+              return;
+            }
+            if (typeof delivered === "object" && delivered.kind === "gap") {
+              await flushAck();
+              fail(Error(`Run host #${runId} event stream has a sequence gap (expected seq ${delivered.expected}, got seq ${delivered.got}).`));
               return;
             }
           }
@@ -1523,6 +1633,7 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
       liveInputTimer.unref?.();
     }
 
+    let lastContainer: { backend: string; id: string; identity: string | null } | null = null;
     const transportFn = selectTransport(spec.transport);
     const runOpts: RunOptions = {
       ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }),
@@ -1574,10 +1685,18 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
         emit({ kind: "stream-event", event });
       },
       onContainer: info => {
+        lastContainer = { backend: info.backend, id: info.id, identity: info.identity ?? null };
         emit({ kind: "container", backend: info.backend, id: info.id, identity: info.identity ?? null });
       },
-      onContainerEmpty: () => {
-        emit({ kind: "container-empty" });
+      onContainerEmpty: info => {
+        const target = info !== undefined
+          ? { backend: info.backend, id: info.id, identity: info.identity ?? null }
+          : lastContainer;
+        if (target !== null) {
+          emit({ kind: "container-empty", backend: target.backend, id: target.id, identity: target.identity });
+        } else {
+          emit({ kind: "container-empty" });
+        }
       },
       onUnknown: () => {
         emit({ kind: "unknown-process" });

@@ -17389,7 +17389,7 @@ function shellRunsUnderAgent(options: Pick<OperateOptions, "underAgent">): boole
  *    - `unsupported-version`: writes stop file for safe-point stop and hands back with worktree kept and no strike.
  * Appended at the end of src/operate.ts to preserve password-freshness.test.ts function ordinals.
  */
-async function adoptStartupRunsForRepo(
+export async function adoptStartupRunsForRepo(
   store: Store,
   args: {
     stateDir: string;
@@ -17449,12 +17449,42 @@ async function adoptStartupRunsForRepo(
     }
 
     if (inspected.status === "unsupported-version") {
-      try { writeRunHostStop(inspected.record.hostDir, inspected.message, "safe-point"); } catch { /* ignore */ }
-      handBackRunForSwitch(store, runId, inspected.message, args.clock());
-      // Kept behind an update's activation gate: a rollback re-reads it against the restored database.
-      if (!updateActivationGated(args.stateDir)) removeRunHostRecord(args.stateDir, runId);
-      carried.retired += 1;
-      args.progress(`watch: handed back run #${runId} (unsupported host protocol: ${inspected.message})`);
+      if (inspected.hostGone === true && !updateActivationGated(args.stateDir)) {
+        handBackRunForSwitch(store, runId, inspected.message, args.clock());
+        removeRunHostRecord(args.stateDir, runId);
+        carried.retired += 1;
+        args.progress(`watch: handed back run #${runId} (unsupported host protocol, host already exited: ${inspected.message})`);
+        continue;
+      }
+      if (inspected.hostGone !== true) {
+        let stopWritten = false;
+        try { writeRunHostStop(inspected.record.hostDir, inspected.message, "safe-point"); stopWritten = true; } catch { /* ignore */ }
+        if (!stopWritten) {
+          args.progress(`watch: kept run #${runId} open (unsupported host protocol and stop request failed: ${inspected.message})`);
+          continue;
+        }
+      }
+      args.progress(`watch: requested stop for run #${runId}; waiting for host pid ${inspected.record.pid} to exit before hand-back (${inspected.message})`);
+      const unsupportedMsg = inspected.message;
+      const waitUnsupportedStop = (async () => {
+        for (;;) {
+          if (args.shouldStop() || args.shouldHandoff()) return;
+          const cur = inspectRunHost(args.stateDir, runId, args.hostProbe, store.databaseFile() ?? undefined);
+          if (cur.status === "storage-error" || cur.status === "no-host") {
+            args.progress(`watch: kept run #${runId} open (${cur.status === "storage-error" ? cur.reason : "pointer vanished before stop confirmation"})`);
+            return;
+          }
+          const confirmedGone = (cur.status === "unsupported-version" && cur.hostGone === true) || cur.status === "crashed";
+          if (confirmedGone && !updateActivationGated(args.stateDir)) {
+            handBackRunForSwitch(store, runId, unsupportedMsg, args.clock());
+            removeRunHostRecord(args.stateDir, runId);
+            args.progress(`watch: handed back run #${runId} after confirmed stop (unsupported host protocol: ${unsupportedMsg})`);
+            return;
+          }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      })();
+      tasks.push(waitUnsupportedStop);
       continue;
     }
 

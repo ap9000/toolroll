@@ -13210,19 +13210,54 @@ export class Store {
     this.runSql("INSERT INTO run_process (run,pid,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?,?)", runId, pid, hostname(), group ? 1 : 0, now.toISOString(), currentBootId(), currentMachineId());
   }
 
-  /** Idempotent custody witness insert for run-host event replay (never duplicates an existing witness). */
-  recordRunProcessIfAbsent(runId: number, pid: number, now: Date, group = true): boolean {
+  /** Idempotent custody witness insert for run-host event replay, keyed by launch + event sequence when provided.
+   * Without a replay key, deduplicates only against currently open witnesses (never exited witnesses, so PID reuse
+   * within a run is never suppressed). */
+  recordRunProcessIfAbsent(
+    runId: number,
+    pid: number,
+    now: Date,
+    group = true,
+    replay?: { launchKey: string; eventSeq: number },
+  ): boolean {
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("a process witness needs a valid spawned PID");
     return this.transact(() => {
+      if (replay !== undefined) {
+        if (replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
+        this.recordRunProcess(runId, pid, now, group);
+        this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
+        return true;
+      }
       const host = hostname();
       const bootId = currentBootId();
       const machineId = currentMachineId();
       const existing = this.getOne(
-        "SELECT 1 AS hit FROM run_process WHERE run = ? AND pid = ? AND process_group = ? AND host = ? AND boot_id IS ? AND machine_id IS ? AND containment IS NULL AND container IS NULL LIMIT 1",
+        "SELECT 1 AS hit FROM run_process WHERE run = ? AND pid = ? AND process_group = ? AND host = ? AND boot_id IS ? AND machine_id IS ? AND containment IS NULL AND container IS NULL AND exited_at IS NULL LIMIT 1",
         runId, pid, group ? 1 : 0, host, bootId, machineId,
       );
       if (existing !== undefined) return false;
       this.recordRunProcess(runId, pid, now, group);
+      return true;
+    });
+  }
+
+  /** Idempotent descendant-exit custody update keyed by launch + event sequence so replaying an earlier exit
+   * never marks a later reused-PID witness as exited. */
+  recordRunProcessExitIfUnapplied(
+    runId: number,
+    pid: number,
+    now: Date,
+    group = true,
+    replay?: { launchKey: string; eventSeq: number },
+  ): boolean {
+    return this.transact(() => {
+      if (replay !== undefined) {
+        if (replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
+        this.recordRunProcessExits(runId, now, { pid, group });
+        this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
+        return true;
+      }
+      this.recordRunProcessExits(runId, now, { pid, group });
       return true;
     });
   }
@@ -13234,11 +13269,31 @@ export class Store {
     if (Number(changed.changes) !== 1) throw new Error("container custody changed");
   }
 
-  /** Idempotent native container witness insert for run-host event replay. */
-  recordRunContainerIfAbsent(runId: number, backend: string, container: string, identity: string | undefined, now: Date): number {
+  /** Idempotent native container witness insert for run-host event replay, keyed by launch + event sequence. */
+  recordRunContainerIfAbsent(
+    runId: number,
+    backend: string,
+    container: string,
+    identity: string | undefined,
+    now: Date,
+    replay?: { launchKey: string; eventSeq: number },
+  ): number {
     return this.transact(() => {
+      if (replay !== undefined) {
+        if (replay.eventSeq <= this.serviceCursor(replay.launchKey)) {
+          const existing = this.getOne(
+            "SELECT id FROM run_process WHERE run = ? AND containment = ? AND container = ? AND container_identity IS ? ORDER BY id DESC LIMIT 1",
+            runId, backend, container, identity ?? null,
+          );
+          return existing === undefined ? 0 : Number(existing["id"]);
+        }
+        const witness = this.reserveRunProcess(runId, now, true);
+        this.recordRunContainer(witness, backend, container, identity);
+        this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
+        return witness;
+      }
       const existing = this.getOne(
-        "SELECT id FROM run_process WHERE run = ? AND containment = ? AND container = ? AND container_identity IS ? LIMIT 1",
+        "SELECT id FROM run_process WHERE run = ? AND containment = ? AND container = ? AND container_identity IS ? AND container_empty_at IS NULL LIMIT 1",
         runId, backend, container, identity ?? null,
       );
       if (existing !== undefined) return Number(existing["id"]);
@@ -13251,16 +13306,56 @@ export class Store {
   /** The OS proved the witness's object empty (v53): the ONLY road that marks a native witness settled; a transport exit never does. */
   markRunContainerEmpty(witness: number, now: Date): void { this.runSql("UPDATE run_process SET container_empty_at = ? WHERE id = ? AND container IS NOT NULL AND container_empty_at IS NULL", now.toISOString(), witness); }
 
-  /** Idempotently mark all open native container witnesses of `runId` empty (for run-host `container-empty` events). */
-  markRunContainersEmpty(runId: number, now: Date): void {
-    this.runSql("UPDATE run_process SET container_empty_at = ? WHERE run = ? AND container IS NOT NULL AND container_empty_at IS NULL", now.toISOString(), runId);
+  /** Mark ONLY the witnessed native container empty for a run-host `container-empty` event, keyed by launch + event
+   * sequence. Legacy events without container identity only mark when a single unambiguous open container exists;
+   * when multiple containers are open, fails closed instead of marking unrelated live containers empty. */
+  markRunContainerEmptyForEvent(
+    runId: number,
+    info: { backend: string; id: string; identity: string | null } | undefined,
+    now: Date,
+    replay?: { launchKey: string; eventSeq: number },
+  ): boolean {
+    return this.transact(() => {
+      if (replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
+      let marked = false;
+      if (info !== undefined) {
+        const match = this.getOne(
+          "SELECT id FROM run_process WHERE run = ? AND containment = ? AND container = ? AND container_identity IS ? AND container_empty_at IS NULL ORDER BY id DESC LIMIT 1",
+          runId, info.backend, info.id, info.identity ?? null,
+        );
+        if (match !== undefined) {
+          this.markRunContainerEmpty(Number(match["id"]), now);
+          marked = true;
+        }
+      } else {
+        const open = this.db.prepare(
+          "SELECT id FROM run_process WHERE run = ? AND container IS NOT NULL AND container_empty_at IS NULL",
+        ).all(runId) as { id: number }[];
+        if (open.length === 1) {
+          this.markRunContainerEmpty(Number(open[0]!["id"]), now);
+          marked = true;
+        }
+      }
+      if (replay !== undefined) this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
+      return marked;
+    });
   }
 
-  /** Idempotent unknown-process witness reservation for run-host event replay. */
-  reserveUnknownRunProcessIfAbsent(runId: number, now: Date): boolean {
+  /** Idempotent unknown-process witness reservation for run-host event replay, keyed by launch + event sequence. */
+  reserveUnknownRunProcessIfAbsent(
+    runId: number,
+    now: Date,
+    replay?: { launchKey: string; eventSeq: number },
+  ): boolean {
     return this.transact(() => {
+      if (replay !== undefined) {
+        if (replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
+        this.reserveRunProcess(runId, now, true);
+        this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
+        return true;
+      }
       const existing = this.getOne(
-        "SELECT 1 AS hit FROM run_process WHERE run = ? AND pid IS NULL AND containment IS NULL AND container IS NULL AND host = ? AND boot_id IS ? AND machine_id IS ? LIMIT 1",
+        "SELECT 1 AS hit FROM run_process WHERE run = ? AND pid IS NULL AND containment IS NULL AND container IS NULL AND exited_at IS NULL AND host = ? AND boot_id IS ? AND machine_id IS ? LIMIT 1",
         runId, hostname(), currentBootId(), currentMachineId(),
       );
       if (existing !== undefined) return false;

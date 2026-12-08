@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ObservedProcess, ProcessObservationFailure } from "./process-tree.js";
 import type { Store } from "./store.js";
 import type { ExecResult, RunOptions } from "./exec.js";
@@ -131,26 +132,52 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   }
 }
 
-/** Wire run-host events idempotently into the store's process-custody ledger (`run_process`). */
-export function runHostCustodyCallbacks(store: Store, runId: number, clock: () => Date) {
+export type CustodyLaunchIdentity = {
+  runId: number;
+  pid: number;
+  started: string;
+  specDigest: string;
+};
+
+/** Stable per-launch cursor key for custody replay deduplication in `service_cursor`. */
+function runHostCustodyLaunchKey(launch: CustodyLaunchIdentity): string {
+  const digest = createHash("sha256")
+    .update(`${launch.runId}:${launch.pid}:${launch.started}:${launch.specDigest}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `run-host-custody:${launch.runId}:${digest}`;
+}
+
+/** Wire run-host events idempotently into the store's process-custody ledger (`run_process`), keyed by launch and event sequence. */
+export function runHostCustodyCallbacks(
+  store: Store,
+  runId: number,
+  clock: () => Date,
+  launch?: CustodyLaunchIdentity,
+) {
+  const launchKey = launch === undefined ? undefined : runHostCustodyLaunchKey(launch);
+  const replayOf = (seq?: number) =>
+    launchKey !== undefined && typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 1
+      ? { launchKey, eventSeq: seq }
+      : undefined;
   return {
-    onAgentSpawn: (pid: number, group: boolean) => {
-      store.recordRunProcessIfAbsent(runId, pid, clock(), group);
+    onAgentSpawn: (pid: number, group: boolean, seq?: number) => {
+      store.recordRunProcessIfAbsent(runId, pid, clock(), group, replayOf(seq));
     },
-    onDescendant: (pid: number, group: boolean) => {
-      store.recordRunProcessIfAbsent(runId, pid, clock(), group);
+    onDescendant: (pid: number, group: boolean, seq?: number) => {
+      store.recordRunProcessIfAbsent(runId, pid, clock(), group, replayOf(seq));
     },
-    onDescendantExit: (pid: number, group: boolean) => {
-      store.recordRunProcessExits(runId, clock(), { pid, group });
+    onDescendantExit: (pid: number, group: boolean, seq?: number) => {
+      store.recordRunProcessExitIfUnapplied(runId, pid, clock(), group, replayOf(seq));
     },
-    onContainer: (info: { backend: string; id: string; identity: string | null }) => {
-      store.recordRunContainerIfAbsent(runId, info.backend, info.id, info.identity ?? undefined, clock());
+    onContainer: (info: { backend: string; id: string; identity: string | null }, seq?: number) => {
+      store.recordRunContainerIfAbsent(runId, info.backend, info.id, info.identity ?? undefined, clock(), replayOf(seq));
     },
-    onContainerEmpty: () => {
-      store.markRunContainersEmpty(runId, clock());
+    onContainerEmpty: (info?: { backend: string; id: string; identity: string | null }, seq?: number) => {
+      store.markRunContainerEmptyForEvent(runId, info, clock(), replayOf(seq));
     },
-    onUnknown: () => {
-      store.reserveUnknownRunProcessIfAbsent(runId, clock());
+    onUnknown: (seq?: number) => {
+      store.reserveUnknownRunProcessIfAbsent(runId, clock(), replayOf(seq));
     },
   };
 }
