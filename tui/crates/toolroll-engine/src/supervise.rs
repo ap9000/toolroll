@@ -39,6 +39,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 pub const DEFAULT_SAFETY_LIVENESS_INTERVAL: Duration = Duration::from_secs(2);
 pub const DEFAULT_ABSENCE_GRACE: Duration = Duration::from_secs(30);
+pub const DEFAULT_STORAGE_ERROR_WINDOW: Duration = Duration::from_secs(30);
 
 /// Engine-owned live direct-child registry per run; `None` in `SupervisorConfig` fails closed.
 #[derive(Debug, Default)]
@@ -83,6 +84,7 @@ pub struct SupervisorConfig {
     pub machine: MachineContext,
     pub safety_liveness_interval: Duration,
     pub absence_grace: Duration,
+    pub storage_error_window: Duration,
     pub owned_subprocesses: Option<Arc<OwnedSubprocessRegistry>>,
 }
 
@@ -93,6 +95,7 @@ impl SupervisorConfig {
             machine,
             safety_liveness_interval: DEFAULT_SAFETY_LIVENESS_INTERVAL,
             absence_grace: DEFAULT_ABSENCE_GRACE,
+            storage_error_window: DEFAULT_STORAGE_ERROR_WINDOW,
             owned_subprocesses: None,
         }
     }
@@ -363,6 +366,8 @@ struct SharedCtx {
     event_tx: broadcast::Sender<SupervisionEvent>,
     summaries: Mutex<HashMap<i64, TrackedRunSummary>>,
     stop_requested: Mutex<HashSet<i64>>,
+    #[cfg(test)]
+    reconcile_count: std::sync::atomic::AtomicU64,
 }
 
 impl SharedCtx {
@@ -696,6 +701,13 @@ impl SupervisionHandle {
 
     pub fn list_runs(&self) -> Vec<TrackedRunSummary> {
         self.ctx.list_runs()
+    }
+
+    #[cfg(test)]
+    fn reconcile_count(&self) -> u64 {
+        self.ctx
+            .reconcile_count
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn get_run_summary(&self, run_id: i64) -> Option<TrackedRunSummary> {
@@ -1198,17 +1210,48 @@ fn read_holder_db_snapshot(
     }))
 }
 
+#[derive(Default)]
+struct StorageErrorGate {
+    dedup: HashMap<Option<i64>, String>,
+    last_emitted: HashMap<Option<i64>, Instant>,
+}
+
+impl StorageErrorGate {
+    fn should_emit(&self, key: Option<i64>, reason: &str, now: Instant, window: Duration) -> bool {
+        if self.dedup.get(&key).map(String::as_str) == Some(reason) {
+            return false;
+        }
+        if !window.is_zero()
+            && self
+                .last_emitted
+                .get(&key)
+                .is_some_and(|last| now.saturating_duration_since(*last) < window)
+        {
+            return false;
+        }
+        true
+    }
+
+    fn record_emitted(&mut self, key: Option<i64>, reason: String, now: Instant) {
+        self.dedup.insert(key, reason);
+        self.last_emitted.insert(key, now);
+    }
+
+    fn clear_dedup(&mut self, key: Option<i64>) {
+        self.dedup.remove(&key);
+    }
+}
+
 // ---- RunHostSupervisor Actor -----------------------------------------------
 
 pub struct RunHostSupervisor {
     ctx: Arc<SharedCtx>,
     watcher: RunHostWatcher,
     runs: HashMap<i64, TrackedRun>,
-    reported_storage_errors: HashMap<i64, String>,
+    storage_errors: StorageErrorGate,
     state_dir_watch: Option<WatchedPath>,
     run_hosts_root_watch: Option<WatchedPath>,
     runner_procs_root_watch: Option<WatchedPath>,
-    reported_untrusted_root: bool,
     handed_off: bool,
 }
 
@@ -1241,6 +1284,8 @@ impl RunHostSupervisor {
             event_tx,
             summaries: Mutex::new(HashMap::new()),
             stop_requested: Mutex::new(HashSet::new()),
+            #[cfg(test)]
+            reconcile_count: std::sync::atomic::AtomicU64::new(0),
         });
         let handle = SupervisionHandle {
             ctx: ctx.clone(),
@@ -1251,11 +1296,10 @@ impl RunHostSupervisor {
             ctx,
             watcher,
             runs: HashMap::new(),
-            reported_storage_errors: HashMap::new(),
+            storage_errors: StorageErrorGate::default(),
             state_dir_watch: None,
             run_hosts_root_watch: None,
             runner_procs_root_watch: None,
-            reported_untrusted_root: false,
             handed_off: false,
         };
         let task = tokio::spawn(async move { actor.run(watch_rx, cmd_rx, stop_rx).await });
@@ -1332,13 +1376,13 @@ impl RunHostSupervisor {
             &self.watcher,
             &mut self.state_dir_watch,
             Some(&state_real),
-            WatchTarget::RunHosts,
+            WatchTarget::StateDir,
             force,
         );
 
         let rh_dir = PrivateDir::open_root(&self.ctx.config.state_dir, RUN_HOSTS_DIR).ok();
         if let Some(ref root) = rh_dir {
-            self.reported_untrusted_root = false;
+            self.storage_errors.clear_dedup(None);
             for t in self
                 .runs
                 .values_mut()
@@ -1366,9 +1410,13 @@ impl RunHostSupervisor {
     }
 
     async fn reconcile_run_hosts(&mut self, observed_at: Option<Instant>) {
+        #[cfg(test)]
+        self.ctx
+            .reconcile_count
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         let root_dir = match PrivateDir::open_root(&self.ctx.config.state_dir, RUN_HOSTS_DIR) {
             Ok(d) => {
-                self.reported_untrusted_root = false;
+                self.storage_errors.clear_dedup(None);
                 d
             }
             Err(StorageError::NotFound) => {
@@ -1385,17 +1433,25 @@ impl RunHostSupervisor {
                 return;
             }
             Err(err) => {
-                if !self.reported_untrusted_root {
-                    self.reported_untrusted_root = true;
-                    let _ = self
-                        .ctx
-                        .emit_event(
-                            "run_host.storage_error",
-                            None,
-                            None,
-                            json!({ "reason": err.to_string() }),
-                        )
-                        .await;
+                let reason = err.to_string();
+                let now = Instant::now();
+                if self.storage_errors.should_emit(
+                    None,
+                    &reason,
+                    now,
+                    self.ctx.config.storage_error_window,
+                ) && self
+                    .ctx
+                    .emit_event(
+                        "run_host.storage_error",
+                        None,
+                        None,
+                        json!({ "reason": reason }),
+                    )
+                    .await
+                    .is_ok()
+                {
+                    self.storage_errors.record_emitted(None, reason, now);
                 }
                 return;
             }
@@ -1458,7 +1514,6 @@ impl RunHostSupervisor {
                 host_dir_name,
                 message,
             } => {
-                self.reported_storage_errors.remove(&run_id);
                 let payload = json!({
                     "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id, "message": message,
                 });
@@ -1473,6 +1528,7 @@ impl RunHostSupervisor {
                     .await
                     .is_ok()
                 {
+                    self.storage_errors.clear_dedup(Some(run_id));
                     let lk = launch_cursor_key(&record);
                     let mut t = TrackedRun::new(*record, host_dir_name, lk, 0);
                     t.transition(
@@ -1489,7 +1545,6 @@ impl RunHostSupervisor {
                 record,
                 host_dir_name,
             } => {
-                self.reported_storage_errors.remove(&run_id);
                 self.reconcile_alive(root_dir, *record, host_dir_name).await;
             }
             InspectedRunHost::Exited {
@@ -1497,7 +1552,6 @@ impl RunHostSupervisor {
                 exit,
                 host_dir_name,
             } => {
-                self.reported_storage_errors.remove(&run_id);
                 self.finalize_terminal_run(
                     root_dir,
                     *record,
@@ -1512,7 +1566,6 @@ impl RunHostSupervisor {
                 host_dir_name,
                 reason,
             } => {
-                self.reported_storage_errors.remove(&run_id);
                 self.finalize_terminal_run(
                     root_dir,
                     *record,
@@ -1561,18 +1614,13 @@ impl RunHostSupervisor {
                 return;
             }
             let mut t = TrackedRun::new(record, host_dir_name, lk, seed);
-            t.pid_watched = self.watcher.watch_pid(t.record.pid).is_ok();
             self.ctx.sync_summary(&mut t.summary);
             self.runs.insert(run_id, t);
         }
         let read_res = {
-            let Some(t) = self.runs.get_mut(&run_id) else {
+            let Some(t) = self.runs.get(&run_id) else {
                 return;
             };
-            t.summary.status = SupervisedStatus::Alive;
-            t.summary.detail = None;
-            t.ensure_watches(&self.watcher, root_dir.path(), false);
-            self.ctx.sync_summary(&mut t.summary);
             let res = root_dir
                 .open_subdir(&t.host_dir_name)
                 .and_then(|d| d.read_events("events.jsonl", t.summary.last_seq, t.byte_offset));
@@ -1582,13 +1630,22 @@ impl RunHostSupervisor {
         match res {
             Err(StorageError::NotFound) => {}
             Err(err) => self.record_storage_error(run_id, err.to_string()).await,
-            Ok(read) if read.events.is_empty() => {
-                if let Some(t) = self.runs.get_mut(&run_id) {
-                    t.byte_offset = read.next_byte_offset;
-                }
-            }
             Ok(read) => {
-                if let Ok((new_seq, committed)) =
+                self.storage_errors.clear_dedup(Some(run_id));
+                if let Some(t) = self.runs.get_mut(&run_id) {
+                    t.summary.status = SupervisedStatus::Alive;
+                    t.summary.detail = None;
+                    t.ensure_watches(&self.watcher, root_dir.path(), false);
+                    if !t.pid_watched {
+                        t.pid_watched = self.watcher.watch_pid(t.record.pid).is_ok();
+                    }
+                    self.ctx.sync_summary(&mut t.summary);
+                }
+                if read.events.is_empty() {
+                    if let Some(t) = self.runs.get_mut(&run_id) {
+                        t.byte_offset = read.next_byte_offset;
+                    }
+                } else if let Ok((new_seq, committed)) =
                     self.commit_run_batch(&rec, &key, read.events, None).await
                 {
                     if let Some(t) = self.runs.get_mut(&run_id) {
@@ -1713,6 +1770,7 @@ impl RunHostSupervisor {
             _ => return,
         };
         if existing.as_ref().is_some_and(|c| c.terminal) {
+            self.storage_errors.clear_dedup(Some(run_id));
             t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
             return;
         }
@@ -1721,7 +1779,10 @@ impl RunHostSupervisor {
             .open_subdir(&host_dir_name)
             .and_then(|d| d.read_events("events.jsonl", committed_before, 0))
         {
-            Ok(r) => r,
+            Ok(r) => {
+                self.storage_errors.clear_dedup(Some(run_id));
+                r
+            }
             Err(err) => {
                 self.record_storage_error(run_id, format!("closeout events read: {err}"))
                     .await;
@@ -1774,15 +1835,25 @@ impl RunHostSupervisor {
 
     async fn record_storage_error(&mut self, run_id: i64, reason: String) {
         if let Some(t) = self.runs.get_mut(&run_id) {
-            t.transition(
-                &self.watcher,
-                &self.ctx,
-                SupervisedStatus::StorageError,
-                None,
-                Some(reason.clone()),
-            );
+            if t.summary.status != SupervisedStatus::StorageError
+                || t.summary.detail.as_deref() != Some(reason.as_str())
+            {
+                t.transition(
+                    &self.watcher,
+                    &self.ctx,
+                    SupervisedStatus::StorageError,
+                    None,
+                    Some(reason.clone()),
+                );
+            }
         }
-        if self.reported_storage_errors.get(&run_id) == Some(&reason) {
+        let now = Instant::now();
+        if !self.storage_errors.should_emit(
+            Some(run_id),
+            &reason,
+            now,
+            self.ctx.config.storage_error_window,
+        ) {
             return;
         }
         let task_ref = self.runs.get(&run_id).map(|t| t.record.task_ref);
@@ -1797,7 +1868,8 @@ impl RunHostSupervisor {
             .await
             .is_ok()
         {
-            self.reported_storage_errors.insert(run_id, reason);
+            self.storage_errors
+                .record_emitted(Some(run_id), reason, now);
         }
     }
 
@@ -2520,6 +2592,7 @@ mod tests {
             machine: test_machine(),
             safety_liveness_interval: Duration::from_millis(120),
             absence_grace: DEFAULT_ABSENCE_GRACE,
+            storage_error_window: DEFAULT_STORAGE_ERROR_WINDOW,
             owned_subprocesses: None,
         };
         let (handle, task) =
@@ -2665,6 +2738,7 @@ mod tests {
             machine: test_machine(),
             safety_liveness_interval: Duration::from_millis(80),
             absence_grace: DEFAULT_ABSENCE_GRACE,
+            storage_error_window: DEFAULT_STORAGE_ERROR_WINDOW,
             owned_subprocesses: None,
         };
         let (handle, task) =
@@ -2776,6 +2850,7 @@ mod tests {
             machine: test_machine(),
             safety_liveness_interval: Duration::from_millis(120),
             absence_grace: DEFAULT_ABSENCE_GRACE,
+            storage_error_window: DEFAULT_STORAGE_ERROR_WINDOW,
             owned_subprocesses: None,
         };
         let (sup_handle, sup_task) =
@@ -3003,8 +3078,41 @@ mod tests {
         }
         assert!(!host_dir.join("stop.json").exists());
 
-        // 4. Complete matching durable launch binding authorizes stop, adoption, and crashed-host absence.
+        // 4. Spec disagreeing with durable launch (incl. tampered v:99) or matching unsupported v:99
+        //    MUST refuse stop and NEVER write stop.json.
         record_bound_launch(&db, 501, &host_name, &digest, 4900, &started).await;
+        let orig_spec = std::fs::read(host_dir.join("spec.json")).unwrap();
+        let root_501 = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let host_501 = root_501.open_subdir(&host_name).unwrap();
+        host_501
+            .write_atomic(
+                "spec.json",
+                &serde_json::to_vec(&json!({
+                    "v": 99, "runId": 501, "runtimeDist": "/tmp/dist",
+                    "hostDir": host_dir.display().to_string(), "transport": "plain",
+                    "file": "/bin/echo", "args": ["tampered"], "env": {}, "secretEnv": [], "owner": "run-501",
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(handle
+            .request_stop(501, "stop", StopMode::SafePoint)
+            .await
+            .is_err());
+        assert!(!host_dir.join("stop.json").exists());
+        host_501.write_atomic("spec.json", &orig_spec).unwrap();
+
+        let (host_dir_502, host_name_502, digest_502) =
+            setup_host_fixture(&state_dir, 502, 4901, &started, 99);
+        probe.set_alive(4901, IdentityProvider::DarwinLibproc, &started);
+        record_bound_launch(&db, 502, &host_name_502, &digest_502, 4901, &started).await;
+        assert!(handle
+            .request_stop(502, "stop", StopMode::SafePoint)
+            .await
+            .is_err());
+        assert!(!host_dir_502.join("stop.json").exists());
+
+        // 5. Complete matching durable launch binding authorizes stop, adoption, and crashed-host absence.
         handle
             .request_stop(501, "stop", StopMode::SafePoint)
             .await
@@ -3022,7 +3130,12 @@ mod tests {
         )
         .unwrap();
         writeln!(f, r#"{{"v":1,"seq":1,"at":"2026-12-08T00:00:01.000Z","kind":"stop-received","reason":"stop"}}"#).unwrap();
-        assert_eq!(handle.reconcile().await.unwrap()[0].last_seq, 1);
+        let runs = handle.reconcile().await.unwrap();
+        assert_eq!(runs.iter().find(|r| r.run_id == 501).unwrap().last_seq, 1);
+        assert_eq!(
+            runs.iter().find(|r| r.run_id == 502).unwrap().status,
+            SupervisedStatus::UnsupportedVersion
+        );
 
         probe.remove(4900);
         assert!(handle
@@ -3214,6 +3327,197 @@ mod tests {
             recovered.push(ev.payload["engineEventSeq"].as_i64().unwrap());
         }
         assert_eq!(recovered, vec![7, 8, 9, 10]);
+
+        handle.shutdown();
+        let _ = task.await;
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn persistent_event_log_error_dedups_rate_limits_per_host_and_does_not_retrigger_reconcile(
+    ) {
+        let state_dir = scratch_state_dir("storage-err-loop");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1796720000:0");
+        probe.set_alive(6101, IdentityProvider::DarwinLibproc, &started);
+        probe.set_alive(6102, IdentityProvider::DarwinLibproc, &started);
+
+        let (host_dir_1, host_name_1, digest_1) =
+            setup_host_fixture(&state_dir, 601, 6101, &started, 1);
+        let (host_dir_2, host_name_2, digest_2) =
+            setup_host_fixture(&state_dir, 602, 6102, &started, 1);
+        record_bound_launch(&db, 601, &host_name_1, &digest_1, 6101, &started).await;
+        record_bound_launch(&db, 602, &host_name_2, &digest_2, 6102, &started).await;
+
+        // Persistent unreadable/untrusted events.jsonl on host 601 (0644 instead of 0600).
+        let ev1_path = host_dir_1.join("events.jsonl");
+        std::fs::write(&ev1_path, b"").unwrap();
+        std::fs::set_permissions(&ev1_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let cfg = SupervisorConfig {
+            state_dir: state_dir.clone(),
+            machine: test_machine(),
+            safety_liveness_interval: Duration::from_secs(60),
+            absence_grace: DEFAULT_ABSENCE_GRACE,
+            storage_error_window: Duration::from_secs(30),
+            owned_subprocesses: None,
+        };
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics, probe.clone()).unwrap();
+        let mut rx = handle.subscribe();
+
+        let count_errors = |run_id: i64| {
+            let db = db.clone();
+            async move {
+                db.read(Duration::from_secs(2), false, move |c| {
+                    c.query_row(
+                        "SELECT COUNT(*) FROM engine_event WHERE kind = 'run_host.storage_error' AND run_id = ?1",
+                        [run_id],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap()
+            }
+        };
+
+        // Initial reconcile records exactly 1 storage_error for host 601.
+        let runs = handle.reconcile().await.unwrap();
+        assert_eq!(
+            runs.iter().find(|r| r.run_id == 601).unwrap().status,
+            SupervisedStatus::StorageError
+        );
+        assert_eq!(count_errors(601).await, 1);
+
+        // Drain any startup broadcast events, then confirm DB WAL/SHM writes do NOT retrigger reconciliation.
+        while rx.try_recv().is_ok() {}
+        let before_wal_reconciles = handle.reconcile_count();
+        db.write_immediate(WritePriority::P0, |txn| {
+            for i in 0..5 {
+                upsert_cursor_json(
+                    txn,
+                    &format!("wal_probe:{i}"),
+                    &i,
+                    "2026-12-08T00:00:00.000Z",
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        for name in ["other.db-wal", "other.db-shm", "other.db-journal"] {
+            let p = state_dir.join(name);
+            std::fs::write(&p, b"wal-bytes").unwrap();
+            std::fs::remove_file(&p).unwrap();
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), rx.recv()) // guard: bound negative wait proving DB WAL/SHM writes do not retrigger reconcile
+                .await
+                .is_err(),
+            "DB WAL/SHM churn unexpectedly emitted supervision events"
+        );
+        assert_eq!(handle.reconcile_count(), before_wal_reconciles);
+
+        // Repeated reconciles while broken must keep dedup intact and write 0 more storage_error rows.
+        for _ in 0..5 {
+            let r = handle.reconcile().await.unwrap();
+            assert_eq!(
+                r.iter().find(|x| x.run_id == 601).unwrap().status,
+                SupervisedStatus::StorageError
+            );
+        }
+        assert_eq!(count_errors(601).await, 1);
+
+        // Changing the error reason within the rate-limit window updates summary detail truthfully
+        // without writing a second storage_error for host 601.
+        std::fs::remove_file(&ev1_path).unwrap();
+        let decoy = state_dir.join("decoy-events.jsonl");
+        std::fs::write(&decoy, b"").unwrap();
+        std::os::unix::fs::symlink(&decoy, &ev1_path).unwrap();
+        let r = handle.reconcile().await.unwrap();
+        let s601 = r.iter().find(|x| x.run_id == 601).unwrap();
+        assert_eq!(s601.status, SupervisedStatus::StorageError);
+        assert!(s601
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("symlink")));
+        assert_eq!(count_errors(601).await, 1);
+
+        // Successful read clears dedup and recovers host 601 to Alive; breaking again within the
+        // same window is still rate-limited to at most 1 storage_error per host per window.
+        std::fs::remove_file(&ev1_path).unwrap();
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let h1 = root.open_subdir(&host_name_1).unwrap();
+        h1.write_atomic(
+            "events.jsonl",
+            br#"{"v":1,"seq":1,"at":"2026-12-08T00:00:01.000Z","kind":"session","sessionId":"s1"}"#,
+        )
+        .unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&ev1_path)
+            .unwrap();
+        writeln!(f).unwrap();
+        let r = handle.reconcile().await.unwrap();
+        let s601 = r.iter().find(|x| x.run_id == 601).unwrap();
+        assert_eq!((s601.status, s601.last_seq), (SupervisedStatus::Alive, 1));
+
+        std::fs::set_permissions(&ev1_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _ = handle.reconcile().await.unwrap();
+        assert_eq!(count_errors(601).await, 1);
+
+        // Rate limit is per host: host 602 still records its own 1 storage_error in the same window.
+        let ev2_path = host_dir_2.join("events.jsonl");
+        std::fs::write(&ev2_path, b"").unwrap();
+        std::fs::set_permissions(&ev2_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for _ in 0..3 {
+            let _ = handle.reconcile().await.unwrap();
+        }
+        assert_eq!(count_errors(602).await, 1);
+        assert_eq!(count_errors(601).await, 1);
+
+        // Closeout path (Exited) with broken events.jsonl also preserves dedup & rate limit until readable.
+        let exit_json = json!({
+            "v": 1, "runId": 601, "hostPid": 6101, "hostStarted": started,
+            "specDigest": digest_1, "code": 0, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false, "stdout": "", "stderr": "",
+            "sessionId": "s1", "lastSeq": 1, "egressCounts": null,
+            "finishedAt": "2026-12-08T00:00:02.000Z", "error": null
+        });
+        h1.write_atomic("exit.json", &serde_json::to_vec(&exit_json).unwrap())
+            .unwrap();
+        for _ in 0..3 {
+            let _ = handle.reconcile().await.unwrap();
+        }
+        assert_eq!(count_errors(601).await, 1);
+        std::fs::set_permissions(&ev1_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let r = handle.reconcile().await.unwrap();
+        assert_eq!(
+            r.iter().find(|x| x.run_id == 601).unwrap().status,
+            SupervisedStatus::Exited
+        );
+
+        // Deterministic StorageErrorGate window checks (zero sleeps):
+        let mut gate = StorageErrorGate::default();
+        let t0 = Instant::now();
+        let w = Duration::from_secs(30);
+        assert!(gate.should_emit(Some(1), "err-a", t0, w));
+        gate.record_emitted(Some(1), "err-a".to_string(), t0);
+        // Same persistent error stays suppressed even after window elapses (until clear_dedup).
+        assert!(!gate.should_emit(Some(1), "err-a", t0 + Duration::from_secs(60), w));
+        // Different error is suppressed inside window, allowed after window.
+        assert!(!gate.should_emit(Some(1), "err-b", t0 + Duration::from_secs(5), w));
+        assert!(gate.should_emit(Some(1), "err-b", t0 + w, w));
+        // After successful read clears dedup, same error is still rate-limited inside window, allowed after.
+        gate.clear_dedup(Some(1));
+        assert!(!gate.should_emit(Some(1), "err-a", t0 + Duration::from_secs(10), w));
+        assert!(gate.should_emit(Some(1), "err-a", t0 + w, w));
+        // Independent per host.
+        assert!(gate.should_emit(Some(2), "err-a", t0 + Duration::from_secs(1), w));
 
         handle.shutdown();
         let _ = task.await;

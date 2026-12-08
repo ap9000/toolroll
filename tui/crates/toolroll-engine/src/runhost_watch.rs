@@ -666,11 +666,21 @@ fn read_bound_pointer(
     Ok((rec, dir_name))
 }
 
-fn verify_bound_spec(host_dir: &PrivateDir, record: &RunHostRecord) -> Result<(), (bool, String)> {
+fn verify_bound_spec(
+    host_dir: &PrivateDir,
+    record: &RunHostRecord,
+    binding: &LaunchBinding,
+) -> Result<(), (bool, String)> {
     let bytes = host_dir
         .read_file("spec.json", MAX_SPEC_BYTES)
         .map_err(|e| (false, format!("unreadable spec.json: {e}")))?;
     let digest = sha256_hex(&bytes);
+    if digest != binding.spec_digest || digest != record.spec_digest {
+        return Err((
+            false,
+            "spec.json digest does not match durable launch".to_string(),
+        ));
+    }
     let raw: Value = serde_json::from_slice(&bytes)
         .map_err(|_| (false, "spec.json is not valid JSON".to_string()))?;
     if raw.get("v").and_then(Value::as_u64) != Some(u64::from(RUN_HOST_PROTOCOL_VERSION)) {
@@ -691,12 +701,6 @@ fn verify_bound_spec(host_dir: &PrivateDir, record: &RunHostRecord) -> Result<()
         return Err((
             false,
             "spec.json failed run/hostDir/field checks".to_string(),
-        ));
-    }
-    if digest != record.spec_digest {
-        return Err((
-            false,
-            "spec.json digest does not match recorded launch".to_string(),
         ));
     }
     Ok(())
@@ -745,7 +749,7 @@ fn inspect_run_host_with_dir(
         Ok(d) => d,
         Err(e) => return storage_err(format!("host dir: {e}"), None),
     };
-    if let Err((unsupported, msg)) = verify_bound_spec(&host_dir, &record) {
+    if let Err((unsupported, msg)) = verify_bound_spec(&host_dir, &record, binding) {
         return if unsupported {
             (
                 InspectedRunHost::UnsupportedVersion {
@@ -753,10 +757,10 @@ fn inspect_run_host_with_dir(
                     host_dir_name,
                     message: msg,
                 },
-                Some(host_dir),
+                None,
             )
         } else {
-            storage_err(msg, Some(host_dir))
+            storage_err(msg, None)
         };
     }
     let check_exit = |label: &str| match read_bound_exit(&host_dir, &record) {
@@ -838,8 +842,12 @@ pub fn write_run_host_stop_verified(
     let root_dir = PrivateDir::open_root(state_dir, RUN_HOSTS_DIR)?;
     let (inspected, host_dir) = inspect_run_host_with_dir(&root_dir, run_id, binding, probe);
     let record = match inspected {
-        InspectedRunHost::Alive { record, .. }
-        | InspectedRunHost::UnsupportedVersion { record, .. } => *record,
+        InspectedRunHost::Alive { record, .. } => *record,
+        InspectedRunHost::UnsupportedVersion { message, .. } => {
+            return Err(StorageError::Invalid(format!(
+                "refusing stop.json for unsupported host #{run_id}: {message}"
+            )));
+        }
         InspectedRunHost::StorageError { reason } => return Err(StorageError::Untrusted(reason)),
         other => {
             return Err(StorageError::Invalid(format!(
@@ -1061,6 +1069,7 @@ pub struct WatchHandle(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchTarget {
+    StateDir,
     RunHosts,
     RunnerProcesses,
 }
@@ -1281,8 +1290,24 @@ mod inotify_state {
     pub const INO_Q_OVERFLOW: u32 = 0x0000_4000;
     pub const INO_IGNORED: u32 = 0x0000_8000;
 
+    pub fn is_sqlite_sidecar_name(name: &str) -> bool {
+        name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with("-journal")
+    }
+
+    pub fn parse_inotify_name(buf: &[u8], start: usize, len: usize) -> Option<&str> {
+        if len == 0 {
+            return None;
+        }
+        let end = start.checked_add(len)?.min(buf.len());
+        let slice = buf.get(start..end)?;
+        let nul = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        (nul > 0)
+            .then(|| std::str::from_utf8(&slice[..nul]).ok())
+            .flatten()
+    }
+
     /// Tracks Linux inotify `wd`s deliberately removed via `inotify_rm_watch` so kernel-generated
-    /// `IN_IGNORED` never triggers a rearm-all/reconcile loop.
+    /// `IN_IGNORED` never triggers a rearm-all/reconcile loop, and ignores SQLite WAL/SHM writes.
     #[derive(Default)]
     pub struct InotifyWatchState {
         by_handle: HashMap<WatchHandle, (i32, WatchTarget)>,
@@ -1310,7 +1335,12 @@ mod inotify_state {
             *self.deliberately_removed.entry(wd).or_insert(0) += 1;
         }
 
-        pub fn classify_event(&mut self, wd: i32, mask: u32) -> (bool, bool, bool) {
+        pub fn classify_event(
+            &mut self,
+            wd: i32,
+            mask: u32,
+            name: Option<&str>,
+        ) -> (bool, bool, bool) {
             if (mask & INO_Q_OVERFLOW) != 0 {
                 self.deliberately_removed.clear();
                 return (true, true, true);
@@ -1333,19 +1363,49 @@ mod inotify_state {
             let Some(handles) = handles else {
                 return (false, false, false);
             };
-            let (mut rh, mut rp) = (false, false);
+            let self_gone = ignored || (mask & (INO_DELETE_SELF | INO_MOVE_SELF)) != 0;
+            let (mut rh, mut rp, mut rearm) = (false, false, false);
             for h in handles {
                 let entry = if ignored {
                     self.by_handle.remove(&h)
                 } else {
                     self.by_handle.get(&h).copied()
                 };
-                if let Some((_, t)) = entry {
-                    rh |= t == WatchTarget::RunHosts;
-                    rp |= t == WatchTarget::RunnerProcesses;
+                let Some((_, target)) = entry else {
+                    continue;
+                };
+                match target {
+                    WatchTarget::StateDir => {
+                        if self_gone {
+                            rh = true;
+                            rp = true;
+                            rearm = true;
+                        } else if name == Some(RUN_HOSTS_DIR) {
+                            rh = true;
+                            rearm = true;
+                        } else if name == Some(RUNNER_PROCESS_DIR) {
+                            rp = true;
+                            rearm = true;
+                        }
+                    }
+                    WatchTarget::RunHosts => {
+                        if self_gone {
+                            rh = true;
+                            rearm = true;
+                        } else if !name.is_some_and(is_sqlite_sidecar_name) {
+                            rh = true;
+                        }
+                    }
+                    WatchTarget::RunnerProcesses => {
+                        if self_gone {
+                            rp = true;
+                            rearm = true;
+                        } else if !name.is_some_and(is_sqlite_sidecar_name) {
+                            rp = true;
+                        }
+                    }
                 }
             }
-            let rearm = ignored || (mask & (INO_DELETE_SELF | INO_MOVE_SELF)) != 0;
             (rh, rp, rearm)
         }
     }
@@ -1440,6 +1500,29 @@ mod os_watch {
         }
     }
 
+    type ChildSig = Option<(u64, u64, u32, u32)>;
+
+    #[allow(clippy::unnecessary_cast)]
+    fn child_sig(path: &Path) -> ChildSig {
+        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::lstat(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        Some((
+            st.st_dev as u64,
+            st.st_ino as u64,
+            st.st_mode as u32,
+            st.st_uid as u32,
+        ))
+    }
+
+    struct KqWatch {
+        fd: RawFd,
+        target: WatchTarget,
+        state_dir_snap: Option<(PathBuf, ChildSig, ChildSig)>,
+    }
+
     pub fn run_loop(
         wake_r: RawFd,
         cmds: Arc<Mutex<VecDeque<WatchCmd>>>,
@@ -1471,7 +1554,7 @@ mod os_watch {
         }
         let _ = init_tx.send(Ok(()));
 
-        let mut by_handle: HashMap<WatchHandle, (RawFd, WatchTarget)> = HashMap::new();
+        let mut by_handle: HashMap<WatchHandle, KqWatch> = HashMap::new();
         let mut events: [libc::kevent; 64] = unsafe { std::mem::zeroed() };
         let mut running = true;
 
@@ -1501,17 +1584,44 @@ mod os_watch {
                     rh = true;
                 } else if ev.filter == libc::EVFILT_VNODE {
                     let h = WatchHandle(ev.udata as u64);
-                    if let Some(&(_, t)) = by_handle.get(&h) {
-                        if t == WatchTarget::RunHosts {
-                            rh = true;
-                        } else {
-                            rp = true;
-                        }
-                        if (ev.fflags & DEL_FLAGS) != 0 {
-                            rearm = true;
-                            if let Some((fd, _)) = by_handle.remove(&h) {
-                                unsafe { libc::close(fd) };
+                    let del = (ev.fflags & DEL_FLAGS) != 0;
+                    if let Some(w) = by_handle.get_mut(&h) {
+                        match w.target {
+                            WatchTarget::StateDir => {
+                                if del {
+                                    rh = true;
+                                    rp = true;
+                                    rearm = true;
+                                } else if let Some((ref dir, ref mut rh_sig, ref mut rp_sig)) =
+                                    w.state_dir_snap
+                                {
+                                    let next_rh = child_sig(&dir.join(RUN_HOSTS_DIR));
+                                    let next_rp = child_sig(&dir.join(RUNNER_PROCESS_DIR));
+                                    if next_rh != *rh_sig {
+                                        *rh_sig = next_rh;
+                                        rh = true;
+                                        rearm = true;
+                                    }
+                                    if next_rp != *rp_sig {
+                                        *rp_sig = next_rp;
+                                        rp = true;
+                                        rearm = true;
+                                    }
+                                }
                             }
+                            WatchTarget::RunHosts => {
+                                rh = true;
+                                rearm |= del;
+                            }
+                            WatchTarget::RunnerProcesses => {
+                                rp = true;
+                                rearm |= del;
+                            }
+                        }
+                    }
+                    if del {
+                        if let Some(w) = by_handle.remove(&h) {
+                            unsafe { libc::close(w.fd) };
                         }
                     }
                 }
@@ -1531,13 +1641,25 @@ mod os_watch {
                     }
                     WatchCmd::AddPath(h, path, target, reply) => {
                         let res = open_vnode_watch(kq, h, &path).map(|fd| {
-                            by_handle.insert(h, (fd, target));
+                            let state_dir_snap = (target == WatchTarget::StateDir).then(|| {
+                                let rh_sig = child_sig(&path.join(RUN_HOSTS_DIR));
+                                let rp_sig = child_sig(&path.join(RUNNER_PROCESS_DIR));
+                                (path, rh_sig, rp_sig)
+                            });
+                            by_handle.insert(
+                                h,
+                                KqWatch {
+                                    fd,
+                                    target,
+                                    state_dir_snap,
+                                },
+                            );
                         });
                         let _ = reply.send(res);
                     }
                     WatchCmd::RemovePath(h) => {
-                        if let Some((fd, _)) = by_handle.remove(&h) {
-                            unsafe { libc::close(fd) };
+                        if let Some(w) = by_handle.remove(&h) {
+                            unsafe { libc::close(w.fd) };
                         }
                     }
                     WatchCmd::WatchPid(pid, reply) => {
@@ -1556,8 +1678,8 @@ mod os_watch {
                 }
             }
         }
-        for (_, (fd, _)) in by_handle.drain() {
-            unsafe { libc::close(fd) };
+        for (_, w) in by_handle.drain() {
+            unsafe { libc::close(w.fd) };
         }
         unsafe {
             libc::close(kq);
@@ -1588,9 +1710,29 @@ mod os_watch {
         | libc::IN_MOVE_SELF
         | libc::IN_DONT_FOLLOW;
 
-    fn add_inotify_watch(ino_fd: RawFd, path: &Path) -> Result<libc::c_int, String> {
+    /// State-dir watch omits `IN_MODIFY | IN_CLOSE_WRITE` so SQLite WAL/SHM writes in the DB's
+    /// parent directory do not wake inotify; entry events are filtered to `run-hosts` / `runner-processes`.
+    const INO_STATE_DIR_MASK: u32 = libc::IN_CREATE
+        | libc::IN_MOVED_TO
+        | libc::IN_MOVED_FROM
+        | libc::IN_DELETE
+        | libc::IN_ATTRIB
+        | libc::IN_DELETE_SELF
+        | libc::IN_MOVE_SELF
+        | libc::IN_DONT_FOLLOW;
+
+    fn add_inotify_watch(
+        ino_fd: RawFd,
+        path: &Path,
+        target: WatchTarget,
+    ) -> Result<libc::c_int, String> {
         let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| "NUL in path".to_string())?;
-        let wd = unsafe { libc::inotify_add_watch(ino_fd, c.as_ptr(), INO_MASK) };
+        let mask = if target == WatchTarget::StateDir {
+            INO_STATE_DIR_MASK
+        } else {
+            INO_MASK
+        };
+        let wd = unsafe { libc::inotify_add_watch(ino_fd, c.as_ptr(), mask) };
         if wd < 0 {
             Err(format!(
                 "inotify_add_watch: {}",
@@ -1620,8 +1762,9 @@ mod os_watch {
                 let ev = unsafe {
                     std::ptr::read_unaligned(buf.as_ptr().add(off).cast::<libc::inotify_event>())
                 };
-                off = off.saturating_add(hdr + ev.len as usize);
-                let (e_rh, e_rp, e_rearm) = state.classify_event(ev.wd, ev.mask);
+                let name = parse_inotify_name(&buf[..total], off + hdr, ev.len as usize);
+                off = off.saturating_add(hdr).saturating_add(ev.len as usize);
+                let (e_rh, e_rp, e_rearm) = state.classify_event(ev.wd, ev.mask, name);
                 rh |= e_rh;
                 rp |= e_rp;
                 rearm |= e_rearm;
@@ -1685,7 +1828,7 @@ mod os_watch {
                         break;
                     }
                     WatchCmd::AddPath(h, path, target, reply) => {
-                        let res = add_inotify_watch(ino_fd, &path).map(|wd| {
+                        let res = add_inotify_watch(ino_fd, &path, target).map(|wd| {
                             state.add(h, wd, target);
                         });
                         let _ = reply.send(res);
@@ -1933,11 +2076,56 @@ mod tests {
             InspectedRunHost::Crashed { .. }
         ));
 
-        let (_, binding56) = setup_valid_host(&state_dir, 56, 4501, started, 99);
+        let (host56, binding56) = setup_valid_host(&state_dir, 56, 4501, started, 99);
+        probe.set_alive(4501, IdentityProvider::PsIso, started);
         assert!(matches!(
             inspect_run_host(&state_dir, 56, &binding56, &probe),
             InspectedRunHost::UnsupportedVersion { .. }
         ));
+        assert!(matches!(
+            write_run_host_stop_verified(
+                &state_dir,
+                56,
+                &binding56,
+                "stop",
+                StopMode::SafePoint,
+                &probe,
+            ),
+            Err(StorageError::Invalid(_))
+        ));
+        assert!(!host56.path().join("stop.json").exists());
+
+        // Tampering spec.json to an unsupported version that disagrees with durable launch MUST
+        // fail on digest BEFORE any version branch and NEVER write stop.json.
+        let (host57, binding57) = setup_valid_host(&state_dir, 57, 4502, started, 1);
+        probe.set_alive(4502, IdentityProvider::PsIso, started);
+        host57
+            .write_atomic(
+                "spec.json",
+                &serde_json::to_vec(&serde_json::json!({
+                    "v": 99, "runId": 57, "runtimeDist": "/tmp/dist",
+                    "hostDir": host57.path().display().to_string(), "transport": "plain",
+                    "file": "/bin/echo", "args": [], "env": {}, "secretEnv": [], "owner": "run-57",
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(matches!(
+            inspect_run_host(&state_dir, 57, &binding57, &probe),
+            InspectedRunHost::StorageError { ref reason } if reason.contains("digest")
+        ));
+        assert!(matches!(
+            write_run_host_stop_verified(
+                &state_dir,
+                57,
+                &binding57,
+                "stop",
+                StopMode::SafePoint,
+                &probe,
+            ),
+            Err(StorageError::Untrusted(ref reason)) if reason.contains("digest")
+        ));
+        assert!(!host57.path().join("stop.json").exists());
 
         let _ = std::fs::remove_dir_all(&state_dir);
     }
@@ -2311,53 +2499,157 @@ mod tests {
         }
 
         watcher.unwatch(h);
+
+        // StateDir watch must ignore DB / WAL / SHM / journal churn and still fire on run-hosts creation.
+        let sd = scratch_private_dir("watch-statedir");
+        let sh = watcher
+            .watch_path(sd.clone(), WatchTarget::StateDir)
+            .expect("watch state dir");
+        for name in [
+            "orders.db",
+            "orders.db-wal",
+            "orders.db-shm",
+            "orders.db-journal",
+        ] {
+            let p = sd.join(name);
+            std::fs::write(&p, b"wal-frame-1").unwrap();
+            std::fs::write(&p, b"wal-frame-2").unwrap();
+            std::fs::remove_file(&p).unwrap();
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), rx.recv()) // guard: bound negative wait proving DB/WAL/SHM writes do not wake watcher
+                .await
+                .is_err(),
+            "DB WAL/SHM churn in state_dir unexpectedly woke watcher"
+        );
+        mkdir_700(&sd.join(RUN_HOSTS_DIR));
+        let created = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("run-hosts creation timeout")
+            .expect("open");
+        assert!(created.run_hosts && created.rearm_watches);
+
+        watcher.unwatch(sh);
         watcher.shutdown();
+        let _ = std::fs::remove_dir_all(&sd);
         let _ = std::fs::remove_dir_all(&state_dir);
     }
 
     #[test]
     fn inotify_deliberate_rm_watch_ignored_does_not_rearm_and_handles_unexpected_and_overflow() {
         let mut st = InotifyWatchState::default();
-        let (h1, h2, h3, h4) = (
+        let (h1, h2, h3, h4, h5) = (
             WatchHandle(1),
             WatchHandle(2),
             WatchHandle(3),
             WatchHandle(4),
+            WatchHandle(5),
         );
         // Shared wd refcounting: removing only one of two handles keeps wd active.
         st.add(h1, 10, WatchTarget::RunHosts);
         st.add(h2, 10, WatchTarget::RunnerProcesses);
         assert_eq!(st.remove(h1), None);
-        assert_eq!(st.classify_event(10, 0x0000_0002), (false, true, false));
+        assert_eq!(
+            st.classify_event(10, 0x0000_0002, Some("r.json")),
+            (false, true, false)
+        );
         // Removing final handle returns wd; kernel IN_IGNORED after rm_watch must NOT rearm or reconcile.
         assert_eq!(st.remove(h2), Some(10));
         st.note_rm_watch_succeeded(10);
-        assert_eq!(st.classify_event(10, INO_IGNORED), (false, false, false));
+        assert_eq!(
+            st.classify_event(10, INO_IGNORED, None),
+            (false, false, false)
+        );
 
         // Reuse of wd=10 before delayed IN_IGNORED from a deliberate remove must not kill new handle or rearm.
         st.add(h3, 10, WatchTarget::RunHosts);
         assert_eq!(st.remove(h3), Some(10));
         st.note_rm_watch_succeeded(10);
         st.add(h4, 10, WatchTarget::RunHosts);
-        assert_eq!(st.classify_event(10, INO_IGNORED), (false, false, false));
-        assert_eq!(st.classify_event(10, 0x0000_0002), (true, false, false));
+        assert_eq!(
+            st.classify_event(10, INO_IGNORED, None),
+            (false, false, false)
+        );
+        assert_eq!(
+            st.classify_event(10, 0x0000_0002, Some("events.jsonl")),
+            (true, false, false)
+        );
+        // SQLite WAL/SHM/journal names are ignored even on RunHosts watches.
+        for sidecar in ["orders.db-wal", "orders.db-shm", "orders.db-journal"] {
+            assert_eq!(
+                st.classify_event(10, 0x0000_0002, Some(sidecar)),
+                (false, false, false)
+            );
+        }
 
         // Unexpected kernel IN_IGNORED (e.g. unmount) on an active watch DOES trigger rearm and removes it.
-        assert_eq!(st.classify_event(10, INO_IGNORED), (true, false, true));
-        assert_eq!(st.classify_event(10, INO_IGNORED), (false, false, false));
+        assert_eq!(
+            st.classify_event(10, INO_IGNORED, None),
+            (true, false, true)
+        );
+        assert_eq!(
+            st.classify_event(10, INO_IGNORED, None),
+            (false, false, false)
+        );
 
         // Active IN_DELETE_SELF / IN_MOVE_SELF triggers rearm; if rm_watch then fails (EINVAL), trailing IN_IGNORED does not double-rearm.
         st.add(h1, 20, WatchTarget::RunHosts);
-        assert_eq!(st.classify_event(20, INO_DELETE_SELF), (true, false, true));
+        assert_eq!(
+            st.classify_event(20, INO_DELETE_SELF, None),
+            (true, false, true)
+        );
         assert_eq!(st.remove(h1), Some(20)); // rm_watch returns -1 so note_rm_watch_succeeded is NOT called
-        assert_eq!(st.classify_event(20, INO_IGNORED), (false, false, false));
+        assert_eq!(
+            st.classify_event(20, INO_IGNORED, None),
+            (false, false, false)
+        );
+
+        // StateDir watch ignores DB/WAL/SHM/journal/other entries and only wakes on run-hosts, runner-processes, or self deletion.
+        st.add(h5, 40, WatchTarget::StateDir);
+        for ignored_name in [
+            Some("orders.db"),
+            Some("orders.db-wal"),
+            Some("orders.db-shm"),
+            Some("orders.db-journal"),
+            Some("other.tmp"),
+            None,
+        ] {
+            assert_eq!(
+                st.classify_event(40, 0x0000_0102, ignored_name),
+                (false, false, false)
+            );
+        }
+        assert_eq!(
+            st.classify_event(40, 0x0000_0100, Some(RUN_HOSTS_DIR)),
+            (true, false, true)
+        );
+        assert_eq!(
+            st.classify_event(40, 0x0000_0100, Some(RUNNER_PROCESS_DIR)),
+            (false, true, true)
+        );
+        assert_eq!(
+            st.classify_event(40, INO_MOVE_SELF, None),
+            (true, true, true)
+        );
+        assert_eq!(
+            parse_inotify_name(b"xxxxorders.db-wal\0\0\0", 4, 16),
+            Some("orders.db-wal")
+        );
+        assert_eq!(parse_inotify_name(b"xxxx\0\0\0\0", 4, 4), None);
+        assert_eq!(parse_inotify_name(b"xxxx", 4, 0), None);
 
         // IN_Q_OVERFLOW clears stale pending deliberate removals and triggers full rearm + reconcile.
         st.add(h2, 30, WatchTarget::RunnerProcesses);
         assert_eq!(st.remove(h2), Some(30));
         st.note_rm_watch_succeeded(30);
-        assert_eq!(st.classify_event(-1, INO_Q_OVERFLOW), (true, true, true));
+        assert_eq!(
+            st.classify_event(-1, INO_Q_OVERFLOW, None),
+            (true, true, true)
+        );
         st.add(h3, 30, WatchTarget::RunnerProcesses);
-        assert_eq!(st.classify_event(30, INO_IGNORED), (false, true, true));
+        assert_eq!(
+            st.classify_event(30, INO_IGNORED, None),
+            (false, true, true)
+        );
     }
 }
