@@ -462,6 +462,71 @@ impl DirFd {
         Ok(())
     }
 
+    /// Atomically rename `src_name` in `self` to `dst_name` in `dst_dir`, refusing to overwrite an
+    /// existing destination (`RENAME_EXCL` on macOS, `RENAME_NOREPLACE` on Linux).
+    pub fn renameat_noreplace(
+        &self,
+        src_name: &str,
+        dst_dir: &DirFd,
+        dst_name: &str,
+    ) -> io::Result<()> {
+        let c_src = validate_single_component(src_name)?;
+        let c_dst = validate_single_component(dst_name)?;
+        #[cfg(target_os = "macos")]
+        {
+            extern "C" {
+                fn renameatx_np(
+                    fromfd: libc::c_int,
+                    from: *const libc::c_char,
+                    tofd: libc::c_int,
+                    to: *const libc::c_char,
+                    flags: libc::c_uint,
+                ) -> libc::c_int;
+            }
+            const RENAME_EXCL: libc::c_uint = 0x0000_0004;
+            // SAFETY: both dirfds and CStrings are valid.
+            if unsafe {
+                renameatx_np(
+                    self.fd,
+                    c_src.as_ptr(),
+                    dst_dir.fd,
+                    c_dst.as_ptr(),
+                    RENAME_EXCL,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            const RENAME_NOREPLACE: libc::c_uint = 1;
+            // SAFETY: both dirfds and CStrings are valid; Linux renameat2 syscall.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    self.fd,
+                    c_src.as_ptr(),
+                    dst_dir.fd,
+                    c_dst.as_ptr(),
+                    RENAME_NOREPLACE,
+                )
+            };
+            if rc != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            if dst_dir.entry_exists_nofollow(dst_name) {
+                return Err(io::Error::from_raw_os_error(libc::EEXIST));
+            }
+            self.renameat_to(src_name, dst_dir, dst_name)
+        }
+    }
+
     /// Unlink a direct child file or empty directory via `unlinkat`.
     pub fn unlinkat(&self, name: &str, is_dir: bool) -> io::Result<()> {
         let c = validate_single_component(name)?;
@@ -523,9 +588,15 @@ impl DirFd {
     }
 
     /// Copy every plain file and subdirectory under `self` into `dst` without following symlinks,
-    /// refusing symlinks or special files, verifying SHA-256 of every copied file, and fsyncing.
-    /// Used ONLY as an `EXDEV` fallback when moving a single worktree admin directory across mounts.
-    pub fn copy_tree_nofollow_to(&self, dst: &DirFd, depth: usize) -> Result<(), String> {
+    /// refusing symlinks or special files, verifying SHA-256 of every copied file, fsyncing, and
+    /// recording an exact `(dev, ino, size, sha256)` manifest of what was copied.
+    pub fn copy_tree_nofollow_with_manifest(
+        &self,
+        dst: &DirFd,
+        prefix: &str,
+        depth: usize,
+        manifest: &mut CopiedTreeManifest,
+    ) -> Result<(), String> {
         if depth > 16 {
             return Err("directory nesting limit exceeded while copying admin dir".to_string());
         }
@@ -533,73 +604,295 @@ impl DirFd {
             .read_dir_names()
             .map_err(|e| format!("list admin dir: {e}"))?;
         for name in names {
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
             let st = self
                 .fstatat_nofollow(&name)
-                .map_err(|e| format!("stat admin entry {name}: {e}"))?;
+                .map_err(|e| format!("stat admin entry {rel}: {e}"))?;
             let ftype = (st.st_mode as libc::mode_t) & libc::S_IFMT;
             if ftype == libc::S_IFLNK {
-                return Err(format!("refusing to copy symlink in admin dir: {name}"));
+                return Err(format!("refusing to copy symlink in admin dir: {rel}"));
             } else if ftype == libc::S_IFDIR {
                 let src_sub = self
                     .openat_dir(&name)
-                    .map_err(|e| format!("open admin subdir {name}: {e}"))?;
+                    .map_err(|e| format!("open admin subdir {rel}: {e}"))?;
+                let sub_id = src_sub
+                    .dev_ino()
+                    .map_err(|e| format!("stat admin subdir {rel}: {e}"))?;
                 let dst_sub = dst
                     .mkdirat_excl_and_open(&name, 0o700 as libc::mode_t)
-                    .map_err(|e| format!("mkdir admin subdir {name}: {e}"))?;
-                src_sub.copy_tree_nofollow_to(&dst_sub, depth + 1)?;
+                    .map_err(|e| format!("mkdir admin subdir {rel}: {e}"))?;
+                manifest.dirs.insert(rel.clone(), sub_id);
+                src_sub.copy_tree_nofollow_with_manifest(&dst_sub, &rel, depth + 1, manifest)?;
                 dst_sub
                     .fsync()
-                    .map_err(|e| format!("fsync admin subdir {name}: {e}"))?;
+                    .map_err(|e| format!("fsync admin subdir {rel}: {e}"))?;
             } else if ftype == libc::S_IFREG {
                 let mut src_file = self
                     .openat_file_ro(&name)
-                    .map_err(|e| format!("open admin file {name}: {e}"))?;
+                    .map_err(|e| format!("open admin file {rel}: {e}"))?;
+                let src_meta = src_file
+                    .metadata()
+                    .map_err(|e| format!("fstat admin file {rel}: {e}"))?;
                 let mut dst_file = dst
                     .create_file_excl(&name, 0o600 as libc::mode_t)
-                    .map_err(|e| format!("create admin file {name}: {e}"))?;
+                    .map_err(|e| format!("create admin file {rel}: {e}"))?;
                 let mut src_hasher = Sha256::new();
+                let mut total_bytes = 0u64;
                 let mut buf = [0u8; 65536];
                 loop {
                     let n = src_file
                         .read(&mut buf)
-                        .map_err(|e| format!("read admin file {name}: {e}"))?;
+                        .map_err(|e| format!("read admin file {rel}: {e}"))?;
                     if n == 0 {
                         break;
                     }
+                    total_bytes = total_bytes.saturating_add(n as u64);
                     src_hasher.update(&buf[..n]);
                     dst_file
                         .write_all(&buf[..n])
-                        .map_err(|e| format!("write admin file {name}: {e}"))?;
+                        .map_err(|e| format!("write admin file {rel}: {e}"))?;
                 }
+                let src_digest: [u8; 32] = src_hasher.finalize().into();
                 dst_file
                     .sync_all()
-                    .map_err(|e| format!("fsync admin file {name}: {e}"))?;
+                    .map_err(|e| format!("fsync admin file {rel}: {e}"))?;
                 drop(dst_file);
                 // Re-read copied file and confirm byte-for-byte hash parity before caller removes source.
                 let mut verify_file = dst
                     .openat_file_ro(&name)
-                    .map_err(|e| format!("verify open admin file {name}: {e}"))?;
+                    .map_err(|e| format!("verify open admin file {rel}: {e}"))?;
                 let mut dst_hasher = Sha256::new();
                 loop {
                     let n = verify_file
                         .read(&mut buf)
-                        .map_err(|e| format!("verify read admin file {name}: {e}"))?;
+                        .map_err(|e| format!("verify read admin file {rel}: {e}"))?;
                     if n == 0 {
                         break;
                     }
                     dst_hasher.update(&buf[..n]);
                 }
-                if src_hasher.finalize() != dst_hasher.finalize() {
-                    return Err(format!("hash mismatch after copying admin file {name}"));
+                let dst_digest: [u8; 32] = dst_hasher.finalize().into();
+                if src_digest != dst_digest {
+                    return Err(format!("hash mismatch after copying admin file {rel}"));
                 }
+                manifest.files.insert(
+                    rel,
+                    CopiedFileInfo {
+                        dev: src_meta.dev(),
+                        ino: src_meta.ino(),
+                        size: total_bytes,
+                        sha256: src_digest,
+                    },
+                );
             } else {
                 return Err(format!(
-                    "refusing to copy non-regular entry in admin dir: {name}"
+                    "refusing to copy non-regular entry in admin dir: {rel}"
                 ));
             }
         }
         dst.fsync().map_err(|e| format!("fsync admin dir: {e}"))?;
         Ok(())
+    }
+
+    fn verify_tree_matches_manifest_inner(
+        &self,
+        prefix: &str,
+        depth: usize,
+        manifest: &CopiedTreeManifest,
+        seen_files: &mut HashSet<String>,
+        seen_dirs: &mut HashSet<String>,
+    ) -> Result<(), String> {
+        if depth > 16 {
+            return Err("directory nesting limit exceeded while verifying admin dir".to_string());
+        }
+        let names = self
+            .read_dir_names()
+            .map_err(|e| format!("re-list admin dir: {e}"))?;
+        let mut buf = [0u8; 65536];
+        for name in names {
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let st = self
+                .fstatat_nofollow(&name)
+                .map_err(|e| format!("re-stat admin entry {rel}: {e}"))?;
+            let ftype = (st.st_mode as libc::mode_t) & libc::S_IFMT;
+            if ftype == libc::S_IFDIR {
+                let Some(&expected_id) = manifest.dirs.get(&rel) else {
+                    return Err(format!(
+                        "unexpected subdirectory appeared after copy: {rel}"
+                    ));
+                };
+                let sub = self
+                    .openat_dir(&name)
+                    .map_err(|e| format!("re-open admin subdir {rel}: {e}"))?;
+                let actual_id = sub
+                    .dev_ino()
+                    .map_err(|e| format!("re-fstat admin subdir {rel}: {e}"))?;
+                if actual_id != expected_id {
+                    return Err(format!("admin subdir replaced after copy: {rel}"));
+                }
+                seen_dirs.insert(rel.clone());
+                sub.verify_tree_matches_manifest_inner(
+                    &rel,
+                    depth + 1,
+                    manifest,
+                    seen_files,
+                    seen_dirs,
+                )?;
+            } else if ftype == libc::S_IFREG {
+                let Some(expected) = manifest.files.get(&rel) else {
+                    return Err(format!("unexpected file appeared after copy: {rel}"));
+                };
+                let mut f = self
+                    .openat_file_ro(&name)
+                    .map_err(|e| format!("re-open admin file {rel}: {e}"))?;
+                let meta = f
+                    .metadata()
+                    .map_err(|e| format!("re-fstat admin file {rel}: {e}"))?;
+                if meta.dev() != expected.dev
+                    || meta.ino() != expected.ino
+                    || meta.len() != expected.size
+                {
+                    return Err(format!("admin file changed after copy: {rel}"));
+                }
+                let mut hasher = Sha256::new();
+                let mut read_len = 0u64;
+                loop {
+                    let n = f
+                        .read(&mut buf)
+                        .map_err(|e| format!("re-read admin file {rel}: {e}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    read_len = read_len.saturating_add(n as u64);
+                    hasher.update(&buf[..n]);
+                }
+                let digest: [u8; 32] = hasher.finalize().into();
+                if read_len != expected.size || digest != expected.sha256 {
+                    return Err(format!("admin file contents modified after copy: {rel}"));
+                }
+                seen_files.insert(rel);
+            } else {
+                return Err(format!(
+                    "unexpected non-regular entry appeared after copy: {rel}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn unlink_verified_tree_inner(
+        &self,
+        prefix: &str,
+        depth: usize,
+        manifest: &CopiedTreeManifest,
+    ) -> Result<(), String> {
+        if depth > 16 {
+            return Err("directory nesting limit exceeded while removing admin dir".to_string());
+        }
+        let names = self
+            .read_dir_names()
+            .map_err(|e| format!("list admin dir for unlink: {e}"))?;
+        let mut buf = [0u8; 65536];
+        for name in names {
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let st = self
+                .fstatat_nofollow(&name)
+                .map_err(|e| format!("stat admin entry {rel} before unlink: {e}"))?;
+            let ftype = (st.st_mode as libc::mode_t) & libc::S_IFMT;
+            if ftype == libc::S_IFDIR {
+                let Some(&expected_id) = manifest.dirs.get(&rel) else {
+                    return Err(format!("refusing to delete unlisted admin subdir: {rel}"));
+                };
+                let sub = self
+                    .openat_dir(&name)
+                    .map_err(|e| format!("open admin subdir {rel} before unlink: {e}"))?;
+                if sub.dev_ino().ok() != Some(expected_id) {
+                    return Err(format!("refusing to delete replaced admin subdir: {rel}"));
+                }
+                sub.unlink_verified_tree_inner(&rel, depth + 1, manifest)?;
+                drop(sub);
+                self.unlinkat(&name, true)
+                    .map_err(|e| format!("rmdir admin subdir {rel}: {e}"))?;
+            } else if ftype == libc::S_IFREG {
+                let Some(expected) = manifest.files.get(&rel) else {
+                    return Err(format!("refusing to delete unlisted admin file: {rel}"));
+                };
+                let mut f = self
+                    .openat_file_ro(&name)
+                    .map_err(|e| format!("open admin file {rel} before unlink: {e}"))?;
+                let meta = f
+                    .metadata()
+                    .map_err(|e| format!("fstat admin file {rel} before unlink: {e}"))?;
+                if meta.dev() != expected.dev
+                    || meta.ino() != expected.ino
+                    || meta.len() != expected.size
+                {
+                    return Err(format!("refusing to delete changed admin file: {rel}"));
+                }
+                let mut hasher = Sha256::new();
+                loop {
+                    let n = f
+                        .read(&mut buf)
+                        .map_err(|e| format!("read admin file {rel} before unlink: {e}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                }
+                let digest: [u8; 32] = hasher.finalize().into();
+                drop(f);
+                if digest != expected.sha256 {
+                    return Err(format!("refusing to delete modified admin file: {rel}"));
+                }
+                self.unlinkat(&name, false)
+                    .map_err(|e| format!("unlink admin file {rel}: {e}"))?;
+            } else {
+                return Err(format!("refusing to delete unlisted admin entry: {rel}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Verify a pinned child directory still matches `expected_dev_ino` and every file/subdir in
+    /// `manifest` (no new files, no modified `index` or other files) BEFORE unlinking anything,
+    /// then remove only manifest-verified entries bottom-up.
+    pub fn remove_verified_subdir_nofollow(
+        &self,
+        name: &str,
+        expected_dev_ino: (u64, u64),
+        manifest: &CopiedTreeManifest,
+    ) -> Result<(), String> {
+        let sub = self
+            .openat_dir(name)
+            .map_err(|e| format!("open quarantined admin dir {name}: {e}"))?;
+        let actual_id = sub
+            .dev_ino()
+            .map_err(|e| format!("stat quarantined admin dir {name}: {e}"))?;
+        if actual_id != expected_dev_ino {
+            return Err("quarantined admin dir inode changed before removal".to_string());
+        }
+        let mut seen_files = HashSet::new();
+        let mut seen_dirs = HashSet::new();
+        sub.verify_tree_matches_manifest_inner("", 0, manifest, &mut seen_files, &mut seen_dirs)?;
+        if seen_files.len() != manifest.files.len() || seen_dirs.len() != manifest.dirs.len() {
+            return Err("admin dir entries changed after cross-volume copy".to_string());
+        }
+        sub.unlink_verified_tree_inner("", 0, manifest)?;
+        drop(sub);
+        self.unlinkat(name, true)
+            .map_err(|e| format!("rmdir quarantined admin dir {name}: {e}"))
     }
 
     /// Recursively remove a single named child directory using `openat` + `unlinkat` (never follows symlinks).
@@ -620,6 +913,20 @@ impl DirFd {
         drop(sub);
         self.unlinkat(name, true)
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct CopiedFileInfo {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub sha256: [u8; 32],
+}
+
+#[derive(Debug, Default)]
+pub struct CopiedTreeManifest {
+    pub files: HashMap<String, CopiedFileInfo>,
+    pub dirs: HashMap<String, (u64, u64)>,
 }
 
 pub fn stat_is_dir(st: &libc::stat) -> bool {
@@ -1345,6 +1652,10 @@ pub fn spawn_git_hardened_with_stdin(
     let path_env = std::env::var("PATH")
         .unwrap_or_else(|_| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".to_string());
     let mut cmd = Command::new(&git_bin);
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.args(args)
         .current_dir(cwd)
         .env_clear()
@@ -1411,6 +1722,7 @@ pub fn spawn_git_hardened_with_stdin(
         buf
     });
 
+    let child_pid = child.id();
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut timed_out = false;
     let status = loop {
@@ -1419,6 +1731,12 @@ pub fn spawn_git_hardened_with_stdin(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
+                    if child_pid > 1 {
+                        // Kill the entire process group so git helpers (ssh, git-remote-https) cannot hold pipes open.
+                        unsafe {
+                            libc::kill(-(child_pid as libc::pid_t), libc::SIGKILL);
+                        }
+                    }
                     let _ = child.kill();
                     break child.wait().ok();
                 }
@@ -1988,6 +2306,17 @@ pub fn run_teardown_git(
     home: &Path,
     doing: Option<&str>,
 ) -> GitExecResult {
+    run_teardown_git_with_timeout(cwd, args, binding_repo, home, doing, WORKTREE_TIMEOUT_MS)
+}
+
+pub fn run_teardown_git_with_timeout(
+    cwd: &Path,
+    args: &[&str],
+    binding_repo: Option<&Path>,
+    home: &Path,
+    doing: Option<&str>,
+    timeout_ms: u64,
+) -> GitExecResult {
     let Some(root) = checkout_root_of(cwd) else {
         return GitExecResult {
             code: 128,
@@ -2060,7 +2389,7 @@ pub fn run_teardown_git(
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let mut res = spawn_git_hardened(cwd, &arg_refs, &env_refs, WORKTREE_TIMEOUT_MS);
+        let mut res = spawn_git_hardened(cwd, &arg_refs, &env_refs, timeout_ms);
         res.stdout = view.restore(&res.stdout, args);
         res.stderr = view.restore(&res.stderr, args);
         res

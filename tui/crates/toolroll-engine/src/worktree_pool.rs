@@ -2208,9 +2208,84 @@ impl<'a> PoolContext<'a> {
         task_ref: i64,
         trigger_reason: &str,
     ) -> Result<String, String> {
+        #[cfg(test)]
+        {
+            self.set_aside_broken_checkout_with_hooks(
+                request,
+                target,
+                task_ref,
+                trigger_reason,
+                &SetAsideTestHooks::default(),
+            )
+        }
+        #[cfg(not(test))]
+        {
+            self.set_aside_broken_checkout_impl(request, target, task_ref, trigger_reason)
+        }
+    }
+
+    #[cfg(not(test))]
+    fn set_aside_broken_checkout_impl(
+        &self,
+        request: &LeaseRequest,
+        target: &Path,
+        task_ref: i64,
+        trigger_reason: &str,
+    ) -> Result<String, String> {
+        self.set_aside_broken_checkout_inner(request, target, task_ref, trigger_reason)
+    }
+
+    #[cfg(test)]
+    fn set_aside_broken_checkout_with_hooks(
+        &self,
+        request: &LeaseRequest,
+        target: &Path,
+        task_ref: i64,
+        trigger_reason: &str,
+        hooks: &SetAsideTestHooks<'_>,
+    ) -> Result<String, String> {
+        self.set_aside_broken_checkout_inner(request, target, task_ref, trigger_reason, hooks)
+    }
+
+    fn set_aside_broken_checkout_inner(
+        &self,
+        request: &LeaseRequest,
+        target: &Path,
+        task_ref: i64,
+        trigger_reason: &str,
+        #[cfg(test)] hooks: &SetAsideTestHooks<'_>,
+    ) -> Result<String, String> {
         let target_str = target.to_string_lossy().into_owned();
 
-        // 1. Verify row ownership & release state.
+        // 1. Canonicalize & acquire CheckoutLocks on repo and target FIRST in deterministic
+        //    lexicographical order so every DB, occupancy, DirFd, and Git check runs serialized.
+        if !inside_pool(&self.root, target) {
+            return Err("cannot set aside: checkout is not strictly inside pool".to_string());
+        }
+        let repo_path = Path::new(&request.repo);
+        let real_repo = fs::canonicalize(repo_path)
+            .map_err(|e| format!("cannot set aside: repository unavailable: {e}"))?;
+        let real_target = fs::canonicalize(target)
+            .map_err(|e| format!("cannot set aside: canonicalize checkout: {e}"))?;
+        let k_repo = real_repo.to_string_lossy().into_owned();
+        let k_target = real_target.to_string_lossy().into_owned();
+        let (first_key, second_key) = if k_repo <= k_target {
+            (k_repo.as_str(), k_target.as_str())
+        } else {
+            (k_target.as_str(), k_repo.as_str())
+        };
+        let _lock1 = CheckoutLock::acquire(&self.home, first_key, 30_000)
+            .map_err(|_| "cannot set aside: checkout lock busy".to_string())?;
+        let _lock2 = if first_key != second_key {
+            Some(
+                CheckoutLock::acquire(&self.home, second_key, 30_000)
+                    .map_err(|_| "cannot set aside: checkout lock busy".to_string())?,
+            )
+        } else {
+            None
+        };
+
+        // 2. Verify row ownership & release state under CheckoutLock.
         let existing = self
             .store
             .get_worktree(&target_str)?
@@ -2232,10 +2307,8 @@ impl<'a> PoolContext<'a> {
             return Err("cannot set aside: checkout is currently in use".to_string());
         }
 
-        // 2. Pin pool root, project dir, and target dir via DirFd (O_NOFOLLOW).
-        if !inside_pool(&self.root, target) {
-            return Err("cannot set aside: checkout is not strictly inside pool".to_string());
-        }
+        // 3. Pin pool root, project dir, target dir, and trusted main repo `.git/worktrees` via DirFd (O_NOFOLLOW).
+        //    (NEVER letting build-writable `target/.git` choose what repository is trusted).
         let (root_fd, project_fd, target_name) = open_pool_project_fds(&self.root, target, false)?;
         let target_fd = project_fd
             .openat_dir(&target_name)
@@ -2245,8 +2318,6 @@ impl<'a> PoolContext<'a> {
             .map_err(|e| format!("cannot set aside: stat checkout dir: {e}"))?;
         let real_root = fs::canonicalize(&self.root)
             .map_err(|e| format!("cannot set aside: canonicalize pool root: {e}"))?;
-        let real_target = fs::canonicalize(target)
-            .map_err(|e| format!("cannot set aside: canonicalize checkout: {e}"))?;
         let project_name = target
             .parent()
             .and_then(|p| p.file_name())
@@ -2254,11 +2325,6 @@ impl<'a> PoolContext<'a> {
             .ok_or_else(|| "cannot set aside: invalid project folder".to_string())?
             .to_string();
 
-        // 3. Pin trusted main repo `.git/worktrees` from Toolroll's own `request.repo` record
-        //    (NEVER letting build-writable `target/.git` choose what repository is trusted).
-        let repo_path = Path::new(&request.repo);
-        let real_repo = fs::canonicalize(repo_path)
-            .map_err(|e| format!("cannot set aside: repository unavailable: {e}"))?;
         let repo_fd = DirFd::open_nofollow(&real_repo)
             .map_err(|e| format!("cannot set aside: open repo: {e}"))?;
         let repo_common_fd = repo_fd
@@ -2270,25 +2336,6 @@ impl<'a> PoolContext<'a> {
         let worktrees_fd = repo_common_fd
             .openat_dir("worktrees")
             .map_err(|e| format!("cannot set aside: open .git/worktrees: {e}"))?;
-
-        // Acquire CheckoutLocks on repo and target in deterministic lexicographical order (deadlock-free).
-        let k_repo = real_repo.to_string_lossy().into_owned();
-        let k_target = real_target.to_string_lossy().into_owned();
-        let (first_key, second_key) = if k_repo <= k_target {
-            (k_repo.as_str(), k_target.as_str())
-        } else {
-            (k_target.as_str(), k_repo.as_str())
-        };
-        let _lock1 = CheckoutLock::acquire(&self.home, first_key, 30_000)
-            .map_err(|_| "cannot set aside: checkout lock busy".to_string())?;
-        let _lock2 = if first_key != second_key {
-            Some(
-                CheckoutLock::acquire(&self.home, second_key, 30_000)
-                    .map_err(|_| "cannot set aside: checkout lock busy".to_string())?,
-            )
-        } else {
-            None
-        };
 
         // 4. Discover THIS checkout's exact admin dir strictly from `<repo>/.git/worktrees`.
         let mut matched: Vec<(String, DirFd, (u64, u64))> = Vec::new();
@@ -2400,60 +2447,208 @@ impl<'a> PoolContext<'a> {
             return Err("cannot set aside: checkout became occupied before move".to_string());
         }
 
-        // Move working tree via pinned renameat.
-        if let Err(e) = project_fd.renameat_to(&target_name, &entry_fd, "worktree") {
+        // Move working tree via pinned renameat_noreplace.
+        #[cfg(test)]
+        if let Some(f) = hooks.before_worktree_rename {
+            f(target);
+        }
+        if let Err(e) = project_fd.renameat_noreplace(&target_name, &entry_fd, "worktree") {
             let _ = aside_proj_fd.unlinkat(&entry_name, true);
             return Err(format!("cannot set aside: move worktree: {e}"));
         }
-        let moved_wt_st = entry_fd
-            .fstatat_nofollow("worktree")
-            .map_err(|e| format!("cannot set aside: verify moved worktree: {e}"))?;
+        let moved_wt_st = match entry_fd.fstatat_nofollow("worktree") {
+            Ok(st) => st,
+            Err(e) => {
+                let _ = entry_fd.renameat_noreplace("worktree", &project_fd, &target_name);
+                let _ = aside_proj_fd.unlinkat(&entry_name, true);
+                return Err(format!("cannot set aside: verify moved worktree: {e}"));
+            }
+        };
         if stat_dev_ino(&moved_wt_st) != target_dev_ino {
+            // Entry was replaced between fstatat and renameat: put the replacement back untouched!
+            let _ = entry_fd.renameat_noreplace("worktree", &project_fd, &target_name);
+            let _ = aside_proj_fd.unlinkat(&entry_name, true);
             return Err("cannot set aside: moved worktree inode mismatch".to_string());
         }
 
         // Re-verify pinned admin dir right before moving ONLY `wt_name` (NEVER `git worktree prune`!).
-        let cur_admin = worktrees_fd
-            .fstatat_nofollow(&wt_name)
-            .map_err(|e| format!("cannot set aside: re-stat admin dir: {e}"))?;
+        let cur_admin = match worktrees_fd.fstatat_nofollow(&wt_name) {
+            Ok(st) => st,
+            Err(e) => {
+                let _ = entry_fd.renameat_noreplace("worktree", &project_fd, &target_name);
+                let _ = aside_proj_fd.unlinkat(&entry_name, true);
+                return Err(format!("cannot set aside: re-stat admin dir: {e}"));
+            }
+        };
         if !stat_is_dir(&cur_admin) || stat_dev_ino(&cur_admin) != admin_dev_ino {
-            let _ = entry_fd.renameat_to("worktree", &project_fd, &target_name);
+            let _ = entry_fd.renameat_noreplace("worktree", &project_fd, &target_name);
             let _ = aside_proj_fd.unlinkat(&entry_name, true);
             return Err("cannot set aside: admin directory changed before move".to_string());
         }
 
-        let admin_moved = match worktrees_fd.renameat_to(&wt_name, &entry_fd, "git-admin") {
-            Ok(()) => match entry_fd.fstatat_nofollow("git-admin") {
-                Ok(st) if stat_dev_ino(&st) == admin_dev_ino => Ok(()),
-                _ => Err("moved admin dir inode mismatch".to_string()),
-            },
-            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
-                // Cross-filesystem move: SHA-256-verified O_NOFOLLOW copy of ONLY `wt_name`, then unlink ONLY `wt_name`.
-                let dst_admin_fd = entry_fd
-                    .mkdirat_excl_and_open("git-admin", 0o700 as libc::mode_t)
-                    .map_err(|err| format!("create git-admin dir: {err}"))?;
-                match admin_fd.copy_tree_nofollow_to(&dst_admin_fd, 0) {
-                    Ok(()) => {
-                        drop(dst_admin_fd);
-                        worktrees_fd
-                            .remove_subdir_nofollow(&wt_name, 0)
-                            .map_err(|err| {
-                                format!("remove source admin dir after verified copy: {err}")
-                            })
-                    }
-                    Err(copy_err) => {
-                        drop(dst_admin_fd);
-                        let _ = entry_fd.remove_subdir_nofollow("git-admin", 0);
-                        Err(copy_err)
+        #[cfg(test)]
+        if let Some(f) = hooks.before_admin_rename {
+            f(&real_repo.join(".git").join("worktrees").join(&wt_name));
+        }
+
+        #[cfg(test)]
+        let rename_res = if hooks.force_admin_exdev {
+            Err(std::io::Error::from_raw_os_error(libc::EXDEV))
+        } else {
+            worktrees_fd.renameat_noreplace(&wt_name, &entry_fd, "git-admin")
+        };
+        #[cfg(not(test))]
+        let rename_res = worktrees_fd.renameat_noreplace(&wt_name, &entry_fd, "git-admin");
+
+        let admin_moved = match rename_res {
+            Ok(()) => {
+                let st_ok = entry_fd
+                    .fstatat_nofollow("git-admin")
+                    .ok()
+                    .is_some_and(|st| stat_is_dir(&st) && stat_dev_ino(&st) == admin_dev_ino);
+                if !st_ok {
+                    // Roll back the wrong admin dir before rolling back worktree!
+                    let _ = entry_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
+                    Err("moved admin dir inode mismatch".to_string())
+                } else {
+                    // Post-move re-verification on the now-detached admin dir: catches any index,
+                    // HEAD, lock, or reflog modification made between initial inspection and move.
+                    match entry_fd.openat_dir("git-admin") {
+                        Ok(moved_admin_fd)
+                            if moved_admin_fd.dev_ino().ok() == Some(admin_dev_ino) =>
+                        {
+                            if moved_admin_fd.entry_exists_nofollow("locked") {
+                                drop(moved_admin_fd);
+                                let _ = entry_fd.renameat_noreplace(
+                                    "git-admin",
+                                    &worktrees_fd,
+                                    &wt_name,
+                                );
+                                Err("worktree became locked before move".to_string())
+                            } else if let Err(msg) = self.verify_safe_to_set_aside_admin(
+                                &real_repo,
+                                &moved_admin_fd,
+                                &request.branch,
+                            ) {
+                                drop(moved_admin_fd);
+                                let _ = entry_fd.renameat_noreplace(
+                                    "git-admin",
+                                    &worktrees_fd,
+                                    &wt_name,
+                                );
+                                Err(msg)
+                            } else {
+                                Ok(())
+                            }
+                        }
+                        _ => {
+                            let _ =
+                                entry_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
+                            Err("moved admin dir could not be re-verified".to_string())
+                        }
                     }
                 }
+            }
+            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+                // Cross-filesystem move:
+                // 1. Atomically detach `wt_name` on the SAME filesystem into a private `0700`
+                //    quarantine dir inside `<repo>/.git` so Git can no longer reach it under
+                //    `.git/worktrees/<wt_name>` and we NEVER touch `.git/worktrees/<wt_name>`
+                //    during deletion (protecting any replacement registration!).
+                // 2. Verify inode and re-run `verify_safe_to_set_aside_admin` on the detached dir.
+                // 3. Copy with SHA-256 + `(dev, ino, size)` manifest into `entry_fd/git-admin`.
+                // 4. Re-verify EVERY entry in the detached dir against the manifest before unlinking
+                //    anything, so an updated/uncopied `index` or new file is NEVER deleted.
+                let retire_name = format!(".toolroll-retire-{}", random_hex(8));
+                let retire_fd = repo_common_fd
+                    .mkdirat_excl_and_open(&retire_name, 0o700 as libc::mode_t)
+                    .map_err(|err| format!("create admin retire dir: {err}"))?;
+                let exdev_res: Result<(), String> = (|| {
+                    worktrees_fd
+                        .renameat_noreplace(&wt_name, &retire_fd, "git-admin")
+                        .map_err(|err| format!("detach admin dir on repo volume: {err}"))?;
+                    let detached_ok = retire_fd
+                        .fstatat_nofollow("git-admin")
+                        .ok()
+                        .is_some_and(|st| stat_is_dir(&st) && stat_dev_ino(&st) == admin_dev_ino);
+                    if !detached_ok {
+                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
+                        return Err("detached admin dir inode mismatch".to_string());
+                    }
+                    let q_admin_fd = retire_fd
+                        .openat_dir("git-admin")
+                        .map_err(|err| format!("open detached admin dir: {err}"))?;
+                    if q_admin_fd.dev_ino().ok() != Some(admin_dev_ino) {
+                        drop(q_admin_fd);
+                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
+                        return Err("detached admin dir inode changed".to_string());
+                    }
+                    if q_admin_fd.entry_exists_nofollow("locked") {
+                        drop(q_admin_fd);
+                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
+                        return Err("worktree became locked before move".to_string());
+                    }
+                    if let Err(msg) = self.verify_safe_to_set_aside_admin(
+                        &real_repo,
+                        &q_admin_fd,
+                        &request.branch,
+                    ) {
+                        drop(q_admin_fd);
+                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
+                        return Err(msg);
+                    }
+                    let dst_admin_fd = entry_fd
+                        .mkdirat_excl_and_open("git-admin", 0o700 as libc::mode_t)
+                        .map_err(|err| format!("create git-admin dir: {err}"))?;
+                    let mut manifest = crate::git_view::CopiedTreeManifest::default();
+                    if let Err(copy_err) = q_admin_fd.copy_tree_nofollow_with_manifest(
+                        &dst_admin_fd,
+                        "",
+                        0,
+                        &mut manifest,
+                    ) {
+                        drop(dst_admin_fd);
+                        let _ = entry_fd.remove_subdir_nofollow("git-admin", 0);
+                        drop(q_admin_fd);
+                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
+                        return Err(copy_err);
+                    }
+                    drop(dst_admin_fd);
+
+                    #[cfg(test)]
+                    if let Some(f) = hooks.after_exdev_copy {
+                        f(
+                            &real_repo.join(".git").join("worktrees").join(&wt_name),
+                            &q_admin_fd,
+                        );
+                    }
+                    drop(q_admin_fd);
+
+                    if let Err(rem_err) = retire_fd.remove_verified_subdir_nofollow(
+                        "git-admin",
+                        admin_dev_ino,
+                        &manifest,
+                    ) {
+                        // Do NOT delete the changed/uncopied source! Restore it if `wt_name` is
+                        // still free (never overwriting a replacement registration) and remove the stale copy.
+                        let _ = entry_fd.remove_subdir_nofollow("git-admin", 0);
+                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
+                        return Err(format!(
+                            "admin directory changed after cross-volume copy: {rem_err}"
+                        ));
+                    }
+                    Ok(())
+                })();
+                drop(retire_fd);
+                let _ = repo_common_fd.unlinkat(&retire_name, true);
+                exdev_res
             }
             Err(e) => Err(format!("move admin dir: {e}")),
         };
 
         if let Err(err) = admin_moved {
             // Roll back working tree move so nothing is stranded.
-            let _ = entry_fd.renameat_to("worktree", &project_fd, &target_name);
+            let _ = entry_fd.renameat_noreplace("worktree", &project_fd, &target_name);
             let _ = aside_proj_fd.unlinkat(&entry_name, true);
             return Err(format!("cannot set aside: {err}"));
         }
@@ -4500,4 +4695,304 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn set_aside_rolls_back_replacement_dir_when_worktree_swapped_before_rename() {
+        let base = tmp_dir("swap-wt");
+        let home = base.join("home");
+        let pool = base.join("pool");
+        let parked = base.join("parked-orig");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&pool).unwrap();
+        let repo = init_repo(&base);
+        let conn = setup_db(&base);
+        let store = SqliteWorktreeStore { conn: &conn };
+        let ctx = make_ctx(&pool, &home, &store);
+
+        let req = LeaseRequest {
+            repo: repo.to_string_lossy().into_owned(),
+            branch: "feat/swap-wt".to_string(),
+            runner: "mac".to_string(),
+            task_ref: Some(21),
+            now: now_iso(),
+            base: Some("main".to_string()),
+            reclaim: None,
+            reuse_branch: false,
+            fresh_base: None,
+            recover: true,
+            holder_pid: None,
+        };
+        let wt_path = match ctx.lease(&req) {
+            LeaseResult::Ok { worktree, .. } => PathBuf::from(worktree.path),
+            LeaseResult::Err {
+                reason, message, ..
+            } => panic!("lease failed: {reason}: {message}"),
+        };
+        assert!(ctx.release(&wt_path, &now_iso()).is_ok());
+
+        let parked_clone = parked.clone();
+        let swap = move |target: &Path| {
+            fs::rename(target, &parked_clone).unwrap();
+            fs::create_dir_all(target).unwrap();
+            fs::write(target.join("replacement.txt"), "do not move me\n").unwrap();
+        };
+        let hooks = SetAsideTestHooks {
+            before_worktree_rename: Some(&swap),
+            ..Default::default()
+        };
+        let res = ctx.set_aside_broken_checkout_with_hooks(&req, &wt_path, 21, "test swap", &hooks);
+        assert!(res.is_err(), "swapped checkout must refuse set-aside");
+        assert!(
+            wt_path.join("replacement.txt").is_file(),
+            "replacement directory must be restored in place, not left moved into .set-aside"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn set_aside_exdev_never_deletes_replacement_admin_registration_or_updated_index() {
+        let base = tmp_dir("exdev-race");
+        let home = base.join("home");
+        let pool = base.join("pool");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&pool).unwrap();
+        let repo = init_repo(&base);
+        let conn = setup_db(&base);
+        let store = SqliteWorktreeStore { conn: &conn };
+        let ctx = make_ctx(&pool, &home, &store);
+
+        // Case A: replacement registration placed at `<repo>/.git/worktrees/<wt_name>` after copy MUST survive.
+        let req_a = LeaseRequest {
+            repo: repo.to_string_lossy().into_owned(),
+            branch: "feat/exdev-replace".to_string(),
+            runner: "mac".to_string(),
+            task_ref: Some(22),
+            now: now_iso(),
+            base: Some("main".to_string()),
+            reclaim: None,
+            reuse_branch: false,
+            fresh_base: None,
+            recover: true,
+            holder_pid: None,
+        };
+        let wt_a = match ctx.lease(&req_a) {
+            LeaseResult::Ok { worktree, .. } => PathBuf::from(worktree.path),
+            LeaseResult::Err {
+                reason, message, ..
+            } => panic!("lease failed: {reason}: {message}"),
+        };
+        assert!(ctx.release(&wt_a, &now_iso()).is_ok());
+
+        let admin_a_ptr = fs::read_to_string(wt_a.join(".git")).unwrap();
+        let admin_a_path =
+            PathBuf::from(admin_a_ptr.trim().strip_prefix("gitdir:").unwrap().trim());
+        let parked_admin = base.join("parked-admin");
+        let parked_admin_c = parked_admin.clone();
+        let plant_replacement = move |live_admin_path: &Path, _pinned: &DirFd| {
+            if live_admin_path.exists() {
+                fs::rename(live_admin_path, &parked_admin_c).unwrap();
+            }
+            fs::create_dir_all(live_admin_path).unwrap();
+            fs::write(live_admin_path.join("replacement-marker"), "new reg\n").unwrap();
+        };
+        let hooks_a = SetAsideTestHooks {
+            force_admin_exdev: true,
+            after_exdev_copy: Some(&plant_replacement),
+            ..Default::default()
+        };
+        let _ =
+            ctx.set_aside_broken_checkout_with_hooks(&req_a, &wt_a, 22, "exdev replace", &hooks_a);
+        assert!(
+            admin_a_path.join("replacement-marker").is_file(),
+            "EXDEV cleanup must NEVER delete a replacement registration at .git/worktrees/<wt_name>"
+        );
+
+        // Case B: index updated in the pinned admin dir AFTER copy MUST NOT be deleted and MUST fail closed.
+        let req_b = LeaseRequest {
+            repo: repo.to_string_lossy().into_owned(),
+            branch: "feat/exdev-index".to_string(),
+            runner: "mac".to_string(),
+            task_ref: Some(23),
+            now: now_iso(),
+            base: Some("main".to_string()),
+            reclaim: None,
+            reuse_branch: false,
+            fresh_base: None,
+            recover: true,
+            holder_pid: None,
+        };
+        let wt_b = match ctx.lease(&req_b) {
+            LeaseResult::Ok { worktree, .. } => PathBuf::from(worktree.path),
+            LeaseResult::Err {
+                reason, message, ..
+            } => panic!("lease failed: {reason}: {message}"),
+        };
+        assert!(ctx.release(&wt_b, &now_iso()).is_ok());
+        let admin_b_ptr = fs::read_to_string(wt_b.join(".git")).unwrap();
+        let admin_b_path =
+            PathBuf::from(admin_b_ptr.trim().strip_prefix("gitdir:").unwrap().trim());
+
+        let mutate_index = |_live_admin_path: &Path, pinned: &DirFd| {
+            pinned
+                .atomic_write_file("index", b"UPDATED-POST-COPY-INDEX", 0o600 as libc::mode_t)
+                .unwrap();
+        };
+        let hooks_b = SetAsideTestHooks {
+            force_admin_exdev: true,
+            after_exdev_copy: Some(&mutate_index),
+            ..Default::default()
+        };
+        let res_b =
+            ctx.set_aside_broken_checkout_with_hooks(&req_b, &wt_b, 23, "exdev index", &hooks_b);
+        assert!(
+            res_b.is_err(),
+            "EXDEV set-aside must fail closed when index changes after copy"
+        );
+        assert_eq!(
+            fs::read(admin_b_path.join("index")).unwrap(),
+            b"UPDATED-POST-COPY-INDEX",
+            "updated uncopied index must be preserved and restored, never deleted"
+        );
+        assert!(
+            wt_b.is_dir(),
+            "worktree must be rolled back when EXDEV post-copy verification fails"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn set_aside_same_volume_refuses_and_rolls_back_if_index_modified_before_admin_move() {
+        let base = tmp_dir("late-index");
+        let home = base.join("home");
+        let pool = base.join("pool");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&pool).unwrap();
+        let repo = init_repo(&base);
+        let conn = setup_db(&base);
+        let store = SqliteWorktreeStore { conn: &conn };
+        let ctx = make_ctx(&pool, &home, &store);
+
+        let req = LeaseRequest {
+            repo: repo.to_string_lossy().into_owned(),
+            branch: "feat/late-index".to_string(),
+            runner: "mac".to_string(),
+            task_ref: Some(24),
+            now: now_iso(),
+            base: Some("main".to_string()),
+            reclaim: None,
+            reuse_branch: false,
+            fresh_base: None,
+            recover: true,
+            holder_pid: None,
+        };
+        let wt_path = match ctx.lease(&req) {
+            LeaseResult::Ok { worktree, .. } => PathBuf::from(worktree.path),
+            LeaseResult::Err {
+                reason, message, ..
+            } => panic!("lease failed: {reason}: {message}"),
+        };
+        assert!(ctx.release(&wt_path, &now_iso()).is_ok());
+
+        let admin_ptr = fs::read_to_string(wt_path.join(".git")).unwrap();
+        let admin_path = PathBuf::from(admin_ptr.trim().strip_prefix("gitdir:").unwrap().trim());
+
+        // Simulate an uncopied/late index write (or locked marker / staged change) right before admin rename.
+        let stage_late = |live_admin: &Path| {
+            fs::write(live_admin.join("MERGE_HEAD"), "deadbeef\n").unwrap();
+        };
+        let hooks = SetAsideTestHooks {
+            before_admin_rename: Some(&stage_late),
+            ..Default::default()
+        };
+        let res =
+            ctx.set_aside_broken_checkout_with_hooks(&req, &wt_path, 24, "late index", &hooks);
+        assert!(
+            res.is_err(),
+            "post-move re-verification must refuse when admin dir gained git state before move"
+        );
+        assert!(
+            admin_path.join("MERGE_HEAD").is_file(),
+            "admin dir with late git state must be rolled back intact"
+        );
+        assert!(
+            wt_path.is_dir(),
+            "worktree must be rolled back intact when post-move verification refuses"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn set_aside_rolls_back_replacement_admin_dir_when_swapped_before_rename() {
+        let base = tmp_dir("swap-admin");
+        let home = base.join("home");
+        let pool = base.join("pool");
+        let parked = base.join("parked-admin");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&pool).unwrap();
+        let repo = init_repo(&base);
+        let conn = setup_db(&base);
+        let store = SqliteWorktreeStore { conn: &conn };
+        let ctx = make_ctx(&pool, &home, &store);
+
+        let req = LeaseRequest {
+            repo: repo.to_string_lossy().into_owned(),
+            branch: "feat/swap-admin".to_string(),
+            runner: "mac".to_string(),
+            task_ref: Some(25),
+            now: now_iso(),
+            base: Some("main".to_string()),
+            reclaim: None,
+            reuse_branch: false,
+            fresh_base: None,
+            recover: true,
+            holder_pid: None,
+        };
+        let wt_path = match ctx.lease(&req) {
+            LeaseResult::Ok { worktree, .. } => PathBuf::from(worktree.path),
+            LeaseResult::Err {
+                reason, message, ..
+            } => panic!("lease failed: {reason}: {message}"),
+        };
+        assert!(ctx.release(&wt_path, &now_iso()).is_ok());
+
+        let admin_ptr = fs::read_to_string(wt_path.join(".git")).unwrap();
+        let admin_path = PathBuf::from(admin_ptr.trim().strip_prefix("gitdir:").unwrap().trim());
+        let parked_c = parked.clone();
+        let swap_admin = move |live_admin: &Path| {
+            fs::rename(live_admin, &parked_c).unwrap();
+            fs::create_dir_all(live_admin).unwrap();
+            fs::write(live_admin.join("replacement-admin.txt"), "keep me\n").unwrap();
+        };
+        let hooks = SetAsideTestHooks {
+            before_admin_rename: Some(&swap_admin),
+            ..Default::default()
+        };
+        let res =
+            ctx.set_aside_broken_checkout_with_hooks(&req, &wt_path, 25, "swap admin", &hooks);
+        assert!(res.is_err(), "swapped admin dir must fail set-aside");
+        assert!(
+            admin_path.join("replacement-admin.txt").is_file(),
+            "replacement admin dir must be rolled back in place"
+        );
+        assert!(
+            wt_path.is_dir(),
+            "worktree must also be rolled back when admin dir inode mismatches"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+type ExdevCopyHook<'a> = &'a dyn Fn(&Path, &DirFd);
+
+#[cfg(test)]
+#[derive(Default)]
+struct SetAsideTestHooks<'a> {
+    before_worktree_rename: Option<&'a dyn Fn(&Path)>,
+    before_admin_rename: Option<&'a dyn Fn(&Path)>,
+    force_admin_exdev: bool,
+    after_exdev_copy: Option<ExdevCopyHook<'a>>,
 }
