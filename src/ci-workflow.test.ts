@@ -569,7 +569,9 @@ describe("the CI workflows", () => {
     expect(pkg.needs).toBeUndefined();
     expect(binary.strategy?.["fail-fast"]).toBe(false);
     expect(runsOf(binary)).toContain(`node scripts/tui-build.mjs --bundle "$RUNNER_TEMP/workbench/bin" --reports "$RUNNER_TEMP/workbench/reports" --targets "$PLATFORM"`);
+    expect(runsOf(binary)).toContain(`node scripts/engine-build.mjs --bundle "$RUNNER_TEMP/engine/bin" --reports "$RUNNER_TEMP/engine/reports" --targets "$PLATFORM"`);
     expect(binary.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: "workbench-${{ matrix.platform }}", path: "${{ runner.temp }}/workbench", "if-no-files-found": "error" });
+    expect(binary.steps?.some(step => step.uses?.startsWith("actions/upload-artifact@") && step.with?.["name"] === "engine-${{ matrix.platform }}" && step.with?.["path"] === "${{ runner.temp }}/engine" && step.with?.["if-no-files-found"] === "error")).toBe(true);
     expect(readFileSync(join(folder, "package-build.yml"), "utf8")).not.toMatch(/secrets\.|github\.token|id-token/);
     // Rust is the exact toolchain tui/rust-toolchain.toml pins, installed by name.
     expect(readFileSync(join(import.meta.dirname, "..", "tui", "rust-toolchain.toml"), "utf8")).toMatch(/^channel = "\d+\.\d+\.\d+"$/m);
@@ -578,13 +580,17 @@ describe("the CI workflows", () => {
     const steps = assemble.steps!;
     const at = (find: (step: Step) => boolean) => steps.findIndex(find);
     const download = at(step => step.uses?.startsWith("actions/download-artifact@") === true);
+    const downloadEngine = at(step => step.uses?.startsWith("actions/download-artifact@") === true && step.with?.["pattern"] === "engine-*");
     const adopted = at(step => step.run === `node scripts/tui-build.mjs --adopt "$RUNNER_TEMP/workbench/bin" --reports "$RUNNER_TEMP/workbench/reports"`);
+    const adoptedEngine = at(step => step.run === `node scripts/engine-build.mjs --adopt "$RUNNER_TEMP/engine/bin" --reports "$RUNNER_TEMP/engine/reports"`);
     const built = at(step => step.run === "npm run prepublishOnly");
     const verified = at(step => step.run === `node scripts/tui-build.mjs --verify --reports "$RUNNER_TEMP/workbench/reports"`);
+    const verifiedEngine = at(step => step.run === `node scripts/engine-build.mjs --verify --reports "$RUNNER_TEMP/engine/reports"`);
     const packed = at(step => step.id === "pack");
     const uploaded = at(step => step.uses?.startsWith("actions/upload-artifact@") === true && step.with?.["name"] === "package");
     expect(steps[download]?.with).toMatchObject({ pattern: "workbench-*", path: "${{ runner.temp }}/workbench", "merge-multiple": true });
-    expect([download, adopted, built, verified, packed, uploaded].every((one, i, all) => one >= 0 && (i === 0 || all[i - 1]! < one))).toBe(true);
+    expect(steps[downloadEngine]?.with).toMatchObject({ pattern: "engine-*", path: "${{ runner.temp }}/engine", "merge-multiple": true });
+    expect([download, downloadEngine, adopted, adoptedEngine, built, verified, verifiedEngine, packed, uploaded].every((one, i, all) => one >= 0 && (i === 0 || all[i - 1]! < one))).toBe(true);
     expect(steps[packed]?.run).toContain(`npm pack --ignore-scripts --pack-destination "$out"`);
     expect(assemble.outputs).toEqual({ tarball: "${{ steps.pack.outputs.tarball }}", sha256: "${{ steps.pack.outputs.sha256 }}" });
     // publish: no build, no install, nothing of the package runs; the tarball's sha256 must be assemble's.

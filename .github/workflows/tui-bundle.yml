@@ -27,6 +27,8 @@ on:
       - "test/fixtures/engine-api/**"
       - "src/contracts/engine-api.ts"
       - "src/tui-launch.ts"
+      - "src/engine-launch.ts"
+      - "src/engine-sqlite-floor.ts"
       - "src/trusted-path.ts"
       - "src/engine-handoff.ts"
       - "src/easy-start.ts"
@@ -34,6 +36,7 @@ on:
       - "package.json"
       - "package-lock.json"
       - "scripts/tui-build.mjs"
+      - "scripts/engine-build.mjs"
       - "scripts/tui-e2e.mjs"
       - "scripts/tui-bundle-smoke.mjs"
       - "scripts/verify.mjs"
@@ -103,11 +106,11 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          have() { for b in bwrap socat rg sqlite3; do command -v "$b" >/dev/null || return 1; done; }
+          have() { for b in bwrap socat rg sqlite3 musl-gcc; do command -v "$b" >/dev/null || return 1; done; }
           apt=(sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
           for attempt in 1 2 3; do
             have && break
-            timeout 120 "${apt[@]}" update && timeout 120 "${apt[@]}" install -y --no-install-recommends bubblewrap socat ripgrep sqlite3 && break
+            timeout 120 "${apt[@]}" update && timeout 120 "${apt[@]}" install -y --no-install-recommends bubblewrap socat ripgrep sqlite3 musl-tools && break
             echo "::warning::Linux tools: attempt $attempt failed, retrying"; sleep 10
           done
           have || { echo "::error::Linux tools could not be installed: Ubuntu's package servers did not answer"; exit 1; }
@@ -145,6 +148,10 @@ jobs:
         run: node scripts/tui-build.mjs --bundle dist/tui --targets "$PLATFORM"
       - name: Checked as npm publish would pack it
         run: node scripts/tui-build.mjs --verify --targets "$PLATFORM"
+      - name: This platform's toolroll-engine binary, into the package
+        run: node scripts/engine-build.mjs --bundle dist/engine --targets "$PLATFORM"
+      - name: Checked toolroll-engine as npm publish would pack it
+        run: node scripts/engine-build.mjs --verify --targets "$PLATFORM"
       - name: A packed install opens the bundled workbench; without it, falls back cleanly
         timeout-minutes: 15
         env:

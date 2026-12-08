@@ -88,12 +88,33 @@ jobs:
             ~/.cargo/git/db
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
+      - name: Musl C toolchain on Linux (for static SQLite engine build)
+        shell: bash
+        run: |
+          if [ "$(uname -s)" = "Linux" ]; then
+            if ! command -v musl-gcc >/dev/null; then
+              apt=(sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+              for attempt in 1 2 3; do
+                timeout 120 "${apt[@]}" update && timeout 120 "${apt[@]}" install -y --no-install-recommends musl-tools && break
+                echo "::warning::musl-tools install attempt $attempt failed, retrying"; sleep 10
+              done
+              command -v musl-gcc >/dev/null || { echo "::error::musl-gcc could not be installed"; exit 1; }
+            fi
+          fi
       - name: Build, sign and self-check on its own platform
         run: node scripts/tui-build.mjs --bundle "$RUNNER_TEMP/workbench/bin" --reports "$RUNNER_TEMP/workbench/reports" --targets "$PLATFORM"
+      - name: Build, sign and self-check toolroll-engine on its own platform
+        run: node scripts/engine-build.mjs --bundle "$RUNNER_TEMP/engine/bin" --reports "$RUNNER_TEMP/engine/reports" --targets "$PLATFORM"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: workbench-${{ matrix.platform }}
           path: ${{ runner.temp }}/workbench
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-${{ matrix.platform }}
+          path: ${{ runner.temp }}/engine
           if-no-files-found: error
           retention-days: 7
 
@@ -123,11 +144,20 @@ jobs:
           pattern: workbench-*
           path: ${{ runner.temp }}/workbench
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: engine-*
+          path: ${{ runner.temp }}/engine
+          merge-multiple: true
       - name: The four binaries, each the exact file its build reported, into the package (nothing runs yet)
         run: node scripts/tui-build.mjs --adopt "$RUNNER_TEMP/workbench/bin" --reports "$RUNNER_TEMP/workbench/reports"
+      - name: The four toolroll-engine binaries, each matched to its build report, into the package (nothing runs yet)
+        run: node scripts/engine-build.mjs --adopt "$RUNNER_TEMP/engine/bin" --reports "$RUNNER_TEMP/engine/reports"
       - run: npm run prepublishOnly
       - name: Refuse unless every bundled binary checks out
         run: node scripts/tui-build.mjs --verify --reports "$RUNNER_TEMP/workbench/reports"
+      - name: Refuse unless every bundled toolroll-engine binary checks out
+        run: node scripts/engine-build.mjs --verify --reports "$RUNNER_TEMP/engine/reports"
       - name: Pack the package, and say its sha256
         id: pack
         run: |
