@@ -6,9 +6,18 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+### New
+- `toolroll update --node <path>` moves the background service onto another installed Node in the same verified
+  switch (it must run, match the service's architecture and have a patched SQLite).
+
 ### Changed
 - In Fast mode, changing a project's fallback agents needs no password; turning on paid fallback still does
   (Settings → Project → Fallback agents, or `toolroll project fallback` from your own shell).
+
+### Action needed
+- Toolroll now needs Node 22.23+, 24.21+ or 26: an older Node's SQLite has the WAL-reset bug that can corrupt the
+  database. `toolroll update` checks the service's Node first, names a patched one already installed, and says the
+  one command (`toolroll update --node <path> --yes`); nothing is switched until it passes.
 
 ## 0.9.151 — 2026-12-08
 

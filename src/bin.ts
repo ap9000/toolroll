@@ -9,8 +9,9 @@
  * The floor is the first Node 22 the whole store works on: 22.20.0. Node 22.13–22.15
  * bundle SQLite without FTS5, which the store's schema needs, and can't open the
  * database; on 22.16–22.19 node:sqlite fails the store's writes ("column index out of
- * range" starting a run). package.json engines, install.sh and the docs say the same
- * number (src/node-floor.test.ts).
+ * range" starting a run). It stays the command's own floor, so `toolroll update --node <path>` runs on any of
+ * them. Starting Toolroll (`up`, `watch`) needs more: a Node whose SQLite has the WAL-reset fix (Node 22.23+, 24.21+
+ * or 26, engine-sqlite-floor.ts), which package.json engines, install.sh and the docs say (src/node-floor.test.ts).
  */
 const FLOOR = { major: 22, minor: 20 } as const;
 const versions = process.versions as { bun?: string; node: string; sqlite?: string };

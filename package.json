@@ -78,7 +78,7 @@
     "standing-orders": "dist/bin.js"
   },
   "engines": {
-    "node": ">=22.20.0"
+    "node": "^22.23.0 || ^24.21.0 || >=26.0.0"
   },
   "devDependencies": {
     "@radix-ui/react-dialog": "1.1.23",
