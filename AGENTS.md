@@ -51,6 +51,12 @@ No new features on flows, AI teammates (subagents), starter kits, email inboxes 
 - Report the checks actually run, the exact candidate they cover, and any remaining gaps. Broaden checks only for a specific uncovered risk; say why.
 - Screenshots and journey output go in the run's evidence folder, `evidence/` (ignored by Git), never anywhere else in the working tree. Never commit them: the handoff leaves images added under `evidence/` out of the commit and says so.
 
+## Test live behaviour in a shadow run, not a release
+
+- For performance, freezes or any fix to the worker's live behaviour, run the candidate in a shadow run before asking for a release: `node scripts/shadow-run.mjs --build <worktree> --minutes 5` (docs/shadow-run.md). It runs the build's real worker on a read-only copy of the live database and the real projects, fenced: no writes outside its throwaway folder, no network, no agents, no messages.
+- Reproduce on the current release first (a built worktree at main). If the live symptom doesn't show, fix the shadow before trusting a candidate. Then run the candidate for the same minutes and compare the two summaries in your report.
+- Never publish a release just to find out whether a fix works.
+
 ## Database migrations
 
 - Before adding a schema migration, fetch first (`git fetch origin` so `origin/*` is current; the script only sees branches present in the local clone), run `node scripts/schema-claims.mjs`, and take the next free version number it names.
