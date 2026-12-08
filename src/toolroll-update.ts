@@ -1306,12 +1306,28 @@ function waitingWords(live: LiveWork): string {
   return `Waiting on ${live.agents} running ${live.agents === 1 ? "agent" : "agents"}${shown ? ` (${shown})` : ""}. New work is not paused.`;
 }
 
+/** Everything the saved journals still point at: the rollback point (`.last.json`) and the newest attempt, each with
+ * its own stage (database and coding backups, the saved service definition), what it replaced and what it brought.
+ * Updates that keep the release (`--node` alone) don't move the rollback point, so its stage can be older than the
+ * newest runtimes and must never go with them. A journal that can't be read keeps nothing extra (pruning is optional;
+ * the newest runtimes are still kept). */
+function retainedByJournals(stateDir: string): string[] {
+  const paths: string[] = [];
+  for (const read of [() => readRuntimeUpdate(stateDir, lastUpdateFile(stateDir)), () => readRuntimeUpdate(stateDir)]) {
+    let j: RuntimeUpdateJournal | null = null;
+    try { j = read(); } catch { j = null; }
+    if (j === null) continue;
+    paths.push(join(j.stageDir, "update.json"), j.from.dist, j.to.dist, replacedRuntime(j).dist);
+  }
+  return paths;
+}
+
 /** Keep the newest release-* runtimes (and any in `keep` or named by a live run-host spec), at most KEEP_RUNTIMES;
  * deploy-browser's browser-* and the rollback-* records are not this updater's to remove. */
 export function pruneRuntimes(stateDir: string, keep: readonly string[], probe?: ProcessProbe): string[] {
   const root = join(stateDir, "staged-upgrades");
   if (!existsSync(root)) return [];
-  const allKeep = [...new Set([...keep, ...liveRunHostRuntimes(stateDir, probe)])];
+  const allKeep = [...new Set([...keep, ...retainedByJournals(stateDir), ...liveRunHostRuntimes(stateDir, probe)])];
   // A partial or older stage file still says when it started; one that is not JSON (or is null) falls back to the mtime.
   const started = (dir: string) => { try { const at = stagedStartedAt(JSON.parse(readFileSync(join(dir, "update.json"), "utf8"))); if (at !== null) return at; } catch { /* below */ } return statSync(dir).mtime.toISOString(); };
   const releases = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name.startsWith("release-"))

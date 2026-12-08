@@ -8,7 +8,7 @@
  */
 import { listenLocal } from "../test/test-world.js";
 import { expect, test } from "vitest";
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { launchdPlist } from "./daemon.js";
@@ -277,13 +277,21 @@ test("a command already on release N updating a service still on N-1 records N-1
     const realigned = readRuntimeUpdate(f.stateDir)!;
     expect(realigned.id).not.toBe(update.id);
     expect(lastCompletedUpdate(f.stateDir)?.id).toBe(update.id);
+    // A second one: the prune keeps the update's own stage (its database backup and saved service definition), which
+    // --rollback still needs, however many newer runtimes there are.
     current = realigned.to;
+    const again = await run("--version", "0.6.0", "--node", "/nodes/v24b/bin/node", "--yes");
+    expect(again.code, again.text).toBe(0);
+    const latest = readRuntimeUpdate(f.stateDir)!;
+    expect(existsSync(update.backupPath!)).toBe(true);
+    expect(existsSync(update.switched!.unit!.saved)).toBe(true);
+    current = latest.to;
     expect((await run("--rollback")).text).toContain("Roll back 0.6.0 → 0.5.0,");
 
     const back = await run("--rollback", "--yes");
     expect(back.code, back.text).toBe(0);
     const rollback = readRuntimeUpdate(f.stateDir)!;
-    expect(rollback).toMatchObject({ kind: "rollback", phase: "complete", from: realigned.to, to: { version: "0.5.0", dist: previous } });
+    expect(rollback).toMatchObject({ kind: "rollback", phase: "complete", from: latest.to, to: { version: "0.5.0", dist: previous } });
     expect(unitRuntimes(readFileSync(unit, "utf8"))).toEqual([previous]);
     for (const link of f.links) expect(realpathSync(link)).toBe(realpathSync(join(previous, "bin.js")));
   } finally { f.close(); }
