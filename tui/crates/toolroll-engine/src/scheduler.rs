@@ -530,15 +530,7 @@ impl Scheduler {
         let now_str = format_utc_ms(now_ms);
 
         // Snapshot scheduler memory state and purge expired pending/cooldown entries.
-        let (
-            gates,
-            capacity,
-            project_limits,
-            skip_refs,
-            pending_by_repo,
-            pending_total,
-            repo_order,
-        ) = {
+        let (gates, capacity, project_limits, skip_refs, pending_for_runner, repo_order) = {
             let mut g = self
                 .inner
                 .lock()
@@ -563,13 +555,11 @@ impl Scheduler {
                 .unwrap_or(1)
                 .max(1) as usize;
             let mut skip = HashSet::new();
-            let mut p_by_repo: HashMap<String, usize> = HashMap::new();
-            let mut p_total = 0usize;
+            let mut pending_tasks: Vec<(i64, String)> = Vec::new();
             for ((r, tr), slot) in &g.pending {
                 if r == runner {
                     skip.insert(*tr);
-                    p_total += 1;
-                    *p_by_repo.entry(slot.repo.clone()).or_insert(0) += 1;
+                    pending_tasks.push((*tr, slot.repo.clone()));
                 }
             }
             for &tr in g.landing_holds.keys() {
@@ -589,8 +579,7 @@ impl Scheduler {
                 capacity,
                 g.gates.project_limits.clone(),
                 skip,
-                p_by_repo,
-                p_total,
+                pending_tasks,
                 repo_last,
             )
         };
@@ -599,33 +588,38 @@ impl Scheduler {
         let repos_owned = repos.to_vec();
         let now_str_read = now_str.clone();
 
-        // Single reader query: live claim counts by repo + 2-pass covering-index pop + oldest ready age + next wake.
+        // Single reader query: active (claim U pending) deduplicated by task_ref + 2-pass covering-index pop + oldest ready age + next wake.
         let (picked, oldest_age_ms, next_timer_iso): (Option<DispatchCandidate>, u64, Option<String>) =
             self.db
                 .read(Duration::from_secs(3), false, move |conn| {
-                    // 1. Live claim counts for this runner by repo.
-                    let mut live_by_repo: HashMap<String, usize> = HashMap::new();
-                    let mut live_total = 0usize;
+                    // 1. Live claims for this runner, deduplicated with in-memory pending reservations by task_ref
+                    //    so a running build holding both a pending reservation and a live claim counts as ONE slot.
+                    let mut active_tasks: HashMap<i64, String> = HashMap::new();
                     {
                         let mut stmt = conn
                             .prepare(
-                                "SELECT COALESCE(tr.repo, ''), COUNT(*) FROM claim c
+                                "SELECT c.task_ref, COALESCE(tr.repo, '') FROM claim c
                                  JOIN task_ref tr ON tr.id = c.task_ref
                                  WHERE c.runner = ?1 AND c.released_at IS NULL AND c.expires_at > ?2
-                                   AND c.lease_generation = (SELECT MAX(c2.lease_generation) FROM claim c2 WHERE c2.task_ref = c.task_ref)
-                                 GROUP BY tr.repo",
+                                   AND c.lease_generation = (SELECT MAX(c2.lease_generation) FROM claim c2 WHERE c2.task_ref = c.task_ref)",
                             )
-                            .map_err(|e| format!("live claims by repo: {e}"))?;
+                            .map_err(|e| format!("live claims by task: {e}"))?;
                         let rows = stmt
                             .query_map(params![&runner_owned, &now_str_read], |r| {
-                                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
                             })
                             .map_err(|e| format!("live claims map: {e}"))?;
                         for row in rows.flatten() {
-                            let cnt = row.1.max(0) as usize;
-                            live_total += cnt;
-                            live_by_repo.insert(row.0, cnt);
+                            active_tasks.insert(row.0, row.1);
                         }
+                    }
+                    for (tr, repo) in &pending_for_runner {
+                        active_tasks.entry(*tr).or_insert_with(|| repo.clone());
+                    }
+                    let active_total = active_tasks.len();
+                    let mut active_by_repo: HashMap<String, usize> = HashMap::new();
+                    for repo in active_tasks.values() {
+                        *active_by_repo.entry(repo.clone()).or_insert(0) += 1;
                     }
 
                     // Compute oldest eligible task age gauge.
@@ -650,15 +644,14 @@ impl Scheduler {
                         )
                         .unwrap_or(None);
 
-                    if live_total + pending_total >= capacity {
+                    if active_total >= capacity {
                         return Ok((None, oldest_age, next_timer));
                     }
 
                     // 2. Fair-share ordering of candidate repos: fewest active builds first, then least-recently served.
                     let mut eligible_repos: Vec<(usize, u64, String)> = Vec::new();
                     for repo in &repos_owned {
-                        let active_here = live_by_repo.get(repo).copied().unwrap_or(0)
-                            + pending_by_repo.get(repo).copied().unwrap_or(0);
+                        let active_here = active_by_repo.get(repo).copied().unwrap_or(0);
                         let limit = project_limits
                             .get(repo)
                             .copied()
@@ -1180,6 +1173,122 @@ mod tests {
         assert_eq!(cand.task_id, "t-claude");
         assert_eq!(cand.auth_key, "api-key");
 
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Capacity accounting: while task `t-2` has BOTH an in-memory pending reservation AND a live
+    /// SQLite claim, it MUST count as 1 active slot (not 2) so a 2-slot runner immediately dispatches `t-3`.
+    #[tokio::test]
+    async fn pending_reservation_and_live_claim_for_same_task_count_as_one_slot() {
+        let dir = std::env::temp_dir().join(format!("tr-sched-cap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, assigned_runner TEXT, plan TEXT, deliverable TEXT);
+                 CREATE TABLE task_scope (task_id TEXT PRIMARY KEY, digest TEXT NOT NULL, approved_at TEXT, approved_digest TEXT, approved_route_json TEXT, proposed_route_json TEXT, approved_profile_json TEXT, approved_chain_json TEXT);
+                 CREATE TABLE task_archive (task_ref INTEGER PRIMARY KEY);
+                 CREATE TABLE hold (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, reason TEXT NOT NULL, until TEXT, held_at TEXT NOT NULL);
+                 CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, lease_generation INTEGER NOT NULL, runner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, released_at TEXT);
+                 CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
+                 CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
+                 CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
+                 CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
+                 CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
+                 CREATE TABLE provider_readiness (runner TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL, probe TEXT);
+                 CREATE TABLE provider_auth_pause (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, opened_at TEXT NOT NULL, lifted_at TEXT, last_trial_at TEXT);
+                 CREATE TABLE task_dispatch_state (
+                   task_ref INTEGER PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, repo TEXT, runner_slot TEXT NOT NULL DEFAULT '',
+                   priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, state TEXT NOT NULL, dispatch_role TEXT,
+                   blocker_code TEXT, next_eval_at TEXT, provider_key TEXT NOT NULL DEFAULT '', auth_key TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+                 );
+                 CREATE INDEX task_dispatch_ready_slot_idx ON task_dispatch_state (repo, runner_slot, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_ready_provider_idx ON task_dispatch_state (repo, runner_slot, provider_key, auth_key, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_next_eval_idx ON task_dispatch_state (next_eval_at) WHERE next_eval_at IS NOT NULL;
+                 CREATE TABLE engine_dirty (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key_id TEXT NOT NULL, created_at TEXT NOT NULL);
+                 CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 INSERT INTO runner VALUES ('proof-runner', 2, '[\"/repo\"]', NULL);",
+            )
+            .unwrap();
+            let route = r#"{"legs":[{"phase":"build","provider":"codex","model":"gpt-5-codex"}]}"#;
+            for (id, prio) in [("t-2", 20), ("t-3", 10), ("t-4", 5)] {
+                conn.execute(
+                    "INSERT INTO task VALUES (?1, ?1, 'queued', '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', ?2)",
+                    params![id, prio],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO task_ref (backend, external_id, repo) VALUES ('built-in', ?1, '/repo')",
+                    [id],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO task_scope (task_id, digest, approved_at, approved_digest, approved_route_json) VALUES (?1, 'd', '2026-12-07T00:00:00.000Z', 'd', ?2)",
+                    params![id, route],
+                )
+                .unwrap();
+            }
+        }
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let sched = Scheduler::new(db.clone(), dir.clone(), dir.clone());
+        let repos = vec!["/repo".to_string()];
+
+        // Pop t-2: adds (proof-runner, t-2) to in-memory pending reservations.
+        let p1 = sched
+            .pop_next_for("proof-runner", &repos)
+            .await
+            .expect("pop1");
+        let c1 = p1.candidate.expect("t-2 must pop first");
+        assert_eq!(c1.task_id, "t-2");
+
+        // Simulate TS worker acquiring live SQLite claim for t-2 while still running (before /v1/dispatch/report).
+        let future_iso = format_utc_ms(now_epoch_ms() + 600_000);
+        let now_s = format_utc_ms(now_epoch_ms());
+        let c1_ref = c1.task_ref;
+        db.write_immediate(crate::db::WritePriority::P0, move |tx| {
+            tx.execute(
+                "INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at, released_at) \
+                 VALUES ('lease-t2', ?1, 1, 'proof-runner', ?2, ?3, ?2, NULL)",
+                params![c1_ref, now_s, future_iso],
+            )
+            .map_err(|e| format!("insert claim: {e}"))?;
+            tx.execute(
+                "INSERT INTO engine_dirty (kind, key_id, created_at) VALUES ('task', ?1, ?2)",
+                params![c1_ref.to_string(), now_s],
+            )
+            .map_err(|e| format!("insert dirty: {e}"))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        // With capacity = 2 and default project concurrency = 2, t-2 occupies ONLY 1 slot, so t-3 MUST pop now!
+        let p2 = sched
+            .pop_next_for("proof-runner", &repos)
+            .await
+            .expect("pop2");
+        let c2 = p2
+            .candidate
+            .expect("t-3 must pop while t-2 has both pending reservation and live claim");
+        assert_eq!(c2.task_id, "t-3");
+
+        // Now BOTH slots are genuinely occupied (t-2 + t-3), so t-4 must wait (never over-commit capacity).
+        let p3 = sched
+            .pop_next_for("proof-runner", &repos)
+            .await
+            .expect("pop3");
+        assert!(
+            p3.candidate.is_none(),
+            "third task must not pop while both slots are genuinely occupied by t-2 and t-3"
+        );
         db.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

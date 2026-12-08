@@ -575,7 +575,7 @@ export class DispatchCoordinator {
   private scheduleWake(ms: number): void {
     if (this.stopped) return;
     if (this.wakeTimer !== null) clearTimeout(this.wakeTimer);
-    const delay = Math.max(100, Math.min(5_000, Math.floor(ms)));
+    const delay = Math.max(50, Math.min(5_000, Math.floor(ms)));
     this.wakeTimer = setTimeout(() => {
       this.wakeTimer = null;
       this.poke();
