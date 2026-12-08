@@ -6,6 +6,15 @@ import { describe, expect, test } from "vitest";
 import { attackChatWorld, chatFact } from "../direct-chat-attack-world.js";
 import { needs, osFence, q, useScratch } from "./harness.js";
 
+/** What a turn that didn't complete left: its error, the end of its agent's output and stderr, and whether the agent
+ * got as far as the script (an intermittent CI failure here showed only the agent's start-up warnings). */
+function turnDiagnosis(w: ReturnType<typeof attackChatWorld>, turnId: string, errorText: string | null): string {
+  const row = w.store.handle.prepare("SELECT log_path, stderr_path, pid, byte_offset FROM direct_chat_turn WHERE id = ?").get(turnId);
+  const tail = (path: unknown) => { try { return readFileSync(String(path), "utf8").slice(-2000); } catch (error) { return `(unreadable: ${String(error)})`; } };
+  const custody = w.store.handle.prepare("SELECT * FROM direct_chat_custody WHERE turn_id = ?").get(turnId);
+  return [`error: ${errorText ?? ""}`, `log: ${tail(row?.["log_path"])}`, `stderr: ${tail(row?.["stderr_path"])}`, `turn: ${JSON.stringify(row)}`, `custody: ${JSON.stringify(custody)}`].join("\n");
+}
+
 describe("attack: Direct Chat's production child handoff", () => {
   const scratch = useScratch("direct-chat-fence");
   test("Claude and Codex are fenced; resources belong to the turn and survive the host closing", async ctx => {
@@ -57,7 +66,7 @@ describe("attack: Direct Chat's production child handoff", () => {
       writeFileSync(join(mine.thread.clonePath, "attack-script"), script);
       writeFileSync(join(mine.thread.clonePath, "go"), "");
       const turn = await w.settle(mine.thread.id, mine.turn.id);
-      expect(turn.status, turn.errorText ?? "").toBe("completed");
+      expect(turn.status, turn.status === "completed" ? "" : turnDiagnosis(w, mine.turn.id, turn.errorText)).toBe("completed");
       const result = JSON.parse(readFileSync(join(mine.thread.clonePath, "attack.json"), "utf8"));
       expect(result.stdout.trim().split("\n"), result.stderr).toEqual(["# Payments", "Line one", "clone-written", "temp-written", "database-refused", "other-chat-refused", "later-chat-refused", "project-refused", "outside-write-refused", "git-config-write-refused", "direct-network-refused"]);
       expect(existsSync(outside)).toBe(false);
