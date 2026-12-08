@@ -23,8 +23,8 @@ import { homedir } from "node:os";
 import type { FenceGrants } from "./agent-fence.js";
 import { startEgressProxy, proxyEnv, type EgressProxy, type LoopbackMode, type RunNetworkRecord } from "./egress.js";
 import {
-  activeEngineClient, EngineRoleClient, execEngineLivenessSync, registerRunHostLaunch, spawnEngine,
-  type EngineChannel, type RolePushEvent, type SpawnedEngine,
+  activeEngineClient, execEngineLivenessSync, OwnEngine, registerRunHostLaunch,
+  type EngineChannel, type RolePushEvent,
 } from "./engine-launch.js";
 import {
   run as runPlain, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runStreamJsonl,
@@ -417,8 +417,10 @@ export function writeRunHostRecord(stateDir: string, record: RunHostRecord): str
   return path;
 }
 
-export function readRunHostRecord(stateDir: string, runId: number): RunHostRecord | null {
-  return listRunHostRecords(stateDir).find(rec => rec.runId === runId) ?? null;
+export function readRunHostRecord(stateDir: string, runId: number, databaseFile?: string): RunHostRecord | null {
+  const census = scanRunHosts(stateDir, databaseFile === undefined ? {} : { databaseFile });
+  if (census.status !== "ok") return null;
+  return census.records.find(rec => rec.runId === runId) ?? null;
 }
 
 export function removeRunHostRecord(stateDir: string, runId: number): void {
@@ -426,10 +428,12 @@ export function removeRunHostRecord(stateDir: string, runId: number): void {
 }
 
 /** Remove the record of every run `isOpen` says is closed (or unknown): what an update kept behind its activation gate
- * once it committed. Returns how many went. */
-export function pruneClosedRunHostRecords(stateDir: string, isOpen: (runId: number) => boolean): number {
+ * once it committed. Refuses to prune when the host census is unknown. Returns how many went. */
+export function pruneClosedRunHostRecords(stateDir: string, isOpen: (runId: number) => boolean, databaseFile?: string): number {
+  const census = scanRunHosts(stateDir, databaseFile === undefined ? {} : { databaseFile });
+  if (census.status !== "ok") return 0;
   let removed = 0;
-  for (const rec of listRunHostRecords(stateDir)) {
+  for (const rec of census.records) {
     if (isOpen(rec.runId)) continue;
     removeRunHostRecord(stateDir, rec.runId);
     removed++;
@@ -494,73 +498,127 @@ export type InspectedRunHost =
   | { status: "storage-error"; reason: string }
   | { status: "no-host" };
 
-type ListedRunHosts = {
-  records: RunHostRecord[];
-  liveRuntimes: string[];
-  livePids: number[];
-  liveCount: number;
+export type RunHostCensus =
+  | { status: "ok"; records: RunHostRecord[]; liveRuntimes: string[]; livePids: number[]; liveCount: number }
+  | { status: "unknown"; reason: string };
+
+type RawEngineCensus = {
+  status?: unknown;
+  reason?: unknown;
+  records?: unknown;
+  liveRuntimes?: unknown;
+  livePids?: unknown;
+  liveCount?: unknown;
 };
 
-function dbFlagForStateDir(stateDir: string): string[] {
-  const dbPath = join(stateDir, "orders.db");
-  return existsSync(dbPath) ? ["--db", dbPath] : [];
-}
-
-function listRunHostsFromEngine(stateDir: string): ListedRunHosts {
-  const res = execEngineLivenessSync<ListedRunHosts>([
-    "list-run-hosts", "--state-dir", stateDir, ...dbFlagForStateDir(stateDir),
-  ]);
-  if (res === null) return { records: [], liveRuntimes: [], livePids: [], liveCount: 0 };
+/**
+ * Scan `<stateDir>/run-hosts/` via native Rust `toolroll-engine liveness list-run-hosts`.
+ * Never guesses `orders.db`: pass `databaseFile` explicitly to enforce durable launch bindings.
+ * A failed, timed-out, malformed, or untrusted scan returns `{ status: "unknown", reason }` — never empty/zero.
+ */
+export function scanRunHosts(
+  stateDir: string,
+  options: { databaseFile?: string; timeoutMs?: number } = {},
+): RunHostCensus {
+  const args = [
+    "list-run-hosts",
+    "--state-dir",
+    stateDir,
+    ...(options.databaseFile !== undefined ? ["--db", options.databaseFile] : []),
+  ];
+  const res = execEngineLivenessSync<RawEngineCensus>(args, options.timeoutMs);
+  if (res === null) {
+    return { status: "unknown", reason: "toolroll-engine list-run-hosts failed or timed out" };
+  }
+  if (res.status !== "ok") {
+    const reason = typeof res.reason === "string" && res.reason !== ""
+      ? res.reason
+      : "toolroll-engine list-run-hosts returned unknown status";
+    return { status: "unknown", reason };
+  }
+  if (
+    !Array.isArray(res.records)
+    || !Array.isArray(res.liveRuntimes)
+    || !Array.isArray(res.livePids)
+    || typeof res.liveCount !== "number"
+  ) {
+    return { status: "unknown", reason: "toolroll-engine list-run-hosts returned malformed census" };
+  }
   return {
-    records: Array.isArray(res.records) ? res.records : [],
-    liveRuntimes: Array.isArray(res.liveRuntimes) ? res.liveRuntimes : [],
-    livePids: Array.isArray(res.livePids) ? res.livePids : [],
-    liveCount: typeof res.liveCount === "number" ? res.liveCount : 0,
+    status: "ok",
+    records: res.records as RunHostRecord[],
+    liveRuntimes: res.liveRuntimes as string[],
+    livePids: res.livePids as number[],
+    liveCount: res.liveCount,
   };
 }
 
 /**
  * Inspect a single run's host record on disk via Rust `toolroll-engine liveness inspect-run-host`:
  * uses pinned `PrivateDir` (`openat`/`O_NOFOLLOW`/`fstat`), enforces durable launch bindings when
- * present in `orders.db`, and verifies live identity via native OS probes.
+ * `databaseFile` is supplied (never guesses `orders.db`), checks PID identity before `spec.json`,
+ * and fails closed as `storage-error` on unreadable/malformed specs or DB binding errors.
  */
 export function inspectRunHost(
   stateDir: string,
   runId: number,
   probe: ProcessProbe = realProcessProbe,
+  databaseFile?: string,
 ): InspectedRunHost {
   void probe;
-  const res = execEngineLivenessSync<InspectedRunHost>([
-    "inspect-run-host", "--state-dir", stateDir, "--run-id", String(runId), ...dbFlagForStateDir(stateDir),
-  ]);
+  const args = [
+    "inspect-run-host",
+    "--state-dir",
+    stateDir,
+    "--run-id",
+    String(runId),
+    ...(databaseFile !== undefined ? ["--db", databaseFile] : []),
+  ];
+  const res = execEngineLivenessSync<InspectedRunHost>(args);
   if (res === null) {
     return { status: "storage-error", reason: "toolroll-engine inspect-run-host failed" };
   }
   return res;
 }
 
-/** List all run-host records present in `<stateDir>/run-hosts/` via Rust `toolroll-engine`. */
-export function listRunHostRecords(stateDir: string): RunHostRecord[] {
-  return listRunHostsFromEngine(stateDir).records;
+/** List all run-host records present in `<stateDir>/run-hosts/` via Rust `toolroll-engine`, or `"unknown"` on scan failure. */
+export function listRunHostRecords(stateDir: string, databaseFile?: string): RunHostRecord[] | "unknown" {
+  const census = scanRunHosts(stateDir, databaseFile === undefined ? {} : { databaseFile });
+  return census.status === "ok" ? census.records : "unknown";
 }
 
-/** Runtime dist directories still in use by live run-host processes (never pruned by `pruneRuntimes`). */
-export function liveRunHostRuntimes(stateDir: string, probe: ProcessProbe = realProcessProbe): string[] {
+/** Runtime dist directories still in use by live run-host processes (never pruned by `pruneRuntimes`), or `"unknown"` on scan failure. */
+export function liveRunHostRuntimes(
+  stateDir: string,
+  probe: ProcessProbe = realProcessProbe,
+  databaseFile?: string,
+): string[] | "unknown" {
   void probe;
-  return listRunHostsFromEngine(stateDir).liveRuntimes;
+  const census = scanRunHosts(stateDir, databaseFile === undefined ? {} : { databaseFile });
+  return census.status === "ok" ? census.liveRuntimes : "unknown";
 }
 
 /** Pids of live run hosts in `stateDir`, each proved by its recorded pid, start time, spec digest and protocol version
- * via Rust `toolroll-engine`. */
-export function liveRunHostPids(stateDir: string, probe: ProcessProbe = realProcessProbe): number[] {
+ * via Rust `toolroll-engine`, or `"unknown"` on scan failure. */
+export function liveRunHostPids(
+  stateDir: string,
+  probe: ProcessProbe = realProcessProbe,
+  databaseFile?: string,
+): number[] | "unknown" {
   void probe;
-  return listRunHostsFromEngine(stateDir).livePids;
+  const census = scanRunHosts(stateDir, databaseFile === undefined ? {} : { databaseFile });
+  return census.status === "ok" ? census.livePids : "unknown";
 }
 
-/** Count currently live run-host processes in `stateDir` via Rust `toolroll-engine`. */
-export function countLiveRunHosts(stateDir: string, probe: ProcessProbe = realProcessProbe): number {
+/** Count currently live run-host processes in `stateDir` via Rust `toolroll-engine`, or `"unknown"` on scan failure. */
+export function countLiveRunHosts(
+  stateDir: string,
+  probe: ProcessProbe = realProcessProbe,
+  databaseFile?: string,
+): number | "unknown" {
   void probe;
-  return listRunHostsFromEngine(stateDir).liveCount;
+  const census = scanRunHosts(stateDir, databaseFile === undefined ? {} : { databaseFile });
+  return census.status === "ok" ? census.liveCount : "unknown";
 }
 
 /** Whether a staged runtime `dist` declares run-host adoption support (`capabilities.json`). */
@@ -721,6 +779,12 @@ export type SuperviseRunHostCallbacks = {
   databaseFile?: string;
   /** Cadence (ms) for checking in-memory `shouldHandoff`/`shouldStopRun` flags (zero OS probes). */
   controlPollMs?: number;
+  /** True when the caller already registered the durable launch binding before opening the host gate. */
+  alreadyRegistered?: boolean;
+  /** True on adoption after a worker restart so supervision resumes from the engine's durable applied cursor. */
+  resumeFromCursor?: boolean;
+  /** Base retry delay (ms) after transient IPC or replay failures. */
+  retryMs?: number;
   /** Optional wall-clock ceiling (ms); when exceeded, rejects with a clear timeout error. */
   deadlineMs?: number;
   /** Optional AbortSignal; when aborted, rejects with a clear abort error. */
@@ -735,15 +799,33 @@ export type SuperviseRunHostOutcome =
 type EngineRunSummary = {
   runId: number;
   lastSeq: number;
+  appliedSeq?: number;
   status: "alive" | "exited" | "crashed" | "unsupported-version" | "storage-error" | "handed-off";
+  exit?: { lastSeq?: number };
   detail?: string;
 };
 
 type EngineEventsResponse = {
   runId: number;
   summary: EngineRunSummary | null;
+  appliedSeq?: number;
+  ingestedSeq?: number;
   events: { seq?: number; event?: unknown }[];
 };
+
+function exitMatchesHostRecord(exit: unknown, record: RunHostRecord): exit is RunHostExitRecord {
+  if (!isObj(exit)) return false;
+  return exit["v"] === RUN_HOST_PROTOCOL_VERSION
+    && exit["runId"] === record.runId
+    && exit["specDigest"] === record.specDigest
+    && exit["hostPid"] === record.pid
+    && typeof exit["hostStarted"] === "string"
+    && exit["hostStarted"] === record.started
+    && typeof exit["code"] === "number"
+    && typeof exit["lastSeq"] === "number"
+    && Number.isSafeInteger(exit["lastSeq"])
+    && exit["lastSeq"] >= 0;
+}
 
 function dispatchHostEvent(ev: RunHostEvent, callbacks: SuperviseRunHostCallbacks): void {
   callbacks.onEvent?.(ev);
@@ -755,6 +837,14 @@ function dispatchHostEvent(ev: RunHostEvent, callbacks: SuperviseRunHostCallback
   else if (ev.kind === "container") callbacks.onContainer?.({ backend: ev.backend, id: ev.id, identity: ev.identity });
   else if (ev.kind === "container-empty") callbacks.onContainerEmpty?.();
   else if (ev.kind === "unknown-process") callbacks.onUnknown?.();
+}
+
+function sortEventRows(rows: readonly { seq?: number; event?: unknown }[]): { seq?: number; event?: unknown }[] {
+  return [...rows].sort((a, b) => {
+    const sa = typeof a.seq === "number" ? a.seq : (isObj(a.event) && typeof a.event["seq"] === "number" ? a.event["seq"] : 0);
+    const sb = typeof b.seq === "number" ? b.seq : (isObj(b.event) && typeof b.event["seq"] === "number" ? b.event["seq"] : 0);
+    return sa - sb;
+  });
 }
 
 /**
@@ -773,40 +863,51 @@ export async function superviseRunHost(
     throw Error(`Aborted supervising run host #${record.runId} (pid ${record.pid}) at seq ${initialAfterSeq}.`);
   }
 
-  let ephemeral: { spawned: SpawnedEngine; client: EngineRoleClient } | null = null;
+  let ownedEngine: OwnEngine | null = null;
   let engine = callbacks.engine ?? activeEngineClient();
   if (engine === null) {
     const dbPath = callbacks.databaseFile ?? join(stateDir, "orders.db");
-    const spawned = await spawnEngine({
+    ownedEngine = await OwnEngine.start({
       dbPath,
       stateDir,
-      withExecutor: true,
-      ephemeral: true,
       disableCheckpointer: true,
     });
-    const client = new EngineRoleClient(spawned.executorStream!, spawned.executorToken!);
-    ephemeral = { spawned, client };
-    engine = client;
+    engine = ownedEngine;
   }
 
   const runId = record.runId;
   let lastSeq = initialAfterSeq;
+  let failedSeq: number | null = null;
   let stopSent = false;
+  let stopInFlight = false;
   let settled = false;
   let ready = false;
+  let launchRegistered = callbacks.alreadyRegistered === true;
+  let cursorResumed = callbacks.resumeFromCursor !== true;
+  let ackedSeq = initialAfterSeq;
+  let pendingAckSeq = initialAfterSeq;
+  let ackInFlight = false;
+  let syncRunning = false;
+  let syncQueued = false;
+  let retryFailures = 0;
+  let lastSyncedAt = 0;
   const buffered: RolePushEvent[] = [];
+  const pollMs = Math.max(25, callbacks.controlPollMs ?? 250);
+  const retryBaseMs = Math.max(20, callbacks.retryMs ?? Math.min(pollMs, 100));
 
   try {
     return await new Promise<SuperviseRunHostOutcome>((resolveRun, rejectRun) => {
       let offEvent: (() => void) | null = null;
       let controlTimer: ReturnType<typeof setInterval> | null = null;
       let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
       const cleanup = () => {
         offEvent?.();
         offEvent = null;
         if (controlTimer !== null) { clearInterval(controlTimer); controlTimer = null; }
         if (deadlineTimer !== null) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+        if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
         signal?.removeEventListener("abort", onAbort);
       };
 
@@ -836,12 +937,65 @@ export async function superviseRunHost(
         deadlineTimer.unref?.();
       }
 
+      const scheduleAck = (seq: number) => {
+        if (seq > pendingAckSeq) pendingAckSeq = seq;
+        if (ackInFlight || settled || pendingAckSeq <= ackedSeq) return;
+        ackInFlight = true;
+        void (async () => {
+          try {
+            while (!settled && pendingAckSeq > ackedSeq) {
+              const target = pendingAckSeq;
+              const res = await engine.request("POST", `/v1/supervise/runs/${runId}/ack`, { seq: target }, 3_000);
+              if (res.status === 200) ackedSeq = Math.max(ackedSeq, target);
+              else break;
+            }
+          } catch {
+            // Best-effort ack: custody callbacks remain idempotent on replay if the worker crashes before ack lands.
+          } finally {
+            ackInFlight = false;
+          }
+        })();
+      };
+
+      const flushAck = async (): Promise<void> => {
+        if (settled || lastSeq <= ackedSeq) return;
+        try {
+          const res = await engine.request("POST", `/v1/supervise/runs/${runId}/ack`, { seq: lastSeq }, 1_500);
+          if (res.status === 200) ackedSeq = Math.max(ackedSeq, lastSeq);
+        } catch { /* best effort */ }
+      };
+
+      const scheduleRetry = () => {
+        if (settled || retryTimer !== null) return;
+        const delay = Math.min(retryBaseMs * (2 ** Math.min(retryFailures, 5)), 2_000);
+        retryFailures += 1;
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          triggerSync();
+        }, delay);
+        retryTimer.unref?.();
+      };
+
+      // Commit the event callback BEFORE advancing `lastSeq` so a thrown custody write is never skipped,
+      // and hold later sequence numbers until replay retries and commits `failedSeq` in order.
       const deliverRawEvent = (raw: unknown): boolean => {
         if (!isObj(raw) || raw["v"] !== RUN_HOST_PROTOCOL_VERSION) return false;
         const seq = raw["seq"];
         if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= lastSeq) return false;
+        if (failedSeq !== null && seq > failedSeq) {
+          scheduleRetry();
+          return false;
+        }
+        try {
+          dispatchHostEvent(raw as unknown as RunHostEvent, callbacks);
+        } catch (err) {
+          failedSeq = failedSeq === null ? seq : Math.min(failedSeq, seq);
+          scheduleRetry();
+          throw err;
+        }
         lastSeq = seq;
-        dispatchHostEvent(raw as unknown as RunHostEvent, callbacks);
+        if (failedSeq !== null && seq >= failedSeq) failedSeq = null;
+        scheduleAck(lastSeq);
         return true;
       };
 
@@ -851,68 +1005,141 @@ export async function superviseRunHost(
           finish({ kind: "handed-off", lastSeq });
           return;
         }
-        if (!stopSent) {
+        if (!stopSent && !stopInFlight) {
           const stopReason = callbacks.shouldStopRun?.() ?? null;
           if (stopReason !== null) {
-            stopSent = true;
+            stopInFlight = true;
             void engine.request("POST", `/v1/supervise/runs/${runId}/stop`, {
               reason: stopReason,
               mode: "safe-point",
             }, 5_000).then(res => {
-              if (res.status !== 200 && !settled) void syncFromEngine();
+              stopInFlight = false;
+              if (settled) return;
+              if (res.status === 200) {
+                stopSent = true;
+              } else {
+                // Non-200 (e.g. transient 503 or 409 before registration settled): keep stopSent false so next tick retries.
+                stopSent = false;
+                triggerSync();
+              }
             }).catch(() => {
-              if (!settled) stopSent = false;
+              stopInFlight = false;
+              if (!settled) {
+                stopSent = false;
+                scheduleRetry();
+              }
             });
           }
         }
       };
 
-      const fetchAndFinishExited = async (expectedLastSeq?: number): Promise<void> => {
-        if (settled) return;
-        if (expectedLastSeq !== undefined && expectedLastSeq > lastSeq) {
+      const replayUpTo = async (targetSeq: number): Promise<"ok" | "retry"> => {
+        if (lastSeq >= targetSeq && failedSeq === null) return "ok";
+        let evRes: { status: number; body: EngineEventsResponse };
+        try {
+          evRes = await engine.request<EngineEventsResponse>(
+            "GET",
+            `/v1/supervise/runs/${runId}/events?afterSeq=${lastSeq}`,
+            null,
+            5_000,
+          );
+        } catch {
+          return "retry";
+        }
+        if (settled) return "ok";
+        if (evRes.status !== 200 || !isObj(evRes.body) || !Array.isArray(evRes.body.events)) {
+          return "retry";
+        }
+        for (const row of sortEventRows(evRes.body.events)) {
           try {
-            const evRes = await engine.request<EngineEventsResponse>("GET", `/v1/supervise/runs/${runId}/events?afterSeq=${lastSeq}`, null, 5_000);
-            if (evRes.status === 200 && Array.isArray(evRes.body?.events)) {
-              for (const row of evRes.body.events) deliverRawEvent(row.event);
-            }
-          } catch { /* proceed to exit fetch */ }
+            deliverRawEvent(row.event);
+          } catch {
+            return "retry";
+          }
         }
-        const exRes = await engine.request<RunHostExitRecord>("GET", `/v1/supervise/runs/${runId}/exit`, null, 5_000);
-        if (exRes.status === 200 && isObj(exRes.body) && exRes.body.runId === runId && exRes.body.specDigest === record.specDigest) {
-          finish({ kind: "exited", exit: exRes.body, lastSeq });
-          return;
+        return lastSeq >= targetSeq && failedSeq === null ? "ok" : "retry";
+      };
+
+      const fetchAndFinishExited = async (expectedLastSeq?: number): Promise<"done" | "retry"> => {
+        if (settled) return "done";
+        let exRes: { status: number; body: RunHostExitRecord };
+        try {
+          exRes = await engine.request<RunHostExitRecord>("GET", `/v1/supervise/runs/${runId}/exit`, null, 5_000);
+        } catch {
+          return "retry";
         }
-        // Fallback read only if engine exit route returned transient error after committing terminal state.
-        const diskExit = readRunHostExit(record.hostDir);
-        if (diskExit !== null && diskExit.runId === runId && diskExit.specDigest === record.specDigest) {
-          finish({ kind: "exited", exit: diskExit, lastSeq });
-          return;
+        if (settled) return "done";
+        if (exRes.status === 400 || exRes.status === 403 || exRes.status === 409) {
+          fail(Error(`Run host #${runId} exit record was rejected by the engine (status ${exRes.status}).`));
+          return "done";
         }
-        fail(Error(`Run host #${runId} exited but verified exit record could not be read (status ${exRes.status}).`));
+        if (exRes.status !== 200) {
+          return "retry";
+        }
+        if (!exitMatchesHostRecord(exRes.body, record)) {
+          fail(Error(`Run host #${runId} exit record failed host identity verification (expected pid ${record.pid}).`));
+          return "done";
+        }
+        const targetSeq = Math.max(expectedLastSeq ?? 0, exRes.body.lastSeq);
+        const caughtUp = await replayUpTo(targetSeq);
+        if (settled) return "done";
+        if (caughtUp !== "ok") return "retry";
+        await flushAck();
+        finish({ kind: "exited", exit: exRes.body, lastSeq });
+        return "done";
+      };
+
+      const finishCrashed = async (reason: string, expectedLastSeq?: number): Promise<"done" | "retry"> => {
+        if (settled) return "done";
+        if (expectedLastSeq !== undefined && (lastSeq < expectedLastSeq || failedSeq !== null)) {
+          const caughtUp = await replayUpTo(expectedLastSeq);
+          if (settled) return "done";
+          if (caughtUp !== "ok") return "retry";
+        }
+        await flushAck();
+        finish({ kind: "crashed", reason, lastSeq });
+        return "done";
       };
 
       const handlePush = (ev: RolePushEvent) => {
         if (settled) return;
         if (ev.event === "dispatch.ready" && isObj(ev.payload) && ev.payload["reason"] === "restart") {
-          void syncFromEngine();
+          retryFailures = 0;
+          if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+          triggerSync();
           return;
         }
         if (!ev.event.startsWith("run_host.") || !isObj(ev.payload)) return;
         if (ev.payload["runId"] !== runId) return;
         if (ev.event === "run_host.event") {
-          if (deliverRawEvent(ev.payload["event"])) checkControls();
+          try {
+            if (deliverRawEvent(ev.payload["event"])) checkControls();
+          } catch {
+            scheduleRetry();
+          }
           return;
         }
         if (ev.event === "run_host.exited") {
-          const expectedLast = typeof ev.payload["lastSeq"] === "number" ? ev.payload["lastSeq"] : undefined;
-          void fetchAndFinishExited(expectedLast).catch(err => fail(err instanceof Error ? err : Error(String(err))));
+          const topSeq = typeof ev.payload["lastSeq"] === "number" ? ev.payload["lastSeq"] : 0;
+          const exitSeq = isObj(ev.payload["exit"]) && typeof ev.payload["exit"]["lastSeq"] === "number" ? ev.payload["exit"]["lastSeq"] : 0;
+          const expectedLast = Math.max(topSeq, exitSeq);
+          void fetchAndFinishExited(expectedLast).then(res => {
+            if (res === "retry" && !settled) scheduleRetry();
+          }).catch(() => {
+            if (!settled) scheduleRetry();
+          });
           return;
         }
         if (ev.event === "run_host.crashed") {
           const reason = typeof ev.payload["reason"] === "string"
             ? ev.payload["reason"]
             : `Run host process ${record.pid} exited without writing an exit record.`;
-          finish({ kind: "crashed", reason, lastSeq });
+          const expectedLast = typeof ev.payload["lastSeq"] === "number" ? ev.payload["lastSeq"] : undefined;
+          void finishCrashed(reason, expectedLast).then(res => {
+            if (res === "retry" && !settled) scheduleRetry();
+          }).catch(() => {
+            if (!settled) scheduleRetry();
+          });
           return;
         }
         if (ev.event === "run_host.handed_off") {
@@ -920,82 +1147,155 @@ export async function superviseRunHost(
         }
       };
 
-      const syncFromEngine = async (): Promise<void> => {
+      const syncOnce = async (): Promise<void> => {
         if (settled) return;
-        const evRes = await engine.request<EngineEventsResponse>(
-          "GET",
-          `/v1/supervise/runs/${runId}/events?afterSeq=${lastSeq}`,
-          null,
-          10_000,
-        );
-        if (settled) return;
-        if (evRes.status === 200 && isObj(evRes.body)) {
-          if (Array.isArray(evRes.body.events)) {
-            for (const row of evRes.body.events) deliverRawEvent(row.event);
+        if (!launchRegistered) {
+          let reg: { ok: boolean; status: number; error?: string };
+          try {
+            reg = await registerRunHostLaunch(engine, runId, {
+              phase: "host-launch-started",
+              hostDirName: basename(record.hostDir),
+              specDigest: record.specDigest,
+              pid: record.pid,
+              started: record.started,
+            });
+          } catch {
+            if (!settled) scheduleRetry();
+            return;
           }
-          const summary = evRes.body.summary;
-          if (summary !== null && summary !== undefined) {
-            if (summary.status === "exited") {
-              await fetchAndFinishExited(summary.lastSeq);
+          if (settled) return;
+          if (!reg.ok && reg.status !== 200) {
+            if (reg.status === 400 || reg.status === 403 || reg.status === 409) {
+              fail(Error(`Could not register durable launch for run #${runId}: ${reg.error ?? `status ${reg.status}`}`));
               return;
             }
-            if (summary.status === "crashed") {
-              finish({
-                kind: "crashed",
-                reason: summary.detail ?? `Run host process ${record.pid} exited without writing an exit record.`,
-                lastSeq,
-              });
+            scheduleRetry();
+            return;
+          }
+          launchRegistered = true;
+        }
+
+        let evRes: { status: number; body: EngineEventsResponse };
+        try {
+          evRes = await engine.request<EngineEventsResponse>(
+            "GET",
+            `/v1/supervise/runs/${runId}/events?afterSeq=${lastSeq}`,
+            null,
+            10_000,
+          );
+        } catch {
+          if (!settled) scheduleRetry();
+          return;
+        }
+        if (settled) return;
+        if (evRes.status !== 200 || !isObj(evRes.body)) {
+          scheduleRetry();
+          return;
+        }
+        if (!cursorResumed) {
+          cursorResumed = true;
+          const durableApplied = typeof evRes.body.appliedSeq === "number"
+            ? evRes.body.appliedSeq
+            : (typeof evRes.body.summary?.appliedSeq === "number" ? evRes.body.summary.appliedSeq : 0);
+          if (Number.isSafeInteger(durableApplied) && durableApplied > lastSeq) {
+            lastSeq = durableApplied;
+            ackedSeq = Math.max(ackedSeq, durableApplied);
+            pendingAckSeq = Math.max(pendingAckSeq, durableApplied);
+          }
+        }
+        if (Array.isArray(evRes.body.events)) {
+          for (const row of sortEventRows(evRes.body.events)) {
+            try {
+              deliverRawEvent(row.event);
+            } catch {
+              scheduleRetry();
               return;
             }
-            if (summary.status === "handed-off") {
-              finish({ kind: "handed-off", lastSeq });
-              return;
-            }
-            if (summary.status === "unsupported-version") {
-              finish({
-                kind: "crashed",
-                reason: summary.detail ?? "Unsupported run-host protocol version.",
-                lastSeq,
-              });
-              return;
-            }
+          }
+        }
+        retryFailures = 0;
+        lastSyncedAt = Date.now();
+        if (!ready) {
+          ready = true;
+          for (const ev of buffered.splice(0)) handlePush(ev);
+          if (settled) return;
+        }
+        const summary = evRes.body.summary;
+        if (summary !== null && summary !== undefined) {
+          if (summary.status === "exited") {
+            const expectedLast = Math.max(summary.lastSeq, summary.exit?.lastSeq ?? 0);
+            const res = await fetchAndFinishExited(expectedLast);
+            if (res === "retry" && !settled) scheduleRetry();
+            return;
+          }
+          if (summary.status === "crashed") {
+            const res = await finishCrashed(
+              summary.detail ?? `Run host process ${record.pid} exited without writing an exit record.`,
+              summary.lastSeq,
+            );
+            if (res === "retry" && !settled) scheduleRetry();
+            return;
+          }
+          if (summary.status === "handed-off") {
+            finish({ kind: "handed-off", lastSeq });
+            return;
+          }
+          if (summary.status === "unsupported-version") {
+            finish({
+              kind: "crashed",
+              reason: summary.detail ?? "Unsupported run-host protocol version.",
+              lastSeq,
+            });
+            return;
           }
         }
         checkControls();
       };
 
-      // Subscribe BEFORE registering launch or replaying so no live event is ever lost.
+      const triggerSync = () => {
+        if (settled) return;
+        if (syncRunning) {
+          syncQueued = true;
+          return;
+        }
+        syncRunning = true;
+        void (async () => {
+          try {
+            do {
+              syncQueued = false;
+              await syncOnce();
+            } while (syncQueued && !settled);
+          } finally {
+            syncRunning = false;
+          }
+        })();
+      };
+
+      // Subscribe BEFORE registering launch or replaying so no live event or restart notification is ever lost.
       offEvent = engine.onEvent(ev => {
         if (settled) return;
+        if (ev.event === "dispatch.ready" && isObj(ev.payload) && ev.payload["reason"] === "restart") {
+          handlePush(ev);
+          return;
+        }
         if (!ready) { buffered.push(ev); return; }
         handlePush(ev);
       });
 
-      const pollMs = Math.max(25, callbacks.controlPollMs ?? 250);
-      controlTimer = setInterval(checkControls, pollMs);
+      const backstopSyncMs = Math.max(1_000, pollMs * 4);
+      controlTimer = setInterval(() => {
+        checkControls();
+        if (!settled && !syncRunning && retryTimer === null && lastSyncedAt > 0 && Date.now() - lastSyncedAt >= backstopSyncMs) {
+          triggerSync();
+        }
+      }, pollMs);
       controlTimer.unref?.();
 
-      void (async () => {
-        const reg = await registerRunHostLaunch(engine, runId, {
-          phase: "host-launch-started",
-          hostDirName: basename(record.hostDir),
-          specDigest: record.specDigest,
-          pid: record.pid,
-          started: record.started,
-        });
-        if (!reg.ok && reg.status !== 200) {
-          throw Error(`Could not register durable launch for run #${runId}: ${reg.error ?? `status ${reg.status}`}`);
-        }
-        await syncFromEngine();
-        ready = true;
-        for (const ev of buffered.splice(0)) handlePush(ev);
-        checkControls();
-      })().catch(err => fail(err instanceof Error ? err : Error(String(err))));
+      triggerSync();
     });
   } finally {
-    if (ephemeral !== null) {
-      ephemeral.client.close();
-      await ephemeral.spawned.stop();
+    if (ownedEngine !== null) {
+      await ownedEngine.stop();
     }
   }
 }

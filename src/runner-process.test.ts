@@ -117,7 +117,13 @@ test("ps start times parse exactly, and a real process is gone only once it has 
   expect(parseProcessStart("Thu Oct  9 07:05:01 2026")).toBeNull();
   expect(parseProcessStart("Feb 30 2026")).toBeNull();
   const own = processStart(process.pid);
-  expect(own).toMatch(process.platform === "linux" ? /^proc:[0-9a-f-]{36}:\d+$/ : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/);
+  expect(own).toMatch(
+    process.platform === "linux"
+      ? /^proc:[0-9a-f-]{36}:\d+$/
+      : process.platform === "darwin"
+        ? /^darwin:[0-9a-f-]{36}:\d+:\d{1,6}$/
+        : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/,
+  );
   expect(processGone({ pid: process.pid, role: "up", started: own! })).toBe(false);
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
   try {

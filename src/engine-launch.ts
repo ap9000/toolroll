@@ -530,24 +530,28 @@ const RESTART_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 export class OwnEngine implements EngineChannel {
   private engine: SpawnedEngine;
   private client: EngineRoleClient;
-  private readonly handlers: ((event: RolePushEvent) => void)[] = [];
-  private readonly detach: (() => void)[] = [];
+  private readonly handlers = new Map<(event: RolePushEvent) => void, () => void>();
   private stopped = false;
   private failures = 0;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly options: SpawnEngineOptions;
+  private readonly backoffMs: readonly number[];
 
-  private constructor(options: SpawnEngineOptions, engine: SpawnedEngine) {
+  private constructor(options: SpawnEngineOptions, engine: SpawnedEngine, backoffMs: readonly number[]) {
     this.options = options;
     this.engine = engine;
     this.client = OwnEngine.clientOf(engine);
+    this.backoffMs = backoffMs.length > 0 ? backoffMs : RESTART_BACKOFF_MS;
     this.watch();
   }
 
   /** Start the first engine; its failure (a missing binary, a Node SQLite below the floor) is the caller's to say. */
-  static async start(options: Omit<SpawnEngineOptions, "withConsole" | "withExecutor" | "ephemeral">): Promise<OwnEngine> {
-    const full: SpawnEngineOptions = { ...options, withExecutor: true, ephemeral: true };
-    return new OwnEngine(full, await spawnEngine(full));
+  static async start(
+    options: Omit<SpawnEngineOptions, "withConsole" | "withExecutor" | "ephemeral"> & { restartBackoffMs?: readonly number[] },
+  ): Promise<OwnEngine> {
+    const { restartBackoffMs, ...rest } = options;
+    const full: SpawnEngineOptions = { ...rest, withExecutor: true, ephemeral: true };
+    return new OwnEngine(full, await spawnEngine(full), restartBackoffMs ?? RESTART_BACKOFF_MS);
   }
 
   private static clientOf(engine: SpawnedEngine): EngineRoleClient {
@@ -560,13 +564,12 @@ export class OwnEngine implements EngineChannel {
   }
 
   onEvent(handler: (event: RolePushEvent) => void): () => void {
-    this.handlers.push(handler);
     const off = this.client.onEvent(handler);
-    this.detach.push(off);
+    this.handlers.set(handler, off);
     return () => {
-      const at = this.handlers.indexOf(handler);
-      if (at >= 0) this.handlers.splice(at, 1);
-      off();
+      const currentOff = this.handlers.get(handler);
+      this.handlers.delete(handler);
+      currentOff?.();
     };
   }
 
@@ -575,7 +578,7 @@ export class OwnEngine implements EngineChannel {
     child.once("exit", (code, signal) => {
       if (this.stopped || child !== this.engine.child) return;
       this.client.close();
-      const wait = RESTART_BACKOFF_MS[Math.min(this.failures, RESTART_BACKOFF_MS.length - 1)]!;
+      const wait = this.backoffMs[Math.min(this.failures, this.backoffMs.length - 1)]!;
       this.failures += 1;
       this.options.onLog?.(`toolroll-engine stopped on its own (${signal ?? `exit ${code}`}); starting it again in ${wait / 1000}s`);
       this.restartTimer = setTimeout(() => { this.restartTimer = null; void this.restart(); }, wait);
@@ -587,7 +590,7 @@ export class OwnEngine implements EngineChannel {
     if (this.stopped) return;
     let engine: SpawnedEngine;
     try { engine = await spawnEngine(this.options); } catch (error) {
-      const wait = RESTART_BACKOFF_MS[Math.min(this.failures, RESTART_BACKOFF_MS.length - 1)]!;
+      const wait = this.backoffMs[Math.min(this.failures, this.backoffMs.length - 1)]!;
       this.failures += 1;
       this.options.onLog?.(`toolroll-engine couldn't start again (${error instanceof Error ? error.message : String(error)}); trying again in ${wait / 1000}s`);
       this.restartTimer = setTimeout(() => { this.restartTimer = null; void this.restart(); }, wait);
@@ -598,11 +601,13 @@ export class OwnEngine implements EngineChannel {
     this.engine = engine;
     this.client = OwnEngine.clientOf(engine);
     this.failures = 0;
-    for (const off of this.detach.splice(0)) off();
-    for (const handler of this.handlers) this.detach.push(this.client.onEvent(handler));
+    for (const [handler, off] of [...this.handlers.entries()]) {
+      off();
+      this.handlers.set(handler, this.client.onEvent(handler));
+    }
     this.watch();
     this.options.onLog?.("toolroll-engine started again");
-    for (const handler of [...this.handlers]) {
+    for (const handler of [...this.handlers.keys()]) {
       try { handler({ event: "dispatch.ready", payload: { reason: "restart" } }); } catch { /* a listener's failure stays its own */ }
     }
   }

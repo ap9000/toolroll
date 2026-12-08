@@ -17413,7 +17413,7 @@ async function adoptStartupRunsForRepo(
   const canonicalRepo = canonicalProject(args.repo) ?? resolve(args.repo);
   // Records an earlier worker kept behind an activation gate whose runs are closed now (the update committed): gone.
   if (!updateActivationGated(args.stateDir)) {
-    try { pruneClosedRunHostRecords(args.stateDir, runId => store.getRun(runId)?.outcome === null); } catch { /* the next start tries again */ }
+    try { pruneClosedRunHostRecords(args.stateDir, runId => store.getRun(runId)?.outcome === null, store.databaseFile() ?? undefined); } catch { /* the next start tries again */ }
   }
 
   // c3-never-stuck: claimed runs that never started a process go back to the queue with no strike.
@@ -17441,7 +17441,7 @@ async function adoptStartupRunsForRepo(
     const rowRepo = row.repo === null ? null : (canonicalProject(row.repo) ?? resolve(row.repo));
     if (rowRepo !== null && rowRepo !== canonicalRepo) continue;
     const runId = Number(row.id);
-    const inspected = inspectRunHost(args.stateDir, runId, args.hostProbe);
+    const inspected = inspectRunHost(args.stateDir, runId, args.hostProbe, store.databaseFile() ?? undefined);
     if (inspected.status === "no-host") continue;
     if (inspected.status === "storage-error") {
       args.progress(`watch: skipped run #${runId} (untrusted host storage: ${inspected.reason})`);

@@ -13210,6 +13210,23 @@ export class Store {
     this.runSql("INSERT INTO run_process (run,pid,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?,?)", runId, pid, hostname(), group ? 1 : 0, now.toISOString(), currentBootId(), currentMachineId());
   }
 
+  /** Idempotent custody witness insert for run-host event replay (never duplicates an existing witness). */
+  recordRunProcessIfAbsent(runId: number, pid: number, now: Date, group = true): boolean {
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("a process witness needs a valid spawned PID");
+    return this.transact(() => {
+      const host = hostname();
+      const bootId = currentBootId();
+      const machineId = currentMachineId();
+      const existing = this.getOne(
+        "SELECT 1 AS hit FROM run_process WHERE run = ? AND pid = ? AND process_group = ? AND host = ? AND boot_id IS ? AND machine_id IS ? AND containment IS NULL AND container IS NULL LIMIT 1",
+        runId, pid, group ? 1 : 0, host, bootId, machineId,
+      );
+      if (existing !== undefined) return false;
+      this.recordRunProcess(runId, pid, now, group);
+      return true;
+    });
+  }
+
   /** The native OS object a witnessed spawn ran inside (v53) — recorded
    * with the spawn, before the target can execute. */
   recordRunContainer(witness: number, backend: string, container: string, identity?: string): void {
@@ -13217,8 +13234,40 @@ export class Store {
     if (Number(changed.changes) !== 1) throw new Error("container custody changed");
   }
 
+  /** Idempotent native container witness insert for run-host event replay. */
+  recordRunContainerIfAbsent(runId: number, backend: string, container: string, identity: string | undefined, now: Date): number {
+    return this.transact(() => {
+      const existing = this.getOne(
+        "SELECT id FROM run_process WHERE run = ? AND containment = ? AND container = ? AND container_identity IS ? LIMIT 1",
+        runId, backend, container, identity ?? null,
+      );
+      if (existing !== undefined) return Number(existing["id"]);
+      const witness = this.reserveRunProcess(runId, now, true);
+      this.recordRunContainer(witness, backend, container, identity);
+      return witness;
+    });
+  }
+
   /** The OS proved the witness's object empty (v53): the ONLY road that marks a native witness settled; a transport exit never does. */
   markRunContainerEmpty(witness: number, now: Date): void { this.runSql("UPDATE run_process SET container_empty_at = ? WHERE id = ? AND container IS NOT NULL AND container_empty_at IS NULL", now.toISOString(), witness); }
+
+  /** Idempotently mark all open native container witnesses of `runId` empty (for run-host `container-empty` events). */
+  markRunContainersEmpty(runId: number, now: Date): void {
+    this.runSql("UPDATE run_process SET container_empty_at = ? WHERE run = ? AND container IS NOT NULL AND container_empty_at IS NULL", now.toISOString(), runId);
+  }
+
+  /** Idempotent unknown-process witness reservation for run-host event replay. */
+  reserveUnknownRunProcessIfAbsent(runId: number, now: Date): boolean {
+    return this.transact(() => {
+      const existing = this.getOne(
+        "SELECT 1 AS hit FROM run_process WHERE run = ? AND pid IS NULL AND containment IS NULL AND container IS NULL AND host = ? AND boot_id IS ? AND machine_id IS ? LIMIT 1",
+        runId, hostname(), currentBootId(), currentMachineId(),
+      );
+      if (existing !== undefined) return false;
+      this.reserveRunProcess(runId, now, true);
+      return true;
+    });
+  }
 
   /** The newest witness a run holds, for a caller that must name one. */
   latestRunProcessWitness(runId: number): number | null { return this.mapOne("SELECT id FROM run_process WHERE run = ? ORDER BY id DESC LIMIT 1", (row) => Number(row["id"]), runId); }
@@ -17388,7 +17437,7 @@ export function settleProcesslessClaims(
         }
       }
       const dbFile = store.databaseFile();
-      if (dbFile !== null && inspectRunHost(dirname(dbFile), id).status !== "no-host") {
+      if (dbFile !== null && inspectRunHost(dirname(dbFile), id, undefined, dbFile).status !== "no-host") {
         return false;
       }
     }
@@ -17677,7 +17726,7 @@ export function adoptableRunsOfRunner(
     id: number; lease_id: string; worktree: string | null; task_ref: number;
   }[];
   for (const row of open) {
-    const inspected = inspectRunHost(stateDir, Number(row.id), probe);
+    const inspected = inspectRunHost(stateDir, Number(row.id), probe, dbFile);
     if (inspected.status === "alive" || inspected.status === "exited" || inspected.status === "storage-error") {
       runIds.add(Number(row.id));
       leases.add(String(row.lease_id));

@@ -34,7 +34,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import { adoptionCoversRepos, durableJson, isSqliteBusy, readWorkerAdoptionMarker, retrySqliteBusy, retrySqliteBusyAsync, settleLeftoverRecords, settleProcesslessUpdateClaims, sqliteLock, lockHeld, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
 import { activeUpdateWork } from "./update-gate.js";
-import { distSupportsAdopt, inspectRunHost, listRunHostRecords, liveRunHostPids, liveRunHostRuntimes, pruneClosedRunHostRecords, removeRunHostRecord, writeRunHostStop } from "./run-host.js";
+import { distSupportsAdopt, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, removeRunHostRecord, scanRunHosts, writeRunHostStop } from "./run-host.js";
 import { handBackRunForSwitch, Store, updateSafeSchema } from "./store.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
@@ -1155,7 +1155,7 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
     // What --rollback returns from, kept apart from the journal a later refused or failed attempt replaces.
     // The update is done: failing to write this must never send it back through the restore below.
     try { if (j.kind !== "update") rmSync(lastUpdateFile(j.stateDir), { force: true }); else if (changesRelease(j)) durableJson(lastUpdateFile(j.stateDir), j); } catch { /* the journal still holds it until the next attempt */ }
-    try { pruneRuntimes(j.stateDir, [j.to.dist, j.from.dist, replacedRuntime(j).dist, ...back === null ? [] : [back.dist], ...liveRunHostRuntimes(j.stateDir, system.hostProbe)]); } catch { /* an old runtime left on disk is harmless */ }
+    try { pruneRuntimes(j.stateDir, [j.to.dist, j.from.dist, replacedRuntime(j).dist, ...back === null ? [] : [back.dist]], system.hostProbe, j.databaseFile); } catch { /* an old runtime left on disk is harmless */ }
     return done;
   } catch (error) {
     if ((error as { simulatedCrash?: boolean }).simulatedCrash) throw error;
@@ -1337,10 +1337,12 @@ function retainedByJournals(stateDir: string): string[] {
 
 /** Keep the newest release-* runtimes (and any in `keep` or named by a live run-host spec), at most KEEP_RUNTIMES;
  * deploy-browser's browser-* and the rollback-* records are not this updater's to remove. */
-export function pruneRuntimes(stateDir: string, keep: readonly string[], probe?: ProcessProbe): string[] {
+export function pruneRuntimes(stateDir: string, keep: readonly string[], probe?: ProcessProbe, databaseFile?: string): string[] {
   const root = join(stateDir, "staged-upgrades");
   if (!existsSync(root)) return [];
-  const allKeep = [...new Set([...keep, ...retainedByJournals(stateDir), ...liveRunHostRuntimes(stateDir, probe)])];
+  const liveRuntimes = liveRunHostRuntimes(stateDir, probe, databaseFile);
+  if (liveRuntimes === "unknown") return [];
+  const allKeep = [...new Set([...keep, ...retainedByJournals(stateDir), ...liveRuntimes])];
   // A partial or older stage file still says when it started; one that is not JSON (or is null) falls back to the mtime.
   const started = (dir: string) => { try { const at = stagedStartedAt(JSON.parse(readFileSync(join(dir, "update.json"), "utf8"))); if (at !== null) return at; } catch { /* below */ } return statSync(dir).mtime.toISOString(); };
   const releases = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name.startsWith("release-"))
@@ -1729,11 +1731,18 @@ export function retireUpdateJob(id: string, home = homedir()): void {
  * to a runtime that does not support live-host adoption (Milestone 8 / c7-rollback). */
 async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: UpdateSystem, reason: string): Promise<void> {
   const probe = system.hostProbe ?? realProcessProbe;
-  const records = listRunHostRecords(j.stateDir);
+  const census = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
+  if (census.status !== "ok") {
+    throw new Refusal(`Could not check live running agents before switch (${census.reason}). Nothing was stopped or changed.`);
+  }
+  const records = census.records;
   if (records.length === 0) return;
   const live: typeof records = [];
   for (const rec of records) {
-    const inspected = inspectRunHost(j.stateDir, rec.runId, probe);
+    const inspected = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile);
+    if (inspected.status === "storage-error") {
+      throw new Refusal(`Could not inspect running agent #${rec.runId} before switch (${inspected.reason}). Nothing was stopped or changed.`);
+    }
     if (inspected.status === "alive") {
       try { writeRunHostStop(rec.hostDir, reason, "safe-point"); } catch { /* ignore */ }
       live.push(rec);
@@ -1741,7 +1750,10 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
   }
   const deadline = system.now().getTime() + 15_000;
   while (live.length > 0 && system.now().getTime() < deadline) {
-    const remaining = live.filter(rec => inspectRunHost(j.stateDir, rec.runId, probe).status === "alive");
+    const remaining = live.filter(rec => {
+      const st = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile).status;
+      return st === "alive" || st === "storage-error";
+    });
     if (remaining.length === 0) break;
     await system.sleep(100);
   }
@@ -1951,8 +1963,12 @@ export function countOpenAgents(databaseFile: string): number {
 /** Live run hosts this update hands over (liveRunHostPids: proved by recorded identity) and every process under each:
  * what stopServices leaves running and never waits on. */
 async function keptRunHostTrees(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<Set<number>> {
+  const census = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
+  if (census.status !== "ok") {
+    throw new Refusal(`Could not check live running agents before handoff (${census.reason}). Nothing was stopped or changed.`);
+  }
   const kept = new Set<number>();
-  for (const pid of liveRunHostPids(j.stateDir, system.hostProbe ?? realProcessProbe)) {
+  for (const pid of census.livePids) {
     kept.add(pid);
     for (const one of await system.descendants?.(pid) ?? []) kept.add(one);
   }
@@ -1982,11 +1998,12 @@ async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSys
 
 /** On commit: the run-host records of runs now closed (kept behind the activation gate) are removed. */
 function pruneGatedRunHostRecords(j: RuntimeUpdateJournal): number {
-  if (listRunHostRecords(j.stateDir).length === 0) return 0;
+  const census = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
+  if (census.status !== "ok" || census.records.length === 0) return 0;
   const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
   try {
     db.exec("PRAGMA busy_timeout=1000");
     const open = db.prepare("SELECT 1 FROM run WHERE id = ? AND outcome IS NULL");
-    return pruneClosedRunHostRecords(j.stateDir, runId => open.get(runId) !== undefined);
+    return pruneClosedRunHostRecords(j.stateDir, runId => open.get(runId) !== undefined, j.databaseFile);
   } finally { db.close(); }
 }

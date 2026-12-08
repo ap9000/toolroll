@@ -131,24 +131,26 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   }
 }
 
-/** Wire run-host events into the store's process-custody ledger (`run_process`). */
+/** Wire run-host events idempotently into the store's process-custody ledger (`run_process`). */
 export function runHostCustodyCallbacks(store: Store, runId: number, clock: () => Date) {
   return {
     onAgentSpawn: (pid: number, group: boolean) => {
-      store.recordRunProcess(runId, pid, clock(), group);
+      store.recordRunProcessIfAbsent(runId, pid, clock(), group);
     },
     onDescendant: (pid: number, group: boolean) => {
-      store.recordRunProcess(runId, pid, clock(), group);
+      store.recordRunProcessIfAbsent(runId, pid, clock(), group);
     },
     onDescendantExit: (pid: number, group: boolean) => {
       store.recordRunProcessExits(runId, clock(), { pid, group });
     },
     onContainer: (info: { backend: string; id: string; identity: string | null }) => {
-      const witness = store.reserveRunProcess(runId, clock(), true);
-      store.recordRunContainer(witness, info.backend as Parameters<Store["recordRunContainer"]>[1], info.id, info.identity ?? undefined);
+      store.recordRunContainerIfAbsent(runId, info.backend, info.id, info.identity ?? undefined, clock());
+    },
+    onContainerEmpty: () => {
+      store.markRunContainersEmpty(runId, clock());
     },
     onUnknown: () => {
-      store.reserveRunProcess(runId, clock(), true);
+      store.reserveUnknownRunProcessIfAbsent(runId, clock());
     },
   };
 }

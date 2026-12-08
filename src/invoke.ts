@@ -44,7 +44,7 @@ import {
   spawnRunHost, superviseRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
-import { activeEngineClient, EngineRoleClient, registerRunHostLaunch, spawnEngine } from "./engine-launch.js";
+import { activeEngineClient, OwnEngine, registerRunHostLaunch } from "./engine-launch.js";
 import { processStart, type ProcessProbe } from "./runner-process.js";
 import { underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
@@ -325,6 +325,7 @@ export async function invokeAgent(
     const tailed = await superviseRunHost(stateDir, adoptRecord, {
       ...runHostCustodyCallbacks(store, runId, clock),
       ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
+      resumeFromCursor: true,
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
       shouldStopRun: () => {
         const stop = store.applicableStopFor(runId);
@@ -1025,6 +1026,8 @@ export async function invokeAgent(
   let result: ExecResult;
   let spawnedAt: number;
   let handedOff = false;
+  // Once the detached host's start gate opens, it owns its launch resources until proven exited or crashed.
+  let hostMayRun = false;
   // A detached run host was given this launch's Codex and Pi folders and keeps their sessions itself.
   let hostOwnsFolders = false;
   let hostEgressCounts: NonNullable<import("./egress.js").RunNetworkRecord["counts"]> | null = null;
@@ -1264,19 +1267,15 @@ export async function invokeAgent(
         });
       }
       let hostRecord!: RunHostRecord;
-      let ephemeralEngine: { spawned: Awaited<ReturnType<typeof spawnEngine>>; client: EngineRoleClient } | null = null;
+      let ownedEngine: OwnEngine | null = null;
       let runEngine = activeEngineClient();
       if (runEngine === null) {
-        const spawnedEng = await spawnEngine({
+        ownedEngine = await OwnEngine.start({
           dbPath: databaseFileForHost,
           stateDir,
-          withExecutor: true,
-          ephemeral: true,
           disableCheckpointer: true,
         });
-        const client = new EngineRoleClient(spawnedEng.executorStream!, spawnedEng.executorToken!);
-        ephemeralEngine = { spawned: spawnedEng, client };
-        runEngine = client;
+        runEngine = ownedEngine;
       }
       let tailed: Awaited<ReturnType<typeof superviseRunHost>>;
       try {
@@ -1311,7 +1310,8 @@ export async function invokeAgent(
               createdAt: clock().toISOString(),
             };
             // Register the durable launch binding in SQLite BEFORE writing run-<id>.json so the
-            // kqueue watcher never observes the pointer file ahead of `run_launch:<id>`.
+            // kqueue watcher never observes the pointer file ahead of `run_launch:<id>`, then
+            // reconcile so engine supervision watches are armed BEFORE opening the host gate.
             const registered = await registerRunHostLaunch(runEngine, runId, {
               phase: "host-launch-started",
               hostDirName: basename(hostDir),
@@ -1323,13 +1323,25 @@ export async function invokeAgent(
               throw Error(`Could not record durable launch for run #${runId}: ${registered.error ?? `status ${registered.status}`}`);
             }
             writeRunHostRecord(stateDir, hostRecord);
+            try {
+              const armed = await runEngine.request("POST", "/v1/supervise/reconcile", null, 10_000);
+              if (armed.status !== 200) {
+                throw Error(`Could not arm supervision for run #${runId}: status ${armed.status}`);
+              }
+            } catch (err) {
+              removeRunHostRecord(stateDir, runId);
+              throw err;
+            }
             runOptions.onSpawn?.(spawned.pid);
           },
         );
+        // Gate is now open: the detached host owns its private launch resources until proven exited or crashed.
+        hostMayRun = true;
         tailed = await superviseRunHost(stateDir, hostRecord, {
           ...runHostCustodyCallbacks(store, runId, clock),
           engine: runEngine,
           databaseFile: databaseFileForHost,
+          alreadyRegistered: true,
           ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
           shouldStopRun: () => {
             const stop = store.applicableStopFor(runId);
@@ -1348,9 +1360,8 @@ export async function invokeAgent(
           },
         });
       } finally {
-        if (ephemeralEngine !== null) {
-          ephemeralEngine.client.close();
-          await ephemeralEngine.spawned.stop();
+        if (ownedEngine !== null) {
+          await ownedEngine.stop();
         }
       }
       if (tailed.kind === "handed-off") {
@@ -1358,6 +1369,7 @@ export async function invokeAgent(
         try { writeRunHostRecord(stateDir, { ...hostRecord, lastSeq: tailed.lastSeq }); } catch { /* best effort */ }
         throw new RunHostHandedOff(runId, hostDir);
       }
+      hostMayRun = false;
       store.recordRunProcessExits(runId, clock());
       // Kept until an update behind its activation gate commits (see the adopted path above).
       if (!updateActivationGated(stateDir)) removeRunHostRecord(stateDir, runId);
@@ -1380,7 +1392,7 @@ export async function invokeAgent(
         : spawn(attested !== null ? attested.executable : adapter.binary, launchArgv, launchOptions));
     }
   } finally {
-    if (!handedOff) {
+    if (!handedOff && !hostMayRun) {
       removeAgentDatabase(isolatedDb.dir);
       // A run host handed over owns the launch folder (ownedPaths) and removes the settings file with it.
       removeLaunchSettings(settingsFile);

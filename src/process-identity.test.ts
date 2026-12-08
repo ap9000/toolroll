@@ -35,8 +35,22 @@ test("providers are told apart by format; lstartToIso validates exact C-locale U
 test("native engine inspects this process and a live child: identity, sameProcess, ppid, pgid, and group RSS", async () => {
   expect(processIdentityProblem()).toBeNull();
   const selfId = processIdentity(process.pid);
-  expect(selfId).toMatch(process.platform === "linux" ? /^proc:[0-9a-f-]{36}:\d+$/ : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/);
+  expect(selfId).toMatch(
+    process.platform === "linux"
+      ? /^proc:[0-9a-f-]{36}:\d+$/
+      : process.platform === "darwin"
+        ? /^darwin:[0-9a-f-]{36}:\d+:\d{1,6}$/
+        : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/,
+  );
   expect(sameProcess(process.pid, selfId!)).toBe("same");
+  if (process.platform === "darwin") {
+    const [, boot, sec, usecRaw] = selfId!.split(":");
+    const usec = Number(usecRaw);
+    const sameSecondOtherUsec = `darwin:${boot}:${sec}:${usec === 0 ? 1 : usec - 1}`;
+    const otherBoot = boot === BOOT ? "11111111-2222-4333-8444-555555555555" : BOOT;
+    expect(sameProcess(process.pid, sameSecondOtherUsec)).toBe("other");
+    expect(sameProcess(process.pid, `darwin:${otherBoot}:${sec}:${usecRaw}`)).toBe("other");
+  }
   expect(sameProcess(process.pid, "2000-01-01T00:00:00.000Z")).toBe("other");
   expect(sameProcess(process.pid, "boot:7:4242")).toBe("unknown");
   expect(sameProcess(fakePid(7), selfId!)).toBe("unknown");
