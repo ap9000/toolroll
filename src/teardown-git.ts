@@ -21,7 +21,7 @@ import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { ENV, ENV_ALLOWLIST } from "./remote-main.js";
 import { WORKTREE_TIMEOUT_MS, type Runner } from "./worktree.js";
 import { FOLDER_DIDNT_ANSWER, folderAnswers } from "./folder-gate.js";
-import { resolveEngineBinary, type EngineChannel } from "./engine-launch.js";
+import { ENGINE_CHECK_ENV, resolveEngineBinary, type EngineChannel } from "./engine-launch.js";
 
 let activeGitEngineClient: EngineChannel | null = null;
 let cachedEngineBinary: string | null | undefined = undefined;
@@ -43,7 +43,7 @@ function execEngineGitCheck(args: readonly string[], timeoutMs: number): Promise
   let bin: string;
   try { bin = engineBinary(); } catch { return Promise.resolve({ ok: false, timedOut: false }); }
   return new Promise(resolveCall => {
-    execFile(bin, ["git-check", ...args], { cwd: "/", encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+    execFile(bin, ["git-check", ...args], { cwd: "/", env: ENGINE_CHECK_ENV, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
       if (err !== null) {
         const timedOut = Boolean((err as { killed?: boolean; code?: string }).killed || (err as NodeJS.ErrnoException).code === "ETIMEDOUT");
         resolveCall({ ok: false, timedOut });
@@ -446,6 +446,7 @@ function includeIn(path: string, _gitFile = "git", limit?: Limit): string | null
   try { bin = engineBinary(); } catch { return "an unreadable file"; }
   const parsed = spawnSync(bin, ["git-check", "config-include", "--file", path], {
     cwd: "/",
+    env: ENGINE_CHECK_ENV,
     encoding: "utf8",
     timeout: limit === undefined ? INCLUDE_PARSE_MS : Math.max(1, Math.min(INCLUDE_PARSE_MS, limit())),
     killSignal: "SIGKILL",
@@ -816,7 +817,7 @@ function pinned(dirs: BoundDirs): Pinned {
   const args = ["git-check", "pinned", "--common", dirs.common, "--gitdir", dirs.gitdir, ...(dirs.linked ? ["--linked"] : [])];
   let lastDetail = "pinned check failed";
   for (let attempt = 0; attempt < 2; attempt++) {
-    const ran = spawnSync(bin, args, { cwd: "/", encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 });
+    const ran = spawnSync(bin, args, { cwd: "/", env: ENGINE_CHECK_ENV, encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 });
     if (ran.status === 0) {
       try {
         const parsed = parsePinnedResponse(JSON.parse(ran.stdout));
@@ -999,6 +1000,7 @@ function lfsExtensionIn(checkout: string, _gitFile = "git", limit?: Limit): bool
   try { bin = engineBinary(); } catch { return true; }
   const parsed = spawnSync(bin, ["git-check", "lfs-config", "--checkout", checkout], {
     cwd: "/",
+    env: ENGINE_CHECK_ENV,
     encoding: "utf8",
     timeout: setupTimeout(limit),
     killSignal: "SIGKILL",
@@ -1055,15 +1057,18 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
     // In the console, a checkout whose folder hasn't answered a look lately is not read on its thread (folder-gate.ts).
     if (cwd !== undefined && !folderAnswers(cwd)) return refused(FOLDER_DIDNT_ANSWER);
     if (cwd === undefined) return refused("the checkout's git config includes another file, or couldn't be read as a plain file (no checkout was named)");
-    const untrusted = await checkoutIncludeReasonAsync(cwd);
-    if (untrusted !== null) return refused(`the checkout's git config includes another file, or couldn't be read as a plain file (${untrusted})`);
     const pathEnv = options?.omitEnv?.includes("PATH")
       ? undefined
       : (options?.env?.["PATH"] ?? (options?.envAllowlist === undefined || options.envAllowlist.includes("PATH") ? process.env["PATH"] : undefined));
     const resolvedGit = resolveGitExecutable("git", pathEnv);
+    // Every await of a write happens under its checkout lock, the include and .lfsconfig checks too: the lock is taken
+    // in call order, so concurrent writes on one checkout run in the order they were asked for (a check that answered
+    // sooner for a later call must not let it overtake an earlier one), and the checks are made at the moment of use.
+    const once = async (): Promise<ExecResult> => {
+    const untrusted = await checkoutIncludeReasonAsync(cwd);
+    if (untrusted !== null) return refused(`the checkout's git config includes another file, or couldn't be read as a plain file (${untrusted})`);
     // git-lfs also reads .lfsconfig from the checkout: one that names an extension (a command it would run) is refused.
     if (await lfsExtensionInAsync(cwd)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
-    const once = async (): Promise<ExecResult> => {
     const gitCmd = inner === run ? resolvedGit : "git";
     let view: GitView;
     try { view = await gitViewAsync(cwd, mode === "read" ? "read" : "write", binding, resolvedGit, undefined, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
