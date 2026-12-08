@@ -2756,8 +2756,9 @@ export class Store {
       "unhold",
       () => this.transact(() => {
         if (seenHold !== undefined && !this.exists("SELECT 1 AS hit FROM hold WHERE id = ? AND task_ref = ? AND owner_kind = 'operator'", seenHold, taskRef)) return false;
-        // The operator's own hold, and the storage check's (dispose.ts holdForStorage): a person's "Try again".
-        const { changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND (owner_kind = 'operator' OR (owner_kind = 'backoff' AND owner_id = 'storage:' || task_ref))", taskRef);
+        // The operator's own hold, the storage check's (dispose.ts holdForStorage) and a launch that kept failing
+        // (launch-failures.ts): a person's "Try again". The launch's row goes in force or not, so its streak starts over.
+        const { changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND (owner_kind = 'operator' OR (owner_kind = 'backoff' AND (owner_id = 'storage:' || task_ref OR owner_id = 'launch:' || task_ref)))", taskRef);
         if (Number(changes) === 0) return false;
         this.bumpWake();
         // The release fact (Telegram task updates) says what is true NOW:
@@ -2781,6 +2782,9 @@ export class Store {
       lifted => lifted,
     );
   }
+
+  /** One owner's hold row, in force or not (a Toolroll backoff keeps its row after its time passes: launch-failures.ts). */
+  ownedHold(ownerKind: HoldOwner, ownerId: string): Hold | null { return this.mapOne("SELECT * FROM hold WHERE owner_kind = ? AND owner_id = ?", readHold, ownerKind, ownerId); }
 
   /** Lift exactly one owner's hold, whoever else may still be holding. */
   releaseOwnedHold(ownerKind: HoldOwner, ownerId: string): boolean { const { changes } = this.runSql("DELETE FROM hold WHERE owner_kind = ? AND owner_id = ?", ownerKind, ownerId); return Number(changes) > 0; }

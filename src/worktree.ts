@@ -81,6 +81,13 @@ export type LeaseRequest = {
    * then only a HEAD that main already contains counts as having no commits of its own.
    */
   freshBase?: { main: string; recordedBase: string | null };
+  /**
+   * Recover a checkout that can't be read or reset (launch failures never loop): when the lease fails on this task's
+   * own released checkout because git can't inspect, save or reset it, the checkout is set aside once (moved whole
+   * under the pool's SET_ASIDE folder: nothing in it is deleted) and a fresh one is made from the branch as it stands.
+   * Needs `taskRef`; never for a checkout in use, held by another builder or another task's.
+   */
+  recover?: boolean;
 };
 
 /** Where a checkout stands against current main once its lease is granted (fresh base). */
@@ -107,8 +114,18 @@ export type LeaseResult =
       recoveryKind?: "completed" | "partial";
       /** With `freshBase`: where the checkout stands against main (null when main could not be read). */
       base?: BaseStanding | null;
+      /** With `recover`: where the old checkout was moved before this fresh one was made. */
+      setAside?: string;
     }
-  | { ok: false; reason: LeaseFailure; message: string };
+  | {
+      ok: false;
+      reason: LeaseFailure;
+      message: string;
+      /** The task's own checkout couldn't be read or reset: setting it aside and making a fresh one may fix it. */
+      recoverable?: true;
+      /** With `recover`: the old checkout was moved here, and the fresh lease still failed. */
+      setAside?: string;
+    };
 
 export type LeaseFailure = "held" | "dirty" | "git" | "unverified" | "unknown-runner" | "in-use";
 
@@ -131,6 +148,9 @@ export const MARKER = ".standing-orders-lease";
 export const branchCreatedMessage = (branch: string): string => `Toolroll created branch ${branch}`;
 /** Scouts' disposable branches: never landed work. */
 export const SCOUT_PREFIX = "toolroll-scout/";
+
+/** Where `recover` moves a checkout it sets aside, inside the pool: `<pool>/.set-aside/<project>/<checkout>-<time>`. */
+export const SET_ASIDE_DIR = ".set-aside";
 
 /** Checkouts this process is leasing or removing right now: a lease and storage retention never overlap on one. */
 const busy = new Map<string, "leasing" | "removing">();
@@ -426,7 +446,44 @@ export class WorktreePool {
     busy.set(target, "leasing");
     const release = await reserveCheckout(target);
     if (release === null) { busy.delete(target); return { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` }; }
-    try { return await this.leaseNow(request); } finally { await release(); busy.delete(target); }
+    try {
+      const first = await this.leaseNow(request);
+      if (first.ok || first.recoverable !== true || request.recover !== true) return first;
+      // Inside the same reservation: nothing else leases, prunes or slims this checkout between the move and the new one.
+      const aside = await this.setAside(target, request);
+      if (!aside.ok) return { ...first, message: `${first.message}; it could not be set aside (${aside.message})` };
+      const again = await this.leaseNow(request);
+      return again.ok ? { ...again, setAside: aside.to } : { ...again, setAside: aside.to, message: `${again.message} (the old checkout was set aside at ${aside.to})` };
+    } finally { await release(); busy.delete(target); }
+  }
+
+  /**
+   * Move this task's own released checkout aside, whole (the caller holds its reservation), so a fresh one can be made
+   * from the branch: no git runs inside it (it may be what git refuses), nothing in it is deleted, and the branch and
+   * its commits stay in the project. Only `git worktree prune` runs, in the project, to drop the moved folder's
+   * registration.
+   */
+  private async setAside(path: string, request: LeaseRequest): Promise<{ ok: true; to: string } | { ok: false; message: string }> {
+    const row = this.store.getWorktree(path);
+    if (row === null || row.releasedAt === null) return { ok: false, message: "it is not a released checkout of ours" };
+    if (request.taskRef === undefined || row.taskRef !== request.taskRef || row.repo !== request.repo || row.branch !== request.branch) return { ok: false, message: "it belongs to other work" };
+    if (!insidePool(this.options.root, path)) return { ok: false, message: "it is not a folder inside the checkout pool" };
+    const occupied = this.inUse(path);
+    if (occupied.held) return { ok: false, message: `process ${occupied.by} is using it` };
+    const to = join(this.options.root, SET_ASIDE_DIR, basename(dirname(path)), `${basename(path)}-${request.now.toISOString().replace(/[:.]/g, "-")}`);
+    if (!safePoolPath(this.options.root, dirname(to)) || existsSync(to)) return { ok: false, message: "the set-aside folder is not usable" };
+    try {
+      mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+      markNeverIndex(this.options.root);
+      if (!safePoolPath(this.options.root, dirname(to)) || !insidePool(this.options.root, path)) return { ok: false, message: "the checkout pool changed" };
+      renameSync(path, to);
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    // The moved folder's registration names a folder that is gone now: pruned so the branch can be checked out again.
+    await this.git(request.repo, ["worktree", "prune"]);
+    this.store.forgetWorktree(path);
+    return { ok: true, to };
   }
 
   private async leaseNow(request: LeaseRequest): Promise<LeaseResult> {
@@ -476,9 +533,10 @@ export class WorktreePool {
     let resumedFromRun: number | undefined;
     let recoveryKind: "completed" | "partial" | undefined;
     if (existing !== null && existing.releasedAt !== null) {
-      const dirty = await this.isDirty(path);
-      if (dirty === null) {
-        return { ok: false, reason: "git", message: `${path} could not be inspected` };
+      const dirty = await this.dirtyOrWhy(path);
+      if (typeof dirty === "string") {
+        // Git's own words say why (a nested repository, a broken checkout): the one fix is a fresh checkout.
+        return { ok: false, reason: "git", message: `${path} could not be inspected (${dirty})`, recoverable: true };
       }
       if (dirty) {
         // The task's own leftover, from an attempt that finished and said
@@ -496,7 +554,7 @@ export class WorktreePool {
         const recoveryRun = this.store.latestRecoverableRunInWorktree(path);
         const recovery = recoveryRun === null ? null : this.recoverableDraft(path, recoveryRun, previousRun);
         const kept = await this.keepLeftover(path, (request.reclaim as { evidenceRoot: string }).evidenceRoot, request.now);
-        if (!kept.ok) return { ok: false, reason: "git", message: kept.message };
+        if (!kept.ok) return { ok: false, reason: "git", message: kept.message, recoverable: true };
         reclaimed = kept.file;
         if (recovery !== null) {
           // The predecessor reached a structurally valid completed handoff
@@ -509,7 +567,7 @@ export class WorktreePool {
           recoveryKind = recovery.kind;
         } else {
           const reset = await this.resetTree(path);
-          if (!reset.ok) return { ok: false, reason: "git", message: reset.message };
+          if (!reset.ok) return { ok: false, reason: "git", message: reset.message, recoverable: true };
         }
       }
     }
@@ -1103,6 +1161,13 @@ export class WorktreePool {
    * `--untracked-files=all` and no `--ignored`: build output that .gitignore
    * hides is not work, but a file somebody dropped in and never staged is.
    */
+  /** isDirty, but an inspection that failed says why: git's first line, or its exit code. */
+  private async dirtyOrWhy(path: string): Promise<boolean | string> {
+    const status = await this.teardown(path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
+    if (status.code !== 0) return firstLine(status.stderr) || `git exited ${status.code}`;
+    return status.stdout.split("\n").filter(line => line.trim() !== "").some(line => !line.trimEnd().endsWith(MARKER));
+  }
+
   private async isDirty(path: string, ignoreOwnFiles = false, git: Git = this.teardown): Promise<boolean | null> {
     const status = await git(path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
     if (status.code !== 0) return null;
