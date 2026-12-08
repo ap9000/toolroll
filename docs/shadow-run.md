@@ -89,7 +89,9 @@ by kind (a block counts for each kind it names):
 That example is 0.9.151 on the owner's setup; the live worker logged 56.3 s blocked per minute over the same period.
 
 What it can't show: an agent doing work on a real project (the real repositories are read-only in the fence, so a
-launch fails there) and anything that needs the network. The copy also drifts from live as it runs (recovered runs,
+launch fails there) and anything that needs the network. Stand-in `claude` and `codex` commands that answer `--version`
+and do no work are on its PATH, as live has the real ones, so dispatch gets as far as the launch the way it does live
+(without them every task stopped at the installed-agent check and a launch-failure loop never showed). The copy also drifts from live as it runs (recovered runs,
 failed launches), so compare runs of the same length. The dispatch proof covers the launch.
 
 ## The dispatch proof (`--dispatch-proof`)
