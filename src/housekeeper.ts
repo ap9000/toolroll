@@ -73,11 +73,11 @@ const shared = new Map<string, Shared>();
 function spawn(setup: HousekeeperSetup, entry: URL | string | undefined): Worker {
   // The control loop's builds' children, in shared memory: a run still tracked here is never closed out or proved
   // stopped from the thread (exec.ts readOwnedCounts).
-  const options = { workerData: { ...setup, owned: ownedCountsBuffer() } satisfies HousekeeperStart, env: withoutLeadTokenEnv(process.env) };
-  if (entry !== undefined) return new Worker(entry, options);
+  const workerData = { ...setup, owned: ownedCountsBuffer() } satisfies HousekeeperStart;
+  if (entry !== undefined) return new Worker(entry, { workerData, env: withoutLeadTokenEnv(process.env) });
   return import.meta.url.endsWith(".ts")
-    ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./housekeeper-thread.ts", import.meta.url).href)}); });`, { ...options, eval: true })
-    : new Worker(new URL("./housekeeper-thread.js", import.meta.url), options);
+    ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./housekeeper-thread.ts", import.meta.url).href)}); });`, { workerData, env: withoutLeadTokenEnv(process.env), eval: true })
+    : new Worker(new URL("./housekeeper-thread.js", import.meta.url), { workerData, env: withoutLeadTokenEnv(process.env) });
 }
 
 /** A thread that ended or failed answers every pass it held: its gate fails (retried by the loop's busy/failure path). */
