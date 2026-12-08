@@ -14,7 +14,8 @@
 use crate::db::EngineDb;
 use crate::projection::{
     drain_engine_dirty, format_utc_ms, now_epoch_ms, now_iso, parse_utc_ms,
-    rebuild_dispatch_projection, reconcile_slice, refresh_due_timers, GateTable,
+    rebuild_dispatch_projection, reconcile_slice, refresh_auth_keys, refresh_due_timers,
+    AuthModesSnapshot, GateTable,
 };
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -85,11 +86,13 @@ struct SchedulerInner {
     reconcile_cursor: i64,
     last_reconcile: Instant,
     last_data_version: i64,
+    last_auth_modes: AuthModesSnapshot,
 }
 
 pub struct Scheduler {
     db: Arc<EngineDb>,
     state_dir: PathBuf,
+    home_dir: PathBuf,
     admission_open: AtomicBool,
     /// The projection's single writer: held by exactly one engine per state folder (an advisory `flock` on
     /// `<stateDir>/engine-ipc/projection.lock`, released by the kernel when the holder exits). Another engine on the
@@ -102,10 +105,12 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    pub fn new(db: Arc<EngineDb>, state_dir: PathBuf) -> Arc<Self> {
+    pub fn new(db: Arc<EngineDb>, state_dir: PathBuf, home_dir: PathBuf) -> Arc<Self> {
+        let initial_auth = AuthModesSnapshot::read(&home_dir);
         Arc::new(Self {
             db,
             state_dir,
+            home_dir,
             admission_open: AtomicBool::new(false),
             projection_lock: Mutex::new(None),
             inner: Mutex::new(SchedulerInner {
@@ -121,9 +126,19 @@ impl Scheduler {
                 reconcile_cursor: 0,
                 last_reconcile: Instant::now(),
                 last_data_version: 0,
+                last_auth_modes: initial_auth,
             }),
             sync_lock: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// True if any file-backed provider auth mode (`~/.toolroll/keys/{claude,codex,gemini}.auth`) changed since last sync.
+    pub fn auth_modes_changed(&self) -> bool {
+        let current = AuthModesSnapshot::read(&self.home_dir);
+        self.inner
+            .lock()
+            .map(|g| g.last_auth_modes != current)
+            .unwrap_or(false)
     }
 
     /// Whether this engine is the projection's single writer, taking the lock when the previous holder is gone.
@@ -179,14 +194,7 @@ impl Scheduler {
             if !has_table {
                 return Ok(false);
             }
-            let gates =
-                rebuild_dispatch_projection(&self.db, &self.state_dir, &self.admission_open)
-                    .await?;
-            if let Ok(mut g) = self.inner.lock() {
-                g.gates = gates;
-                g.initialized = true;
-                g.last_reconcile = Instant::now();
-            }
+            self.rebuild_and_commit(None).await?;
             return Ok(true);
         }
 
@@ -204,11 +212,32 @@ impl Scheduler {
             })
             .await?;
 
+        // Check for auth-mode file changes (`keys/{claude,codex,gemini}.auth`) so switching auth mode
+        // immediately updates `task_dispatch_state.auth_key` and clears cooldowns (Codex HIGH b).
+        let current_auth = AuthModesSnapshot::read(&self.home_dir);
+        let auth_changed = self
+            .inner
+            .lock()
+            .map(|g| g.last_auth_modes != current_auth)
+            .unwrap_or(false);
+        if auth_changed {
+            let _ = refresh_auth_keys(&self.db, &self.home_dir).await?;
+            if let Ok(mut g) = self.inner.lock() {
+                g.last_auth_modes = current_auth;
+                g.cooldowns.clear();
+            }
+        }
+
         let mut total_dirty = 0usize;
         let mut gates_touched = false;
         let mut updated_tasks: Vec<i64> = Vec::new();
+        let mut needs_rebuild = false;
         for _ in 0..32 {
-            let drained = drain_engine_dirty(&self.db, &self.state_dir).await?;
+            let drained = drain_engine_dirty(&self.db, &self.home_dir).await?;
+            if drained.needs_rebuild {
+                needs_rebuild = true;
+                break;
+            }
             total_dirty += drained.processed_dirty;
             gates_touched |= drained.gates_touched;
             updated_tasks.extend(drained.updated_tasks);
@@ -216,7 +245,11 @@ impl Scheduler {
                 break;
             }
         }
-        let due_tasks = refresh_due_timers(&self.db, &self.state_dir).await?;
+        if needs_rebuild {
+            self.rebuild_and_commit(Some(data_version)).await?;
+            return Ok(true);
+        }
+        let due_tasks = refresh_due_timers(&self.db, &self.home_dir).await?;
 
         let prev_schema = self
             .inner
@@ -239,7 +272,8 @@ impl Scheduler {
             None
         };
 
-        let changed = total_dirty > 0 || !due_tasks.is_empty() || refreshed_gates.is_some();
+        let changed =
+            auth_changed || total_dirty > 0 || !due_tasks.is_empty() || refreshed_gates.is_some();
 
         if let Ok(mut g) = self.inner.lock() {
             g.last_data_version = data_version;
@@ -263,7 +297,7 @@ impl Scheduler {
         if do_reconcile {
             let cursor = self.inner.lock().map(|g| g.reconcile_cursor).unwrap_or(0);
             if let Ok((next_cur, _repaired)) =
-                reconcile_slice(&self.db, &self.state_dir, cursor, 200).await
+                reconcile_slice(&self.db, &self.home_dir, cursor, 200).await
             {
                 if let Ok(mut g) = self.inner.lock() {
                     g.reconcile_cursor = next_cur;
@@ -276,9 +310,10 @@ impl Scheduler {
     }
 
     /// A follower engine never writes the projection: it refreshes its gates and reports a change whenever the
-    /// database moved (`PRAGMA data_version`), so its executor pops again from what the writer keeps current.
+    /// database moved (`PRAGMA data_version`) or auth-mode files changed, so its executor pops again from what the writer keeps current.
     async fn follow_projection(&self) -> Result<bool, String> {
         let now_ms = now_epoch_ms();
+        let current_auth = AuthModesSnapshot::read(&self.home_dir);
         let (data_version, gates, has_table) = self
             .db
             .read(Duration::from_secs(3), false, move |conn| {
@@ -305,8 +340,10 @@ impl Scheduler {
         }
         let mut changed = false;
         if let Ok(mut g) = self.inner.lock() {
-            changed = !g.initialized || g.last_data_version != data_version;
+            let auth_changed = g.last_auth_modes != current_auth;
+            changed = !g.initialized || g.last_data_version != data_version || auth_changed;
             g.last_data_version = data_version;
+            g.last_auth_modes = current_auth;
             g.initialized = true;
             if changed {
                 g.cooldowns.clear();
@@ -389,10 +426,21 @@ impl Scheduler {
         }
     }
 
-    pub fn clear_all_landing_holds(&self) {
+    async fn rebuild_and_commit(&self, data_version: Option<i64>) -> Result<(), String> {
+        let gates =
+            rebuild_dispatch_projection(&self.db, &self.home_dir, &self.admission_open).await?;
+        let current_auth = AuthModesSnapshot::read(&self.home_dir);
         if let Ok(mut g) = self.inner.lock() {
-            g.landing_holds.clear();
+            g.gates = gates;
+            g.initialized = true;
+            g.last_reconcile = Instant::now();
+            g.last_auth_modes = current_auth;
+            g.cooldowns.clear();
+            if let Some(dv) = data_version {
+                g.last_data_version = dv;
+            }
         }
+        Ok(())
     }
 
     /// Release all executor-scoped in-memory reservations if the worker disconnects.
@@ -899,7 +947,7 @@ mod tests {
                  CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
                  CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
-                 CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', state TEXT NOT NULL, reset_at TEXT);
+                 CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
                  CREATE TABLE provider_readiness (runner TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL, probe TEXT);
                  CREATE TABLE provider_auth_pause (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, opened_at TEXT NOT NULL, lifted_at TEXT, last_trial_at TEXT);
                  CREATE TABLE task_dispatch_state (
@@ -913,7 +961,7 @@ mod tests {
                  CREATE TABLE engine_dirty (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key_id TEXT NOT NULL, created_at TEXT NOT NULL);
                  CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
                  INSERT INTO runner VALUES ('mac', 4, '[\"/repo\"]', NULL);
-                 INSERT INTO quota VALUES ('mac', 'claude', '', 'subscription', 'exhausted', NULL);",
+                 INSERT INTO quota VALUES ('mac', 'claude', 'sonnet', 'subscription', '', 'exhausted', NULL);",
             )
             .unwrap();
             // Seed 500 high-priority paused claude tasks + 1 low-priority shared codex + 1 low-priority assigned codex.
@@ -979,7 +1027,7 @@ mod tests {
 
         let metrics = Arc::new(EngineMetrics::new());
         let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
-        let sched = Scheduler::new(db.clone(), dir.clone());
+        let sched = Scheduler::new(db.clone(), dir.clone(), dir.clone());
         let repos = vec!["/repo".to_string()];
 
         // 1. Assigned-runner task wins over higher-priority shared task (store.ts:2626 ordering!).
@@ -1010,7 +1058,7 @@ mod tests {
         // 4. A second engine on the same database (a restarted worker's, a standalone watch beside `up`) never writes
         //    the projection while the first holds it: it pops from what the writer keeps, and takes over only after.
         assert!(sched.holds_projection_lock());
-        let follower = Scheduler::new(db.clone(), dir.clone());
+        let follower = Scheduler::new(db.clone(), dir.clone(), dir.clone());
         assert!(
             !follower.holds_projection_lock(),
             "one projection writer per state folder"
@@ -1034,6 +1082,86 @@ mod tests {
             .await
             .expect("rebuild after takeover");
         assert!(follower.is_admission_open());
+
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// HIGH (b): Changing a provider's auth-mode file (`~/.toolroll/keys/claude.auth`) MUST
+    /// invalidate `task_dispatch_state.auth_key` and unblock the task without any DB write.
+    #[tokio::test]
+    async fn high_b_auth_mode_file_change_invalidates_projection_and_unblocks_pop() {
+        let dir = std::env::temp_dir().join(format!("tr-sched-auth-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, assigned_runner TEXT, plan TEXT, deliverable TEXT);
+                 CREATE TABLE task_scope (task_id TEXT PRIMARY KEY, digest TEXT NOT NULL, approved_at TEXT, approved_digest TEXT, approved_route_json TEXT, proposed_route_json TEXT, approved_profile_json TEXT, approved_chain_json TEXT);
+                 CREATE TABLE task_archive (task_ref INTEGER PRIMARY KEY);
+                 CREATE TABLE hold (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, reason TEXT NOT NULL, until TEXT, held_at TEXT NOT NULL);
+                 CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, lease_generation INTEGER NOT NULL, runner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, released_at TEXT);
+                 CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
+                 CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
+                 CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
+                 CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
+                 CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
+                 CREATE TABLE provider_readiness (runner TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL, probe TEXT);
+                 CREATE TABLE provider_auth_pause (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, opened_at TEXT NOT NULL, lifted_at TEXT, last_trial_at TEXT);
+                 CREATE TABLE task_dispatch_state (
+                   task_ref INTEGER PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, repo TEXT, runner_slot TEXT NOT NULL DEFAULT '',
+                   priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, state TEXT NOT NULL, dispatch_role TEXT,
+                   blocker_code TEXT, next_eval_at TEXT, provider_key TEXT NOT NULL DEFAULT '', auth_key TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+                 );
+                 CREATE INDEX task_dispatch_ready_slot_idx ON task_dispatch_state (repo, runner_slot, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_ready_provider_idx ON task_dispatch_state (repo, runner_slot, provider_key, auth_key, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_next_eval_idx ON task_dispatch_state (next_eval_at) WHERE next_eval_at IS NOT NULL;
+                 CREATE TABLE engine_dirty (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key_id TEXT NOT NULL, created_at TEXT NOT NULL);
+                 CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 INSERT INTO runner VALUES ('mac', 2, '[\"/repo\"]', NULL);
+                 INSERT INTO provider_readiness VALUES ('mac', 'claude', 'unavailable', 'login');
+                 INSERT INTO task VALUES ('t-claude', 'Claude build', 'queued', '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', 10);
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't-claude', '/repo');",
+            )
+            .unwrap();
+            let route =
+                r#"{"legs":[{"phase":"build","provider":"claude","model":"claude-sonnet"}]}"#;
+            conn.execute(
+                "INSERT INTO task_scope (task_id, digest, approved_at, approved_digest, approved_route_json) VALUES ('t-claude', 'd1', '2026-12-07T00:00:00.000Z', 'd1', ?1)",
+                [route],
+            )
+            .unwrap();
+        }
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let sched = Scheduler::new(db.clone(), dir.clone(), home.clone());
+        let repos = vec!["/repo".to_string()];
+
+        // Initially Claude defaults to subscription -> login failure pauses it.
+        let p1 = sched.pop_next_for("mac", &repos).await.expect("pop1");
+        assert!(p1.candidate.is_none());
+        assert!(!sched.auth_modes_changed());
+
+        // Switch Claude to api-key via file write ONLY (no SQLite mutation).
+        let keys_dir = home.join(".toolroll").join("keys");
+        std::fs::create_dir_all(&keys_dir).unwrap();
+        std::fs::write(keys_dir.join("claude.auth"), "api-key").unwrap();
+        assert!(sched.auth_modes_changed());
+
+        // Next pop invalidates auth_key in task_dispatch_state and returns the task immediately!
+        let p2 = sched.pop_next_for("mac", &repos).await.expect("pop2");
+        let cand = p2
+            .candidate
+            .expect("claude task must unblock after auth-mode file switches to api-key");
+        assert_eq!(cand.task_id, "t-claude");
+        assert_eq!(cand.auth_key, "api-key");
 
         db.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

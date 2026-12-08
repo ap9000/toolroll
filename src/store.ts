@@ -1166,8 +1166,8 @@ export type Decision = {
   supersededReason: DecisionClosure | null;
 };
 
-/** Why a question closed without an answer (v119; v206 adds 'contestant' for retired pre-v115 rows). */
-export type DecisionClosure = "scope-changed" | "cancelled" | "contestant";
+/** Why a question closed without an answer (v119). */
+export type DecisionClosure = "scope-changed" | "cancelled";
 
 /** Evidence, by reference. `key` is relative to the evidence root, never absolute. */
 export type Artifact = {
@@ -1630,7 +1630,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1664,10 +1664,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
     } finally { if (disableFk) db.exec("PRAGMA foreign_keys = ON"); }
   };
   runStep("chat-attachments", adoptChatAttachments, chatAttachmentShapeProblem);
-  // A file whose v206 step already committed (interrupted upgrade resume) carries v206's cleaned decision columns;
-  // v192's phoneViaShapeProblem stays untouched for v192..v205 and engineTriggersShapeProblem validates v206.
-  const pastV206 = (d: Database) => engineTriggersShapeProblem(d) === null;
-  runStep("phone-via", d => { if (!pastV206(d)) adoptPhoneVia(d); }, d => pastV206(d) ? null : phoneViaShapeProblem(d), true);
+  runStep("phone-via", adoptPhoneVia, phoneViaShapeProblem, true);
   runStep("phone-approvals", adoptPhoneApprovals, phoneApprovalsShapeProblem);
   runStep("companion-push-tokens", adoptCompanionPushTokens, companionPushTokensShapeProblem);
   // A file whose v196 step already committed (an interrupted -195) is past v195: its build CHECKs carry v196's lists.
@@ -1682,7 +1679,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("limit-samples", adoptLimitSamples, limitSampleShapeProblem);
   runStep("run-crash-recoveries", adoptRunHostSchema, runHostShapeProblem);
   runStep("engine-base", adoptEngineBaseSchema, engineBaseShapeProblem);
-  runStep("engine-triggers", adoptEngineTriggersSchema, engineTriggersShapeProblem, true);
+  runStep("engine-triggers", adoptEngineTriggersSchema, engineTriggersShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -10010,12 +10007,14 @@ export class Store {
    * fails and a second decision is answered in between.
    */
   attachAnswers(runId: number, taskRef: number): (Decision & { taskId: string })[] {
-    // v119 + v206: closed questions, rewritten scopes, and pre-v115 contestant answers (backfilled to
-    // superseded_reason = 'contestant' in v206) never reach an ordinary run.
+    // An answer a raced agent received before v115 removed contests (decision.contestant set) was that agent's
+    // alone; it never reaches an ordinary run.
     const rows = this.getAll(`SELECT decision.*, task_ref.external_id AS task_id FROM decision
          JOIN run ON run.id = decision.run
          JOIN task_ref ON task_ref.id = run.task_ref
          WHERE run.task_ref = ? AND decision.state = 'answered'
+           AND decision.contestant IS NULL
+           -- v119: a question closed unanswered carries no answer, and one asked about a rewritten scope is history.
            AND decision.superseded_reason IS NULL
            AND run.planning_generation = task_ref.planning_generation
            AND NOT EXISTS (
@@ -14418,7 +14417,7 @@ function readDecision(row: Record<string, unknown>): Decision {
            recap: String(row["recap"]), question: String(row["question"]), options: parseStoreColumn("decision.options", row["options"]),
            recommendation: String(row["recommendation"]), assignee: optStr(row["assignee"]), deadline: optStr(row["deadline"]), createdAt: String(row["created_at"]),
            answeredAt: optStr(row["answered_at"]), answeredBy: optStr(row["answered_by"]), answeredVia: optStr(row["answered_via"]) as Decision["answeredVia"],
-           choice: optStr(row["choice"]), note: optStr(row["note"]), supersededReason: strOr(row["superseded_reason"], ["scope-changed", "cancelled", "contestant"] as const),
+           choice: optStr(row["choice"]), note: optStr(row["note"]), supersededReason: strOr(row["superseded_reason"], ["scope-changed", "cancelled"] as const),
          };
 }
 

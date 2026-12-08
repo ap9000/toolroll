@@ -33,12 +33,15 @@ export type DispatchWorkerSetup = {
 export type DispatchWorkerStart = DispatchWorkerSetup & {
   owned: SharedArrayBuffer;
   liveProviders: SharedArrayBuffer;
+  /** Slot 0 = global stop-all flag (0/1); slots 1..1023 = live per-dispatch pause flag (0/1). */
+  admissionState: SharedArrayBuffer;
 };
 
 export type ToDispatchWorker =
-  | { type: "dispatch"; id: string; taskRef: number; repo: string; flags: [string, string | true][] }
+  | { type: "dispatch"; id: string; taskRef: number; repo: string; flags: [string, string | true][]; pauseSlot: number }
   | { type: "delete-branch"; id: string; item: LandedBranchDeletion }
   | { type: "review-beat"; id: string; runner: string; token: string; repos: string[]; watchIncarnation: string }
+  | { type: "drain-reviews"; id: string; repos?: string[]; stop?: boolean }
   | { type: "acp-checks"; id: string; flags: [string, string | true][] }
   | { type: "stopping"; id: string }
   | { type: "stop-all" }
@@ -48,6 +51,7 @@ export type FromDispatchWorker =
   | { type: "dispatched"; id: string; code: number; lines: string[] }
   | { type: "branch-deleted"; id: string; result: BranchDeletionResult }
   | { type: "review-done"; id: string; finished: string[]; logs: string[]; error?: string; busy?: boolean }
+  | { type: "reviews-drained"; id: string }
   | { type: "acp-done"; id: string; code: number; lines: string[] }
   | { type: "log"; line: string };
 
@@ -71,6 +75,7 @@ export type DispatchWorkerHandle = {
   dispatch: (req: { taskRef: number; repo: string; flags: [string, string | true][] }) => {
     done: Promise<{ code: number; lines: string[] }>;
     stop: () => void;
+    setPaused: (paused: boolean) => void;
   };
   deleteBranch: (item: LandedBranchDeletion) => Promise<BranchDeletionResult>;
   reviewBeat: (req: { runner: string; token: string; repos: string[]; watchIncarnation: string }) => Promise<{
@@ -79,25 +84,35 @@ export type DispatchWorkerHandle = {
     error?: string;
     busy?: boolean;
   }>;
+  drainReviews: (repos?: readonly string[], stop?: boolean) => Promise<void>;
   acpChecks: (flags: [string, string | true][]) => Promise<{ code: number; lines: string[] }>;
   stopAll: () => void;
   hardStop: () => void;
   close: () => Promise<void>;
 };
 
+const ADMISSION_SLOTS = 1024;
+
 export function startDispatchWorker(
   setup: DispatchWorkerSetup,
   onLog?: (line: string) => void,
 ): DispatchWorkerHandle {
+  const admissionState = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * ADMISSION_SLOTS);
+  const admissionView = new Int32Array(admissionState);
+  const freePauseSlots: number[] = [];
+  for (let i = ADMISSION_SLOTS - 1; i >= 1; i--) freePauseSlots.push(i);
+
   const workerData = {
     ...setup,
     owned: ownedCountsBuffer(),
     liveProviders: liveProvidersBuffer(),
+    admissionState,
   } satisfies DispatchWorkerStart;
 
   const dispatches = new Map<string, (res: { code: number; lines: string[] }) => void>();
   const deletions = new Map<string, (res: BranchDeletionResult) => void>();
   const reviews = new Map<string, (res: { finished: string[]; logs: string[]; error?: string; busy?: boolean }) => void>();
+  const reviewDrains = new Map<string, () => void>();
   const acps = new Map<string, (res: { code: number; lines: string[] }) => void>();
 
   // Two threads of the same module: `dispatch` takes claims, landed-branch deletions and ACP checks (one thread, so a
@@ -105,6 +120,7 @@ export function startDispatchWorker(
   // big database and must never hold a dispatch behind them.
   type Lane = "dispatch" | "review";
   const workers: Record<Lane, Worker | null> = { dispatch: null, review: null };
+  let closing = false;
   let closed = false;
 
   const failPending = (why: string, lane: Lane | null = null): void => {
@@ -113,7 +129,10 @@ export function startDispatchWorker(
       for (const [id, done] of deletions) { done({ outcome: "waits", why }); deletions.delete(id); }
       for (const [id, done] of acps) { done({ code: 1, lines: [JSON.stringify({ ok: false, error: why })] }); acps.delete(id); }
     }
-    if (lane !== "dispatch") for (const [id, done] of reviews) { done({ finished: [], logs: [], error: why, busy: false }); reviews.delete(id); }
+    if (lane !== "dispatch") {
+      for (const [id, done] of reviews) { done({ finished: [], logs: [], error: why, busy: false }); reviews.delete(id); }
+      for (const [id, done] of reviewDrains) { done(); reviewDrains.delete(id); }
+    }
   };
 
   const ensureWorker = (lane: Lane): Worker => {
@@ -143,6 +162,7 @@ export function startDispatchWorker(
         reviews.delete(msg.id);
         return;
       }
+      if (msg.type === "reviews-drained") { reviewDrains.get(msg.id)?.(); reviewDrains.delete(msg.id); return; }
       if (msg.type === "acp-done") { acps.get(msg.id)?.({ code: msg.code, lines: msg.lines }); acps.delete(msg.id); }
     });
     spawned.on("error", err => {
@@ -155,6 +175,9 @@ export function startDispatchWorker(
       if (workers[lane] === spawned) {
         workers[lane] = null;
         if (!closed) failPending(`${lane} thread exited (${code})`, lane);
+        else if (lane === "review") {
+          for (const [id, done] of reviewDrains) { done(); reviewDrains.delete(id); }
+        }
       }
     });
     return spawned;
@@ -169,20 +192,58 @@ export function startDispatchWorker(
       if (one !== null) try { one.postMessage(msg); } catch { /* gone */ }
     }
   };
+  const drainReviewsOnThread = (repos?: readonly string[], stop = false): Promise<void> => {
+    const revWorker = workers.review;
+    if (closed || revWorker === null) return Promise.resolve();
+    const id = randomUUID();
+    return new Promise<void>(resolve => {
+      reviewDrains.set(id, resolve);
+      try {
+        revWorker.postMessage({
+          type: "drain-reviews",
+          id,
+          ...(repos === undefined ? {} : { repos: [...repos] }),
+          ...(stop ? { stop: true } : {}),
+        } satisfies ToDispatchWorker);
+      } catch {
+        reviewDrains.delete(id);
+        resolve();
+      }
+    });
+  };
 
   return {
     dispatch(req) {
       const id = randomUUID();
-      if (closed) return { done: Promise.resolve({ code: 1, lines: [] }), stop: () => {} };
+      if (closing || closed) return { done: Promise.resolve({ code: 1, lines: [] }), stop: () => {}, setPaused: () => {} };
+      const pauseSlot = freePauseSlots.pop() ?? 0;
+      if (pauseSlot > 0) Atomics.store(admissionView, pauseSlot, 0);
+      let stoppedLocally = false;
       const done = new Promise<{ code: number; lines: string[] }>(resolve => {
-        dispatches.set(id, resolve);
-        send({ type: "dispatch", id, taskRef: req.taskRef, repo: req.repo, flags: req.flags });
+        dispatches.set(id, res => {
+          if (pauseSlot > 0) {
+            Atomics.store(admissionView, pauseSlot, 0);
+            freePauseSlots.push(pauseSlot);
+          }
+          resolve(res);
+        });
+        send({ type: "dispatch", id, taskRef: req.taskRef, repo: req.repo, flags: req.flags, pauseSlot });
       });
-      return { done, stop: () => send({ type: "stopping", id }) };
+      return {
+        done,
+        stop: () => {
+          stoppedLocally = true;
+          if (pauseSlot > 0) Atomics.store(admissionView, pauseSlot, 1);
+          send({ type: "stopping", id });
+        },
+        setPaused: paused => {
+          if (pauseSlot > 0) Atomics.store(admissionView, pauseSlot, stoppedLocally || paused ? 1 : 0);
+        },
+      };
     },
     deleteBranch(item) {
       const id = randomUUID();
-      if (closed) return Promise.resolve({ outcome: "waits", why: "dispatch worker closed" });
+      if (closing || closed) return Promise.resolve({ outcome: "waits", why: "dispatch worker closed" });
       return new Promise<BranchDeletionResult>(resolve => {
         deletions.set(id, resolve);
         send({ type: "delete-branch", id, item });
@@ -190,24 +251,39 @@ export function startDispatchWorker(
     },
     reviewBeat(req) {
       const id = randomUUID();
-      if (closed) return Promise.resolve({ finished: [], logs: [] });
+      if (closing || closed) return Promise.resolve({ finished: [], logs: [] });
       return new Promise(resolve => {
         reviews.set(id, resolve);
         send({ type: "review-beat", id, ...req }, "review");
       });
     },
+    drainReviews(repos, stop) {
+      return drainReviewsOnThread(repos, stop === true);
+    },
     acpChecks(flags) {
       const id = randomUUID();
-      if (closed) return Promise.resolve({ code: 0, lines: [] });
+      if (closing || closed) return Promise.resolve({ code: 0, lines: [] });
       return new Promise(resolve => {
         acps.set(id, resolve);
         send({ type: "acp-checks", id, flags });
       });
     },
-    stopAll() { everyThread({ type: "stop-all" }); },
-    hardStop() { everyThread({ type: "hard-stop" }); },
+    stopAll() {
+      Atomics.store(admissionView, 0, 1);
+      everyThread({ type: "stop-all" });
+    },
+    hardStop() {
+      Atomics.store(admissionView, 0, 1);
+      everyThread({ type: "hard-stop" });
+    },
     async close() {
       if (closed) return;
+      closing = true;
+      Atomics.store(admissionView, 0, 1);
+      // Wait for any admitted reviews on the review thread to settle or hand off before terminating it (Codex HIGH e).
+      if (workers.review !== null) {
+        await drainReviewsOnThread(undefined, true);
+      }
       closed = true;
       failPending("dispatch worker stopped");
       const running = Object.values(workers).filter((one): one is Worker => one !== null);
@@ -262,7 +338,8 @@ export class DispatchCoordinator {
   private readonly canonicalToKey = new Map<string, string>();
   private readonly inFlight = new Set<Promise<void>>();
   private readonly inFlightByRepo = new Map<string, Set<Promise<void>>>();
-  private readonly stopHandles = new Set<() => void>();
+  private readonly activeDispatches = new Set<{ repo: string; setPaused: (paused: boolean) => void; stop: () => void }>();
+  private admissionSyncTimer: ReturnType<typeof setInterval> | null = null;
   private unsubEvent: (() => void) | null = null;
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private pumping = false;
@@ -287,11 +364,36 @@ export class DispatchCoordinator {
   registerRepo(hooks: RepoDispatchHooks): () => void {
     this.repos.set(hooks.repo, hooks);
     this.canonicalToKey.set(hooks.canonicalRepo, hooks.repo);
+    this.syncAdmission(hooks.repo);
     this.poke();
     return () => {
       if (this.repos.get(hooks.repo) === hooks) this.repos.delete(hooks.repo);
       if (this.canonicalToKey.get(hooks.canonicalRepo) === hooks.repo) this.canonicalToKey.delete(hooks.canonicalRepo);
+      this.syncAdmission(hooks.repo);
     };
+  }
+
+  /** Mirror the coordinator's live `canAdmit()` (custody + reconciliation + stop/pause) into every active
+   * off-loop dispatch immediately via shared atomic memory (Codex HIGH a). */
+  syncAdmission(repo?: string): void {
+    for (const active of this.activeDispatches) {
+      if (repo !== undefined && active.repo !== repo) continue;
+      const hooks = this.resolveHooks(active.repo);
+      const paused = this.stopped || hooks === undefined || !hooks.canAdmit();
+      active.setPaused(paused);
+    }
+  }
+
+  private ensureAdmissionSync(): void {
+    if (this.admissionSyncTimer !== null || this.activeDispatches.size === 0) return;
+    this.admissionSyncTimer = setInterval(() => {
+      if (this.activeDispatches.size === 0) {
+        if (this.admissionSyncTimer !== null) { clearInterval(this.admissionSyncTimer); this.admissionSyncTimer = null; }
+        return;
+      }
+      this.syncAdmission();
+    }, 25);
+    this.admissionSyncTimer.unref?.();
   }
 
   /** Trigger an immediate pop pass against the Rust engine (coalesced). */
@@ -343,8 +445,9 @@ export class DispatchCoordinator {
   stopAdmission(): void {
     this.stopped = true;
     if (this.wakeTimer !== null) { clearTimeout(this.wakeTimer); this.wakeTimer = null; }
+    this.syncAdmission();
     this.worker?.stopAll();
-    for (const stop of this.stopHandles) stop();
+    for (const active of this.activeDispatches) active.stop();
   }
 
   hardStop(): void {
@@ -367,6 +470,7 @@ export class DispatchCoordinator {
 
   async close(): Promise<void> {
     this.stopAdmission();
+    if (this.admissionSyncTimer !== null) { clearInterval(this.admissionSyncTimer); this.admissionSyncTimer = null; }
     this.unsubEvent?.();
     this.unsubEvent = null;
     await this.waitForInFlight();
@@ -450,12 +554,14 @@ export class DispatchCoordinator {
     const flags = hooks.getFlags();
     const runPromise = (async () => {
       let result: { code: number; lines: string[] };
-      let stopCurrent: (() => void) | null = null;
+      let activeEntry: { repo: string; setPaused: (paused: boolean) => void; stop: () => void } | null = null;
       try {
         if (this.worker !== null) {
           const handle = this.worker.dispatch({ taskRef: cand.taskRef, repo: hooks.repo, flags });
-          stopCurrent = handle.stop;
-          this.stopHandles.add(stopCurrent);
+          activeEntry = { repo: hooks.repo, setPaused: handle.setPaused, stop: handle.stop };
+          this.activeDispatches.add(activeEntry);
+          this.ensureAdmissionSync();
+          handle.setPaused(this.stopped || !hooks.canAdmit());
           result = await handle.done;
         } else if (hooks.inProcessDispatch !== undefined) {
           result = await hooks.inProcessDispatch(cand.taskRef, flags);
@@ -465,7 +571,13 @@ export class DispatchCoordinator {
       } catch (err) {
         result = { code: 1, lines: [JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) })] };
       } finally {
-        if (stopCurrent !== null) this.stopHandles.delete(stopCurrent);
+        if (activeEntry !== null) {
+          this.activeDispatches.delete(activeEntry);
+          if (this.activeDispatches.size === 0 && this.admissionSyncTimer !== null) {
+            clearInterval(this.admissionSyncTimer);
+            this.admissionSyncTimer = null;
+          }
+        }
       }
 
       const parsed = parseDispatchedOutcome(result.lines, result.code);

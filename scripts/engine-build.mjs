@@ -155,6 +155,7 @@ function latestEngineSourceMtimeMs() {
   check(join(tui, "Cargo.lock"));
   check(join(tui, "rust-toolchain.toml"));
   check(join(engineCrate, "Cargo.toml"));
+  check(join(root, "src", "lfs-allowlist.json"));
   const walk = dir => {
     let entries;
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }

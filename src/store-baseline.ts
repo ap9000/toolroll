@@ -3,12 +3,7 @@ import { V198_ACP_CHECK_REQUEST_DDL } from "./acp-check-repo-schema.js";
 import { V200_PROVIDER_LIMIT_SAMPLE_DDL, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL } from "./limit-sample-schema.js";
 import { V199_OWNER_MODE_DDL, V199_PENDING_LOCAL_LAND_DDL, V199_PROJECT_NETWORK_DDL } from "./fast-owner-schema.js";
 import { V205_ALL_ADDED_DDL } from "./engine-schema.js";
-import {
-  DECISION_V206_CREATE_SQL,
-  DECISION_V206_INDEXES_SQL,
-  DECISION_V206_TRIGGERS_SQL,
-  V206_ENGINE_DIRTY_TRIGGERS,
-} from "./engine-triggers-schema.js";
+import { V206_ENGINE_DIRTY_TRIGGERS } from "./engine-triggers-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -25,7 +20,7 @@ import type { Database } from "./store.js";
 export const BASELINE_SCHEMA_VERSION = 206;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "e79d79f32ab0fb5d1fab135c30fe3eee3c3c9777430e2be82c3a2f4d90a17e63";
+export const BASELINE_SHAPE_SHA256 = "8d616054c098c42684f2caa1250adfd687ff3795349ce186b7a7b9e63e55375f";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -157,6 +152,19 @@ CREATE TABLE installation_fact (
   value      TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE execution_slot (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  runner        TEXT NOT NULL,
+  state         TEXT NOT NULL DEFAULT 'reserved' CHECK (state IN ('reserved','running','released')),
+  run           INTEGER REFERENCES run(id),
+  contestant    INTEGER,
+  incarnation   TEXT,
+  process_group INTEGER,
+  reserved_at   TEXT NOT NULL,
+  running_at    TEXT,
+  released_at   TEXT
+);
+CREATE INDEX execution_slot_live ON execution_slot (runner, state);
 CREATE TABLE ceremony_nonce (
   hash        TEXT PRIMARY KEY,
   approver    TEXT NOT NULL,
@@ -171,6 +179,13 @@ CREATE INDEX ceremony_nonce_expiry ON ceremony_nonce (expires_at);
 CREATE TABLE spend_defaults (
   id                       INTEGER PRIMARY KEY CHECK (id = 1),
   build_per_run_microusd   INTEGER,
+  race_per_agent_microusd  INTEGER,
+  race_total_microusd      INTEGER,
+  -- How many agents compete by default (v16, operator request). Applies
+  -- only where a filing names ONE agent and no explicit count — an
+  -- explicit list or count always wins, and the race digest binds the
+  -- actual lineup either way.
+  race_agents              INTEGER CHECK (race_agents BETWEEN 2 AND 4),
   updated_at               TEXT NOT NULL,
   updated_by               TEXT NOT NULL
 );
@@ -675,12 +690,18 @@ CREATE TABLE capability (
   worktree      TEXT,
   model         TEXT,
   phase         TEXT,
+  contestant    INTEGER,
+  -- 'interrupted' (v25) is a held attended session cut down mid-flight —
+  -- fence, expiry, crash custody, or shutdown. A real word, never a
+  -- synthesized park; the one-shot road keeps writing failed/interrupted
+  -- as outcome+reason exactly as before.
   outcome       TEXT CHECK (outcome IN ('built','failed','refused','parked','no-change','interrupted')),
   reason        TEXT,
   committed     INTEGER,
   -- The attended authorization this run consumed (v25) — the ruling-12
   -- attempt identity, stamped in the same transaction that consumes the
   -- one attempt. NULL = ordinary approved/tournament dispatch.
+  attended_authorization TEXT,
   started_at    TEXT NOT NULL,
   finished_at   TEXT,
   -- Stamped by the invocation gateway the instant before the provider
@@ -1107,6 +1128,7 @@ CREATE TABLE runner (
   -- contract (live claims) and stays the default; 'processes' counts
   -- worker processes via execution_slot and is an explicit opt-in —
   -- an upgrade never silently changes what an operator's number means.
+  capacity_mode   TEXT NOT NULL DEFAULT 'tasks' CHECK (capacity_mode IN ('tasks','processes')),
   repos           TEXT NOT NULL DEFAULT '[]',
   agents          TEXT NOT NULL DEFAULT '[]',
   registered_at   TEXT NOT NULL,
@@ -4805,9 +4827,54 @@ CREATE TABLE companion_upload (
   UNIQUE (device_id, idempotency_key)
 );
 CREATE INDEX idx_companion_upload_device ON companion_upload (device_id, state);
-${DECISION_V206_CREATE_SQL};
-${DECISION_V206_INDEXES_SQL.join(";\n")};
-${DECISION_V206_TRIGGERS_SQL.join(";\n")};
+CREATE TABLE "decision" (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  run            INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+  urgency        TEXT NOT NULL CHECK (urgency IN ('blocking')),
+  state          TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','expired','answered')),
+  recap          TEXT NOT NULL,
+  question       TEXT NOT NULL,
+  options        TEXT NOT NULL,
+  recommendation TEXT NOT NULL,
+  assignee       TEXT,
+  -- Attention metadata only. A deadline is never a hold expiry: a blocking
+  -- decision that goes overdue becomes 'expired' and MORE visible, not a
+  -- task that quietly dispatches itself unanswered.
+  deadline       TEXT,
+  created_at     TEXT NOT NULL,
+  answered_at    TEXT,
+  answered_by    TEXT,
+  -- Which racing agent asked (v14); lets one-open-question-per-agent be a
+  -- real database rule instead of a hope (finding 28). NULL = ordinary.
+  contestant     INTEGER,
+  -- Typed closure (v14): 'excluded' = the operator stopped the asking
+  -- agent instead of answering. Never a fake option.
+  closed_reason  TEXT CHECK (closed_reason IN ('excluded')),
+  answered_via   TEXT CHECK (answered_via IN ('cli','web','telegram','slack','discord','teams','phone')),
+  choice         TEXT,
+  note           TEXT,
+  -- v25 held-session linkage. session_turn = the turn whose settlement
+  -- produced this park (causal, held runs only). delivered_turn = the
+  -- answer turn that claimed delivery into the live session — the
+  -- delivery-CAS target: set once (WHERE delivered_turn IS NULL), reverted
+  -- only when that turn terminally never reached acceptance.
+  session_turn   INTEGER,
+  delivered_turn INTEGER
+, superseded_reason TEXT CHECK (superseded_reason IN ('scope-changed','cancelled')));
+CREATE INDEX decision_attention ON decision (run, id) WHERE state IN ('open','expired');
+CREATE INDEX work_open_decision ON decision (run, id DESC) WHERE state <> 'answered' AND answered_at IS NULL;
+CREATE UNIQUE INDEX one_open_decision_per_run ON decision (run) WHERE state IN ('open','expired');
+CREATE TRIGGER ledger_decision_opened AFTER INSERT ON decision BEGIN
+  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.created_at,'system',(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision opened',NEW.state,'work');
+END;
+CREATE TRIGGER ledger_decision_answered AFTER UPDATE OF answered_at ON decision
+WHEN NEW.answered_at IS NOT NULL AND OLD.answered_at IS NULL AND NEW.superseded_reason IS NULL BEGIN
+  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.answered_at,COALESCE(NEW.answered_by,'system'),(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision answered',NEW.state,'work');
+END;
+CREATE TRIGGER ledger_decision_closed AFTER UPDATE OF answered_at ON decision
+WHEN NEW.answered_at IS NOT NULL AND OLD.answered_at IS NULL AND NEW.superseded_reason IS NOT NULL BEGIN
+  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.answered_at,COALESCE(NEW.answered_by,'system'),(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision closed',NEW.superseded_reason,'work');
+END;
 CREATE TABLE "run_stop" (
   run           INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE,
   task_ref      INTEGER NOT NULL REFERENCES task_ref(id) ON DELETE CASCADE,

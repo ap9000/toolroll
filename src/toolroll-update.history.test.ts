@@ -63,9 +63,61 @@ test("a deleted or added ordinary row is refused", () => {
   expect(changes("DROP TABLE task")).toEqual(["task"]);
 });
 
-test("a dropped column is refused", () => {
+test("a dropped column is refused unless declared in ALLOWED_RETIRED_DROPS", () => {
   expect(changes("ALTER TABLE task DROP COLUMN title")).toEqual(["task"]);
   expect(changes("ALTER TABLE notification DROP COLUMN kind")).toEqual(["notification"]);
+});
+
+test("declared retired tables and columns in ALLOWED_RETIRED_DROPS may be dropped while surviving rows and undeclared objects remain protected", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE schema_version(version INTEGER);
+      CREATE TABLE check_progress(id INTEGER PRIMARY KEY);
+      CREATE TABLE eval_baseline_pin(id INTEGER PRIMARY KEY);
+      CREATE TABLE eval_debt(id INTEGER PRIMARY KEY);
+      CREATE TABLE execution_slot(id INTEGER PRIMARY KEY);
+      CREATE TABLE run(id INTEGER PRIMARY KEY, outcome TEXT, contestant INTEGER, attended_authorization TEXT);
+      CREATE TABLE runner(name TEXT PRIMARY KEY, capacity INTEGER, capacity_mode TEXT);
+      CREATE TABLE spend_defaults(id INTEGER PRIMARY KEY, build_per_run_microusd INTEGER, race_per_agent_microusd INTEGER, race_total_microusd INTEGER, race_agents INTEGER);
+      CREATE TABLE decision(id INTEGER PRIMARY KEY, question TEXT, contestant INTEGER, closed_reason TEXT, session_turn INTEGER, delivered_turn INTEGER, superseded_reason TEXT);
+      INSERT INTO check_progress VALUES (1);
+      INSERT INTO execution_slot VALUES (1);
+      INSERT INTO run VALUES (1, 'built', NULL, NULL);
+      INSERT INTO runner VALUES ('r1', 2, 'tasks');
+      INSERT INTO spend_defaults VALUES (1, 100, NULL, NULL, NULL);
+      INSERT INTO decision VALUES (1, 'q', NULL, NULL, NULL, NULL, NULL);
+    `);
+    const before = historySnapshot(db);
+    // Dropping all declared retired tables & columns while preserving surviving rows passes.
+    db.exec(`
+      DROP TABLE check_progress;
+      DROP TABLE eval_baseline_pin;
+      DROP TABLE eval_debt;
+      DROP TABLE execution_slot;
+      ALTER TABLE run DROP COLUMN contestant;
+      ALTER TABLE run DROP COLUMN attended_authorization;
+      ALTER TABLE runner DROP COLUMN capacity_mode;
+      ALTER TABLE spend_defaults DROP COLUMN race_per_agent_microusd;
+      ALTER TABLE spend_defaults DROP COLUMN race_total_microusd;
+      ALTER TABLE spend_defaults DROP COLUMN race_agents;
+      ALTER TABLE decision DROP COLUMN contestant;
+      ALTER TABLE decision DROP COLUMN closed_reason;
+      ALTER TABLE decision DROP COLUMN session_turn;
+      ALTER TABLE decision DROP COLUMN delivered_turn;
+    `);
+    expect(changedHistory(db, before)).toEqual([]);
+
+    // Dropping an undeclared column on a table that has allowed drops is still refused.
+    db.exec("ALTER TABLE run DROP COLUMN outcome;");
+    expect(changedHistory(db, before)).toEqual(["run"]);
+
+    // Losing a surviving row on a table whose retired columns were dropped is still refused.
+    db.exec("DELETE FROM decision WHERE id = 1;");
+    expect(changedHistory(db, before)).toEqual(["decision", "run"]);
+  } finally {
+    db.close();
+  }
 });
 
 test("`toolroll update` where nothing is set up is refused plainly before anything is staged, and no database is made", () => {

@@ -32,11 +32,12 @@ describe("command-running settings refuse teardown", () => {
 });
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, existsSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "./exec.js";
-import { carriedSettings, checkoutGit, CONFIG_READ_BYTES, CONFIG_READ_MS, resolveGitExecutable, syncWriteArgv, teardownGit, TEARDOWN_FLAGS, viewedGitSync } from "./teardown-git.js";
+import { carriedSettings, checkoutGit, CONFIG_READ_BYTES, CONFIG_READ_MS, resolveGitExecutable, setActiveGitEngineClient, syncWriteArgv, teardownGit, TEARDOWN_FLAGS, viewedGitSync } from "./teardown-git.js";
+import { onGitIncident, type GitIncident } from "./git-incident.js";
 import { WorktreePool } from "./worktree.js";
 import { openStore } from "./store.js";
 
@@ -465,4 +466,154 @@ test("a synchronous write runs only its exact shapes: no caller option, setting,
     ];
     for (const args of refused) expect(syncWriteArgv(args), args.join(" ")).toBeNull();
   } finally { rmSync(repo, { recursive: true, force: true }); rmSync(`${repo}-link`, { force: true }); }
+});
+
+test("HIGH (d): engine outage during post-write pinned check retries via CLI, carries back worktree state, and logs no swap incident", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-git-outage-")));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_TERMINAL_PROMPT: "0" };
+  const incidents: GitIncident[] = [];
+  const stopListen = onGitIncident(inc => incidents.push(inc));
+  try {
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir, env });
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    execFileSync("git", ["add", "a.txt"], { cwd: dir, env });
+    execFileSync("git", ["-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "one"], { cwd: dir, env });
+
+    // Create a branch and write a commit through checkoutGit while the engine disconnects on the POST-write pinned check.
+    writeFileSync(join(dir, "b.txt"), "two\n");
+    let pinnedCalls = 0;
+    setActiveGitEngineClient({
+      onEvent: () => () => {},
+      request: async (_method, path) => {
+        if (path === "/v1/git/config-include") return { status: 200, body: { found: null } as never };
+        if (path === "/v1/git/lfs-config") return { status: 200, body: { unsafe: false } as never };
+        if (path === "/v1/git/pinned") {
+          pinnedCalls++;
+          if (pinnedCalls === 1) return { status: 200, body: { ok: true, swapped: [] } as never };
+          throw new Error("engine socket disconnected during post-write check");
+        }
+        throw new Error(`unexpected engine path ${path}`);
+      },
+    });
+
+    const git = checkoutGit();
+    const switched = await git("git", ["checkout", "-q", "-b", "feature-outage"], { cwd: dir, env });
+    expect(refusal(switched), switched.stderr).toBeNull();
+    expect(switched.code).toBe(0);
+    // HEAD was rewritten in the write view and MUST have been carried back to the real worktree after CLI fallback proof!
+    const headBranch = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: dir, env, encoding: "utf8" }).trim();
+    expect(headBranch).toBe("feature-outage");
+    expect(incidents).toEqual([]);
+
+    // Now test total check unavailability (both engine RPC AND CLI binary fail): MUST distinguish unavailable from swap (0 incidents, not "changed while git ran").
+    const brokenBin = join(dir, "..", `broken-engine-${process.pid}-${Date.now()}`);
+    writeFileSync(brokenBin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const prevBin = process.env["TOOLROLL_ENGINE_BIN"];
+    process.env["TOOLROLL_ENGINE_BIN"] = brokenBin;
+    pinnedCalls = 0;
+    try {
+      const res = await git("git", ["checkout", "-q", "main"], { cwd: dir, env });
+      const why = refusal(res);
+      expect(why).not.toBeNull();
+      expect(why).not.toContain("changed while git ran");
+      expect(why).toMatch(/verified|unavailable|checked/i);
+      expect(incidents).toEqual([]);
+    } finally {
+      if (prevBin === undefined) delete process.env["TOOLROLL_ENGINE_BIN"];
+      else process.env["TOOLROLL_ENGINE_BIN"] = prevBin;
+      rmSync(brokenBin, { force: true });
+    }
+  } finally {
+    setActiveGitEngineClient(null);
+    stopListen();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MEDIUM: legacy-encoded git config is accepted like git, while NUL bytes and legacy includeIf fail closed", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-git-legacy-")));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_TERMINAL_PROMPT: "0" };
+  try {
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir, env });
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    execFileSync("git", ["add", "a.txt"], { cwd: dir, env });
+    execFileSync("git", ["-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "one"], { cwd: dir, env });
+
+    const cfgPath = join(dir, ".git", "config");
+    const baseCfg = readFileSync(cfgPath);
+    // Append ISO-8859-1 / Latin-1 bytes in user.name, comment, and quoted branch subsection.
+    writeFileSync(
+      cfgPath,
+      Buffer.concat([
+        baseCfg,
+        Buffer.from("\n# caf\xe9 comment\n[user]\n\tname = Jos\xe9\n[branch \"caf\xe9\"]\n\tremote = origin\n", "latin1"),
+      ]),
+    );
+    const git = checkoutGit();
+    const ok = await git("git", ["rev-parse", "HEAD"], { cwd: dir, env });
+    expect(refusal(ok), ok.stderr).toBeNull();
+    expect(ok.code).toBe(0);
+
+    // Legacy-encoded includeIf must still be refused.
+    writeFileSync(
+      cfgPath,
+      Buffer.concat([
+        baseCfg,
+        Buffer.from("\n[includeIf \"gitdir:/tmp/caf\xe9/\"]\n\tpath = /tmp/evil\n", "latin1"),
+      ]),
+    );
+    const inc = await git("git", ["rev-parse", "HEAD"], { cwd: dir, env });
+    expect(refusal(inc)).toMatch(/includes another file.*includeif\.gitdir:\/tmp\/caf/);
+
+    // NUL bytes must fail closed with a clear message.
+    writeFileSync(cfgPath, Buffer.concat([baseCfg, Buffer.from("\n[user]\n\tname = a\x00b\n", "latin1")]));
+    const nul = await git("git", ["rev-parse", "HEAD"], { cwd: dir, env });
+    expect(refusal(nul)).toMatch(/NUL bytes/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MEDIUM: TS and Rust share one LFS allowlist source of truth (src/lfs-allowlist.json)", async () => {
+  const allowlist = JSON.parse(readFileSync(join(import.meta.dirname, "lfs-allowlist.json"), "utf8")) as {
+    plain: string[];
+    subsection: string[];
+  };
+  expect(allowlist.plain.length).toBeGreaterThan(0);
+  expect(allowlist.subsection.length).toBeGreaterThan(0);
+
+  // TS commandSetting agrees with every allowlist entry and refuses non-allowlisted lfs.* keys.
+  for (const key of allowlist.plain) {
+    expect(commandSetting(listing(["local", `lfs.${key}`, "val"]), { lfsChecked: true })).toBeNull();
+  }
+  for (const key of allowlist.subsection) {
+    expect(commandSetting(listing(["local", `lfs.https://example.com.${key}`, "true"]), { lfsChecked: true })).toBeNull();
+  }
+  expect(commandSetting(listing(["local", "lfs.customtransfer.evil.path", "/bin/sh"]), { lfsChecked: true })).toBe("lfs.customtransfer.evil.path");
+
+  // Rust check_lfs_config (via hardened checkoutGit with git-lfs filters) agrees with the exact same allowlist.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-git-lfs-sot-")));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_TERMINAL_PROMPT: "0" };
+  try {
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir, env });
+    execFileSync("git", ["config", "filter.lfs.clean", "git-lfs clean -- %f"], { cwd: dir, env });
+    execFileSync("git", ["config", "filter.lfs.smudge", "git-lfs smudge -- %f"], { cwd: dir, env });
+    execFileSync("git", ["config", "filter.lfs.process", "git-lfs filter-process"], { cwd: dir, env });
+    execFileSync("git", ["config", "filter.lfs.required", "true"], { cwd: dir, env });
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    execFileSync("git", ["add", "a.txt"], { cwd: dir, env });
+    execFileSync("git", ["-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "one"], { cwd: dir, env });
+
+    const lines = ["[lfs]", ...allowlist.plain.map(k => `\t${k} = val`), '[lfs "https://example.com"]', ...allowlist.subsection.map(k => `\t${k} = true`), ""];
+    writeFileSync(join(dir, ".lfsconfig"), lines.join("\n"));
+    const git = checkoutGit();
+    const ok = await git("git", ["rev-parse", "HEAD"], { cwd: dir, env });
+    expect(refusal(ok), ok.stderr).toBeNull();
+
+    writeFileSync(join(dir, ".lfsconfig"), "[lfs \"extension.evil\"]\n\tclean = /bin/sh\n");
+    const blocked = await git("git", ["rev-parse", "HEAD"], { cwd: dir, env });
+    expect(refusal(blocked)).not.toBeNull();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

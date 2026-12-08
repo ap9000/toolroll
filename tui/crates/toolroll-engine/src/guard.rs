@@ -173,6 +173,8 @@ pub struct BootstrapConfig {
     pub repos: Vec<String>,
     #[serde(default)]
     pub disable_checkpointer: bool,
+    #[serde(default)]
+    pub home_dir: Option<String>,
 }
 
 impl std::fmt::Debug for BootstrapConfig {
