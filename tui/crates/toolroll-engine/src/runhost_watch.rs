@@ -831,6 +831,225 @@ pub fn inspect_run_host(
     }
 }
 
+pub fn read_bound_exit_for_run(
+    state_dir: &Path,
+    run_id: i64,
+    binding: &LaunchBinding,
+) -> Result<Option<RunHostExitRecord>, StorageError> {
+    let root_dir = PrivateDir::open_root(state_dir, RUN_HOSTS_DIR)?;
+    let (record, host_dir_name) = read_bound_pointer(&root_dir, run_id, binding)?;
+    let host_dir = root_dir.open_subdir(&host_dir_name)?;
+    if let Err((_, msg)) = verify_bound_spec(&host_dir, &record, binding) {
+        return Err(StorageError::Untrusted(msg));
+    }
+    read_bound_exit(&host_dir, &record)
+}
+
+/// Read-only private inspection for offline/CLI/adoption callers (never writes `stop.json` and
+/// never supplies proof-of-absence; when a durable `binding` is present it is enforced strictly).
+/// Returns full verified JSON objects for `record`, `spec`, and `exit` so TS callers keep all fields.
+pub fn inspect_private_run_host_json(
+    state_dir: &Path,
+    run_id: i64,
+    binding: Option<&LaunchBinding>,
+    probe: &dyn ProcessProbe,
+) -> Value {
+    let root_dir = match PrivateDir::open_root(state_dir, RUN_HOSTS_DIR) {
+        Ok(d) => d,
+        Err(StorageError::NotFound) => return serde_json::json!({ "status": "no-host" }),
+        Err(err) => {
+            return serde_json::json!({ "status": "storage-error", "reason": err.to_string() })
+        }
+    };
+    inspect_private_run_host_in_json(&root_dir, run_id, binding, probe)
+}
+
+fn inspect_private_run_host_in_json(
+    root_dir: &PrivateDir,
+    run_id: i64,
+    binding: Option<&LaunchBinding>,
+    probe: &dyn ProcessProbe,
+) -> Value {
+    let ptr_bytes = match root_dir.read_file(&format!("run-{run_id}.json"), MAX_RECORD_BYTES) {
+        Ok(b) => b,
+        Err(StorageError::NotFound) => return serde_json::json!({ "status": "no-host" }),
+        Err(err) => {
+            return serde_json::json!({ "status": "storage-error", "reason": err.to_string() })
+        }
+    };
+    let Ok(raw_record) = serde_json::from_slice::<Value>(&ptr_bytes) else {
+        return serde_json::json!({ "status": "storage-error", "reason": "pointer is not valid JSON" });
+    };
+    let Ok(record) = serde_json::from_value::<RunHostRecord>(raw_record.clone()) else {
+        return serde_json::json!({ "status": "storage-error", "reason": "pointer failed schema validation" });
+    };
+    if record.v != RUN_HOST_PROTOCOL_VERSION || record.run_id != run_id || record.pid <= 1 {
+        return serde_json::json!({ "status": "storage-error", "reason": "pointer failed binding checks" });
+    }
+    let dir_name = match bound_host_dir_name(root_dir.path(), run_id, &record.host_dir) {
+        Ok(n) => n,
+        Err(err) => {
+            return serde_json::json!({ "status": "storage-error", "reason": err.to_string() })
+        }
+    };
+    if Path::new(&record.spec_path) != root_dir.path().join(&dir_name).join("spec.json") {
+        return serde_json::json!({ "status": "storage-error", "reason": "specPath not bound to hostDir/spec.json" });
+    }
+    if let Some(b) = binding {
+        if !b.is_valid()
+            || dir_name != b.host_dir_name
+            || record.spec_digest != b.spec_digest
+            || record.pid != b.pid
+            || record.started != b.started
+        {
+            return serde_json::json!({ "status": "storage-error", "reason": "pointer disagrees with durable launch" });
+        }
+    }
+    let effective_binding = binding.cloned().unwrap_or_else(|| LaunchBinding {
+        host_dir_name: dir_name.clone(),
+        spec_digest: record.spec_digest.clone(),
+        pid: record.pid,
+        started: record.started.clone(),
+    });
+    let host_dir = match root_dir.open_subdir(&dir_name) {
+        Ok(d) => d,
+        Err(err) => {
+            return serde_json::json!({ "status": "storage-error", "reason": format!("host dir: {err}") })
+        }
+    };
+    let spec_bytes = match host_dir.read_file("spec.json", MAX_SPEC_BYTES) {
+        Ok(b) => b,
+        Err(err) => {
+            return serde_json::json!({ "status": "crashed", "record": raw_record, "reason": format!("unreadable spec.json: {err}") })
+        }
+    };
+    let spec_digest = sha256_hex(&spec_bytes);
+    let raw_spec: Value = match serde_json::from_slice(&spec_bytes) {
+        Ok(v) => v,
+        Err(_) => {
+            return serde_json::json!({ "status": "crashed", "record": raw_record, "reason": "spec.json is not valid JSON" })
+        }
+    };
+    // When bound to a durable launch, check digest BEFORE protocol version (Codex round-3 HIGH 1).
+    if binding.is_some() && spec_digest != effective_binding.spec_digest {
+        return serde_json::json!({ "status": "storage-error", "reason": "spec.json digest does not match durable launch" });
+    }
+    if raw_spec.get("v").and_then(Value::as_u64) != Some(u64::from(RUN_HOST_PROTOCOL_VERSION)) {
+        let got = raw_spec
+            .get("v")
+            .map(Value::to_string)
+            .unwrap_or_else(|| "missing".to_string());
+        return serde_json::json!({
+            "status": "unsupported-version",
+            "record": raw_record,
+            "message": format!("Unsupported run-host protocol version {got}; this runtime speaks v{RUN_HOST_PROTOCOL_VERSION}."),
+        });
+    }
+    if spec_digest != record.spec_digest {
+        return serde_json::json!({ "status": "crashed", "record": raw_record, "reason": "Run-host spec digest does not match the recorded launch." });
+    }
+    if let Err((_, msg)) = verify_bound_spec(&host_dir, &record, &effective_binding) {
+        return serde_json::json!({ "status": "crashed", "record": raw_record, "reason": msg });
+    }
+    let check_exit = || match read_bound_exit(&host_dir, &record) {
+        Ok(Some(exit)) => Some(serde_json::json!({
+            "status": "exited",
+            "record": raw_record,
+            "spec": raw_spec,
+            "exit": exit,
+        })),
+        Err(err) => Some(serde_json::json!({
+            "status": "storage-error",
+            "reason": err.to_string(),
+        })),
+        Ok(None) => None,
+    };
+    if let Some(ex) = check_exit() {
+        return ex;
+    }
+    match verify_process_liveness(record.pid, &record.started, probe) {
+        ProcessLiveness::Alive | ProcessLiveness::Unknown { .. } => serde_json::json!({
+            "status": "alive",
+            "record": raw_record,
+            "spec": raw_spec,
+        }),
+        ProcessLiveness::ProvenGone { reason } => check_exit().unwrap_or_else(|| {
+            let detail = match reason {
+                GoneReason::NoSuchProcess => format!(
+                    "Run host process {} exited without writing an exit record.",
+                    record.pid
+                ),
+                GoneReason::IdentityMismatch { recorded, observed } => format!(
+                    "Run host process {} replaced by reused PID (recorded {recorded}, observed {observed}).",
+                    record.pid
+                ),
+            };
+            serde_json::json!({
+                "status": "crashed",
+                "record": raw_record,
+                "reason": detail,
+            })
+        }),
+    }
+}
+
+/// One native scan of `<stateDir>/run-hosts/` returning all valid records + live runtimes/pids/count.
+pub fn list_private_run_hosts_json(
+    state_dir: &Path,
+    bindings: &HashMap<i64, LaunchBinding>,
+    probe: &dyn ProcessProbe,
+) -> Value {
+    let root_dir = match PrivateDir::open_root(state_dir, RUN_HOSTS_DIR) {
+        Ok(d) => d,
+        Err(_) => {
+            return serde_json::json!({
+                "records": [],
+                "liveRuntimes": [],
+                "livePids": [],
+                "liveCount": 0,
+            })
+        }
+    };
+    let ids = scan_run_host_ids(&root_dir).unwrap_or_default();
+    let mut records = Vec::new();
+    let mut live_runtimes: Vec<String> = Vec::new();
+    let mut live_pids: Vec<u32> = Vec::new();
+    for id in ids {
+        let Ok(bytes) = root_dir.read_file(&format!("run-{id}.json"), MAX_RECORD_BYTES) else {
+            continue;
+        };
+        let Ok(raw_rec) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_value::<RunHostRecord>(raw_rec.clone()) else {
+            continue;
+        };
+        if parsed.v != RUN_HOST_PROTOCOL_VERSION || parsed.run_id != id || parsed.pid <= 1 {
+            continue;
+        }
+        records.push(raw_rec);
+        let inspected = inspect_private_run_host_in_json(&root_dir, id, bindings.get(&id), probe);
+        if inspected.get("status").and_then(Value::as_str) == Some("alive") {
+            live_pids.push(parsed.pid);
+            if let Some(dist) = inspected
+                .pointer("/spec/runtimeDist")
+                .and_then(Value::as_str)
+            {
+                if !dist.is_empty() && !live_runtimes.iter().any(|d| d == dist) {
+                    live_runtimes.push(dist.to_string());
+                }
+            }
+        }
+    }
+    let live_count = live_pids.len();
+    serde_json::json!({
+        "records": records,
+        "liveRuntimes": live_runtimes,
+        "livePids": live_pids,
+        "liveCount": live_count,
+    })
+}
+
 pub fn write_run_host_stop_verified(
     state_dir: &Path,
     run_id: i64,
@@ -963,47 +1182,68 @@ fn read_runner_process_in(
     Ok(rec)
 }
 
+pub fn read_runner_process_file_in(
+    db_parent_dir: &Path,
+    filename: &str,
+) -> Result<RunnerProcessRecord, StorageError> {
+    let dir = PrivateDir::open_root(db_parent_dir, RUNNER_PROCESS_DIR)?;
+    read_runner_process_in(&dir, filename)
+}
+
+/// Shared authenticity check (HMAC + host + registration + credential) used by both
+/// `record_stands_for` and `holder_proved_gone`. Returns `Ok(&RunnerProcessRecord)` when valid.
+pub fn record_stands_for<'a>(
+    record: Option<&'a RunnerProcessRecord>,
+    holder: &RunnerHolder,
+    machine: &MachineContext,
+) -> Result<&'a RunnerProcessRecord, String> {
+    let Some(rec) = record else {
+        return Err("no readable record of its processes".to_string());
+    };
+    let Some(ref sig) = rec.signature else {
+        return Err("its process record is not authenticated".to_string());
+    };
+    if holder.credential_hash.is_empty() {
+        return Err("missing runner credential".to_string());
+    }
+    let Ok(payload) = canonical_runner_payload(rec) else {
+        return Err("failed to canonicalize record".to_string());
+    };
+    if !verify_hmac_sha256_hex(holder.credential_hash.as_bytes(), &payload, sig) {
+        return Err("its process record is not authenticated".to_string());
+    }
+    if rec.runner != holder.name
+        || rec.host != holder.host
+        || !machine.is_this_machine(&rec.host, None)
+    {
+        return Err("its record is for another worker or machine".to_string());
+    }
+    if rec.registered_at != holder.registered_at
+        || rec.credential != credential_digest(&holder.credential_hash)
+    {
+        return Err("its record is from an earlier start".to_string());
+    }
+    Ok(rec)
+}
+
 pub fn holder_proved_gone(
     record: Option<&RunnerProcessRecord>,
     holder: &RunnerHolder,
     machine: &MachineContext,
     probe: &dyn ProcessProbe,
 ) -> HolderGoneProof {
-    let not_gone = |why: &str| HolderGoneProof::NotGone {
-        why: why.to_string(),
+    let rec = match record_stands_for(record, holder, machine) {
+        Ok(r) => r,
+        Err(why) => return HolderGoneProof::NotGone { why },
     };
-    let Some(rec) = record else {
-        return not_gone("no readable record of its processes");
-    };
-    let Some(ref sig) = rec.signature else {
-        return not_gone("its process record is not authenticated");
-    };
-    if holder.credential_hash.is_empty() {
-        return not_gone("missing runner credential");
-    }
-    let Ok(payload) = canonical_runner_payload(rec) else {
-        return not_gone("failed to canonicalize record");
-    };
-    if !verify_hmac_sha256_hex(holder.credential_hash.as_bytes(), &payload, sig) {
-        return not_gone("its process record is not authenticated");
-    }
-    if rec.runner != holder.name
-        || rec.host != holder.host
-        || !machine.is_this_machine(&rec.host, None)
-    {
-        return not_gone("its record is for another worker or machine");
-    }
-    if rec.registered_at != holder.registered_at
-        || rec.credential != credential_digest(&holder.credential_hash)
-    {
-        return not_gone("its record is from an earlier start");
-    }
     if !rec
         .processes
         .iter()
         .any(|p| p.role == RunnerProcessRole::Up)
     {
-        return not_gone("its record names no `up` process");
+        return HolderGoneProof::NotGone {
+            why: "its record names no `up` process".to_string(),
+        };
     }
     let left: Vec<String> = rec
         .processes

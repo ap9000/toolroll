@@ -424,6 +424,129 @@ mod native_os {
             }
         }
     }
+
+    pub fn compat_identity(pid: u32, provider: Option<IdentityProvider>) -> Option<String> {
+        match provider {
+            None => identity(pid, Some(IdentityProvider::PsIso)),
+            other => identity(pid, other),
+        }
+    }
+
+    pub fn boot_source() -> Option<&'static str> {
+        Some("darwin-bootsessionuuid")
+    }
+
+    pub fn group_pids(pgid: u32) -> Option<Vec<u32>> {
+        if pgid == 0 || pgid > i32::MAX as u32 {
+            return None;
+        }
+        let mut cap = 64usize;
+        for _ in 0..4 {
+            let mut buf = vec![0 as libc::pid_t; cap];
+            let byte_cap = (cap * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+            // On macOS, `proc_listpgrppids` returns the NUMBER OF PIDs (not bytes), or -1 on error.
+            let num_pids = unsafe {
+                libc::proc_listpgrppids(pgid as libc::pid_t, buf.as_mut_ptr().cast(), byte_cap)
+            };
+            if num_pids < 0 {
+                return None;
+            }
+            let count = (num_pids as usize).min(cap);
+            if count < cap || cap >= 65_536 {
+                return Some(
+                    buf.into_iter()
+                        .take(count)
+                        .filter_map(|p| u32::try_from(p).ok().filter(|&v| v > 0))
+                        .collect(),
+                );
+            }
+            cap *= 4;
+        }
+        None
+    }
+
+    pub fn process_group_rss_bytes(pgid: u32) -> Option<u64> {
+        let pids = group_pids(pgid)?;
+        let mut total = 0u64;
+        let expected = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        for pid in pids {
+            let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+            let ret = unsafe {
+                libc::proc_pidinfo(
+                    pid as libc::c_int,
+                    libc::PROC_PIDTASKINFO,
+                    0,
+                    (&mut info as *mut libc::proc_taskinfo).cast(),
+                    expected,
+                )
+            };
+            if ret >= expected {
+                total = total.saturating_add(info.pti_resident_size);
+            }
+        }
+        Some(total)
+    }
+
+    pub fn os_machine_id_and_hosts() -> (Option<String>, Vec<String>) {
+        use std::process::Command;
+        let run_tool = |bin: &str, args: &[&str]| -> Option<String> {
+            let out = Command::new(bin)
+                .args(args)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin:/usr/sbin")
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8(out.stdout).ok())
+                .flatten()
+        };
+        let machine_id = run_tool("/usr/sbin/ioreg", &["-rd1", "-c", "IOPlatformExpertDevice"])
+            .and_then(|out| parse_darwin_platform_uuid(&out))
+            .map(|raw| hash_machine_id("darwin-platform-uuid", &raw));
+        let mut hosts = Vec::new();
+        const PREFS: &str = "/Library/Preferences/SystemConfiguration/preferences.plist";
+        let valid_host = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 253
+                && s.as_bytes()[0].is_ascii_alphanumeric()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        };
+        if let Some(h) = run_tool(
+            "/usr/bin/plutil",
+            &[
+                "-extract",
+                "System.System.HostName",
+                "raw",
+                "-o",
+                "-",
+                PREFS,
+            ],
+        ) {
+            let t = h.trim();
+            if valid_host(t) {
+                hosts.push(t.to_string());
+            }
+        }
+        if let Some(local) = run_tool(
+            "/usr/bin/plutil",
+            &[
+                "-extract",
+                "System.Network.HostNames.LocalHostName",
+                "raw",
+                "-o",
+                "-",
+                PREFS,
+            ],
+        ) {
+            let t = local.trim();
+            if valid_host(t) && !t.contains('.') {
+                hosts.push(format!("{t}.local"));
+            }
+        }
+        (machine_id, hosts)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -462,6 +585,70 @@ mod native_os {
             )),
         }
     }
+
+    pub fn compat_identity(pid: u32, provider: Option<IdentityProvider>) -> Option<String> {
+        identity(pid, provider)
+    }
+
+    pub fn boot_source() -> Option<&'static str> {
+        Some("linux-boot-id")
+    }
+
+    pub fn group_pids(pgid: u32) -> Option<Vec<u32>> {
+        if pgid == 0 || pgid > i32::MAX as u32 {
+            return None;
+        }
+        let entries = std::fs::read_dir("/proc").ok()?;
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&p| p > 0)
+            else {
+                continue;
+            };
+            if let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                if parse_proc_stat(&raw).is_some_and(|f| f.pgid == pgid) {
+                    out.push(pid);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    pub fn process_group_rss_bytes(pgid: u32) -> Option<u64> {
+        let pids = group_pids(pgid)?;
+        let mut kb = 0u64;
+        for pid in pids {
+            if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
+                if let Some(v) = parse_vm_rss_kb(&status) {
+                    kb = kb.saturating_add(v);
+                }
+            }
+        }
+        Some(kb.saturating_mul(1024))
+    }
+
+    pub fn os_machine_id_and_hosts() -> (Option<String>, Vec<String>) {
+        if Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists() {
+            return (None, Vec::new());
+        }
+        for path in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
+            if let Ok(raw) = std::fs::read_to_string(path) {
+                let t = raw.trim();
+                if t.len() == 32
+                    && t.bytes().all(|b| b.is_ascii_hexdigit())
+                    && !t.bytes().all(|b| b == b'0')
+                {
+                    return (Some(hash_machine_id("linux-machine-id", t)), Vec::new());
+                }
+                return (None, Vec::new());
+            }
+        }
+        (None, Vec::new())
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -475,6 +662,21 @@ mod native_os {
     }
     pub fn identity(_pid: u32, _provider: Option<IdentityProvider>) -> Option<String> {
         None
+    }
+    pub fn compat_identity(_pid: u32, _provider: Option<IdentityProvider>) -> Option<String> {
+        None
+    }
+    pub fn boot_source() -> Option<&'static str> {
+        None
+    }
+    pub fn group_pids(_pgid: u32) -> Option<Vec<u32>> {
+        None
+    }
+    pub fn process_group_rss_bytes(_pgid: u32) -> Option<u64> {
+        None
+    }
+    pub fn os_machine_id_and_hosts() -> (Option<String>, Vec<String>) {
+        (None, Vec::new())
     }
 }
 
@@ -501,6 +703,187 @@ impl ProcessProbe for NativeProcessProbe {
     }
     fn boot_id(&self) -> Option<String> {
         native_os::boot_id()
+    }
+}
+
+pub fn compat_process_identity(pid: u32, provider: Option<IdentityProvider>) -> Option<String> {
+    native_os::compat_identity(pid, provider)
+}
+
+pub fn native_boot_source() -> Option<&'static str> {
+    native_os::boot_source()
+}
+
+pub fn native_process_group_rss_bytes(pgid: u32) -> Option<u64> {
+    native_os::process_group_rss_bytes(pgid)
+}
+
+#[allow(dead_code)]
+fn parse_vm_rss_kb(status: &str) -> Option<u64> {
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let trimmed = rest.trim();
+            if let Some(num) = trimmed.strip_suffix(" kB") {
+                return num.trim().parse::<u64>().ok();
+            }
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn parse_darwin_platform_uuid(ioreg_output: &str) -> Option<String> {
+    let idx = ioreg_output.find("\"IOPlatformUUID\"")?;
+    let after_key = &ioreg_output[idx + "\"IOPlatformUUID\"".len()..];
+    let eq = after_key.find('=')?;
+    let after_eq = after_key[eq + 1..].trim_start();
+    let quoted = after_eq.strip_prefix('"')?;
+    let end = quoted.find('"')?;
+    normalize_boot_id(&quoted[..end])
+}
+
+pub fn hash_machine_id(source: &str, raw: &str) -> String {
+    let payload = format!(
+        "toolroll machine identity v1\0{source}\0{}",
+        raw.trim().to_ascii_lowercase()
+    );
+    hex_encode(&Sha256::digest(payload.as_bytes()))[..32].to_string()
+}
+
+pub fn os_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let s = std::str::from_utf8(&buf[..end]).ok()?.trim();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+pub fn machine_context_from_os(extra_hosts: Vec<String>) -> MachineContext {
+    let (machine_id, configured_hosts) = native_os::os_machine_id_and_hosts();
+    let mut hosts = Vec::new();
+    let mut push_unique = |h: String| {
+        if !h.is_empty() && !hosts.contains(&h) {
+            hosts.push(h);
+        }
+    };
+    if let Some(h) = os_hostname() {
+        push_unique(h);
+    }
+    for h in configured_hosts {
+        push_unique(h);
+    }
+    if machine_id.is_some() {
+        for h in extra_hosts {
+            push_unique(h);
+        }
+    }
+    MachineContext {
+        machine_id,
+        hosts,
+        current_pid: std::process::id(),
+    }
+}
+
+pub const REUSED_GROUP_AFTER_MS: i64 = 10 * 60_000;
+
+/// Pure evaluation of whether a recorded group's PGID is now held solely by processes born strictly
+/// after `max(observed, min(exited, finished))` once the run has been finished for >= 10 minutes.
+pub fn group_taken_since_exit_from_births(
+    observed_at: Option<&str>,
+    finished_at: Option<&str>,
+    exited_at: Option<&str>,
+    now_ms: i64,
+    member_start_secs: &[Option<u64>],
+) -> bool {
+    let (Some(obs), Some(fin), Some(exited)) = (
+        observed_at.and_then(parse_iso_timestamp_ms),
+        finished_at.and_then(parse_iso_timestamp_ms),
+        exited_at.and_then(parse_iso_timestamp_ms),
+    ) else {
+        return false;
+    };
+    if now_ms - fin < REUSED_GROUP_AFTER_MS || member_start_secs.is_empty() {
+        return false;
+    }
+    let since = obs.max(exited.min(fin));
+    member_start_secs.iter().all(|start_opt| {
+        start_opt
+            .and_then(|s| i64::try_from(s).ok()?.checked_mul(1_000))
+            .is_some_and(|born_ms| born_ms <= now_ms && born_ms > since)
+    })
+}
+
+/// Native macOS-only check (zero `/bin/ps` spawn): returns true iff the saved PID or PGID is proven
+/// to now belong to newer process(es) born after the historical witness ended.
+pub fn darwin_proven_reused(
+    pid: u32,
+    group: bool,
+    observed_at: Option<&str>,
+    finished_at: Option<&str>,
+    exited_at: Option<&str>,
+    probe: &dyn ProcessProbe,
+) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    if proven_newer_birth_at(pid, observed_at, finished_at, now_ms, probe) {
+        return true;
+    }
+    if !group {
+        return false;
+    }
+    let Some(pids) = native_os::group_pids(pid) else {
+        return false;
+    };
+    let births: Vec<Option<u64>> = pids
+        .iter()
+        .map(|&p| probe.inspect(p).and_then(|i| i.start_sec))
+        .collect();
+    group_taken_since_exit_from_births(observed_at, finished_at, exited_at, now_ms, &births)
+}
+
+pub fn process_may_be_alive_native(
+    pid: u32,
+    group: bool,
+    observed_at: Option<&str>,
+    finished_at: Option<&str>,
+    exited_at: Option<&str>,
+    probe: &dyn ProcessProbe,
+) -> bool {
+    if !group && exited_at.is_some() {
+        return false;
+    }
+    if pid == 0 || pid > i32::MAX as u32 {
+        return true;
+    }
+    if group {
+        match probe.pgid_exists(pid) {
+            ProcessExistence::Absent => {}
+            ProcessExistence::Present => {
+                return !darwin_proven_reused(
+                    pid,
+                    true,
+                    observed_at,
+                    finished_at,
+                    exited_at,
+                    probe,
+                );
+            }
+            ProcessExistence::Unknown => return true,
+        }
+    }
+    match probe.exists(pid) {
+        ProcessExistence::Absent => false,
+        ProcessExistence::Present => {
+            !darwin_proven_reused(pid, false, observed_at, finished_at, exited_at, probe)
+        }
+        ProcessExistence::Unknown => true,
     }
 }
 
@@ -1076,16 +1459,26 @@ fn proven_newer_birth(
     finished_at: Option<&str>,
     probe: &dyn ProcessProbe,
 ) -> bool {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    proven_newer_birth_at(pid, observed_at, finished_at, now_ms, probe)
+}
+
+fn proven_newer_birth_at(
+    pid: u32,
+    observed_at: Option<&str>,
+    finished_at: Option<&str>,
+    now_ms: i64,
+    probe: &dyn ProcessProbe,
+) -> bool {
     let (Some(obs), Some(fin)) = (
         observed_at.and_then(parse_iso_timestamp_ms),
         finished_at.and_then(parse_iso_timestamp_ms),
     ) else {
         return false;
     };
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
     probe
         .inspect(pid)
         .and_then(|i| i.start_sec)
@@ -1791,5 +2184,150 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn group_taken_since_exit_covers_all_boundary_cases() {
+        let obs_s = "2026-09-12T08:00:00.000Z";
+        let obs = Some(obs_s);
+        let exited = Some("2026-09-12T08:00:01.000Z");
+        let finished = Some("2026-09-12T08:11:00.000Z");
+        let t0_ms = parse_iso_timestamp_ms(obs_s).unwrap();
+        let after_1h = t0_ms + 3_600_000;
+        let sec = |iso: &str| Some((parse_iso_timestamp_ms(iso).unwrap() / 1_000) as u64);
+
+        // All born after run ended.
+        assert!(group_taken_since_exit_from_births(
+            obs,
+            finished,
+            exited,
+            after_1h,
+            &[sec("2026-09-12T08:20:00.000Z")]
+        ));
+        // Born during run, strictly after group exit.
+        assert!(group_taken_since_exit_from_births(
+            obs,
+            finished,
+            exited,
+            after_1h,
+            &[sec("2026-09-12T08:05:00.000Z")]
+        ));
+        // Multiple members, all strictly after exit.
+        assert!(group_taken_since_exit_from_births(
+            obs,
+            finished,
+            exited,
+            after_1h,
+            &[
+                sec("2026-09-12T08:20:00.000Z"),
+                sec("2026-09-12T08:30:00.000Z")
+            ]
+        ));
+        // One member older than exit -> false.
+        assert!(!group_taken_since_exit_from_births(
+            obs,
+            finished,
+            exited,
+            after_1h,
+            &[
+                sec("2026-09-12T08:20:00.000Z"),
+                sec("2026-09-12T08:00:00.000Z")
+            ]
+        ));
+        // Born in same second as exit -> false (strict >).
+        assert!(!group_taken_since_exit_from_births(
+            obs,
+            finished,
+            exited,
+            after_1h,
+            &[sec("2026-09-12T08:00:01.000Z")]
+        ));
+        // Run finished less than 10 minutes ago -> false.
+        assert!(!group_taken_since_exit_from_births(
+            obs,
+            finished,
+            exited,
+            t0_ms + 11 * 60_000 + 1_000,
+            &[sec("2026-09-12T08:12:00.000Z")]
+        ));
+        // Unreadable member start (None) -> false.
+        assert!(!group_taken_since_exit_from_births(
+            obs,
+            finished,
+            exited,
+            after_1h,
+            &[None]
+        ));
+        // Empty member slice -> false.
+        assert!(!group_taken_since_exit_from_births(
+            obs,
+            finished,
+            exited,
+            after_1h,
+            &[]
+        ));
+        // Missing exited_at -> false.
+        assert!(!group_taken_since_exit_from_births(
+            obs,
+            finished,
+            None,
+            after_1h,
+            &[sec("2026-09-12T08:20:00.000Z")]
+        ));
+        // Future clock birth -> false.
+        assert!(!group_taken_since_exit_from_births(
+            obs,
+            finished,
+            exited,
+            after_1h,
+            &[sec("2026-09-12T10:00:00.000Z")]
+        ));
+    }
+
+    #[test]
+    fn native_compat_identity_rss_and_machine_context_helpers() {
+        let me = std::process::id();
+        let compat = compat_process_identity(me, None).expect("own compat identity");
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            parse_identity_provider(&compat),
+            Some(IdentityProvider::PsIso)
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            parse_identity_provider(&compat),
+            Some(IdentityProvider::Proc)
+        );
+
+        let info = NativeProcessProbe.inspect(me).expect("own info");
+        assert!(native_os::group_pids(info.pgid)
+            .expect("group pids")
+            .contains(&me));
+        assert!(native_process_group_rss_bytes(info.pgid).is_some_and(|b| b > 0));
+
+        assert_eq!(parse_vm_rss_kb("Name:\tsh\nVmRSS:\t   150 kB\n"), Some(150));
+        assert_eq!(
+            parse_darwin_platform_uuid(
+                r#"  "IOPlatformUUID" = "4CDEA6BB-1AC8-4E7C-BFCF-646F89B8A8A7""#
+            ),
+            Some("4cdea6bb-1ac8-4e7c-bfcf-646f89b8a8a7".to_string())
+        );
+        // Hash matches src/machine-identity.ts hashMachineId exact format.
+        let h = hash_machine_id(
+            "darwin-platform-uuid",
+            "4CDEA6BB-1AC8-4E7C-BFCF-646F89B8A8A7",
+        );
+        assert_eq!(h.len(), 32);
+        assert_eq!(
+            h,
+            hash_machine_id(
+                "darwin-platform-uuid",
+                "4cdea6bb-1ac8-4e7c-bfcf-646f89b8a8a7"
+            )
+        );
+
+        let ctx = machine_context_from_os(vec!["alias.local".to_string()]);
+        assert!(!ctx.hosts.is_empty());
+        assert_eq!(ctx.current_pid, me);
     }
 }

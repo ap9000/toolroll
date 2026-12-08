@@ -21,11 +21,11 @@ use crate::liveness::{
 };
 use crate::metrics::EngineMetrics;
 use crate::runhost_watch::{
-    confirm_no_host_pointer, inspect_run_host, inspect_run_host_in, recorded_holder_proved_gone,
-    scan_run_host_ids, sha256_hex, write_run_host_stop_verified, HolderGoneProof, InspectedRunHost,
-    LaunchBinding, PrivateDir, RunHostEventLine, RunHostExitRecord, RunHostRecord, RunHostWatcher,
-    RunnerHolder, StopMode, StorageError, WatchDirty, WatchHandle, WatchReceiver, WatchTarget,
-    RUNNER_PROCESS_DIR, RUN_HOSTS_DIR,
+    confirm_no_host_pointer, inspect_run_host, inspect_run_host_in, read_bound_exit_for_run,
+    recorded_holder_proved_gone, scan_run_host_ids, sha256_hex, write_run_host_stop_verified,
+    HolderGoneProof, InspectedRunHost, LaunchBinding, PrivateDir, RunHostEventLine,
+    RunHostExitRecord, RunHostRecord, RunHostWatcher, RunnerHolder, StopMode, StorageError,
+    WatchDirty, WatchHandle, WatchReceiver, WatchTarget, RUNNER_PROCESS_DIR, RUN_HOSTS_DIR,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -736,6 +736,134 @@ impl SupervisionHandle {
 
     pub async fn handoff(&self) -> Result<Vec<i64>, String> {
         self.send_cmd(SupervisorCmd::Handoff).await
+    }
+
+    /// Record engine-owned durable launch binding in `housekeeping_cursor` (`run_launch:<run_id>`)
+    /// under P0 `BEGIN IMMEDIATE` and immediately reconcile so OS watches arm before the host gate opens.
+    pub async fn register_launch(
+        &self,
+        run_id: i64,
+        rec: DurableLaunchRecord,
+    ) -> Result<Option<TrackedRunSummary>, (u16, String)> {
+        if run_id <= 0 {
+            return Err((400, "invalid run id".to_string()));
+        }
+        match rec.phase {
+            DurableLaunchPhase::BeforeHostSpawn => {
+                if !rec.is_clean_before_spawn() {
+                    return Err((
+                        400,
+                        "before-host-spawn launch must not carry host binding fields".to_string(),
+                    ));
+                }
+            }
+            DurableLaunchPhase::HostLaunchStarted => {
+                let b = rec.require_binding().map_err(|e| (400, e))?;
+                let prefix = format!("run-{run_id}-");
+                let suffix_ok = b.host_dir_name.strip_prefix(&prefix).is_some_and(|s| {
+                    !s.is_empty()
+                        && s.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                });
+                let digest_ok = b.spec_digest.len() == 64
+                    && b.spec_digest
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+                if !suffix_ok || !digest_ok {
+                    return Err((
+                        400,
+                        "invalid hostDirName or specDigest in durable launch".to_string(),
+                    ));
+                }
+            }
+            DurableLaunchPhase::Unknown => {
+                return Err((400, "launch phase unknown cannot be registered".to_string()));
+            }
+        }
+        let rec_write = rec.clone();
+        let conflict = self
+            .ctx
+            .db
+            .write_immediate(WritePriority::P0, move |txn| {
+                let key = format!("run_launch:{run_id}");
+                if let Some(existing) = read_cursor_json::<DurableLaunchRecord>(txn, &key)? {
+                    if existing.phase == DurableLaunchPhase::HostLaunchStarted {
+                        if existing == rec_write {
+                            return Ok(false);
+                        }
+                        return Ok(true);
+                    }
+                }
+                record_durable_launch(txn, run_id, &rec_write)?;
+                Ok(false)
+            })
+            .await
+            .map_err(|e| (500, e))?;
+        if conflict {
+            return Err((
+                409,
+                format!("conflicting durable launch already recorded for run #{run_id}"),
+            ));
+        }
+        if rec.phase == DurableLaunchPhase::HostLaunchStarted {
+            let _ = self.reconcile().await;
+        }
+        Ok(self.get_run_summary(run_id))
+    }
+
+    /// Executor-only bound exit record read via pinned `PrivateDir` + `read_bound_exit_for_run`.
+    pub async fn read_run_exit(
+        &self,
+        run_id: i64,
+    ) -> Result<Option<RunHostExitRecord>, (u16, String)> {
+        let binding = self
+            .ctx
+            .load_launch_binding(run_id)
+            .await
+            .map_err(|e| (409, e))?;
+        let state_dir = self.ctx.config.state_dir.clone();
+        tokio::task::spawn_blocking(move || read_bound_exit_for_run(&state_dir, run_id, &binding))
+            .await
+            .map_err(|e| (500, format!("read exit join: {e}")))?
+            .map_err(|e| (409, e.to_string()))
+    }
+
+    /// Executor-only replay of committed `run_host.event` payloads for `run_id` with host `seq > after_seq`.
+    pub async fn read_run_events(&self, run_id: i64, after_seq: u64) -> Result<Vec<Value>, String> {
+        self.ctx
+            .db
+            .read(Duration::from_secs(5), false, move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT seq, payload_json FROM engine_event
+                         WHERE run_id = ?1 AND kind = 'run_host.event'
+                         ORDER BY seq ASC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([run_id], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| e.to_string())?;
+                let mut out = Vec::new();
+                for row in rows {
+                    let (eng_seq, raw) = row.map_err(|e| e.to_string())?;
+                    let Ok(mut payload) = serde_json::from_str::<Value>(&raw) else {
+                        continue;
+                    };
+                    let host_seq = payload.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                    if host_seq <= after_seq {
+                        continue;
+                    }
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.entry("engineEventSeq")
+                            .or_insert_with(|| json!(eng_seq));
+                    }
+                    out.push(payload);
+                }
+                Ok(out)
+            })
+            .await
     }
 
     pub async fn request_stop(
@@ -1945,6 +2073,31 @@ struct StopRunReq {
     mode: Option<StopMode>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegisterLaunchReq {
+    phase: DurableLaunchPhase,
+    #[serde(default)]
+    host_dir_name: Option<String>,
+    #[serde(default)]
+    spec_digest: Option<String>,
+    #[serde(default)]
+    pid: Option<u32>,
+    #[serde(default)]
+    started: Option<String>,
+}
+
+fn parse_query_u64(query: Option<&str>, key: &str) -> u64 {
+    query
+        .and_then(|q| {
+            q.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                (k == key).then(|| v.parse::<u64>().ok()).flatten()
+            })
+        })
+        .unwrap_or(0)
+}
+
 fn ok_json<T: Serialize>(val: &T) -> (u16, Value) {
     (200, serde_json::to_value(val).unwrap_or_else(|_| json!({})))
 }
@@ -1956,8 +2109,18 @@ pub async fn handle_supervision_route(
     body: Value,
     handle: &SupervisionHandle,
 ) -> Option<(u16, Value)> {
-    match (method, path) {
+    let (clean_path, query) = match path.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path, None),
+    };
+    match (method, clean_path) {
         ("GET", "/v1/supervise/runs") => Some((200, json!({ "runs": handle.list_runs() }))),
+        ("POST", "/v1/supervise/reconcile") if role == Role::Executor => {
+            Some(match handle.reconcile().await {
+                Ok(runs) => (200, json!({ "runs": runs })),
+                Err(e) => (500, json!({ "error": e })),
+            })
+        }
         ("POST", "/v1/supervise/handoff") if role == Role::Executor => {
             Some(match handle.handoff().await {
                 Ok(h) => (200, json!({ "handedOff": h })),
@@ -1983,7 +2146,7 @@ pub async fn handle_supervision_route(
             }
         }
         _ => {
-            let rest = path.strip_prefix("/v1/supervise/runs/")?;
+            let rest = clean_path.strip_prefix("/v1/supervise/runs/")?;
             if method == "GET" && !rest.contains('/') {
                 let Some(run_id) = rest.parse::<i64>().ok().filter(|&id| id > 0) else {
                     return Some((400, json!({ "error": "invalid run id" })));
@@ -1993,7 +2156,61 @@ pub async fn handle_supervision_route(
                     |s| ok_json(&s),
                 ));
             }
+            if method == "GET" && role == Role::Executor {
+                if let Some(id_str) = rest.strip_suffix("/exit") {
+                    let Some(run_id) = id_str.parse::<i64>().ok().filter(|&id| id > 0) else {
+                        return Some((400, json!({ "error": "invalid run id" })));
+                    };
+                    return Some(match handle.read_run_exit(run_id).await {
+                        Ok(Some(exit)) => ok_json(&exit),
+                        Ok(None) => (404, json!({ "error": "exit record not present" })),
+                        Err((st, msg)) => (st, json!({ "error": msg })),
+                    });
+                }
+                if let Some(id_str) = rest.strip_suffix("/events") {
+                    let Some(run_id) = id_str.parse::<i64>().ok().filter(|&id| id > 0) else {
+                        return Some((400, json!({ "error": "invalid run id" })));
+                    };
+                    let after_seq = parse_query_u64(query, "afterSeq");
+                    return Some(match handle.read_run_events(run_id, after_seq).await {
+                        Ok(events) => (
+                            200,
+                            json!({
+                                "runId": run_id,
+                                "summary": handle.get_run_summary(run_id),
+                                "events": events,
+                            }),
+                        ),
+                        Err(e) => (500, json!({ "error": e })),
+                    });
+                }
+            }
             if method == "POST" && role == Role::Executor {
+                if let Some(id_str) = rest.strip_suffix("/launch") {
+                    let Some(run_id) = id_str.parse::<i64>().ok().filter(|&id| id > 0) else {
+                        return Some((400, json!({ "error": "invalid run id" })));
+                    };
+                    let req: RegisterLaunchReq = match serde_json::from_value(body) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return Some((400, json!({ "error": format!("invalid input: {e}") })))
+                        }
+                    };
+                    let rec = DurableLaunchRecord {
+                        phase: req.phase,
+                        host_dir_name: req.host_dir_name,
+                        spec_digest: req.spec_digest,
+                        pid: req.pid,
+                        started: req.started,
+                    };
+                    return Some(match handle.register_launch(run_id, rec).await {
+                        Ok(summary) => (
+                            200,
+                            json!({ "ok": true, "runId": run_id, "summary": summary }),
+                        ),
+                        Err((st, msg)) => (st, json!({ "error": msg })),
+                    });
+                }
                 let id_str = rest.strip_suffix("/stop")?;
                 let Some(run_id) = id_str.parse::<i64>().ok().filter(|&id| id > 0) else {
                     return Some((400, json!({ "error": "invalid run id" })));
@@ -3518,6 +3735,225 @@ mod tests {
         assert!(gate.should_emit(Some(1), "err-a", t0 + w, w));
         // Independent per host.
         assert!(gate.should_emit(Some(2), "err-a", t0 + Duration::from_secs(1), w));
+
+        handle.shutdown();
+        let _ = task.await;
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn register_launch_events_and_exit_routes_enforce_role_isolation_and_conflict_refusal() {
+        let state_dir = scratch_state_dir("wire-routes");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1700000800:123");
+        probe.set_alive(9401, IdentityProvider::DarwinLibproc, &started);
+
+        let (host_path, host_name, digest) = setup_host_fixture(&state_dir, 901, 9401, &started, 1);
+
+        let mut cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg.safety_liveness_interval = Duration::from_secs(60);
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics.clone(), probe.clone()).unwrap();
+
+        // Console is refused on /launch, /reconcile, /events, /exit (returns None -> 403 in IPC).
+        assert!(handle_supervision_route(
+            Role::Console,
+            "POST",
+            "/v1/supervise/runs/901/launch",
+            json!({ "phase": "before-host-spawn" }),
+            &handle,
+        )
+        .await
+        .is_none());
+        assert!(handle_supervision_route(
+            Role::Console,
+            "POST",
+            "/v1/supervise/reconcile",
+            Value::Null,
+            &handle,
+        )
+        .await
+        .is_none());
+        assert!(handle_supervision_route(
+            Role::Console,
+            "GET",
+            "/v1/supervise/runs/901/events?afterSeq=0",
+            Value::Null,
+            &handle,
+        )
+        .await
+        .is_none());
+        assert!(handle_supervision_route(
+            Role::Console,
+            "GET",
+            "/v1/supervise/runs/901/exit",
+            Value::Null,
+            &handle,
+        )
+        .await
+        .is_none());
+
+        // Executor registers BeforeHostSpawn, then upgrades to HostLaunchStarted.
+        let (st, _) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/runs/901/launch",
+            json!({ "phase": "before-host-spawn" }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st, 200);
+
+        // Invalid hostDirName or digest is refused with 400.
+        let (st, _) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/runs/901/launch",
+            json!({
+                "phase": "host-launch-started",
+                "hostDirName": "run-999-wrong",
+                "specDigest": digest,
+                "pid": 9401,
+                "started": started,
+            }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st, 400);
+
+        let (st, body) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/runs/901/launch",
+            json!({
+                "phase": "host-launch-started",
+                "hostDirName": host_name,
+                "specDigest": digest,
+                "pid": 9401,
+                "started": started,
+            }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(body["summary"]["status"], "alive");
+
+        // Conflicting rebind on existing HostLaunchStarted is refused with 409.
+        let (st, _) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/runs/901/launch",
+            json!({
+                "phase": "host-launch-started",
+                "hostDirName": host_name,
+                "specDigest": digest,
+                "pid": 9402,
+                "started": started,
+            }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st, 409);
+
+        // Write 2 host events + exit.json with raw stdout/stderr and reconcile.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(host_path.join("events.jsonl"))
+                .unwrap();
+            std::fs::set_permissions(
+                host_path.join("events.jsonl"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({"v":1,"seq":1,"at":"2026-12-07T00:00:01.000Z","kind":"session","sessionId":"s-wire"})
+            )
+            .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({"v":1,"seq":2,"at":"2026-12-07T00:00:02.000Z","kind":"stdout","data":"secret-line"})
+            )
+            .unwrap();
+        }
+        let exit_rec = json!({
+            "v": 1, "runId": 901, "hostPid": 9401, "hostStarted": started,
+            "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false,
+            "stdout": "FULL-RAW-STDOUT-901", "stderr": "RAW-STDERR-901",
+            "sessionId": "s-wire", "lastSeq": 2, "egressCounts": null,
+            "finishedAt": "2026-12-07T00:00:03.000Z", "error": null,
+        });
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        root.open_subdir(&host_name)
+            .unwrap()
+            .write_atomic("exit.json", &serde_json::to_vec(&exit_rec).unwrap())
+            .unwrap();
+
+        let (st, _) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/reconcile",
+            Value::Null,
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st, 200);
+
+        // Executor /events?afterSeq=1 returns only seq 2.
+        let (st, ev_body) = handle_supervision_route(
+            Role::Executor,
+            "GET",
+            "/v1/supervise/runs/901/events?afterSeq=1",
+            Value::Null,
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st, 200);
+        let evs = ev_body["events"].as_array().unwrap();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0]["seq"], 2);
+
+        // Executor /exit returns full verified RunHostExitRecord with stdout/stderr.
+        let (st, ex_body) = handle_supervision_route(
+            Role::Executor,
+            "GET",
+            "/v1/supervise/runs/901/exit",
+            Value::Null,
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(ex_body["stdout"], "FULL-RAW-STDOUT-901");
+        assert_eq!(ex_body["stderr"], "RAW-STDERR-901");
+
+        // Console GET /v1/supervise/runs/901 still returns summary only (no stdout/stderr).
+        let (st, c_body) = handle_supervision_route(
+            Role::Console,
+            "GET",
+            "/v1/supervise/runs/901",
+            Value::Null,
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(c_body["status"], "exited");
+        assert!(!c_body.to_string().contains("FULL-RAW-STDOUT-901"));
 
         handle.shutdown();
         let _ = task.await;
