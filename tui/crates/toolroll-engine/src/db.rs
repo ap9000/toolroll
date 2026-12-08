@@ -230,7 +230,9 @@ mod crossbeam_like {
 
         pub fn push(&self, job: ReadJob) -> Result<(), String> {
             let (lock, cv) = &*self.inner;
-            let mut g = lock.lock().map_err(|_| "reader queue poisoned".to_string())?;
+            let mut g = lock
+                .lock()
+                .map_err(|_| "reader queue poisoned".to_string())?;
             if g.closed {
                 return Err("reader pool closed".to_string());
             }
@@ -501,15 +503,17 @@ impl EngineDb {
 
         let cp_sig_hook = checkpoint_signal.clone();
         writer_conn
-            .wal_hook(Some(move |_wal: &mut rusqlite::hooks::Wal, pages: std::ffi::c_int| {
-                if pages >= WAL_HOOK_FRAME_TRIGGER {
-                    if let Ok(mut g) = cp_sig_hook.0.lock() {
-                        g.needed = true;
-                        cp_sig_hook.1.notify_one();
+            .wal_hook(Some(
+                move |_wal: &mut rusqlite::hooks::Wal, pages: std::ffi::c_int| {
+                    if pages >= WAL_HOOK_FRAME_TRIGGER {
+                        if let Ok(mut g) = cp_sig_hook.0.lock() {
+                            g.needed = true;
+                            cp_sig_hook.1.notify_one();
+                        }
                     }
-                }
-                Ok(())
-            }))
+                    Ok(())
+                },
+            ))
             .map_err(|e| format!("install wal_hook: {e}"))?;
 
         let writer_queue = Arc::new((
@@ -622,7 +626,8 @@ impl EngineDb {
                                 log.max(0) as u64,
                                 checkpointed.max(0) as u64,
                             );
-                            if has_gap && (wal_bytes >= wal_pressure_threshold_bytes || force_restart)
+                            if has_gap
+                                && (wal_bytes >= wal_pressure_threshold_bytes || force_restart)
                             {
                                 consecutive_gaps += 1;
                                 cp_metrics.inc_wal_checkpoint_pinned();
@@ -639,7 +644,8 @@ impl EngineDb {
                                     });
                                     cp_metrics.inc_wal_checkpoint_pressure_sent();
                                     // Wait briefly (fact-based check bounded at 1500 ms) for Rust readers to drain.
-                                    let drain_deadline = Instant::now() + Duration::from_millis(1500);
+                                    let drain_deadline =
+                                        Instant::now() + Duration::from_millis(1500);
                                     while cp_readers.active_count() > 0
                                         && Instant::now() < drain_deadline
                                     {
@@ -745,7 +751,9 @@ impl EngineDb {
 
         {
             let (lock, cv) = &*self.writer_queue;
-            let mut g = lock.lock().map_err(|_| "writer queue poisoned".to_string())?;
+            let mut g = lock
+                .lock()
+                .map_err(|_| "writer queue poisoned".to_string())?;
             if g.closed {
                 return Err("writer actor shut down".to_string());
             }
@@ -828,10 +836,8 @@ mod tests {
     use std::sync::Barrier;
 
     fn temp_db(tag: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "toolroll-engine-db-{tag}-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("toolroll-engine-db-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let db = dir.join("orders.db");
         (dir, db)
@@ -840,7 +846,10 @@ mod tests {
     #[test]
     fn sqlite_floor_is_patched_and_fts5_enabled() {
         let ver = verify_sqlite_floor().expect("bundled sqlite must satisfy >= 3.54.0 + FTS5");
-        assert!(rusqlite::version_number() >= MIN_SQLITE_VERSION_NUMBER, "got {ver}");
+        assert!(
+            rusqlite::version_number() >= MIN_SQLITE_VERSION_NUMBER,
+            "got {ver}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -849,8 +858,10 @@ mod tests {
         let metrics = Arc::new(EngineMetrics::new());
         let db = EngineDb::open(&db_path, 2, metrics, false).expect("open");
         db.write_immediate(WritePriority::P0, |tx| {
-            tx.execute_batch("CREATE TABLE log (seq INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL);")
-                .map_err(|e| e.to_string())
+            tx.execute_batch(
+                "CREATE TABLE log (seq INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL);",
+            )
+            .map_err(|e| e.to_string())
         })
         .await
         .expect("init table");
@@ -932,7 +943,8 @@ mod tests {
                 let rows = stmt
                     .query_map([], |r| r.get::<_, String>(0))
                     .map_err(|e| e.to_string())?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())
             })
             .await
             .expect("read");
@@ -973,7 +985,8 @@ mod tests {
         let (dir, db_path) = temp_db("wal-gap");
         let metrics = Arc::new(EngineMetrics::new());
         // Tiny threshold (1 byte) so we deterministically exercise the pressure escalation path.
-        let db = EngineDb::open_with_threshold(&db_path, 2, metrics.clone(), true, 1).expect("open");
+        let db =
+            EngineDb::open_with_threshold(&db_path, 2, metrics.clone(), true, 1).expect("open");
         let mut pressure_rx = db.subscribe_checkpoint_pressure();
 
         db.write_immediate(WritePriority::P1, |tx| {
@@ -990,7 +1003,9 @@ mod tests {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .expect("ext reader");
-        external_reader.execute_batch("BEGIN DEFERRED;").expect("begin");
+        external_reader
+            .execute_batch("BEGIN DEFERRED;")
+            .expect("begin");
         let _: i64 = external_reader
             .query_row("SELECT COUNT(*) FROM blob", [], |r| r.get(0))
             .expect("snapshot read");
@@ -999,8 +1014,11 @@ mod tests {
         db.write_immediate(WritePriority::P1, |tx| {
             let payload = vec![0x42u8; 8192];
             for i in 0..8 {
-                tx.execute("INSERT INTO blob(id, body) VALUES (?1, ?2)", rusqlite::params![i, &payload])
-                    .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO blob(id, body) VALUES (?1, ?2)",
+                    rusqlite::params![i, &payload],
+                )
+                .map_err(|e| e.to_string())?;
             }
             Ok(())
         })

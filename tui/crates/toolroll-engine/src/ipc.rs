@@ -6,7 +6,7 @@
 //!   `SO_PEERCRED` (Linux) UID verification serving minimal HTTP/1.1 (`GET /v1/health`, `GET /v1/metrics`).
 //! - 50 ms Tokio runtime lag monitor emitting `engine runtime blocked for Xs (<stage>)` when lag > 250 ms.
 
-use crate::db::{EngineDb, verify_sqlite_floor};
+use crate::db::{verify_sqlite_floor, EngineDb};
 use crate::guard::constant_time_eq;
 use crate::metrics::EngineMetrics;
 use serde::{Deserialize, Serialize};
@@ -97,7 +97,8 @@ pub type RoleRouter = Arc<
             String,
             String,
             Value,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<(u16, Value)>> + Send>>
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<(u16, Value)>> + Send>>
         + Send
         + Sync,
 >;
@@ -247,7 +248,9 @@ async fn handle_cli_http(mut stream: UnixStream, state: Arc<EngineState>) {
                     break;
                 }
                 if received.len() > MAX_HTTP_REQ_BYTES {
-                    let _ = write_http_json(&mut stream, 413, &json!({"error":"request too large"})).await;
+                    let _ =
+                        write_http_json(&mut stream, 413, &json!({"error":"request too large"}))
+                            .await;
                     return;
                 }
             }
@@ -271,7 +274,11 @@ async fn handle_cli_http(mut stream: UnixStream, state: Arc<EngineState>) {
     let _ = write_http_json(&mut stream, status, &body).await;
 }
 
-async fn write_http_json(stream: &mut UnixStream, status: u16, body: &Value) -> std::io::Result<()> {
+async fn write_http_json(
+    stream: &mut UnixStream,
+    status: u16,
+    body: &Value,
+) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -343,7 +350,9 @@ pub async fn serve_role_stream(
     let extra_out = out_tx.clone();
     let mut extra_shutdown = shutdown.clone();
     let extra_fwd = tokio::spawn(async move {
-        let Some(ref mut rx) = extra_events else { return };
+        let Some(ref mut rx) = extra_events else {
+            return;
+        };
         loop {
             tokio::select! {
                 _ = extra_shutdown.changed() => {
@@ -439,7 +448,8 @@ pub async fn serve_role_stream(
                 let st = state.clone();
                 let rtr = router.clone();
                 tokio::spawn(async move {
-                    let (status, body) = dispatch_role_request(role, req.method, req.path, req.body, st, rtr).await;
+                    let (status, body) =
+                        dispatch_role_request(role, req.method, req.path, req.body, st, rtr).await;
                     if let Ok(text) = serde_json::to_string(&RoleResponse {
                         id: req.id,
                         status,
@@ -549,10 +559,8 @@ mod tests {
 
     #[tokio::test]
     async fn role_socketpair_enforces_token_and_role_isolation() {
-        let dir = std::env::temp_dir().join(format!(
-            "toolroll-engine-ipc-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("toolroll-engine-ipc-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let db_path = dir.join("orders.db");
         let metrics = Arc::new(EngineMetrics::new());
@@ -587,18 +595,24 @@ mod tests {
         let mut lines = BufReader::new(r).lines();
 
         // 1. Bad token -> 401
-        w.write_all(b"{\"id\":1,\"token\":\"1:wrong\",\"method\":\"GET\",\"path\":\"/v1/health\"}\n")
-            .await
-            .expect("write");
-        let resp1: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        w.write_all(
+            b"{\"id\":1,\"token\":\"1:wrong\",\"method\":\"GET\",\"path\":\"/v1/health\"}\n",
+        )
+        .await
+        .expect("write");
+        let resp1: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(resp1["id"], 1);
         assert_eq!(resp1["status"], 401);
 
         // 2. Valid token on /v1/health -> 200 with role=console
-        w.write_all(b"{\"id\":2,\"token\":\"1:deadbeef\",\"method\":\"GET\",\"path\":\"/v1/health\"}\n")
-            .await
-            .expect("write");
-        let resp2: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        w.write_all(
+            b"{\"id\":2,\"token\":\"1:deadbeef\",\"method\":\"GET\",\"path\":\"/v1/health\"}\n",
+        )
+        .await
+        .expect("write");
+        let resp2: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(resp2["id"], 2);
         assert_eq!(resp2["status"], 200);
         assert_eq!(resp2["body"]["role"], "console");
@@ -607,7 +621,8 @@ mod tests {
         w.write_all(b"{\"id\":3,\"token\":\"1:deadbeef\",\"method\":\"POST\",\"path\":\"/v1/executor/ping\"}\n")
             .await
             .expect("write");
-        let resp3: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let resp3: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(resp3["id"], 3);
         assert_eq!(resp3["status"], 403);
 
@@ -632,8 +647,10 @@ mod tests {
         let state = make_engine_state(db.clone(), metrics, 205).expect("state");
 
         let listener = bind_cli_socket(&sock_path).expect("bind");
-        let dir_mode = (std::fs::metadata(&ipc_dir).unwrap().permissions().mode() & 0o777) as libc::mode_t;
-        let sock_mode = (std::fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777) as libc::mode_t;
+        let dir_mode =
+            (std::fs::metadata(&ipc_dir).unwrap().permissions().mode() & 0o777) as libc::mode_t;
+        let sock_mode =
+            (std::fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777) as libc::mode_t;
         assert_eq!(dir_mode, 0o700 as libc::mode_t);
         assert_eq!(sock_mode, 0o600 as libc::mode_t);
 

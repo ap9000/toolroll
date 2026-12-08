@@ -208,8 +208,7 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
     // Wait for SIGTERM/SIGINT, or in ephemeral mode also exit when the attached executor channel closes.
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-    let mut sigint =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
 
     tokio::select! {
         _ = async {

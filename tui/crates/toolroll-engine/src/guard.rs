@@ -95,7 +95,8 @@ pub fn protected_now() -> bool {
         rlim_max: 1,
     };
     // SAFETY: getrlimit writes into `now`.
-    let core_off = unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut now) } == 0 && now.rlim_cur == 0;
+    let core_off =
+        unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut now) } == 0 && now.rlim_cur == 0;
     let handlers = CRASH_SIGNALS.iter().all(|&signal| {
         // SAFETY: querying current sigaction only.
         unsafe {
@@ -181,16 +182,25 @@ impl std::fmt::Debug for BootstrapConfig {
             .field("state_dir", &self.state_dir)
             .field("cli_socket_path", &self.cli_socket_path)
             .field("console_fd", &self.console_fd)
-            .field("console_token", &self.console_token.as_ref().map(|_| "<held>"))
+            .field(
+                "console_token",
+                &self.console_token.as_ref().map(|_| "<held>"),
+            )
             .field("executor_fd", &self.executor_fd)
-            .field("executor_token", &self.executor_token.as_ref().map(|_| "<held>"))
+            .field(
+                "executor_token",
+                &self.executor_token.as_ref().map(|_| "<held>"),
+            )
             .field("ephemeral", &self.ephemeral)
             .finish()
     }
 }
 
 /// Emit `READY_LINE` on `ready_fd` (FD 4) and read the JSON bootstrap payload from `config_fd` (FD 3).
-pub fn read_bootstrap_from_fds(config_fd: RawFd, ready_fd: RawFd) -> Result<BootstrapConfig, String> {
+pub fn read_bootstrap_from_fds(
+    config_fd: RawFd,
+    ready_fd: RawFd,
+) -> Result<BootstrapConfig, String> {
     mark_cloexec(&[config_fd, ready_fd]);
     {
         // SAFETY: `ready_fd` is owned by this process via the parent's spawn handshake.
@@ -200,7 +210,7 @@ pub fn read_bootstrap_from_fds(config_fd: RawFd, ready_fd: RawFd) -> Result<Boot
             .and_then(|_| ready_file.flush())
             .map_err(|e| format!("failed to write ready line on fd {ready_fd}: {e}"))?;
     }
-    let mut raw = Vec::new();
+    let mut raw = Zeroizing::new(Vec::new());
     {
         // SAFETY: `config_fd` is owned by this process via the parent's spawn handshake.
         let config_file = unsafe { std::fs::File::from_raw_fd(config_fd) };
@@ -212,12 +222,9 @@ pub fn read_bootstrap_from_fds(config_fd: RawFd, ready_fd: RawFd) -> Result<Boot
     if raw.len() > MAX_BOOTSTRAP_BYTES {
         return Err("bootstrap config exceeded maximum size".to_string());
     }
-    let config: BootstrapConfig = serde_json::from_slice(&raw)
-        .map_err(|e| format!("invalid bootstrap JSON: {e}"))?;
-    // Zeroize raw buffer before dropping.
-    for b in &mut raw {
-        *b = 0;
-    }
+    let config: BootstrapConfig =
+        serde_json::from_slice(&raw).map_err(|e| format!("invalid bootstrap JSON: {e}"))?;
+    drop(raw);
     let mut keep = Vec::new();
     if let Some(fd) = config.console_fd {
         keep.push(fd);

@@ -43,7 +43,7 @@ for (const name of await readdir(resolve(root, "dist"), { recursive: true })) {
 {
   const { transform } = await import("esbuild");
   const dist = resolve(root, "dist");
-  const modules = (await readdir(dist, { recursive: true })).filter(name => name.endsWith(".js") && !/^(browser|tui)[\\/]/.test(name) && name !== "ssr-workspace.js");
+  const modules = (await readdir(dist, { recursive: true })).filter(name => name.endsWith(".js") && !/^(browser|tui|engine)[\\/]/.test(name) && name !== "ssr-workspace.js");
   await Promise.all(modules.map(async name => {
     const file = resolve(dist, name);
     const { code } = await transform(await readFile(file, "utf8"), { loader: "js", minifyWhitespace: true, minifySyntax: true, charset: "utf8", target: "esnext", sourcefile: name });

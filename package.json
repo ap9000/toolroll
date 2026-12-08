@@ -6,7 +6,7 @@
     "doc": "docs"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/browser-build.mjs && node scripts/postbuild.mjs",
+    "build": "tsc -p tsconfig.build.json && node scripts/browser-build.mjs && node scripts/postbuild.mjs && node scripts/engine-build.mjs --ensure --profile ci",
     "test": "vitest run --exclude '**/*.slow.test.ts'",
     "test:slow": "vitest run .slow.test",
     "measure:send-backs": "node scripts/send-back-measures.mjs",

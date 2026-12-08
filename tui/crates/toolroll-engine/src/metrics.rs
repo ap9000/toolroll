@@ -112,7 +112,8 @@ impl EngineMetrics {
             g.record(ms);
         }
         if ms > 250 {
-            self.runtime_blocks_over_250ms.fetch_add(1, Ordering::Relaxed);
+            self.runtime_blocks_over_250ms
+                .fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -147,7 +148,8 @@ impl EngineMetrics {
         }
         self.wal_size_bytes.store(size_bytes, Ordering::Relaxed);
         self.wal_frames_log.store(log, Ordering::Relaxed);
-        self.wal_frames_checkpointed.store(checkpointed, Ordering::Relaxed);
+        self.wal_frames_checkpointed
+            .store(checkpointed, Ordering::Relaxed);
         self.wal_frames_uncheckpointed
             .store(log.saturating_sub(checkpointed), Ordering::Relaxed);
     }
@@ -157,7 +159,8 @@ impl EngineMetrics {
     }
 
     pub fn inc_wal_checkpoint_pinned(&self) {
-        self.wal_checkpoint_pinned_total.fetch_add(1, Ordering::Relaxed);
+        self.wal_checkpoint_pinned_total
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn inc_wal_checkpoint_pressure_sent(&self) {
@@ -166,11 +169,13 @@ impl EngineMetrics {
     }
 
     pub fn inc_wal_restart_checkpoint(&self) {
-        self.wal_restart_checkpoints_total.fetch_add(1, Ordering::Relaxed);
+        self.wal_restart_checkpoints_total
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn set_oldest_eligible_task_age_ms(&self, ms: u64) {
-        self.oldest_eligible_task_age_ms.store(ms, Ordering::Relaxed);
+        self.oldest_eligible_task_age_ms
+            .store(ms, Ordering::Relaxed);
     }
 
     pub fn record_dispatch_pop_us(&self, us: u64) {
