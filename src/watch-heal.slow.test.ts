@@ -106,31 +106,25 @@ describe("self-healing: the watch survives a busy storm", () => {
     const digest = envelope(await cli(["task", "approve", id, "--json"])).scope.digest as string;
     await cli(["task", "approve", id, "--yes", "--digest", digest, ...termsArgs(db, id), "--as", "alex", "--token", approverToken]);
   };
-  const watch = (runnerToken: string, stop: () => boolean, extra: Partial<Parameters<typeof runOperate>[3]> = {}) => runOperate("watch", [
+  const watch = (runnerToken: string, stop: () => boolean) => runOperate("watch", [
     "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
     "--for", "120000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000",
-  ], line => lines.push(line), { databaseFile: db, agentRunner: agent, shouldStop: stop, watchHeartbeatMs: 200, ...extra });
+  ], line => lines.push(line), { databaseFile: db, agentRunner: agent, shouldStop: stop, watchHeartbeatMs: 200 });
 
   test("a busy storm starves renewal past the lease: the builder keeps its project and the next task runs, no person act", async () => {
     const { runnerToken, approverToken } = await setup();
     const observer = openStore(db);
     let stopNow = false;
-    let exited = false;
-    let storm: ReturnType<typeof lockHolder> | null = null;
-    const running = watch(runnerToken, () => stopNow || observer.getTask("t-1")?.state === "done").finally(() => { exited = true; });
+    const running = watch(runnerToken, () => stopNow || observer.getTask("t-1")?.state === "done");
     try {
-      await until(() => exited || observer.liveWatchLeaseOf("builder-1", new Date()) !== null);
-      expect(exited, lines.join("\n")).toBe(false);
+      await until(() => observer.liveWatchLeaseOf("builder-1", new Date()) !== null);
       // The storm: another process holds the write lock, and in the gap the lease runs out (90 s ago), as a renewal
       // starved for longer than the lease would leave it.
-      storm = lockHolder(db, "UPDATE watch_lease SET expires_at = ? WHERE runner = ?", [new Date(Date.now() - 90_000).toISOString(), "builder-1"]);
+      const storm = lockHolder(db, "UPDATE watch_lease SET expires_at = ? WHERE runner = ?", [new Date(Date.now() - 90_000).toISOString(), "builder-1"]);
       await storm.locked;
-      await until(() => exited || lines.some(line => line.includes("can't prove it still holds the project")));
-      expect(exited, lines.join("\n")).toBe(false);
+      await until(() => lines.some(line => line.includes("can't prove it still holds the project")));
       await storm.release();
-      storm = null;
-      await until(() => exited || lines.some(line => /renewal late by \d+s/.test(line)));
-      expect(exited, lines.join("\n")).toBe(false);
+      await until(() => lines.some(line => /renewal late by \d+s/.test(line)));
       expect(observer.liveWatchLeaseOf("builder-1", new Date())).toMatchObject({ repo });
       // No person act beyond the ordinary approval of new work: the same watch builds it.
       await approve("t-1", approverToken);
@@ -139,7 +133,6 @@ describe("self-healing: the watch survives a busy storm", () => {
       expect(observer.getTask("t-1")?.state).toBe("done");
       expect(lines.join("\n")).not.toMatch(/stopping without admitting more work/);
     } finally {
-      await storm?.release().catch(() => {});
       stopNow = true;
       await running.catch(() => EXIT.failed);
       observer.close();
@@ -150,67 +143,18 @@ describe("self-healing: the watch survives a busy storm", () => {
     const { runnerToken } = await setup();
     const observer = openStore(db);
     let stopNow = false;
-    let storm: ReturnType<typeof lockHolder> | null = null;
     const running = watch(runnerToken, () => stopNow);
     try {
       await until(() => observer.liveWatchLeaseOf("builder-1", new Date()) !== null);
       const winnerUntil = new Date(Date.now() + 60_000).toISOString();
-      storm = lockHolder(db, "UPDATE watch_lease SET owner = 'the-winner', generation = generation + 1, expires_at = ? WHERE runner = ?", [winnerUntil, "builder-1"]);
+      const storm = lockHolder(db, "UPDATE watch_lease SET owner = 'the-winner', generation = generation + 1, expires_at = ? WHERE runner = ?", [winnerUntil, "builder-1"]);
       await storm.locked;
       await storm.release();
-      storm = null;
       const code = await running;
       expect(code).not.toBe(EXIT.ok);
       expect(lines.join("\n")).toMatch(/another watch took this project over — stopping without admitting more work/);
       expect(watchLeaseRow(observer, "builder-1", repo)).toMatchObject({ owner: "the-winner", expiresAt: winnerUntil });
     } finally {
-      await storm?.release().catch(() => {});
-      stopNow = true;
-      await running.catch(() => EXIT.failed);
-      observer.close();
-    }
-  });
-
-  test("a busy storm hits mid-tick (after writerFree, during git): the watch keeps running and proves custody", async () => {
-    const { runnerToken, approverToken } = await setup();
-    const observer = openStore(db);
-    let stopNow = false;
-    let exited = false;
-    let storm: ReturnType<typeof lockHolder> | null = null;
-    let enteredSymbolicRef!: () => void;
-    let releaseSymbolicRef!: () => void;
-    const atSymbolicRef = new Promise<void>(resolve => { enteredSymbolicRef = resolve; });
-    const allowSymbolicRef = new Promise<void>(resolve => { releaseSymbolicRef = resolve; });
-    let pausedOnce = false;
-    const gitRunner: Runner = async (file, args, options) => {
-      if (!pausedOnce && args[0] === "symbolic-ref") {
-        pausedOnce = true;
-        enteredSymbolicRef();
-        await allowSymbolicRef;
-      }
-      return exec(file, args, options);
-    };
-    const running = watch(runnerToken, () => stopNow || observer.getTask("t-mid")?.state === "done", { gitRunner }).finally(() => { exited = true; });
-    try {
-      // Fact: tickCommand has passed writerFree and yielded at git symbolic-ref before its SQLite writes.
-      await atSymbolicRef;
-      storm = lockHolder(db, "UPDATE watch_lease SET expires_at = ? WHERE runner = ?", [new Date(Date.now() - 90_000).toISOString(), "builder-1"]);
-      await storm.locked;
-      releaseSymbolicRef();
-      await until(() => exited || lines.some(line => line.includes("can't prove it still holds the project")));
-      expect(exited, lines.join("\n")).toBe(false);
-      await storm.release();
-      storm = null;
-      await until(() => exited || lines.some(line => /renewal late by \d+s/.test(line)));
-      expect(exited, lines.join("\n")).toBe(false);
-      await approve("t-mid", approverToken);
-      const code = await running;
-      expect(code, lines.join("\n")).toBe(EXIT.ok);
-      expect(observer.getTask("t-mid")?.state).toBe("done");
-      expect(lines.join("\n")).not.toMatch(/stayed busy for 15 seconds|stopping without admitting more work/);
-    } finally {
-      releaseSymbolicRef();
-      await storm?.release().catch(() => {});
       stopNow = true;
       await running.catch(() => EXIT.failed);
       observer.close();

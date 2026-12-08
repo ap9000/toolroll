@@ -7166,9 +7166,6 @@ async function runWatchLoop(args: {
     const repaired = repairStaleStatuses(store, new Date());
     if (repaired.exitsRecorded > 0) progress(`watch: recorded ${repaired.exitsRecorded} finished process exit(s) left open by an earlier version`);
   }
-  // Match runUpWorkerRole: the watch control loop's connection waits at most CONTROL_WRITER_WAIT_MS at SQLite's write
-  // lock so a competing writer fails busy into each pass's retry instead of freezing lease renewals and timers for 15s.
-  if (context.databaseFile !== ":memory:") shortWriterWait(store);
 
   // A false renewal is FATAL (arc 2 finding 15): the lease or the
   // credential is gone, and admitting one more pass would be work done for
@@ -7754,10 +7751,10 @@ async function runWatchLoop(args: {
       // spins when the sequence moved or a timer came due, so this IS the schedule.
       let tickBroke = false;
       // Housekeeping (and the ledger seal after it) writes synchronously: it runs once no other process holds the write
-      // lock (loop-yield.ts). Still held after WRITER_WAIT_MS (or taken during an async step inside tickCommand): this
-      // pass is let go as broken (no re-spin), and the next look tries again, instead of crashing the watch loop.
-      let busy = !(await writerFree(store, WRITER_WAIT_MS));
-      if (busy) {
+      // lock (loop-yield.ts). Still held after WRITER_WAIT_MS: this pass is let go as broken (no re-spin), and the next
+      // look tries again, instead of waiting it out statement by statement with every project stopped behind it.
+      const writable = await writerFree(store, WRITER_WAIT_MS);
+      if (!writable) {
         lastTick = now;
         brokeCount++;
         tickBroke = true;
@@ -7767,44 +7764,33 @@ async function runWatchLoop(args: {
         quiet.length = 0;
         // On the housekeeping thread when the service has one (housekeeper.ts): the tick's reads and writes never hold
         // this loop. Its envelope lines come back for the pass's words.
-        let code: number | null = null;
-        try {
-          code = housekeeper === null
-            ? await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext))
-            : await (async () => {
-              const acpCode = dispatchWorker !== null
-                ? (await dispatchWorker.acpChecks([...passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" })])).code
-                : await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" }), quietContext));
-              if (acpCode !== EXIT.ok) return acpCode;
-              const tick = housekeeper.tick([...passFlags({ "housekeeping-only": "1", "no-acp-checks": "1" })]);
-              const stopWatch = setInterval(() => { if (stopping()) tick.stop(); }, 250);
-              stopWatch.unref?.();
-              try { const done = await tick.done; quiet.push(...done.lines); return done.code; } finally { clearInterval(stopWatch); }
-            })();
-        } catch (error) {
-          if (!isDatabaseBusy(error)) throw error;
-          busy = true;
+        const code = housekeeper === null
+          ? await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext))
+          : await (async () => {
+            const acpCode = dispatchWorker !== null
+              ? (await dispatchWorker.acpChecks([...passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" })])).code
+              : await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" }), quietContext));
+            if (acpCode !== EXIT.ok) return acpCode;
+            const tick = housekeeper.tick([...passFlags({ "housekeeping-only": "1", "no-acp-checks": "1" })]);
+            const stopWatch = setInterval(() => { if (stopping()) tick.stop(); }, 250);
+            stopWatch.unref?.();
+            try { const done = await tick.done; quiet.push(...done.lines); return done.code; } finally { clearInterval(stopWatch); }
+          })();
+        ticks++;
+        lastPassAt = new Date().toISOString();
+        if (code === EXIT.failed) {
+          // A broken pass is NOT work (setup review): it must not re-spin
+          // the loop — the next look waits for the tick cadence or a wake,
+          // and the line says WHAT broke, from the pass's own envelope.
           brokeCount++;
           tickBroke = true;
-          progress(`watch: pass ${ticks + 1} — ${new WriterBusy().message}`);
-        }
-        if (code !== null) {
-          ticks++;
-          lastPassAt = new Date().toISOString();
-          if (code === EXIT.failed) {
-            // A broken pass is NOT work (setup review): it must not re-spin
-            // the loop — the next look waits for the tick cadence or a wake,
-            // and the line says WHAT broke, from the pass's own envelope.
-            brokeCount++;
-            tickBroke = true;
-            progress(`watch: pass ${ticks} — ${brokenWords(quiet)}`);
-          }
+          progress(`watch: pass ${ticks} — ${brokenWords(quiet)}`);
         }
       }
 
       // v103: seal whatever the ledger gained since the last pass into its chain (when housekeeper runs ticks, it seals
       // off-loop on the housekeeping thread so the worker control loop avoids sync ledger writes).
-      if (!busy && housekeeper === null) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
+      if (writable && housekeeper === null) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
 
       // Web push and outgoing webhooks ride the service's own delivery beat (joinServiceBeats, live-wakeups.md):
       // every 5 s, and at once when the wake moves with new rows, never behind a build on this path.
@@ -7823,16 +7809,11 @@ async function runWatchLoop(args: {
 
         if (source !== null) {
           quiet.length = 0;
-          try {
-            await bridgeCommand(
-              ["telegram"],
-              passFlags(primary.channel === "telegram" ? {} : { "inbound-only": "1" }),
-              quietContext,
-            );
-          } catch (error) {
-            if (!isDatabaseBusy(error)) throw error;
-            progress(`watch: bridge pass skipped — ${new WriterBusy().message}`);
-          }
+          await bridgeCommand(
+            ["telegram"],
+            passFlags(primary.channel === "telegram" ? {} : { "inbound-only": "1" }),
+            quietContext,
+          );
         }
       }
 
@@ -7909,12 +7890,8 @@ async function runWatchLoop(args: {
     await step("the Teams follower", () => teamsFollower);
     await step("the Discord follower", () => discordFollower);
     cleanupStage = "releasing the project";
-    // A busy database at shutdown must never freeze cleanup or replace the loop's real stop reason (such as lease-lost).
-    if (!leaseLost) await writerFree(store, 2_000);
-    try { briefly(store, () => store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, new Date())); }
-    catch (error) { if (!isDatabaseBusy(error)) progress(`watch: could not record watch end (${describe(error)})`); }
-    try { briefly(store, () => store.releaseWatchLease(runner, repo, incarnation, new Date())); }
-    catch (error) { if (!isDatabaseBusy(error)) progress(`watch: could not release watch lease (${describe(error)})`); }
+    store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, new Date());
+    store.releaseWatchLease(runner, repo, incarnation, new Date());
     cleanupStage = null;
   }
   if (failed) throw failure;
