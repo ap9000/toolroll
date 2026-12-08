@@ -21,10 +21,10 @@ use crate::liveness::{
 };
 use crate::metrics::EngineMetrics;
 use crate::runhost_watch::{
-    inspect_run_host, inspect_run_host_in, recorded_holder_proved_gone, scan_run_host_ids,
-    sha256_hex, write_run_host_stop_verified, HolderGoneProof, InspectedRunHost, LaunchBinding,
-    PrivateDir, RunHostEventLine, RunHostExitRecord, RunHostRecord, RunHostWatcher, RunnerHolder,
-    StopMode, StorageError, WatchDirty, WatchHandle, WatchReceiver, WatchTarget,
+    confirm_no_host_pointer, inspect_run_host, inspect_run_host_in, recorded_holder_proved_gone,
+    scan_run_host_ids, sha256_hex, write_run_host_stop_verified, HolderGoneProof, InspectedRunHost,
+    LaunchBinding, PrivateDir, RunHostEventLine, RunHostExitRecord, RunHostRecord, RunHostWatcher,
+    RunnerHolder, StopMode, StorageError, WatchDirty, WatchHandle, WatchReceiver, WatchTarget,
     RUNNER_PROCESS_DIR, RUN_HOSTS_DIR,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
@@ -40,12 +40,50 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 pub const DEFAULT_SAFETY_LIVENESS_INTERVAL: Duration = Duration::from_secs(2);
 pub const DEFAULT_ABSENCE_GRACE: Duration = Duration::from_secs(30);
 
+/// Engine-owned live direct-child registry per run; `None` in `SupervisorConfig` fails closed.
+#[derive(Debug, Default)]
+pub struct OwnedSubprocessRegistry(Mutex<HashMap<i64, usize>>);
+
+pub struct OwnedSubprocessGuard(Arc<OwnedSubprocessRegistry>, i64);
+
+impl Drop for OwnedSubprocessGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.0 .0.lock() {
+            if let Some(n) = g.get_mut(&self.1) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    g.remove(&self.1);
+                }
+            }
+        }
+    }
+}
+
+impl OwnedSubprocessRegistry {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn track(self: &Arc<Self>, run_id: i64) -> OwnedSubprocessGuard {
+        if let Ok(mut g) = self.0.lock() {
+            *g.entry(run_id).or_insert(0) += 1;
+        }
+        OwnedSubprocessGuard(self.clone(), run_id)
+    }
+
+    pub fn count_for_runs(&self, run_ids: &[i64]) -> Option<usize> {
+        let g = self.0.lock().ok()?;
+        Some(run_ids.iter().filter_map(|id| g.get(id)).sum())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
     pub state_dir: PathBuf,
     pub machine: MachineContext,
     pub safety_liveness_interval: Duration,
     pub absence_grace: Duration,
+    pub owned_subprocesses: Option<Arc<OwnedSubprocessRegistry>>,
 }
 
 impl SupervisorConfig {
@@ -55,6 +93,7 @@ impl SupervisorConfig {
             machine,
             safety_liveness_interval: DEFAULT_SAFETY_LIVENESS_INTERVAL,
             absence_grace: DEFAULT_ABSENCE_GRACE,
+            owned_subprocesses: None,
         }
     }
 }
@@ -142,17 +181,36 @@ pub struct DurableLaunchRecord {
 }
 
 impl DurableLaunchRecord {
-    pub fn to_binding(&self) -> Option<LaunchBinding> {
-        (self.host_dir_name.is_some()
-            || self.spec_digest.is_some()
-            || self.pid.is_some()
-            || self.started.is_some())
-        .then(|| LaunchBinding {
-            host_dir_name: self.host_dir_name.clone(),
-            spec_digest: self.spec_digest.clone(),
-            pid: self.pid,
-            started: self.started.clone(),
-        })
+    pub fn require_binding(&self) -> Result<LaunchBinding, String> {
+        if self.phase != DurableLaunchPhase::HostLaunchStarted {
+            return Err(format!("launch phase {:?} has no bound host", self.phase));
+        }
+        let (Some(host_dir_name), Some(spec_digest), Some(pid), Some(started)) = (
+            self.host_dir_name.as_ref(),
+            self.spec_digest.as_ref(),
+            self.pid,
+            self.started.as_ref(),
+        ) else {
+            return Err("incomplete durable launch binding".to_string());
+        };
+        let binding = LaunchBinding {
+            host_dir_name: host_dir_name.clone(),
+            spec_digest: spec_digest.clone(),
+            pid,
+            started: started.clone(),
+        };
+        if !binding.is_valid() {
+            return Err("invalid durable launch binding".to_string());
+        }
+        Ok(binding)
+    }
+
+    pub fn is_clean_before_spawn(&self) -> bool {
+        self.phase == DurableLaunchPhase::BeforeHostSpawn
+            && self.host_dir_name.is_none()
+            && self.spec_digest.is_none()
+            && self.pid.is_none()
+            && self.started.is_none()
     }
 }
 
@@ -199,10 +257,6 @@ pub fn record_durable_launch(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedCursor {
-    run_id: i64,
-    pid: u32,
-    started: String,
-    spec_digest: String,
     host_seq: u64,
     engine_event_seq: Option<i64>,
     terminal: bool,
@@ -232,6 +286,66 @@ fn insert_engine_event_tx(
     Ok(txn.last_insert_rowid())
 }
 
+const CONSOLE_SUMMARY_KINDS: &[&str] = &[
+    "run_host.adopted",
+    "run_host.exited",
+    "run_host.crashed",
+    "run_host.unsupported_version",
+    "run_host.storage_error",
+    "run_host.stop_requested",
+    "run_host.handed_off",
+];
+
+const REPLAY_BATCH_LIMIT: usize = 512;
+
+/// Filter and project an event for `role`. Console receives only allowlisted lifecycle summaries
+/// (never `run_host.event`, raw stdout/stderr, provider payloads, or raw error strings).
+pub fn filter_role_event(role: Role, seq: i64, kind: &str, payload: &Value) -> Option<RoleEvent> {
+    if role == Role::Executor {
+        let mut p = payload.clone();
+        if let Some(o) = p.as_object_mut() {
+            o.entry("engineEventSeq").or_insert_with(|| json!(seq));
+        }
+        return Some(RoleEvent {
+            event: kind.to_string(),
+            payload: p,
+        });
+    }
+    if !CONSOLE_SUMMARY_KINDS.contains(&kind) {
+        return None;
+    }
+    let mut out = serde_json::Map::from_iter([("engineEventSeq".to_string(), json!(seq))]);
+    for k in [
+        "runId", "taskRef", "taskId", "role", "provider", "lastSeq", "mode",
+    ] {
+        if let Some(v) = payload.get(k) {
+            out.insert(k.to_string(), v.clone());
+        }
+    }
+    if kind == "run_host.exited" {
+        if let Some(ex) = payload.get("exit") {
+            let flag = |k| ex.get(k).and_then(Value::as_bool).unwrap_or(false);
+            out.insert(
+                "exit".to_string(),
+                json!({
+                    "code": ex.get("code").and_then(Value::as_i64),
+                    "timedOut": flag("timedOut"),
+                    "notFound": flag("notFound"),
+                    "stopped": flag("stopped"),
+                    "stoppedByPlane": flag("stoppedByPlane"),
+                    "lastSeq": ex.get("lastSeq").and_then(Value::as_u64).unwrap_or(0),
+                    "finishedAt": ex.get("finishedAt").and_then(Value::as_str).unwrap_or(""),
+                    "hasError": ex.get("error").is_some_and(|v| !v.is_null()),
+                }),
+            );
+        }
+    }
+    Some(RoleEvent {
+        event: kind.to_string(),
+        payload: Value::Object(out),
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupervisionEvent {
@@ -239,20 +353,6 @@ pub struct SupervisionEvent {
     pub kind: String,
     pub run_id: Option<i64>,
     pub payload: Value,
-}
-
-impl SupervisionEvent {
-    pub fn to_role_event(&self) -> RoleEvent {
-        let mut payload = self.payload.clone();
-        if let Some(obj) = payload.as_object_mut() {
-            obj.entry("engineEventSeq")
-                .or_insert_with(|| json!(self.seq));
-        }
-        RoleEvent {
-            event: self.kind.clone(),
-            payload,
-        }
-    }
 }
 
 struct SharedCtx {
@@ -300,12 +400,14 @@ impl SharedCtx {
             .await
     }
 
-    async fn load_launch_binding(&self, run_id: i64) -> Option<LaunchBinding> {
-        self.load_cursor::<DurableLaunchRecord>(format!("run_launch:{run_id}"))
-            .await
-            .ok()
-            .flatten()
-            .and_then(|l| l.to_binding())
+    async fn load_launch_binding(&self, run_id: i64) -> Result<LaunchBinding, String> {
+        let Some(rec) = self
+            .load_cursor::<DurableLaunchRecord>(format!("run_launch:{run_id}"))
+            .await?
+        else {
+            return Err(format!("missing durable launch record for run #{run_id}"));
+        };
+        rec.require_binding()
     }
 
     async fn emit_event(
@@ -414,31 +516,19 @@ impl TrackedRun {
 
     fn ensure_watches(&mut self, watcher: &RunHostWatcher, root: &Path, force: bool) {
         let hp = root.join(&self.host_dir_name);
-        ensure_watch(
-            watcher,
-            &mut self.dir_watch,
-            Some(&hp),
-            WatchTarget::RunHosts,
-            force,
-        );
-        ensure_watch(
-            watcher,
-            &mut self.events_watch,
-            Some(&hp.join("events.jsonl")),
-            WatchTarget::RunHosts,
-            force,
-        );
+        let ep = hp.join("events.jsonl");
+        for (slot, p) in [(&mut self.dir_watch, hp), (&mut self.events_watch, ep)] {
+            ensure_watch(watcher, slot, Some(&p), WatchTarget::RunHosts, force);
+        }
     }
 
     fn unwatch(&mut self, watcher: &RunHostWatcher) {
-        if let Some(w) = self.dir_watch.take() {
-            watcher.unwatch(w.handle);
+        for slot in [&mut self.dir_watch, &mut self.events_watch] {
+            if let Some(w) = slot.take() {
+                watcher.unwatch(w.handle);
+            }
         }
-        if let Some(w) = self.events_watch.take() {
-            watcher.unwatch(w.handle);
-        }
-        if self.pid_watched {
-            self.pid_watched = false;
+        if std::mem::take(&mut self.pid_watched) {
             watcher.unwatch_pid(self.record.pid);
         }
     }
@@ -473,35 +563,64 @@ pub struct SupervisionHandle {
 
 async fn replay_events_after(
     db: &Arc<EngineDb>,
+    role: Role,
     after: i64,
-) -> Result<Vec<(i64, RoleEvent)>, String> {
+) -> Result<(Vec<(i64, RoleEvent)>, i64, usize), String> {
+    let is_exec = i64::from(role == Role::Executor);
     db.read(Duration::from_secs(5), false, move |conn| {
         let mut stmt = conn
             .prepare(
-                "SELECT seq, kind, payload_json FROM engine_event WHERE seq > ?1 ORDER BY seq ASC",
+                "SELECT seq, kind,
+                        CASE WHEN ?2 = 1 OR kind IN (
+                          'run_host.adopted','run_host.exited','run_host.crashed',
+                          'run_host.unsupported_version','run_host.storage_error',
+                          'run_host.stop_requested','run_host.handed_off'
+                        ) THEN payload_json ELSE NULL END
+                 FROM engine_event WHERE seq > ?1 ORDER BY seq ASC LIMIT ?3",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([after], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })
+            .query_map(
+                rusqlite::params![after, is_exec, REPLAY_BATCH_LIMIT as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
             .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
+        let mut high_water = after;
+        let mut scanned = 0usize;
         for row in rows {
-            let (seq, event, s) = row.map_err(|e| e.to_string())?;
-            let mut payload = serde_json::from_str::<Value>(&s).unwrap_or_else(|_| json!({}));
-            if let Some(obj) = payload.as_object_mut() {
-                obj.entry("engineEventSeq").or_insert_with(|| json!(seq));
+            let (seq, kind, payload_opt) = row.map_err(|e| e.to_string())?;
+            scanned += 1;
+            high_water = high_water.max(seq);
+            if let Some(s) = payload_opt {
+                let payload = serde_json::from_str::<Value>(&s).unwrap_or_else(|_| json!({}));
+                if let Some(rev) = filter_role_event(role, seq, &kind, &payload) {
+                    out.push((seq, rev));
+                }
             }
-            out.push((seq, RoleEvent { event, payload }));
         }
-        Ok(out)
+        Ok((out, high_water, scanned))
     })
     .await
+}
+
+async fn send_or_stop(
+    tx: &mpsc::Sender<RoleEvent>,
+    stop: &mut watch::Receiver<bool>,
+    rev: RoleEvent,
+) -> bool {
+    loop {
+        tokio::select! {
+            _ = stop.changed() => { if *stop.borrow() { return false; } }
+            res = tx.reserve() => return res.map(|p| p.send(rev)).is_ok(),
+        }
+    }
 }
 
 impl SupervisionHandle {
@@ -509,8 +628,10 @@ impl SupervisionHandle {
         self.ctx.event_tx.subscribe()
     }
 
-    /// Stream `RoleEvent`s over IPC; recovers broadcast lag gaps from SQLite `engine_event`.
-    pub fn subscribe_role_events(&self) -> mpsc::Receiver<RoleEvent> {
+    /// Stream role-filtered `RoleEvent`s starting after `after_seq`.
+    /// Replays from SQLite on attach (incl. startup), on broadcast lag, and on seq gaps;
+    /// a failed replay holds live delivery and retries from the cursor without advancing past gaps.
+    pub fn subscribe_role_events(&self, role: Role, after_seq: i64) -> mpsc::Receiver<RoleEvent> {
         let (mut rx, mut stop, db) = (
             self.ctx.event_tx.subscribe(),
             self.stop_tx.subscribe(),
@@ -518,24 +639,52 @@ impl SupervisionHandle {
         );
         let (tx, out_rx) = mpsc::channel(256);
         tokio::spawn(async move {
-            let mut last_seq: i64 = 0;
+            let mut cursor = after_seq;
+            let mut needs_replay = true;
             loop {
+                if *stop.borrow() || tx.is_closed() {
+                    break;
+                }
+                if needs_replay {
+                    match replay_events_after(&db, role, cursor).await {
+                        Ok((rows, high_water, scanned)) => {
+                            for (seq, rev) in rows {
+                                if seq <= cursor {
+                                    continue;
+                                }
+                                if !send_or_stop(&tx, &mut stop, rev).await {
+                                    return;
+                                }
+                                cursor = seq;
+                            }
+                            cursor = cursor.max(high_water);
+                            needs_replay = scanned >= REPLAY_BATCH_LIMIT;
+                        }
+                        Err(_) => {
+                            tokio::select! {
+                                _ = stop.changed() => { if *stop.borrow() { break; } }
+                                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                            }
+                        }
+                    }
+                    continue;
+                }
                 tokio::select! {
                     _ = stop.changed() => { if *stop.borrow() { break; } }
                     ev = rx.recv() => match ev {
                         Ok(e) => {
-                            if e.seq <= last_seq { continue; }
-                            last_seq = e.seq;
-                            if tx.send(e.to_role_event()).await.is_err() { break; }
+                            if e.seq <= cursor { continue; }
+                            if e.seq > cursor.saturating_add(1) {
+                                needs_replay = true;
+                                continue;
+                            }
+                            if let Some(rev) = filter_role_event(role, e.seq, &e.kind, &e.payload) {
+                                if !send_or_stop(&tx, &mut stop, rev).await { break; }
+                            }
+                            cursor = e.seq;
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => {
-                            if let Ok(rows) = replay_events_after(&db, last_seq).await {
-                                for (seq, rev) in rows {
-                                    if seq <= last_seq { continue; }
-                                    last_seq = seq;
-                                    if tx.send(rev).await.is_err() { return; }
-                                }
-                            }
+                            needs_replay = true;
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
@@ -584,11 +733,11 @@ impl SupervisionHandle {
         mode: StopMode,
     ) -> Result<(), String> {
         let reason = reason.into();
-        let binding = self.ctx.load_launch_binding(run_id).await;
+        let binding = self.ctx.load_launch_binding(run_id).await?;
         let record = write_run_host_stop_verified(
             &self.ctx.config.state_dir,
             run_id,
-            binding.as_ref(),
+            &binding,
             &reason,
             mode,
             self.ctx.probe.as_ref(),
@@ -618,31 +767,129 @@ impl SupervisionHandle {
     }
 
     pub async fn prove_absence(&self, run_id: i64, mode: RunAbsenceMode) -> AbsenceProof {
-        prove_absence_under_claim_boundary(
-            &self.ctx.db,
-            &self.ctx.config.state_dir,
-            run_id,
-            mode,
-            &self.ctx.config.machine,
-            self.ctx.config.absence_grace,
-            Some(0),
-            self.ctx.probe.as_ref(),
-            |_, _| Ok(()),
-        )
-        .await
-        .0
+        self.prove_absence_under_claim_boundary(run_id, mode, |_, _| Ok(()))
+            .await
+            .0
     }
 
     pub async fn prove_holder_gone(&self, runner: String) -> HolderGoneProof {
-        prove_holder_gone_under_takeover_boundary(
-            &self.ctx.db,
-            runner,
+        self.prove_holder_gone_under_takeover_boundary(runner, |_, _| Ok(()))
+            .await
+            .0
+    }
+
+    /// Re-reads SQLite and re-observes owned subprocesses, worktree occupancy, and bound run-host
+    /// state INSIDE the P0 `BEGIN IMMEDIATE` transaction before invoking `on_proven`.
+    pub async fn prove_absence_under_claim_boundary<T, F>(
+        &self,
+        run_id: i64,
+        mode: RunAbsenceMode,
+        on_proven: F,
+    ) -> (AbsenceProof, Option<T>)
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>, &AbsenceEvidence) -> Result<T, String> + Send + 'static,
+    {
+        let Ok(snap1) = self
+            .ctx
+            .db
+            .read(Duration::from_secs(5), false, move |c| {
+                read_absence_db_snapshot(c, run_id)
+            })
+            .await
+        else {
+            return (not_proven(AbsenceBlocker::EngineStateUnavailable), None);
+        };
+        let pre = evaluate_absence_snapshot(&snap1, run_id, mode, &self.ctx);
+        if !pre.is_proven_absent() {
+            return (pre, None);
+        }
+
+        let ctx = self.ctx.clone();
+        match self
+            .ctx
+            .db
+            .write_immediate(WritePriority::P0, move |txn| {
+                let snap2 = read_absence_db_snapshot(txn, run_id)?;
+                if snap2 != snap1 {
+                    return Ok((not_proven(AbsenceBlocker::StateChangedDuringProof), None));
+                }
+                let proof2 = evaluate_absence_snapshot(&snap2, run_id, mode, &ctx);
+                let AbsenceProof::ProvenAbsent(ev2) = proof2 else {
+                    return Ok((proof2, None));
+                };
+                let val = on_proven(txn, &ev2)?;
+                Ok((AbsenceProof::ProvenAbsent(ev2), Some(val)))
+            })
+            .await
+        {
+            Ok(pair) => pair,
+            Err(_) => (not_proven(AbsenceBlocker::EngineStateUnavailable), None),
+        }
+    }
+
+    /// Re-reads SQLite and re-observes the HMAC-signed runner-process file + PIDs INSIDE the P0
+    /// `BEGIN IMMEDIATE` transaction before invoking `on_proven`.
+    pub async fn prove_holder_gone_under_takeover_boundary<T, F>(
+        &self,
+        runner: String,
+        on_proven: F,
+    ) -> (HolderGoneProof, Option<T>)
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>, &str) -> Result<T, String> + Send + 'static,
+    {
+        let rq = runner.clone();
+        let snap1 = match self
+            .ctx
+            .db
+            .read(Duration::from_secs(5), false, move |c| {
+                read_holder_db_snapshot(c, &rq)
+            })
+            .await
+        {
+            Ok(Some(s)) => s,
+            Ok(None) => return (not_gone(format!("runner {runner} not registered")), None),
+            Err(e) => return (not_gone(format!("engine state unavailable: {e}")), None),
+        };
+        let pre = recorded_holder_proved_gone(
+            &snap1.db_parent_dir,
+            &snap1.holder,
             &self.ctx.config.machine,
             self.ctx.probe.as_ref(),
-            |_, _| Ok(()),
-        )
-        .await
-        .0
+        );
+        if !pre.is_gone() {
+            return (pre, None);
+        }
+
+        let ctx = self.ctx.clone();
+        match self
+            .ctx
+            .db
+            .write_immediate(WritePriority::P0, move |txn| {
+                if read_holder_db_snapshot(txn, &runner)?.as_ref() != Some(&snap1) {
+                    return Ok((
+                        not_gone("runner registration or watch lease changed during exit proof"),
+                        None,
+                    ));
+                }
+                let proof2 = recorded_holder_proved_gone(
+                    &snap1.db_parent_dir,
+                    &snap1.holder,
+                    &ctx.config.machine,
+                    ctx.probe.as_ref(),
+                );
+                let HolderGoneProof::Gone { detail } = proof2 else {
+                    return Ok((proof2, None));
+                };
+                let val = on_proven(txn, &detail)?;
+                Ok((HolderGoneProof::Gone { detail }, Some(val)))
+            })
+            .await
+        {
+            Ok(pair) => pair,
+            Err(e) => (not_gone(format!("takeover revalidation failed: {e}")), None),
+        }
     }
 
     pub fn shutdown(&self) {
@@ -671,7 +918,7 @@ struct OwnedRunSnap {
 struct AbsenceDbSnapshot {
     runs: Vec<OwnedRunSnap>,
     witnesses: Vec<RunProcessWitness>,
-    launch: Option<DurableLaunchRecord>,
+    launches: Vec<(i64, Option<DurableLaunchRecord>)>,
 }
 
 const OWNED_RUNS_CTE: &str = "WITH RECURSIVE owned(id) AS (
@@ -738,10 +985,17 @@ fn read_absence_db_snapshot(conn: &Connection, run_id: i64) -> Result<AbsenceDbS
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
+    let mut launches = Vec::with_capacity(runs.len());
+    for r in &runs {
+        launches.push((
+            r.id,
+            read_cursor_json(conn, &format!("run_launch:{}", r.id))?,
+        ));
+    }
     Ok(AbsenceDbSnapshot {
         runs,
         witnesses,
-        launch: read_cursor_json(conn, &format!("run_launch:{run_id}"))?,
+        launches,
     })
 }
 
@@ -753,59 +1007,39 @@ fn not_gone(why: impl Into<String>) -> HolderGoneProof {
     HolderGoneProof::NotGone { why: why.into() }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn prove_absence_under_claim_boundary<T, F>(
-    db: &Arc<EngineDb>,
+fn inspect_owned_host(
     state_dir: &Path,
     run_id: i64,
-    mode: RunAbsenceMode,
-    machine: &MachineContext,
-    absence_grace: Duration,
-    owned_subprocess_count: Option<usize>,
+    launch: Option<&DurableLaunchRecord>,
     probe: &dyn ProcessProbe,
-    on_proven: F,
-) -> (AbsenceProof, Option<T>)
-where
-    T: Send + 'static,
-    F: FnOnce(&Transaction<'_>, &AbsenceEvidence) -> Result<T, String> + Send + 'static,
-{
-    let Ok(snap1) = db
-        .read(Duration::from_secs(5), false, move |c| {
-            read_absence_db_snapshot(c, run_id)
-        })
-        .await
-    else {
-        return (not_proven(AbsenceBlocker::EngineStateUnavailable), None);
+) -> (DurableLaunchPhase, HostAbsenceState) {
+    let Some(rec) = launch else {
+        return (
+            DurableLaunchPhase::Unknown,
+            HostAbsenceState::StorageError {
+                reason: format!("missing durable launch record for run #{run_id}"),
+            },
+        );
     };
-
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-    let grace_ms = absence_grace.as_millis() as i64;
-    let elapsed = |ts: &str| parse_iso_timestamp_ms(ts).is_some_and(|ms| now_ms - ms >= grace_ms);
-    let old_enough = !snap1.runs.is_empty()
-        && snap1.runs.iter().all(|r| {
-            elapsed(&r.started_at)
-                && (r.claim_released_at.is_some()
-                    || r.claim_acquired_at.as_deref().is_none_or(elapsed))
-        });
-
-    let mut worktree = WorktreeAbsenceInput::NoWorktree;
-    for wt in snap1.runs.iter().filter_map(|r| r.worktree.as_deref()) {
-        let occ = check_worktree_occupancy(Path::new(wt), machine, probe);
-        let blocked = !matches!(occ, WorktreeOccupancy::Unheld);
-        worktree = WorktreeAbsenceInput::Checked(occ);
-        if blocked {
-            break;
-        }
+    if rec.is_clean_before_spawn() {
+        return match confirm_no_host_pointer(state_dir, run_id) {
+            Ok(()) => (
+                DurableLaunchPhase::BeforeHostSpawn,
+                HostAbsenceState::NoPointer,
+            ),
+            Err(err) => (
+                DurableLaunchPhase::BeforeHostSpawn,
+                HostAbsenceState::StorageError {
+                    reason: err.to_string(),
+                },
+            ),
+        };
     }
-
-    let binding = snap1
-        .launch
-        .as_ref()
-        .and_then(DurableLaunchRecord::to_binding);
-    let host_record = match inspect_run_host(state_dir, run_id, binding.as_ref(), probe) {
+    let binding = match rec.require_binding() {
+        Ok(b) => b,
+        Err(reason) => return (rec.phase, HostAbsenceState::StorageError { reason }),
+    };
+    let host_state = match inspect_run_host(state_dir, run_id, &binding, probe) {
         InspectedRunHost::Alive { record, .. } => HostAbsenceState::Alive { pid: record.pid },
         InspectedRunHost::Exited { .. } => HostAbsenceState::Exited { run_id },
         InspectedRunHost::UnsupportedVersion { message, .. } => {
@@ -818,50 +1052,93 @@ where
         },
         InspectedRunHost::NoPointer => HostAbsenceState::NoPointer,
     };
+    (rec.phase, host_state)
+}
+
+fn evaluate_absence_snapshot(
+    snap: &AbsenceDbSnapshot,
+    run_id: i64,
+    mode: RunAbsenceMode,
+    ctx: &SharedCtx,
+) -> AbsenceProof {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let grace_ms = ctx.config.absence_grace.as_millis() as i64;
+    let elapsed = |ts: &str| parse_iso_timestamp_ms(ts).is_some_and(|ms| now_ms - ms >= grace_ms);
+    let old_enough = !snap.runs.is_empty()
+        && snap.runs.iter().all(|r| {
+            elapsed(&r.started_at)
+                && (r.claim_released_at.is_some()
+                    || r.claim_acquired_at.as_deref().is_none_or(elapsed))
+        });
+
+    let owned_ids: Vec<i64> = snap.runs.iter().map(|r| r.id).collect();
+    let owned_subprocess_count = ctx
+        .config
+        .owned_subprocesses
+        .as_ref()
+        .and_then(|reg| reg.count_for_runs(&owned_ids));
+
+    let mut worktree = WorktreeAbsenceInput::NoWorktree;
+    for wt in snap.runs.iter().filter_map(|r| r.worktree.as_deref()) {
+        let occ = check_worktree_occupancy(Path::new(wt), &ctx.config.machine, ctx.probe.as_ref());
+        let blocked = !matches!(occ, WorktreeOccupancy::Unheld);
+        worktree = WorktreeAbsenceInput::Checked(occ);
+        if blocked {
+            break;
+        }
+    }
+
+    let mut launch_phase = DurableLaunchPhase::Unknown;
+    let mut host_record = HostAbsenceState::StorageError {
+        reason: format!("missing durable launch record for run #{run_id}"),
+    };
+    for (id, launch) in &snap.launches {
+        let (phase, state) = inspect_owned_host(
+            &ctx.config.state_dir,
+            *id,
+            launch.as_ref(),
+            ctx.probe.as_ref(),
+        );
+        let ok = matches!(
+            (phase, &state),
+            (
+                DurableLaunchPhase::BeforeHostSpawn,
+                HostAbsenceState::NoPointer
+            ) | (
+                DurableLaunchPhase::HostLaunchStarted,
+                HostAbsenceState::Crashed { .. }
+            )
+        );
+        if !ok {
+            (launch_phase, host_record) = (phase, state);
+            break;
+        }
+        if *id == run_id {
+            (launch_phase, host_record) = (phase, state);
+        }
+    }
 
     let input = RunAbsenceInput {
         run_id,
         mode,
-        run_record_present: !snap1.runs.is_empty(),
-        provider_started_at: snap1
-            .runs
-            .iter()
-            .find_map(|r| r.provider_started_at.clone()),
-        witnesses: Some(snap1.witnesses.clone()),
+        run_record_present: !snap.runs.is_empty(),
+        provider_started_at: snap.runs.iter().find_map(|r| r.provider_started_at.clone()),
+        witnesses: Some(snap.witnesses.clone()),
         owned_subprocess_count,
         worktree,
         host_record,
-        launch_phase: snap1
-            .launch
-            .as_ref()
-            .map(|l| l.phase)
-            .unwrap_or(DurableLaunchPhase::Unknown),
+        launch_phase,
         grace_elapsed: old_enough,
-        run_finished_at: snap1
+        run_finished_at: snap
             .runs
             .iter()
             .find(|r| r.id == run_id)
             .and_then(|r| r.finished_at.clone()),
     };
-    let proof = prove_run_absent(&input, machine, probe);
-    let AbsenceProof::ProvenAbsent(evidence) = proof else {
-        return (proof, None);
-    };
-
-    let ev_clone = evidence.clone();
-    match db
-        .write_immediate(WritePriority::P0, move |txn| {
-            if read_absence_db_snapshot(txn, run_id)? != snap1 {
-                return Ok(None);
-            }
-            Ok(Some(on_proven(txn, &ev_clone)?))
-        })
-        .await
-    {
-        Ok(Some(val)) => (AbsenceProof::ProvenAbsent(evidence), Some(val)),
-        Ok(None) => (not_proven(AbsenceBlocker::StateChangedDuringProof), None),
-        Err(_) => (not_proven(AbsenceBlocker::EngineStateUnavailable), None),
-    }
+    prove_run_absent(&input, &ctx.config.machine, ctx.probe.as_ref())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -919,51 +1196,6 @@ fn read_holder_db_snapshot(
         retired_at,
         watch_leases,
     }))
-}
-
-pub async fn prove_holder_gone_under_takeover_boundary<T, F>(
-    db: &Arc<EngineDb>,
-    runner: String,
-    machine: &MachineContext,
-    probe: &dyn ProcessProbe,
-    on_proven: F,
-) -> (HolderGoneProof, Option<T>)
-where
-    T: Send + 'static,
-    F: FnOnce(&Transaction<'_>, &str) -> Result<T, String> + Send + 'static,
-{
-    let rq = runner.clone();
-    let snap1 = match db
-        .read(Duration::from_secs(5), false, move |c| {
-            read_holder_db_snapshot(c, &rq)
-        })
-        .await
-    {
-        Ok(Some(s)) => s,
-        Ok(None) => return (not_gone(format!("runner {runner} not registered")), None),
-        Err(e) => return (not_gone(format!("engine state unavailable: {e}")), None),
-    };
-    let proof = recorded_holder_proved_gone(&snap1.db_parent_dir, &snap1.holder, machine, probe);
-    let HolderGoneProof::Gone { detail } = proof else {
-        return (proof, None);
-    };
-    let detail_clone = detail.clone();
-    match db
-        .write_immediate(WritePriority::P0, move |txn| {
-            if read_holder_db_snapshot(txn, &runner)?.as_ref() != Some(&snap1) {
-                return Ok(None);
-            }
-            Ok(Some(on_proven(txn, &detail_clone)?))
-        })
-        .await
-    {
-        Ok(Some(val)) => (HolderGoneProof::Gone { detail }, Some(val)),
-        Ok(None) => (
-            not_gone("runner registration or watch lease changed during exit proof"),
-            None,
-        ),
-        Err(e) => (not_gone(format!("takeover revalidation failed: {e}")), None),
-    }
 }
 
 // ---- RunHostSupervisor Actor -----------------------------------------------
@@ -1197,8 +1429,14 @@ impl RunHostSupervisor {
         {
             return;
         }
-        let binding = self.ctx.load_launch_binding(run_id).await;
-        match inspect_run_host_in(root_dir, run_id, binding.as_ref(), self.ctx.probe.as_ref()) {
+        let binding = match self.ctx.load_launch_binding(run_id).await {
+            Ok(b) => b,
+            Err(reason) => {
+                self.record_storage_error(run_id, reason).await;
+                return;
+            }
+        };
+        match inspect_run_host_in(root_dir, run_id, &binding, self.ctx.probe.as_ref()) {
             InspectedRunHost::NoPointer => {
                 if self
                     .runs
@@ -1260,9 +1498,14 @@ impl RunHostSupervisor {
                 host_dir_name,
             } => {
                 self.reported_storage_errors.remove(&run_id);
-                let res = (Some(*exit), None);
-                self.finalize_terminal_run(root_dir, *record, host_dir_name, res, observed_at)
-                    .await;
+                self.finalize_terminal_run(
+                    root_dir,
+                    *record,
+                    host_dir_name,
+                    (Some(*exit), None),
+                    observed_at,
+                )
+                .await;
             }
             InspectedRunHost::Crashed {
                 record,
@@ -1270,9 +1513,14 @@ impl RunHostSupervisor {
                 reason,
             } => {
                 self.reported_storage_errors.remove(&run_id);
-                let res = (None, Some(reason));
-                self.finalize_terminal_run(root_dir, *record, host_dir_name, res, observed_at)
-                    .await;
+                self.finalize_terminal_run(
+                    root_dir,
+                    *record,
+                    host_dir_name,
+                    (None, Some(reason)),
+                    observed_at,
+                )
+                .await;
             }
         }
     }
@@ -1387,35 +1635,23 @@ impl RunHostSupervisor {
             .db
             .write_immediate(WritePriority::P1, move |txn| {
                 let existing: Option<PersistedCursor> = read_cursor_json(txn, &key)?;
-                if term.is_some() && existing.as_ref().is_some_and(|c| c.terminal) {
-                    return Ok((existing.map(|c| c.host_seq).unwrap_or(0), Vec::new()));
-                }
+                let was_term = existing.as_ref().is_some_and(|c| c.terminal);
                 let mut host_seq = existing.as_ref().map(|c| c.host_seq).unwrap_or(0);
-                let mut last_eng = existing.as_ref().and_then(|c| c.engine_event_seq);
-                let mut out = Vec::new();
-                for (seq, payload) in prepared {
-                    if seq <= host_seq {
-                        continue;
-                    }
-                    let eng = insert_engine_event_tx(
-                        txn,
-                        "run_host.event",
-                        Some(rec.task_ref),
-                        Some(rec.run_id),
-                        &payload,
-                        &now,
-                    )?;
-                    host_seq = seq;
-                    last_eng = Some(eng);
-                    out.push(SupervisionEvent {
-                        seq: eng,
-                        kind: "run_host.event".to_string(),
-                        run_id: Some(rec.run_id),
-                        payload,
-                    });
+                if term.is_some() && was_term {
+                    return Ok((host_seq, Vec::new()));
                 }
+                let mut last_eng = existing.as_ref().and_then(|c| c.engine_event_seq);
                 let is_term = term.is_some();
+                let mut items: Vec<(Option<u64>, String, Value)> = prepared
+                    .into_iter()
+                    .filter(|(seq, _)| *seq > host_seq)
+                    .map(|(seq, p)| (Some(seq), "run_host.event".to_string(), p))
+                    .collect();
                 if let Some((kind, payload)) = term {
+                    items.push((None, kind, payload));
+                }
+                let mut out = Vec::with_capacity(items.len());
+                for (seq_opt, kind, payload) in items {
                     let eng = insert_engine_event_tx(
                         txn,
                         &kind,
@@ -1424,6 +1660,9 @@ impl RunHostSupervisor {
                         &payload,
                         &now,
                     )?;
+                    if let Some(s) = seq_opt {
+                        host_seq = s;
+                    }
                     last_eng = Some(eng);
                     out.push(SupervisionEvent {
                         seq: eng,
@@ -1434,13 +1673,9 @@ impl RunHostSupervisor {
                 }
                 if !out.is_empty() {
                     let cur = PersistedCursor {
-                        run_id: rec.run_id,
-                        pid: rec.pid,
-                        started: rec.started.clone(),
-                        spec_digest: rec.spec_digest.clone(),
                         host_seq,
                         engine_event_seq: last_eng,
-                        terminal: is_term || existing.as_ref().is_some_and(|c| c.terminal),
+                        terminal: is_term || was_term,
                     };
                     upsert_cursor_json(txn, &key, &cur, &now)?;
                 }
@@ -1858,8 +2093,32 @@ mod tests {
         }
     }
 
+    async fn record_bound_launch(
+        db: &Arc<EngineDb>,
+        run_id: i64,
+        host_name: &str,
+        digest: &str,
+        pid: u32,
+        started: &str,
+    ) {
+        let rec = DurableLaunchRecord {
+            phase: DurableLaunchPhase::HostLaunchStarted,
+            host_dir_name: Some(host_name.to_string()),
+            spec_digest: Some(digest.to_string()),
+            pid: Some(pid),
+            started: Some(started.to_string()),
+        };
+        db.write_immediate(WritePriority::P0, move |txn| {
+            record_durable_launch(txn, run_id, &rec)
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn proof_routes_accept_ids_only_read_engine_state_and_revalidate_under_boundary() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         let state_dir = scratch_state_dir("high2-proofs");
         mkdir_700(&state_dir.join(RUNNER_PROCESS_DIR));
         let metrics = Arc::new(EngineMetrics::new());
@@ -1896,37 +2155,66 @@ mod tests {
             registered_at: "2026-10-29T12:00:00.000Z".to_string(),
             credential_hash: "b".repeat(64),
         };
-        let sealed = seal_runner_process_record(
-            &RunnerProcessRecord {
-                v: 1,
-                runner: holder.name.clone(),
-                host: holder.host.clone(),
-                registered_at: holder.registered_at.clone(),
-                credential: credential_digest(&holder.credential_hash),
-                processes: vec![RunnerProcessEntry {
-                    pid: 4700,
-                    role: RunnerProcessRole::Up,
-                    started: "2026-10-29T11:59:59.000Z".to_string(),
-                }],
-                signature: None,
-            },
-            &holder.credential_hash,
-        );
+        let make_sealed = |pid: u32| {
+            seal_runner_process_record(
+                &RunnerProcessRecord {
+                    v: 1,
+                    runner: holder.name.clone(),
+                    host: holder.host.clone(),
+                    registered_at: holder.registered_at.clone(),
+                    credential: credential_digest(&holder.credential_hash),
+                    processes: vec![RunnerProcessEntry {
+                        pid,
+                        role: RunnerProcessRole::Up,
+                        started: "2026-10-29T11:59:59.000Z".to_string(),
+                    }],
+                    signature: None,
+                },
+                &holder.credential_hash,
+            )
+        };
         PrivateDir::open_root(&state_dir, RUNNER_PROCESS_DIR)
             .unwrap()
             .write_atomic(
                 &runner_process_filename("w-1"),
-                &serde_json::to_vec(&sealed).unwrap(),
+                &serde_json::to_vec(&make_sealed(4700)).unwrap(),
             )
             .unwrap();
 
-        let (handle, task) = RunHostSupervisor::spawn(
+        // Default config (owned_subprocesses = None) MUST refuse absence proofs — never supply Some(0).
+        let (untracked_handle, untracked_task) = RunHostSupervisor::spawn(
             SupervisorConfig::new(state_dir.clone(), machine.clone()),
             db.clone(),
-            metrics,
-            probe,
+            metrics.clone(),
+            probe.clone(),
         )
         .unwrap();
+        let (st, body) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/liveness/prove-absence",
+            json!({ "runId": 10, "mode": "processless-claim" }),
+            &untracked_handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                st,
+                body["outcome"].as_str(),
+                body["blockers"][0]["code"].as_str()
+            ),
+            (200, Some("not-proven"), Some("owned-subprocesses-unknown"))
+        );
+        untracked_handle.shutdown();
+        let _ = untracked_task.await;
+
+        // With engine-owned subprocess registry attached, prove_absence reads the real live count.
+        let owned_regs = OwnedSubprocessRegistry::new();
+        let mut cfg = SupervisorConfig::new(state_dir.clone(), machine.clone());
+        cfg.owned_subprocesses = Some(owned_regs.clone());
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics.clone(), probe.clone()).unwrap();
 
         let (st, _) = handle_supervision_route(
             Role::Executor, "POST", "/v1/liveness/prove-absence",
@@ -1951,6 +2239,26 @@ mod tests {
         )
         .await
         .is_none());
+
+        let live_child = owned_regs.track(10);
+        let (st, body) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/liveness/prove-absence",
+            json!({ "runId": 10, "mode": "processless-claim" }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                st,
+                body["outcome"].as_str(),
+                body["blockers"][0]["code"].as_str()
+            ),
+            (200, Some("not-proven"), Some("owned-subprocesses-active"))
+        );
+        drop(live_child);
 
         let (st, body) = handle_supervision_route(
             Role::Executor,
@@ -2021,16 +2329,14 @@ mod tests {
         .await
         .unwrap();
 
-        struct MutateDbOnProbe {
-            db_path: PathBuf,
-            sql: String,
+        // Shared closure-backed probe for racing file/DB mutations inside proof boundaries.
+        struct HookProbe {
+            on_exists: Box<dyn Fn(u32) -> crate::liveness::ProcessExistence + Send + Sync>,
+            on_boot: Box<dyn Fn() -> Option<String> + Send + Sync>,
         }
-        impl ProcessProbe for MutateDbOnProbe {
-            fn exists(&self, _pid: u32) -> crate::liveness::ProcessExistence {
-                let _ = Connection::open(&self.db_path)
-                    .unwrap()
-                    .execute_batch(&self.sql);
-                crate::liveness::ProcessExistence::Absent
+        impl ProcessProbe for HookProbe {
+            fn exists(&self, pid: u32) -> crate::liveness::ProcessExistence {
+                (self.on_exists)(pid)
             }
             fn pgid_exists(&self, _pgid: u32) -> crate::liveness::ProcessExistence {
                 crate::liveness::ProcessExistence::Absent
@@ -2042,29 +2348,126 @@ mod tests {
                 None
             }
             fn boot_id(&self) -> Option<String> {
-                let _ = Connection::open(&self.db_path)
-                    .unwrap()
-                    .execute_batch(&self.sql);
-                Some(BOOT_A.to_string())
+                (self.on_boot)()
             }
         }
-        let claim_race = MutateDbOnProbe {
-            db_path: state_dir.join("orders.db"),
-            sql: "UPDATE run SET provider_started_at = '2026-12-08T01:00:00.000Z' WHERE id = 10;"
-                .to_string(),
-        };
-        let (race_proof, acted) = prove_absence_under_claim_boundary(
-            &db,
-            &state_dir,
-            10,
-            RunAbsenceMode::RecoveryBeforeRedispatch,
-            &machine,
-            DEFAULT_ABSENCE_GRACE,
-            Some(0),
-            &claim_race,
-            |_, _| Ok(true),
+
+        // Worktree occupancy race (NO SQLite change): file appears after preflight check_worktree_occupancy;
+        // transaction re-observes worktree and refuses.
+        let occ_path = state_dir.join("wt-race.occupancy");
+        let (occ_w, wt_calls) = (occ_path.clone(), Arc::new(AtomicUsize::new(0)));
+        let wt_probe = Arc::new(HookProbe {
+            on_exists: Box::new(|pid| {
+                if pid == 9191 {
+                    crate::liveness::ProcessExistence::Present
+                } else {
+                    crate::liveness::ProcessExistence::Absent
+                }
+            }),
+            on_boot: Box::new(move || {
+                if wt_calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let _ = std::fs::write(
+                        &occ_w,
+                        json!({
+                            "pid": 9191, "host": "workstation.local", "bootId": BOOT_A,
+                            "token": "live-tok", "machineId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        })
+                        .to_string(),
+                    );
+                }
+                Some(BOOT_A.to_string())
+            }),
+        });
+        let mut wt_cfg = SupervisorConfig::new(state_dir.clone(), machine.clone());
+        wt_cfg.owned_subprocesses = Some(owned_regs.clone());
+        let (wt_handle, wt_task) =
+            RunHostSupervisor::spawn(wt_cfg, db.clone(), metrics.clone(), wt_probe).unwrap();
+        let (wt_race_proof, wt_acted) = wt_handle
+            .prove_absence_under_claim_boundary(
+                10,
+                RunAbsenceMode::RecoveryBeforeRedispatch,
+                |_, _| Ok(true),
+            )
+            .await;
+        assert_eq!(wt_acted, None);
+        assert!(matches!(
+            wt_race_proof,
+            AbsenceProof::NotProven { ref blockers }
+                if matches!(blockers.as_slice(), [AbsenceBlocker::WorktreeHeld { by: 9191, .. }])
+        ));
+        wt_handle.shutdown();
+        let _ = wt_task.await;
+        let _ = std::fs::remove_file(&occ_path);
+
+        // Signed runner-process file race (NO SQLite change): preflight passes on call #1, then inside
+        // BEGIN IMMEDIATE the signed file mutates and takeover refuses.
+        let rp_calls = Arc::new(AtomicUsize::new(0));
+        let (rp_calls_c, rp_dir_c, rp_fname) = (
+            rp_calls.clone(),
+            state_dir.clone(),
+            runner_process_filename("w-1"),
+        );
+        let rp_next = serde_json::to_vec(&make_sealed(4701)).unwrap();
+        let rp_probe = Arc::new(HookProbe {
+            on_exists: Box::new(move |_| {
+                if rp_calls_c.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let d = PrivateDir::open_root(&rp_dir_c, RUNNER_PROCESS_DIR).unwrap();
+                    let _ = d.write_atomic(&rp_fname, &rp_next);
+                }
+                crate::liveness::ProcessExistence::Absent
+            }),
+            on_boot: Box::new(|| Some(BOOT_A.to_string())),
+        });
+        let (rp_handle, rp_task) = RunHostSupervisor::spawn(
+            SupervisorConfig::new(state_dir.clone(), machine.clone()),
+            db.clone(),
+            metrics.clone(),
+            rp_probe,
         )
-        .await;
+        .unwrap();
+        let (rp_race_proof, rp_acted) = rp_handle
+            .prove_holder_gone_under_takeover_boundary("w-1".to_string(), |_, _| Ok(true))
+            .await;
+        assert_eq!(rp_acted, None);
+        assert!(rp_calls.load(Ordering::SeqCst) >= 2);
+        assert!(
+            matches!(rp_race_proof, HolderGoneProof::NotGone { ref why } if why.contains("changed during the exit proof"))
+        );
+        rp_handle.shutdown();
+        let _ = rp_task.await;
+
+        // SQLite state change during proof still blocks both claim and takeover boundaries.
+        let db_race = |sql: &'static str| {
+            let (p1, p2) = (state_dir.join("orders.db"), state_dir.join("orders.db"));
+            Arc::new(HookProbe {
+                on_exists: Box::new(move |_| {
+                    let _ = Connection::open(&p1).unwrap().execute_batch(sql);
+                    crate::liveness::ProcessExistence::Absent
+                }),
+                on_boot: Box::new(move || {
+                    let _ = Connection::open(&p2).unwrap().execute_batch(sql);
+                    Some(BOOT_A.to_string())
+                }),
+            })
+        };
+        let mut db_race_cfg = SupervisorConfig::new(state_dir.clone(), machine.clone());
+        db_race_cfg.owned_subprocesses = Some(owned_regs);
+        let (claim_h, claim_t) = RunHostSupervisor::spawn(
+            db_race_cfg,
+            db.clone(),
+            metrics.clone(),
+            db_race(
+                "UPDATE run SET provider_started_at = '2026-12-08T01:00:00.000Z' WHERE id = 10;",
+            ),
+        )
+        .unwrap();
+        let (race_proof, acted) = claim_h
+            .prove_absence_under_claim_boundary(
+                10,
+                RunAbsenceMode::RecoveryBeforeRedispatch,
+                |_, _| Ok(true),
+            )
+            .await;
         assert_eq!(acted, None);
         assert_eq!(
             race_proof,
@@ -2072,24 +2475,27 @@ mod tests {
                 blockers: vec![AbsenceBlocker::StateChangedDuringProof]
             }
         );
+        claim_h.shutdown();
+        let _ = claim_t.await;
 
-        let takeover_race = MutateDbOnProbe {
-            db_path: state_dir.join("orders.db"),
-            sql: "UPDATE runner SET registered_at = '2026-12-08T02:00:00.000Z' WHERE name = 'w-1';"
-                .to_string(),
-        };
-        let (holder_race, took_over) = prove_holder_gone_under_takeover_boundary(
-            &db,
-            "w-1".to_string(),
-            &machine,
-            &takeover_race,
-            |_, _| Ok(true),
+        let (takeover_h, takeover_t) = RunHostSupervisor::spawn(
+            SupervisorConfig::new(state_dir.clone(), machine),
+            db.clone(),
+            metrics,
+            db_race(
+                "UPDATE runner SET registered_at = '2026-12-08T02:00:00.000Z' WHERE name = 'w-1';",
+            ),
         )
-        .await;
+        .unwrap();
+        let (holder_race, took_over) = takeover_h
+            .prove_holder_gone_under_takeover_boundary("w-1".to_string(), |_, _| Ok(true))
+            .await;
         assert_eq!(took_over, None);
         assert!(
             matches!(holder_race, HolderGoneProof::NotGone { ref why } if why.contains("changed during exit proof"))
         );
+        takeover_h.shutdown();
+        let _ = takeover_t.await;
 
         handle.shutdown();
         let _ = task.await;
@@ -2107,12 +2513,14 @@ mod tests {
         let started = format!("darwin:{BOOT_A}:1796718000:123456");
         probe.set_alive(4100, IdentityProvider::DarwinLibproc, &started);
         let (_, host_name, digest) = setup_host_fixture(&state_dir, 101, 4100, &started, 1);
+        record_bound_launch(&db, 101, &host_name, &digest, 4100, &started).await;
 
         let cfg = SupervisorConfig {
             state_dir: state_dir.clone(),
             machine: test_machine(),
             safety_liveness_interval: Duration::from_millis(120),
             absence_grace: DEFAULT_ABSENCE_GRACE,
+            owned_subprocesses: None,
         };
         let (handle, task) =
             RunHostSupervisor::spawn(cfg.clone(), db.clone(), metrics.clone(), probe.clone())
@@ -2257,28 +2665,41 @@ mod tests {
             machine: test_machine(),
             safety_liveness_interval: Duration::from_millis(80),
             absence_grace: DEFAULT_ABSENCE_GRACE,
+            owned_subprocesses: None,
         };
         let (handle, task) =
             RunHostSupervisor::spawn_with_cap(cfg, db.clone(), metrics, probe, 2).unwrap();
-        let mut role_rx = handle.subscribe_role_events();
+        let mut exec_rx = handle.subscribe_role_events(Role::Executor, 0);
+        let mut console_rx = handle.subscribe_role_events(Role::Console, 0);
 
-        let (_, host_name, _) = setup_host_fixture(&state_dir, 202, 4800, &started, 1);
+        let (_, host_name, digest) = setup_host_fixture(&state_dir, 202, 4800, &started, 1);
+        record_bound_launch(&db, 202, &host_name, &digest, 4800, &started).await;
         let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
         let host = root.open_subdir(&host_name).unwrap();
         let mut lines = String::new();
         for s in 1..=8 {
             lines.push_str(&format!(
-                r#"{{"v":1,"seq":{s},"at":"2026-12-08T00:00:0{s}.000Z","kind":"stdout","data":"msg-{s}"}}"#
+                r#"{{"v":1,"seq":{s},"at":"2026-12-08T00:00:0{s}.000Z","kind":"stdout","data":"SECRET_LAG_{s}"}}"#
             ));
             lines.push('\n');
         }
         host.write_atomic("events.jsonl", lines.as_bytes()).unwrap();
+        let exit_json = json!({
+            "v": 1, "runId": 202, "hostPid": 4800, "hostStarted": started,
+            "specDigest": digest, "code": 1, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false,
+            "stdout": "SECRET_EXIT_OUT", "stderr": "SECRET_EXIT_ERR",
+            "sessionId": "sess-202", "lastSeq": 8, "egressCounts": null,
+            "finishedAt": "2026-12-08T00:00:09.000Z", "error": "RAW_EXIT_ERROR"
+        });
+        host.write_atomic("exit.json", &serde_json::to_vec(&exit_json).unwrap())
+            .unwrap();
 
         let mut seen = BTreeSet::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
         while seen.len() < 8 && tokio::time::Instant::now() < deadline {
             if let Ok(Some(ev)) =
-                tokio::time::timeout(Duration::from_millis(400), role_rx.recv()).await
+                tokio::time::timeout(Duration::from_millis(400), exec_rx.recv()).await
             {
                 if ev.event == "run_host.event" {
                     if let Some(s) = ev.payload["seq"].as_u64() {
@@ -2288,6 +2709,36 @@ mod tests {
             }
         }
         assert_eq!(seen, (1..=8).collect::<BTreeSet<_>>());
+
+        // Console stream through the same lag replay must receive ONLY summary events (no stdout/stderr/raw error).
+        let mut console_events = Vec::new();
+        let c_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < c_deadline {
+            if let Ok(Some(ev)) =
+                tokio::time::timeout(Duration::from_millis(250), console_rx.recv()).await
+            {
+                let done = ev.event == "run_host.exited";
+                console_events.push(ev);
+                if done {
+                    break;
+                }
+            }
+        }
+        assert!(console_events.iter().any(|e| e.event == "run_host.exited"));
+        for ev in &console_events {
+            assert_ne!(ev.event, "run_host.event");
+            let s = serde_json::to_string(&ev.payload).unwrap();
+            assert!(
+                !s.contains("SECRET_LAG")
+                    && !s.contains("SECRET_EXIT")
+                    && !s.contains("RAW_EXIT_ERROR")
+                    && !s.contains("sess-202"),
+                "console event leaked raw payload: {s}"
+            );
+            if ev.event == "run_host.exited" {
+                assert_eq!(ev.payload["exit"]["hasError"], json!(true));
+            }
+        }
 
         handle.shutdown();
         let _ = task.await;
@@ -2317,18 +2768,20 @@ mod tests {
             .unwrap();
         let cpid = child.id();
         let started = probe.identity(cpid, None).unwrap();
-        let (host_dir, _, _) = setup_host_fixture(&state_dir, 303, cpid, &started, 1);
+        let (host_dir, host_name, digest) = setup_host_fixture(&state_dir, 303, cpid, &started, 1);
+        record_bound_launch(&db, 303, &host_name, &digest, cpid, &started).await;
 
         let cfg = SupervisorConfig {
             state_dir: state_dir.clone(),
             machine: test_machine(),
             safety_liveness_interval: Duration::from_millis(120),
             absence_grace: DEFAULT_ABSENCE_GRACE,
+            owned_subprocesses: None,
         };
         let (sup_handle, sup_task) =
             RunHostSupervisor::spawn(cfg, db.clone(), metrics, probe).unwrap();
         let mut rx = sup_handle.subscribe();
-        let role_events_rx = sup_handle.subscribe_role_events();
+        let role_events_rx = sup_handle.subscribe_role_events(Role::Executor, 0);
 
         let sup_for_router = sup_handle.clone();
         let router: RoleRouter = Arc::new(move |role, method, path, body| {
@@ -2389,15 +2842,20 @@ mod tests {
         .await;
         assert_eq!(crashed.payload["pid"], cpid);
 
-        let (host_dir_2, _, _) = setup_host_fixture(
-            &state_dir,
+        let self_started = NativeProcessProbe
+            .identity(std::process::id(), None)
+            .unwrap();
+        let (host_dir_2, host_name_2, digest_2) =
+            setup_host_fixture(&state_dir, 404, std::process::id(), &self_started, 1);
+        record_bound_launch(
+            &db,
             404,
+            &host_name_2,
+            &digest_2,
             std::process::id(),
-            &NativeProcessProbe
-                .identity(std::process::id(), None)
-                .unwrap(),
-            1,
-        );
+            &self_started,
+        )
+        .await;
         let _ = sup_handle.reconcile().await.unwrap();
         assert_eq!(sup_handle.handoff().await.unwrap(), vec![404]);
         assert!(!host_dir_2.join("stop.json").exists() && !host_dir.join("stop.json").exists());
@@ -2422,51 +2880,131 @@ mod tests {
         probe.set_alive(4900, IdentityProvider::DarwinLibproc, &started);
         let (host_dir, host_name, digest) = setup_host_fixture(&state_dir, 501, 4900, &started, 1);
 
-        let hn = host_name.clone();
-        db.write_immediate(WritePriority::P0, move |txn| {
-            record_durable_launch(
-                txn,
-                501,
-                &DurableLaunchRecord {
-                    phase: DurableLaunchPhase::HostLaunchStarted,
-                    host_dir_name: Some(hn),
-                    spec_digest: Some("f".repeat(64)),
-                    pid: Some(4900),
-                    started: Some(started),
-                },
-            )
+        db.write_immediate(WritePriority::P0, |txn| {
+            txn.execute(
+                "INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at)
+                 VALUES ('lease-501', 501, 1, 'w-1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:05:00.000Z')",
+                [],
+            ).map_err(|e| e.to_string())?;
+            txn.execute(
+                "INSERT INTO run (id, task_ref, lease_id, runner, started_at)
+                 VALUES (501, 501, 'lease-501', 'w-1', '2026-01-01T00:00:00.000Z')",
+                [],
+            ).map_err(|e| e.to_string())?;
+            Ok(())
         })
         .await
         .unwrap();
 
-        let (handle, task) = RunHostSupervisor::spawn(
-            SupervisorConfig::new(state_dir.clone(), test_machine()),
-            db.clone(),
-            metrics,
-            probe,
-        )
+        let mut cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg.owned_subprocesses = Some(OwnedSubprocessRegistry::new());
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics, probe.clone()).unwrap();
+
+        // 1. Missing run_launch row MUST refuse stop, reconcile (never Alive/Crashed), and absence proof.
+        assert!(handle
+            .request_stop(501, "stop", StopMode::SafePoint)
+            .await
+            .is_err());
+        assert!(handle.reconcile().await.unwrap().is_empty());
+        probe.remove(4900);
+        assert!(matches!(
+            handle.prove_absence(501, RunAbsenceMode::RecoveryBeforeRedispatch).await,
+            AbsenceProof::NotProven { ref blockers }
+                if blockers.iter().any(|b| matches!(b, AbsenceBlocker::HostStorageError { .. }))
+        ));
+        probe.set_alive(4900, IdentityProvider::DarwinLibproc, &started);
+
+        // 2. Corrupt/unreadable run_launch row MUST refuse stop, reconcile, and absence proof.
+        db.write_immediate(WritePriority::P0, |txn| {
+            txn.execute(
+                "INSERT INTO housekeeping_cursor (key, value, updated_at) VALUES ('run_launch:501', '{corrupt', '2026-01-01T00:00:00.000Z')",
+                [],
+            ).map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
         .unwrap();
         assert!(handle
             .request_stop(501, "stop", StopMode::SafePoint)
             .await
             .is_err());
+        assert!(handle.reconcile().await.unwrap().is_empty());
+        assert_eq!(
+            handle
+                .prove_absence(501, RunAbsenceMode::RecoveryBeforeRedispatch)
+                .await,
+            AbsenceProof::NotProven {
+                blockers: vec![AbsenceBlocker::EngineStateUnavailable]
+            }
+        );
+
+        // 3. Partial or mismatched bindings (every field required; no omitted fields) MUST refuse.
+        for bad in [
+            DurableLaunchRecord {
+                phase: DurableLaunchPhase::HostLaunchStarted,
+                host_dir_name: None,
+                spec_digest: Some(digest.clone()),
+                pid: Some(4900),
+                started: Some(started.clone()),
+            },
+            DurableLaunchRecord {
+                phase: DurableLaunchPhase::HostLaunchStarted,
+                host_dir_name: Some(host_name.clone()),
+                spec_digest: None,
+                pid: Some(4900),
+                started: Some(started.clone()),
+            },
+            DurableLaunchRecord {
+                phase: DurableLaunchPhase::HostLaunchStarted,
+                host_dir_name: Some(host_name.clone()),
+                spec_digest: Some(digest.clone()),
+                pid: None,
+                started: Some(started.clone()),
+            },
+            DurableLaunchRecord {
+                phase: DurableLaunchPhase::HostLaunchStarted,
+                host_dir_name: Some(host_name.clone()),
+                spec_digest: Some(digest.clone()),
+                pid: Some(4900),
+                started: None,
+            },
+            DurableLaunchRecord {
+                phase: DurableLaunchPhase::HostLaunchStarted,
+                host_dir_name: Some(host_name.clone()),
+                spec_digest: Some("f".repeat(64)),
+                pid: Some(4900),
+                started: Some(started.clone()),
+            },
+            DurableLaunchRecord {
+                phase: DurableLaunchPhase::BeforeHostSpawn,
+                host_dir_name: None,
+                spec_digest: None,
+                pid: None,
+                started: None,
+            },
+        ] {
+            db.write_immediate(WritePriority::P0, move |txn| {
+                record_durable_launch(txn, 501, &bad)
+            })
+            .await
+            .unwrap();
+            assert!(handle
+                .request_stop(501, "stop", StopMode::SafePoint)
+                .await
+                .is_err());
+            assert!(handle.reconcile().await.unwrap().is_empty());
+            probe.remove(4900);
+            assert!(!handle
+                .prove_absence(501, RunAbsenceMode::RecoveryBeforeRedispatch)
+                .await
+                .is_proven_absent());
+            probe.set_alive(4900, IdentityProvider::DarwinLibproc, &started);
+        }
         assert!(!host_dir.join("stop.json").exists());
 
-        db.write_immediate(WritePriority::P0, move |txn| {
-            record_durable_launch(
-                txn,
-                501,
-                &DurableLaunchRecord {
-                    phase: DurableLaunchPhase::HostLaunchStarted,
-                    host_dir_name: Some(host_name),
-                    spec_digest: Some(digest),
-                    pid: Some(4900),
-                    started: None,
-                },
-            )
-        })
-        .await
-        .unwrap();
+        // 4. Complete matching durable launch binding authorizes stop, adoption, and crashed-host absence.
+        record_bound_launch(&db, 501, &host_name, &digest, 4900, &started).await;
         handle
             .request_stop(501, "stop", StopMode::SafePoint)
             .await
@@ -2485,6 +3023,197 @@ mod tests {
         .unwrap();
         writeln!(f, r#"{{"v":1,"seq":1,"at":"2026-12-08T00:00:01.000Z","kind":"stop-received","reason":"stop"}}"#).unwrap();
         assert_eq!(handle.reconcile().await.unwrap()[0].last_seq, 1);
+
+        probe.remove(4900);
+        assert!(handle
+            .prove_absence(501, RunAbsenceMode::RecoveryBeforeRedispatch)
+            .await
+            .is_proven_absent());
+
+        handle.shutdown();
+        let _ = task.await;
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn role_event_stream_replays_on_attach_holds_on_replay_error_and_filters_console() {
+        let state_dir = scratch_state_dir("replay-role-filter");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+
+        let (handle, task) = RunHostSupervisor::spawn_with_cap(
+            SupervisorConfig::new(state_dir.clone(), test_machine()),
+            db.clone(),
+            metrics,
+            probe,
+            2,
+        )
+        .unwrap();
+
+        // Commit events BEFORE any subscriber attaches (including raw stdout, stderr, provider stream-event, and exited).
+        let now = now_iso_utc();
+        let seeded: Vec<(&str, Value)> = vec![
+            (
+                "run_host.adopted",
+                json!({
+                    "runId": 77, "taskRef": 7, "taskId": "t-77", "pid": 5100,
+                    "started": "darwin:x:1:0", "runtimeDist": "/secret/dist",
+                    "role": "builder", "provider": "claude", "lastSeq": 0
+                }),
+            ),
+            (
+                "run_host.event",
+                json!({
+                    "runId": 77, "seq": 1, "eventKind": "stdout",
+                    "event": { "v": 1, "seq": 1, "kind": "stdout", "data": "SECRET_STDOUT" }
+                }),
+            ),
+            (
+                "run_host.event",
+                json!({
+                    "runId": 77, "seq": 2, "eventKind": "stderr",
+                    "event": { "v": 1, "seq": 2, "kind": "stderr", "data": "SECRET_STDERR" }
+                }),
+            ),
+            (
+                "run_host.event",
+                json!({
+                    "runId": 77, "seq": 3, "eventKind": "stream-event",
+                    "event": { "v": 1, "seq": 3, "kind": "stream-event", "event": { "providerSecret": "SECRET_PROVIDER" } }
+                }),
+            ),
+            ("runner_process.changed", json!({ "hint": true })),
+            (
+                "run_host.exited",
+                json!({
+                    "runId": 77, "taskRef": 7, "taskId": "t-77", "lastSeq": 3,
+                    "exit": {
+                        "code": 1, "timedOut": false, "notFound": false,
+                        "stopped": false, "stoppedByPlane": false,
+                        "sessionId": "sess-secret", "lastSeq": 3,
+                        "finishedAt": "2026-12-08T00:00:05.000Z",
+                        "error": "RAW_SECRET_ERR", "egressCounts": { "blocked": 1 }
+                    }
+                }),
+            ),
+        ];
+        db.write_immediate(WritePriority::P0, move |txn| {
+            for (kind, payload) in seeded {
+                insert_engine_event_tx(txn, kind, Some(7), Some(77), &payload, &now)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        // 1. Late-attaching Executor replays all 6 pre-existing events immediately on attach (no lag needed).
+        let mut exec_rx = handle.subscribe_role_events(Role::Executor, 0);
+        let mut exec_seqs = Vec::new();
+        for _ in 0..6 {
+            let ev = tokio::time::timeout(Duration::from_secs(2), exec_rx.recv())
+                .await
+                .expect("executor attach replay timeout")
+                .expect("open");
+            exec_seqs.push(ev.payload["engineEventSeq"].as_i64().unwrap());
+        }
+        assert_eq!(exec_seqs, vec![1, 2, 3, 4, 5, 6]);
+
+        // 2. Late-attaching Executor from cursor 3 replays strictly seq > 3.
+        let mut exec_tail = handle.subscribe_role_events(Role::Executor, 3);
+        let mut tail_seqs = Vec::new();
+        for _ in 0..3 {
+            let ev = tokio::time::timeout(Duration::from_secs(2), exec_tail.recv())
+                .await
+                .expect("tail replay timeout")
+                .expect("open");
+            tail_seqs.push(ev.payload["engineEventSeq"].as_i64().unwrap());
+        }
+        assert_eq!(tail_seqs, vec![4, 5, 6]);
+
+        // 3. Late-attaching Console replays ONLY summary events (adopted + summary exited); zero raw payloads.
+        let mut console_rx = handle.subscribe_role_events(Role::Console, 0);
+        let c1 = tokio::time::timeout(Duration::from_secs(2), console_rx.recv())
+            .await
+            .expect("console adopted")
+            .expect("open");
+        let c2 = tokio::time::timeout(Duration::from_secs(2), console_rx.recv())
+            .await
+            .expect("console exited")
+            .expect("open");
+        assert_eq!(
+            (c1.event.as_str(), c2.event.as_str()),
+            ("run_host.adopted", "run_host.exited")
+        );
+        assert_eq!(c2.payload["exit"]["hasError"], json!(true));
+        let console_dump = serde_json::to_string(&json!([c1.payload, c2.payload])).unwrap();
+        for forbidden in [
+            "SECRET_STDOUT",
+            "SECRET_STDERR",
+            "SECRET_PROVIDER",
+            "RAW_SECRET_ERR",
+            "sess-secret",
+            "/secret/dist",
+            "egressCounts",
+        ] {
+            assert!(
+                !console_dump.contains(forbidden),
+                "console replay leaked {forbidden}: {console_dump}"
+            );
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), console_rx.recv())
+                .await
+                .is_err()
+        );
+
+        // 4. Failed lag/gap replay read MUST hold delivery and retry from cursor without letting a later live event advance past the gap.
+        let now2 = now_iso_utc();
+        db.write_immediate(WritePriority::P0, move |txn| {
+            for seq in [7i64, 8, 9, 10] {
+                let p = json!({ "runId": 77, "seq": seq, "eventKind": "stdout", "event": { "data": format!("gap-{seq}") } });
+                insert_engine_event_tx(txn, "run_host.event", Some(7), Some(77), &p, &now2)?;
+            }
+            txn.execute_batch("ALTER TABLE engine_event RENAME TO engine_event_bak;")
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+
+        // Overflow broadcast (cap=2 -> Lagged) and send live seq 10 while DB replay is failing:
+        // subscriber must NOT deliver seq 10 or advance cursor past 6.
+        for seq in [7i64, 8, 9, 10] {
+            let _ = handle.ctx.event_tx.send(SupervisionEvent {
+                seq,
+                kind: "run_host.event".to_string(),
+                run_id: Some(77),
+                payload: json!({ "runId": 77, "seq": seq }),
+            });
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(180), exec_rx.recv()) // guard: bound negative wait proving delivery stays held during failed replay
+                .await
+                .is_err(),
+            "subscriber advanced past gap while replay failed"
+        );
+
+        // Restore engine_event: subscriber retries from cursor 6 and delivers 7, 8, 9, 10 in exact order.
+        db.write_immediate(WritePriority::P0, |txn| {
+            txn.execute_batch("ALTER TABLE engine_event_bak RENAME TO engine_event;")
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+        let mut recovered = Vec::new();
+        for _ in 0..4 {
+            let ev = tokio::time::timeout(Duration::from_secs(2), exec_rx.recv())
+                .await
+                .expect("gap recovery timeout")
+                .expect("open");
+            recovered.push(ev.payload["engineEventSeq"].as_i64().unwrap());
+        }
+        assert_eq!(recovered, vec![7, 8, 9, 10]);
 
         handle.shutdown();
         let _ = task.await;

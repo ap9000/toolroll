@@ -946,7 +946,17 @@ pub fn prove_run_absent(
             }
             "no-pointer"
         }
-        HostAbsenceState::Crashed { .. } => "crashed",
+        HostAbsenceState::Crashed { .. } => {
+            if input.launch_phase != DurableLaunchPhase::HostLaunchStarted {
+                blockers.push(AbsenceBlocker::HostStorageError {
+                    reason: format!(
+                        "crashed host conflicts with launch phase {:?}",
+                        input.launch_phase
+                    ),
+                });
+            }
+            "crashed"
+        }
     };
     if !input.grace_elapsed {
         blockers.push(AbsenceBlocker::GracePeriodNotElapsed);
