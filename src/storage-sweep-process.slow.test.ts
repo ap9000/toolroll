@@ -77,8 +77,11 @@ test.skipIf(INSIDE_FENCE)("parent heartbeat and database renewals continue while
   // Behind everything else: the child's own work, like the du/rm it starts, runs at a positive nice.
   // Its 300 removals before du run under the background policy, which a busy machine (a CI runner in the middle of the
   // suite) holds back by design; the suite's own limit still bounds the test.
-  await vi.waitFor(() => expect(existsSync(duGate.entered)).toBe(true), { timeout: 60_000 });
-  const entered = JSON.parse(readFileSync(duGate.entered, "utf8")) as { nice: number; startedBackground: boolean | null; background: boolean | null };
+  // The stand-in du's note, once it is whole: the file can exist a moment before its contents are written.
+  const entered = await vi.waitFor(() => {
+    expect(existsSync(duGate.entered)).toBe(true);
+    return JSON.parse(readFileSync(duGate.entered, "utf8")) as { nice: number; startedBackground: boolean | null; background: boolean | null };
+  }, { timeout: 60_000 });
   expect(entered.nice).toBeGreaterThanOrEqual(SWEEP_NICE);
   // On macOS the work runs under the background policy, but Node's own start doesn't wait behind everything else first.
   if (process.platform === "darwin") expect([entered.startedBackground, entered.background]).toEqual([false, true]);
