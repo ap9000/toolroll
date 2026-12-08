@@ -22,7 +22,6 @@ import { acquire } from "./claim.js";
 import { WorktreePool } from "./worktree.js";
 import type { Runner } from "./builder.js";
 import { EngineRoleClient } from "./engine-launch.js";
-import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { sweepSchedule } from "./storage-sweep-schedule.js";
 import { lastSweep } from "./storage-sweep.js";
 import { INSTALLATION_SCOPE } from "./agentconfig.js";
@@ -253,8 +252,6 @@ exec ${JSON.stringify(realGitBin)} "$@"
   test("a bounded watch reports no Toolroll service and leaves the automatic sweep unclaimed", async () => {
     const { runnerToken } = await setup();
     const observer = openStore(db);
-    const supervisor = storageSweepSupervisor(db);
-    const launch = vi.spyOn(supervisor, "start");
     let checked = false;
     const opened = vi.spyOn(Object.getPrototypeOf(observer), "openedPublications").mockImplementation(() => {
       expect(observer.handle.prepare("SELECT 1 FROM watch_lease WHERE expires_at > ?").get(new Date().toISOString())).toBeDefined();
@@ -269,11 +266,10 @@ exec ${JSON.stringify(realGitBin)} "$@"
         "--for", "60000", "--json"], agent, () => checked);
       expect(code, lines.join("\n")).toBe(EXIT.ok);
       expect(checked).toBe(true);
-      expect(launch).not.toHaveBeenCalled();
       expect(observer.serviceCursor("storage-sweep")).toBe(0);
       expect(lastSweep(observer)).toBeNull();
     } finally {
-      launch.mockRestore(); opened.mockRestore(); observer.close();
+      opened.mockRestore(); observer.close();
       if (off === undefined) delete process.env.TOOLROLL_STORAGE_SWEEP; else process.env.TOOLROLL_STORAGE_SWEEP = off;
     }
   });

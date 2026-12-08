@@ -15,7 +15,6 @@ import { exec as githubExec } from "./github-read.js";
 import { checkModels } from "./model-catalog.js";
 import { isLeadTokenEnvName } from "./names.js";
 import { spawnLook } from "./protected-storage.js";
-import { forkSweep } from "./storage-sweep-process.js";
 import { openStore } from "./store.js";
 
 const ts = (tsMod as unknown as { default?: typeof tsMod }).default ?? tsMod;
@@ -357,25 +356,6 @@ describe("real child processes never receive lead-token env variables", () => {
 
     expect(JSON.parse(readFileSync(serverEnvFile, "utf8"))).toEqual({ seen: [], port: String(port) });
     expect(JSON.parse(readFileSync(browserEnvFile, "utf8"))).toEqual([]);
-  });
-
-  test("storage-sweep forkSweep strips lead tokens from forked child process", async () => {
-    stubPoison();
-    const root = tempDir("so-spawn-sweep-");
-    const probe = join(root, "probe.mjs");
-    writeFileSync(
-      probe,
-      `const seen = Object.keys(process.env).filter(k => /lead_token/i.test(k));\n` +
-        `process.send?.({ seen });\n` +
-        `process.disconnect?.();\n`,
-    );
-    const child = forkSweep(probe);
-    const msg = await new Promise<{ seen: string[] }>((resolve, reject) => {
-      child.once("message", raw => resolve(raw as { seen: string[] }));
-      child.once("error", reject);
-      child.once("exit", code => { if (code !== 0) reject(new Error(`fork exited ${code}`)); });
-    });
-    expect(msg.seen).toEqual([]);
   });
 
   test("exec.run (without env), withSandboxEnv(undefined), github-read.exec, protected-storage.spawnLook, engine-handoff, browser-open, controller-supervisor, and easy-start.spawnOwnedUp all strip lead tokens", async () => {

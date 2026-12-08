@@ -41,7 +41,6 @@ import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, ty
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
 import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport, storageSizes } from "./storage.js";
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
-import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
 import { lastSweep, saveSweep, storageSweepOff, sweepDetails, sweepWords as storageSweepWords, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse } from "./shared-deps.js";
@@ -7346,7 +7345,6 @@ async function runWatchLoop(args: {
   const dispatchWorker = args.dispatchWorker ?? null;
   const maintenance = startMaintenance({
     intervalMs: reconcileEveryMs,
-    onStop: () => { storageSweepSupervisor(context.databaseFile).stop(sweepOwner); },
     shouldStop: stopping,
     onError: error => {
       reconciliationReady = false;
@@ -17918,7 +17916,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
 
     if (context.sweepOwner !== undefined) {
       try {
-        storageSwept = step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
+        storageSwept = await step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
       } catch { storageSwept = null; }
     }
   }

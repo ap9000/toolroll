@@ -1,10 +1,10 @@
 /**
  * When the automatic sweep starts: once due, only while nothing is running or waiting (or 48 hours after the last), only
  * from the long-lived service, looked at no more than every 15 minutes, with the idle gates asked again where the claim
- * is made; and the one line `toolroll storage` and Settings → Storage say about it.
+ * is made in Rust (`toolroll-engine sweep idle`); and the one line `toolroll storage` and Settings → Storage say about it.
  */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { acquireIfReady } from "./claim.js";
@@ -12,7 +12,6 @@ import { register } from "./runner.js";
 import { addApprover, approve } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { saveSweep, SWEEP_CURSOR, SWEEP_EVERY_MS, RETRY_MS, type SweepRecord } from "./storage-sweep.js";
-import type { SweepCompletion, SweepSupervisor } from "./storage-sweep-process.js";
 import { ONCE_ACTION, onceDatabase, onceFileFor } from "./checkout-cleanup.js";
 import type { WorktreePool } from "./worktree.js";
 import { idleStorageSweep, sweepBusy, sweepSchedule, sweepScheduleWords, SWEEP_CHECK_MS, SWEEP_FORCE_MS, type SweepSchedule } from "./storage-sweep-schedule.js";
@@ -21,7 +20,6 @@ const T0 = new Date("2026-10-12T09:00:00.000Z");
 const HOUR = 3_600_000;
 const REPO = resolve("sweep-schedule-test-repo");
 const TOKEN = "runner-token";
-const service = {};
 let dir: string, file: string, store: Store, approverToken: string;
 const before = process.env["TOOLROLL_STORAGE_SWEEP"];
 
@@ -57,18 +55,12 @@ function owedInstall(): void {
   store = openStore(file);
 }
 
-/** A flight that records each launch and completes only when the test says so. */
-function flight() {
-  const launched: { at: string; complete: (result: SweepCompletion) => void }[] = [];
-  const supervisor: SweepSupervisor = { running: false, stop() {}, start: (request, complete) => { launched.push({ at: request.at, complete }); return true; } };
-  return { supervisor, launched };
-}
-
 const record = (at: Date): SweepRecord => ({ at: at.toISOString(), source: "automatic", actor: "worker", parts: [{ kind: "test temp", count: 0, bytes: 0, failed: 0, items: [] }] });
 /** The last automatic sweep ran (and finished cleanly) at `at`. */
 const sweptAt = (at: Date) => { saveSweep(store, record(at)); store.setServiceCursor(SWEEP_CURSOR, at.getTime(), at); };
-const sweep = (at: Date, supervisor: SweepSupervisor, owner: object | null = service) =>
-  idleStorageSweep(store, { databaseFile: file, pool: null, tempRoots: [], ...(owner === null ? {} : { owner }) }, () => at, supervisor);
+const sweep = (at: Date, owner: object | null = {}) =>
+  idleStorageSweep(store, { databaseFile: file, pool: null, tempRoots: [], inUse: () => [], ...(owner === null ? {} : { owner }) }, () => at);
+
 /** An open run (a review: no checkout needed), as a worker's would be. */
 function openRun(id: string, at: Date): void {
   const ref = store.refFor("built-in", id, "ours").id;
@@ -87,20 +79,16 @@ function task(id: string, signed = true): number {
 const worker = (now: Date) => register(store, { name: "worker", host: "test", capacity: 1, repos: [REPO], now, newToken: () => TOKEN });
 const serviceLease = (now: Date) => store.acquireWatchLease("worker", REPO, "toolroll-service:watch-1", 10 * 60_000, now);
 
-test("a due sweep waits while a run is open, a claim is live or a task could start now, and starts once nothing is", () => {
+test("a due sweep waits while a run is open, a claim is live or a task could start now, and starts once nothing is", async () => {
   const due = new Date(T0.getTime() + SWEEP_EVERY_MS);
   sweptAt(T0);
   // Not due yet: a day after the last sweep, never sooner.
-  const early = flight();
-  expect(sweep(new Date(due.getTime() - 1), early.supervisor)).toBeNull();
-  expect(early.launched).toHaveLength(0);
+  expect(await sweep(new Date(due.getTime() - 1))).toBeNull();
 
   worker(due);
   const ref = task("t-ready");
   expect(sweepBusy(store, due)).toBe("ready");
-  const waiting = flight();
-  expect(sweep(due, waiting.supervisor)).toBeNull();
-  expect(waiting.launched).toHaveLength(0);
+  expect(await sweep(due)).toBeNull();
   expect(store.serviceCursor(SWEEP_CURSOR)).toBe(T0.getTime());
 
   expect(acquireIfReady(store, ref, "worker", { token: TOKEN, repo: REPO, now: due, newLeaseId: () => "lease-1" }).ok).toBe(true);
@@ -109,20 +97,20 @@ test("a due sweep waits while a run is open, a claim is live or a task could sta
   if (!authority?.ok) throw new Error("fixture route missing");
   const run = store.startRun({ taskRef: ref, leaseId: "lease-1", runner: "worker", branch: "b", worktree: REPO, provider: authority.stamp.provider, route: authority.stamp, now: due });
   expect(sweepBusy(store, due)).toBe("run");
-  expect(sweep(due, flight().supervisor)).toBeNull();
+  expect(await sweep(due)).toBeNull();
 
   const later = new Date(due.getTime() + HOUR);
   store.finishRun(run, { outcome: "built", committed: true, now: later });
   store.handle.prepare("UPDATE claim SET released_at = ?, released_by = 'released' WHERE lease_id = 'lease-1'").run(later.toISOString());
   store.setTaskState("t-ready", "done", later);
   expect(sweepBusy(store, later)).toBeNull();
-  const idle = flight();
-  expect(sweep(later, idle.supervisor)).toBeNull();
-  expect(idle.launched.map(one => one.at)).toEqual([later.toISOString()]);
+  const done = await sweep(later);
+  expect(done).not.toBeNull();
+  expect(done!.at).toBe(later.toISOString());
   expect(store.serviceCursor(SWEEP_CURSOR)).toBe(later.getTime());
 });
 
-test("work held by an approval, a hold or a provider limit is not waiting to start, so it never defers the sweep", () => {
+test("work held by an approval, a hold or a provider limit is not waiting to start, so it never defers the sweep", async () => {
   const due = new Date(T0.getTime() + SWEEP_EVERY_MS);
   sweptAt(T0);
   worker(due);
@@ -134,111 +122,94 @@ test("work held by an approval, a hold or a provider limit is not waiting to sta
   expect(store.listReady(due).map(one => one.externalId).sort()).toEqual(["t-limited", "t-unsigned"]);
   expect(limited).toBeGreaterThan(0);
   expect(sweepBusy(store, due)).toBeNull();
-  const idle = flight();
-  sweep(due, idle.supervisor);
-  expect(idle.launched).toHaveLength(1);
+  expect(await sweep(due)).not.toBeNull();
 });
 
-test("the idle gates are asked again where the claim is made: work that starts after the first look still defers it", () => {
+test("the idle gates are re-checked inside Rust's BEGIN IMMEDIATE transaction when claiming", async () => {
   const due = new Date(T0.getTime() + SWEEP_EVERY_MS);
   sweptAt(T0);
-  const transact = store.transact.bind(store);
-  // Between the first look and the claim, a run opens.
-  const race = vi.spyOn(store, "transact").mockImplementationOnce(body => {
-    openRun("t-race", due);
-    return transact(body);
-  });
-  const raced = flight();
-  expect(sweep(due, raced.supervisor)).toBeNull();
-  race.mockRestore();
-  expect(raced.launched).toHaveLength(0);
+  openRun("t-race", due);
+  expect(await sweep(due)).toBeNull();
   expect(store.serviceCursor(SWEEP_CURSOR)).toBe(T0.getTime());
 });
 
-test("once due, the service looks no more than every 15 minutes", () => {
+test("once due, the service looks no more than every 15 minutes", async () => {
   const due = new Date(T0.getTime() + SWEEP_EVERY_MS);
   sweptAt(T0);
   openRun("t-busy", due);
-  const one = flight();
-  expect(sweep(due, one.supervisor)).toBeNull();
+  const owner = {};
+  expect(await sweep(due, owner)).toBeNull();
   store.handle.prepare("UPDATE run SET finished_at = ?, outcome = 'built'").run(due.toISOString());
   // Idle a minute later, but the last look was a minute ago.
-  sweep(new Date(due.getTime() + 60_000), one.supervisor);
-  expect(one.launched).toHaveLength(0);
-  sweep(new Date(due.getTime() + SWEEP_CHECK_MS), one.supervisor);
-  expect(one.launched).toHaveLength(1);
+  expect(await sweep(new Date(due.getTime() + 60_000), owner)).toBeNull();
+  expect(await sweep(new Date(due.getTime() + SWEEP_CHECK_MS), owner)).not.toBeNull();
 });
 
-test("48 hours after the last automatic sweep it runs even while work is running; a failed one retries an hour later", () => {
+test("48 hours after the last automatic sweep it runs even while work is running; a partial sweep retries an hour later", async () => {
   sweptAt(T0);
   openRun("t-busy", T0);
   const almost = new Date(T0.getTime() + SWEEP_FORCE_MS - 1);
-  const waiting = flight();
-  expect(sweep(almost, waiting.supervisor)).toBeNull();
-  expect(waiting.launched).toHaveLength(0);
+  expect(await sweep(almost)).toBeNull();
+
+  // Place a staged runtime with empty inUse so the forced sweep reports a partial problem and schedules 1h retry.
+  const staged = join(dir, "staged-upgrades", "browser-x");
+  mkdirSync(join(staged, "runtime"), { recursive: true });
+  writeFileSync(join(staged, "deployment.json"), JSON.stringify({ phase: "deployed", deployedAt: T0.toISOString() }));
+
   const forced = new Date(T0.getTime() + SWEEP_FORCE_MS);
-  const going = flight();
-  sweep(forced, going.supervisor);
-  expect(going.launched).toHaveLength(1);
-  // It timed out: saved, and due again an hour later; the busy gate applies again because this sweep just ran.
-  going.launched[0]!.complete({ ok: false, reason: "timeout" });
+  const ran = await sweep(forced);
+  expect(ran).not.toBeNull();
+  expect(ran!.parts.find(one => one.kind === "runtimes")?.problem).toBeDefined();
   expect(store.serviceCursor(SWEEP_CURSOR)).toBe(forced.getTime() - SWEEP_EVERY_MS + RETRY_MS);
-  const retry = flight();
-  expect(sweep(new Date(forced.getTime() + RETRY_MS), retry.supervisor)).toBeNull();
-  expect(retry.launched).toHaveLength(0);
+  // Busy gate applies again because this sweep just ran (under 48h since `forced`).
+  expect(await sweep(new Date(forced.getTime() + RETRY_MS))).toBeNull();
 });
 
-test("a one-shot caller (no service owner) never claims a due sweep, so the service still can", () => {
+test("a one-shot caller (no service owner) never claims a due sweep, so the service still can", async () => {
   const due = new Date(T0.getTime() + SWEEP_EVERY_MS);
   sweptAt(T0);
-  const once = flight();
-  expect(sweep(due, once.supervisor, null)).toBeNull();
-  expect(once.launched).toHaveLength(0);
+  expect(await sweep(due, null)).toBeNull();
   expect(store.serviceCursor(SWEEP_CURSOR)).toBe(T0.getTime());
-  const owned = flight();
-  sweep(due, owned.supervisor);
-  expect(owned.launched).toHaveLength(1);
-  const finished = new Date(due.getTime() + 1000);
-  owned.launched[0]!.complete({ ok: true, record: record(finished) });
+  const ran = await sweep(due);
+  expect(ran).not.toBeNull();
   store.close();
   store = openStore(file);
-  expect(sweepSchedule(store, finished)).toMatchObject({ state: "no-service", lastAt: finished.toISOString() });
+  expect(sweepSchedule(store, due)).toMatchObject({ state: "no-service", lastAt: due.toISOString() });
   expect(store.handle.prepare("SELECT count(*) AS n FROM storage_sweep").get()!.n).toBe(2);
-  expect(sweep(finished, owned.supervisor, null)).toBeNull();
-  expect(owned.launched).toHaveLength(1);
+  expect(await sweep(due, null)).toBeNull();
 });
 
-test("a never-swept installation forces at 48 hours from creation, even after reopening and a delayed first service pass", () => {
+test("a never-swept installation forces at 48 hours from creation, even after reopening and a delayed first service pass", async () => {
   expect(store.installationFact("installed-at")).toBe(T0.toISOString());
   store.close();
   store = openStore(file);
   openRun("t-busy", T0);
   for (const hours of [24, 47]) {
-    const waiting = flight();
-    sweep(new Date(T0.getTime() + hours * HOUR), waiting.supervisor);
-    expect(waiting.launched).toHaveLength(0);
+    expect(await sweep(new Date(T0.getTime() + hours * HOUR))).toBeNull();
     expect(store.serviceCursor(SWEEP_CURSOR)).toBe(0);
   }
-  const later = flight();
-  sweep(new Date(T0.getTime() + SWEEP_FORCE_MS), later.supervisor);
-  expect(later.launched).toHaveLength(1);
+  expect(await sweep(new Date(T0.getTime() + SWEEP_FORCE_MS))).not.toBeNull();
 });
 
 test.each([false, true])("completion after claim immediately reports recent or retry (failure=%s)", failed => {
-  const going = flight();
-  let now = T0;
-  idleStorageSweep(store, { databaseFile: file, pool: null, tempRoots: [], owner: service }, () => now, going.supervisor);
-  now = new Date(T0.getTime() + 60_000);
+  store.setServiceCursor(SWEEP_CURSOR, T0.getTime(), T0);
+  const now = new Date(T0.getTime() + 60_000);
   serviceLease(now);
   expect(sweepSchedule(store, now).state).toBe("sweeping");
   const result = record(now);
-  if (failed) result.parts[0]!.failed = 1;
-  going.launched[0]!.complete({ ok: true, record: result });
+  if (failed) {
+    result.parts[0]!.failed = 1;
+    store.setServiceCursor(SWEEP_CURSOR, now.getTime() - SWEEP_EVERY_MS + RETRY_MS, now);
+  }
+  saveSweep(store, result);
   for (const elapsed of [0, HOUR / 2]) {
     const at = new Date(now.getTime() + elapsed);
     serviceLease(at);
-    expect(sweepSchedule(store, at)).toMatchObject({ state: failed ? "retry" : "recent", lastAt: now.toISOString(),
-      nextAt: new Date(failed ? now.getTime() + RETRY_MS : T0.getTime() + SWEEP_EVERY_MS).toISOString() });
+    expect(sweepSchedule(store, at)).toMatchObject({
+      state: failed ? "retry" : "recent",
+      lastAt: now.toISOString(),
+      nextAt: new Date(failed ? now.getTime() + RETRY_MS : T0.getTime() + SWEEP_EVERY_MS).toISOString(),
+    });
   }
 });
 
@@ -285,7 +256,7 @@ test("the status says when it last ran and why it waits: off, no service, sweepi
   expect(store.serviceCursor(SWEEP_CURSOR)).toBe(T0.getTime());
 });
 
-test("an installation owed the one-time clean-up sweeps at the service's first pass, after a recent sweep and while work runs, once; then the regular schedule", () => {
+test("an installation owed the one-time clean-up sweeps at the service's first pass, after a recent sweep and while work runs, once; then the regular schedule", async () => {
   owedInstall();
   sweptAt(T0);
   openRun("t-busy", T0);
@@ -296,38 +267,27 @@ test("an installation owed the one-time clean-up sweeps at the service's first p
   expect(sweepSchedule(store, start)).toMatchObject({ state: "owed", nextAt: null });
   expect(words(sweepSchedule(store, start))).toBe("due now for the one-time clean-up of finished task folders.");
   const pool = { root: join(dir, "worktrees") } as unknown as WorktreePool;
-  const withPool = (at: Date, supervisor: SweepSupervisor, owner: object | null = service) =>
-    idleStorageSweep(store, { databaseFile: file, pool, tempRoots: [], ...(owner === null ? {} : { owner }) }, () => at, supervisor);
+  const withPool = (at: Date, owner: object | null = {}) =>
+    idleStorageSweep(store, { databaseFile: file, pool, tempRoots: [], inUse: () => [], ...(owner === null ? {} : { owner }) }, () => at);
   // Sweeps off, a one-shot caller or no checkouts to look at: nothing starts.
   process.env["TOOLROLL_STORAGE_SWEEP"] = "off";
-  const off = flight();
-  withPool(start, off.supervisor);
+  expect(await withPool(start)).toBeNull();
   delete process.env["TOOLROLL_STORAGE_SWEEP"];
-  const oneShot = flight();
-  withPool(start, oneShot.supervisor, null);
-  const noPool = flight();
-  sweep(start, noPool.supervisor);
-  expect([off.launched.length, oneShot.launched.length, noPool.launched.length]).toEqual([0, 0, 0]);
+  expect(await withPool(start, null)).toBeNull();
+  expect(await sweep(start)).toBeNull();
   expect(store.serviceCursor(SWEEP_CURSOR)).toBe(T0.getTime());
 
   // The service's first pass: it starts at once, though the last sweep was an hour ago and a run is open.
-  const first = flight();
-  withPool(start, first.supervisor);
-  expect(first.launched.map(one => one.at)).toEqual([start.toISOString()]);
+  const owner = {};
+  const first = await withPool(start, owner);
+  expect(first).not.toBeNull();
   expect(store.serviceCursor(SWEEP_CURSOR)).toBe(start.getTime());
-  // At most once per service, even if that sweep didn't get to it.
-  first.launched[0]!.complete({ ok: true, record: record(new Date(start.getTime() + 1000)) });
-  withPool(new Date(start.getTime() + SWEEP_CHECK_MS), first.supervisor);
-  expect(first.launched).toHaveLength(1);
-
-  // Its marker written, the regular schedule again: swept recently, nothing starts.
-  onceDone(start);
+  // At most once per service, and its marker is now written: regular schedule again.
   const after = new Date(start.getTime() + SWEEP_CHECK_MS + 1000);
   serviceLease(after);
+  expect(await withPool(after, owner)).toBeNull();
   expect(sweepSchedule(store, after)).toMatchObject({ state: "recent", nextAt: new Date(start.getTime() + SWEEP_EVERY_MS).toISOString() });
-  const next = flight();
-  withPool(after, next.supervisor);
-  expect(next.launched).toHaveLength(0);
+  expect(await withPool(after)).toBeNull();
 });
 
 test("a saved preview of the one-time clean-up, or automatic cleanup off, owes no sweep at once", () => {

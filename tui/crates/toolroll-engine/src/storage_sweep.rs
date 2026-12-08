@@ -7,10 +7,16 @@
 //! - Uses native OS process enumeration (`libproc` on macOS, `/proc` on Linux) — zero `/bin/ps`
 //!   or `lsof` spawns!
 
-use crate::backup::{iso_from_ms, now_epoch_ms, parse_iso_ms, resolve_lexical};
-use crate::checkout_cleanup::{checkout_disk_bytes, clean_checkouts_conn, list_worktrees_conn};
+use crate::backup::{iso_from_ms, parse_iso_ms, resolve_lexical};
+use crate::checkout_cleanup::{
+    checkout_disk_bytes, clean_checkouts_conn, clean_finished_once_conn, finished_once_done_conn,
+    finished_once_owed_conn, list_worktrees_conn,
+};
 use crate::db::{EngineDb, WritePriority};
-use crate::liveness::{check_worktree_occupancy, MachineContext, NativeProcessProbe, ProcessProbe};
+use crate::liveness::{
+    check_worktree_occupancy, proven_dead_by_boot_change, MachineContext, NativeProcessProbe,
+    ProcessExistence, ProcessProbe,
+};
 use crate::retention::{
     bytes_words, prune_check_history_conn, prune_check_history_engine, CHECK_HISTORY_PRUNE_BATCH,
     DAY_MS,
@@ -20,12 +26,15 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const SWEEP_CURSOR: &str = "storage-sweep";
 pub const SWEEP_EVERY_MS: i64 = DAY_MS;
+pub const SWEEP_CHECK_MS: i64 = 15 * 60_000;
 pub const RETRY_MS: i64 = 60 * 60_000;
 pub const SWEEP_FORCE_MS: i64 = 48 * 3_600_000;
 pub const SWEEP_KEEP: usize = 30;
@@ -33,7 +42,11 @@ pub const TEMP_MAX: usize = 20_000;
 pub const ITEMS_MAX: usize = 20;
 pub const SHARED_UNUSED_MS: i64 = 7 * DAY_MS;
 const UNFINISHED_STAGE_KEEP_MS: i64 = 7 * DAY_MS;
+const BIRTH_SLACK_MS: i64 = 2_000;
+const ORPHAN_STOP_GRACE_MS: u64 = 10_000;
 const OWNER_FILE: &str = ".toolroll-temp-owner";
+const QUARANTINE_NOTE: &str = ".toolroll-sweep.json";
+const QUARANTINE_PREFIX: &str = ".toolroll-trash-";
 
 const TEST_TEMP_PREFIXES: &[&str] = &[
     "so-",
@@ -260,6 +273,15 @@ pub fn native_locate_processes(pids: &[u32]) -> HashMap<u32, LocatedProc> {
 
 #[cfg(target_os = "linux")]
 pub fn native_process_census() -> Result<Vec<NativeProcRow>, String> {
+    let btime_secs: i64 = fs::read_to_string("/proc/stat")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|line| line.strip_prefix("btime "))
+                .and_then(|v| v.trim().parse::<i64>().ok())
+        })
+        .unwrap_or(0);
+    let ticks_per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as i64;
     let entries = fs::read_dir("/proc").map_err(|e| format!("read /proc: {e}"))?;
     let mut out = Vec::new();
     for entry in entries.flatten() {
@@ -280,17 +302,30 @@ pub fn native_process_census() -> Result<Vec<NativeProcRow>, String> {
         let name = fs::read_to_string(format!("/proc/{pid}/comm"))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
-        let has_tty = stat
-            .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().nth(4))
+        let after_comm = stat.rsplit_once(')').map(|(_, rest)| rest).unwrap_or("");
+        let fields: Vec<&str> = after_comm.split_whitespace().collect();
+        let has_tty = fields
+            .get(4)
             .and_then(|v| v.parse::<i64>().ok())
             .is_some_and(|tty| tty != 0);
+        // Field 22 in /proc/pid/stat is starttime (index 19 after ')').
+        let start_ticks = fields
+            .get(19)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        let born_ms = if btime_secs > 0 && start_ticks > 0 {
+            btime_secs
+                .saturating_mul(1_000)
+                .saturating_add(start_ticks.saturating_mul(1_000) / ticks_per_sec)
+        } else {
+            0
+        };
         out.push(NativeProcRow {
             pid,
             ppid: parsed.ppid,
             pgid: parsed.pgid,
             name,
-            born_ms: 0,
+            born_ms,
             has_tty,
         });
     }
@@ -532,8 +567,7 @@ fn live_work_uses(
             if !has_cwd
                 && matches!(
                     NativeProcessProbe.exists(pid),
-                    crate::liveness::ProcessExistence::Present
-                        | crate::liveness::ProcessExistence::Unknown
+                    ProcessExistence::Present | ProcessExistence::Unknown
                 )
             {
                 return true; // blind: fail closed
@@ -546,6 +580,11 @@ fn live_work_uses(
                     paths.push(PathBuf::from(e));
                 }
             }
+        }
+        let state_dir = deps_root.parent().unwrap_or(deps_root);
+        match runtime_script_paths(state_dir, Some(&pid_list), Some(&census)) {
+            Ok(scripts) => paths.extend(scripts.into_iter().map(PathBuf::from)),
+            Err(_) => return true, // fail closed when runtime scripts cannot be read
         }
     }
 
@@ -777,10 +816,904 @@ fn sweep_unused_dependencies(
     }
 }
 
-fn sweep_staged_runtimes(
+// ---------------------------------------------------------------------------
+// Sweep Quarantine (100% interoperable with src/sweep-quarantine.ts)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuarantineJournal<T> {
+    version: u32,
+    name: String,
+    data: T,
+    deleting: bool,
+    pid: u32,
+    host: String,
+    boot_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct QuarantineEntry<T> {
+    path: PathBuf,
+    original: PathBuf,
+    journal: QuarantineJournal<T>,
+}
+
+fn current_owner_identity(
+    machine: &MachineContext,
+) -> (u32, String, Option<String>, Option<String>) {
+    let pid = std::process::id();
+    let host = machine
+        .hosts
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "localhost".to_string());
+    let boot_id = NativeProcessProbe.boot_id();
+    let machine_id = machine.machine_id.clone();
+    (pid, host, boot_id, machine_id)
+}
+
+fn quarantine_owner_alive<T>(j: &QuarantineJournal<T>, machine: &MachineContext) -> bool {
+    if j.pid == 0 {
+        return false;
+    }
+    if !machine.is_this_machine(&j.host, j.machine_id.as_deref()) {
+        return true;
+    }
+    let cur_boot = NativeProcessProbe.boot_id();
+    if j.boot_id.is_some()
+        && proven_dead_by_boot_change(
+            &j.host,
+            j.boot_id.as_deref(),
+            j.machine_id.as_deref(),
+            machine,
+            cur_boot.as_deref(),
+        )
+    {
+        return false;
+    }
+    !matches!(NativeProcessProbe.exists(j.pid), ProcessExistence::Absent)
+}
+
+fn read_quarantine_journal<T: for<'de> Deserialize<'de>>(
+    dir: &Path,
+) -> Option<QuarantineJournal<T>> {
+    let raw = fs::read_to_string(dir.join(QUARANTINE_NOTE)).ok()?;
+    let j: QuarantineJournal<T> = serde_json::from_str(&raw).ok()?;
+    if j.version == 1
+        && !j.name.is_empty()
+        && j.name != "."
+        && j.name != ".."
+        && !j.name.contains('/')
+        && !j.name.contains('\\')
+        && !j.name.contains('\0')
+    {
+        Some(j)
+    } else {
+        None
+    }
+}
+
+fn write_quarantine_journal<T: Serialize>(
+    dir: &Path,
+    journal: &QuarantineJournal<T>,
+    exclusive: bool,
+) -> Result<(), String> {
+    let note = dir.join(QUARANTINE_NOTE);
+    let tmp = dir.join(format!(
+        "{QUARANTINE_NOTE}.{}",
+        crate::git_view::random_hex(8)
+    ));
+    let bytes = serde_json::to_vec(journal).map_err(|e| format!("serialize quarantine: {e}"))?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("create quarantine note tmp: {e}"))?;
+    f.write_all(&bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("write quarantine note tmp: {e}")
+        })?;
+    drop(f);
+    let res = if exclusive {
+        fs::hard_link(&tmp, &note)
+    } else {
+        fs::rename(&tmp, &note)
+    };
+    let _ = fs::remove_file(&tmp);
+    res.map_err(|e| format!("publish quarantine note: {e}"))
+}
+
+fn is_trash_name(name: &str) -> bool {
+    name.strip_prefix(QUARANTINE_PREFIX).is_some_and(|hex| {
+        hex.len() == 32
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn fresh_trash_path(root: &Path) -> PathBuf {
+    root.join(format!(
+        "{QUARANTINE_PREFIX}{}",
+        crate::git_view::random_hex(16)
+    ))
+}
+
+fn quarantine_entries<T: for<'de> Deserialize<'de>>(root: &Path) -> Vec<QuarantineEntry<T>> {
+    let Ok(rd) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !is_trash_name(&name) {
+            continue;
+        }
+        let p = root.join(&name);
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        match read_quarantine_journal::<T>(&p) {
+            Some(journal) => {
+                let original = root.join(&journal.name);
+                out.push(QuarantineEntry {
+                    path: p,
+                    original,
+                    journal,
+                });
+            }
+            None => {
+                if fs::read_dir(&p)
+                    .ok()
+                    .is_some_and(|mut r| r.next().is_none())
+                {
+                    let _ = fs::remove_dir(&p);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn quarantine_dir<T: Serialize + for<'de> Deserialize<'de> + Clone>(
+    original: &Path,
+    data: T,
+    machine: &MachineContext,
+) -> Result<Option<QuarantineEntry<T>>, String> {
+    let meta = fs::symlink_metadata(original).map_err(|e| format!("stat stage: {e}"))?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Ok(None);
+    }
+    let (pid, host, boot_id, machine_id) = current_owner_identity(machine);
+    let journal = match read_quarantine_journal::<T>(original) {
+        Some(existing) => {
+            if quarantine_owner_alive(&existing, machine) {
+                return Ok(None);
+            }
+            let updated = QuarantineJournal {
+                pid,
+                host,
+                boot_id,
+                machine_id,
+                ..existing
+            };
+            write_quarantine_journal(original, &updated, false)?;
+            updated
+        }
+        None => {
+            let name = original
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .ok_or_else(|| "invalid stage name".to_string())?;
+            let fresh = QuarantineJournal {
+                version: 1,
+                name,
+                data,
+                deleting: false,
+                pid,
+                host,
+                boot_id,
+                machine_id,
+            };
+            write_quarantine_journal(original, &fresh, true)?;
+            fresh
+        }
+    };
+    let parent = original
+        .parent()
+        .ok_or_else(|| "stage has no parent".to_string())?;
+    let trash_path = fresh_trash_path(parent);
+    fs::rename(original, &trash_path).map_err(|e| format!("quarantine rename: {e}"))?;
+    Ok(Some(QuarantineEntry {
+        path: trash_path,
+        original: original.to_path_buf(),
+        journal,
+    }))
+}
+
+fn claim_quarantine<T: Serialize + for<'de> Deserialize<'de> + Clone>(
+    entry: &QuarantineEntry<T>,
+    machine: &MachineContext,
+) -> Option<QuarantineEntry<T>> {
+    let seen = read_quarantine_journal::<T>(&entry.path)?;
+    if quarantine_owner_alive(&seen, machine) {
+        return None;
+    }
+    let (pid, host, boot_id, machine_id) = current_owner_identity(machine);
+    let journal = QuarantineJournal {
+        pid,
+        host,
+        boot_id,
+        machine_id,
+        ..seen
+    };
+    let parent = entry.path.parent()?;
+    let new_path = fresh_trash_path(parent);
+    write_quarantine_journal(&entry.path, &journal, false).ok()?;
+    fs::rename(&entry.path, &new_path).ok()?;
+    write_quarantine_journal(&new_path, &journal, false).ok()?;
+    Some(QuarantineEntry {
+        path: new_path,
+        original: entry.original.clone(),
+        journal,
+    })
+}
+
+fn release_quarantine<T: Serialize + Clone>(entry: &QuarantineEntry<T>) {
+    if entry.path.exists() {
+        let mut released = entry.journal.clone();
+        released.pid = 0;
+        let _ = write_quarantine_journal(&entry.path, &released, false);
+    }
+}
+
+fn restore_quarantine<T>(entry: &QuarantineEntry<T>) -> bool {
+    if entry.journal.deleting || entry.original.exists() {
+        return false;
+    }
+    if fs::rename(&entry.path, &entry.original).is_err() {
+        return false;
+    }
+    let _ = fs::remove_file(entry.original.join(QUARANTINE_NOTE));
+    true
+}
+
+fn delete_quarantine<T: Serialize + Clone>(entry: &mut QuarantineEntry<T>) -> Result<(), String> {
+    entry.journal.deleting = true;
+    write_quarantine_journal(&entry.path, &entry.journal, false)?;
+    let rd = fs::read_dir(&entry.path).map_err(|e| format!("read trash dir: {e}"))?;
+    for child in rd.flatten() {
+        let name = child.file_name().to_string_lossy().into_owned();
+        if name == QUARANTINE_NOTE {
+            continue;
+        }
+        remove_tree_writable(&child.path())?;
+    }
+    let _ = fs::remove_file(entry.path.join(QUARANTINE_NOTE));
+    fs::remove_dir(&entry.path).map_err(|e| format!("rmdir trash: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// Staged Runtimes Keep-List & Re-Plan (100% parity with src/staged-runtimes.ts)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stage {
+    path: String,
+    name: String,
+    at: i64,
+    finished: bool,
+    prior: Option<String>,
+    kept_aside: bool,
+}
+
+fn canonical_even_missing(p: &Path) -> PathBuf {
+    let mut at = resolve_lexical(p);
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    for _ in 0..256 {
+        if let Ok(real) = fs::canonicalize(&at) {
+            let mut out = real;
+            for seg in rest.into_iter().rev() {
+                out.push(seg);
+            }
+            return out;
+        }
+        let Some(name) = at.file_name().map(|s| s.to_os_string()) else {
+            break;
+        };
+        let Some(up) = at.parent() else { break };
+        if up == at {
+            break;
+        }
+        rest.push(name);
+        at = up.to_path_buf();
+    }
+    resolve_lexical(p)
+}
+
+fn read_stage_dir(path: &Path, name: &str, fallback_at: Option<i64>) -> Stage {
+    let journal_file = if name.starts_with("browser-") {
+        path.join("deployment.json")
+    } else {
+        path.join("update.json")
+    };
+    let journal: Option<serde_json::Value> = fs::read_to_string(&journal_file)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let stamp = journal
+        .as_ref()
+        .and_then(|j| {
+            j.get("deployedAt")
+                .or_else(|| j.get("startedAt"))
+                .or_else(|| j.get("createdAt"))
+                .and_then(|v| v.as_str())
+        })
+        .and_then(parse_iso_ms);
+    let at = stamp.unwrap_or_else(|| fallback_at.or_else(|| mtime_ms(path)).unwrap_or(0));
+    let finished = if name.starts_with("browser-") {
+        journal
+            .as_ref()
+            .and_then(|j| j.get("phase").and_then(|v| v.as_str()))
+            == Some("deployed")
+    } else {
+        journal
+            .as_ref()
+            .and_then(|j| j.get("finishedAt").and_then(|v| v.as_str()))
+            .is_some()
+    };
+    let prior = journal.as_ref().and_then(|j| {
+        j.get("priorRuntime")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                j.get("from")
+                    .and_then(|f| f.get("dist"))
+                    .and_then(|v| v.as_str())
+            })
+            .map(String::from)
+    });
+    let kept_aside = fs::read_dir(path)
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with("orders.kept.") || n.starts_with("orders.unreadable.")
+            })
+        })
+        .unwrap_or(true);
+    Stage {
+        path: path.to_string_lossy().into_owned(),
+        name: name.to_string(),
+        at,
+        finished,
+        prior,
+        kept_aside,
+    }
+}
+
+fn list_staged_runtimes(state_dir: &Path) -> Vec<Stage> {
+    let root = canonical_even_missing(&state_dir.join("staged-upgrades"));
+    let Ok(rd) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut stages = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("browser-") && !name.starts_with("release-") {
+            continue;
+        }
+        let p = root.join(&name);
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        stages.push(read_stage_dir(&p, &name, None));
+    }
+    stages.sort_by_key(|a| std::cmp::Reverse(a.at));
+    stages
+}
+
+fn is_arg_boundary(byte: Option<u8>) -> bool {
+    match byte {
+        None => true,
+        Some(b) => b == 0 || b == b'"' || b == b'\'' || b.is_ascii_whitespace(),
+    }
+}
+
+fn is_runtime_process_name(name: &str) -> bool {
+    let base = name.strip_suffix(".exe").unwrap_or(name);
+    matches!(
+        base,
+        "node" | "nodejs" | "toolroll" | "standing-orders" | "toolroll-engine"
+    )
+}
+
+fn collect_matching_scripts(args: &str, bases: &HashSet<String>, scripts: &mut HashSet<String>) {
+    const SCRIPT_SUFFIXES: &[&str] = &[
+        "/runtime/dist/cli.js",
+        "/runtime/dist/bin.js",
+        "/runtime/dist/storage-sweep-child.js",
+        "/runtime/node_modules/toolroll/dist/cli.js",
+        "/runtime/node_modules/toolroll/dist/bin.js",
+        "/runtime/node_modules/toolroll/dist/storage-sweep-child.js",
+        "/runtime/node_modules/standing-orders/dist/cli.js",
+        "/runtime/node_modules/standing-orders/dist/bin.js",
+        "/runtime/node_modules/standing-orders/dist/storage-sweep-child.js",
+        "/node_modules/toolroll/dist/cli.js",
+        "/node_modules/toolroll/dist/bin.js",
+        "/node_modules/toolroll/dist/storage-sweep-child.js",
+        "/node_modules/standing-orders/dist/cli.js",
+        "/node_modules/standing-orders/dist/bin.js",
+        "/node_modules/standing-orders/dist/storage-sweep-child.js",
+        "/dist/cli.js",
+        "/dist/bin.js",
+        "/dist/storage-sweep-child.js",
+    ];
+    const ENGINE_PREFIXES: &[&str] = &[
+        "/runtime/dist/engine/",
+        "/runtime/node_modules/toolroll/dist/engine/",
+        "/runtime/node_modules/standing-orders/dist/engine/",
+        "/node_modules/toolroll/dist/engine/",
+        "/node_modules/standing-orders/dist/engine/",
+        "/dist/engine/",
+    ];
+    let bytes = args.as_bytes();
+    for base in bases {
+        for suffix in SCRIPT_SUFFIXES {
+            let needle = format!("{base}{suffix}");
+            let mut offset = 0usize;
+            while let Some(pos) = args[offset..].find(&needle) {
+                let start = offset + pos;
+                let end = start + needle.len();
+                let before = start.checked_sub(1).and_then(|i| bytes.get(i).copied());
+                let after = bytes.get(end).copied();
+                if is_arg_boundary(before) && is_arg_boundary(after) {
+                    scripts.insert(needle.clone());
+                }
+                offset = end;
+            }
+        }
+        for ep in ENGINE_PREFIXES {
+            let needle = format!("{base}{ep}");
+            let mut offset = 0usize;
+            while let Some(pos) = args[offset..].find(&needle) {
+                let start = offset + pos;
+                let before = start.checked_sub(1).and_then(|i| bytes.get(i).copied());
+                let mut end = start + needle.len();
+                while end < bytes.len() && !is_arg_boundary(Some(bytes[end])) {
+                    end += 1;
+                }
+                if is_arg_boundary(before) {
+                    let cand = &args[start..end];
+                    if cand.ends_with("/toolroll-engine") {
+                        scripts.insert(cand.to_string());
+                    }
+                }
+                offset = end;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn kern_argmax() -> usize {
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    let mut argmax: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&mut argmax as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc == 0 && argmax > 4096 {
+        (argmax as usize).min(1024 * 1024)
+    } else {
+        262_144
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn parse_kern_procargs2(buf: &[u8]) -> Option<String> {
+    if buf.len() < 4 {
+        return None;
+    }
+    let argc = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if !(0..=65_536).contains(&argc) {
+        return None;
+    }
+    let mut pos = 4usize;
+    let mut parts: Vec<String> = Vec::new();
+    // exec_path (NUL-terminated)
+    let exec_end = buf[pos..]
+        .iter()
+        .position(|&b| b == 0)
+        .map(|off| pos + off)
+        .unwrap_or(buf.len());
+    if exec_end > pos {
+        parts.push(String::from_utf8_lossy(&buf[pos..exec_end]).into_owned());
+    }
+    pos = exec_end;
+    // Skip NUL padding between exec_path and argv[0]
+    while pos < buf.len() && buf[pos] == 0 {
+        pos += 1;
+    }
+    // Extract ONLY the `argc` argv entries (never reading environment variables that follow).
+    for _ in 0..argc {
+        if pos >= buf.len() {
+            break;
+        }
+        let end = buf[pos..]
+            .iter()
+            .position(|&b| b == 0)
+            .map(|off| pos + off)
+            .unwrap_or(buf.len());
+        parts.push(String::from_utf8_lossy(&buf[pos..end]).into_owned());
+        pos = end.saturating_add(1);
+    }
+    Some(parts.join("\0"))
+}
+
+#[cfg(target_os = "macos")]
+fn read_process_args_for_pids(pids: &[u32]) -> Result<Vec<String>, String> {
+    let cap = kern_argmax();
+    let my_uid = unsafe { libc::geteuid() };
+    let mut buf = vec![0u8; cap];
+    let mut out = Vec::with_capacity(pids.len());
+    for &pid in pids {
+        if pid == 0 || pid > i32::MAX as u32 {
+            continue;
+        }
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+        let mut size = buf.len();
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 {
+            let errno = std::io::Error::last_os_error().raw_os_error();
+            if matches!(errno, Some(libc::ESRCH) | Some(libc::EINVAL)) {
+                // Process vanished or exited between census and sysctl.
+                continue;
+            }
+            if matches!(errno, Some(libc::EPERM) | Some(libc::EACCES)) {
+                // Check whether the target process belongs to another user (e.g. root);
+                // a same-UID refusal fails closed so we never drop an unreadable Toolroll process.
+                let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+                let expected = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+                let pret = unsafe {
+                    libc::proc_pidinfo(
+                        pid as libc::c_int,
+                        libc::PROC_PIDTBSDINFO,
+                        0,
+                        (&mut info as *mut libc::proc_bsdinfo).cast(),
+                        expected,
+                    )
+                };
+                if pret < expected || info.pbi_uid != my_uid {
+                    continue;
+                }
+            }
+            return Err("Toolroll runtime process paths could not be read".to_string());
+        }
+        if let Some(args) = parse_kern_procargs2(&buf[..size]) {
+            out.push(args);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(target_os = "linux")]
+fn read_process_args_for_pids(pids: &[u32]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for &pid in pids {
+        match fs::read(format!("/proc/{pid}/cmdline")) {
+            Ok(bytes) => out.push(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(_) => return Err("Toolroll runtime process paths could not be read".to_string()),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn read_process_args_for_pids(_pids: &[u32]) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
+/// Retain only recognized Toolroll entry scripts/binaries in candidate stages, never logging argv.
+/// Fails closed with a fixed message if running process arguments cannot be read.
+pub fn runtime_script_paths(
+    state_dir: &Path,
+    only_pids: Option<&[u32]>,
+    pre_census: Option<&[NativeProcRow]>,
+) -> Result<Vec<String>, String> {
+    let stages = list_staged_runtimes(state_dir);
+    let real_root = canonical_even_missing(&state_dir.join("staged-upgrades"));
+    let trash = quarantine_entries::<Stage>(&real_root);
+    let mut bases: HashSet<String> = HashSet::new();
+    for one in &stages {
+        bases.insert(one.path.clone());
+        bases.insert(
+            state_dir
+                .join("staged-upgrades")
+                .join(&one.name)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    for one in &trash {
+        bases.insert(one.path.to_string_lossy().into_owned());
+        bases.insert(one.original.to_string_lossy().into_owned());
+        bases.insert(
+            state_dir
+                .join("staged-upgrades")
+                .join(&one.journal.name)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    if bases.is_empty() {
+        return Ok(Vec::new());
+    }
+    let owned_census;
+    let census: &[NativeProcRow] = match pre_census {
+        Some(c) => c,
+        None => {
+            owned_census = native_process_census()
+                .map_err(|_| "Toolroll runtime process paths could not be read".to_string())?;
+            &owned_census
+        }
+    };
+    let pids: Vec<u32> = census
+        .iter()
+        .filter(|row| {
+            is_runtime_process_name(&row.name)
+                && only_pids.is_none_or(|only| only.contains(&row.pid))
+        })
+        .map(|row| row.pid)
+        .collect();
+    if pids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let arg_chunks = read_process_args_for_pids(&pids)?;
+    let mut scripts = HashSet::new();
+    for chunk in &arg_chunks {
+        collect_matching_scripts(chunk, &bases, &mut scripts);
+    }
+    Ok(scripts.into_iter().collect())
+}
+
+/// Discover every path a staged runtime may currently be running from:
+/// - `extra` paths
+/// - `current_exe()`
+/// - LaunchAgents (`~/Library/LaunchAgents/com.{toolroll,standing-orders}.*`)
+/// - Installed CLI links (`PATH`, `~/.local/bin`, `~/bin`, `/usr/local/bin`, `/opt/homebrew/bin`,
+///   and `~/.nvm/versions/node/*/bin` for `toolroll` and `standing-orders`, counting symlink targets
+///   even if dangling)
+/// - Running Toolroll entry scripts (`runtime_script_paths`, failing closed if unreadable!).
+pub fn runtimes_in_use(
+    state_dir: &Path,
+    home: &Path,
+    path_env: &str,
+    extra: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let mut found: Vec<PathBuf> = extra.to_vec();
+    if let Ok(exe) = std::env::current_exe() {
+        found.push(exe);
+    }
+    let agents = home.join("Library").join("LaunchAgents");
+    if let Ok(rd) = fs::read_dir(&agents) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("com.toolroll.") || n.starts_with("com.standing-orders.") {
+                if let Ok(txt) = fs::read_to_string(e.path()) {
+                    for seg in txt.split("<string>").skip(1) {
+                        if let Some(val) = seg.split("</string>").next() {
+                            if val.contains("staged-upgrades") {
+                                found.push(PathBuf::from(val));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Installed CLI links: PATH + standard link folders + nvm global node bins.
+    let mut link_dirs: Vec<PathBuf> = Vec::new();
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    for seg in path_env.split(':').filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(seg);
+        if seen_dirs.insert(p.clone()) {
+            link_dirs.push(p);
+        }
+    }
+    for d in [
+        home.join(".local").join("bin"),
+        home.join("bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+    ] {
+        if seen_dirs.insert(d.clone()) {
+            link_dirs.push(d);
+        }
+    }
+    let nvm_nodes = home.join(".nvm").join("versions").join("node");
+    if let Ok(rd) = fs::read_dir(&nvm_nodes) {
+        for e in rd.flatten() {
+            let bin_dir = e.path().join("bin");
+            if seen_dirs.insert(bin_dir.clone()) {
+                link_dirs.push(bin_dir);
+            }
+        }
+    }
+    for dir in &link_dirs {
+        for bin in ["toolroll", "standing-orders"] {
+            let cmd = dir.join(bin);
+            if fs::symlink_metadata(&cmd).is_err() {
+                continue;
+            }
+            found.push(cmd.clone());
+            if let Ok(target) = fs::read_link(&cmd) {
+                let resolved = if target.is_absolute() {
+                    target
+                } else {
+                    resolve_lexical(&dir.join(target))
+                };
+                found.push(resolved);
+            }
+        }
+    }
+
+    for script in runtime_script_paths(state_dir, None, None)? {
+        found.push(PathBuf::from(script));
+    }
+    Ok(found)
+}
+
+struct StagePlanResult {
+    go: Vec<Stage>,
+    refused: Option<String>,
+}
+
+fn stage_of_path<'a>(stages: &'a [Stage], p: &Path) -> Option<&'a Stage> {
+    let cand_lex = resolve_lexical(p);
+    let cand_real = canonical_even_missing(p);
+    for st in stages {
+        let base_lex = Path::new(&st.path);
+        let base_real = canonical_even_missing(base_lex);
+        for cand in [&cand_lex, &cand_real] {
+            for base in [base_lex, base_real.as_path()] {
+                if cand == base || cand.starts_with(base) {
+                    return Some(st);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn compute_stage_plan(state_dir: &Path, in_use: &[PathBuf], now_ms: i64) -> StagePlanResult {
+    let mut stages = list_staged_runtimes(state_dir);
+    let real_root = canonical_even_missing(&state_dir.join("staged-upgrades"));
+    let trash = quarantine_entries::<Stage>(&real_root);
+    // Quarantined stages retain their original identity for current/previous/newest protection!
+    for one in &trash {
+        let orig_str = one.original.to_string_lossy().into_owned();
+        if !stages.iter().any(|s| s.path == orig_str) {
+            let mut facts = if one.journal.deleting {
+                one.journal.data.clone()
+            } else {
+                read_stage_dir(&one.path, &one.journal.name, Some(one.journal.data.at))
+            };
+            facts.path = orig_str;
+            stages.push(facts);
+        }
+    }
+    stages.sort_by_key(|a| std::cmp::Reverse(a.at));
+    if stages.is_empty() {
+        return StagePlanResult {
+            go: Vec::new(),
+            refused: None,
+        };
+    }
+
+    let mapped_paths: Vec<PathBuf> = in_use
+        .iter()
+        .map(|p| {
+            for one in &trash {
+                if p == &one.path || p.starts_with(&one.path) {
+                    if let Ok(rel) = p.strip_prefix(&one.path) {
+                        return one.original.join(rel);
+                    }
+                }
+            }
+            p.clone()
+        })
+        .collect();
+
+    let mut current_paths: Vec<String> = Vec::new();
+    let mut keep: HashSet<String> = HashSet::new();
+    for p in &mapped_paths {
+        if let Some(st) = stage_of_path(&stages, p) {
+            if keep.insert(st.path.clone()) {
+                current_paths.push(st.path.clone());
+            }
+        }
+    }
+    if current_paths.is_empty() {
+        return StagePlanResult {
+            go: Vec::new(),
+            refused: Some(
+                "no staged runtime is in use, so which one runs now is unknown".to_string(),
+            ),
+        };
+    }
+    for cur_path in &current_paths {
+        let Some(cur) = stages.iter().find(|s| &s.path == cur_path) else {
+            continue;
+        };
+        let prior = cur
+            .prior
+            .as_deref()
+            .and_then(|p| stage_of_path(&stages, Path::new(p)))
+            .or_else(|| {
+                stages
+                    .iter()
+                    .find(|other| other.finished && other.path != cur.path && other.at < cur.at)
+            });
+        if let Some(p) = prior {
+            keep.insert(p.path.clone());
+        }
+    }
+    if let Some(newest) = stages.first() {
+        keep.insert(newest.path.clone());
+    }
+    for st in &stages {
+        if st.kept_aside || (!st.finished && now_ms - st.at < UNFINISHED_STAGE_KEEP_MS) {
+            keep.insert(st.path.clone());
+        }
+    }
+    let go = stages
+        .into_iter()
+        .filter(|s| !keep.contains(&s.path))
+        .collect();
+    StagePlanResult { go, refused: None }
+}
+
+type QuarantineHook<'a> = &'a dyn Fn(&Path, &Path);
+
+#[allow(clippy::too_many_arguments)]
+fn sweep_staged_runtimes_for(
     state_dir: &Path,
     now_ms: i64,
+    machine: &MachineContext,
+    read_in_use: &dyn Fn() -> Result<Vec<PathBuf>, String>,
     spare: &dyn Fn(&Path) -> bool,
+    on_quarantined: Option<QuarantineHook<'_>>,
 ) -> SweepPart {
     let root = state_dir.join("staged-upgrades");
     let Ok(real_root) = fs::canonicalize(&root) else {
@@ -794,193 +1727,113 @@ fn sweep_staged_runtimes(
             items: Vec::new(),
         };
     };
-    struct Stage {
-        path: PathBuf,
-        at: i64,
-        finished: bool,
-        prior: Option<String>,
-        kept_aside: bool,
-    }
-    let mut stages = Vec::new();
-    if let Ok(rd) = fs::read_dir(&real_root) {
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("browser-") && !name.starts_with("release-") {
-                continue;
-            }
-            let p = real_root.join(&name);
-            let Ok(meta) = fs::symlink_metadata(&p) else {
-                continue;
-            };
-            if !meta.is_dir() || meta.file_type().is_symlink() {
-                continue;
-            }
-            let journal_file = if name.starts_with("browser-") {
-                p.join("deployment.json")
-            } else {
-                p.join("update.json")
-            };
-            let journal: Option<serde_json::Value> = fs::read_to_string(&journal_file)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok());
-            let stamp = journal
-                .as_ref()
-                .and_then(|j| {
-                    j.get("deployedAt")
-                        .or_else(|| j.get("startedAt"))
-                        .or_else(|| j.get("createdAt"))
-                        .and_then(|v| v.as_str())
-                })
-                .and_then(parse_iso_ms);
-            let at = stamp.unwrap_or_else(|| mtime_ms(&p).unwrap_or(0));
-            let finished = if name.starts_with("browser-") {
-                journal
-                    .as_ref()
-                    .and_then(|j| j.get("phase").and_then(|v| v.as_str()))
-                    == Some("deployed")
-            } else {
-                journal
-                    .as_ref()
-                    .and_then(|j| j.get("finishedAt").and_then(|v| v.as_str()))
-                    .is_some()
-            };
-            let prior = journal.as_ref().and_then(|j| {
-                j.get("priorRuntime")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| {
-                        j.get("from")
-                            .and_then(|f| f.get("dist"))
-                            .and_then(|v| v.as_str())
-                    })
-                    .map(String::from)
-            });
-            let kept_aside = fs::read_dir(&p)
-                .map(|rd| {
-                    rd.flatten().any(|e| {
-                        let n = e.file_name().to_string_lossy().into_owned();
-                        n.starts_with("orders.kept.") || n.starts_with("orders.unreadable.")
-                    })
-                })
-                .unwrap_or(true);
-            stages.push(Stage {
-                path: p,
-                at,
-                finished,
-                prior,
-                kept_aside,
-            });
-        }
-    }
-    if stages.is_empty() {
-        return SweepPart {
-            kind: "runtimes".to_string(),
-            count: 0,
-            bytes: 0,
-            failed: 0,
-            more: None,
-            problem: None,
-            items: Vec::new(),
-        };
-    }
-    stages.sort_by_key(|a| std::cmp::Reverse(a.at));
 
-    // Discover in-use runtime paths from current executable + running processes + LaunchAgents.
-    let mut in_use: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        in_use.push(exe);
-    }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        let agents = home.join("Library").join("LaunchAgents");
-        if let Ok(rd) = fs::read_dir(&agents) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with("com.toolroll.") || n.starts_with("com.standing-orders.") {
-                    if let Ok(txt) = fs::read_to_string(e.path()) {
-                        for seg in txt.split("<string>").skip(1) {
-                            if let Some(val) = seg.split("</string>").next() {
-                                if val.contains("staged-upgrades") {
-                                    in_use.push(PathBuf::from(val));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let stage_of = |p: &Path| -> Option<usize> {
-        let forms = path_forms(p);
-        for (idx, st) in stages.iter().enumerate() {
-            for f in &forms {
-                if f == &st.path || f.starts_with(&st.path) {
-                    return Some(idx);
-                }
-            }
-        }
-        None
-    };
-
-    let current_idxs: HashSet<usize> = in_use.iter().filter_map(|p| stage_of(p)).collect();
-    if current_idxs.is_empty() {
-        return SweepPart {
-            kind: "runtimes".to_string(),
-            count: 0,
-            bytes: 0,
-            failed: 0,
-            more: None,
-            problem: Some(
-                "kept every staged runtime: no staged runtime is in use, so which one runs now is unknown"
-                    .to_string(),
-            ),
-            items: Vec::new(),
-        };
-    }
-    let mut keep: HashSet<usize> = current_idxs.clone();
-    for &idx in &current_idxs {
-        let st = &stages[idx];
-        let prior = st
-            .prior
-            .as_deref()
-            .and_then(|p| stage_of(Path::new(p)))
-            .or_else(|| {
-                stages
-                    .iter()
-                    .enumerate()
-                    .find(|(j, other)| *j != idx && other.finished && other.at < st.at)
-                    .map(|(j, _)| j)
-            });
-        if let Some(p_idx) = prior {
-            keep.insert(p_idx);
-        }
-    }
-    keep.insert(0); // newest
-    for (idx, st) in stages.iter().enumerate() {
-        if st.kept_aside || (!st.finished && now_ms - st.at < UNFINISHED_STAGE_KEEP_MS) {
-            keep.insert(idx);
-        }
-    }
-
-    let mut removed = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
     let mut bytes = 0u64;
     let mut failed = 0usize;
-    for (idx, st) in stages.iter().enumerate() {
-        if keep.contains(&idx) || spare(&st.path) {
+
+    let finish_trash = |mut trash: QuarantineEntry<Stage>,
+                        sz: u64,
+                        removed: &mut Vec<String>,
+                        bytes: &mut u64,
+                        failed: &mut usize| {
+        if let Some(hook) = on_quarantined {
+            hook(&trash.original, &trash.path);
+        }
+        let orig_str = trash.original.to_string_lossy().into_owned();
+        let should_keep = match read_in_use() {
+            Err(_) => true,
+            Ok(in_use_now) => {
+                let again = compute_stage_plan(state_dir, &in_use_now, now_ms);
+                again.refused.is_some()
+                    || !again.go.iter().any(|s| s.path == orig_str)
+                    || spare(&trash.original)
+                    || spare(&trash.path)
+            }
+        };
+        if should_keep {
+            if !restore_quarantine(&trash) {
+                *failed += 1;
+            }
+            release_quarantine(&trash);
+            return;
+        }
+        match delete_quarantine(&mut trash) {
+            Ok(()) => {
+                *bytes = bytes.saturating_add(sz);
+                removed.push(orig_str);
+            }
+            Err(_) => {
+                *failed += 1;
+                release_quarantine(&trash);
+            }
+        }
+    };
+
+    // Resume any leftover quarantined stages from earlier interrupted sweeps.
+    for entry in quarantine_entries::<Stage>(&real_root) {
+        if let Some(claimed) = claim_quarantine(&entry, machine) {
+            let sz = checkout_disk_bytes(&claimed.path);
+            finish_trash(claimed, sz, &mut removed, &mut bytes, &mut failed);
+        }
+    }
+
+    let first_in_use = match read_in_use() {
+        Ok(u) => u,
+        Err(why) => {
+            return SweepPart {
+                kind: "runtimes".to_string(),
+                count: removed.len(),
+                bytes,
+                failed,
+                more: None,
+                problem: Some(format!("kept every staged runtime: {why}")),
+                items: removed.into_iter().take(ITEMS_MAX).collect(),
+            };
+        }
+    };
+    let first = compute_stage_plan(state_dir, &first_in_use, now_ms);
+    if let Some(refused) = first.refused {
+        return SweepPart {
+            kind: "runtimes".to_string(),
+            count: removed.len(),
+            bytes,
+            failed,
+            more: None,
+            problem: Some(format!("kept every staged runtime: {refused}")),
+            items: removed.into_iter().take(ITEMS_MAX).collect(),
+        };
+    }
+
+    for one in first.go {
+        let one_path = PathBuf::from(&one.path);
+        // Re-plan right before quarantining this stage (catches mid-scan rollback or new CLI/MCP process!).
+        let again_in_use = match read_in_use() {
+            Ok(u) => u,
+            Err(_) => continue,
+        };
+        let again = compute_stage_plan(state_dir, &again_in_use, now_ms);
+        if again.refused.is_some()
+            || !again.go.iter().any(|s| s.path == one.path)
+            || spare(&one_path)
+        {
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(&st.path) else {
+        let Ok(meta) = fs::symlink_metadata(&one_path) else {
             continue;
         };
-        if meta.file_type().is_symlink() || st.path.parent() != Some(real_root.as_path()) {
+        if meta.file_type().is_symlink() || one_path.parent() != Some(real_root.as_path()) {
             continue;
         }
-        let sz = checkout_disk_bytes(&st.path);
-        match remove_tree_writable(&st.path) {
-            Ok(()) => {
-                bytes = bytes.saturating_add(sz);
-                removed.push(st.path.to_string_lossy().into_owned());
+        let sz = checkout_disk_bytes(&one_path);
+        match quarantine_dir(&one_path, one, machine) {
+            Ok(Some(trash)) => finish_trash(trash, sz, &mut removed, &mut bytes, &mut failed),
+            Ok(None) => {}
+            Err(_) => {
+                if one_path.exists() {
+                    failed += 1;
+                }
             }
-            Err(_) => failed += 1,
         }
     }
 
@@ -994,6 +1847,531 @@ fn sweep_staged_runtimes(
         problem: None,
         items: removed.into_iter().take(ITEMS_MAX).collect(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Orphan Process Sweep (100% parity with src/orphan-sweep.ts)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct OrphanSweepRoot {
+    pub path: String,
+    pub kind: &'static str, // "checkout" | "test temp"
+    pub born_before: Option<i64>,
+    pub repo: Option<String>,
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProtectedProcs {
+    pub pids: HashSet<u32>,
+    pub groups: HashSet<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OrphanTarget {
+    pub row: NativeProcRow,
+    pub root: OrphanSweepRoot,
+    pub orphan_pid: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct OrphanLedgerEntry {
+    pub at: String,
+    pub actor: String,
+    pub repo: Option<String>,
+    pub task_id: Option<String>,
+    pub detail: String,
+}
+
+pub fn duration_words(ms: i64) -> String {
+    let minutes = (ms.max(0) as f64 / 60_000.0).round() as i64;
+    if minutes < 60 {
+        format!("{minutes} min")
+    } else {
+        let hours = (minutes as f64 / 60.0).round() as i64;
+        if hours < 48 {
+            format!("{hours} h")
+        } else {
+            format!("{} days", (hours as f64 / 24.0).round() as i64)
+        }
+    }
+}
+
+pub fn protected_processes(census: &[NativeProcRow], self_pid: u32) -> ProtectedProcs {
+    let by_pid: HashMap<u32, &NativeProcRow> = census.iter().map(|r| (r.pid, r)).collect();
+    let mut pids = HashSet::new();
+    pids.insert(1);
+    pids.insert(self_pid);
+    #[cfg(unix)]
+    {
+        let ppid = unsafe { libc::getppid() };
+        if ppid > 0 {
+            pids.insert(ppid as u32);
+        }
+    }
+    let mut cur = by_pid.get(&self_pid).copied();
+    for _ in 0..64 {
+        let Some(row) = cur else { break };
+        pids.insert(row.pid);
+        if row.ppid <= 1 {
+            break;
+        }
+        cur = by_pid.get(&row.ppid).copied();
+    }
+    let mut groups = HashSet::new();
+    for &pid in &pids {
+        if let Some(row) = by_pid.get(&pid) {
+            groups.insert(row.pgid);
+        }
+    }
+    ProtectedProcs { pids, groups }
+}
+
+fn orphan_root_of<'a>(
+    loc: Option<&LocatedProc>,
+    roots: &'a [OrphanSweepRoot],
+) -> Option<&'a OrphanSweepRoot> {
+    let loc = loc?;
+    for at_opt in [loc.cwd.as_deref(), loc.exe.as_deref()] {
+        let Some(at_str) = at_opt.filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let at_path = Path::new(at_str);
+        for root in roots {
+            for base in path_forms(Path::new(&root.path)) {
+                if base == Path::new("/") || base.as_os_str().is_empty() {
+                    continue;
+                }
+                if at_path == base || at_path.starts_with(&base) {
+                    return Some(root);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn orphan_targets(
+    census: &[NativeProcRow],
+    located: &HashMap<u32, LocatedProc>,
+    roots: &[OrphanSweepRoot],
+    guard: &ProtectedProcs,
+) -> Vec<OrphanTarget> {
+    let safe = |row: &NativeProcRow| -> bool {
+        row.pid > 1
+            && !row.has_tty
+            && !guard.pids.contains(&row.pid)
+            && !guard.groups.contains(&row.pgid)
+    };
+    let mut out: HashMap<u32, OrphanTarget> = HashMap::new();
+    for row in census {
+        if row.ppid != 1 || !safe(row) {
+            continue;
+        }
+        let Some(root) = orphan_root_of(located.get(&row.pid), roots) else {
+            continue;
+        };
+        if let Some(born_before) = root.born_before {
+            if row.born_ms <= 0 || row.born_ms > born_before + BIRTH_SLACK_MS {
+                continue;
+            }
+        }
+        out.insert(
+            row.pid,
+            OrphanTarget {
+                row: row.clone(),
+                root: root.clone(),
+                orphan_pid: row.pid,
+            },
+        );
+    }
+    let mut children: HashMap<u32, Vec<&NativeProcRow>> = HashMap::new();
+    for row in census {
+        children.entry(row.ppid).or_default().push(row);
+    }
+    let tops: Vec<OrphanTarget> = out.values().cloned().collect();
+    for top in tops {
+        let mut stack: Vec<&NativeProcRow> =
+            children.get(&top.row.pid).cloned().unwrap_or_default();
+        while let Some(child) = stack.pop() {
+            if out.contains_key(&child.pid) || !safe(child) {
+                continue;
+            }
+            out.insert(
+                child.pid,
+                OrphanTarget {
+                    row: child.clone(),
+                    root: top.root.clone(),
+                    orphan_pid: top.orphan_pid,
+                },
+            );
+            if let Some(grand) = children.get(&child.pid) {
+                stack.extend(grand.iter().copied());
+            }
+        }
+    }
+    let mut list: Vec<OrphanTarget> = out.into_values().collect();
+    list.sort_by_key(|t| t.row.pid);
+    list
+}
+
+fn owner_still_running(census: &[NativeProcRow], owner_pid: u32, started_at: i64) -> bool {
+    census
+        .iter()
+        .find(|r| r.pid == owner_pid)
+        .is_some_and(|r| r.born_ms == 0 || (r.born_ms - started_at).abs() <= BIRTH_SLACK_MS)
+}
+
+fn collect_orphan_roots(
+    conn: &Connection,
+    pool_root: Option<&Path>,
+    temp_roots: &[PathBuf],
+    census: &[NativeProcRow],
+    now_ms: i64,
+    machine: &MachineContext,
+) -> Vec<OrphanSweepRoot> {
+    let mut roots = Vec::new();
+    if pool_root.is_some() {
+        if let Ok(wts) = list_worktrees_conn(conn) {
+            for row in wts {
+                if row.released_at.is_none()
+                    || row.runner.is_some()
+                    || !Path::new(&row.path).exists()
+                {
+                    continue;
+                }
+                if !matches!(
+                    check_worktree_occupancy(Path::new(&row.path), machine, &NativeProcessProbe),
+                    crate::liveness::WorktreeOccupancy::Unheld
+                ) {
+                    continue;
+                }
+                if let Some(tr) = row.task_ref {
+                    let has_open_run = conn
+                        .query_row(
+                            "SELECT 1 FROM run WHERE task_ref = ?1 AND finished_at IS NULL LIMIT 1",
+                            [tr],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    if has_open_run {
+                        continue;
+                    }
+                }
+                let Some(released_ms) = row.released_at.as_deref().and_then(parse_iso_ms) else {
+                    continue;
+                };
+                let task_id: Option<String> = row.task_ref.and_then(|tr| {
+                    conn.query_row(
+                        "SELECT external_id FROM task_ref WHERE id = ?1",
+                        [tr],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                });
+                roots.push(OrphanSweepRoot {
+                    path: row.path,
+                    kind: "checkout",
+                    born_before: Some(released_ms),
+                    repo: Some(row.repo),
+                    task_id,
+                });
+            }
+        }
+    }
+
+    let mut seen_dev_ino: HashSet<(u64, u64)> = HashSet::new();
+    for root in temp_roots {
+        let Ok(rd) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !is_test_temp(&name) {
+                continue;
+            }
+            let p = root.join(&name);
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            use std::os::unix::fs::MetadataExt;
+            if !seen_dev_ino.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
+            let gone = match temp_owner(&p) {
+                Some((owner_pid, started_at)) => {
+                    !owner_still_running(census, owner_pid, started_at)
+                }
+                None => folder_touched_ms(&p).is_some_and(|t| now_ms - t > DAY_MS),
+            };
+            if gone {
+                roots.push(OrphanSweepRoot {
+                    path: p.to_string_lossy().into_owned(),
+                    kind: "test temp",
+                    born_before: None,
+                    repo: None,
+                    task_id: None,
+                });
+            }
+        }
+    }
+    roots
+}
+
+type LocateProcsFn<'a> = &'a dyn Fn(&[u32]) -> Result<HashMap<u32, LocatedProc>, String>;
+
+#[allow(clippy::too_many_arguments)]
+fn sweep_orphans_with_obs(
+    conn: &Connection,
+    pool_root: Option<&Path>,
+    temp_roots: &[PathBuf],
+    actor: &str,
+    now_ms: i64,
+    machine: &MachineContext,
+    spare: &dyn Fn(&Path) -> bool,
+    read_census: &dyn Fn() -> Result<Vec<NativeProcRow>, String>,
+    locate: LocateProcsFn<'_>,
+    send_signal: &dyn Fn(u32, libc::c_int) -> Result<(), String>,
+    self_pid: u32,
+    grace_ms: u64,
+) -> (SweepPart, Vec<OrphanLedgerEntry>) {
+    let empty_with_problem = |prob: String| {
+        (
+            SweepPart {
+                kind: "orphans".to_string(),
+                count: 0,
+                bytes: 0,
+                failed: 0,
+                more: None,
+                problem: Some(prob),
+                items: Vec::new(),
+            },
+            Vec::new(),
+        )
+    };
+    let census = match read_census() {
+        Ok(c) => c,
+        Err(_) => return empty_with_problem("the process list couldn't be read".to_string()),
+    };
+    let roots_now = |rows: &[NativeProcRow]| -> Vec<OrphanSweepRoot> {
+        collect_orphan_roots(conn, pool_root, temp_roots, rows, now_ms, machine)
+            .into_iter()
+            .filter(|r| !spare(Path::new(&r.path)))
+            .collect()
+    };
+    let roots = roots_now(&census);
+    if roots.is_empty() {
+        return (
+            SweepPart {
+                kind: "orphans".to_string(),
+                count: 0,
+                bytes: 0,
+                failed: 0,
+                more: None,
+                problem: None,
+                items: Vec::new(),
+            },
+            Vec::new(),
+        );
+    }
+    let guard = protected_processes(&census, self_pid);
+    let orphan_pids: Vec<u32> = census
+        .iter()
+        .filter(|r| {
+            r.ppid == 1
+                && r.pid > 1
+                && !r.has_tty
+                && !guard.pids.contains(&r.pid)
+                && !guard.groups.contains(&r.pgid)
+        })
+        .map(|r| r.pid)
+        .collect();
+    let located = match locate(&orphan_pids) {
+        Ok(l) => l,
+        Err(e) => return empty_with_problem(format!("working folders couldn't be read: {e}")),
+    };
+    let first = orphan_targets(&census, &located, &roots, &guard);
+    if first.is_empty() {
+        return (
+            SweepPart {
+                kind: "orphans".to_string(),
+                count: 0,
+                bytes: 0,
+                failed: 0,
+                more: None,
+                problem: None,
+                items: Vec::new(),
+            },
+            Vec::new(),
+        );
+    }
+
+    // Second look right before signaling: same pid, same birth time, still an orphan (or child of one),
+    // still inside the same root, and still not spared.
+    let fresh = match read_census() {
+        Ok(c) => c,
+        Err(e) => return empty_with_problem(format!("a second look failed: {e}")),
+    };
+    let fresh_guard = protected_processes(&fresh, self_pid);
+    let fresh_orphan_pids: Vec<u32> = fresh
+        .iter()
+        .filter(|r| r.ppid == 1)
+        .map(|r| r.pid)
+        .collect();
+    let fresh_located = match locate(&fresh_orphan_pids) {
+        Ok(l) => l,
+        Err(e) => return empty_with_problem(format!("a second look failed: {e}")),
+    };
+    let before: HashMap<u32, &OrphanTarget> = first.iter().map(|t| (t.row.pid, t)).collect();
+    let again: Vec<OrphanTarget> =
+        orphan_targets(&fresh, &fresh_located, &roots_now(&fresh), &fresh_guard)
+            .into_iter()
+            .filter(|one| {
+                before.get(&one.row.pid).is_some_and(|was| {
+                    (was.row.born_ms - one.row.born_ms).abs() <= BIRTH_SLACK_MS
+                        && was.root.path == one.root.path
+                })
+            })
+            .collect();
+    if again.is_empty() {
+        return (
+            SweepPart {
+                kind: "orphans".to_string(),
+                count: 0,
+                bytes: 0,
+                failed: 0,
+                more: None,
+                problem: None,
+                items: Vec::new(),
+            },
+            Vec::new(),
+        );
+    }
+
+    // Send SIGTERM, wait up to grace_ms checking same-pid+birth, then SIGKILL stragglers.
+    for t in &again {
+        let _ = send_signal(t.row.pid, libc::SIGTERM);
+    }
+    let remaining = || -> Vec<&OrphanTarget> {
+        let Ok(rows) = read_census() else {
+            return again.iter().collect();
+        };
+        let alive: HashMap<u32, &NativeProcRow> = rows.iter().map(|r| (r.pid, r)).collect();
+        again
+            .iter()
+            .filter(|one| {
+                alive
+                    .get(&one.row.pid)
+                    .is_some_and(|now| (now.born_ms - one.row.born_ms).abs() <= BIRTH_SLACK_MS)
+            })
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_millis(grace_ms);
+    let mut left = remaining();
+    while !left.is_empty() && Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(rem.min(Duration::from_millis(100)));
+        left = remaining();
+    }
+    let killed_pids: HashSet<u32> = left.iter().map(|t| t.row.pid).collect();
+    for t in &left {
+        let _ = send_signal(t.row.pid, libc::SIGKILL);
+    }
+
+    let at_iso = iso_from_ms(now_ms);
+    let mut items = Vec::new();
+    let mut ledger = Vec::new();
+    for one in &again {
+        let ran_ms = (now_ms - one.row.born_ms).max(0);
+        let where_base = Path::new(&one.root.path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&one.root.path);
+        let was_killed = killed_pids.contains(&one.row.pid);
+        items.push(format!(
+            "{} ({}), {}, in {}",
+            one.row.name,
+            one.row.pid,
+            duration_words(ran_ms),
+            one.root.path
+        ));
+        let kind_word = if one.root.kind == "checkout" {
+            "checkout"
+        } else {
+            "test temp folder"
+        };
+        let ancestry = if one.orphan_pid == one.row.pid {
+            "; its parent had gone".to_string()
+        } else {
+            format!("; started by orphan {}", one.orphan_pid)
+        };
+        let sigkill_note = if was_killed { "; needed SIGKILL" } else { "" };
+        ledger.push(OrphanLedgerEntry {
+            at: at_iso.clone(),
+            actor: actor.to_string(),
+            repo: one.root.repo.clone(),
+            task_id: one.root.task_id.clone(),
+            detail: format!(
+                "{} ({}) running {} from {kind_word} {where_base}{ancestry}{sigkill_note}",
+                one.row.name,
+                one.row.pid,
+                duration_words(ran_ms),
+            ),
+        });
+    }
+
+    (
+        SweepPart {
+            kind: "orphans".to_string(),
+            count: again.len(),
+            bytes: 0,
+            failed: 0,
+            more: None,
+            problem: None,
+            items: items.into_iter().take(ITEMS_MAX).collect(),
+        },
+        ledger,
+    )
+}
+
+fn os_send_signal(pid: u32, sig: libc::c_int) -> Result<(), String> {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return Ok(());
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if matches!(err.raw_os_error(), Some(libc::ESRCH) | Some(libc::EPERM)) {
+        Ok(())
+    } else {
+        Err(err.to_string())
+    }
+}
+
+fn record_orphan_ledger_entries_in_tx(
+    tx: &Connection,
+    entries: &[OrphanLedgerEntry],
+) -> Result<(), String> {
+    for entry in entries {
+        tx.execute(
+            "INSERT INTO action_ledger (at, actor, repo, task_id, run_id, action, outcome, source, detail) \
+             VALUES (?1, ?2, ?3, ?4, NULL, 'orphan process stopped', 'stopped', 'work', ?5)",
+            params![entry.at, entry.actor, entry.repo, entry.task_id, entry.detail],
+        )
+        .map_err(|e| format!("orphan ledger insert: {e}"))?;
+    }
+    Ok(())
 }
 
 pub fn sweep_words(parts: &[SweepPart]) -> String {
@@ -1126,11 +2504,29 @@ pub fn save_sweep_in_tx(conn: &Connection, record: &SweepRecord) -> Result<(), S
     Ok(())
 }
 
-/// Run the full storage sweep synchronously (used by CLI `toolroll-engine sweep run` and the
-/// engine daemon's dedicated background thread).
+#[derive(Debug, Clone, Default)]
+pub struct SweepRunOptions {
+    /// Override in-use runtime paths (for deterministic unit tests; None in production).
+    pub in_use_override: Option<Vec<PathBuf>>,
+    /// Extra in-use runtime paths added on top of OS discovery.
+    pub extra_in_use: Vec<PathBuf>,
+    /// Override PATH used when scanning installed CLI links (defaults to process PATH).
+    pub path_env: Option<String>,
+    /// Cursor timestamp claimed by the scheduler (used to guard 1h retry rescheduling).
+    pub claimed_at_ms: Option<i64>,
+    /// Grace window in ms between SIGTERM and SIGKILL for orphan processes (default 10s).
+    pub grace_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SweepClaim {
+    pub claimed_at_ms: i64,
+    pub owed: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn execute_sweep_conn(
-    conn: &mut Connection,
+fn run_sweep_walk(
+    conn: &Connection,
     db_file: &Path,
     pool_root: Option<&Path>,
     home: &Path,
@@ -1138,8 +2534,8 @@ pub fn execute_sweep_conn(
     actor: &str,
     now_ms: i64,
     machine: &MachineContext,
-    save: bool,
-) -> Result<SweepRecord, String> {
+    opts: &SweepRunOptions,
+) -> Result<(Vec<SweepPart>, Vec<OrphanLedgerEntry>), String> {
     let state_dir = db_file.parent().unwrap_or_else(|| Path::new("/"));
     let deps_root = state_dir.join("deps");
     let census = native_process_census().ok();
@@ -1152,16 +2548,23 @@ pub fn execute_sweep_conn(
         census.as_deref(),
         &spare,
     ));
-    // Orphans part: safe placeholder when no orphan check is needed, preserving exact SweepPart shape.
-    parts.push(SweepPart {
-        kind: "orphans".to_string(),
-        count: 0,
-        bytes: 0,
-        failed: 0,
-        more: None,
-        problem: None,
-        items: Vec::new(),
-    });
+
+    let locate_native = |pids: &[u32]| Ok(native_locate_processes(pids));
+    let (orphan_part, orphan_ledger) = sweep_orphans_with_obs(
+        conn,
+        pool_root,
+        temp_roots,
+        actor,
+        now_ms,
+        machine,
+        &spare,
+        &native_process_census,
+        &locate_native,
+        &os_send_signal,
+        std::process::id(),
+        opts.grace_ms.unwrap_or(ORPHAN_STOP_GRACE_MS),
+    );
+    parts.push(orphan_part);
 
     if let Some(proot) = pool_root {
         let store = SqliteWorktreeStore::new(conn);
@@ -1173,9 +2576,52 @@ pub fn execute_sweep_conn(
             &NativeProcessProbe,
             Some(state_dir.to_path_buf()),
         );
-        // Re-open short RW handle for clean_checkouts_conn while pool uses its own store ref.
         let mut clean_conn = crate::worktree_pool::open_cli_rw_db(db_file)?;
         let spare_str = |p: &str| live_work_uses(conn, &deps_root, now_ms, machine, Path::new(p));
+
+        // One-time cleanup of finished tasks' checkouts (runs once, before regular "checkouts").
+        if !finished_once_done_conn(&clean_conn) {
+            match clean_finished_once_conn(
+                &mut clean_conn,
+                &pool,
+                db_file,
+                now_ms,
+                actor,
+                None,
+                Some(&spare_str),
+            ) {
+                Ok(once) => {
+                    if !once.removed.is_empty() || once.failed > 0 {
+                        parts.push(SweepPart {
+                            kind: "finished checkouts".to_string(),
+                            count: once.removed.len(),
+                            bytes: once.freed,
+                            failed: once.failed,
+                            more: None,
+                            problem: None,
+                            items: once
+                                .removed
+                                .into_iter()
+                                .map(|r| r.path)
+                                .take(ITEMS_MAX)
+                                .collect(),
+                        });
+                    }
+                }
+                Err(err) => {
+                    parts.push(SweepPart {
+                        kind: "finished checkouts".to_string(),
+                        count: 0,
+                        bytes: 0,
+                        failed: 0,
+                        more: None,
+                        problem: Some(err),
+                        items: Vec::new(),
+                    });
+                }
+            }
+        }
+
         let occupied = |p: &str| is_dir_occupied_by_any_process(Path::new(p));
         let part = match clean_checkouts_conn(
             &mut clean_conn,
@@ -1217,8 +2663,105 @@ pub fn execute_sweep_conn(
         parts.push(part);
     }
 
-    parts.push(sweep_staged_runtimes(state_dir, now_ms, &spare));
+    let path_env = opts
+        .path_env
+        .clone()
+        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    let read_in_use = || -> Result<Vec<PathBuf>, String> {
+        if let Some(ref ov) = opts.in_use_override {
+            return Ok(ov.clone());
+        }
+        runtimes_in_use(state_dir, home, &path_env, &opts.extra_in_use)
+    };
+    parts.push(sweep_staged_runtimes_for(
+        state_dir,
+        now_ms,
+        machine,
+        &read_in_use,
+        &spare,
+        None,
+    ));
     parts.push(sweep_unused_dependencies(conn, &deps_root, now_ms, &spare));
+
+    Ok((parts, orphan_ledger))
+}
+
+fn should_retry_soon(parts: &[SweepPart]) -> bool {
+    parts
+        .iter()
+        .any(|p| p.failed > 0 || p.more == Some(true) || p.problem.is_some())
+}
+
+fn update_retry_cursor_if_mine_in_tx(
+    tx: &Connection,
+    claimed_at_ms: i64,
+    now_ms: i64,
+) -> Result<(), String> {
+    let cur: i64 = tx
+        .query_row(
+            "SELECT value FROM service_cursor WHERE key = ?1",
+            [SWEEP_CURSOR],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("read retry cursor: {e}"))?
+        .unwrap_or(0);
+    if cur == claimed_at_ms {
+        let retry_cursor = (now_ms - SWEEP_EVERY_MS + RETRY_MS).max(1);
+        let retry_iso = iso_from_ms(now_ms);
+        tx.execute(
+            "INSERT INTO service_cursor (key, value, updated_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![SWEEP_CURSOR, retry_cursor, retry_iso],
+        )
+        .map_err(|e| format!("retry cursor: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Run the full storage sweep synchronously (used by CLI `toolroll-engine sweep run` and `sweep idle`).
+#[allow(clippy::too_many_arguments)]
+pub fn execute_sweep_conn(
+    conn: &mut Connection,
+    db_file: &Path,
+    pool_root: Option<&Path>,
+    home: &Path,
+    temp_roots: &[PathBuf],
+    actor: &str,
+    now_ms: i64,
+    machine: &MachineContext,
+    save: bool,
+) -> Result<SweepRecord, String> {
+    execute_sweep_conn_with_options(
+        conn,
+        db_file,
+        pool_root,
+        home,
+        temp_roots,
+        actor,
+        now_ms,
+        machine,
+        save,
+        &SweepRunOptions::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_sweep_conn_with_options(
+    conn: &mut Connection,
+    db_file: &Path,
+    pool_root: Option<&Path>,
+    home: &Path,
+    temp_roots: &[PathBuf],
+    actor: &str,
+    now_ms: i64,
+    machine: &MachineContext,
+    save: bool,
+    opts: &SweepRunOptions,
+) -> Result<SweepRecord, String> {
+    let (mut parts, orphan_ledger) = run_sweep_walk(
+        conn, db_file, pool_root, home, temp_roots, actor, now_ms, machine, opts,
+    )?;
 
     let hist_part = match prune_check_history_conn(conn, now_ms, CHECK_HISTORY_PRUNE_BATCH) {
         Ok(count) => SweepPart {
@@ -1248,18 +2791,30 @@ pub fn execute_sweep_conn(
         actor: actor.to_string(),
         parts,
     };
-    if save {
+
+    if save || !orphan_ledger.is_empty() {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("save sweep tx: {e}"))?;
-        save_sweep_in_tx(&tx, &record)?;
+        if !orphan_ledger.is_empty() {
+            record_orphan_ledger_entries_in_tx(&tx, &orphan_ledger)?;
+        }
+        if save {
+            save_sweep_in_tx(&tx, &record)?;
+            if let Some(claimed) = opts.claimed_at_ms {
+                if should_retry_soon(&record.parts) {
+                    update_retry_cursor_if_mine_in_tx(&tx, claimed, now_ms)?;
+                }
+            }
+        }
         tx.commit().map_err(|e| format!("save sweep commit: {e}"))?;
     }
     Ok(record)
 }
 
 /// Engine-native storage sweep: disk walks run on a thread with `IOPOL_SCOPE_THREAD` background I/O,
-/// while check-history pruning and `storage_sweep` commit run through normal-priority `EngineDb` P2!
+/// while check-history pruning, orphan ledger rows, and `storage_sweep` commit run through
+/// normal-priority `EngineDb` P2!
 #[allow(clippy::too_many_arguments)]
 pub async fn run_storage_sweep_engine(
     db: &EngineDb,
@@ -1270,91 +2825,30 @@ pub async fn run_storage_sweep_engine(
     actor: String,
     now_ms: i64,
     machine: MachineContext,
+    save: bool,
+    opts: SweepRunOptions,
 ) -> Result<SweepRecord, String> {
     let db_f = db_file.clone();
     let act = actor.clone();
-    let walk_parts = tokio::task::spawn_blocking(move || -> Result<Vec<SweepPart>, String> {
-        enter_thread_background_io();
-        let conn = crate::worktree_pool::open_cli_rw_db(&db_f)?;
-        // Run filesystem/git parts on the low-priority thread; check-history & save run on EngineDb P2!
-        let state_dir = db_f.parent().unwrap_or_else(|| Path::new("/"));
-        let deps_root = state_dir.join("deps");
-        let census = native_process_census().ok();
-        let spare = |p: &Path| live_work_uses(&conn, &deps_root, now_ms, &machine, p);
-
-        let mut parts = Vec::new();
-        parts.push(sweep_test_temp(
-            &temp_roots,
-            now_ms,
-            census.as_deref(),
-            &spare,
-        ));
-        parts.push(SweepPart {
-            kind: "orphans".to_string(),
-            count: 0,
-            bytes: 0,
-            failed: 0,
-            more: None,
-            problem: None,
-            items: Vec::new(),
-        });
-        if let Some(proot) = pool_root.as_deref() {
-            let store = SqliteWorktreeStore::new(&conn);
-            let pool = PoolContext::new(
-                &store,
-                proot.to_path_buf(),
-                home.clone(),
-                machine.clone(),
-                &NativeProcessProbe,
-                Some(state_dir.to_path_buf()),
-            );
-            let mut clean_conn = crate::worktree_pool::open_cli_rw_db(&db_f)?;
-            let spare_str =
-                |p: &str| live_work_uses(&conn, &deps_root, now_ms, &machine, Path::new(p));
-            let occupied = |p: &str| is_dir_occupied_by_any_process(Path::new(p));
-            let part = match clean_checkouts_conn(
-                &mut clean_conn,
-                &pool,
-                now_ms,
-                false,
+    let opts_walk = opts.clone();
+    let started = Instant::now();
+    let (walk_parts, orphan_ledger) = tokio::task::spawn_blocking(
+        move || -> Result<(Vec<SweepPart>, Vec<OrphanLedgerEntry>), String> {
+            enter_thread_background_io();
+            let conn = crate::worktree_pool::open_cli_rw_db(&db_f)?;
+            run_sweep_walk(
+                &conn,
+                &db_f,
+                pool_root.as_deref(),
+                &home,
+                &temp_roots,
                 &act,
-                None,
-                None,
-                false,
-                true,
-                Some(&spare_str),
-                Some(&occupied),
-            ) {
-                Ok(done) => SweepPart {
-                    kind: "checkouts".to_string(),
-                    count: done.removed.len(),
-                    bytes: done.freed,
-                    failed: done.kept.iter().filter(|k| k.why == "git refused").count(),
-                    more: done.more,
-                    problem: None,
-                    items: done
-                        .removed
-                        .into_iter()
-                        .map(|r| r.path)
-                        .take(ITEMS_MAX)
-                        .collect(),
-                },
-                Err(err) => SweepPart {
-                    kind: "checkouts".to_string(),
-                    count: 0,
-                    bytes: 0,
-                    failed: 0,
-                    more: None,
-                    problem: Some(err),
-                    items: Vec::new(),
-                },
-            };
-            parts.push(part);
-        }
-        parts.push(sweep_staged_runtimes(state_dir, now_ms, &spare));
-        parts.push(sweep_unused_dependencies(&conn, &deps_root, now_ms, &spare));
-        Ok(parts)
-    })
+                now_ms,
+                &machine,
+                &opts_walk,
+            )
+        },
+    )
     .await
     .map_err(|e| format!("sweep walk join: {e}"))??;
 
@@ -1382,52 +2876,223 @@ pub async fn run_storage_sweep_engine(
     };
     parts.push(hist_part);
 
+    let done_ms = now_ms + started.elapsed().as_millis() as i64;
     let record = SweepRecord {
-        at: iso_from_ms(now_epoch_ms()),
+        at: iso_from_ms(done_ms),
         source: "automatic".to_string(),
         actor,
         parts,
     };
     let rec_for_tx = record.clone();
-    db.write_immediate(WritePriority::P2, move |tx| {
-        save_sweep_in_tx(tx, &rec_for_tx)
-    })
-    .await?;
-
-    // If any part failed or had `more`, bring next retry forward to 1 hour.
-    let retry_soon = record
-        .parts
-        .iter()
-        .any(|p| p.failed > 0 || p.more == Some(true) || p.problem.is_some());
-    if retry_soon {
-        let retry_cursor = now_epoch_ms() - SWEEP_EVERY_MS + RETRY_MS;
-        let retry_iso = iso_from_ms(now_epoch_ms());
-        let _ = db
-            .write_immediate(WritePriority::P2, move |tx| {
-                tx.execute(
-                    "INSERT INTO service_cursor (key, value, updated_at) VALUES (?1, ?2, ?3) \
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                    params![SWEEP_CURSOR, retry_cursor, retry_iso],
-                )
-                .map_err(|e| format!("retry cursor: {e}"))?;
-                Ok(())
-            })
-            .await;
+    let retry_soon = should_retry_soon(&record.parts);
+    let claimed_at = opts.claimed_at_ms;
+    if save || !orphan_ledger.is_empty() {
+        db.write_immediate(WritePriority::P2, move |tx| {
+            if !orphan_ledger.is_empty() {
+                record_orphan_ledger_entries_in_tx(tx, &orphan_ledger)?;
+            }
+            if save {
+                save_sweep_in_tx(tx, &rec_for_tx)?;
+                if retry_soon {
+                    if let Some(claimed) = claimed_at {
+                        update_retry_cursor_if_mine_in_tx(tx, claimed, done_ms)?;
+                    } else {
+                        let retry_cursor = (done_ms - SWEEP_EVERY_MS + RETRY_MS).max(1);
+                        let retry_iso = iso_from_ms(done_ms);
+                        tx.execute(
+                            "INSERT INTO service_cursor (key, value, updated_at) VALUES (?1, ?2, ?3) \
+                             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                            params![SWEEP_CURSOR, retry_cursor, retry_iso],
+                        )
+                        .map_err(|e| format!("retry cursor: {e}"))?;
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await?;
     }
 
     Ok(record)
 }
 
-/// Check if an automatic storage sweep is due and idle, and atomically claim `service_cursor('storage-sweep')`.
-pub async fn try_claim_idle_storage_sweep(db: &EngineDb, now_ms: i64) -> Result<bool, String> {
-    if std::env::var("TOOLROLL_STORAGE_SWEEP")
+fn storage_sweep_off() -> bool {
+    std::env::var("TOOLROLL_STORAGE_SWEEP")
         .map(|v| v.trim().eq_ignore_ascii_case("off"))
         .unwrap_or(false)
-    {
-        return Ok(false);
+}
+
+/// Core transactional sweep-claim check shared by BOTH daemon (`EngineDb`) and CLI (`sweep idle`).
+/// Exact parity with `src/storage-sweep-schedule.ts`:
+/// - Anchors `installation_fact('installed-at')` once on first service pass if missing.
+/// - One-time finished-checkout cleanup owed bypasses both the 24h cursor and busy gates (once per service).
+/// - 48h forced sweep measures from last automatic sweep OR `installation_fact('installed-at')` when no
+///   automatic sweep has completed yet.
+pub fn try_claim_idle_storage_sweep_in_tx(
+    tx: &Connection,
+    db_file: &Path,
+    has_pool: bool,
+    started_owed: bool,
+    ready_busy: bool,
+    now_ms: i64,
+) -> Result<Option<SweepClaim>, String> {
+    let now_iso = iso_from_ms(now_ms);
+    // Anchor installation time once on older DBs that lack it (ignore if table absent in minimal fixtures).
+    let _ = tx.execute(
+        "INSERT OR IGNORE INTO installation_fact (key, value, created_at) VALUES ('installed-at', ?1, ?1)",
+        [&now_iso],
+    );
+
+    let owed_now = has_pool && !started_owed && finished_once_owed_conn(tx, db_file, None);
+    let cursor: i64 = tx
+        .query_row(
+            "SELECT value FROM service_cursor WHERE key = ?1",
+            [SWEEP_CURSOR],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("claim sweep cursor: {e}"))?
+        .unwrap_or(0);
+
+    if !owed_now && now_ms < cursor + SWEEP_EVERY_MS {
+        return Ok(None);
     }
-    let due = db
+
+    if !owed_now {
+        let last_auto_at: Option<String> = tx
+            .query_row(
+                "SELECT at FROM storage_sweep WHERE source = 'automatic' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("last sweep: {e}"))?;
+        let forced_from_ms: Option<i64> = match last_auto_at {
+            Some(ref s) => parse_iso_ms(s),
+            None => tx
+                .query_row(
+                    "SELECT value FROM installation_fact WHERE key = 'installed-at'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .and_then(|s| parse_iso_ms(&s)),
+        };
+        let forced = forced_from_ms.is_some_and(|t| now_ms - t >= SWEEP_FORCE_MS);
+        if !forced {
+            let open_run: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM run WHERE finished_at IS NULL LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("sweep busy run: {e}"))?;
+            if open_run.is_some() {
+                return Ok(None);
+            }
+            let live_claim: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM claim WHERE released_at IS NULL AND expires_at > ?1 LIMIT 1",
+                    [&now_iso],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("sweep busy claim: {e}"))?;
+            if live_claim.is_some() {
+                return Ok(None);
+            }
+            if ready_busy {
+                return Ok(None);
+            }
+            let ready_task: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM task_dispatch_state WHERE state = 'ready' LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if ready_task.is_some() {
+                return Ok(None);
+            }
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO service_cursor (key, value, updated_at) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![SWEEP_CURSOR, now_ms, now_iso],
+    )
+    .map_err(|e| format!("update sweep cursor: {e}"))?;
+    Ok(Some(SweepClaim {
+        claimed_at_ms: now_ms,
+        owed: owed_now,
+    }))
+}
+
+pub fn try_claim_idle_storage_sweep_conn(
+    conn: &mut Connection,
+    db_file: &Path,
+    has_pool: bool,
+    started_owed: bool,
+    ready_busy: bool,
+    now_ms: i64,
+) -> Result<Option<SweepClaim>, String> {
+    if storage_sweep_off() {
+        return Ok(None);
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("sweep claim tx: {e}"))?;
+    let claimed = try_claim_idle_storage_sweep_in_tx(
+        &tx,
+        db_file,
+        has_pool,
+        started_owed,
+        ready_busy,
+        now_ms,
+    )?;
+    tx.commit()
+        .map_err(|e| format!("sweep claim commit: {e}"))?;
+    Ok(claimed)
+}
+
+/// Check if an automatic storage sweep is due/owed and idle (or 48h forced), and atomically claim
+/// `service_cursor('storage-sweep')`.
+pub async fn try_claim_idle_storage_sweep(
+    db: &EngineDb,
+    db_file: PathBuf,
+    has_pool: bool,
+    started_owed: bool,
+    ready_busy: bool,
+    now_ms: i64,
+) -> Result<Option<SweepClaim>, String> {
+    if storage_sweep_off() {
+        return Ok(None);
+    }
+    let db_f_read = db_file.clone();
+    let maybe_due = db
         .read(Duration::from_secs(5), true, move |conn| {
+            let has_installed = conn
+                .query_row(
+                    "SELECT 1 FROM installation_fact WHERE key = 'installed-at' LIMIT 1",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .is_some();
+            if !has_installed {
+                return Ok(true);
+            }
+            if has_pool && !started_owed && finished_once_owed_conn(conn, &db_f_read, None) {
+                return Ok(true);
+            }
             let cursor: i64 = conn
                 .query_row(
                     "SELECT value FROM service_cursor WHERE key = ?1",
@@ -1440,74 +3105,12 @@ pub async fn try_claim_idle_storage_sweep(db: &EngineDb, now_ms: i64) -> Result<
             Ok(now_ms >= cursor + SWEEP_EVERY_MS)
         })
         .await?;
-    if !due {
-        return Ok(false);
+    if !maybe_due {
+        return Ok(None);
     }
 
-    let now_iso = iso_from_ms(now_ms);
     db.write_immediate(WritePriority::P2, move |tx| {
-        let cursor: i64 = tx
-            .query_row(
-                "SELECT value FROM service_cursor WHERE key = ?1",
-                [SWEEP_CURSOR],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("claim sweep cursor: {e}"))?
-            .unwrap_or(0);
-        if now_ms < cursor + SWEEP_EVERY_MS {
-            return Ok(false);
-        }
-        let last_auto_at: Option<String> = tx
-            .query_row(
-                "SELECT at FROM storage_sweep WHERE source = 'automatic' ORDER BY id DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("last sweep: {e}"))?;
-        let forced = last_auto_at
-            .as_deref()
-            .and_then(parse_iso_ms)
-            .is_some_and(|t| now_ms - t >= SWEEP_FORCE_MS);
-        if !forced {
-            let open_run: Option<i64> = tx
-                .query_row("SELECT 1 FROM run WHERE finished_at IS NULL LIMIT 1", [], |r| r.get(0))
-                .optional()
-                .map_err(|e| format!("sweep busy run: {e}"))?;
-            if open_run.is_some() {
-                return Ok(false);
-            }
-            let live_claim: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM claim WHERE released_at IS NULL AND expires_at > ?1 LIMIT 1",
-                    [&now_iso],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("sweep busy claim: {e}"))?;
-            if live_claim.is_some() {
-                return Ok(false);
-            }
-            let ready_task: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM task_dispatch_state WHERE state = 'ready' LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("sweep busy ready: {e}"))?;
-            if ready_task.is_some() {
-                return Ok(false);
-            }
-        }
-        tx.execute(
-            "INSERT INTO service_cursor (key, value, updated_at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            params![SWEEP_CURSOR, now_ms, now_iso],
-        )
-        .map_err(|e| format!("update sweep cursor: {e}"))?;
-        Ok(true)
+        try_claim_idle_storage_sweep_in_tx(tx, &db_file, has_pool, started_owed, ready_busy, now_ms)
     })
     .await
 }
@@ -1515,6 +3118,7 @@ pub async fn try_claim_idle_storage_sweep(db: &EngineDb, now_ms: i64) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::liveness::machine_context_from_os;
 
     #[test]
     fn native_process_census_finds_current_process() {
@@ -1553,5 +3157,616 @@ mod tests {
             sweep_words(&parts),
             "Removed 3 test temp folders and 1 task folder, about 2 MB."
         );
+    }
+
+    #[tokio::test]
+    async fn sweep_48h_forced_uses_installed_at_when_no_prior_automatic_sweep() {
+        let dir = std::env::temp_dir().join(format!("tr-sweep-48h-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        let now_ms = 1_800_000_000_000i64;
+        let installed_iso = iso_from_ms(now_ms - 49 * 3_600_000);
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE service_cursor (key TEXT PRIMARY KEY, value INTEGER NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE storage_sweep (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, source TEXT NOT NULL, actor TEXT NOT NULL, result TEXT NOT NULL);
+                 CREATE TABLE installation_fact (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TEXT NOT NULL);
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, finished_at TEXT);
+                 CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, released_at TEXT, expires_at TEXT NOT NULL);
+                 CREATE TABLE task_dispatch_state (task_ref INTEGER PRIMARY KEY, state TEXT NOT NULL);
+                 CREATE TABLE action_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, repo TEXT, task_id TEXT, run_id INTEGER, action TEXT NOT NULL, outcome TEXT NOT NULL, source TEXT NOT NULL, detail TEXT);
+                 CREATE TABLE checkout_cleanup_setting (id INTEGER PRIMARY KEY, cleanup TEXT NOT NULL, idle TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO installation_fact (key, value, created_at) VALUES ('installed-at', ?1, ?1)",
+                [&installed_iso],
+            )
+            .unwrap();
+            // Continuously busy installation: open run prevents ordinary idle sweep, but 48h forced sweep MUST claim.
+            conn.execute(
+                "INSERT INTO run (task_ref, finished_at) VALUES (1, NULL)",
+                [],
+            )
+            .unwrap();
+        }
+        let metrics = std::sync::Arc::new(crate::metrics::EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let claimed =
+            try_claim_idle_storage_sweep(&db, db_path.clone(), false, false, false, now_ms)
+                .await
+                .unwrap();
+        db.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            claimed,
+            Some(SweepClaim {
+                claimed_at_ms: now_ms,
+                owed: false,
+            }),
+            "48h forced sweep must trigger from installation_fact('installed-at') even with no prior automatic sweep"
+        );
+    }
+
+    #[test]
+    fn staged_runtimes_keeps_installed_cli_link_and_running_entry_script() {
+        let dir = std::env::temp_dir().join(format!("tr-sweep-rt-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        let state = dir.join("state");
+        let staged = state.join("staged-upgrades");
+        let agents = home.join("Library").join("LaunchAgents");
+        let bin_dir = home.join(".local").join("bin");
+        fs::create_dir_all(&agents).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        let now_ms = 1_800_000_000_000i64;
+
+        let make_stage = |name: &str, age_days: i64, prior: Option<&Path>| -> PathBuf {
+            let p = staged.join(name);
+            let dist = p.join("runtime").join("dist");
+            fs::create_dir_all(&dist).unwrap();
+            fs::write(dist.join("cli.js"), "setInterval(() => {}, 1000);\n").unwrap();
+            let deployed_at = iso_from_ms(now_ms - age_days * DAY_MS);
+            let mut body = serde_json::json!({
+                "phase": "deployed",
+                "deployedAt": deployed_at,
+            });
+            if let Some(pr) = prior {
+                body["priorRuntime"] = serde_json::Value::String(pr.to_string_lossy().into_owned());
+            }
+            fs::write(p.join("deployment.json"), body.to_string()).unwrap();
+            p
+        };
+
+        let s_garbage = make_stage("browser-garbage", 12, None);
+        let s_cli_prior = make_stage("browser-cli-prior", 10, None);
+        let s_cli = make_stage("browser-old-cli", 8, Some(&s_cli_prior));
+        let s_mcp = make_stage("browser-old-mcp", 6, Some(&s_cli_prior));
+        let s_cur = make_stage("browser-current", 2, Some(&s_cli_prior));
+        let s_new = make_stage("browser-newest", 1, Some(&s_cur));
+
+        // LaunchAgent points at browser-current.
+        fs::write(
+            agents.join("com.toolroll.worker.plist"),
+            format!(
+                "<plist><array><string>{}</string></array></plist>",
+                s_cur.join("runtime/dist/cli.js").display()
+            ),
+        )
+        .unwrap();
+
+        // Installed CLI link under ~/.local/bin/toolroll points at browser-old-cli.
+        std::os::unix::fs::symlink(s_cli.join("runtime/dist/cli.js"), bin_dir.join("toolroll"))
+            .unwrap();
+
+        // Live node process running entry script from browser-old-mcp!
+        let mcp_child = Command::new("node")
+            .arg(s_mcp.join("runtime/dist/cli.js"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn node mcp stand-in");
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _guard = KillOnDrop(mcp_child);
+        // Fact-based wait until runtime_script_paths sees our spawned node process (bounded).
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_mcp_script = false;
+        while Instant::now() < wait_deadline {
+            if runtime_script_paths(&state, None, None)
+                .ok()
+                .is_some_and(|v| v.iter().any(|s| s.contains("browser-old-mcp")))
+            {
+                saw_mcp_script = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            saw_mcp_script,
+            "runtime_script_paths must detect running node entry script inside staged-upgrades/browser-old-mcp"
+        );
+
+        let machine = machine_context_from_os(Vec::new());
+        let read_in_use = || runtimes_in_use(&state, &home, "", &[]);
+        let part =
+            sweep_staged_runtimes_for(&state, now_ms, &machine, &read_in_use, &|_| false, None);
+        drop(_guard);
+        let garbage_gone = !s_garbage.exists();
+        let cli_kept = s_cli.exists();
+        let mcp_kept = s_mcp.exists();
+        let cur_kept = s_cur.exists();
+        let new_kept = s_new.exists();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(
+            cli_kept,
+            "staged runtime referenced by ~/.local/bin/toolroll must be kept"
+        );
+        assert!(
+            mcp_kept,
+            "staged runtime with running entry script must be kept"
+        );
+        assert!(cur_kept, "current LaunchAgent staged runtime must be kept");
+        assert!(new_kept, "newest staged runtime must be kept");
+        assert!(
+            garbage_gone,
+            "unreferenced old staged runtime should be removed"
+        );
+        assert_eq!(
+            part.count, 1,
+            "only browser-garbage should be removed: {:?}",
+            part
+        );
+    }
+
+    #[test]
+    fn staged_runtimes_replans_and_restores_stage_selected_for_rollback_mid_scan() {
+        let dir = std::env::temp_dir().join(format!("tr-sweep-rb-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        let state = dir.join("state");
+        let staged = state.join("staged-upgrades");
+        let agents = home.join("Library").join("LaunchAgents");
+        fs::create_dir_all(&agents).unwrap();
+        let now_ms = 1_800_000_000_000i64;
+
+        let make_stage = |name: &str, age_days: i64| -> PathBuf {
+            let p = staged.join(name);
+            let dist = p.join("runtime").join("dist");
+            fs::create_dir_all(&dist).unwrap();
+            fs::write(dist.join("cli.js"), "console.log('ok');\n").unwrap();
+            let deployed_at = iso_from_ms(now_ms - age_days * DAY_MS);
+            fs::write(
+                p.join("deployment.json"),
+                serde_json::json!({ "phase": "deployed", "deployedAt": deployed_at }).to_string(),
+            )
+            .unwrap();
+            p
+        };
+
+        let s_target = make_stage("browser-rollback-target", 10);
+        let s_cur = make_stage("browser-current", 2);
+        let _s_new = make_stage("browser-newest", 1);
+        let plist = agents.join("com.toolroll.worker.plist");
+        fs::write(
+            &plist,
+            format!(
+                "<plist><array><string>{}</string></array></plist>",
+                s_cur.join("runtime/dist/cli.js").display()
+            ),
+        )
+        .unwrap();
+
+        // Simulate rollback selecting `browser-rollback-target` right after it was quarantined!
+        let plist_c = plist.clone();
+        let s_target_c = s_target.clone();
+        let select_rollback = move |_orig: &Path, _trash: &Path| {
+            fs::write(
+                &plist_c,
+                format!(
+                    "<plist><array><string>{}</string></array></plist>",
+                    s_target_c.join("runtime/dist/cli.js").display()
+                ),
+            )
+            .unwrap();
+        };
+        let machine = machine_context_from_os(Vec::new());
+        let read_in_use = || runtimes_in_use(&state, &home, "", &[]);
+        let part = sweep_staged_runtimes_for(
+            &state,
+            now_ms,
+            &machine,
+            &read_in_use,
+            &|_| false,
+            Some(&select_rollback),
+        );
+        let target_still_exists = s_target.join("runtime/dist/cli.js").is_file();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            part.count, 0,
+            "rolled-back stage must NOT be removed: {:?}",
+            part
+        );
+        assert_eq!(part.failed, 0);
+        assert!(
+            target_still_exists,
+            "stage selected for rollback mid-scan must be restored intact"
+        );
+    }
+
+    #[test]
+    fn sweep_orphans_stops_orphan_and_descendant_records_ledger_and_skips_protected_or_spared() {
+        let dir = std::env::temp_dir().join(format!("tr-sweep-orph-{}", uuid::Uuid::new_v4()));
+        let wt_dir = dir.join("wt-done");
+        let spared_dir = dir.join("wt-spared");
+        fs::create_dir_all(&wt_dir).unwrap();
+        fs::create_dir_all(&spared_dir).unwrap();
+        let wt_real = fs::canonicalize(&wt_dir).unwrap();
+        let spared_real = fs::canonicalize(&spared_dir).unwrap();
+
+        let now_ms = 1_800_000_000_000i64;
+        let released_iso = iso_from_ms(now_ms - 3_600_000);
+        let born_before_release = now_ms - 7_200_000;
+        let born_after_release = now_ms - 60_000;
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);
+             CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, finished_at TEXT);
+             CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL);
+             CREATE TABLE action_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, repo TEXT, task_id TEXT, run_id INTEGER, action TEXT NOT NULL, outcome TEXT NOT NULL, source TEXT NOT NULL, detail TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_ref (id, backend, external_id) VALUES (7, 'built-in', 't-orph')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, released_at) VALUES (?1, '/repo', 'toolroll/t-orph', NULL, 7, ?2, ?2)",
+            params![wt_real.to_string_lossy().as_ref(), released_iso],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, released_at) VALUES (?1, '/repo', 'toolroll/t-spare', NULL, 8, ?2, ?2)",
+            params![spared_real.to_string_lossy().as_ref(), released_iso],
+        )
+        .unwrap();
+
+        let killed_state = std::sync::Mutex::new(HashSet::<u32>::new());
+        let signals = std::sync::Mutex::new(Vec::<(u32, libc::c_int)>::new());
+
+        let base_rows = [
+            // Orphan in released checkout born before release -> MUST stop!
+            NativeProcRow {
+                pid: 5001,
+                ppid: 1,
+                pgid: 5001,
+                name: "astro".into(),
+                born_ms: born_before_release,
+                has_tty: false,
+            },
+            // Child of that orphan -> MUST also stop!
+            NativeProcRow {
+                pid: 5002,
+                ppid: 5001,
+                pgid: 5001,
+                name: "esbuild".into(),
+                born_ms: born_before_release + 500,
+                has_tty: false,
+            },
+            // Process with live parent -> MUST NOT stop!
+            NativeProcRow {
+                pid: 5003,
+                ppid: 999,
+                pgid: 5003,
+                name: "zsh".into(),
+                born_ms: born_before_release,
+                has_tty: false,
+            },
+            // Orphan born AFTER release -> MUST NOT stop!
+            NativeProcRow {
+                pid: 5004,
+                ppid: 1,
+                pgid: 5004,
+                name: "node".into(),
+                born_ms: born_after_release,
+                has_tty: false,
+            },
+            // Orphan at a terminal -> MUST NOT stop!
+            NativeProcRow {
+                pid: 5005,
+                ppid: 1,
+                pgid: 5005,
+                name: "vim".into(),
+                born_ms: born_before_release,
+                has_tty: true,
+            },
+            // Orphan in spared checkout -> MUST NOT stop!
+            NativeProcRow {
+                pid: 5006,
+                ppid: 1,
+                pgid: 5006,
+                name: "vite".into(),
+                born_ms: born_before_release,
+                has_tty: false,
+            },
+            // Self (protected)
+            NativeProcRow {
+                pid: 9000,
+                ppid: 1,
+                pgid: 9000,
+                name: "toolroll-engine".into(),
+                born_ms: born_before_release,
+                has_tty: false,
+            },
+        ];
+
+        let read_census = || -> Result<Vec<NativeProcRow>, String> {
+            let dead = killed_state.lock().unwrap();
+            Ok(base_rows
+                .iter()
+                .filter(|r| !dead.contains(&r.pid))
+                .cloned()
+                .collect())
+        };
+        let locate = |_pids: &[u32]| -> Result<HashMap<u32, LocatedProc>, String> {
+            let mut m = HashMap::new();
+            for pid in [5001, 5002, 5003, 5004, 5005] {
+                m.insert(
+                    pid,
+                    LocatedProc {
+                        cwd: Some(wt_real.to_string_lossy().into_owned()),
+                        exe: None,
+                    },
+                );
+            }
+            m.insert(
+                5006,
+                LocatedProc {
+                    cwd: Some(spared_real.to_string_lossy().into_owned()),
+                    exe: None,
+                },
+            );
+            Ok(m)
+        };
+        let send_signal = |pid: u32, sig: libc::c_int| -> Result<(), String> {
+            signals.lock().unwrap().push((pid, sig));
+            killed_state.lock().unwrap().insert(pid);
+            Ok(())
+        };
+        let spare = |p: &Path| p == spared_real.as_path();
+        let machine = machine_context_from_os(Vec::new());
+
+        let (part, ledger) = sweep_orphans_with_obs(
+            &conn,
+            Some(&dir),
+            &[],
+            "worker",
+            now_ms,
+            &machine,
+            &spare,
+            &read_census,
+            &locate,
+            &send_signal,
+            9000,
+            50,
+        );
+        {
+            let tx = conn.transaction().unwrap();
+            record_orphan_ledger_entries_in_tx(&tx, &ledger).unwrap();
+            tx.commit().unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(part.kind, "orphans");
+        assert_eq!(
+            part.count, 2,
+            "must stop orphan 5001 and descendant 5002 only: {:?}",
+            part
+        );
+        let sigs = signals.lock().unwrap();
+        assert_eq!(*sigs, vec![(5001, libc::SIGTERM), (5002, libc::SIGTERM)]);
+        let ledger_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM action_ledger WHERE action = 'orphan process stopped' AND task_id = 't-orph'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ledger_count, 2);
+    }
+
+    #[test]
+    fn native_sweep_performs_one_time_finished_checkout_cleanup_and_records_once_marker() {
+        let raw_dir = std::env::temp_dir().join(format!("tr-sweep-once-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&raw_dir).unwrap();
+        let dir = fs::canonicalize(&raw_dir).unwrap();
+        let home = dir.join("home");
+        let repo = dir.join("repo");
+        let pool_root = dir.join("pool");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&pool_root).unwrap();
+        let real_repo = fs::canonicalize(&repo).unwrap();
+
+        let git = |cwd: &Path, args: &[&str]| {
+            let st = Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        git(&real_repo, &["init", "-b", "main"]);
+        git(&real_repo, &["config", "user.email", "t@example.com"]);
+        git(&real_repo, &["config", "user.name", "Test"]);
+        fs::write(real_repo.join("README.md"), "hello\n").unwrap();
+        git(&real_repo, &["add", "README.md"]);
+        git(&real_repo, &["commit", "-m", "init"]);
+
+        let db_path = dir.join("orders.db");
+        let now_ms = 1_800_000_000_000i64;
+        let finished_iso = iso_from_ms(now_ms - 10 * DAY_MS);
+        let wt_path = pool_root.join("repo").join("t-done-1");
+        fs::create_dir_all(wt_path.parent().unwrap()).unwrap();
+        git(
+            &real_repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "toolroll/t-done-1",
+                &wt_path.to_string_lossy(),
+                "main",
+            ],
+        );
+        let wt_real = fs::canonicalize(&wt_path).unwrap();
+
+        let mut conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);
+             CREATE TABLE worktree_setup (repo TEXT PRIMARY KEY, revoked_at TEXT);
+             CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, revision_of TEXT, deliverable TEXT);
+             CREATE TABLE task_archive (task_ref INTEGER PRIMARY KEY, at TEXT NOT NULL);
+             CREATE TABLE task_scope (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, candidate TEXT);
+             CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, role TEXT NOT NULL, outcome TEXT, branch TEXT, head_revision TEXT, started_at TEXT NOT NULL, finished_at TEXT, worktree TEXT);
+             CREATE TABLE run_process (id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, pid INTEGER, exited_at TEXT);
+             CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, acquired_at TEXT, heartbeat_at TEXT, released_at TEXT, expires_at TEXT NOT NULL);
+             CREATE TABLE hold (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, held_at TEXT, until TEXT);
+             CREATE TABLE task_steer (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE task_act (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, at TEXT NOT NULL);
+             CREATE TABLE run_note (id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE diff_comment (id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE decision (id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, created_at TEXT NOT NULL, answered_at TEXT);
+             CREATE TABLE publication (id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, head_sha TEXT NOT NULL, pr_number INTEGER, github_repo TEXT, state TEXT NOT NULL, remote_state TEXT, updated_at TEXT);
+             CREATE TABLE pull_request_follow (id INTEGER PRIMARY KEY AUTOINCREMENT, publication INTEGER NOT NULL, merged_at TEXT);
+             CREATE TABLE merge_intent (id INTEGER PRIMARY KEY AUTOINCREMENT, publication INTEGER NOT NULL, state TEXT NOT NULL, head_sha TEXT NOT NULL, settled_at TEXT, created_at TEXT NOT NULL);
+             CREATE TABLE ci_observation (id INTEGER PRIMARY KEY AUTOINCREMENT, github_repo TEXT NOT NULL, pr_number INTEGER NOT NULL, state TEXT NOT NULL, head_sha TEXT NOT NULL);
+             CREATE TABLE action_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, repo TEXT, task_id TEXT, run_id INTEGER, action TEXT NOT NULL, outcome TEXT NOT NULL, source TEXT NOT NULL, detail TEXT);
+             CREATE TABLE checkout_cleanup_setting (id INTEGER PRIMARY KEY, cleanup TEXT NOT NULL, idle TEXT);
+             CREATE TABLE storage_sweep (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, source TEXT NOT NULL, actor TEXT NOT NULL, result TEXT NOT NULL);
+             CREATE TABLE service_cursor (key TEXT PRIMARY KEY, value INTEGER NOT NULL, updated_at TEXT NOT NULL);
+             CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+             CREATE TABLE check_result (id INTEGER PRIMARY KEY AUTOINCREMENT, recorded_at TEXT NOT NULL);
+             CREATE TABLE local_observation (id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at TEXT NOT NULL);
+             CREATE TABLE ci_flaky_observation (id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at TEXT NOT NULL);
+             CREATE TABLE ci_pairing_rejected (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO checkout_cleanup_setting (id, cleanup, idle) VALUES (1, 'finished', '14d')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task (id, title, state, created_at, updated_at) VALUES ('t-done-1', 'Done', 'done', ?1, ?1)",
+            [&finished_iso],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't-done-1', ?1)",
+            [real_repo.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO action_ledger (at, actor, repo, task_id, run_id, action, outcome, source, detail) VALUES (?1, 'alex', ?2, 't-done-1', NULL, ?3, 'completed', 'work', 'done')",
+            params![finished_iso, real_repo.to_string_lossy().as_ref(), crate::retention::COMPLETION_ACTION],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, released_at) VALUES (?1, ?2, 'toolroll/t-done-1', NULL, 1, ?3, ?3)",
+            params![
+                wt_real.to_string_lossy().as_ref(),
+                real_repo.to_string_lossy().as_ref(),
+                finished_iso
+            ],
+        )
+        .unwrap();
+
+        let machine = machine_context_from_os(Vec::new());
+        let opts = SweepRunOptions {
+            in_use_override: Some(Vec::new()),
+            ..Default::default()
+        };
+        let rec = execute_sweep_conn_with_options(
+            &mut conn,
+            &db_path,
+            Some(&pool_root),
+            &home,
+            &[],
+            "worker",
+            now_ms,
+            &machine,
+            true,
+            &opts,
+        )
+        .unwrap();
+
+        let kinds: Vec<&str> = rec.parts.iter().map(|p| p.kind.as_str()).collect();
+        let once_part = rec
+            .parts
+            .iter()
+            .find(|p| p.kind == "finished checkouts")
+            .unwrap_or_else(|| {
+                let once_file = crate::checkout_cleanup::once_file_for(&db_path);
+                let inv_text = fs::read_to_string(&once_file).unwrap_or_else(|e| format!("<missing: {e}>"));
+                panic!(
+                    "native sweep must include one-time 'finished checkouts' part; parts={:?}; once_inv={}",
+                    rec.parts, inv_text
+                )
+            });
+        assert_eq!(once_part.count, 1);
+        assert!(
+            kinds.iter().position(|&k| k == "finished checkouts")
+                < kinds.iter().position(|&k| k == "checkouts"),
+            "finished checkouts part must appear before checkouts: {kinds:?}"
+        );
+        assert!(!wt_real.exists(), "finished checkout must be removed");
+        assert!(
+            finished_once_done_conn(&conn),
+            "once marker must be recorded in action_ledger"
+        );
+        let once_file = crate::checkout_cleanup::once_file_for(&db_path);
+        assert!(
+            once_file.is_file(),
+            "once inventory file must be written beside DB"
+        );
+
+        // Second sweep MUST NOT emit 'finished checkouts' again.
+        let rec2 = execute_sweep_conn_with_options(
+            &mut conn,
+            &db_path,
+            Some(&pool_root),
+            &home,
+            &[],
+            "worker",
+            now_ms + DAY_MS,
+            &machine,
+            false,
+            &opts,
+        )
+        .unwrap();
+        assert!(
+            !rec2.parts.iter().any(|p| p.kind == "finished checkouts"),
+            "one-time finished checkouts must not run twice"
+        );
+        drop(conn);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

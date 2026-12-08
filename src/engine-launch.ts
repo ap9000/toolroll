@@ -376,7 +376,7 @@ export async function execEngineHousekeepingAsync<T>(
   const payload: Record<string, unknown> = {
     ...body,
     ...(options.dbPath !== undefined && options.dbPath !== null ? { db: options.dbPath } : {}),
-    home: homedir(),
+    home: typeof body["home"] === "string" ? body["home"] : homedir(),
     holderPid: process.pid,
   };
   const engine = activeEngineClientFor(options.dbPath);
@@ -417,7 +417,7 @@ export function execEngineHousekeepingSync<T>(
   const payload: Record<string, unknown> = {
     ...body,
     ...(options.dbPath !== undefined && options.dbPath !== null ? { db: options.dbPath } : {}),
-    home: homedir(),
+    home: typeof body["home"] === "string" ? body["home"] : homedir(),
     holderPid: process.pid,
   };
   const serialized = JSON.stringify(payload);

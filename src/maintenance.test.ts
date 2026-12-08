@@ -1,61 +1,60 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { busyRetryAfter, startMaintenance } from "./maintenance.js";
-import { createSweepSupervisor } from "./storage-sweep-process.js";
-import { hangingSweep } from "../test/sweep-process.js";
 
 afterEach(() => vi.useRealTimers());
-test("maintenance keeps its cadence with one hanging sweep and stop cancels it synchronously without awaiting close", async () => {
+
+test("maintenance keeps its cadence and stop invokes onStop synchronously without waiting for future ticks", async () => {
   vi.useFakeTimers();
-  const fake = hangingSweep();
-  const supervisor = createSweepSupervisor({ ...fake, timeoutMs: 1000, killGraceMs: 50 });
-  const complete = vi.fn();
-  const run = vi.fn(async () => {
-    supervisor.start({ version: 1, databaseFile: "/synthetic/orders.db", poolRoot: null, tempRoots: [], actor: "worker", at: new Date().toISOString() }, complete);
+  const stopHook = vi.fn();
+  const run = vi.fn(async () => {});
+  const maintenance = startMaintenance({
+    intervalMs: 100,
+    shouldStop: () => false,
+    onError: error => { throw error; },
+    run,
+    onStop: stopHook,
   });
-  const owner = {};
-  const maintenance = startMaintenance({ intervalMs: 100, shouldStop: () => false, onError: error => { throw error; }, run, onStop: () => supervisor.stop() });
   try {
     await maintenance.runNow();
     await vi.advanceTimersByTimeAsync(300);
     expect(run).toHaveBeenCalledTimes(4);
-    expect(fake.launch).toHaveBeenCalledTimes(1);
-    supervisor.stop(owner); // Another watch cannot stop a flight it does not own.
-    expect(fake.signal).not.toHaveBeenCalled();
     const stopped = maintenance.stop();
-    expect(fake.signal.mock.calls.map(call => call[1])).toEqual(["SIGKILL"]);
+    expect(stopHook).toHaveBeenCalledTimes(1);
     await stopped;
-    supervisor.stop(); // Repeated shutdown signals are idempotent even before close.
-    expect(supervisor.running).toBe(true);
-    expect(complete).toHaveBeenCalledExactlyOnceWith({ ok: false, reason: "stopped" });
     await maintenance.stop();
     await vi.advanceTimersByTimeAsync(2000);
     expect(run).toHaveBeenCalledTimes(4);
-    expect(fake.signal).toHaveBeenCalledTimes(1);
-  } finally { await maintenance.stop(); fake.child.emit("close", null); }
+    expect(stopHook).toHaveBeenCalledTimes(1);
+  } finally {
+    await maintenance.stop();
+  }
 });
 
-test("a reconcile already in progress cannot launch a sweep after its maintenance owner stops", async () => {
-  const fake = hangingSweep();
-  const supervisor = createSweepSupervisor(fake);
-  const owner = {};
+test("a reconcile already in progress sees its owner stopped before launching follow-up work", async () => {
+  let stoppedFlag = false;
   let resume!: () => void;
   const ready = new Promise<void>(resolve => { resume = resolve; });
   const started = vi.fn();
-  const maintenance = startMaintenance({ intervalMs: 1000, shouldStop: () => false, onError: error => { throw error; },
+  const launched = vi.fn();
+  const maintenance = startMaintenance({
+    intervalMs: 1000,
+    shouldStop: () => false,
+    onError: error => { throw error; },
     run: async () => {
       started();
       await ready;
-      expect(supervisor.start({ version: 1, databaseFile: "/synthetic/orders.db", poolRoot: null, tempRoots: [], actor: "worker", at: new Date().toISOString() }, vi.fn(), owner)).toBe(false);
+      if (!stoppedFlag) launched();
     },
-    onStop: () => supervisor.stop(owner),
+    onStop: () => { stoppedFlag = true; },
   });
   const running = maintenance.runNow();
   await Promise.resolve();
   expect(started).toHaveBeenCalledTimes(1);
   const stopped = maintenance.stop();
+  expect(stoppedFlag).toBe(true);
   resume();
   await Promise.all([running, stopped]);
-  expect(fake.launch).not.toHaveBeenCalled();
+  expect(launched).not.toHaveBeenCalled();
 });
 
 test("a pass that failed on a busy database runs again after 5, 10 and 30 s, then waits for its interval (self-healing)", async () => {
@@ -64,8 +63,13 @@ test("a pass that failed on a busy database runs again after 5, 10 and 30 s, the
   let failing = true;
   const run = vi.fn(async () => { if (failing) throw busy; });
   const errors: unknown[] = [];
-  const maintenance = startMaintenance({ intervalMs: 300_000, shouldStop: () => false, onError: error => errors.push(error), run,
-    retryAfter: (error, n) => busyRetryAfter((error as { errcode?: number }).errcode === 5, n) });
+  const maintenance = startMaintenance({
+    intervalMs: 300_000,
+    shouldStop: () => false,
+    onError: error => errors.push(error),
+    run,
+    retryAfter: (error, n) => busyRetryAfter((error as { errcode?: number }).errcode === 5, n),
+  });
   try {
     await maintenance.runNow();
     expect(run).toHaveBeenCalledTimes(1);

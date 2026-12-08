@@ -1,30 +1,30 @@
 /**
- * When the automatic storage sweep (storage-sweep.ts) starts, and what `toolroll storage` and Settings → Storage say
- * about it. A sweep is due a day after the last one (an hour after one that failed somewhere). Once due, the
- * long-lived Toolroll service looks at most every 15 minutes and starts it only while nothing is running or waiting:
- * no open run, no live claim and no task a worker could claim now. Work held by an approval, a hold or a provider limit
- * is not waiting to start, so it never defers the sweep. 48 hours after the last automatic sweep it runs anyway: its
- * scans run in a low-priority child, and every removal asks again whether live work uses the folder.
+ * When the automatic storage sweep starts, and what `toolroll storage` and Settings → Storage say
+ * about it. A sweep is due a day after the last one (an hour after one that failed somewhere). Once
+ * due, the long-lived Toolroll service looks at most every 15 minutes and starts it only while
+ * nothing is running or waiting: no open run, no live claim and no task a worker could claim now.
+ * Work held by an approval, a hold or a provider limit is not waiting to start, so it never defers
+ * the sweep. 48 hours after the last automatic sweep (or installation creation if none has run yet)
+ * it runs anyway.
  *
- * Owed the one-time clean-up of finished tasks' checkouts (checkout-cleanup.ts `finishedOnceOwed`: no marker, nothing
- * started it), the service starts the sweep at its first pass after a deploy, neither the daily cursor nor busy work
- * holding it back: `spare`, the fresh look before each removal and the low-priority child protect live work. At most once
- * per service; after that the regular schedule carries it on.
+ * Owed the one-time clean-up of finished tasks' checkouts (checkout-cleanup.ts `finishedOnceOwed`),
+ * the service starts the sweep at its first pass after a deploy, neither the daily cursor nor busy
+ * work holding it back (at most once per service).
  *
- * Only the service claims a sweep (it passes its owner): a one-shot `toolroll reconcile` exits before a child would
- * finish, and a claim it made would be lost until the next day. The idle gates are asked again inside the transaction
- * that claims the sweep, so work that started since the first look still defers it.
+ * All claiming, execution, saving, and retry cursor updates live in Rust (`toolroll-engine sweep idle`).
  */
 import { finishedOnceOwed, onceFileFor } from "./checkout-cleanup.js";
 import { diagnoseTaskDispatch, diagnosisIsDispatchable } from "./dispatch.js";
-import { lastSweep, RETRY_MS, saveSweep, storageSweepOff, sweepFailure, SWEEP_CURSOR, SWEEP_EVERY_MS, type SweepDeps, type SweepRecord } from "./storage-sweep.js";
-import { storageSweepSupervisor, SWEEP_KILL_GRACE_MS, SWEEP_TIMEOUT_MS, type SweepSupervisor } from "./storage-sweep-process.js";
-import { openStoreNoMigrate, type Store } from "./store.js";
+import { databaseFileOf, execEngineHousekeepingAsync } from "./engine-launch.js";
+import { lastSweep, storageSweepOff, SWEEP_CURSOR, SWEEP_EVERY_MS, type SweepDeps, type SweepRecord } from "./storage-sweep.js";
+import type { Store } from "./store.js";
 
 /** How often the service looks again at a due sweep. */
 export const SWEEP_CHECK_MS = 15 * 60_000;
 /** After this long without an automatic sweep, it runs even while work is running or waiting. */
 export const SWEEP_FORCE_MS = 48 * 3_600_000;
+/** How long a claimed sweep without a saved result is shown as "sweeping now" (20 min + 5 s grace). */
+const SWEEP_WINDOW_MS = 20 * 60_000 + 5_000;
 
 export type SweepBusy = "run" | "claim" | "ready";
 
@@ -69,7 +69,7 @@ export function sweepSchedule(store: Store, now: Date, env: NodeJS.ProcessEnv = 
   if (storageSweepOff(env)) return { state: "off", lastAt, nextAt: null, busy: null };
   const cursor = store.serviceCursor(SWEEP_CURSOR);
   // Results record completion time, which may be later than the claim. An older result cannot finish a new claim.
-  if (cursor !== 0 && now.getTime() - cursor < SWEEP_TIMEOUT_MS + SWEEP_KILL_GRACE_MS && now.getTime() >= cursor && (lastAt === null || Date.parse(lastAt) < cursor)) {
+  if (cursor !== 0 && now.getTime() - cursor < SWEEP_WINDOW_MS && now.getTime() >= cursor && (lastAt === null || Date.parse(lastAt) < cursor)) {
     return { state: "sweeping", lastAt, nextAt: null, busy: null };
   }
   const due = dueAt(store);
@@ -104,73 +104,50 @@ export function sweepScheduleWords(schedule: SweepSchedule, when: (at: string) =
   }
 }
 
-// The last look per flight, so a due sweep is looked at no more than every 15 minutes.
-const looked = new WeakMap<SweepSupervisor, number>();
-// Flights that already started a sweep for the owed one-time clean-up: one start per service, never a loop.
-const startedOwed = new WeakSet<SweepSupervisor>();
+// Per-service-owner throttle so a due sweep is looked at no more than every 15 minutes.
+const looked = new WeakMap<object, number>();
+// Service owners that already started a sweep for the owed one-time clean-up: at most once per service.
+const startedOwed = new WeakSet<object>();
+// Prevent overlapping sweeps from the same service owner.
+const inFlight = new WeakSet<object>();
 
 /**
- * The service's claim and launch. A one-shot caller has no `owner` and never claims. A hung child never holds
- * reconciliation or the caller's store open; the result is saved by the flight's own connection.
+ * The service's claim and launch, delegated to the single Rust sweep implementation
+ * (`toolroll-engine sweep idle`). A one-shot caller has no `owner` and never claims.
  */
-export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date, supervisor: SweepSupervisor = storageSweepSupervisor(deps.databaseFile)): SweepRecord | null {
-  if (deps.owner === undefined || storageSweepOff() || supervisor.running) return null;
+export async function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date): Promise<SweepRecord | null> {
+  if (deps.owner === undefined || storageSweepOff() || inFlight.has(deps.owner)) return null;
+  const owner = deps.owner;
   const at = now();
-  // Older installations have no creation fact. Anchor once on their first service pass; never backdate a claim.
-  if (store.installationFact("installed-at") === null) store.recordInstallationFact("installed-at", at.toISOString(), at);
-  // The one-time clean-up is owed (and this service hasn't started a sweep for it): due now, busy or not.
   const onceFile = onceFileFor(deps.databaseFile);
-  const owed = () => deps.pool !== null && !startedOwed.has(supervisor) && finishedOnceOwed(store, onceFile);
-  const owedNow = owed();
+  const owedNow = deps.pool !== null && !startedOwed.has(owner) && finishedOnceOwed(store, onceFile);
   if (!owedNow && at.getTime() < dueAt(store)) return null;
-  const seen = looked.get(supervisor);
+  const seen = looked.get(owner);
   if (!owedNow && seen !== undefined && at.getTime() - seen < SWEEP_CHECK_MS && at.getTime() >= seen) return null;
-  looked.set(supervisor, at.getTime());
-  const ready = () => {
-    if (owedNow) return owed();
-    if (at.getTime() < dueAt(store)) return false;
-    const from = forcedFrom(store, lastSweep(store, "automatic"));
-    return (from !== null && at.getTime() - from >= SWEEP_FORCE_MS) || sweepBusy(store, at) === null;
-  };
-  if (!ready()) return null;
-  // This handle belongs to the flight, not to the pass that has already returned by the time it finishes.
-  const connection = openStoreNoMigrate(deps.databaseFile);
-  if (!connection.ok) throw new Error("Sweep result store unavailable");
-  const results = connection.store;
-  let completed: SweepRecord | null = null;
-  let owned = false;
+  looked.set(owner, at.getTime());
+  const readyBusy = !owedNow && sweepBusy(store, at) === "ready";
+  inFlight.add(owner);
   try {
-    // Asked again where the cursor moves: work that started since the first look still defers the sweep.
-    const mine = store.transact(() => {
-      if (!ready()) return false;
-      store.setServiceCursor(SWEEP_CURSOR, at.getTime(), at);
-      return true;
-    });
-    if (!mine) return null;
-    if (owedNow) startedOwed.add(supervisor);
-    const request = { version: 1 as const, databaseFile: deps.databaseFile, poolRoot: deps.pool?.root ?? null, tempRoots: [...deps.tempRoots], actor: deps.actor ?? "worker", at: at.toISOString() };
-    owned = supervisor.start(request, result => {
-      const record = result.ok ? result.record : sweepFailure(request.at, request.actor, deps.pool !== null, result.reason);
-      try {
-        results.transact(() => {
-          if (!results.schemaCurrent()) throw new Error("Sweep result store changed");
-          saveSweep(results, record);
-          // Only this claim can reschedule itself. A later claim must never be overwritten by a late callback.
-          if (record.parts.some(one => one.failed > 0 || one.more === true || one.problem !== undefined) && results.serviceCursor(SWEEP_CURSOR) === at.getTime()) {
-            results.setServiceCursor(SWEEP_CURSOR, Math.max(1, now().getTime() - SWEEP_EVERY_MS + RETRY_MS), now());
-          }
-        });
-        completed = record;
-      } catch {
-        // No exception/path from a process or database is safe to copy into a log.
-        console.error("Could not save the storage sweep result.");
-      } finally { results.close(); }
-    }, deps.owner);
-    if (!owned) {
-      store.transact(() => {
-        if (store.serviceCursor(SWEEP_CURSOR) === at.getTime()) store.setServiceCursor(SWEEP_CURSOR, Math.max(1, at.getTime() - SWEEP_EVERY_MS + RETRY_MS), now());
-      });
-    }
-    return completed;
-  } finally { if (!owned) results.close(); }
+    const record = await execEngineHousekeepingAsync<SweepRecord | null>(
+      "sweep",
+      "idle",
+      {
+        poolRoot: deps.pool?.root ?? null,
+        tempRoots: [...deps.tempRoots],
+        actor: deps.actor ?? "worker",
+        now: at.toISOString(),
+        startedOwed: startedOwed.has(owner),
+        readyBusy,
+        ...(deps.home !== undefined ? { home: deps.home } : {}),
+        ...(deps.inUse !== undefined ? { inUse: deps.inUse() } : {}),
+        ...(deps.pathEnv !== undefined ? { pathEnv: deps.pathEnv } : {}),
+        ...(deps.graceMs !== undefined ? { graceMs: deps.graceMs } : {}),
+      },
+      { dbPath: deps.databaseFile || databaseFileOf(store.handle), timeoutMs: 20 * 60_000 },
+    );
+    if (record !== null && owedNow) startedOwed.add(owner);
+    return record;
+  } finally {
+    inFlight.delete(owner);
+  }
 }

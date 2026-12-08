@@ -14,7 +14,7 @@ import { run as exec } from "./exec.js";
 import { runOperate } from "./operate.js";
 import { register } from "./runner.js";
 import { createDecisionServer } from "./serve.js";
-import { executeSweep, liveUse, sweepWords } from "./storage-sweep.js";
+import { executeSweep, sweepWords } from "./storage-sweep.js";
 import { checkoutIdle, openStore, setCheckoutIdle, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
 import type { Runner } from "./builder.js";
@@ -201,28 +201,25 @@ describe("what goes and what stays", () => {
     expect(store.getRun(open)?.outcome).toBeNull();
   });
 
-  test("the live-work guard is asked at the moment of removal: a process in the folder keeps it", async () => {
+  test("the live-work guard is asked at the moment of removal: a process lease in the folder keeps it", async () => {
     const one = await task("used", "ready");
     store.close();
     store = openStore(join(dir, "orders.db"));
     pool = new WorktreePool(store, { root: join(dir, "worktrees") });
-    // Held by a process that isn't this one.
+    // Held by a live process that isn't this one.
     writeFileSync(join(one.path, ".standing-orders-lease"), `${process.ppid} other process unknown ${(await import("node:os")).hostname()}\n`);
-    const spare = liveUse(store, { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], census: () => [], locate: () => new Map() }, () => at(15));
-    expect(spare(one.path)).toBe(true);
-    expect((await sweep(15, spare)).removed).toEqual([]);
+    const swept = await executeSweep(store, { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], inUse: () => [] }, () => at(15));
+    expect(swept.parts.find(part => part.kind === "checkouts")).toMatchObject({ count: 0 });
     expect(existsSync(one.path)).toBe(true);
   });
 
-  test("a process working in the folder keeps it, however idle its task: the sweep asks the OS, and a look it can't make keeps it too", async () => {
+  test("a process working in the folder keeps it, however idle its task: the Rust sweep asks the OS", async () => {
     const one = await task("shell", "ready");
     const other = await task("unreadable", "ready");
     const shell = spawn("sleep", ["60"], { cwd: one.path, stdio: "ignore" });
     try {
-      const deps = (cwds?: (paths: readonly string[]) => Map<string, number[]>) => ({ databaseFile: join(dir, "orders.db"), pool, tempRoots: [], census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], ...(cwds === undefined ? {} : { cwds }) });
-      const blind = await executeSweep(store, deps(() => { throw new Error("no process list"); }), () => at(15));
-      expect(blind.parts.find(part => part.kind === "checkouts")).toMatchObject({ count: 0 });
-      const looked = await executeSweep(store, deps(), () => at(15));
+      const deps = { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], inUse: () => [] };
+      const looked = await executeSweep(store, deps, () => at(15));
       expect(looked.parts.find(part => part.kind === "checkouts")).toMatchObject({ count: 1, items: [other.path] });
       expect(existsSync(one.path)).toBe(true);
     } finally { shell.kill("SIGKILL"); }
@@ -296,7 +293,7 @@ describe("what goes and what stays", () => {
   test("the sweep takes them in its child's pass, says so, and comes back for what its cap left", async () => {
     const all = [];
     for (let at_ = 0; at_ < 21; at_++) all.push(await task(`t${at_}`, "ready"));
-    const deps = { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map() };
+    const deps = { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], inUse: () => [] };
     const first = await executeSweep(store, deps, () => at(15));
     const part = first.parts.find(one => one.kind === "checkouts")!;
     expect(part).toMatchObject({ count: 20, more: true });

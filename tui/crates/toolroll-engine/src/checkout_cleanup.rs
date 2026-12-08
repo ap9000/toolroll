@@ -24,6 +24,8 @@ pub const CANDIDATE_KEEP_MS: i64 = 7 * DAY_MS;
 pub const AUTO_MAX: usize = 20;
 pub const MERGED_ACTION: &str = "pull request merged";
 pub const ONCE_ACTION: &str = "finished checkouts cleaned once";
+pub const ONCE_SUFFIX: &str = ".checkout-cleanup-once.json";
+pub const ONCE_ATTEMPTS: usize = 3;
 pub const SLIM_CURSOR_PREFIX: &str = "slim-looked:";
 
 const BRANCH_PREFIXES: &[&str] = &["toolroll/", "standing-orders/"];
@@ -1963,6 +1965,607 @@ pub async fn persist_slim_cursor_engine(
         save_slim_looked_in_tx(tx, &key, &map, &now_iso)
     })
     .await
+}
+
+// ---------------------------------------------------------------------------
+// One-Time Finished-Checkouts Cleanup (100% parity with src/checkout-cleanup.ts)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnceItem {
+    pub path: String,
+    pub task_id: Option<String>,
+    pub bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merged_run: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnceInventory {
+    pub version: u32,
+    pub preview_at: String,
+    pub cleanup: String,
+    pub go: Vec<OnceItem>,
+    pub stay: Vec<OnceItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<Vec<OnceItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Vec<OnceItem>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnceResult {
+    pub ran: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub busy: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
+    pub removed: Vec<OnceItem>,
+    pub kept: Vec<OnceItem>,
+    pub freed: u64,
+    pub failed: usize,
+    pub file: Option<String>,
+}
+
+pub fn why_words(why: Option<&str>, due_at: Option<&str>, idle_since: Option<&str>) -> String {
+    match why {
+        None => "goes".to_string(),
+        Some("in use") => "in use".to_string(),
+        Some("task not finished") => "its task isn't finished".to_string(),
+        Some("waiting for review") => "its result is waiting for review".to_string(),
+        Some("release candidate") => match due_at {
+            None => "the deployed release candidate".to_string(),
+            Some(d) => format!(
+                "newest release candidate, kept for its deploy until {}",
+                &d[..d.len().min(10)]
+            ),
+        },
+        Some("has changes") => "has changes".to_string(),
+        Some("has commits") => "has commits on no branch".to_string(),
+        Some("not on its branch") => "isn't on its task's branch".to_string(),
+        Some("idle") => format!(
+            "idle since {}; the next sweep removes it",
+            idle_since
+                .map(|s| &s[..s.len().min(10)])
+                .unwrap_or("a while")
+        ),
+        Some("unreadable") => "git couldn't read it".to_string(),
+        Some("git refused") => "git wouldn't remove it".to_string(),
+        Some("not due yet") => format!(
+            "due {}",
+            due_at.map(|s| &s[..s.len().min(10)]).unwrap_or("later")
+        ),
+        Some("cleanup is off") => "automatic cleanup is off".to_string(),
+        Some("no task") => "no task names it; only a clean-up by hand removes it".to_string(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Canonical path of a database file (matching `onceDatabase` in `src/checkout-cleanup.ts`).
+pub fn once_database(db_file: &Path) -> PathBuf {
+    let full = crate::backup::resolve_lexical(db_file);
+    if let Ok(real) = fs::canonicalize(&full) {
+        return real;
+    }
+    if let (Some(parent), Some(name)) = (full.parent(), full.file_name()) {
+        if let Ok(real_parent) = fs::canonicalize(parent) {
+            return real_parent.join(name);
+        }
+    }
+    full
+}
+
+/// Inventory file beside the database (`<basename>.checkout-cleanup-once.json`).
+pub fn once_file_for(db_file: &Path) -> PathBuf {
+    let database = once_database(db_file);
+    let name = database
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "orders.db".to_string());
+    database
+        .parent()
+        .unwrap_or_else(|| Path::new("/"))
+        .join(format!("{name}{ONCE_SUFFIX}"))
+}
+
+pub fn read_once_inventory(file: &Path, db_file: &Path) -> Option<OnceInventory> {
+    let raw = fs::read_to_string(file).ok()?;
+    let parsed: OnceInventory = serde_json::from_str(&raw).ok()?;
+    let expected = once_database(db_file).to_string_lossy().into_owned();
+    if parsed.version == 1 && parsed.database.as_deref() == Some(expected.as_str()) {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+fn write_once_inventory(file: &Path, inventory: &OnceInventory) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = PathBuf::from(format!(
+        "{}.{}.{}.tmp",
+        file.display(),
+        std::process::id(),
+        crate::git_view::random_hex(4)
+    ));
+    let body = serde_json::to_string_pretty(inventory)
+        .map_err(|e| format!("serialize once inventory: {e}"))?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("create once inventory temp: {e}"))?;
+    f.write_all(body.as_bytes())
+        .and_then(|()| f.write_all(b"\n"))
+        .and_then(|()| f.sync_all())
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("write once inventory temp: {e}")
+        })?;
+    drop(f);
+    fs::rename(&tmp, file).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("rename once inventory: {e}")
+    })
+}
+
+/// Whether the one-time finished-checkout cleanup has already completed (its ledger entry).
+pub fn finished_once_done_conn(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM action_ledger WHERE action = ?1 LIMIT 1",
+        [ONCE_ACTION],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+/// Whether the one-time finished-checkout cleanup is owed (matching `finishedOnceOwed` in TS).
+pub fn finished_once_owed_conn(conn: &Connection, db_file: &Path, file: Option<&Path>) -> bool {
+    if finished_once_done_conn(conn) {
+        return false;
+    }
+    let (cleanup, _) = read_checkout_cleanup_settings(conn);
+    if cleanup == "never" {
+        return false;
+    }
+    let default_file = once_file_for(db_file);
+    let inv_file = file.unwrap_or(&default_file);
+    match read_once_inventory(inv_file, db_file) {
+        None => true,
+        Some(saved) => saved.skipped.is_some() && saved.done_at.is_none(),
+    }
+}
+
+struct OnceLockGuard {
+    conn: Connection,
+}
+
+impl Drop for OnceLockGuard {
+    fn drop(&mut self) {
+        let _ = self.conn.execute_batch("ROLLBACK");
+    }
+}
+
+/// Acquire the exact `${canonical(file)}.lock.sqlite` `BEGIN EXCLUSIVE` lock shared with `src/deploy-lock.ts`.
+fn acquire_once_lock(file: &Path) -> Result<Option<OnceLockGuard>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let full = crate::backup::resolve_lexical(file);
+    let canonical_file = match (full.parent(), full.file_name()) {
+        (Some(p), Some(n)) => fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .join(n),
+        _ => full,
+    };
+    let lock_path = PathBuf::from(format!("{}.lock.sqlite", canonical_file.display()));
+    // Create exclusively with O_NOFOLLOW only if absent; never open+close an existing lock file!
+    match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(&lock_path)
+    {
+        Ok(_f) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            return Err(format!(
+                "The one-time clean-up couldn't take its lock beside {}: {e}",
+                file.display()
+            ));
+        }
+    }
+    let meta = fs::symlink_metadata(&lock_path).map_err(|e| {
+        format!(
+            "The one-time clean-up couldn't stat its lock beside {}: {e}",
+            file.display()
+        )
+    })?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(format!(
+            "Unexpected deployment lock: {}",
+            lock_path.display()
+        ));
+    }
+    let conn = Connection::open_with_flags(
+        &lock_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| {
+        format!(
+            "The one-time clean-up couldn't take its lock beside {}: {e}",
+            file.display()
+        )
+    })?;
+    let _ = conn.execute_batch("PRAGMA busy_timeout = 0;");
+    match conn.execute_batch("BEGIN EXCLUSIVE;") {
+        Ok(()) => Ok(Some(OnceLockGuard { conn })),
+        Err(err) => {
+            let msg = err.to_string().to_lowercase();
+            if msg.contains("locked") || msg.contains("busy") {
+                Ok(None)
+            } else {
+                Err(format!(
+                    "The one-time clean-up couldn't take its lock beside {}: {err}",
+                    file.display()
+                ))
+            }
+        }
+    }
+}
+
+fn once_item_from_checkout(one: &CheckoutItem) -> OnceItem {
+    OnceItem {
+        path: one.path.clone(),
+        task_id: one.task_id.clone(),
+        bytes: one.bytes,
+        why: one.why.clone(),
+        words: one
+            .why
+            .as_deref()
+            .map(|w| why_words(Some(w), one.due_at.as_deref(), one.idle_since.as_deref())),
+        merged_run: one.merged_run,
+    }
+}
+
+fn record_once_ledger_in_tx(
+    tx: &Connection,
+    inventory: &OnceInventory,
+    actor: &str,
+    now_iso: &str,
+    file: &Path,
+) -> Result<(), String> {
+    let removed = inventory.removed.as_deref().unwrap_or(&[]);
+    let kept = inventory.kept.as_deref().unwrap_or(&[]);
+    let bytes: u64 = removed.iter().map(|one| one.bytes).sum();
+    let changes = kept
+        .iter()
+        .filter(|one| one.why.as_deref() == Some("has changes"))
+        .count();
+    let at = inventory.done_at.as_deref().unwrap_or(now_iso);
+    let outcome = if !removed.is_empty() {
+        "removed"
+    } else {
+        "nothing due"
+    };
+    let plural = if removed.len() == 1 { "" } else { "s" };
+    let bytes_part = if bytes > 0 {
+        format!(" (about {})", bytes_words(bytes))
+    } else {
+        String::new()
+    };
+    let changes_part = if changes > 0 {
+        format!(" ({changes} with changes)")
+    } else {
+        String::new()
+    };
+    let detail = format!(
+        "Removed {} finished task folder{plural}{bytes_part}; kept {}{changes_part}; branches kept. The full list, with why each stayed: {}",
+        removed.len(),
+        kept.len(),
+        file.display()
+    );
+    tx.execute(
+        "INSERT INTO action_ledger (at, actor, repo, task_id, run_id, action, outcome, source, detail) \
+         VALUES (?1, ?2, NULL, NULL, NULL, ?3, ?4, 'policy', ?5)",
+        params![at, actor, ONCE_ACTION, outcome, detail],
+    )
+    .map_err(|e| format!("record once ledger: {e}"))?;
+    Ok(())
+}
+
+/// Run the one-time cleanup of finished tasks' checkouts (100% parity with TS `cleanFinishedOnce`).
+#[allow(clippy::too_many_arguments)]
+pub fn clean_finished_once_conn(
+    conn: &mut Connection,
+    pool: &PoolContext<'_>,
+    db_file: &Path,
+    now_ms: i64,
+    actor: &str,
+    file_override: Option<&Path>,
+    spare: Option<&dyn Fn(&str) -> bool>,
+) -> Result<OnceResult, String> {
+    let default_file = once_file_for(db_file);
+    let file = file_override.unwrap_or(&default_file);
+    let file_str = file.to_string_lossy().into_owned();
+    let nothing = |skipped: Option<String>, busy: Option<bool>| OnceResult {
+        ran: false,
+        skipped,
+        busy,
+        partial: None,
+        removed: Vec::new(),
+        kept: Vec::new(),
+        freed: 0,
+        failed: 0,
+        file: Some(file_str.clone()),
+    };
+
+    let Some(_lock) = acquire_once_lock(file)? else {
+        return Ok(nothing(None, Some(true)));
+    };
+    if finished_once_done_conn(conn) {
+        return Ok(nothing(None, None));
+    }
+    let saved = read_once_inventory(file, db_file);
+    let (cleanup, _) = read_checkout_cleanup_settings(conn);
+    let now_iso = iso_from_ms(now_ms);
+    if let Some(ref inv) = saved {
+        if inv.done_at.is_some() {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| format!("once record tx: {e}"))?;
+            record_once_ledger_in_tx(&tx, inv, actor, &now_iso, file)?;
+            tx.commit()
+                .map_err(|e| format!("once record commit: {e}"))?;
+            return Ok(nothing(None, None));
+        }
+    }
+    let resumed = saved.filter(|inv| inv.skipped.is_none());
+    let db_canon = once_database(db_file).to_string_lossy().into_owned();
+    if cleanup == "never" {
+        let skipped_msg = why_words(Some("cleanup is off"), None, None);
+        if resumed.is_none() {
+            let skipped_inv = OnceInventory {
+                version: 1,
+                preview_at: now_iso,
+                cleanup,
+                go: Vec::new(),
+                stay: Vec::new(),
+                database: Some(db_canon),
+                skipped: Some(skipped_msg.clone()),
+                attempts: None,
+                done_at: None,
+                removed: None,
+                kept: None,
+            };
+            write_once_inventory(file, &skipped_inv)?;
+        }
+        return Ok(nothing(Some(skipped_msg), None));
+    }
+
+    let preview = match resumed {
+        Some(inv) => inv,
+        None => {
+            let plan = checkout_plan_conn(conn, pool, now_ms, false, None)?;
+            let inv = OnceInventory {
+                version: 1,
+                preview_at: plan.at,
+                cleanup: cleanup.clone(),
+                go: plan
+                    .go
+                    .iter()
+                    .filter(|one| one.idle_since.is_none())
+                    .map(once_item_from_checkout)
+                    .collect(),
+                stay: plan
+                    .stay
+                    .iter()
+                    .filter(|one| one.why.as_deref() != Some("idle"))
+                    .map(once_item_from_checkout)
+                    .collect(),
+                database: Some(db_canon.clone()),
+                skipped: None,
+                attempts: None,
+                done_at: None,
+                removed: None,
+                kept: None,
+            };
+            write_once_inventory(file, &inv)?;
+            inv
+        }
+    };
+
+    let previewed: HashMap<String, &OnceItem> = preview
+        .go
+        .iter()
+        .map(|one| (one.path.clone(), one))
+        .collect();
+    let only_set: HashSet<String> = previewed.keys().cloned().collect();
+    let done = clean_checkouts_conn(
+        conn,
+        pool,
+        now_ms,
+        false,
+        actor,
+        None,
+        Some(&only_set),
+        true,
+        false,
+        spare,
+        None,
+    )?;
+
+    let mut removed: Vec<OnceItem> = preview.removed.clone().unwrap_or_default();
+    for one in &done.removed {
+        let merged = previewed.get(&one.path).and_then(|p| p.merged_run);
+        removed.push(OnceItem {
+            path: one.path.clone(),
+            task_id: one.task_id.clone(),
+            bytes: one.bytes,
+            why: None,
+            words: None,
+            merged_run: merged,
+        });
+    }
+    let mut kept: Vec<OnceItem> = done
+        .kept
+        .iter()
+        .map(|one| {
+            let prev = previewed.get(&one.path).copied();
+            OnceItem {
+                path: one.path.clone(),
+                task_id: prev.and_then(|p| p.task_id.clone()),
+                bytes: prev.map(|p| p.bytes).unwrap_or(0),
+                why: Some(one.why.clone()),
+                words: Some(why_words(Some(&one.why), None, None)),
+                merged_run: None,
+            }
+        })
+        .collect();
+
+    let settled: HashSet<String> = removed
+        .iter()
+        .chain(kept.iter())
+        .map(|one| one.path.clone())
+        .collect();
+    let unsettled: Vec<&OnceItem> = preview
+        .go
+        .iter()
+        .filter(|one| !settled.contains(&one.path))
+        .collect();
+    let after_stay: HashMap<String, CheckoutItem> =
+        if unsettled.iter().any(|one| Path::new(&one.path).exists()) {
+            checkout_plan_conn(conn, pool, now_ms, false, None)?
+                .stay
+                .into_iter()
+                .map(|item| (item.path.clone(), item))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+    for one in unsettled {
+        if !Path::new(&one.path).exists() {
+            removed.push(OnceItem {
+                path: one.path.clone(),
+                task_id: one.task_id.clone(),
+                bytes: one.bytes,
+                why: None,
+                words: None,
+                merged_run: one.merged_run,
+            });
+            continue;
+        }
+        let stayed = after_stay.get(&one.path);
+        let why = stayed
+            .and_then(|s| s.why.as_deref())
+            .unwrap_or("in use")
+            .to_string();
+        let words = why_words(Some(&why), stayed.and_then(|s| s.due_at.as_deref()), None);
+        kept.push(OnceItem {
+            path: one.path.clone(),
+            task_id: one.task_id.clone(),
+            bytes: one.bytes,
+            why: Some(why),
+            words: Some(words),
+            merged_run: one.merged_run,
+        });
+    }
+
+    let freed: u64 = removed.iter().map(|one| one.bytes).sum();
+    let retry_count = kept
+        .iter()
+        .filter(|one| matches!(one.why.as_deref(), Some("git refused") | Some("unreadable")))
+        .count();
+    let attempts = preview.attempts.unwrap_or(0) + usize::from(retry_count > 0);
+    let mut all_kept = kept;
+    all_kept.extend(preview.stay.clone());
+
+    if retry_count > 0 && attempts < ONCE_ATTEMPTS {
+        let progress = OnceInventory {
+            version: preview.version,
+            preview_at: preview.preview_at,
+            cleanup: preview.cleanup,
+            go: preview.go,
+            stay: preview.stay,
+            database: Some(db_canon),
+            skipped: None,
+            attempts: Some(attempts),
+            done_at: None,
+            removed: Some(removed.clone()),
+            kept: Some(all_kept.clone()),
+        };
+        write_once_inventory(file, &progress)?;
+        return Ok(OnceResult {
+            ran: true,
+            skipped: None,
+            busy: None,
+            partial: Some(true),
+            removed,
+            kept: all_kept,
+            freed,
+            failed: retry_count,
+            file: Some(file_str),
+        });
+    }
+
+    let done_iso = iso_from_ms(now_ms);
+    let inventory = OnceInventory {
+        version: preview.version,
+        preview_at: preview.preview_at,
+        cleanup: preview.cleanup,
+        go: preview.go,
+        stay: preview.stay,
+        database: Some(db_canon),
+        skipped: None,
+        attempts: (attempts > 0).then_some(attempts),
+        done_at: Some(done_iso.clone()),
+        removed: Some(removed.clone()),
+        kept: Some(all_kept.clone()),
+    };
+    write_once_inventory(file, &inventory)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("once finish ledger tx: {e}"))?;
+    record_once_ledger_in_tx(&tx, &inventory, actor, &done_iso, file)?;
+    tx.commit()
+        .map_err(|e| format!("once finish ledger commit: {e}"))?;
+    let failed = done
+        .kept
+        .iter()
+        .filter(|one| one.why == "git refused")
+        .count();
+    Ok(OnceResult {
+        ran: true,
+        skipped: None,
+        busy: None,
+        partial: None,
+        removed,
+        kept: all_kept,
+        freed,
+        failed,
+        file: Some(file_str),
+    })
 }
 
 #[cfg(test)]

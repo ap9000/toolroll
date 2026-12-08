@@ -77,7 +77,7 @@ function sharedLook(options: StopProofOptions = {}): StopProofOptions {
 
 /** Which processes work inside each path, from the OS: /proc on Linux, lsof on macOS. Unlike a best-effort listing,
  * it throws when the listing can't be read: no answer is never "nobody". */
-export function processesInStrict(paths: readonly string[], listing: readonly { pid: number; cwd: string }[] = processFolders()): Map<string, number[]> {
+function processesInStrict(paths: readonly string[], listing: readonly { pid: number; cwd: string }[] = processFolders()): Map<string, number[]> {
   const found = new Map<string, number[]>();
   const roots = paths.map(path => { let real = path; try { real = realpathSync(path); } catch { /* gone */ } return { path, real }; });
   for (const { pid, cwd } of listing) {

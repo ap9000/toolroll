@@ -17,8 +17,8 @@ use crate::ipc::Role;
 use crate::landed_cleanup::{
     delete_branch_serialized_conn, finish_landed_conn, has_landed_backlog_conn, landed_proof_local,
     landed_summary_conn, record_branch_intent_conn, remote_landed_proof_conn,
-    scan_landed_results_conn, sweep_remote_main_leftovers, LandedBranch, LandedItem,
-    PullRequestFact, AUTO_ITEMS, AUTO_LOOKS, LANDED_PASS_MS,
+    scan_landed_results_conn, scan_landed_results_with_deadline, sweep_remote_main_leftovers,
+    LandedBranch, LandedItem, PullRequestFact, AUTO_ITEMS, AUTO_LOOKS, LANDED_PASS_MS,
 };
 use crate::ledger::{
     ledger_checkpoint_conn, matches_outside_checkpoint_conn, seal_ledger_conn, seal_ledger_engine,
@@ -33,25 +33,32 @@ use crate::retention::{
 };
 use crate::scheduler::Scheduler;
 use crate::storage_sweep::{
-    default_temp_roots, execute_sweep_conn, run_storage_sweep_engine, try_claim_idle_storage_sweep,
+    default_temp_roots, execute_sweep_conn_with_options, run_storage_sweep_engine,
+    try_claim_idle_storage_sweep, try_claim_idle_storage_sweep_conn, SweepRunOptions,
+    SWEEP_CHECK_MS,
 };
 use crate::worktree_pool::{
     native_probe, open_cli_rw_db, EngineDbWorktreeStore, PoolContext, SqliteWorktreeStore,
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LIVE_RETAIN_MS: i64 = 24 * 60 * 60_000;
 const LIVE_FILE_BOUND: i64 = 500;
 const SLIM_PASS_MS: u64 = 60_000;
 const LEFTOVER_SWEEP_LIMIT: usize = 8;
 
-/// Shared coordinator inside `toolroll-engine serve` serializing heavy P2 housekeeping passes.
+/// Shared coordinator inside `toolroll-engine serve` coordinating P2 housekeeping passes.
+///
+/// Crucial concurrency invariant: `gate_serial` is ONLY for fast local gate maintenance and is
+/// NEVER held across after-pass or remote network I/O. Landed-work network checks (`ls-remote`,
+/// `fetch`) run with hard deadlines and a non-blocking per-repo in-flight set so one stalled
+/// remote can NEVER wedge gates or housekeeping for any other project.
 pub struct HousekeepingCoordinator {
     pub db: Arc<EngineDb>,
     pub scheduler: Arc<Scheduler>,
@@ -60,8 +67,13 @@ pub struct HousekeepingCoordinator {
     pub home_dir: PathBuf,
     pub machine: MachineContext,
     pub started_ms: i64,
-    serial: tokio::sync::Mutex<()>,
+    gate_serial: tokio::sync::Mutex<()>,
+    after_repo_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    landed_in_flight: Arc<Mutex<HashSet<String>>>,
+    retention_running: Arc<AtomicBool>,
     sweep_running: Arc<AtomicBool>,
+    sweep_started_owed: Arc<AtomicBool>,
+    sweep_last_checked_ms: Mutex<Option<i64>>,
     live_memory: Arc<Mutex<LiveCopyMemory>>,
 }
 
@@ -82,10 +94,25 @@ impl HousekeepingCoordinator {
             home_dir,
             machine,
             started_ms: now_epoch_ms(),
-            serial: tokio::sync::Mutex::new(()),
+            gate_serial: tokio::sync::Mutex::new(()),
+            after_repo_locks: Mutex::new(HashMap::new()),
+            landed_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            retention_running: Arc::new(AtomicBool::new(false)),
             sweep_running: Arc::new(AtomicBool::new(false)),
+            sweep_started_owed: Arc::new(AtomicBool::new(false)),
+            sweep_last_checked_ms: Mutex::new(None),
             live_memory: Arc::new(Mutex::new(LiveCopyMemory::default())),
         })
+    }
+
+    fn repo_local_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = self
+            .after_repo_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        map.entry(key.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     fn effective_machine(&self, body: &Value) -> MachineContext {
@@ -113,7 +140,7 @@ async fn run_gate_core(
     coord: &Arc<HousekeepingCoordinator>,
     body: &Value,
 ) -> Result<Value, String> {
-    let _guard = coord.serial.lock().await;
+    let _guard = coord.gate_serial.lock().await;
     let now_ms = parse_now_ms(body);
     let now_iso = iso_from_ms(now_ms);
     let repo = body.get("repo").and_then(|v| v.as_str()).map(String::from);
@@ -297,14 +324,13 @@ async fn run_gate_core(
     }))
 }
 
-/// Serial P2 after-gate housekeeping pass: leftover sweep, landed-work teardown + scan,
-/// checkout cleanup + slimming (persisted cursor), daily retention (no VACUUM), and idle
-/// storage sweep launch.
+/// P2 after-gate housekeeping pass: leftover sweep, bounded landed-work teardown + scan
+/// (NEVER holding any shared reconcile mutex across network I/O!), per-repo checkout cleanup +
+/// slimming (persisted cursor), daily retention (no VACUUM), and idle storage sweep launch.
 async fn run_after_core(
     coord: &Arc<HousekeepingCoordinator>,
     body: &Value,
 ) -> Result<Value, String> {
-    let _guard = coord.serial.lock().await;
     let now_ms = parse_now_ms(body);
     let repo = body.get("repo").and_then(|v| v.as_str()).map(String::from);
     let evidence_root = body
@@ -326,7 +352,7 @@ async fn run_after_core(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    // 1. Leftover `.remote-main-*` cleanup
+    // 1. Leftover `.remote-main-*` cleanup (no shared mutex needed).
     let ev_left = evidence_root.clone();
     let started_ms = coord.started_ms;
     let leftovers = tokio::task::spawn_blocking(move || {
@@ -335,131 +361,241 @@ async fn run_after_core(
     .await
     .unwrap_or_default();
 
-    // 2. Landed work finish + scan, checkout clean + slim (on blocking pool with short RW tx + Scheduler lock)
-    let db_path = coord.db_path.clone();
-    let home = coord.home_dir.clone();
-    let state_dir = coord.state_dir.clone();
+    // 2. Landed work finish + scan (may perform remote Git network I/O: bounded by LANDED_PASS_MS
+    //    and guarded ONLY by a non-blocking per-repo in-flight set — NEVER holds gate_serial or
+    //    any cross-project mutex!).
     let machine = coord.effective_machine(body);
-    let sched = coord.scheduler.clone();
-    let ev_land = evidence_root.clone();
-    let pool_land = pool_root.clone();
-    let repo_land = repo.clone();
-    let (landed_steps, landed_scan, cleaned, slimmed) = tokio::task::spawn_blocking(move || {
-        let mut conn = open_cli_rw_db(&db_path)?;
-        let store_conn = open_cli_rw_db(&db_path)?;
-        let wt_store = SqliteWorktreeStore::new(&store_conn);
-        let pool = PoolContext::new(
-            &wt_store,
-            pool_land,
-            home.clone(),
-            machine,
-            native_probe(),
-            Some(state_dir.clone()),
-        );
-        let repo_opt = repo_land.as_deref();
-
-        // Landed finish + scan (only when project has backlog)
-        let mut steps = Vec::new();
-        let mut scan_proven = Vec::new();
-        if let Some(r) = repo_opt {
-            if has_landed_backlog_conn(&conn, r).unwrap_or(false) {
-                if let Ok(st) = finish_landed_conn(
-                    &mut conn,
-                    &pool,
-                    &home,
-                    &ev_land,
-                    now_ms,
-                    Some(r),
-                    Some(AUTO_ITEMS),
-                    None,
-                    Some(LANDED_PASS_MS),
-                    Some(&sched),
-                    Some(&state_dir),
-                ) {
-                    steps = st;
+    let (landed_steps, landed_scan) = if let Some(ref repo_str) = repo {
+        let claimed_landed = coord
+            .landed_in_flight
+            .lock()
+            .map(|mut set| set.insert(repo_str.clone()))
+            .unwrap_or(false);
+        if claimed_landed {
+            struct InFlightGuard {
+                set: Arc<Mutex<HashSet<String>>>,
+                key: String,
+            }
+            impl Drop for InFlightGuard {
+                fn drop(&mut self) {
+                    if let Ok(mut g) = self.set.lock() {
+                        g.remove(&self.key);
+                    }
                 }
-                if let Ok(sc) = scan_landed_results_conn(
-                    &conn,
-                    &ev_land,
-                    Path::new(r),
-                    None,
-                    Some(AUTO_LOOKS),
-                    Some(&state_dir),
-                ) {
-                    scan_proven = sc.proven;
+            }
+            let _landed_guard = InFlightGuard {
+                set: coord.landed_in_flight.clone(),
+                key: repo_str.clone(),
+            };
+            let db_path = coord.db_path.clone();
+            let home = coord.home_dir.clone();
+            let state_dir = coord.state_dir.clone();
+            let machine_land = machine.clone();
+            let sched = coord.scheduler.clone();
+            let ev_land = evidence_root.clone();
+            let pool_land = pool_root.clone();
+            let repo_land = repo_str.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut conn = open_cli_rw_db(&db_path)?;
+                let store_conn = open_cli_rw_db(&db_path)?;
+                let wt_store = SqliteWorktreeStore::new(&store_conn);
+                let pool = PoolContext::new(
+                    &wt_store,
+                    pool_land,
+                    home.clone(),
+                    machine_land,
+                    native_probe(),
+                    Some(state_dir.clone()),
+                );
+                let mut steps = Vec::new();
+                let mut scan_proven = Vec::new();
+                #[cfg(test)]
+                if let Some(hook) = crate::housekeeping::test_after_network_hook() {
+                    hook(Some(repo_land.as_str()));
+                }
+                if has_landed_backlog_conn(&conn, &repo_land).unwrap_or(false) {
+                    let landed_deadline = Instant::now() + Duration::from_millis(LANDED_PASS_MS);
+                    if let Ok(st) = finish_landed_conn(
+                        &mut conn,
+                        &pool,
+                        &home,
+                        &ev_land,
+                        now_ms,
+                        Some(&repo_land),
+                        Some(AUTO_ITEMS),
+                        None,
+                        Some(LANDED_PASS_MS),
+                        Some(&sched),
+                        Some(&state_dir),
+                    ) {
+                        steps = st;
+                    }
+                    if Instant::now() < landed_deadline {
+                        if let Ok(sc) = scan_landed_results_with_deadline(
+                            &conn,
+                            &ev_land,
+                            Path::new(&repo_land),
+                            None,
+                            Some(AUTO_LOOKS),
+                            Some(&state_dir),
+                            Some(landed_deadline),
+                        ) {
+                            scan_proven = sc.proven;
+                        }
+                    }
+                }
+                Ok::<_, String>((steps, scan_proven))
+            })
+            .await
+            .map_err(|e| format!("after landed join: {e}"))??
+        } else {
+            (Vec::new(), Vec::new())
+        }
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    // 3. Strictly local per-repo checkout cleanup + slimming (serialized per repo only).
+    let repo_lock = coord.repo_local_lock(repo.as_deref().unwrap_or("*"));
+    let (cleaned, slimmed) = {
+        let _repo_guard = repo_lock.lock().await;
+        let db_path = coord.db_path.clone();
+        let home = coord.home_dir.clone();
+        let state_dir = coord.state_dir.clone();
+        let machine_clean = machine.clone();
+        let pool_clean = pool_root.clone();
+        let repo_clean = repo.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = open_cli_rw_db(&db_path)?;
+            let store_conn = open_cli_rw_db(&db_path)?;
+            let wt_store = SqliteWorktreeStore::new(&store_conn);
+            let pool = PoolContext::new(
+                &wt_store,
+                pool_clean,
+                home,
+                machine_clean,
+                native_probe(),
+                Some(state_dir),
+            );
+            let repo_opt = repo_clean.as_deref();
+            let cleaned = clean_checkouts_conn(
+                &mut conn, &pool, now_ms, false, "worker", repo_opt, None, false, false, None, None,
+            )?;
+            let slimmed = slim_kept_checkouts_conn(
+                &mut conn,
+                &pool,
+                now_ms,
+                "worker",
+                repo_opt,
+                Some(SLIM_PASS_MS),
+            )?;
+            Ok::<_, String>((cleaned, slimmed))
+        })
+        .await
+        .map_err(|e| format!("after local cleanup join: {e}"))??
+    };
+
+    // 4. Daily retention (P2 100-row batches, NO VACUUM, non-blocking single-flight guard).
+    let retention = if coord
+        .retention_running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let res = daily_retention_engine(&coord.db, &evidence_root, now_ms)
+            .await
+            .ok()
+            .flatten();
+        coord.retention_running.store(false, Ordering::Release);
+        res
+    } else {
+        None
+    };
+
+    // 5. Idle storage sweep (single-flight background thread on low-priority thread I/O + normal P2 EngineDb commits)
+    let mut sweep_started = false;
+    if service && !skip_storage_sweep && !coord.sweep_running.load(Ordering::Acquire) {
+        let started_owed = coord.sweep_started_owed.load(Ordering::Acquire);
+        let throttled = coord
+            .sweep_last_checked_ms
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|seen| now_ms >= seen && now_ms - seen < SWEEP_CHECK_MS);
+        let check_now = !throttled
+            || (!started_owed
+                && coord
+                    .db
+                    .read(Duration::from_secs(2), true, {
+                        let db_f = coord.db_path.clone();
+                        move |conn| {
+                            Ok(crate::checkout_cleanup::finished_once_owed_conn(
+                                conn, &db_f, None,
+                            ))
+                        }
+                    })
+                    .await
+                    .unwrap_or(false));
+        if check_now {
+            if let Ok(mut last) = coord.sweep_last_checked_ms.lock() {
+                *last = Some(now_ms);
+            }
+            if let Ok(Some(claim)) = try_claim_idle_storage_sweep(
+                &coord.db,
+                coord.db_path.clone(),
+                true,
+                started_owed,
+                false,
+                now_ms,
+            )
+            .await
+            {
+                if claim.owed {
+                    coord.sweep_started_owed.store(true, Ordering::Release);
+                }
+                if coord
+                    .sweep_running
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    sweep_started = true;
+                    let flag = coord.sweep_running.clone();
+                    let db_arc = coord.db.clone();
+                    let db_f = coord.db_path.clone();
+                    let proot = Some(pool_root.clone());
+                    let home_sw = coord.home_dir.clone();
+                    let machine_sw = coord.effective_machine(body);
+                    let temp_roots: Vec<PathBuf> = body
+                        .get("tempRoots")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(PathBuf::from))
+                                .collect()
+                        })
+                        .unwrap_or_else(default_temp_roots);
+                    let opts = SweepRunOptions {
+                        claimed_at_ms: Some(claim.claimed_at_ms),
+                        ..Default::default()
+                    };
+                    tokio::spawn(async move {
+                        let _ = run_storage_sweep_engine(
+                            &db_arc,
+                            db_f,
+                            proot,
+                            home_sw,
+                            temp_roots,
+                            "worker".to_string(),
+                            now_ms,
+                            machine_sw,
+                            true,
+                            opts,
+                        )
+                        .await;
+                        flag.store(false, Ordering::Release);
+                    });
                 }
             }
         }
-
-        // Checkout cleanup (auto mode)
-        let cleaned = clean_checkouts_conn(
-            &mut conn, &pool, now_ms, false, "worker", repo_opt, None, false, false, None, None,
-        )?;
-
-        // Slim kept checkouts (persisted cursor across restarts!)
-        let slimmed = slim_kept_checkouts_conn(
-            &mut conn,
-            &pool,
-            now_ms,
-            "worker",
-            repo_opt,
-            Some(SLIM_PASS_MS),
-        )?;
-
-        Ok::<_, String>((steps, scan_proven, cleaned, slimmed))
-    })
-    .await
-    .map_err(|e| format!("after blocking join: {e}"))??;
-
-    // 3. Daily retention (P2 100-row batches, NO VACUUM)
-    let retention = daily_retention_engine(&coord.db, &evidence_root, now_ms)
-        .await
-        .ok()
-        .flatten();
-
-    // 4. Idle storage sweep (single-flight background thread on low-priority thread I/O + normal P2 EngineDb commits)
-    let mut sweep_started = false;
-    if service
-        && !skip_storage_sweep
-        && !coord.sweep_running.load(Ordering::Acquire)
-        && try_claim_idle_storage_sweep(&coord.db, now_ms)
-            .await
-            .unwrap_or(false)
-        && coord
-            .sweep_running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    {
-        sweep_started = true;
-        let flag = coord.sweep_running.clone();
-        let db_arc = coord.db.clone();
-        let db_f = coord.db_path.clone();
-        let proot = Some(pool_root.clone());
-        let home_sw = coord.home_dir.clone();
-        let machine_sw = coord.effective_machine(body);
-        let temp_roots: Vec<PathBuf> = body
-            .get("tempRoots")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(PathBuf::from))
-                    .collect()
-            })
-            .unwrap_or_else(default_temp_roots);
-        tokio::spawn(async move {
-            let _ = run_storage_sweep_engine(
-                &db_arc,
-                db_f,
-                proot,
-                home_sw,
-                temp_roots,
-                "worker".to_string(),
-                now_ms,
-                machine_sw,
-            )
-            .await;
-            flag.store(false, Ordering::Release);
-        });
     }
 
     // 5. Seal any new ledger rows written during cleanup.
@@ -721,17 +857,95 @@ pub async fn handle_housekeeping_route(
                 .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
                 .map(|v| v.into_iter().map(PathBuf::from).collect())
                 .unwrap_or_else(default_temp_roots);
+            let home_override = body
+                .get("home")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| coord.home_dir.clone());
+            let save = body.get("save").and_then(|v| v.as_bool()).unwrap_or(true);
+            let opts = parse_sweep_run_options(&body);
             let machine = coord.effective_machine(&body);
             Some(
                 match run_storage_sweep_engine(
                     &coord.db,
                     coord.db_path.clone(),
                     pool_root,
-                    coord.home_dir.clone(),
+                    home_override,
                     temp_roots,
                     actor,
                     now_ms,
                     machine,
+                    save,
+                    opts,
+                )
+                .await
+                {
+                    Ok(rec) => (200, serde_json::to_value(rec).unwrap_or_else(|_| json!({}))),
+                    Err(err) => (500, json!({ "error": err })),
+                },
+            )
+        }
+        "sweep/idle" => {
+            let now_ms = parse_now_ms(&body);
+            let actor = body
+                .get("actor")
+                .and_then(|v| v.as_str())
+                .unwrap_or("worker")
+                .to_string();
+            let pool_root = body
+                .get("poolRoot")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from);
+            let temp_roots: Vec<PathBuf> = body
+                .get("tempRoots")
+                .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+                .map(|v| v.into_iter().map(PathBuf::from).collect())
+                .unwrap_or_else(default_temp_roots);
+            let home_override = body
+                .get("home")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| coord.home_dir.clone());
+            let started_owed = body
+                .get("startedOwed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| coord.sweep_started_owed.load(Ordering::Acquire));
+            let ready_busy = body
+                .get("readyBusy")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let claim = match try_claim_idle_storage_sweep(
+                &coord.db,
+                coord.db_path.clone(),
+                pool_root.is_some(),
+                started_owed,
+                ready_busy,
+                now_ms,
+            )
+            .await
+            {
+                Ok(Some(c)) => c,
+                Ok(None) => return Some((200, Value::Null)),
+                Err(err) => return Some((500, json!({ "error": err }))),
+            };
+            if claim.owed {
+                coord.sweep_started_owed.store(true, Ordering::Release);
+            }
+            let mut opts = parse_sweep_run_options(&body);
+            opts.claimed_at_ms = Some(claim.claimed_at_ms);
+            let machine = coord.effective_machine(&body);
+            Some(
+                match run_storage_sweep_engine(
+                    &coord.db,
+                    coord.db_path.clone(),
+                    pool_root,
+                    home_override,
+                    temp_roots,
+                    actor,
+                    now_ms,
+                    machine,
+                    true,
+                    opts,
                 )
                 .await
                 {
@@ -1382,20 +1596,107 @@ pub fn dispatch_cli_housekeeping_op(
                 .and_then(|v| v.as_str())
                 .unwrap_or("worker");
             let save = body.get("save").and_then(|v| v.as_bool()).unwrap_or(false);
-            let rec = execute_sweep_conn(
+            let home_eff = body
+                .get("home")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.clone());
+            let opts = parse_sweep_run_options(body);
+            let rec = execute_sweep_conn_with_options(
                 &mut conn,
                 db,
                 pool_root.as_deref(),
-                &home,
+                &home_eff,
                 &temp_roots,
                 actor,
                 now_ms,
                 &eff_machine,
                 save,
+                &opts,
+            )?;
+            serde_json::to_value(rec).map_err(|e| e.to_string())
+        }
+        ("sweep", "idle") => {
+            let db = db_path.as_deref().ok_or("missing db")?;
+            let mut conn = open_db_with_timeout(db, busy_ms)?;
+            let pool_root = body
+                .get("poolRoot")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from);
+            let started_owed = body
+                .get("startedOwed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let ready_busy = body
+                .get("readyBusy")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let Some(claim) = try_claim_idle_storage_sweep_conn(
+                &mut conn,
+                db,
+                pool_root.is_some(),
+                started_owed,
+                ready_busy,
+                now_ms,
+            )?
+            else {
+                return Ok(Value::Null);
+            };
+            let temp_roots: Vec<PathBuf> = body
+                .get("tempRoots")
+                .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+                .map(|v| v.into_iter().map(PathBuf::from).collect())
+                .unwrap_or_else(default_temp_roots);
+            let actor = body
+                .get("actor")
+                .and_then(|v| v.as_str())
+                .unwrap_or("worker");
+            let home_eff = body
+                .get("home")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.clone());
+            let mut opts = parse_sweep_run_options(body);
+            opts.claimed_at_ms = Some(claim.claimed_at_ms);
+            let rec = execute_sweep_conn_with_options(
+                &mut conn,
+                db,
+                pool_root.as_deref(),
+                &home_eff,
+                &temp_roots,
+                actor,
+                now_ms,
+                &eff_machine,
+                true,
+                &opts,
             )?;
             serde_json::to_value(rec).map_err(|e| e.to_string())
         }
         _ => Err(format!("unknown housekeeping command {group} {op}")),
+    }
+}
+
+fn parse_sweep_run_options(body: &Value) -> SweepRunOptions {
+    let in_use_override = body
+        .get("inUse")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .map(|v| v.into_iter().map(PathBuf::from).collect());
+    let extra_in_use = body
+        .get("extraInUse")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .map(|v| v.into_iter().map(PathBuf::from).collect())
+        .unwrap_or_default();
+    let path_env = body
+        .get("pathEnv")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let grace_ms = body.get("graceMs").and_then(|v| v.as_u64());
+    SweepRunOptions {
+        in_use_override,
+        extra_in_use,
+        path_env,
+        claimed_at_ms: None,
+        grace_ms,
     }
 }
 
@@ -1457,5 +1758,138 @@ pub fn run_housekeeping_cli(group: &str, args: &[String]) -> ! {
             eprintln!("toolroll-engine {group} {op}: {err}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+type AfterNetworkHook = Arc<dyn Fn(Option<&str>) + Send + Sync>;
+
+#[cfg(test)]
+static TEST_AFTER_NETWORK_HOOK: std::sync::Mutex<Option<AfterNetworkHook>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn test_after_network_hook() -> Option<AfterNetworkHook> {
+    TEST_AFTER_NETWORK_HOOK.lock().ok().and_then(|g| g.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::EngineMetrics;
+
+    #[tokio::test]
+    async fn stalled_after_pass_does_not_wedge_gate_for_other_projects() {
+        let dir = std::env::temp_dir().join(format!("tr-hk-mutex-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, lease_generation INTEGER NOT NULL, runner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT, finished_at TEXT, role TEXT, branch TEXT, head_revision TEXT, base_revision TEXT);
+                 CREATE TABLE run_activity (run INTEGER PRIMARY KEY, at TEXT NOT NULL);
+                 CREATE TABLE ceremony_nonce (nonce TEXT PRIMARY KEY, expires_at TEXT NOT NULL);
+                 CREATE TABLE fast_preview (token TEXT PRIMARY KEY, expires_at TEXT NOT NULL);
+                 CREATE TABLE action_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, repo TEXT, task_id TEXT, run_id INTEGER, action TEXT NOT NULL, outcome TEXT NOT NULL, source TEXT NOT NULL, detail TEXT, prev_hash TEXT, hash TEXT);
+                 CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);
+                 CREATE TABLE landed_cleanup (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, task_id TEXT, run_id INTEGER, receipt TEXT, head TEXT NOT NULL, how TEXT NOT NULL, reason TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0, actor TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT);
+                 CREATE TABLE landed_cleanup_item (id INTEGER PRIMARY KEY AUTOINCREMENT, cleanup INTEGER NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, target TEXT NOT NULL, expect TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', why TEXT, done_at TEXT);
+                 CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, revision_of TEXT);
+                 CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE service_cursor (key TEXT PRIMARY KEY, value INTEGER NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE checkout_cleanup_setting (singleton INTEGER PRIMARY KEY, policy TEXT NOT NULL);
+                 CREATE TABLE checkout_idle_setting (singleton INTEGER PRIMARY KEY, days INTEGER);
+                 CREATE TABLE retention_setting (singleton INTEGER PRIMARY KEY, periods_json TEXT NOT NULL);",
+            )
+            .unwrap();
+        }
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let sched = Scheduler::new(db.clone(), dir.clone(), dir.clone());
+        let coord = HousekeepingCoordinator::new(
+            db.clone(),
+            sched,
+            db_path.clone(),
+            dir.clone(),
+            dir.clone(),
+            machine_context_from_os(Vec::new()),
+        );
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+        let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let release_hook = release.clone();
+        *TEST_AFTER_NETWORK_HOOK.lock().unwrap() = Some(Arc::new(move |repo: Option<&str>| {
+            if repo == Some("/repo-stalled") {
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let (lock, cvar) = &*release_hook;
+                let mut done = lock.lock().unwrap();
+                while !*done {
+                    let (g, _) = cvar.wait_timeout(done, Duration::from_secs(5)).unwrap();
+                    done = g;
+                }
+            }
+        }));
+
+        let coord_a = coord.clone();
+        let after_a = tokio::spawn(async move {
+            run_after_core(
+                &coord_a,
+                &json!({ "repo": "/repo-stalled", "skipStorageSweep": true }),
+            )
+            .await
+        });
+
+        // Wait for Project A's after-pass to reach its landed network phase.
+        tokio::time::timeout(Duration::from_secs(3), entered_rx)
+            .await
+            .expect("after-pass did not enter landed phase")
+            .expect("entered channel closed");
+
+        // While Project A is stalled in network I/O, Project B's gate AND Project B's after-pass
+        // MUST BOTH complete immediately!
+        let gate_b = tokio::time::timeout(
+            Duration::from_millis(800),
+            run_gate_core(
+                &coord,
+                &json!({ "repo": "/repo-healthy", "skipAdopt": true }),
+            ),
+        )
+        .await;
+        let after_b = tokio::time::timeout(
+            Duration::from_millis(800),
+            run_after_core(
+                &coord,
+                &json!({ "repo": "/repo-healthy", "skipStorageSweep": true }),
+            ),
+        )
+        .await;
+
+        // Release Project A so task cleans up regardless of assertion outcome.
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        *TEST_AFTER_NETWORK_HOOK.lock().unwrap() = None;
+        let _ = after_a.await;
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let gate_res =
+            gate_b.expect("Project B gate was wedged by Project A's stalled after-pass!");
+        assert!(gate_res.is_ok(), "Project B gate failed: {:?}", gate_res);
+        let after_res =
+            after_b.expect("Project B after-pass was wedged by Project A's stalled after-pass!");
+        assert!(
+            after_res.is_ok(),
+            "Project B after-pass failed: {:?}",
+            after_res
+        );
     }
 }

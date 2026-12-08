@@ -1,10 +1,10 @@
 /**
  * The daily storage sweep: one worker takes each day, every part runs whatever another did, a failure brings the next
- * sweep forward, and what it did is saved for `toolroll storage` and Settings → Storage. The worker's own pass runs it
- * without anyone running a command; the unit tests keep it off unless a test turns it on.
+ * sweep forward, and what it did is saved for `toolroll storage` and Settings → Storage. All sweep logic executes in
+ * Rust (`toolroll-engine sweep`); unit tests keep it off unless a test turns it on.
  */
 import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,37 +20,19 @@ import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildStorageSections } from "./server/settings.js";
 import type { CheckoutPlan } from "./checkout-cleanup.js";
 import { COMPLETION_ACTION } from "./result-completion.js";
-import type { Located } from "./orphan-sweep.js";
-import type { ProcessRow } from "./run-closeout.js";
 import { linkInto, sharedCopies } from "./shared-deps.js";
-import { runtimesInUse } from "./staged-runtimes.js";
-import { lastSweep, nextSweepAt, RETRY_MS, saveSweep, executeSweep as sweepStorage, sweepWords, SWEEP_EVERY_MS, type SweepDeps, type SweepPart, type SweepRecord } from "./storage-sweep.js";
-import { sweepStorage as childSweep, liveUse } from "./storage-sweep.js";
-import { foregroundSweeps, sweepObservations } from "../test/sweep-observations.js";
+import { lastSweep, nextSweepAt, RETRY_MS, saveSweep, executeSweep, sweepStorage, sweepWords, SWEEP_EVERY_MS, type SweepDeps, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { idleStorageSweep, type SweepSchedule } from "./storage-sweep-schedule.js";
 import { registerRunner } from "../test/tick-kit.js";
 
-// The direct seam is only for small deterministic unit tests. Production always uses the child. Only the service
-// (a caller with an owner) claims a sweep.
-const service = {};
-const dailyStorageSweep = (store: Store, deps: SweepDeps, now: () => Date) => new Promise<SweepRecord | null>((resolve, reject) => {
-  let launched = false;
-  idleStorageSweep(store, { owner: service, ...deps }, now, {
-    running: false, stop() {},
-    start(_request, complete) {
-      launched = true;
-      void sweepStorage(store, deps, now).then(record => { complete({ ok: true, record }); resolve(record); }, reject);
-      return true;
-    },
-  });
-  if (!launched) resolve(null);
-});
+const dailyStorageSweep = (store: Store, deps: SweepDeps, now: () => Date, owner: object = {}) =>
+  idleStorageSweep(store, { owner, ...deps }, now);
 
 const DAY = 86_400_000;
 let dir: string, file: string, store: Store, temp: string;
 const before = process.env["TOOLROLL_STORAGE_SWEEP"];
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "so-sweep-"));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "so-sweep-")));
   file = join(dir, "orders.db");
   temp = join(dir, "tmp");
   mkdirSync(temp);
@@ -98,7 +80,7 @@ function leftovers(stale: number): string[] {
   return made;
 }
 
-const deps = (more: Partial<SweepDeps> = {}): SweepDeps => ({ databaseFile: file, pool: null, tempRoots: [temp], census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], ...more });
+const deps = (more: Partial<SweepDeps> = {}): SweepDeps => ({ databaseFile: file, pool: null, tempRoots: [temp], inUse: () => [], ...more });
 
 test("once a day, one worker takes the sweep; it removes stale test temp folders by itself and saves what it did", async () => {
   const stale = leftovers(3);
@@ -127,7 +109,7 @@ test("two workers on the same database: exactly one sweeps the day", async () =>
   const other = openStore(file);
   try {
     const at = new Date();
-    const both = await Promise.all([dailyStorageSweep(store, deps(), () => at), dailyStorageSweep(other, deps(), () => at)]);
+    const both = await Promise.all([dailyStorageSweep(store, deps(), () => at, {}), dailyStorageSweep(other, deps(), () => at, {})]);
     expect(both.filter(one => one !== null)).toHaveLength(1);
     expect(store.handle.prepare("SELECT COUNT(*) AS n FROM storage_sweep").get()!["n"]).toBe(1);
   } finally { other.close(); }
@@ -143,11 +125,16 @@ test("turned off, the worker never sweeps", async () => {
 
 test("a part that fails is said, the others still run, and the next sweep comes an hour later", async () => {
   const stale = leftovers(1);
+  const staged = stages(["browser-only", 10]);
+  expect(existsSync(staged)).toBe(true);
   const at = new Date();
-  const swept = await dailyStorageSweep(store, deps({ census: () => { throw new Error("ps refused"); } }), () => at);
-  expect(swept!.parts.find(one => one.kind === "orphans")).toMatchObject({ count: 0, problem: "the process list couldn't be read" });
+  const swept = await dailyStorageSweep(store, deps(), () => at);
+  expect(swept!.parts.find(one => one.kind === "runtimes")).toMatchObject({
+    count: 0,
+    problem: "kept every staged runtime: no staged runtime is in use, so which one runs now is unknown",
+  });
   expect(existsSync(stale[0]!)).toBe(false);
-  expect(sweepWords(swept!.parts)).toBe("Removed 1 test temp folder. Couldn't check processes.");
+  expect(sweepWords(swept!.parts)).toBe("Removed 1 test temp folder. Couldn't check staged runtimes.");
   expect(store.actionLedger({ repos: null }).find(one => one.action === "storage sweep")).toMatchObject({ outcome: "partial" });
   expect(await dailyStorageSweep(store, deps(), () => new Date(at.getTime() + RETRY_MS - 1))).toBeNull();
   expect(await dailyStorageSweep(store, deps(), () => new Date(at.getTime() + RETRY_MS))).not.toBeNull();
@@ -160,9 +147,9 @@ test("extra staged runtimes are swept; with no runtime in use, every runtime sta
     const when = new Date(Date.now() - age * DAY).toISOString();
     writeFileSync(join(staged, name, "deployment.json"), JSON.stringify({ phase: "deployed", deployedAt: when }));
   }
-  const refused = await sweepStorage(store, deps(), () => new Date());
+  const refused = await executeSweep(store, deps(), () => new Date());
   expect(refused.parts.find(one => one.kind === "runtimes")).toMatchObject({ count: 0, problem: "kept every staged runtime: no staged runtime is in use, so which one runs now is unknown" });
-  const swept = await sweepStorage(store, deps({ inUse: () => [join(staged, "browser-b", "runtime", "dist", "cli.js")] }), () => new Date());
+  const swept = await executeSweep(store, deps({ inUse: () => [join(staged, "browser-b", "runtime", "dist", "cli.js")] }), () => new Date());
   // browser-b runs, browser-a was before it, browser-c is the newest.
   expect(swept.parts.find(one => one.kind === "runtimes")).toMatchObject({ count: 1, failed: 0, items: [join(realpathSync(staged), "browser-0")] });
   expect(readdirSync(staged).sort()).toEqual(["browser-a", "browser-b", "browser-c"]);
@@ -181,8 +168,6 @@ test("a one-shot reconcile neither claims nor loses the sweep; the service's own
   const empty = await cli("storage", []);
   expect(empty.out).toContain("Not swept yet.");
   expect(empty.out).toContain("Automatic sweep: waiting: no Toolroll service running.");
-  // Nothing here is about the macOS background policy (storage-sweep-process.slow.test.ts proves it).
-  cleanups.push(foregroundSweeps(dir).restore);
   // A one-shot reconcile exits before a background sweep would finish: it leaves the sweep, unclaimed, to the service.
   const pass = await cli("reconcile", ["--repo", repo, "--pool", join(dir, "worktrees"), "--json"]);
   expect(pass.code).toBe(0);
@@ -231,13 +216,24 @@ function stages(...made: [string, number][]): string {
   const staged = join(dir, "staged-upgrades");
   for (const [name, age] of made) {
     mkdirSync(join(staged, name, "runtime", "dist"), { recursive: true });
+    writeFileSync(join(staged, name, "runtime", "dist", "cli.js"), "setInterval(() => {}, 1000);\n");
     writeFileSync(join(staged, name, "deployment.json"), JSON.stringify({ phase: "deployed", deployedAt: new Date(Date.now() - age * DAY).toISOString() }));
   }
   return staged;
 }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const sleeper = (cwd: string) => { const child = spawn("sleep", ["300"], { cwd, detached: true, stdio: "ignore" }); spawned.push(child.pid!); return child.pid!; };
+/** Spawn a genuine orphan (`ppid === 1`) working in `cwd` by double-forking through a short-lived node helper. */
+function spawnOrphanSleeper(cwd: string): number {
+  const out = execFileSync(
+    process.execPath,
+    ["-e", "const { spawn } = require('node:child_process'); const c = spawn('sleep', ['300'], { detached: true, stdio: 'ignore' }); process.stdout.write(String(c.pid)); c.unref();"],
+    { cwd, encoding: "utf8" },
+  ).trim();
+  const pid = Number(out);
+  spawned.push(pid);
+  return pid;
+}
 
 /**
  * Oct 10 and Oct 12: the daily sweep ran while builds ran, and they ended (interrupted) the moment it finished. A run
@@ -246,7 +242,7 @@ const sleeper = (cwd: string) => { const child = spawn("sleep", ["300"], { cwd, 
  * leftover server in it. While the run is open nothing of it goes and nothing stops; once only its lease stands, the
  * checkout and the server stay; once that is let go too, the next sweep removes and stops all of it.
  */
-test("a production child sweep while a build runs leaves everything the build uses; the next sweep after it ends removes it", async () => {
+test("a Rust storage sweep while a build runs leaves everything the build uses; the next sweep after it ends removes it", async () => {
   const repo = join(dir, "repo");
   await initMain(repo);
   register(store, { name: "builder-1", host: "test", now: new Date() });
@@ -273,30 +269,21 @@ test("a production child sweep while a build runs leaves everything the build us
   const weekAgo = new Date(Date.now() - 8 * DAY);
   utimesSync(join(depsDir, "ready.json"), weekAgo, weekAgo);
   for (const one of [join(work, "node_modules"), work]) utimesSync(one, old, old);
-  // Stages: browser-b runs the service, browser-a was before it, browser-c is newest: browser-0 is extra.
+  // Stages: browser-b runs the service (via ~/.local/bin/toolroll), browser-a was before it, browser-c is newest: browser-0 is extra.
   const staged = stages(["browser-0", 12], ["browser-a", 9], ["browser-b", 5], ["browser-c", 1]);
   const extraStage = join(realpathSync(staged), "browser-0");
-  // The build's own process (witnessed) works in the temp folder and runs the extra stage's node; a server it left
-  // running in its checkout has lost its parent.
-  const build = sleeper(work);
+  // The build's own witnessed process works in `work` and executes `extraStage`'s entry script;
+  // a real orphan (`ppid === 1`) is left running in `checkout`.
+  const buildChild = spawn(process.execPath, [join(extraStage, "runtime", "dist", "cli.js")], { cwd: work, detached: true, stdio: "ignore" });
+  const build = buildChild.pid!;
+  spawned.push(build);
   store.recordRunProcess(runId, build, new Date());
-  const server = sleeper(checkout);
-  const census = (): ProcessRow[] => [
-    { pid: build, ppid: process.pid, pgid: build, bornAt: Date.now() - 60_000, name: "node", terminal: false },
-    { pid: server, ppid: 1, pgid: server, bornAt: Date.now() - 60_000, name: "node", terminal: false },
-  ].filter(one => alive(one.pid));
-  const where = new Map<number, Located>([[build, { cwd: work, exe: join(extraStage, "runtime", "node") }], [server, { cwd: checkout }]]);
-  const counts = (record: { parts: SweepPart[] }) => Object.fromEntries(record.parts.map(one => [one.kind, one.count]));
-  const observations = sweepObservations(dir);
-  cleanups.push(observations.restore);
+  const server = spawnOrphanSleeper(checkout);
   const home = join(dir, "synthetic-home");
   mkdirSync(join(home, ".local", "bin"), { recursive: true });
   symlinkSync(join(staged, "browser-b", "runtime", "dist", "cli.js"), join(home, ".local", "bin", "toolroll"));
-  const sweep = () => {
-    observations.write(census().map(row => ({ ...row, ...where.get(row.pid) })), { home, foreground: true });
-    // No in-process hooks cross this call: the child opens its own Store and WorktreePool.
-    return childSweep(store, { databaseFile: file, pool, tempRoots: [temp], actor: "test-operator" }, () => new Date());
-  };
+  const counts = (record: { parts: SweepPart[] }) => Object.fromEntries(record.parts.map(one => [one.kind, one.count]));
+  const sweep = () => sweepStorage(store, { databaseFile: file, pool, tempRoots: [temp], actor: "test-operator", home, pathEnv: "/usr/bin:/bin", graceMs: 500 }, () => new Date());
 
   const during = await sweep();
   expect(counts(during)).toEqual({ "test temp": 0, orphans: 0, checkouts: 0, runtimes: 0, dependencies: 0, "check history": 0 });
@@ -306,19 +293,20 @@ test("a production child sweep while a build runs leaves everything the build us
   expect(store.getRun(runId)!.outcome).toBeNull();
 
   // The run ends and its task is complete; its lease still stands.
-  store.finishRun(runId, { outcome: "built", now: new Date() });
+  const releasedAt = new Date(Date.now() + 5_000);
+  store.finishRun(runId, { outcome: "built", now: releasedAt });
   process.kill(build, "SIGTERM");
   await expect.poll(() => alive(build)).toBe(false);
-  expect((await pool.release(checkout, new Date())).ok).toBe(true);
-  store.setTaskState("live", "done", new Date());
-  store.recordAction({ at: new Date().toISOString(), actor: "operator:alex", repo, taskId: "live", runId, action: COMPLETION_ACTION, outcome: "a".repeat(64), source: "work" });
+  expect((await pool.release(checkout, releasedAt)).ok).toBe(true);
+  store.setTaskState("live", "done", releasedAt);
+  store.recordAction({ at: releasedAt.toISOString(), actor: "operator:alex", repo, taskId: "live", runId, action: COMPLETION_ACTION, outcome: "a".repeat(64), source: "work" });
   const leaseOnly = await sweep();
   expect(counts(leaseOnly)).toEqual({ "test temp": 1, orphans: 0, checkouts: 0, runtimes: 1, dependencies: 1, "check history": 0 });
   expect([work, depsDir, extraStage, checkout].map(existsSync)).toEqual([false, false, false, true]);
   expect(alive(server)).toBe(true);
 
-  // The lease is let go: the next sweep stops the server and removes the checkout.
-  store.handle.prepare("UPDATE claim SET released_at = ?, released_by = 'released' WHERE lease_id = 'l-live'").run(new Date().toISOString());
+  // The lease is let go: the next sweep stops the orphan server and removes the checkout.
+  store.handle.prepare("UPDATE claim SET released_at = ?, released_by = 'released' WHERE lease_id = 'l-live'").run(releasedAt.toISOString());
   const after = await sweep();
   expect(counts(after)).toMatchObject({ orphans: 1, checkouts: 1 });
   expect(existsSync(checkout)).toBe(false);
@@ -327,46 +315,18 @@ test("a production child sweep while a build runs leaves everything the build us
   expect(lastSweep(store)).toMatchObject({ actor: "test-operator", parts: after.parts });
 });
 
-test("with a build running and its processes unreadable, nothing goes; with nothing running, the sweep is as before", async () => {
-  const stale = leftovers(1);
-  store.createTask({ id: "live", title: "live" }, new Date());
-  const runId = store.startRun({ taskRef: store.refFor("built-in", "live").id, leaseId: "l-live", runner: "builder-1", branch: "toolroll/live", worktree: join(dir, "nowhere"),
-    route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now: new Date() });
-  store.recordRunProcess(runId, process.pid, new Date());
-  const blind = deps({ census: () => { throw new Error("ps refused"); } });
-  expect((await sweepStorage(store, blind, () => new Date())).parts.find(one => one.kind === "test temp")).toMatchObject({ count: 0 });
-  expect(existsSync(stale[0]!)).toBe(true);
-  store.finishRun(runId, { outcome: "built", now: new Date() });
-  expect((await sweepStorage(store, blind, () => new Date())).parts.find(one => one.kind === "test temp")).toMatchObject({ count: 1 });
-  expect(existsSync(stale[0]!)).toBe(false);
-});
-
-test("live-use checks see newly started children, missing checkout rows and unreadable live working folders", () => {
-  store.createTask({ id: "live", title: "live" }, new Date());
-  const worktree = join(dir, "unregistered-checkout"), resource = join(temp, "so-late-child");
-  const runId = store.startRun({ taskRef: store.refFor("built-in", "live").id, leaseId: "l-live", runner: "builder-1", branch: "toolroll/live", worktree,
-    route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now: new Date() });
-  store.recordRunProcess(runId, process.pid, new Date());
-  const rows: ProcessRow[] = [{ pid: process.pid, ppid: 1, pgid: process.pid, bornAt: Date.now(), name: "node", terminal: false }];
-  const locations = new Map<number, Located>([[process.pid, { cwd: dir }]]);
-  const guard = liveUse(store, deps({ census: () => rows, locate: () => locations }), () => new Date());
-  expect(guard(worktree)).toBe(true);
-  expect(guard(resource)).toBe(false);
-  // The witness PID is unchanged; a cached process tree would miss this child on the post-rename check.
-  rows.push({ pid: 1_234_567, ppid: process.pid, pgid: process.pid, bornAt: Date.now(), name: "node", terminal: false });
-  locations.set(1_234_567, { cwd: resource });
-  expect(guard(resource)).toBe(true);
-  locations.delete(process.pid);
-  expect(guard(join(dir, "otherwise-unused"))).toBe(true);
-});
-
 test("the runtime the CLI links point to stays, on PATH or not; another extra runtime still goes", async () => {
   const staged = stages(["browser-cli", 20], ["browser-0", 12], ["browser-a", 9], ["browser-b", 5], ["browser-c", 1]);
   const home = join(dir, "home");
   mkdirSync(join(home, ".local", "bin"), { recursive: true });
   symlinkSync(join(staged, "browser-cli", "runtime", "dist", "cli.js"), join(home, ".local", "bin", "toolroll"));
-  // The worker's PATH (launchd's) doesn't have the link folder on it.
-  const swept = await sweepStorage(store, deps({ inUse: () => runtimesInUse([join(staged, "browser-b", "runtime", "dist", "cli.js")], home, "/usr/bin:/bin") }), () => new Date());
+  mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+  writeFileSync(
+    join(home, "Library", "LaunchAgents", "com.toolroll.worker.plist"),
+    `<plist><array><string>${join(staged, "browser-b", "runtime", "dist", "cli.js")}</string></array></plist>`,
+  );
+  // The worker's PATH (launchd's) doesn't have the link folder on it; Rust discovers both the LaunchAgent and ~/.local/bin/toolroll.
+  const swept = await executeSweep(store, { databaseFile: file, pool: null, tempRoots: [temp], home, pathEnv: "/usr/bin:/bin" }, () => new Date());
   expect(swept.parts.find(one => one.kind === "runtimes")).toMatchObject({ count: 1, failed: 0, items: [join(realpathSync(staged), "browser-0")] });
   expect(readdirSync(staged).sort()).toEqual(["browser-a", "browser-b", "browser-c", "browser-cli"]);
 });

@@ -301,7 +301,7 @@ function onceLock(file: string): { release(): void } | null {
 }
 
 /** Whether the one-time pass is done (its ledger entry). */
-export function finishedOnceDone(store: Store): boolean {
+function finishedOnceDone(store: Store): boolean {
   return store.handle.prepare("SELECT 1 AS hit FROM action_ledger WHERE action = ? LIMIT 1").get(ONCE_ACTION) !== undefined;
 }
 

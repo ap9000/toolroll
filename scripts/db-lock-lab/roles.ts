@@ -21,12 +21,26 @@ import { ReadExecutor } from "../../src/read-executor.js";
 import { diagnoseTaskDispatch } from "../../src/dispatch.js";
 import { checkoutPlan, checkoutPlanForDatabase } from "../../src/checkout-cleanup.js";
 import { WorktreePool } from "../../src/worktree.js";
-import { enterSweepBackground, foregroundWrites, SWEEP_NICE } from "../../src/storage-sweep-process.js";
 import { pruneCheckResults } from "../../src/check-facts.js";
 import { pruneObservations } from "../../src/flaky.js";
 import { pruneCiObservations } from "../../src/flaky-ci.js";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { setPriority } from "node:os";
+
+const SWEEP_NICE = 15;
+function enterSweepBackground(): void {
+  try { setPriority(SWEEP_NICE); } catch { /* ignore */ }
+  if (process.platform === "darwin") {
+    try { execFileSync("/usr/sbin/taskpolicy", ["-b", "-p", String(process.pid)], { stdio: "ignore" }); } catch { /* ignore */ }
+  }
+}
+function foregroundWrites<T>(body: () => T): T {
+  if (process.platform !== "darwin") return body();
+  try { execFileSync("/usr/sbin/taskpolicy", ["-B", "-p", String(process.pid)], { stdio: "ignore" }); } catch { /* ignore */ }
+  try { return body(); } finally {
+    try { execFileSync("/usr/sbin/taskpolicy", ["-b", "-p", String(process.pid)], { stdio: "ignore" }); } catch { /* ignore */ }
+  }
+}
 
 const env = process.env;
 const role = isMainThread ? process.argv[2] : (workerData as { role: string }).role;

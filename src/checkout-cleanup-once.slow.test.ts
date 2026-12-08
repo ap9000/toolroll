@@ -18,7 +18,6 @@ import { WorktreePool } from "./worktree.js";
 import { ONCE_ACTION, ONCE_ATTEMPTS, onceDatabase, onceFileFor, readOnceInventory } from "./checkout-cleanup.js";
 import { acquireDeploymentLock } from "./deploy-lock.js";
 import { executeSweep, saveSweep, SWEEP_CURSOR } from "./storage-sweep.js";
-import type { SweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule } from "./storage-sweep-schedule.js";
 
 const DAY = 86_400_000;
@@ -130,27 +129,9 @@ async function existingInstall() {
   };
 }
 
-/** The service's sweep flight, running the sweep's work as its child would: its own connection and pool. */
-function serviceFlight() {
-  const runs: Promise<void>[] = [];
-  const supervisor: SweepSupervisor = { running: false, stop() {}, start: (request, complete) => {
-    runs.push((async () => {
-      const own = openStore(request.databaseFile);
-      try {
-        const record = await executeSweep(own, { databaseFile: request.databaseFile, pool: new WorktreePool(own, { root: request.poolRoot! }), tempRoots: [], actor: request.actor,
-          census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map() }, () => new Date(request.at));
-        own.close();
-        complete({ ok: true, record });
-      } catch (error) { own.close(); throw error; }
-    })());
-    return true;
-  } };
-  return { supervisor, runs };
-}
-const service = {};
-const servicePass = (supervisor: SweepSupervisor, when: Date) => {
+const servicePass = (owner: object, when: Date) => {
   store.acquireWatchLease("builder-1", repo, "toolroll-service:watch-1", 10 * 60_000, when);
-  return idleStorageSweep(store, { databaseFile: file, pool, tempRoots: [], owner: service }, () => when, supervisor);
+  return idleStorageSweep(store, { databaseFile: file, pool, tempRoots: [], owner, inUse: () => [] }, () => when);
 };
 
 test("an existing installation: the service's first pass runs the one-time clean-up through a recent sweep and running work, once, and saves what went and what stayed and why", async () => {
@@ -159,10 +140,9 @@ test("an existing installation: the service's first pass runs the one-time clean
   store.acquireWatchLease("builder-1", repo, "toolroll-service:watch-1", 10 * 60_000, start);
   expect(sweepSchedule(store, start, {}).state).toBe("owed");
 
-  const flight = serviceFlight();
-  servicePass(flight.supervisor, start);
-  expect(flight.runs).toHaveLength(1);
-  await Promise.all(flight.runs);
+  const owner = {};
+  const first = await servicePass(owner, start);
+  expect(first).not.toBeNull();
 
   for (const path of Object.values(fixture.goes)) expect(existsSync(path)).toBe(false);
   for (const path of Object.values(fixture.stays)) expect(existsSync(path)).toBe(true);
@@ -188,10 +168,8 @@ test("an existing installation: the service's first pass runs the one-time clean
 
   // A second service pass: the regular schedule again, swept just now, so nothing starts and nothing more goes.
   const later = at(60_000);
-  expect(servicePass(flight.supervisor, later)).toBeNull();
-  const another = serviceFlight();
-  servicePass(another.supervisor, later);
-  expect([flight.runs.length, another.runs.length]).toEqual([1, 0]);
+  expect(await servicePass(owner, later)).toBeNull();
+  expect(await servicePass({}, later)).toBeNull();
   expect(sweepSchedule(store, later, {}).state).toBe("recent");
 
   // By hand, it reports the saved inventory and removes nothing.
@@ -215,9 +193,7 @@ test("an existing installation: the service's first pass runs the one-time clean
 test("with the sweep off, storage clean --finished previews and saves what goes and what stays and why; --yes takes an operator and removes exactly that, once", async () => {
   vi.stubEnv("TOOLROLL_STORAGE_SWEEP", "off");
   const fixture = await existingInstall();
-  const flight = serviceFlight();
-  servicePass(flight.supervisor, at(0));
-  expect(flight.runs).toHaveLength(0);
+  expect(await servicePass({}, at(0))).toBeNull();
   const alex = addApprover(store, "alex", NOW);
   if (!alex.ok) throw new Error("alex");
   store.close();
@@ -284,7 +260,7 @@ const operatorYes = () => {
   if (!alex.ok) throw new Error("alex");
   return ["clean", "--finished", "--yes", "--as", "alex", "--token", alex.token];
 };
-const sweepNow = (when: Date) => executeSweep(store, { databaseFile: file, pool, tempRoots: [], actor: "worker", census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map() }, () => when);
+const sweepNow = (when: Date) => executeSweep(store, { databaseFile: file, pool, tempRoots: [], actor: "worker", inUse: () => [] }, () => when);
 
 test("a previewed folder already gone when the pass runs (a pass removed it, then stopped before saving) is reported as removed", async () => {
   const [one, two] = await finishedPair();
