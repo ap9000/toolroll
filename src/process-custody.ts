@@ -107,19 +107,19 @@ export type HostWitnessLaunch<T extends { pid: number; started: string; releaseG
  * identity is recorded before any token or work starts, and any failure before release aborts the gate and settles
  * the unspawned witness.
  */
-export function launchWitnessedRunHost<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void }>(
+export async function launchWitnessedRunHost<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void }>(
   store: Store,
   runId: number,
   clock: () => Date,
   spawnHost: () => T,
-  beforeRelease: (spawned: T) => void,
-): HostWitnessLaunch<T> {
+  beforeRelease: (spawned: T) => void | Promise<void>,
+): Promise<HostWitnessLaunch<T>> {
   const witness = store.reserveRunProcess(runId, clock(), true);
   let spawned: T | null = null;
   try {
     spawned = spawnHost();
     store.recordRunProcess(runId, spawned.pid, clock(), true, witness);
-    beforeRelease(spawned);
+    await beforeRelease(spawned);
     spawned.releaseGate();
     return { witness, spawned };
   } catch (error) {

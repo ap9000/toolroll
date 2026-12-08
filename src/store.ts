@@ -17387,6 +17387,10 @@ export function settleProcesslessClaims(
           return false;
         }
       }
+      const dbFile = store.databaseFile();
+      if (dbFile !== null && inspectRunHost(dirname(dbFile), id).status !== "no-host") {
+        return false;
+      }
     }
     return true;
   };
@@ -17674,7 +17678,7 @@ export function adoptableRunsOfRunner(
   }[];
   for (const row of open) {
     const inspected = inspectRunHost(stateDir, Number(row.id), probe);
-    if (inspected.status === "alive" || inspected.status === "exited") {
+    if (inspected.status === "alive" || inspected.status === "exited" || inspected.status === "storage-error") {
       runIds.add(Number(row.id));
       leases.add(String(row.lease_id));
       taskRefs.add(Number(row.task_ref));

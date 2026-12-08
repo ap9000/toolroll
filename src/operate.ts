@@ -340,7 +340,7 @@ import {
 } from "./runner.js";
 import { processIdentityProblem } from "./process-identity.js";
 import { openAddress } from "./browser-open.js";
-import { credentialDigest, recordedHolderProvedGone, processGone, processStart, readRunnerProcessRecord, runnerProcessFile, sealRunnerProcessRecord, writeRunnerProcessRecord, type RunnerProcessRecord, type RunnerProcessRole } from "./runner-process.js";
+import { credentialDigest, proveRunnerHolderGone, processGone, processStart, readRunnerProcessRecord, runnerProcessFile, sealRunnerProcessRecord, writeRunnerProcessRecord, type RunnerProcessRecord, type RunnerProcessRole } from "./runner-process.js";
 import { stopProcessTree } from "./process-tree.js";
 import { mintCoordinator, revokeCoordinator, listCoordinators } from "./coordinator.js";
 import { serveMcp } from "./mcp.js";
@@ -406,7 +406,7 @@ import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, 
 import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
 import { disableNodeAutoCheckpoint } from "./db-tuning.js";
-import { OwnEngine } from "./engine-launch.js";
+import { OwnEngine, PortEngineChannel, setActiveEngineClient } from "./engine-launch.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords } from "./engine-sqlite-floor.js";
 import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
 import { installedGitFloorProblem } from "./git-floor.js";
@@ -8515,7 +8515,7 @@ async function upCommand(
       // A holder whose every process is proved gone (its record beside the database) no longer blocks the name: an
       // `up` killed outright can't leave a fresh heartbeat in the way of the next start (the 2026-10-29 deploy).
       const tryRegister = () => registerRunnerIfIdle(store, { name, host: hostname(), repos, now: clock(),
-        previousGone: holder => recordedHolderProvedGone(runnerProcessFile(context.databaseFile, name), holder, hostname()) });
+        previousGone: holder => proveRunnerHolderGone(context.databaseFile, holder.runner.name, hostname()) });
       let answer = tryRegister();
       // Wait for a draining holder to sign off or be proved gone, never just for its deadline to elapse.
       const drainWaitUntil = Date.now() + 2 * 60_000;
@@ -13980,6 +13980,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     wakeHubFor(store, read => briefly(store, read)).poke();
     if (handingOff) {
       progress("Stopping worker for update handoff; running agent hosts stay alive for the new worker to adopt.");
+      void engineDispatch?.handoff().catch(() => {});
       // A run that could not get a host of its own (its project's tool broker lives in this worker) stops now at a safe
       // point: its work is kept and it resumes on the new version with no strike, the ordinary keep-and-resume path.
       // Detached run hosts are not this worker's providers, so nothing here reaches them.
@@ -17442,6 +17443,10 @@ async function adoptStartupRunsForRepo(
     const runId = Number(row.id);
     const inspected = inspectRunHost(args.stateDir, runId, args.hostProbe);
     if (inspected.status === "no-host") continue;
+    if (inspected.status === "storage-error") {
+      args.progress(`watch: skipped run #${runId} (untrusted host storage: ${inspected.reason})`);
+      continue;
+    }
 
     if (inspected.status === "unsupported-version") {
       try { writeRunHostStop(inspected.record.hostDir, inspected.message, "safe-point"); } catch { /* ignore */ }
@@ -17970,6 +17975,11 @@ async function reviewBeatPass(store: Store, args: { runner: string; token: strin
 export function hostDispatchWorker(port: import("node:worker_threads").MessagePort, setup: DispatchWorkerStart): void {
   attachSharedOwnedCounts(setup.owned);
   attachSharedLiveProviders(setup.liveProviders);
+  if (setup.enginePort !== undefined) {
+    const channel = new PortEngineChannel(setup.enginePort);
+    setActiveEngineClient(channel);
+    setActiveGitEngineClient(channel);
+  }
   const opened = openStoreNoMigrate(setup.databaseFile);
   if (!opened.ok) throw new Error(opened.message);
   const store = opened.store;
@@ -18139,7 +18149,12 @@ function dispatchOffLoop(context: Context, runFor: number | null): boolean {
 
 /** A worker's dispatch: its own engine (scheduling, the readiness projection, the git guards), the off-loop dispatch
  * thread, and the coordinator between them. One shape for `up`'s worker role and a standalone `watch`. */
-type EngineDispatch = { coordinator: DispatchCoordinator; worker: DispatchWorkerHandle | null; close: () => Promise<void> };
+type EngineDispatch = {
+  coordinator: DispatchCoordinator;
+  worker: DispatchWorkerHandle | null;
+  handoff: () => Promise<void>;
+  close: () => Promise<void>;
+};
 
 /**
  * Start a worker's engine dispatch, or say why it can't start (thrown: a missing engine, or a Node whose SQLite is
@@ -18155,18 +18170,23 @@ async function startEngineDispatch(context: Context, args: { runner: string; rep
     repos: [...args.repos],
     onLog: line => args.progress(`engine: ${line}`),
   });
+  setActiveEngineClient(engine);
   setActiveGitEngineClient(engine);
   disableNodeAutoCheckpoint(context.store.handle);
   const worker = dispatchOffLoop(context, args.runFor)
-    ? startDispatchWorker({ databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, engineActive: true }, args.progress)
+    ? startDispatchWorker({ databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, engineActive: true, engine }, args.progress)
     : null;
   const coordinator = new DispatchCoordinator({ runner: args.runner, engine, store: context.store, worker });
   return {
     coordinator,
     worker,
+    handoff: async () => {
+      await engine.request("POST", "/v1/supervise/handoff", {}, 2_000);
+    },
     close: async () => {
       await coordinator.close();
       await worker?.close();
+      setActiveEngineClient(null);
       setActiveGitEngineClient(null);
       await engine.stop();
     },

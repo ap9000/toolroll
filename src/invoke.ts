@@ -41,9 +41,10 @@ import { launchWitnessedRunHost, runHostCustodyCallbacks, witnessedRunner } from
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
   createRunHostDir, hostExitToExecResult, isCredentialEnvName, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION,
-  spawnRunHost, tailRunHost, writeRunAdoptionContext, writeRunHostRecord,
+  spawnRunHost, superviseRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
+import { activeEngineClient, EngineRoleClient, registerRunHostLaunch, spawnEngine } from "./engine-launch.js";
 import { processStart, type ProcessProbe } from "./runner-process.js";
 import { underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
@@ -52,7 +53,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
 import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
 import { checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
@@ -321,9 +322,9 @@ export async function invokeAgent(
     let adoptTransportSessionId: string | null = null;
     let adoptTransportConflict = false;
     const stateDir = store.databaseFile() !== null ? dirname(store.databaseFile()!) : dirname(dirname(adoptRecord.hostDir));
-    const tailed = await tailRunHost(adoptRecord, {
+    const tailed = await superviseRunHost(stateDir, adoptRecord, {
       ...runHostCustodyCallbacks(store, runId, clock),
-      ...(options.hostProbe === undefined ? {} : { probe: options.hostProbe }),
+      ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
       shouldStopRun: () => {
         const stop = store.applicableStopFor(runId);
@@ -339,9 +340,6 @@ export async function invokeAgent(
       onStreamEvent: event => {
         observeClaudeBilling(adoptBillingSeen, event);
         options.onStreamEvent?.(event);
-      },
-      onSeq: seq => {
-        try { writeRunHostRecord(stateDir, { ...adoptRecord, lastSeq: seq }); } catch { /* best effort */ }
       },
     }, adoptRecord.lastSeq);
     if (tailed.kind === "handed-off") {
@@ -1266,63 +1264,95 @@ export async function invokeAgent(
         });
       }
       let hostRecord!: RunHostRecord;
-      launchWitnessedRunHost(
-        store,
-        runId,
-        clock,
-        () => spawnRunHost(hostSpec, {
-          secrets: hostSecrets,
-          ...(launchHostProbe === undefined ? {} : { probe: launchHostProbe }),
-        }),
-        spawned => {
-          hostRecord = {
-            v: RUN_HOST_PROTOCOL_VERSION,
-            runId,
-            hostDir,
-            specPath: spawned.specPath,
-            specDigest: spawned.specDigest,
-            runtimeDist: hostSpec.runtimeDist,
-            pid: spawned.pid,
-            started: spawned.started,
-            role: run.role,
-            provider: spec.provider,
-            model: spec.model,
-            taskRef: run.taskRef,
-            taskId: ref?.externalId ?? String(run.taskRef),
-            leaseId: run.leaseId,
-            branch: run.branch,
-            worktree: run.worktree,
-            phase: invocation.phase,
-            lastSeq: 0,
-            createdAt: clock().toISOString(),
-          };
-          writeRunHostRecord(stateDir, hostRecord);
-          runOptions.onSpawn?.(spawned.pid);
-        },
-      );
-      const tailed = await tailRunHost(hostRecord, {
-        ...runHostCustodyCallbacks(store, runId, clock),
-        ...(launchHostProbe === undefined ? {} : { probe: launchHostProbe }),
-        ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
-        shouldStopRun: () => {
-          const stop = store.applicableStopFor(runId);
-          return stop === null ? null : `stopped by ${stop.requestedBy}`;
-        },
-        onSessionId: id => {
-          const normalized = transportSessionId(id);
-          if (normalized === null) return;
-          if (transportAnnouncedSessionId === null) transportAnnouncedSessionId = normalized;
-          else if (transportAnnouncedSessionId !== normalized) transportSessionConflict = true;
-          store.stampRun(runId, { sessionId: normalized });
-        },
-        onStreamEvent: event => {
-          observeClaudeBilling(billingSeen, event);
-          runOptions.onStreamEvent?.(event);
-        },
-        onSeq: seq => {
-          try { writeRunHostRecord(stateDir, { ...hostRecord, lastSeq: seq }); } catch { /* best effort */ }
-        },
-      });
+      let ephemeralEngine: { spawned: Awaited<ReturnType<typeof spawnEngine>>; client: EngineRoleClient } | null = null;
+      let runEngine = activeEngineClient();
+      if (runEngine === null) {
+        const spawnedEng = await spawnEngine({
+          dbPath: databaseFileForHost,
+          stateDir,
+          withExecutor: true,
+          ephemeral: true,
+          disableCheckpointer: true,
+        });
+        const client = new EngineRoleClient(spawnedEng.executorStream!, spawnedEng.executorToken!);
+        ephemeralEngine = { spawned: spawnedEng, client };
+        runEngine = client;
+      }
+      let tailed: Awaited<ReturnType<typeof superviseRunHost>>;
+      try {
+        await launchWitnessedRunHost(
+          store,
+          runId,
+          clock,
+          () => spawnRunHost(hostSpec, {
+            secrets: hostSecrets,
+            ...(launchHostProbe === undefined ? {} : { probe: launchHostProbe }),
+          }),
+          async spawned => {
+            hostRecord = {
+              v: RUN_HOST_PROTOCOL_VERSION,
+              runId,
+              hostDir,
+              specPath: spawned.specPath,
+              specDigest: spawned.specDigest,
+              runtimeDist: hostSpec.runtimeDist,
+              pid: spawned.pid,
+              started: spawned.started,
+              role: run.role,
+              provider: spec.provider,
+              model: spec.model,
+              taskRef: run.taskRef,
+              taskId: ref?.externalId ?? String(run.taskRef),
+              leaseId: run.leaseId,
+              branch: run.branch,
+              worktree: run.worktree,
+              phase: invocation.phase,
+              lastSeq: 0,
+              createdAt: clock().toISOString(),
+            };
+            // Register the durable launch binding in SQLite BEFORE writing run-<id>.json so the
+            // kqueue watcher never observes the pointer file ahead of `run_launch:<id>`.
+            const registered = await registerRunHostLaunch(runEngine, runId, {
+              phase: "host-launch-started",
+              hostDirName: basename(hostDir),
+              specDigest: spawned.specDigest,
+              pid: spawned.pid,
+              started: spawned.started,
+            });
+            if (!registered.ok) {
+              throw Error(`Could not record durable launch for run #${runId}: ${registered.error ?? `status ${registered.status}`}`);
+            }
+            writeRunHostRecord(stateDir, hostRecord);
+            runOptions.onSpawn?.(spawned.pid);
+          },
+        );
+        tailed = await superviseRunHost(stateDir, hostRecord, {
+          ...runHostCustodyCallbacks(store, runId, clock),
+          engine: runEngine,
+          databaseFile: databaseFileForHost,
+          ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
+          shouldStopRun: () => {
+            const stop = store.applicableStopFor(runId);
+            return stop === null ? null : `stopped by ${stop.requestedBy}`;
+          },
+          onSessionId: id => {
+            const normalized = transportSessionId(id);
+            if (normalized === null) return;
+            if (transportAnnouncedSessionId === null) transportAnnouncedSessionId = normalized;
+            else if (transportAnnouncedSessionId !== normalized) transportSessionConflict = true;
+            store.stampRun(runId, { sessionId: normalized });
+          },
+          onStreamEvent: event => {
+            observeClaudeBilling(billingSeen, event);
+            runOptions.onStreamEvent?.(event);
+          },
+        });
+      } finally {
+        if (ephemeralEngine !== null) {
+          ephemeralEngine.client.close();
+          await ephemeralEngine.spawned.stop();
+        }
+      }
       if (tailed.kind === "handed-off") {
         handedOff = true;
         try { writeRunHostRecord(stateDir, { ...hostRecord, lastSeq: tailed.lastSeq }); } catch { /* best effort */ }

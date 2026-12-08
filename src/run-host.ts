@@ -15,13 +15,17 @@ import { spawn, type SpawnOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
-  readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
+  readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import type { FenceGrants } from "./agent-fence.js";
 import { startEgressProxy, proxyEnv, type EgressProxy, type LoopbackMode, type RunNetworkRecord } from "./egress.js";
+import {
+  activeEngineClient, EngineRoleClient, execEngineLivenessSync, registerRunHostLaunch, spawnEngine,
+  type EngineChannel, type RolePushEvent, type SpawnedEngine,
+} from "./engine-launch.js";
 import {
   run as runPlain, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runStreamJsonl,
   terminateOwnedProcesses, type ExecResult, type RunOptions,
@@ -30,7 +34,7 @@ import { LiveInput } from "./live-input.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { carryBackPiRenewal, runPiStreamJsonl } from "./pi-build.js";
 import { keepSessions, PI_SESSION_NAME, withCodexSessionsLock } from "./provider-home.js";
-import { ensurePrivateStateFolder, processGone, processStart, realProcessProbe, type ProcessProbe } from "./runner-process.js";
+import { ensurePrivateStateFolder, processStart, realProcessProbe, type ProcessProbe } from "./runner-process.js";
 
 export const RUN_HOST_PROTOCOL_VERSION = 1 as const;
 export const RUN_HOSTS_DIR = "run-hosts";
@@ -414,27 +418,7 @@ export function writeRunHostRecord(stateDir: string, record: RunHostRecord): str
 }
 
 export function readRunHostRecord(stateDir: string, runId: number): RunHostRecord | null {
-  return readRunHostRecordFile(runHostPointerPath(stateDir, runId));
-}
-
-export function readRunHostRecordFile(file: string): RunHostRecord | null {
-  const buf = readPrivateFileStrict(file, MAX_RECORD_BYTES);
-  if (buf === null) return null;
-  try {
-    const raw = JSON.parse(buf.toString("utf8")) as unknown;
-    if (!isObj(raw) || raw["v"] !== RUN_HOST_PROTOCOL_VERSION) return null;
-    if (
-      typeof raw["runId"] !== "number" || !Number.isSafeInteger(raw["runId"])
-      || !isStr(raw["hostDir"]) || !isStr(raw["specPath"]) || !isStr(raw["specDigest"])
-      || !isStr(raw["runtimeDist"]) || typeof raw["pid"] !== "number" || !Number.isSafeInteger(raw["pid"]) || raw["pid"] <= 1
-      || !isStr(raw["started"]) || raw["started"] === ""
-    ) {
-      return null;
-    }
-    return raw as unknown as RunHostRecord;
-  } catch {
-    return null;
-  }
+  return listRunHostRecords(stateDir).find(rec => rec.runId === runId) ?? null;
 }
 
 export function removeRunHostRecord(stateDir: string, runId: number): void {
@@ -500,158 +484,83 @@ export function appendRunHostLiveInput(hostDir: string, line: string): void {
   }
 }
 
-// ---- idempotent seq-numbered event reader ----------------------------------
-
-/**
- * Read events from `events.jsonl` starting at `byteOffset`, skipping any event whose `seq <= afterSeq`.
- * Re-reading from byteOffset 0 (or any earlier offset) with the same `afterSeq` yields only unseen events,
- * making rollback and restart replay idempotent.
- */
-export function readRunHostEvents(
-  eventsPath: string,
-  options: { afterSeq?: number; byteOffset?: number } = {},
-): { events: RunHostEvent[]; nextByteOffset: number; lastSeq: number } {
-  const afterSeq = options.afterSeq ?? 0;
-  let byteOffset = Math.max(0, options.byteOffset ?? 0);
-  if (!existsSync(eventsPath)) return { events: [], nextByteOffset: byteOffset, lastSeq: afterSeq };
-  let fd: number | null = null;
-  try {
-    const link = lstatSync(eventsPath);
-    if (!link.isFile() || link.isSymbolicLink()) return { events: [], nextByteOffset: byteOffset, lastSeq: afterSeq };
-    if (byteOffset > link.size) byteOffset = 0;
-    const toRead = link.size - byteOffset;
-    if (toRead <= 0) return { events: [], nextByteOffset: byteOffset, lastSeq: afterSeq };
-    fd = openSync(eventsPath, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
-    const buf = Buffer.alloc(toRead);
-    let read = 0;
-    while (read < toRead) {
-      const n = readSync(fd, buf, read, toRead - read, byteOffset + read);
-      if (n === 0) break;
-      read += n;
-    }
-    const text = buf.subarray(0, read).toString("utf8");
-    const lastNewline = text.lastIndexOf("\n");
-    if (lastNewline < 0) return { events: [], nextByteOffset: byteOffset, lastSeq: afterSeq };
-    const complete = text.slice(0, lastNewline);
-    const consumedBytes = Buffer.byteLength(text.slice(0, lastNewline + 1), "utf8");
-    const events: RunHostEvent[] = [];
-    let lastSeq = afterSeq;
-    for (const line of complete.split("\n")) {
-      if (line.trim() === "") continue;
-      let parsed: unknown;
-      try { parsed = JSON.parse(line); } catch { continue; }
-      if (!isObj(parsed) || parsed["v"] !== RUN_HOST_PROTOCOL_VERSION) continue;
-      const seq = parsed["seq"];
-      if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0) continue;
-      if (seq <= afterSeq || seq <= lastSeq) continue;
-      events.push(parsed as unknown as RunHostEvent);
-      lastSeq = seq;
-    }
-    return { events, nextByteOffset: byteOffset + consumedBytes, lastSeq };
-  } catch {
-    return { events: [], nextByteOffset: byteOffset, lastSeq: afterSeq };
-  } finally {
-    if (fd !== null) closeSync(fd);
-  }
-}
-
-// ---- inspection & adoption helpers -----------------------------------------
+// ---- inspection & adoption helpers (routed through Rust `toolroll-engine`) -
 
 export type InspectedRunHost =
   | { status: "alive"; record: RunHostRecord; spec: RunHostSpec }
   | { status: "exited"; record: RunHostRecord; spec: RunHostSpec; exit: RunHostExitRecord }
   | { status: "crashed"; record: RunHostRecord; reason: string }
   | { status: "unsupported-version"; record: RunHostRecord; message: string }
+  | { status: "storage-error"; reason: string }
   | { status: "no-host" };
 
+type ListedRunHosts = {
+  records: RunHostRecord[];
+  liveRuntimes: string[];
+  livePids: number[];
+  liveCount: number;
+};
+
+function dbFlagForStateDir(stateDir: string): string[] {
+  const dbPath = join(stateDir, "orders.db");
+  return existsSync(dbPath) ? ["--db", dbPath] : [];
+}
+
+function listRunHostsFromEngine(stateDir: string): ListedRunHosts {
+  const res = execEngineLivenessSync<ListedRunHosts>([
+    "list-run-hosts", "--state-dir", stateDir, ...dbFlagForStateDir(stateDir),
+  ]);
+  if (res === null) return { records: [], liveRuntimes: [], livePids: [], liveCount: 0 };
+  return {
+    records: Array.isArray(res.records) ? res.records : [],
+    liveRuntimes: Array.isArray(res.liveRuntimes) ? res.liveRuntimes : [],
+    livePids: Array.isArray(res.livePids) ? res.livePids : [],
+    liveCount: typeof res.liveCount === "number" ? res.liveCount : 0,
+  };
+}
+
 /**
- * Inspect a single run's host record on disk:
- * - `"exited"` if a valid `exit.json` exists (with matching spec digest and v1 protocol),
- * - `"alive"` if the recorded pid + start identity matches a live process and spec digest + v1 match,
- * - `"unsupported-version"` if the spec on disk carries an unknown protocol version,
- * - `"crashed"` if the host record exists but the process is gone without `exit.json` (or spec digest mismatch),
- * - `"no-host"` if no host record exists for this run.
+ * Inspect a single run's host record on disk via Rust `toolroll-engine liveness inspect-run-host`:
+ * uses pinned `PrivateDir` (`openat`/`O_NOFOLLOW`/`fstat`), enforces durable launch bindings when
+ * present in `orders.db`, and verifies live identity via native OS probes.
  */
 export function inspectRunHost(
   stateDir: string,
   runId: number,
   probe: ProcessProbe = realProcessProbe,
 ): InspectedRunHost {
-  const record = readRunHostRecord(stateDir, runId);
-  if (record === null) return { status: "no-host" };
-  const specRead = readRunHostSpec(record.specPath);
-  if (!specRead.ok) {
-    if (specRead.reason === "unsupported-version") {
-      return { status: "unsupported-version", record, message: specRead.message };
-    }
-    return { status: "crashed", record, reason: specRead.message };
+  void probe;
+  const res = execEngineLivenessSync<InspectedRunHost>([
+    "inspect-run-host", "--state-dir", stateDir, "--run-id", String(runId), ...dbFlagForStateDir(stateDir),
+  ]);
+  if (res === null) {
+    return { status: "storage-error", reason: "toolroll-engine inspect-run-host failed" };
   }
-  if (specRead.digest !== record.specDigest) {
-    return { status: "crashed", record, reason: "Run-host spec digest does not match the recorded launch." };
-  }
-  const exit = readRunHostExit(record.hostDir);
-  if (exit !== null && exit.runId === runId && exit.specDigest === record.specDigest) {
-    return { status: "exited", record, spec: specRead.spec, exit };
-  }
-  const gone = processGone({ pid: record.pid, role: "worker", started: record.started }, probe);
-  if (!gone) {
-    return { status: "alive", record, spec: specRead.spec };
-  }
-  // Re-check exit.json once after observing exit to close the race between host writing exit.json and exiting.
-  const exitAfter = readRunHostExit(record.hostDir);
-  if (exitAfter !== null && exitAfter.runId === runId && exitAfter.specDigest === record.specDigest) {
-    return { status: "exited", record, spec: specRead.spec, exit: exitAfter };
-  }
-  return { status: "crashed", record, reason: `Run host process ${record.pid} exited without writing an exit record.` };
+  return res;
 }
 
-/** List all run-host records present in `<stateDir>/run-hosts/`. */
+/** List all run-host records present in `<stateDir>/run-hosts/` via Rust `toolroll-engine`. */
 export function listRunHostRecords(stateDir: string): RunHostRecord[] {
-  const root = runHostsRoot(stateDir);
-  if (!existsSync(root)) return [];
-  const out: RunHostRecord[] = [];
-  let names: string[];
-  try { names = readdirSync(root); } catch { return []; }
-  for (const name of names) {
-    if (!/^run-\d+\.json$/.test(name)) continue;
-    const rec = readRunHostRecordFile(join(root, name));
-    if (rec !== null) out.push(rec);
-  }
-  return out.sort((a, b) => a.runId - b.runId);
+  return listRunHostsFromEngine(stateDir).records;
 }
 
 /** Runtime dist directories still in use by live run-host processes (never pruned by `pruneRuntimes`). */
 export function liveRunHostRuntimes(stateDir: string, probe: ProcessProbe = realProcessProbe): string[] {
-  const dists = new Set<string>();
-  for (const rec of listRunHostRecords(stateDir)) {
-    const inspected = inspectRunHost(stateDir, rec.runId, probe);
-    if (inspected.status === "alive") {
-      if (inspected.spec.runtimeDist) dists.add(inspected.spec.runtimeDist);
-    }
-  }
-  return [...dists];
+  void probe;
+  return listRunHostsFromEngine(stateDir).liveRuntimes;
 }
 
 /** Pids of live run hosts in `stateDir`, each proved by its recorded pid, start time, spec digest and protocol version
- * (inspectRunHost): what an update hands over and so never waits on or stops. A record that does not prove its host is
- * not listed, so a stray process is never left out of a stop by a pid alone. */
+ * via Rust `toolroll-engine`. */
 export function liveRunHostPids(stateDir: string, probe: ProcessProbe = realProcessProbe): number[] {
-  const pids: number[] = [];
-  for (const rec of listRunHostRecords(stateDir)) {
-    const inspected = inspectRunHost(stateDir, rec.runId, probe);
-    if (inspected.status === "alive") pids.push(inspected.record.pid);
-  }
-  return pids;
+  void probe;
+  return listRunHostsFromEngine(stateDir).livePids;
 }
 
-/** Count currently live run-host processes in `stateDir`. */
+/** Count currently live run-host processes in `stateDir` via Rust `toolroll-engine`. */
 export function countLiveRunHosts(stateDir: string, probe: ProcessProbe = realProcessProbe): number {
-  let count = 0;
-  for (const rec of listRunHostRecords(stateDir)) {
-    const inspected = inspectRunHost(stateDir, rec.runId, probe);
-    if (inspected.status === "alive") count++;
-  }
-  return count;
+  void probe;
+  return listRunHostsFromEngine(stateDir).liveCount;
 }
 
 /** Whether a staged runtime `dist` declares run-host adoption support (`capabilities.json`). */
@@ -790,9 +699,9 @@ export function spawnRunHost(
   return { pid, started, specPath, specDigest: digest, releaseGate, abortGate };
 }
 
-// ---- tailing a live or exited host from the worker -------------------------
+// ---- engine-backed run-host supervision (zero 80 ms /bin/ps or fsync polling) ---
 
-export type TailRunHostCallbacks = {
+export type SuperviseRunHostCallbacks = {
   onEvent?: (event: RunHostEvent) => void;
   onSessionId?: (sessionId: string) => void;
   onStreamEvent?: (event: Record<string, unknown>) => void;
@@ -802,124 +711,292 @@ export type TailRunHostCallbacks = {
   onContainer?: (info: { backend: string; id: string; identity: string | null }) => void;
   onContainerEmpty?: () => void;
   onUnknown?: () => void;
-  /** Called periodically with the latest applied seq so the caller can persist it. */
-  onSeq?: (seq: number) => void;
-  /** When this returns true, stop tailing IMMEDIATELY without stopping the host (worker handoff for update). */
+  /** When this returns true, stop supervising IMMEDIATELY without stopping the host (worker handoff for update). */
   shouldHandoff?: () => boolean;
-  /** When this returns true, write the host's stop file (explicit operator stop of this run). */
+  /** When this returns non-null, ask the engine to write the verified stop file (explicit operator stop of this run). */
   shouldStopRun?: () => string | null;
-  pollMs?: number;
-  probe?: ProcessProbe;
-  /** Optional wall-clock ceiling (ms) for tailing; when exceeded, throws a clear timeout error. Leave unset in production workers. */
+  /** Live engine channel; defaults to `activeEngineClient()` (spawns an ephemeral engine if none is active). */
+  engine?: EngineChannel;
+  /** Database path used when spawning an ephemeral engine for daemon-less CLI / tests. */
+  databaseFile?: string;
+  /** Cadence (ms) for checking in-memory `shouldHandoff`/`shouldStopRun` flags (zero OS probes). */
+  controlPollMs?: number;
+  /** Optional wall-clock ceiling (ms); when exceeded, rejects with a clear timeout error. */
   deadlineMs?: number;
-  /** Optional AbortSignal to bound tailing; when aborted, throws a clear abort error. */
+  /** Optional AbortSignal; when aborted, rejects with a clear abort error. */
   signal?: AbortSignal;
 };
 
-export type TailRunHostOutcome =
+export type SuperviseRunHostOutcome =
   | { kind: "exited"; exit: RunHostExitRecord; lastSeq: number }
   | { kind: "handed-off"; lastSeq: number }
   | { kind: "crashed"; reason: string; lastSeq: number };
 
+type EngineRunSummary = {
+  runId: number;
+  lastSeq: number;
+  status: "alive" | "exited" | "crashed" | "unsupported-version" | "storage-error" | "handed-off";
+  detail?: string;
+};
+
+type EngineEventsResponse = {
+  runId: number;
+  summary: EngineRunSummary | null;
+  events: { seq?: number; event?: unknown }[];
+};
+
+function dispatchHostEvent(ev: RunHostEvent, callbacks: SuperviseRunHostCallbacks): void {
+  callbacks.onEvent?.(ev);
+  if (ev.kind === "agent-spawned") callbacks.onAgentSpawn?.(ev.pid, ev.group);
+  else if (ev.kind === "descendant") callbacks.onDescendant?.(ev.pid, ev.group);
+  else if (ev.kind === "descendant-exit") callbacks.onDescendantExit?.(ev.pid, ev.group);
+  else if (ev.kind === "session") callbacks.onSessionId?.(ev.sessionId);
+  else if (ev.kind === "stream-event") callbacks.onStreamEvent?.(ev.event);
+  else if (ev.kind === "container") callbacks.onContainer?.({ backend: ev.backend, id: ev.id, identity: ev.identity });
+  else if (ev.kind === "container-empty") callbacks.onContainerEmpty?.();
+  else if (ev.kind === "unknown-process") callbacks.onUnknown?.();
+}
+
 /**
- * Tail a run host's `events.jsonl` from `afterSeq` until `exit.json` appears, the host dies without an exit record,
- * or `shouldHandoff()` becomes true (worker restarting for an update — leaves the host running!).
+ * Supervise a detached run host through Rust `toolroll-engine`'s `kqueue`/`inotify` + `EVFILT_PROC`
+ * `RunHostSupervisor` over the inherited executor socketpair FD (zero 80 ms `/bin/ps` polling, zero
+ * per-event double-`fsyncSync` pointer rewrites; cursors commit atomically in SQLite).
  */
-export async function tailRunHost(
+export async function superviseRunHost(
+  stateDir: string,
   record: RunHostRecord,
-  callbacks: TailRunHostCallbacks = {},
+  callbacks: SuperviseRunHostCallbacks = {},
   initialAfterSeq = record.lastSeq,
-): Promise<TailRunHostOutcome> {
-  const eventsPath = runHostEventsPath(record.hostDir);
-  const pollMs = Math.max(20, callbacks.pollMs ?? 80);
-  const probe = callbacks.probe ?? realProcessProbe;
-  const deadlineAt = callbacks.deadlineMs !== undefined && Number.isFinite(callbacks.deadlineMs)
-    ? Date.now() + Math.max(0, callbacks.deadlineMs)
-    : null;
+): Promise<SuperviseRunHostOutcome> {
   const signal = callbacks.signal;
+  if (signal?.aborted) {
+    throw Error(`Aborted supervising run host #${record.runId} (pid ${record.pid}) at seq ${initialAfterSeq}.`);
+  }
+
+  let ephemeral: { spawned: SpawnedEngine; client: EngineRoleClient } | null = null;
+  let engine = callbacks.engine ?? activeEngineClient();
+  if (engine === null) {
+    const dbPath = callbacks.databaseFile ?? join(stateDir, "orders.db");
+    const spawned = await spawnEngine({
+      dbPath,
+      stateDir,
+      withExecutor: true,
+      ephemeral: true,
+      disableCheckpointer: true,
+    });
+    const client = new EngineRoleClient(spawned.executorStream!, spawned.executorToken!);
+    ephemeral = { spawned, client };
+    engine = client;
+  }
+
+  const runId = record.runId;
   let lastSeq = initialAfterSeq;
-  let byteOffset = 0;
   let stopSent = false;
+  let settled = false;
+  let ready = false;
+  const buffered: RolePushEvent[] = [];
 
-  const waitTick = (ms: number): Promise<void> => new Promise<void>(resolve => {
-    if (signal === undefined) {
-      setTimeout(resolve, ms);
-      return;
-    }
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+  try {
+    return await new Promise<SuperviseRunHostOutcome>((resolveRun, rejectRun) => {
+      let offEvent: (() => void) | null = null;
+      let controlTimer: ReturnType<typeof setInterval> | null = null;
+      let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const drainEvents = () => {
-    const read = readRunHostEvents(eventsPath, { afterSeq: lastSeq, byteOffset });
-    byteOffset = read.nextByteOffset;
-    if (read.events.length === 0) return;
-    for (const ev of read.events) {
-      callbacks.onEvent?.(ev);
-      if (ev.kind === "agent-spawned") callbacks.onAgentSpawn?.(ev.pid, ev.group);
-      else if (ev.kind === "descendant") callbacks.onDescendant?.(ev.pid, ev.group);
-      else if (ev.kind === "descendant-exit") callbacks.onDescendantExit?.(ev.pid, ev.group);
-      else if (ev.kind === "session") callbacks.onSessionId?.(ev.sessionId);
-      else if (ev.kind === "stream-event") callbacks.onStreamEvent?.(ev.event);
-      else if (ev.kind === "container") callbacks.onContainer?.({ backend: ev.backend, id: ev.id, identity: ev.identity });
-      else if (ev.kind === "container-empty") callbacks.onContainerEmpty?.();
-      else if (ev.kind === "unknown-process") callbacks.onUnknown?.();
-    }
-    lastSeq = read.lastSeq;
-    callbacks.onSeq?.(lastSeq);
-  };
+      const cleanup = () => {
+        offEvent?.();
+        offEvent = null;
+        if (controlTimer !== null) { clearInterval(controlTimer); controlTimer = null; }
+        if (deadlineTimer !== null) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+        signal?.removeEventListener("abort", onAbort);
+      };
 
-  for (;;) {
-    drainEvents();
+      const finish = (outcome: SuperviseRunHostOutcome) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolveRun(outcome);
+      };
 
-    const exit = readRunHostExit(record.hostDir);
-    if (exit !== null && exit.runId === record.runId && exit.specDigest === record.specDigest) {
-      drainEvents();
-      return { kind: "exited", exit, lastSeq };
-    }
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectRun(err);
+      };
 
-    if (callbacks.shouldHandoff?.() === true) {
-      return { kind: "handed-off", lastSeq };
-    }
+      const onAbort = () => {
+        fail(Error(`Aborted supervising run host #${runId} (pid ${record.pid}) at seq ${lastSeq}.`));
+      };
+      if (signal !== undefined) signal.addEventListener("abort", onAbort, { once: true });
 
-    if (!stopSent) {
-      const stopReason = callbacks.shouldStopRun?.() ?? null;
-      if (stopReason !== null) {
-        stopSent = true;
-        try { writeRunHostStop(record.hostDir, stopReason, "safe-point"); } catch { /* best effort */ }
+      if (callbacks.deadlineMs !== undefined && Number.isFinite(callbacks.deadlineMs)) {
+        deadlineTimer = setTimeout(() => {
+          fail(Error(`Timed out supervising run host #${runId} (pid ${record.pid}) after ${callbacks.deadlineMs}ms at seq ${lastSeq}.`));
+        }, Math.max(0, callbacks.deadlineMs));
+        deadlineTimer.unref?.();
       }
-    }
 
-    const gone = processGone({ pid: record.pid, role: "worker", started: record.started }, probe);
-    if (gone) {
-      drainEvents();
-      const exitAfter = readRunHostExit(record.hostDir);
-      if (exitAfter !== null && exitAfter.runId === record.runId && exitAfter.specDigest === record.specDigest) {
-        return { kind: "exited", exit: exitAfter, lastSeq };
-      }
-      return { kind: "crashed", reason: `Run host process ${record.pid} exited without writing an exit record.`, lastSeq };
-    }
+      const deliverRawEvent = (raw: unknown): boolean => {
+        if (!isObj(raw) || raw["v"] !== RUN_HOST_PROTOCOL_VERSION) return false;
+        const seq = raw["seq"];
+        if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= lastSeq) return false;
+        lastSeq = seq;
+        dispatchHostEvent(raw as unknown as RunHostEvent, callbacks);
+        return true;
+      };
 
-    if (signal?.aborted) {
-      throw Error(`Aborted tailing run host #${record.runId} (pid ${record.pid}) at seq ${lastSeq}.`);
-    }
-    if (deadlineAt !== null && Date.now() >= deadlineAt) {
-      throw Error(`Timed out tailing run host #${record.runId} (pid ${record.pid}) after ${callbacks.deadlineMs}ms at seq ${lastSeq}.`);
-    }
+      const checkControls = () => {
+        if (settled) return;
+        if (callbacks.shouldHandoff?.() === true) {
+          finish({ kind: "handed-off", lastSeq });
+          return;
+        }
+        if (!stopSent) {
+          const stopReason = callbacks.shouldStopRun?.() ?? null;
+          if (stopReason !== null) {
+            stopSent = true;
+            void engine.request("POST", `/v1/supervise/runs/${runId}/stop`, {
+              reason: stopReason,
+              mode: "safe-point",
+            }, 5_000).then(res => {
+              if (res.status !== 200 && !settled) void syncFromEngine();
+            }).catch(() => {
+              if (!settled) stopSent = false;
+            });
+          }
+        }
+      };
 
-    const sleepMs = deadlineAt === null ? pollMs : Math.max(1, Math.min(pollMs, deadlineAt - Date.now()));
-    await waitTick(sleepMs);
+      const fetchAndFinishExited = async (expectedLastSeq?: number): Promise<void> => {
+        if (settled) return;
+        if (expectedLastSeq !== undefined && expectedLastSeq > lastSeq) {
+          try {
+            const evRes = await engine.request<EngineEventsResponse>("GET", `/v1/supervise/runs/${runId}/events?afterSeq=${lastSeq}`, null, 5_000);
+            if (evRes.status === 200 && Array.isArray(evRes.body?.events)) {
+              for (const row of evRes.body.events) deliverRawEvent(row.event);
+            }
+          } catch { /* proceed to exit fetch */ }
+        }
+        const exRes = await engine.request<RunHostExitRecord>("GET", `/v1/supervise/runs/${runId}/exit`, null, 5_000);
+        if (exRes.status === 200 && isObj(exRes.body) && exRes.body.runId === runId && exRes.body.specDigest === record.specDigest) {
+          finish({ kind: "exited", exit: exRes.body, lastSeq });
+          return;
+        }
+        // Fallback read only if engine exit route returned transient error after committing terminal state.
+        const diskExit = readRunHostExit(record.hostDir);
+        if (diskExit !== null && diskExit.runId === runId && diskExit.specDigest === record.specDigest) {
+          finish({ kind: "exited", exit: diskExit, lastSeq });
+          return;
+        }
+        fail(Error(`Run host #${runId} exited but verified exit record could not be read (status ${exRes.status}).`));
+      };
+
+      const handlePush = (ev: RolePushEvent) => {
+        if (settled) return;
+        if (ev.event === "dispatch.ready" && isObj(ev.payload) && ev.payload["reason"] === "restart") {
+          void syncFromEngine();
+          return;
+        }
+        if (!ev.event.startsWith("run_host.") || !isObj(ev.payload)) return;
+        if (ev.payload["runId"] !== runId) return;
+        if (ev.event === "run_host.event") {
+          if (deliverRawEvent(ev.payload["event"])) checkControls();
+          return;
+        }
+        if (ev.event === "run_host.exited") {
+          const expectedLast = typeof ev.payload["lastSeq"] === "number" ? ev.payload["lastSeq"] : undefined;
+          void fetchAndFinishExited(expectedLast).catch(err => fail(err instanceof Error ? err : Error(String(err))));
+          return;
+        }
+        if (ev.event === "run_host.crashed") {
+          const reason = typeof ev.payload["reason"] === "string"
+            ? ev.payload["reason"]
+            : `Run host process ${record.pid} exited without writing an exit record.`;
+          finish({ kind: "crashed", reason, lastSeq });
+          return;
+        }
+        if (ev.event === "run_host.handed_off") {
+          finish({ kind: "handed-off", lastSeq });
+        }
+      };
+
+      const syncFromEngine = async (): Promise<void> => {
+        if (settled) return;
+        const evRes = await engine.request<EngineEventsResponse>(
+          "GET",
+          `/v1/supervise/runs/${runId}/events?afterSeq=${lastSeq}`,
+          null,
+          10_000,
+        );
+        if (settled) return;
+        if (evRes.status === 200 && isObj(evRes.body)) {
+          if (Array.isArray(evRes.body.events)) {
+            for (const row of evRes.body.events) deliverRawEvent(row.event);
+          }
+          const summary = evRes.body.summary;
+          if (summary !== null && summary !== undefined) {
+            if (summary.status === "exited") {
+              await fetchAndFinishExited(summary.lastSeq);
+              return;
+            }
+            if (summary.status === "crashed") {
+              finish({
+                kind: "crashed",
+                reason: summary.detail ?? `Run host process ${record.pid} exited without writing an exit record.`,
+                lastSeq,
+              });
+              return;
+            }
+            if (summary.status === "handed-off") {
+              finish({ kind: "handed-off", lastSeq });
+              return;
+            }
+            if (summary.status === "unsupported-version") {
+              finish({
+                kind: "crashed",
+                reason: summary.detail ?? "Unsupported run-host protocol version.",
+                lastSeq,
+              });
+              return;
+            }
+          }
+        }
+        checkControls();
+      };
+
+      // Subscribe BEFORE registering launch or replaying so no live event is ever lost.
+      offEvent = engine.onEvent(ev => {
+        if (settled) return;
+        if (!ready) { buffered.push(ev); return; }
+        handlePush(ev);
+      });
+
+      const pollMs = Math.max(25, callbacks.controlPollMs ?? 250);
+      controlTimer = setInterval(checkControls, pollMs);
+      controlTimer.unref?.();
+
+      void (async () => {
+        const reg = await registerRunHostLaunch(engine, runId, {
+          phase: "host-launch-started",
+          hostDirName: basename(record.hostDir),
+          specDigest: record.specDigest,
+          pid: record.pid,
+          started: record.started,
+        });
+        if (!reg.ok && reg.status !== 200) {
+          throw Error(`Could not register durable launch for run #${runId}: ${reg.error ?? `status ${reg.status}`}`);
+        }
+        await syncFromEngine();
+        ready = true;
+        for (const ev of buffered.splice(0)) handlePush(ev);
+        checkControls();
+      })().catch(err => fail(err instanceof Error ? err : Error(String(err))));
+    });
+  } finally {
+    if (ephemeral !== null) {
+      ephemeral.client.close();
+      await ephemeral.spawned.stop();
+    }
   }
 }
 

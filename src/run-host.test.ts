@@ -11,25 +11,24 @@ import {
   isCredentialEnvName,
   liveRunHostRuntimes,
   parseRunHostSpec,
-  readRunHostEvents,
   readRunHostExit,
   readRunHostRecord,
   readRunHostSpec,
   RUN_HOST_PROTOCOL_VERSION,
-  runHostEventsPath,
   runHostProcess,
   runHostSpecPath,
   spawnRunHost,
-  tailRunHost,
+  superviseRunHost,
   writeRunHostRecord,
   writeRunHostSpec,
+  type RunHostEvent,
   type RunHostRecord,
   type RunHostSpec,
 } from "./run-host.js";
+import { openStore } from "./store.js";
 import { processGone, realProcessProbe } from "./runner-process.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { createRunHostTracker, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
-import { fakePid } from "../test/fake-pid.js";
 
 const dirs: string[] = [];
 const hosts = createRunHostTracker();
@@ -46,8 +45,9 @@ afterEach(async () => {
 });
 
 describe("detached run host (src/run-host.ts)", () => {
-  test("output survives the parent exiting and the host can be adopted and tailed to completion", async () => {
+  test("output survives the parent exiting and the host can be adopted and supervised to completion", async () => {
     const stateDir = scratch();
+    openStore(join(stateDir, "orders.db")).close();
     const runId = 101;
     const runtimeDist = join(stateDir, "fake-dist-v1");
     mkdirSync(runtimeDist, { recursive: true });
@@ -131,7 +131,7 @@ describe("detached run host (src/run-host.ts)", () => {
     const rawSpec = readFileSync(record!.specPath, "utf8");
     expect(rawSpec).not.toContain("secret-val");
 
-    const tailed = await tailRunHost(record!, { pollMs: 30, probe, deadlineMs: 12_000 });
+    const tailed = await superviseRunHost(stateDir, record!, { deadlineMs: 12_000 });
     expect(tailed.kind).toBe("exited");
     if (tailed.kind === "exited") {
       expect(tailed.exit.code).toBe(0);
@@ -145,37 +145,79 @@ describe("detached run host (src/run-host.ts)", () => {
     expect(liveRunHostRuntimes(stateDir, probe)).toEqual([]);
   });
 
-  test("re-reading events.jsonl from any byte offset is idempotent by sequence number", () => {
-    const dir = scratch();
-    const eventsPath = runHostEventsPath(dir);
-    const lines = [
-      JSON.stringify({ v: 1, seq: 1, at: "2026-12-06T00:00:01.000Z", kind: "host-started", hostPid: fakePid(1), hostStarted: "2026-12-06T00:00:00.000Z" }),
-      JSON.stringify({ v: 1, seq: 2, at: "2026-12-06T00:00:02.000Z", kind: "session", sessionId: "sess-1" }),
-      JSON.stringify({ v: 1, seq: 3, at: "2026-12-06T00:00:03.000Z", kind: "stdout", data: "line-1\n" }),
-    ];
-    writeFileSync(eventsPath, lines.join("\n") + "\n", { mode: 0o600 });
+  test("supervising an exited host from any initialAfterSeq is idempotent by sequence number", async () => {
+    const stateDir = scratch();
+    openStore(join(stateDir, "orders.db")).close();
+    const runId = 102;
+    const hostDir = createRunHostDir(stateDir, runId);
+    const probe = sandboxAwareProbe();
+    const spawned = spawnRunHost({
+      v: 1,
+      runId,
+      runtimeDist: join(stateDir, "dist"),
+      hostDir,
+      transport: "plain",
+      file: process.execPath,
+      args: ["-e", "process.stdout.write('idempotent-replay\\n'); process.exit(0);"],
+      cwd: stateDir,
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+      secretEnv: [],
+      owner: "test-replay-102",
+      processGroup: true,
+      timeoutMs: 10_000,
+    }, { probe });
+    hosts.track({ pid: spawned.pid, started: spawned.started, hostDir }, probe);
+    const rec: RunHostRecord = {
+      v: 1,
+      runId,
+      hostDir,
+      specPath: spawned.specPath,
+      specDigest: spawned.specDigest,
+      runtimeDist: join(stateDir, "dist"),
+      pid: spawned.pid,
+      started: spawned.started,
+      role: "builder",
+      provider: "claude",
+      model: null,
+      taskRef: 1,
+      taskId: "t-102",
+      leaseId: "l-102",
+      branch: null,
+      worktree: null,
+      phase: "build",
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+    };
+    writeRunHostRecord(stateDir, rec);
+    spawned.releaseGate();
 
-    const first = readRunHostEvents(eventsPath, { afterSeq: 0, byteOffset: 0 });
-    expect(first.events.map(e => e.seq)).toEqual([1, 2, 3]);
-    expect(first.lastSeq).toBe(3);
+    const firstSeen: RunHostEvent[] = [];
+    const first = await superviseRunHost(stateDir, rec, {
+      deadlineMs: 12_000,
+      onEvent: ev => firstSeen.push(ev),
+    });
+    expect(first.kind).toBe("exited");
+    expect(firstSeen.length).toBeGreaterThanOrEqual(2);
+    expect(first.lastSeq).toBe(firstSeen[firstSeen.length - 1]!.seq);
 
-    // Re-reading from byteOffset 0 with afterSeq=3 produces zero duplicate events (rollback idempotency).
-    const replayFromZero = readRunHostEvents(eventsPath, { afterSeq: 3, byteOffset: 0 });
-    expect(replayFromZero.events).toEqual([]);
-    expect(replayFromZero.lastSeq).toBe(3);
+    // Re-supervising from `first.lastSeq` replays zero duplicate events (rollback/restart idempotency).
+    const replayAtEnd: RunHostEvent[] = [];
+    const second = await superviseRunHost(stateDir, rec, {
+      deadlineMs: 12_000,
+      onEvent: ev => replayAtEnd.push(ev),
+    }, first.lastSeq);
+    expect(second.kind).toBe("exited");
+    expect(replayAtEnd).toEqual([]);
+    expect(second.lastSeq).toBe(first.lastSeq);
 
-    // Re-reading from a mid-file offset with afterSeq=2 yields only seq 3.
-    const midOffset = Buffer.byteLength(lines[0]! + "\n", "utf8");
-    const replayFromMid = readRunHostEvents(eventsPath, { afterSeq: 2, byteOffset: midOffset });
-    expect(replayFromMid.events.map(e => e.seq)).toEqual([3]);
-    expect(replayFromMid.lastSeq).toBe(3);
-
-    // Appending seq 4 and reading from byteOffset 0 with afterSeq=3 yields only seq 4.
-    const line4 = JSON.stringify({ v: 1, seq: 4, at: "2026-12-06T00:00:04.000Z", kind: "stdout", data: "line-2\n" });
-    writeFileSync(eventsPath, lines.join("\n") + "\n" + line4 + "\n", { mode: 0o600 });
-    const afterAppend = readRunHostEvents(eventsPath, { afterSeq: 3, byteOffset: 0 });
-    expect(afterAppend.events.map(e => e.seq)).toEqual([4]);
-    expect(afterAppend.lastSeq).toBe(4);
+    // Re-supervising from seq 1 delivers strictly seq > 1.
+    const replayFromOne: RunHostEvent[] = [];
+    const third = await superviseRunHost(stateDir, rec, {
+      deadlineMs: 12_000,
+      onEvent: ev => replayFromOne.push(ev),
+    }, 1);
+    expect(third.kind).toBe("exited");
+    expect(replayFromOne.map(e => e.seq)).toEqual(firstSeen.filter(e => e.seq > 1).map(e => e.seq));
   });
 
   test("refuses an unknown protocol version in spec parsing, inspection, and host process", async () => {
@@ -236,6 +278,7 @@ describe("detached run host (src/run-host.ts)", () => {
 
   test("stop file asks a running host for a safe-point stop and writes exit.json with stopped=true", async () => {
     const stateDir = scratch();
+    openStore(join(stateDir, "orders.db")).close();
     const runId = 303;
     const hostDir = createRunHostDir(stateDir, runId);
     const spec: RunHostSpec = {
@@ -285,9 +328,8 @@ describe("detached run host (src/run-host.ts)", () => {
     let agentSpawned = false;
     // guard: bound fallback stop ceiling so the test never waits indefinitely if agent-spawned is missed
     const fallbackStopAt = Date.now() + 4_000;
-    const tailed = await tailRunHost(rec, {
-      pollMs: 30,
-      probe,
+    const tailed = await superviseRunHost(stateDir, rec, {
+      controlPollMs: 30,
       deadlineMs: 10_000,
       onAgentSpawn: () => {
         agentSpawned = true;
@@ -303,18 +345,32 @@ describe("detached run host (src/run-host.ts)", () => {
     expect(processGone({ pid: rec.pid, role: "worker", started: rec.started }, probe)).toBe(true);
   });
 
-  test("tailRunHost honors optional deadlineMs and AbortSignal without hanging", async () => {
+  test("superviseRunHost honors optional deadlineMs and AbortSignal without hanging", async () => {
     const stateDir = scratch();
+    openStore(join(stateDir, "orders.db")).close();
     const hostDir = createRunHostDir(stateDir, 304);
+    const { specPath, digest } = writeRunHostSpec({
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId: 304,
+      runtimeDist: join(stateDir, "dist"),
+      hostDir,
+      transport: "plain",
+      file: process.execPath,
+      args: ["-e", "process.exit(0)"],
+      env: {},
+      secretEnv: [],
+      owner: "test-304",
+    });
+    const started = realProcessProbe.start(process.pid)!;
     const rec: RunHostRecord = {
       v: 1,
       runId: 304,
       hostDir,
-      specPath: runHostSpecPath(hostDir),
-      specDigest: "d".repeat(64),
+      specPath,
+      specDigest: digest,
       runtimeDist: join(stateDir, "dist"),
       pid: process.pid,
-      started: "2026-12-06T00:00:00.000Z",
+      started,
       role: "builder",
       provider: "claude",
       model: null,
@@ -327,19 +383,16 @@ describe("detached run host (src/run-host.ts)", () => {
       lastSeq: 0,
       createdAt: new Date().toISOString(),
     };
-    const alwaysAliveProbe = {
-      exists: () => "present" as const,
-      start: () => rec.started,
-    };
+    writeRunHostRecord(stateDir, rec);
     await expect(
-      tailRunHost(rec, { pollMs: 20, probe: alwaysAliveProbe, deadlineMs: 60 }),
-    ).rejects.toThrow(/Timed out tailing run host #304/);
+      superviseRunHost(stateDir, rec, { controlPollMs: 25, deadlineMs: 120 }),
+    ).rejects.toThrow(/Timed out supervising run host #304/);
 
     const ac = new AbortController();
     ac.abort();
     await expect(
-      tailRunHost(rec, { pollMs: 20, probe: alwaysAliveProbe, signal: ac.signal }),
-    ).rejects.toThrow(/Aborted tailing run host #304/);
+      superviseRunHost(stateDir, rec, { controlPollMs: 25, signal: ac.signal }),
+    ).rejects.toThrow(/Aborted supervising run host #304/);
   });
 
   test("distSupportsAdopt reads capabilities.json strictly", () => {
@@ -382,6 +435,7 @@ describe("run host owns a launch's provider folders across a handoff (c4-adopt)"
 describe("run-host security boundary (e6-fence-secrets)", () => {
   test("spec.json holds no credential env var; the agent still gets its credentials; the host never inherits the worker's environment", async () => {
     const stateDir = scratch();
+    openStore(join(stateDir, "orders.db")).close();
     const hostDir = createRunHostDir(stateDir, 404);
     const probe = sandboxAwareProbe();
     process.env["SO_WORKER_ONLY_SETTING"] = "worker-only";
@@ -400,7 +454,8 @@ describe("run-host security boundary (e6-fence-secrets)", () => {
       expect(spec.secretEnv.sort()).toEqual(["ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN"]);
       launched.releaseGate();
       const record: RunHostRecord = { v: 1, runId: 404, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: "/tmp/dist", pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: 1, taskId: "t-404", leaseId: "l-404", branch: null, worktree: null, phase: "build", lastSeq: 0, createdAt: new Date().toISOString() };
-      const tailed = await tailRunHost(record, { probe, deadlineMs: 15_000 });
+      writeRunHostRecord(stateDir, record);
+      const tailed = await superviseRunHost(stateDir, record, { deadlineMs: 15_000 });
       expect(tailed.kind).toBe("exited");
       if (tailed.kind === "exited") expect(JSON.parse(tailed.exit.stdout)).toEqual({ a: "sk-ant-test", g: "ghp-test", s: "aws-secret", w: null, p: "plain" });
     } finally { delete process.env["SO_WORKER_ONLY_SETTING"]; }
