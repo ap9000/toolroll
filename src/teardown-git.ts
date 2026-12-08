@@ -126,9 +126,14 @@ function keyParts(key: string): { section: string; subsection: string | null; va
 }
 
 /** git-lfs settings that name no program (where it fetches, what, whether it checks locks, how it signs in); any other
- * `lfs.*` key in a checkout's own config could (extensions, custom and standalone transfer agents), so it's refused. */
-const INERT_LFS_PLAIN = new Set(["url", "pushurl", "fetchinclude", "fetchexclude", "locksverify", "repositoryformatversion", "setlockablereadonly", "skipdownloaderrors", "concurrenttransfers"]);
-const INERT_LFS_SUBSECTION = new Set(["access", "locksverify"]);
+ * `lfs.*` key in a checkout's own config could (extensions, custom and standalone transfer agents), so it's refused.
+ * Shared single source of truth with Rust `git_guard.rs` (`src/lfs-allowlist.json`). */
+const LFS_ALLOWLIST = JSON.parse(readFileSync(join(import.meta.dirname, "lfs-allowlist.json"), "utf8")) as {
+  plain: readonly string[];
+  subsection: readonly string[];
+};
+const INERT_LFS_PLAIN = new Set<string>(LFS_ALLOWLIST.plain);
+const INERT_LFS_SUBSECTION = new Set<string>(LFS_ALLOWLIST.subsection);
 const lfsCommand = (key: string): boolean => {
   const { section, subsection, variable } = keyParts(key);
   if (section !== "lfs") return false;
@@ -215,9 +220,10 @@ const refused = (why: string): ExecResult => ({ code: REFUSED_CODE, stdout: "", 
 /** Refuse nested repositories via Rust `git_guard::has_nested_repo` (engine FD blocking pool or `git-check nested`). */
 async function nestedRepository(path: string): Promise<boolean> {
   if (activeGitEngineClient !== null) {
-    const res = await activeGitEngineClient.request<{ nested?: boolean }>("POST", "/v1/git/nested", { path }, 15_000);
-    if (res.status !== 200 || typeof res.body?.nested !== "boolean") throw new Error("nested repository check failed");
-    return res.body.nested;
+    try {
+      const res = await activeGitEngineClient.request<{ nested?: boolean }>("POST", "/v1/git/nested", { path }, 15_000);
+      if (res.status === 200 && typeof res.body?.nested === "boolean") return res.body.nested;
+    } catch { /* fall through to standalone hardened CLI check */ }
   }
   const ran = await execEngineGitCheck(["nested", "--path", path], 15_000);
   if (!ran.ok) throw new Error("nested repository check failed");
@@ -374,8 +380,8 @@ function checkoutIncludeReason(checkout: string, gitFile = "git", limit?: Limit)
   return null;
 }
 
-/** One config file, read only as the regular file it is (bounded), or null. */
-function regularFile(path: string): string | null {
+/** One config file, read only as the regular file it is (bounded), preserving raw bytes, or null. */
+function regularFileBytes(path: string): Buffer | null {
   // Opened without following a link and without blocking, then judged by what was opened: a FIFO swapped in after a
   // look never hangs the read (eval-harness review 1, finding 7).
   let fd: number | null = null;
@@ -383,8 +389,13 @@ function regularFile(path: string): string | null {
     fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     const held = fstatSync(fd);
     if (!held.isFile() || held.size > 1024 * 1024) return null;
-    return readFileSync(fd, "utf8");
+    return readFileSync(fd);
   } catch { return null; } finally { if (fd !== null) closeSync(fd); }
+}
+
+/** One config file, read only as the regular file it is (bounded) as UTF-8, or null. */
+function regularFile(path: string): string | null {
+  return regularFileBytes(path)?.toString("utf8") ?? null;
 }
 
 /** A checkout's git directory and common directory, as git finds them from its `.git` (a folder, or a one-line
@@ -421,6 +432,13 @@ const INCLUDE_PARSE_TIMED_OUT = "Git didn't finish reading it in time";
  * a refusal that names a slow machine an "unreadable file" sent two releases chasing a config that was fine. */
 const INCLUDE_PARSE_MS = 15_000;
 
+function parseIncludeOutput(stdout: string): string | null {
+  try {
+    const out = JSON.parse(stdout) as { found?: unknown };
+    return out.found === null ? null : typeof out.found === "string" ? out.found : "an unreadable file";
+  } catch { return "an unreadable file"; }
+}
+
 /** The include key one config file sets via Rust `git_guard::check_config_include` (synchronous callers). */
 function includeIn(path: string, _gitFile = "git", limit?: Limit): string | null {
   if (limit !== undefined && limit() <= 0) return INCLUDE_PARSE_TIMED_OUT;
@@ -433,11 +451,7 @@ function includeIn(path: string, _gitFile = "git", limit?: Limit): string | null
     killSignal: "SIGKILL",
   });
   if (parsed.status === null && (parsed.signal === "SIGKILL" || (parsed.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")) return INCLUDE_PARSE_TIMED_OUT;
-  if (parsed.status !== 0) return "an unreadable file";
-  try {
-    const out = JSON.parse(parsed.stdout) as { found?: unknown };
-    return out.found === null ? null : typeof out.found === "string" ? out.found : "an unreadable file";
-  } catch { return "an unreadable file"; }
+  return parsed.status === 0 ? parseIncludeOutput(parsed.stdout) : "an unreadable file";
 }
 
 /** Async include check via active engine FD blocking pool (or `toolroll-engine git-check config-include`). */
@@ -445,18 +459,14 @@ async function includeInAsync(path: string): Promise<string | null> {
   if (activeGitEngineClient !== null) {
     try {
       const res = await activeGitEngineClient.request<{ found?: unknown }>("POST", "/v1/git/config-include", { file: path }, INCLUDE_PARSE_MS);
-      if (res.status !== 200) return "an unreadable file";
-      return res.body?.found === null ? null : typeof res.body?.found === "string" ? res.body.found : "an unreadable file";
-    } catch (err) {
-      return err instanceof Error && err.message.includes("timed out") ? INCLUDE_PARSE_TIMED_OUT : "an unreadable file";
-    }
+      if (res.status === 200 && (res.body?.found === null || typeof res.body?.found === "string")) {
+        return res.body.found;
+      }
+    } catch { /* fall through to standalone hardened CLI check on engine outage */ }
   }
   const ran = await execEngineGitCheck(["config-include", "--file", path], INCLUDE_PARSE_MS);
   if (!ran.ok) return ran.timedOut ? INCLUDE_PARSE_TIMED_OUT : "an unreadable file";
-  try {
-    const out = JSON.parse(ran.stdout) as { found?: unknown };
-    return out.found === null ? null : typeof out.found === "string" ? out.found : "an unreadable file";
-  } catch { return "an unreadable file"; }
+  return parseIncludeOutput(ran.stdout);
 }
 
 /**
@@ -578,7 +588,7 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
   const initial = new Map<string, string | null>();
   const priorWorktrees = new Set<string>();
   try {
-    let config = regularFile(join(dirs.common, "config"));
+    let config = regularFileBytes(join(dirs.common, "config"));
     if (config === null) throw new Error("the checkout's git config couldn't be read as a plain file");
     const configPath = join(view, "config");
     writeFileSync(configPath, config, { mode: 0o600 });
@@ -588,16 +598,16 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
       if (limit !== undefined && limit() <= 0) throw new Error("the read's deadline passed");
       return { ...base, timeout: setupTimeout(limit) };
     };
-    if (/worktreeconfig/i.test(config)) {
+    if (/worktreeconfig/i.test(config.toString("latin1"))) {
       const resolvedGit = resolveGitExecutable(gitFile);
       const flag = spawnSync(resolvedGit, ["config", "--file", configPath, "--no-includes", "--type=bool", "--get", "extensions.worktreeConfig"], plainNow());
       if (flag.status !== 0 && flag.status !== 1) throw new Error("the checkout's git config couldn't be read");
       if (flag.stdout.trim() === "true") {
         // Git would also read the worktree's config.worktree, which the agent can still change: folded in as it is now.
         const worktree = join(dirs.gitdir, "config.worktree");
-        const own = existsSync(worktree) ? regularFile(worktree) : "";
+        const own = existsSync(worktree) ? regularFileBytes(worktree) : Buffer.alloc(0);
         if (own === null) throw new Error("the checkout's config.worktree couldn't be read as a plain file");
-        config = `${config}\n${own}`;
+        config = Buffer.concat([config, Buffer.from("\n"), own]);
         writeFileSync(configPath, config, { mode: 0o600 });
       }
       const unset = spawnSync(resolvedGit, ["config", "--file", configPath, "--unset-all", "extensions.worktreeConfig"], plainNow());
@@ -671,7 +681,11 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
     // A main checkout's own info (its sparse-checkout) is the view's frozen one; a linked one's is its own.
     symlinkSync(dirs.linked ? join(dirs.gitdir, "info") : join(view, "info"), join(admin, "info"));
     // "caller": gitViewAsync walks the repository itself, handing the loop turns, before any git runs.
-    if (pin === "now" && !pinned(dirs).ok) throw new Error(PINNED_REFUSAL);
+    if (pin === "now") {
+      const proof = pinned(dirs);
+      if (proof.status === "swapped") throw new Error(PINNED_REFUSAL);
+      if (proof.status === "unavailable") throw new Error(`the checkout's repository couldn't be verified (${proof.detail})`);
+    }
   } catch (error) { dispose(); throw error; }
   // The folders down to the worktree's own, as they are now: carry-back writes only while each is still the same one.
   let anchor: Anchor;
@@ -690,11 +704,23 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
     // The same proof as before git ran, of the same folders: re-read past the console's folder gate only where they are
     // the very ones this view was made from (vouched), so a gate whose answer went stale mid-run is never read as a swap.
     try { const again = boundDirs(checkout, binding, new Set(dirs.spelled)); bound = again.gitdir === dirs.gitdir && again.common === dirs.common; } catch { bound = false; }
-    if (!now.ok || !bound) {
+    if (!bound) {
+      if (kind === "write") {
+        gitIncident({ checkout: dirs.checkout, repository: dirs.common, swapped: [{ path: join(dirs.checkout, ".git"), leadsTo: null }],
+          cause: "rebound", ...(doing === undefined ? {} : { doing }), record: gitIncidentRecord() });
+      }
+      return "the checkout's repository changed while git ran";
+    }
+    if (now.status === "unavailable") {
+      // Distinguish check unavailability from a detected repository swap (Codex HIGH d): never record a false swap
+      // incident and never carry back unverified worktree state.
+      return `the checkout's repository couldn't be verified after git ran (${now.detail})`;
+    }
+    if (now.status === "swapped") {
       // Too late to prevent: recorded and told (git-incident.ts), never rolled back where the swap leads.
       if (kind === "write") {
         gitIncident({ checkout: dirs.checkout, repository: dirs.common, swapped: now.swapped.length > 0 ? now.swapped.map(({ path, leadsTo }) => ({ path, leadsTo })) : [{ path: join(dirs.checkout, ".git"), leadsTo: null }],
-          cause: now.swapped.length > 0 ? "swapped" : "rebound", ...(doing === undefined ? {} : { doing }), record: gitIncidentRecord() });
+          cause: "swapped", ...(doing === undefined ? {} : { doing }), record: gitIncidentRecord() });
       }
       return "the checkout's repository changed while git ran";
     }
@@ -730,7 +756,8 @@ async function gitViewAsync(checkout: string, kind: "read" | "write", binding: G
     if (include !== null) throw new Error(`the checkout's git config includes another file (${include})`);
     proof = await pinnedAsync(view.dirs);
   } catch (error) { view.dispose(); throw error; }
-  if (!proof.ok) { view.dispose(); throw new Error(PINNED_REFUSAL); }
+  if (proof.status === "swapped") { view.dispose(); throw new Error(PINNED_REFUSAL); }
+  if (proof.status === "unavailable") { view.dispose(); throw new Error(`the checkout's repository couldn't be verified (${proof.detail})`); }
   return view;
 }
 
@@ -757,12 +784,16 @@ const WORKTREE_STATE_DIRS = ["sequencer", "rebase-merge", "rebase-apply"];
  * can still swap one of these for a link and have git write through it mid-command. That window is an accepted
  * residual: git takes paths, not handles. Seen after the run, it is an incident (git-incident.ts).
  */
-type Pinned = { ok: boolean; swapped: GitIncident["swapped"] };
-function parsePinnedResponse(value: unknown, fallbackPath: string): Pinned {
-  if (typeof value !== "object" || value === null) return { ok: false, swapped: [{ path: fallbackPath, leadsTo: null }] };
+type Pinned =
+  | { status: "ok" }
+  | { status: "swapped"; swapped: GitIncident["swapped"] }
+  | { status: "unavailable"; detail: string };
+
+function parsePinnedResponse(value: unknown): Pinned {
+  if (typeof value !== "object" || value === null) return { status: "unavailable", detail: "invalid pinned-check response" };
   const obj = value as { ok?: unknown; swapped?: unknown };
   if (typeof obj.ok !== "boolean" || !Array.isArray(obj.swapped)) {
-    return { ok: false, swapped: [{ path: fallbackPath, leadsTo: null }] };
+    return { status: "unavailable", detail: "malformed pinned-check response" };
   }
   const swapped: GitIncident["swapped"] = [];
   for (const item of obj.swapped) {
@@ -771,22 +802,34 @@ function parsePinnedResponse(value: unknown, fallbackPath: string): Pinned {
       swapped.push({ path: (item as { path: string }).path, leadsTo: typeof lt === "string" ? lt : null });
     }
   }
-  return { ok: obj.ok && swapped.length === 0, swapped };
+  return obj.ok && swapped.length === 0 ? { status: "ok" } : { status: "swapped", swapped };
 }
 
 /** Synchronous pinned proof via Rust `toolroll-engine git-check pinned` (used by `viewedGitSync`/`checkoutGitSync`). */
 function pinned(dirs: BoundDirs): Pinned {
   let bin: string;
-  try { bin = engineBinary(); } catch { return { ok: false, swapped: [{ path: dirs.common, leadsTo: null }] }; }
+  try { bin = engineBinary(); } catch (err) { return { status: "unavailable", detail: err instanceof Error ? err.message : "engine binary unavailable" }; }
   const args = ["git-check", "pinned", "--common", dirs.common, "--gitdir", dirs.gitdir, ...(dirs.linked ? ["--linked"] : [])];
-  const ran = spawnSync(bin, args, { cwd: "/", encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 });
-  if (ran.status !== 0) return { ok: false, swapped: [{ path: dirs.common, leadsTo: null }] };
-  try { return parsePinnedResponse(JSON.parse(ran.stdout), dirs.common); }
-  catch { return { ok: false, swapped: [{ path: dirs.common, leadsTo: null }] }; }
+  let lastDetail = "pinned check failed";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ran = spawnSync(bin, args, { cwd: "/", encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 });
+    if (ran.status === 0) {
+      try {
+        const parsed = parsePinnedResponse(JSON.parse(ran.stdout));
+        if (parsed.status !== "unavailable") return parsed;
+        lastDetail = parsed.detail;
+      } catch { lastDetail = "invalid JSON from pinned check"; }
+    } else {
+      lastDetail = ran.signal ? `pinned check killed (${ran.signal})` : `pinned check exited ${ran.status ?? "error"}`;
+    }
+  }
+  return { status: "unavailable", detail: lastDetail };
 }
 
-/** Async pinned proof via Rust `git_guard::pinned_walk` on the engine blocking pool (or `git-check pinned`), never blocking the Node loop. */
+/** Async pinned proof via Rust `git_guard::pinned_walk` on the engine blocking pool, retrying via standalone
+ * `toolroll-engine git-check pinned` on any engine outage/timeout before reporting unavailability (Codex HIGH d). */
 async function pinnedAsync(dirs: BoundDirs): Promise<Pinned> {
+  let lastDetail = "engine unavailable";
   if (activeGitEngineClient !== null) {
     try {
       const res = await activeGitEngineClient.request("POST", "/v1/git/pinned", {
@@ -794,17 +837,31 @@ async function pinnedAsync(dirs: BoundDirs): Promise<Pinned> {
         gitdir: dirs.gitdir,
         linked: dirs.linked,
       }, 15_000);
-      if (res.status !== 200) return { ok: false, swapped: [{ path: dirs.common, leadsTo: null }] };
-      return parsePinnedResponse(res.body, dirs.common);
-    } catch {
-      return { ok: false, swapped: [{ path: dirs.common, leadsTo: null }] };
+      if (res.status === 200) {
+        const parsed = parsePinnedResponse(res.body);
+        if (parsed.status !== "unavailable") return parsed;
+        lastDetail = parsed.detail;
+      } else {
+        lastDetail = `engine returned HTTP ${res.status}`;
+      }
+    } catch (err) {
+      lastDetail = err instanceof Error ? err.message : "engine request failed";
     }
   }
   const args = ["pinned", "--common", dirs.common, "--gitdir", dirs.gitdir, ...(dirs.linked ? ["--linked"] : [])];
-  const ran = await execEngineGitCheck(args, 15_000);
-  if (!ran.ok) return { ok: false, swapped: [{ path: dirs.common, leadsTo: null }] };
-  try { return parsePinnedResponse(JSON.parse(ran.stdout), dirs.common); }
-  catch { return { ok: false, swapped: [{ path: dirs.common, leadsTo: null }] }; }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ran = await execEngineGitCheck(args, 15_000);
+    if (ran.ok) {
+      try {
+        const parsed = parsePinnedResponse(JSON.parse(ran.stdout));
+        if (parsed.status !== "unavailable") return parsed;
+        lastDetail = parsed.detail;
+      } catch { lastDetail = "invalid JSON from pinned check"; }
+    } else {
+      lastDetail = ran.timedOut ? "pinned check timed out" : "pinned check process unavailable";
+    }
+  }
+  return { status: "unavailable", detail: lastDetail };
 }
 
 /** Every folder from the root down to `path`, with its device and inode as they are now (none may be a link). */
@@ -922,6 +979,13 @@ const NOT_A_REPOSITORY: ExecResult = { code: 128, stdout: "", stderr: "fatal: no
  * written in the plane's GIT_DIR). */
 export const WRITE_VIEW_FLAGS: readonly string[] = ["-c", "worktree.useRelativePaths=false", "-c", "protocol.allow=never", "-c", "core.splitIndex=false"];
 
+function parseLfsOutput(stdout: string): boolean {
+  try {
+    const out = JSON.parse(stdout) as { unsafe?: unknown };
+    return out.unsafe !== false;
+  } catch { return true; }
+}
+
 /** Whether the checkout's `.lfsconfig` sets any command-capable git-lfs key, via Rust `git_guard::check_lfs_config`. */
 function lfsExtensionIn(checkout: string, _gitFile = "git", limit?: Limit): boolean {
   const path = join(checkout, ".lfsconfig");
@@ -935,11 +999,7 @@ function lfsExtensionIn(checkout: string, _gitFile = "git", limit?: Limit): bool
     timeout: setupTimeout(limit),
     killSignal: "SIGKILL",
   });
-  if (parsed.status !== 0) return true;
-  try {
-    const out = JSON.parse(parsed.stdout) as { unsafe?: unknown };
-    return out.unsafe !== false;
-  } catch { return true; }
+  return parsed.status === 0 ? parseLfsOutput(parsed.stdout) : true;
 }
 
 async function lfsExtensionInAsync(checkout: string): Promise<boolean> {
@@ -948,15 +1008,11 @@ async function lfsExtensionInAsync(checkout: string): Promise<boolean> {
   if (activeGitEngineClient !== null) {
     try {
       const res = await activeGitEngineClient.request<{ unsafe?: unknown }>("POST", "/v1/git/lfs-config", { checkout }, 5_000);
-      return res.status !== 200 || res.body?.unsafe !== false;
-    } catch { return true; }
+      if (res.status === 200 && typeof res.body?.unsafe === "boolean") return res.body.unsafe;
+    } catch { /* fall through to standalone hardened CLI check on engine outage */ }
   }
   const ran = await execEngineGitCheck(["lfs-config", "--checkout", checkout], 5_000);
-  if (!ran.ok) return true;
-  try {
-    const out = JSON.parse(ran.stdout) as { unsafe?: unknown };
-    return out.unsafe !== false;
-  } catch { return true; }
+  return ran.ok ? parseLfsOutput(ran.stdout) : true;
 }
 
 /** The hardened runners' own reads before the caller's command (the checkout's config listing): their own bounds, never

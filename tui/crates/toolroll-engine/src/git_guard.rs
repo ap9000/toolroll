@@ -7,12 +7,13 @@
 //! for synchronous callers (`viewedGitSync`/`checkoutGitSync`/`checkoutIncludes`) and
 //! daemon-less CLI commands.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const PINNED_ENTRY_BUDGET: i64 = 400_000;
@@ -71,19 +72,20 @@ const NOT_A_MODULE_PATH: &[&str] = &[
     "hooks",
 ];
 
-const INERT_LFS_PLAIN: &[&str] = &[
-    "url",
-    "pushurl",
-    "fetchinclude",
-    "fetchexclude",
-    "locksverify",
-    "repositoryformatversion",
-    "setlockablereadonly",
-    "skipdownloaderrors",
-    "concurrenttransfers",
-];
+#[derive(Debug, Deserialize)]
+struct LfsAllowlist {
+    plain: Vec<String>,
+    subsection: Vec<String>,
+}
 
-const INERT_LFS_SUBSECTION: &[&str] = &["access", "locksverify"];
+/// Shared single source of truth with TS `src/teardown-git.ts` (`src/lfs-allowlist.json`).
+fn lfs_allowlist() -> &'static LfsAllowlist {
+    static ALLOWLIST: OnceLock<LfsAllowlist> = OnceLock::new();
+    ALLOWLIST.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../../src/lfs-allowlist.json"))
+            .expect("embedded src/lfs-allowlist.json must be valid JSON")
+    })
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -426,47 +428,74 @@ pub fn has_nested_repo(root: &Path) -> Result<bool, String> {
 }
 
 /// Open a regular file safely without following symlinks or blocking on FIFOs, bounded to 1 MiB.
-fn read_regular_file(path: &Path) -> Option<String> {
+/// Reads raw bytes (not UTF-8) because Git's own `config.c` parses raw byte streams and accepts
+/// legacy-encoded values, comments, and quoted subsections (e.g. ISO-8859-1 / Latin-1).
+fn read_regular_file_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let file: File = opts.open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
-        return None;
+    let file: File = opts
+        .open(path)
+        .map_err(|_| "a symlink or unreadable file")?;
+    let meta = file.metadata().map_err(|_| "an unreadable file")?;
+    if !meta.is_file() {
+        return Err("a non-regular file");
+    }
+    if meta.len() > MAX_CONFIG_BYTES {
+        return Err("a config file larger than 1 MiB");
     }
     let mut buf = Vec::with_capacity(meta.len() as usize);
-    file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut buf).ok()?;
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "an unreadable file")?;
     if buf.len() as u64 > MAX_CONFIG_BYTES {
-        return None;
+        return Err("a config file larger than 1 MiB");
     }
-    String::from_utf8(buf).ok()
+    Ok(buf)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedKey {
     section: String,
-    subsection: Option<String>,
+    subsection: Option<Vec<u8>>,
     variable: String,
     full_lower: String,
 }
 
-/// Strict pure-Rust Git config parser (matches `git config --no-includes --name-only --list`
-/// for section headers, subsection escaping, deprecated dot subsections, line continuations,
-/// quoted values, and comments). Fails closed (`Err(())`) on any syntax error.
-fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
-    let bytes = text.as_bytes();
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedConfig {
+    keys: Vec<ParsedKey>,
+    has_include_section: bool,
+}
+
+fn format_full_lower(section: &str, subsection: Option<&[u8]>, variable: &str) -> String {
+    match subsection {
+        Some(sub_bytes) => {
+            let lowered: Vec<u8> = sub_bytes.iter().map(|b| b.to_ascii_lowercase()).collect();
+            let lossy = String::from_utf8_lossy(&lowered);
+            format!("{section}.{lossy}.{variable}")
+        }
+        None => format!("{section}.{variable}"),
+    }
+}
+
+/// Strict pure-Rust byte-level Git config parser matching `git config --no-includes --list`
+/// for section headers, quoted/deprecated subsections (including non-UTF-8 legacy encodings),
+/// line continuations, quoted values, and comments. Fails closed with a clear diagnostic
+/// message on NUL bytes or any invalid syntax.
+fn parse_git_config_keys(bytes: &[u8]) -> Result<ParsedConfig, &'static str> {
     if bytes.contains(&0) {
-        return Err(());
+        return Err("a config file containing NUL bytes");
     }
     let mut pos = 0usize;
     let len = bytes.len();
-    // Skip UTF-8 BOM if present.
+    // Skip UTF-8 BOM if present (matches Git's config.c).
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         pos = 3;
     }
 
-    let mut cur_section: Option<(String, Option<String>)> = None;
+    let mut cur_section: Option<(String, Option<Vec<u8>>)> = None;
+    let mut has_include_section = false;
     let mut keys = Vec::new();
 
     while pos < len {
@@ -493,14 +522,15 @@ fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
                 pos += 1;
             }
             if pos == sec_start {
-                return Err(());
+                return Err("an invalid section header in git config");
             }
-            let raw_sec = std::str::from_utf8(&bytes[sec_start..pos]).map_err(|_| ())?;
+            let raw_sec = std::str::from_utf8(&bytes[sec_start..pos])
+                .map_err(|_| "an invalid section header in git config")?;
             let (section, mut subsection) = if let Some(dot) = raw_sec.find('.') {
                 let s = raw_sec[..dot].to_ascii_lowercase();
-                let sub = raw_sec[dot + 1..].to_ascii_lowercase();
+                let sub = raw_sec[dot + 1..].to_ascii_lowercase().into_bytes();
                 if s.is_empty() {
-                    return Err(());
+                    return Err("an invalid section header in git config");
                 }
                 (s, Some(sub))
             } else {
@@ -513,15 +543,15 @@ fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
             }
             if pos < len && bytes[pos] == b'"' {
                 if !had_ws || subsection.is_some() {
-                    return Err(());
+                    return Err("an invalid subsection header in git config");
                 }
                 pos += 1;
-                let mut sub = String::new();
+                let mut sub: Vec<u8> = Vec::new();
                 let mut closed = false;
                 while pos < len {
                     let ch = bytes[pos];
-                    if ch == b'\n' || ch == b'\r' {
-                        return Err(());
+                    if ch == b'\n' {
+                        return Err("an unterminated quoted subsection in git config");
                     }
                     if ch == b'"' {
                         pos += 1;
@@ -531,46 +561,44 @@ fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
                     if ch == b'\\' {
                         pos += 1;
                         if pos >= len || bytes[pos] == b'\n' {
-                            return Err(());
+                            return Err("an invalid escape in git config subsection");
                         }
-                        sub.push(bytes[pos] as char);
+                        sub.push(bytes[pos]);
                         pos += 1;
                     } else {
-                        let ch_str = std::str::from_utf8(&bytes[pos..])
-                            .map_err(|_| ())?
-                            .chars()
-                            .next()
-                            .ok_or(())?;
-                        sub.push(ch_str);
-                        pos += ch_str.len_utf8();
+                        sub.push(ch);
+                        pos += 1;
                     }
                 }
                 if !closed {
-                    return Err(());
+                    return Err("an unterminated quoted subsection in git config");
                 }
                 subsection = Some(sub);
             }
             if pos >= len || bytes[pos] != b']' {
-                return Err(());
+                return Err("an invalid section header in git config");
             }
             pos += 1;
+            if section == "include" || section == "includeif" {
+                has_include_section = true;
+            }
             cur_section = Some((section, subsection));
             continue;
         }
 
         // Variable assignment: requires active section.
         let Some((ref sec, ref sub)) = cur_section else {
-            return Err(());
+            return Err("a config entry outside any section");
         };
         if !bytes[pos].is_ascii_alphabetic() {
-            return Err(());
+            return Err("an invalid variable name in git config");
         }
         let var_start = pos;
         while pos < len && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'-') {
             pos += 1;
         }
         let variable = std::str::from_utf8(&bytes[var_start..pos])
-            .map_err(|_| ())?
+            .map_err(|_| "an invalid variable name in git config")?
             .to_ascii_lowercase();
         while pos < len && matches!(bytes[pos], b' ' | b'\t') {
             pos += 1;
@@ -578,6 +606,7 @@ fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
         if pos < len && bytes[pos] == b'=' {
             pos += 1;
             // Parse value with quote and line-continuation handling until unquoted newline/comment.
+            // Accepts arbitrary non-NUL bytes (including legacy non-UTF-8 encodings) just as Git does.
             let mut in_quote = false;
             while pos < len {
                 let c = bytes[pos];
@@ -592,7 +621,7 @@ fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
                 if c == b'\\' {
                     pos += 1;
                     if pos >= len {
-                        return Err(());
+                        return Err("a trailing backslash in git config");
                     }
                     if bytes[pos] == b'\r' && pos + 1 < len && bytes[pos + 1] == b'\n' {
                         pos += 2;
@@ -604,7 +633,7 @@ fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
                     }
                     // Valid git config escapes inside/outside quotes: \\, \", \n, \t, \b
                     if !matches!(bytes[pos], b'\\' | b'"' | b'n' | b't' | b'b') {
-                        return Err(());
+                        return Err("an invalid escape sequence in git config");
                     }
                     pos += 1;
                     continue;
@@ -615,12 +644,12 @@ fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
                     continue;
                 }
                 if in_quote && c == b'\n' {
-                    return Err(());
+                    return Err("an unterminated quoted value in git config");
                 }
                 pos += 1;
             }
             if in_quote {
-                return Err(());
+                return Err("an unterminated quoted value in git config");
             }
             if pos < len && bytes[pos] == b'\n' {
                 pos += 1;
@@ -638,13 +667,10 @@ fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
                 pos += 1;
             }
         } else if pos < len {
-            return Err(());
+            return Err("invalid syntax after variable name in git config");
         }
 
-        let full_lower = match sub {
-            Some(s) => format!("{sec}.{}.{variable}", s.to_ascii_lowercase()),
-            None => format!("{sec}.{variable}"),
-        };
+        let full_lower = format_full_lower(sec, sub.as_deref(), &variable);
         keys.push(ParsedKey {
             section: sec.clone(),
             subsection: sub.clone(),
@@ -653,56 +679,32 @@ fn parse_git_config_keys(text: &str) -> Result<Vec<ParsedKey>, ()> {
         });
     }
 
-    Ok(keys)
-}
-
-fn has_raw_include_section(text: &str) -> bool {
-    for line in text.lines() {
-        let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix('[') {
-            let r = rest.trim_start();
-            let lower: String = r.chars().take(12).collect::<String>().to_ascii_lowercase();
-            if lower.starts_with("include") {
-                let after = lower.as_bytes().get(7).copied();
-                if matches!(
-                    after,
-                    None | Some(b']') | Some(b' ') | Some(b'\t') | Some(b'.')
-                ) {
-                    return true;
-                }
-                if lower.starts_with("includeif") {
-                    let after_if = lower.as_bytes().get(9).copied();
-                    if matches!(
-                        after_if,
-                        None | Some(b']') | Some(b' ') | Some(b'\t') | Some(b'.')
-                    ) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    Ok(ParsedConfig {
+        keys,
+        has_include_section,
+    })
 }
 
 /// Exact parity with `src/teardown-git.ts` `includeIn(path)`:
 /// returns `None` when the file is a valid plain git config with no includes, or `Some(reason)`
-/// (either lowercased `include.path`/`includeif.*.path`, `"include"`, or `"an unreadable file"`).
+/// (either lowercased `include.path`/`includeif.*.path`, `"include"`, or a specific parse/read refusal).
 pub fn check_config_include(path: &Path) -> Option<String> {
-    let Some(text) = read_regular_file(path) else {
-        return Some("an unreadable file".to_string());
+    let bytes = match read_regular_file_bytes(path) {
+        Ok(b) => b,
+        Err(reason) => return Some(reason.to_string()),
     };
-    let Ok(keys) = parse_git_config_keys(&text) else {
-        return Some("an unreadable file".to_string());
+    let parsed = match parse_git_config_keys(&bytes) {
+        Ok(p) => p,
+        Err(reason) => return Some(reason.to_string()),
     };
-    for key in &keys {
+    for key in &parsed.keys {
         if (key.section == "include" && key.subsection.is_none() && key.variable == "path")
             || (key.section == "includeif" && key.variable == "path")
         {
             return Some(key.full_lower.clone());
         }
     }
-    if has_raw_include_section(&text) {
+    if parsed.has_include_section {
         return Some("include".to_string());
     }
     None
@@ -720,27 +722,31 @@ pub fn check_lfs_config(checkout: &Path) -> bool {
     if !meta.is_file() || meta.file_type().is_symlink() {
         return true;
     }
-    let Some(text) = read_regular_file(&path) else {
+    let Ok(bytes) = read_regular_file_bytes(&path) else {
         return true;
     };
-    let Ok(keys) = parse_git_config_keys(&text) else {
+    let Ok(parsed) = parse_git_config_keys(&bytes) else {
         return true;
     };
-    for key in &keys {
+    if parsed.has_include_section {
+        return true;
+    }
+    let allowlist = lfs_allowlist();
+    for key in &parsed.keys {
         if key.section == "include" || key.section == "includeif" {
             return true;
         }
         if key.section == "lfs" {
             let inert = match key.subsection {
-                None => INERT_LFS_PLAIN.contains(&key.variable.as_str()),
-                Some(_) => INERT_LFS_SUBSECTION.contains(&key.variable.as_str()),
+                None => allowlist.plain.iter().any(|k| k == &key.variable),
+                Some(_) => allowlist.subsection.iter().any(|k| k == &key.variable),
             };
             if !inert {
                 return true;
             }
         }
     }
-    has_raw_include_section(&text)
+    false
 }
 
 #[cfg(test)]
@@ -784,15 +790,50 @@ mod tests {
         fs::write(&bad, "[broken\n\ta = 1\n").unwrap();
         assert_eq!(
             check_config_include(&bad).as_deref(),
-            Some("an unreadable file")
+            Some("an invalid section header in git config")
+        );
+
+        let nul = d.join("nul.cfg");
+        fs::write(&nul, b"[user]\n\tname = a\x00b\n").unwrap();
+        assert_eq!(
+            check_config_include(&nul).as_deref(),
+            Some("a config file containing NUL bytes")
         );
 
         let link = d.join("link.cfg");
         symlink(&ok, &link).unwrap();
         assert_eq!(
             check_config_include(&link).as_deref(),
-            Some("an unreadable file")
+            Some("a symlink or unreadable file")
         );
+
+        // Legacy ISO-8859-1 / Latin-1 bytes in values, comments, and quoted subsections (matching git).
+        let latin1 = d.join("latin1.cfg");
+        fs::write(
+            &latin1,
+            b"[user]\n\tname = Jos\xe9\n# caf\xe9 comment\n[branch \"caf\xe9\"]\n\tremote = origin\n[branch \"caf\\\xe9\"]\n\tmerge = refs/heads/main\n",
+        )
+        .unwrap();
+        assert_eq!(check_config_include(&latin1), None);
+
+        // Multiline quoted value containing `[include]` is a value, not an include section.
+        let multi = d.join("multi.cfg");
+        fs::write(
+            &multi,
+            "[core]\n\tcomment = \"hello \\\n[include] world\"\n",
+        )
+        .unwrap();
+        assert_eq!(check_config_include(&multi), None);
+
+        // Legacy-encoded includeIf subsection is still caught and refused.
+        let latin1_inc = d.join("latin1-inc.cfg");
+        fs::write(
+            &latin1_inc,
+            b"[includeIf \"gitdir:/tmp/caf\xe9/\"]\n\tpath = /tmp/evil\n",
+        )
+        .unwrap();
+        let found = check_config_include(&latin1_inc).expect("must catch legacy includeIf");
+        assert!(found.starts_with("includeif.gitdir:/tmp/caf") && found.ends_with("/.path"));
 
         let _ = fs::remove_dir_all(&d);
     }
@@ -802,11 +843,20 @@ mod tests {
         let d = tmp_dir("lfs");
         assert!(!check_lfs_config(&d));
 
-        fs::write(
-            d.join(".lfsconfig"),
-            "[lfs]\n\turl = https://example.com/lfs\n\tfetchexclude = *.bin\n",
-        )
-        .unwrap();
+        // Every allowlisted key from src/lfs-allowlist.json is accepted, including legacy-encoded values.
+        let allow = lfs_allowlist();
+        assert!(!allow.plain.is_empty() && !allow.subsection.is_empty());
+        let mut cfg = Vec::from(&b"[lfs]\n# caf\xe9\n"[..]);
+        for key in &allow.plain {
+            cfg.extend_from_slice(format!("\t{key} = val-").as_bytes());
+            cfg.push(0xe9);
+            cfg.push(b'\n');
+        }
+        cfg.extend_from_slice(b"[lfs \"https://example.com/caf\xe9\"]\n");
+        for key in &allow.subsection {
+            cfg.extend_from_slice(format!("\t{key} = true\n").as_bytes());
+        }
+        fs::write(d.join(".lfsconfig"), &cfg).unwrap();
         assert!(!check_lfs_config(&d));
 
         fs::write(
@@ -817,6 +867,9 @@ mod tests {
         assert!(check_lfs_config(&d));
 
         fs::write(d.join(".lfsconfig"), "[lfs]\n\tcustomtransfer = evil\n").unwrap();
+        assert!(check_lfs_config(&d));
+
+        fs::write(d.join(".lfsconfig"), "[include]\n").unwrap();
         assert!(check_lfs_config(&d));
 
         fs::remove_file(d.join(".lfsconfig")).unwrap();
