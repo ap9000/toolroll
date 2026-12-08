@@ -7,8 +7,8 @@
 import { z } from "zod";
 import { limited } from "./contract.js";
 
-/** How many tasks the bundle reads, projects it names, and open promises, corrections and proposals it shows. */
-export const LEAD_CONTEXT_COUNTS = { tasks: 8, projects: 8, promises: 10, corrections: 5, proposals: 5 } as const;
+/** How many tasks the bundle reads, projects it names, and open promises, corrections, proposals and memory hits it shows. */
+export const LEAD_CONTEXT_COUNTS = { tasks: 8, projects: 8, promises: 10, corrections: 5, proposals: 5, memoryHits: 5 } as const;
 
 const LEAD_CHANNELS = ["console", "terminal", "telegram", "slack", "discord", "teams"] as const;
 
@@ -35,6 +35,31 @@ const leadCorrectionSchema = z.strictObject({ proposal: z.int(), change: limited
 
 /** A proposal still open in this conversation, which a correction may affect. */
 const leadOpenProposalSchema = z.strictObject({ proposal: z.int(), kind: z.string(), about: limited("about", "leadProposalAbout").nullable() });
+
+/** Compact capabilities summary so routine proposals need no get_capabilities round-trip. */
+const leadCapabilitiesSchema = z.strictObject({
+  workers: z.array(z.string()),
+  projects: z.array(z.strictObject({
+    repo: z.string(),
+    agents: z.array(z.string()),
+    checks: z.string(),
+    tools: z.array(z.string()).optional(),
+    skills: z.array(z.string()).optional(),
+  })).max(LEAD_CONTEXT_COUNTS.projects),
+  integrations: z.strictObject({
+    connected: z.array(z.string()),
+    broken: z.array(z.string()),
+  }),
+});
+
+/** Relevant project/conversation memory hits matched against the current message. */
+const leadMemoryHitSchema = z.strictObject({
+  kind: z.enum(["decision", "instruction", "reference", "lesson", "conversation"]),
+  ref: z.string(),
+  repo: z.string().nullable(),
+  title: z.string(),
+  snippet: z.string(),
+});
 
 const LEAD_CONTEXT_VERSION = 3;
 
@@ -69,6 +94,10 @@ export const leadContextSchema = z.strictObject({
       sources: z.array(z.strictObject({ id: z.string(), title: z.string() })),
     })),
   }),
+  /** Compact capabilities snapshot (workers, project agents/checks/tools/skills, connected/broken integrations). */
+  capabilities: leadCapabilitiesSchema.optional(),
+  /** Relevant memory hits pre-fetched for the current message; omitted when empty. */
+  memoryHits: z.array(leadMemoryHitSchema).max(LEAD_CONTEXT_COUNTS.memoryHits).optional(),
   omissions: z.strictObject({
     assignments: z.int(),
     decisions: z.int(),

@@ -593,8 +593,6 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
         now,
         step: 2,
         readDecisions: new Map(),
-        searchedMemory: new Map([["*", 1]]),
-        checkedCapabilities: new Map([[repo, 1]]),
         draft: (kind: LeadProposalKind, payload: Record<string, unknown>) => {
           const id = store.draftLeadProposal(
             { thread, turn: turn.id, kind, payload, ceilingDigest: who.ceilingDigest },

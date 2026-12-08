@@ -141,4 +141,38 @@ describe("the lead's bundle", () => {
     expect(checkLeadIdentity("Maya", "p".repeat(601))).toMatchObject({ ok: false });
     expect(firstNameOf("sam@example.com")).toBe("Sam");
   });
+
+  test("c3: bundle carries compact capabilities and relevant scrubbed memoryHits up front", () => {
+    register(store, { name: "studio", host: "mac", capacity: 3, repos: [WEB], now: T0 });
+    for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "fixture", T0);
+    store.recordProviderReadiness("studio", [{ provider: "claude", state: "ready", reason: "logged in", probe: "identity" }], T0);
+    store.setVerifyCommand({ repo: WEB, command: "npm test", timeoutMs: 60_000, approvedBy: "alex.pelletier" }, T0);
+    decide(WEB, "Use Stripe Checkout in /repo/web-shop", "alex.pelletier wants hosted billing.", T0);
+    const view = { repos: [WEB, API], names: ["alex.pelletier", "alex"] };
+    const data = bundle({
+      query: "Please update Stripe Checkout billing",
+      authMode: () => "subscription",
+      redact: text => redactForLead(text, view),
+      projectName: (path, index) => projectLabelForLead(path, index, view.names),
+    });
+    expect(data.capabilities).toEqual({
+      workers: ["studio: Online · 0 of 3 busy"],
+      projects: [
+        { repo: "r1", agents: ["claude/sonnet (plan,build,fix failed checks,review): Signed in"], checks: "Full · release check set" },
+        { repo: "r2", agents: ["claude/sonnet (plan,build,fix failed checks,review): Not checked yet"], checks: "Full · no release check" },
+      ],
+      integrations: { connected: [], broken: [] },
+    });
+    expect(data.memoryHits).toEqual([
+      expect.objectContaining({
+        kind: "decision",
+        repo: "r1",
+        title: "Use Stripe Checkout in [path]",
+        snippet: expect.stringContaining("[approver]"),
+      }),
+    ]);
+    const serialized = JSON.stringify(data);
+    expect(serialized).not.toContain("/repo/");
+    expect(serialized).not.toContain("alex.pelletier");
+  });
 });

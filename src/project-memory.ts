@@ -244,10 +244,33 @@ const ftsQuery = (query: string): string => {
   return terms.join(' ');
 };
 
-/** Search what this person may read: project entries for their projects, their own private chats, and team conversations they are in. */
-export function searchMemory(store: Store, args: { actor: string; repos: readonly string[]; query: string; limit?: number }): MemoryHit[] {
-  const query = args.query.trim().slice(0, 300);
-  if (!query) return [];
+const MEMORY_STOP_WORDS = new Set([
+  'a', 'an', 'and', 'any', 'are', 'as', 'at', 'be', 'been', 'being', 'but', 'by', 'can', 'could',
+  'did', 'do', 'does', 'for', 'from', 'get', 'got', 'had', 'has', 'have', 'here', 'how', 'if',
+  'in', 'into', 'is', 'it', 'its', 'just', 'let', 'lets', 'like', 'make', 'may', 'me', 'more',
+  'my', 'need', 'no', 'not', 'now', 'of', 'on', 'one', 'only', 'or', 'our', 'out', 'please',
+  'put', 'run', 'see', 'set', 'should', 'so', 'some', 'still', 'take', 'tell', 'than', 'that',
+  'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'to', 'too', 'up', 'us',
+  'use', 'using', 'want', 'was', 'we', 'were', 'what', 'when', 'where', 'which', 'who', 'why',
+  'will', 'with', 'would', 'you', 'your',
+]);
+
+/** Natural-language OR query for up-front DATA memory hits: drops stop words and prefix-matches 4+ char stems. */
+const relevantFtsQuery = (query: string): string => {
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const raw of query.match(/[\p{L}\p{N}_]{2,}/gu) ?? []) {
+    const lower = raw.toLowerCase();
+    if (MEMORY_STOP_WORDS.has(lower) || seen.has(lower)) continue;
+    seen.add(lower);
+    const clean = lower.replaceAll('"', '');
+    terms.push(clean.length >= 4 ? `"${clean}"*` : `"${clean}"`);
+    if (terms.length >= 10) break;
+  }
+  return terms.join(' OR ');
+};
+
+function runMemoryQuery(store: Store, args: { actor: string; repos: readonly string[]; match: string; limit: number }): MemoryHit[] {
   reindexConversations(store);
   const repos = args.repos.filter(repo => store.accountCanAccess(args.actor, repo));
   // Project entries are few; rebuilding them per search keeps the index a
@@ -255,17 +278,37 @@ export function searchMemory(store: Store, args: { actor: string; repos: readonl
   for (const repo of repos) reindexProjectMemory(store, repo);
   const conversations = store.handle.prepare('SELECT conversation FROM team_participant WHERE account=? AND active=1').all(args.actor).map(row => `conversation:${String(row['conversation'])}`);
   const scopes = ['project', `approver:${args.actor}`, ...conversations];
-  const limit = Math.min(50, Math.max(1, args.limit ?? 12));
-  const match = ftsQuery(query);
-  if (!match) return [];
+  const limit = Math.min(50, Math.max(1, args.limit));
   const rows = store.handle.prepare(`SELECT kind, ref, repo, scope, title, snippet(memory_search, 5, '[', ']', '…', 24) AS snippet FROM memory_search
     WHERE memory_search MATCH ? AND scope IN (SELECT value FROM json_each(?)) AND (repo='' OR repo IN (SELECT value FROM json_each(?)))
       AND (kind<>'conversation' OR EXISTS (SELECT 1 FROM lead_message m WHERE m.id=CAST(substr(memory_search.ref, 9) AS INTEGER) AND m.pending=0
         AND (m.text = memory_search.body OR trim(m.text, ' '||char(9)||char(10)||char(13)) = memory_search.body)))
     ORDER BY bm25(memory_search) LIMIT ?`)
-    .all(match, JSON.stringify(scopes), JSON.stringify(repos), limit * 2);
+    .all(args.match, JSON.stringify(scopes), JSON.stringify(repos), limit * 2);
   // One hit per entry and place: a message indexed before it waited and again when its turn took it counts once.
   const seen = new Set<string>();
   return rows.filter(row => { const key = `${row['kind']}\u0000${row['ref']}\u0000${row['repo']}\u0000${row['scope']}`; return !seen.has(key) && seen.add(key) !== undefined; }).slice(0, limit)
     .map(row => ({ kind: row['kind'] as MemoryHit['kind'], ref: String(row['ref']), repo: String(row['repo']), title: String(row['title']).slice(0, 200), snippet: String(row['snippet']).slice(0, 400) }));
+}
+
+/** Search what this person may read: project entries for their projects, their own private chats, and team conversations they are in. */
+export function searchMemory(store: Store, args: { actor: string; repos: readonly string[]; query: string; limit?: number }): MemoryHit[] {
+  const query = args.query.trim().slice(0, 300);
+  if (!query) return [];
+  const match = ftsQuery(query);
+  if (!match) return [];
+  return runMemoryQuery(store, { actor: args.actor, repos: args.repos, match, limit: args.limit ?? 12 });
+}
+
+/** Pre-fetch the top relevant memory hits for a natural-language operator message, for Lead DATA up front. */
+export function relevantMemoryHits(store: Store, args: { actor: string; repos: readonly string[]; query: string; limit?: number }): MemoryHit[] {
+  const query = args.query.trim().slice(0, 400);
+  if (query.length < 2) return [];
+  const match = relevantFtsQuery(query);
+  if (!match) return [];
+  try {
+    return runMemoryQuery(store, { actor: args.actor, repos: args.repos, match, limit: args.limit ?? 5 });
+  } catch {
+    return [];
+  }
 }

@@ -353,7 +353,7 @@ Where Toolroll **still heavily hobbles frontier models** is in its **unattended 
 - [x] **2. Scale Direct-API `MAX_OUTPUT_TOKENS` to the model & allow Anthropic `thinking` / `redacted_thinking` blocks** (plus raise `LEAD_TOOL_CALL_CAP_BYTES` from `2_048`)
   - *Targets:* `src/converse.ts`, `src/lead.ts`
   - *Fixes:* #7 Undersized token budgets, #3 Native thinking · *Impact:* Very High (unblocks always-on thinking models and prevents truncated/rejected Lead replies) · *Effort:* XS–S · *Safety:* Keep reservation math & secret scan
-- [ ] **3. Remove `memoryUnsearched` & `capabilitiesUnread` multi-step pre-call gates in Lead** (put compact capabilities summary in `DATA`; decisions are already in `DATA`)
+- [x] **3. Remove `memoryUnsearched` & `capabilitiesUnread` multi-step pre-call gates in Lead** (put compact capabilities summary in `DATA`; decisions are already in `DATA`)
   - *Targets:* `src/lead-tools.ts`, `src/lead-context.ts`, `src/lead-contract.ts`
   - *Fixes:* #1 Verification rituals, #4 Fixed process guidance · *Impact:* High (cuts 1–2 LLM round-trips per proposal; fewer `LEAD_MAX_STEPS` hits) · *Effort:* S · *Safety:* Keep `get_decision` before `propose_answer` and confirmation cards
 - [ ] **4. Wire native `effort` / `model_reasoning_effort` / `--thinking` into sealed builds, plans, scouts & reviews** (remove dead `model === null` gate in `inheritedFrom`)

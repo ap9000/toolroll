@@ -452,17 +452,25 @@ describe("the lead's turn", () => {
     } finally { format.mockRestore(); }
   });
 
-  test("a turn refuses a task proposed before get_capabilities ran in an earlier step, and drafts it once it has", async () => {
-    const task = { repo: "r1", title: "a new one", goal: "do the thing", acceptance: [{ id: "c1", statement: "the thing is done", evidence: ["manual-review"] }] };
+  test("a turn drafts a proposal on step 1 with capabilities and relevant memory hits already in DATA, while keeping real safety gates", async () => {
+    store.handle.prepare(`INSERT INTO project_decision(repo,identity,revision,claim,why,status,decided_by,decided_at,source_kind,recorded_by,sha)
+      VALUES (?,'i',1,'Refunds go through Stripe only','One billing ledger.','active','alex',?,'manual','alex','s')`).run(INSIDE, T0.toISOString());
+    const task = { repo: "r1", title: "Add refund form", goal: "Let customers request a Stripe refund.", acceptance: [{ id: "c1", statement: "Refund requests hit Stripe.", evidence: ["manual-review"] }] };
     const script = scripted([
       answer([call("propose_task", task)]),
-      answer([call("get_capabilities", { repo: "r1" })]),
-      answer([call("propose_task", task)]),
-      text("drafted"),
+      text("Drafted the refund task."),
     ]);
-    const outcome = await turn("add the thing", script.fetcher);
-    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, proposals: 1 });
-    expect(script.bodies[1]).toContain("Read get_capabilities first");
+    const outcome = await turn("Please add a refund form using Stripe", script.fetcher);
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, proposals: 1, steps: 2 });
+    expect(script.bodies).toHaveLength(2);
+    expect(script.bodies[0]).toContain("\\\"capabilities\\\":");
+    expect(script.bodies[0]).toContain("\\\"memoryHits\\\":");
+    expect(script.bodies[0]).toContain("Refunds go through Stripe only");
+    expect(script.bodies[1]).not.toContain("Read get_capabilities first");
+    expect(script.bodies[1]).not.toContain("search_project_memory first");
+    // Genuine safety boundary stays: answering a decision still requires reading its consequences first via get_decision.
+    const answerRefused = executeLeadTool({ store, who, now: clock(), draft: () => 99, step: 1, readDecisions: new Map() }, "propose_answer", { decision: 1, option: "closed", rationale: "Safer." });
+    expect(answerRefused).toMatchObject({ ok: false, message: expect.stringContaining("get_decision") });
   });
 
   test("canary: only admitted project display metadata names basenames; paths, accounts and free text stay scrubbed", async () => {
