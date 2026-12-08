@@ -818,7 +818,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/models-cli.ts#runModelsCommand@1": 3,
     "src/oidc.ts#providerKeys@1": 2,
     "src/operate.ts#daemonCommand@1": 2,
-    "src/orphan-sweep.ts#sweepOrphans@1": 5,
     "src/peek-cli.ts#advanceTail@1": 2,
     "src/process-tree.ts#remember@1": 4,
     "src/process-tree.ts#stopProcessTree@1": 3,
