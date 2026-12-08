@@ -885,6 +885,15 @@ export type BrowserProjectCloneReview = {
   terms: string;
   problem: string | null;
 };
+export type BrowserBlockedProject = {
+  path: string;
+  name: string;
+  shortPath: string;
+  message: string;
+  checking: boolean;
+  canAct: boolean;
+};
+
 export type BrowserProjectsView = {
   kind: 'projects';
   /** Arrived from New task: choosing where the task belongs. */
@@ -896,6 +905,8 @@ export type BrowserProjectsView = {
   returnTo: string;
   recent: BrowserProjectRow[];
   available: BrowserProjectRow[];
+  /** Saved projects blocked from reading (e.g. macOS TCC refusal), shown once as needs-you with Try again / Remove. */
+  blocked?: BrowserBlockedProject[];
   /** The add ways, the clone review a preview minted, and whether the drawer opens at once
    * (a refused GitHub link, shown next to its field). */
   add: {

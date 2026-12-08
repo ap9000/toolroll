@@ -995,6 +995,7 @@ post("pages", "projects.github-list", "/projects/github", { callers: ["cookie"],
 post("pages", "projects.select", "/projects/select", { project: "form-path", limited: "unscoped", viewer: true });
 post("pages", "projects.map-refresh", "^\\/projects\\/[^/]+\\/map\\/refresh$", { project: "form", sample: "/projects/payments-api/map/refresh", ...approver("An approver asks for a check of main.", "/projects") });
 post("pages", "projects.remove", "/projects/remove", { project: "form", ...operator("An instance operator removes projects.", "/settings/project") });
+post("pages", "projects.retry-access", "/projects/retry-access", { project: "none", callers: ["cookie"], ...operator("An instance operator manages unreadable projects.", "/projects") });
 // The opener resolves and authorizes the path itself (off the console's thread: the ceiling, the account's projects, or
 // for a repository outside every projects folder the password typed now), so admission names no project: a folder the
 // picker already resolved must still reach that ceremony instead of being turned away as outside the ceiling.

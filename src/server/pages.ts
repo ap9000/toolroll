@@ -44,7 +44,8 @@ import { agentRowOf, agentsListOf, agentFactsFor, sealedDiffOf } from "../agents
 import { computersOf, phasesOf, systemOf } from "./agents-computers.js";
 import { agentsLiveOf } from "../agents-live.js";
 import { leadFiledLinks } from "./agents-live-filed.js";
-import type { BrowserAgentDetail, BrowserAgentsView, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView, BrowserWorkView } from "../browser-workspace.js";
+import type { BrowserAgentDetail, BrowserAgentsView, BrowserBlockedProject, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView, BrowserWorkView } from "../browser-workspace.js";
+import { clearDeferredProjectBlocked, getDeferredProjectBlock, isDeferredRetryPending, listDeferredProjectBlocks, requestDeferredProjectRetry } from "../deferred-project-access.js";
 import { prometheusMetrics } from "../metrics.js";
 import { readMonitoring } from "../monitoring-settings.js";
 import { targetOf } from "../monitoring.js";
@@ -98,7 +99,7 @@ import { type Who } from "./session.js";
 import { rereadBrowser } from "./live.js";
 import { workNeeds } from "./home.js";
 import type { WorkList } from "./tasks.js";
-import { flowAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
+import { blockedProjectAsks, flowAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
 import { workIndexPage } from "../work-index.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type WorkRows } from "../contracts/engine-api.js";
 import { readRunLive } from "./engine-api.js";
@@ -614,6 +615,25 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     return redirect(response, `/settings/project?said=${encodeURIComponent(`Removed ${projectName(repo)}. Its tasks and results stay saved.`)}`);
   }
 
+  async function projectsRetryAccess(ctx: HandlerContext): Promise<void> {
+    const { who, response, posted, now } = ctx;
+    const body = readForm(posted, CONSOLE_FORMS.projectsRetryAccess);
+    const repo = body.get("repo") ?? "";
+    const action = body.get("action") ?? "retry";
+    const block = repo === "" ? null : getDeferredProjectBlock(store, repo);
+    if (block === null) return refuse(response, who, 404, "That project is not waiting on folder access.", "/projects");
+    if (action === "remove") {
+      const released = await releaseProject(store, { registryFile: options.registryPath ?? null, path: block.path, actor: { label: who.name, origin: "console" }, now });
+      if (!released.ok) return redirect(response, `/projects?problem=${encodeURIComponent(`${projectName(block.path)} wasn't removed: ${released.message}`)}`);
+      clearDeferredProjectBlocked(store, block.path);
+      deletedRepos.add(block.path);
+      if (who.via === "cookie" && who.session.project === block.path) { who.session.project = null; who.session.projectRevision += 1; sessions.persist(who.session); }
+      return redirect(response, `/projects?said=${encodeURIComponent(`Removed ${projectName(block.path)}.`)}`);
+    }
+    requestDeferredProjectRetry(store, block.path, now);
+    return redirect(response, `/projects?said=${encodeURIComponent(`Checking ${projectName(block.path)} again now.`)}`);
+  }
+
   async function projectsOpen(ctx: HandlerContext): Promise<void> {
     const { who, response, posted, now } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.projectsOpen);
@@ -987,10 +1007,21 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       outside: who.via === "cookie" && who.role === "approver" && who.authority === "full" && !store.isDemo() && !restricted() && !unscopedMode,
       pathValue: typed,
     };
+    const blocked: BrowserBlockedProject[] = who.via === "cookie" && who.role === "approver" && !restricted()
+      ? listDeferredProjectBlocks(store).map(one => ({
+          path: one.path,
+          name: projectName(one.path),
+          shortPath: shortPathOf(one.path),
+          message: one.message,
+          checking: isDeferredRetryPending(one),
+          canAct: who.authority === "full" && store.isInstanceOperator(who.name),
+        }))
+      : [];
     const { view, title, sensitive } = projectsViewData({
       recent, candidates, open, problem, problemAt, onboard: onboardState, peeks, returnTo,
       browsable: !restricted() && (ceiling.roots.length > 0 || unscopedMode),
       local: localFacts,
+      blocked,
     });
     return sendScreen(response, status, viewScreen(title, view, { chrome: chromeFor(open, "projects"), ...(sensitive ? { sensitive: true } : {}) }));
   }
@@ -1253,6 +1284,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     "ledger.checkpoint": ledgerCheckpoint,
     "projects.select": projectsSelect,
     "projects.remove": projectsRemove,
+    "projects.retry-access": projectsRetryAccess,
     "projects.open": projectsOpen,
     "fleet.register": fleetRegister,
     "fleet.retire": fleetRetire,
@@ -1276,7 +1308,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const approver = who.role === "approver";
     const steps = withBuilderStep(firstRunStepsNow(now), builderReadyFor(store, firstRunBuilderRepo(store, project, visible, runtime.managedRepos()), now));
     return { ...releaseAsks(store, now, access, project, approver), flows: flowAsks(store, consoleProjects(), { name: who.name, approver }, project),
-      setup: setupAsks(steps, approver) };
+      setup: setupAsks(steps, approver), projects: blockedProjectAsks(store, project, approver && !restricted()) };
   }
 
   // ---- Adding a repository: the picker and the checks every addition passes ---------------------------------------
@@ -1740,6 +1772,7 @@ function projectsViewData(data: {
   peeks: Readonly<Record<string, ProjectPeek | null>>;
   returnTo: string;
   local: Omit<AddLocalFacts, "pathProblem">;
+  blocked?: BrowserBlockedProject[];
 }): { title: string; sensitive: boolean; view: BrowserProjectsView } {
   const choosing = data.returnTo.startsWith("/tasks/new");
   const names = new Map<string, number>();
@@ -1796,6 +1829,7 @@ function projectsViewData(data: {
       returnTo: data.returnTo,
       recent,
       available,
+      ...(data.blocked !== undefined && data.blocked.length > 0 ? { blocked: data.blocked } : {}),
       add: {
         github: data.onboard === null ? null : !data.onboard.enabled
           ? { enabled: false, why: pageSentence(data.onboard.why) }

@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView } from "../../browser-workspace.js";
 import { PostForm, ReauthProof } from "../ui/index.js";
-import { KActs, KButton, KChip, KCount, KDock, KEmpty, KFacts, KField, KGroup, KInfoLine, KInput, KLinkButton, KNote, KNotice, KOverlay, KPageHeader, KRow, KSelect, KSlots, KStatus } from "../ui/kit/index.js";
+import { KActs, KButton, KChip, KCount, KDock, KEmpty, KFacts, KField, KGroup, KInfoLine, KInput, KLinkButton, KNeedsPanel, KNote, KNotice, KOverlay, KPageHeader, KRow, KSelect, KSlots, KStatus } from "../ui/kit/index.js";
 import { threadWhen } from "./when.js";
 
 /** In words people use: today, yesterday, or the date, by the one formatter in the viewer's zone. */
@@ -112,7 +112,8 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   const [adding, setAdding] = useState(false);
   const header = useRef<HTMLSpanElement>(null);
-  const empty = view.recent.length === 0 && view.available.length === 0;
+  const blocked = view.blocked ?? [];
+  const empty = view.recent.length === 0 && view.available.length === 0 && blocked.length === 0;
   // A clone review waiting is the screen's one primary; Add project steps back to outline (and, on a phone, to the
   // header's trailing button, since the dock is the review's).
   const primary = view.add.review === null;
@@ -132,6 +133,26 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
       {view.said !== null && <KInfoLine>{view.said}</KInfoLine>}
     </div>}
     {view.add.review !== null && <CloneReview review={view.add.review} />}
+    {blocked.length > 0 && <div className="px-6 pt-4 phone:px-4">
+      <KNeedsPanel items={blocked.map(one => ({
+        title: `${one.name} can’t be read`,
+        text: one.message,
+        ...(one.canAct ? {
+          action: <>
+            <PostForm action="/projects/retry-access">
+              <input type="hidden" name="repo" value={one.path} />
+              <input type="hidden" name="action" value="retry" />
+              <KButton sm variant="outline" type="submit" label={one.checking ? "Checking…" : "Try again"} />
+            </PostForm>
+            <PostForm action="/projects/retry-access">
+              <input type="hidden" name="repo" value={one.path} />
+              <input type="hidden" name="action" value="remove" />
+              <KButton sm variant="ghost" type="submit" label="Remove" />
+            </PostForm>
+          </>,
+        } : {}),
+      }))} />
+    </div>}
     {view.recent.length > 0 && <section aria-label="Projects" data-project-list="">
       <KGroup label="Projects" count={<KCount n={view.recent.length} />} />
       {view.recent.map(row => <Row key={row.path} row={row} returnTo={view.returnTo} choosing={view.choosing} />)}

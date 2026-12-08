@@ -23,6 +23,8 @@ import { loadProjectRegistry } from "../repos.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
+import { getDeferredProjectBlock, isDeferredRetryPending, recordDeferredProjectBlocked } from "../deferred-project-access.js";
+import { addRepos, updateRepos } from "../repos.js";
 
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
 const gitInit = (dir: string): void => { mkdirSync(dir, { recursive: true }); execFileSync("git", ["init", "-q"], { cwd: dir, env: gitEnv }); };
@@ -372,4 +374,45 @@ describe("a laptop's local owner", () => {
       await world.close();
     }
   }, LOCAL_WORLD_SETUP_MS);
+});
+
+describe("unreadable deferred project needs-you and Try again", () => {
+  test("surfaces on /projects and Work, lets an instance operator trigger Try again or Remove, and refuses others/unknown paths", async () => {
+    const blockedPath = join(home, "Documents", "standing-orders");
+    await updateRepos(registry, repos => addRepos(repos, [blockedPath]));
+    const recorded = recordDeferredProjectBlocked(store, { path: blockedPath, detail: "EPERM: operation not permitted", now: new Date(), platform: "darwin" });
+    expect(recorded.surfaced).toBe(true);
+
+    const alex = await login("alex");
+    const vera = await login("vera");
+    const lim = await login("lim");
+
+    const projectsPage = await get("/projects", alex.cookie);
+    expect(projectsPage.status).toBe(200);
+    expect(projectsPage.body).toContain("System Settings → Privacy &amp; Security → Files and Folders/Full Disk Access");
+    expect(projectsPage.body).toContain("Try again");
+
+    const workPage = await get("/?view=needs-you", alex.cookie);
+    expect(workPage.status).toBe(200);
+    expect(workPage.body).toContain("project-access:");
+
+    // Viewer, project-limited account, bearer token, and unknown paths are refused.
+    expect((await post("/projects/retry-access", vera, { repo: blockedPath, action: "retry" })).status).toBe(403);
+    expect((await post("/projects/retry-access", lim, { repo: blockedPath, action: "retry" })).status).toBe(403);
+    expect((await post("/projects/retry-access", null, { repo: blockedPath, action: "retry" }, { authorization: `Bearer ${actToken}` })).status).toBe(403);
+    expect((await post("/projects/retry-access", alex, { repo: "/not/blocked", action: "retry" })).status).toBe(404);
+
+    // Operator Try again requests immediate re-check.
+    const retried = await post("/projects/retry-access", alex, { repo: blockedPath, action: "retry" });
+    expect(retried.status).toBe(303);
+    const afterRetry = getDeferredProjectBlock(store, blockedPath);
+    expect(afterRetry).not.toBeNull();
+    expect(isDeferredRetryPending(afterRetry!)).toBe(true);
+
+    // Operator Remove drops the saved line from the registry and clears the needs-you record.
+    const removed = await post("/projects/retry-access", alex, { repo: blockedPath, action: "remove" });
+    expect(removed.status).toBe(303);
+    expect(getDeferredProjectBlock(store, blockedPath)).toBeNull();
+    expect(await savedRepos()).not.toContain(blockedPath);
+  });
 });

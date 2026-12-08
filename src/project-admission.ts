@@ -14,6 +14,7 @@
 import { statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { clearDeferredProjectBlocked } from "./deferred-project-access.js";
 import { run } from "./exec.js";
 import { canonicalProject, projectName, sameRepo, type ProjectExec } from "./project.js";
 import { remoteUrlProblem } from "./remote-main.js";
@@ -215,6 +216,8 @@ export async function releaseProject(store: Store, input: {
     for (const path of rows) store.forgetProject(path);
     store.recordAction({ at: input.now.toISOString(), actor: input.actor.label, repo, taskId: null, runId: null, action: PROJECT_REMOVED, outcome: "removed", source: "access", detail: `from ${input.actor.origin}` });
   });
+  clearDeferredProjectBlocked(store, repo);
+  if (asked !== repo) clearDeferredProjectBlocked(store, asked);
   return { ok: true, repo, name: projectName(repo), removed: true };
 }
 

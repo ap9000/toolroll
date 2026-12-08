@@ -276,7 +276,8 @@ import {
   type TelegramTransport,
 } from "./telegram.js";
 import { projectIdentities, type ProjectIdentities } from "./project-identity.js";
-import { lookIdentities, type FolderLookOptions } from "./folder-look.js";
+import { lookIdentities, lookSavedRepo, type FolderLookOptions, type SavedRepoProbe } from "./folder-look.js";
+import { clearDeferredProjectBlocked, consumeDeferredProjectRetry, DEFERRED_PERMISSION_RETRY_MS, isPermissionRefusal, listDeferredProjectBlocks, recordDeferredProjectBlocked } from "./deferred-project-access.js";
 import { scanRepo } from "./capscan.js";
 import { computeGaps, describeCapability, type Gap } from "./gaps.js";
 import { ask as promptAsk, askHidden as promptHidden, confirm as promptConfirm, interactive as promptInteractive, underAgent } from "./prompt.js";
@@ -8593,10 +8594,13 @@ async function upCommand(
   // saved list for backwards compatibility. Starting elsewhere is valid as
   // soon as a projects folder or saved repository exists.
   const repos: string[] = [];
+  const proveSavedAtStart = (input: string): Promise<SavedRepoProbe> =>
+    context.gitRunner === undefined ? lookSavedRepo(input, { deadlineMs: 10_000 }) : upProveSavedDetailed(gitRun, input);
   const proveRepo = async (input: string): Promise<string | null> => {
     // The checkout's real path is read off the thread, under a deadline (folder-look.ts): a folder that doesn't answer
     // is unavailable, never a wait.
-    return (await upProveSaved(gitRun, input))?.root ?? null;
+    const probed = await proveSavedAtStart(input);
+    return probed.kind === "ok" ? probed.root : null;
   };
   // A saved project that doesn't answer now (a drive not connected, a folder macOS is holding) is looked at again
   // while this start runs, and connects once it answers (upDeferredRetry).
@@ -8605,15 +8609,21 @@ async function upCommand(
   // The saved line(s) each project was proved from, so its removal is judged by its own line alone.
   const repoLines: Record<string, string[]> = {};
   for (const input of loadedRegistry.repos) {
-    const root = await proveRepo(input);
-    if (root === null) {
-      progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
+    const probed = await proveSavedAtStart(input);
+    if (probed.kind !== "ok") {
+      if (probed.kind === "permission") {
+        const noticed = recordDeferredProjectBlocked(store, { path: input, detail: probed.detail, now: clock() });
+        progress(noticed.message);
+      } else {
+        progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
+      }
       deferredRepos.push(input);
       // An unreadable removal record leaves no count that could match later: the authority can't be used.
       deferredGenerations[input] = removalsAtStart === null ? -1 : removalsAtStart[input] ?? 0;
     } else {
-      if (!repos.includes(root)) repos.push(root);
-      (repoLines[root] ??= []).push(input);
+      clearDeferredProjectBlocked(store, input);
+      if (!repos.includes(probed.root)) repos.push(probed.root);
+      (repoLines[probed.root] ??= []).push(input);
     }
   }
   const explicitRepos = context.repoList ?? [];
@@ -14136,10 +14146,12 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const registryPath = config.registryPath;
   const pinnedRepos = new Set(config.pinnedRepos);
   const gitRun = context.gitRunner ?? ((file: string, args: readonly string[], opts?: { cwd?: string }) => run(file, [...args], { ...(opts?.cwd === undefined ? {} : { cwd: opts.cwd }), timeoutMs: 10_000 }));
+  const proveSavedOffLoop = (input: string): Promise<SavedRepoProbe> =>
+    context.gitRunner === undefined ? lookSavedRepo(input, { deadlineMs: 10_000 }) : upProveSavedDetailed(gitRun, input);
   const proveRepo = async (input: string): Promise<string | null> => {
-    // The checkout's real path is read off the thread, under a deadline (folder-look.ts): a folder that doesn't answer
-    // is unavailable, never a wait.
-    return (await upProveSaved(gitRun, input))?.root ?? null;
+    // Runs off the worker's control loop in a child process (folder-look.ts) so a TCC-protected folder never blocks it.
+    const probed = await proveSavedOffLoop(input);
+    return probed.kind === "ok" ? probed.root : null;
   };
   // The proved set this worker builds; `up` relays each change to the console.
   const activeRepos = new Set<string>(config.repos);
@@ -14481,7 +14493,32 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const lineIdentities = projectIdentities();
   /** The saved line(s) each active project came from: `up`'s proof for the start's own, the line admitted for later ones. */
   const admittedLines = new Map<string, string[]>(Object.entries(config.repoLines ?? {}));
-  const deferred = upDeferredRetry(config.deferredRepos ?? [], input => upProveSaved(gitRun, input));
+  const initialPermissionBlocked = (() => {
+    try { return listDeferredProjectBlocks(store).map(one => one.path); } catch { return []; }
+  })();
+  const deferred = upDeferredRetry(
+    config.deferredRepos ?? [],
+    async input => {
+      const probed = await proveSavedOffLoop(input);
+      return probed.kind === "ok" ? { kind: "ok" as const, value: { line: probed.line, root: probed.root } } : probed;
+    },
+    5_000,
+    Date.now,
+    DEFERRED_RETRY_MAX_MS,
+    {
+      permissionEveryMs: DEFERRED_PERMISSION_RETRY_MS,
+      initialPermissionBlocked,
+      onPermissionDenied: (input, detail) => {
+        try {
+          const noticed = briefly(store, () => recordDeferredProjectBlocked(store, { path: input, detail, now: clock() }));
+          if (noticed.surfaced) progress(noticed.message);
+        } catch { /* advisory when database is busy */ }
+      },
+      onRemoved: input => {
+        try { briefly(store, () => clearDeferredProjectBlocked(store, input)); } catch { /* advisory */ }
+      },
+    },
+  );
   const deferredGenerations = config.deferredGenerations ?? {};
   const reportDeferred = (): void => port.send({ type: "deferred", repos: deferred.list() });
   // The saved-projects pass, named in the worker's event-loop monitor (loop-lag.ts) like every other pass.
@@ -14517,7 +14554,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (stopping) break;
         // Skipped at start because it didn't answer: connected on the start's own authority once it does.
         if (deferred.has(candidate)) {
-          await registryLag.during("deferred", () => connectDeferred(candidate));
+          try { if (briefly(store, () => consumeDeferredProjectRetry(store, candidate))) deferred.retryNow(candidate); } catch { /* busy: try next beat */ }
+          if (deferred.isDue(candidate)) await registryLag.during("deferred", () => connectDeferred(candidate));
           continue;
         }
         const canonical = lineIdentities.known(candidate);
@@ -14572,6 +14610,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     // folder. A parent checkout, or the saved path now leading somewhere else, is another project needing admission.
     if (proved.line !== candidate || proved.root !== candidate) {
       deferred.revoke(candidate);
+      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
       reportDeferred();
       progress(proved.root !== proved.line
         ? `saved project not connected — ${candidate} came back as part of ${proved.root}; add it again to connect it`
@@ -14579,7 +14618,12 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       return;
     }
     const root = candidate;
-    if (activeRepos.has(root) || releasedRepos.has(root)) { deferred.revoke(candidate); reportDeferred(); return; }
+    if (activeRepos.has(root) || releasedRepos.has(root)) {
+      deferred.revoke(candidate);
+      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
+      reportDeferred();
+      return;
+    }
     // Bound under the saved list's lock: the line is still saved AND has not been removed since this start read it
     // (its removal count unchanged, so a removal and a save again during the proof still counts as removed).
     let launching: Promise<void> | null = null;
@@ -14598,11 +14642,13 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       return current;
     });
     if (removedSince) {
+      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
       reportDeferred();
       progress(`saved project not connected — ${candidate} was removed while it was away; add it again to connect it`);
       return;
     }
     if (launching === null) return;
+    try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
     reportDeferred();
     progress(`saved project is back — connecting ${root}`);
     await launching;
@@ -14817,50 +14863,138 @@ async function evalsAbandonCommand(flags: Map<string, string | true>, context: C
     () => [`Campaign ${id} ended incomplete. ${ended.attempts} unfinished attempt${ended.attempts === 1 ? "" : "s"} recorded as errors; what it spent is unknown. Nothing was stopped: check for its processes yourself.`]);
 }
 
+export { DEFERRED_PERMISSION_RETRY_MS } from "./deferred-project-access.js";
+
+export type DeferredProbeOutcome<T> =
+  | T
+  | null
+  | { kind: "ok"; value: T }
+  | { kind: "permission"; detail?: string }
+  | { kind: "unavailable"; detail?: string };
+
+function isTaggedProbeOutcome<T>(value: DeferredProbeOutcome<T>): value is { kind: "ok"; value: T } | { kind: "permission"; detail?: string } | { kind: "unavailable"; detail?: string } {
+  return value !== null && typeof value === "object" && "kind" in value
+    && (value.kind === "ok" || value.kind === "permission" || value.kind === "unavailable");
+}
+
 /**
- * The saved projects an `up` start couldn't reach (upCommand): each is proved again every `everyMs` while the worker
- * runs, by `prove` (upProveSaved), so a folder that answers again connects without a restart. Only what the start itself
- * read from the saved list is here, and the set only shrinks: a line connected, removed from the saved list
- * (`keepOnly`) or come back as some other checkout (`revoke`) is gone for good, so a line saved again later needs its
- * recorded admission like any other addition. `retry` answers the proof when one is due and answered, else null.
+ * The saved projects an `up` start couldn't reach (upCommand): each is proved again off the control loop while the
+ * worker runs, so a folder that answers again connects without a restart. Only what the start itself read from the
+ * saved list is here, and the set only shrinks: a line connected, removed from the saved list (`keepOnly`) or come
+ * back as some other checkout (`revoke`) is gone for good, so a line saved again later needs its recorded admission
+ * like any other addition. Ordinary failures back off exponentially up to `maxEveryMs` (5 min); persistent permission
+ * / macOS privacy refusals back off to `permissionEveryMs` (30 min) and fire `onPermissionDenied`. `retryNow` lets a
+ * person's "Try again" re-probe immediately.
  */
-export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: string) => Promise<T | null>, everyMs = 5_000, now: () => number = Date.now, maxEveryMs = DEFERRED_RETRY_MAX_MS): {
+export function upDeferredRetry<T>(
+  inputs: readonly string[],
+  prove: (input: string) => Promise<DeferredProbeOutcome<T>>,
+  everyMs = 5_000,
+  now: () => number = Date.now,
+  maxEveryMs = DEFERRED_RETRY_MAX_MS,
+  options: {
+    permissionEveryMs?: number;
+    initialPermissionBlocked?: readonly string[];
+    onPermissionDenied?: (input: string, detail: string) => void;
+    onRemoved?: (input: string) => void;
+  } = {},
+): {
   has: (input: string) => boolean;
   list: () => string[];
+  isDue: (input: string) => boolean;
+  retryNow: (input: string) => void;
   retry: (input: string) => Promise<T | null>;
   revoke: (input: string) => void;
   keepOnly: (saved: readonly string[]) => boolean;
 } {
+  const permissionEveryMs = options.permissionEveryMs ?? DEFERRED_PERMISSION_RETRY_MS;
+  const initiallyBlocked = new Set(options.initialPermissionBlocked ?? []);
   // Wall time, not the store's clock (a test's may stand still): this is only how often a folder is asked.
-  const nextAt = new Map<string, number>(inputs.map(input => [input, now() + everyMs]));
-  // Each proof is a git process started from this thread, and starting one in a folder the service can't read (macOS
-  // privacy folders: ~/Documents) took up to 1.9 s on 0.9.152, the worker's loop stopped meanwhile. A folder that keeps
-  // not answering is asked half as often each time, at least every `maxEveryMs`.
-  const waits = new Map<string, number>(inputs.map(input => [input, everyMs]));
+  const nextAt = new Map<string, number>(inputs.map(input => [input, now() + (initiallyBlocked.has(input) ? permissionEveryMs : everyMs)]));
+  const waits = new Map<string, number>(inputs.map(input => [input, initiallyBlocked.has(input) ? permissionEveryMs : everyMs]));
   return {
     has: input => nextAt.has(input),
     list: () => [...nextAt.keys()],
+    isDue: input => {
+      const due = nextAt.get(input);
+      return due !== undefined && now() >= due;
+    },
+    retryNow: input => {
+      if (!nextAt.has(input)) return;
+      nextAt.set(input, now());
+    },
     retry: async input => {
       const due = nextAt.get(input);
       if (due === undefined || now() < due) return null;
       const wait = waits.get(input) ?? everyMs;
       nextAt.set(input, now() + wait);
-      const proved = await prove(input);
-      if (proved === null && nextAt.has(input)) {
+      const outcome = await prove(input);
+      if (isTaggedProbeOutcome(outcome)) {
+        if (outcome.kind === "ok") return outcome.value;
+        if (outcome.kind === "permission") {
+          if (nextAt.has(input)) {
+            waits.set(input, permissionEveryMs);
+            nextAt.set(input, now() + permissionEveryMs);
+          }
+          options.onPermissionDenied?.(input, outcome.detail ?? "permission denied");
+          return null;
+        }
+        if (nextAt.has(input)) {
+          const next = Math.min(maxEveryMs, wait * 2);
+          waits.set(input, next);
+          nextAt.set(input, now() + next);
+        }
+        return null;
+      }
+      if (outcome === null && nextAt.has(input)) {
         const next = Math.min(maxEveryMs, wait * 2);
         waits.set(input, next);
         nextAt.set(input, now() + next);
       }
-      return proved;
+      return outcome;
     },
     revoke: input => { nextAt.delete(input); waits.delete(input); },
     keepOnly: saved => {
       const keep = new Set(saved);
       let changed = false;
-      for (const input of [...nextAt.keys()]) if (!keep.has(input)) { nextAt.delete(input); waits.delete(input); changed = true; }
+      for (const input of [...nextAt.keys()]) {
+        if (!keep.has(input)) {
+          nextAt.delete(input);
+          waits.delete(input);
+          options.onRemoved?.(input);
+          changed = true;
+        }
+      }
       return changed;
     },
   };
+}
+
+/**
+ * Prove whether a saved project's folder is a Git checkout, classifying permission / privacy refusals separately from
+ * ordinary unavailability. In production `up` / worker runs use `lookSavedRepo` (folder-look.ts child process, never
+ * setting `cwd` to `input` on the control loop); this helper serves injected test `gitRunner` seams.
+ */
+export async function upProveSavedDetailed(
+  gitRun: (file: string, args: readonly string[], opts?: { cwd?: string }) => Promise<{ code: number | null; stdout: string; stderr?: string }>,
+  input: string,
+  look: FolderLookOptions = {},
+): Promise<SavedRepoProbe> {
+  let top: { code: number | null; stdout: string; stderr?: string };
+  try {
+    top = await gitRun("git", ["rev-parse", "--show-toplevel"], { cwd: resolve(input) });
+  } catch (error) {
+    const detail = describe(error);
+    return isPermissionRefusal(error) ? { kind: "permission", detail } : { kind: "unavailable", detail };
+  }
+  if (top.code !== 0) {
+    const detail = (top.stderr ?? "").trim() || `git exited ${String(top.code)}`;
+    return isPermissionRefusal(detail) ? { kind: "permission", detail } : { kind: "unavailable", detail };
+  }
+  const answered = await lookIdentities([resolve(input), top.stdout.trim()], look);
+  if (!answered.ok) return { kind: "unavailable", detail: answered.why };
+  const line = answered.value.get(resolve(input)) ?? null, root = answered.value.get(top.stdout.trim()) ?? null;
+  return line === null || root === null ? { kind: "unavailable", detail: "unreadable path" } : { kind: "ok", line, root };
 }
 
 /**
@@ -14868,14 +15002,10 @@ export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: str
  * --show-toplevel` (bounded, its own process), then the real paths of the saved line and of the checkout, resolved off
  * the thread under a deadline (folder-look.ts). Null when it isn't one, or didn't answer.
  */
-export async function upProveSaved(gitRun: (file: string, args: readonly string[], opts?: { cwd?: string }) => Promise<{ code: number | null; stdout: string }>,
+export async function upProveSaved(gitRun: (file: string, args: readonly string[], opts?: { cwd?: string }) => Promise<{ code: number | null; stdout: string; stderr?: string }>,
   input: string, look: FolderLookOptions = {}): Promise<{ line: string; root: string } | null> {
-  const top = await gitRun("git", ["rev-parse", "--show-toplevel"], { cwd: resolve(input) });
-  if (top.code !== 0) return null;
-  const answered = await lookIdentities([resolve(input), top.stdout.trim()], look);
-  if (!answered.ok) return null;
-  const line = answered.value.get(resolve(input)) ?? null, root = answered.value.get(top.stdout.trim()) ?? null;
-  return line === null || root === null ? null : { line, root };
+  const probed = await upProveSavedDetailed(gitRun, input, look);
+  return probed.kind === "ok" ? { line: probed.line, root: probed.root } : null;
 }
 
 /** What `up` hands its next worker after the worker reports which saved projects it still holds start authority for:
