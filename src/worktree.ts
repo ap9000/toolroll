@@ -1,47 +1,27 @@
 /**
  * The pool of working copies, and the leases over them.
  *
- * Semantics copied from treehouse rather than reinvented, including the two
- * rules that are easy to get wrong and expensive to get wrong quietly:
- *
- * **Untracked files count as dirty.** A repository whose `.gitignore` hides
- * build output is still a repository with somebody's work in it, and a pool
- * that recycles a directory because `git status` looked clean under the
- * operator's config will delete something they wanted. So the check is run
- * with ignored files excluded but untracked files included, which is the
- * conservative reading of "is anyone using this".
- *
- * **Reconstructed state is leased-until-verified.** A worktree found on disk
- * after a crash describes what a dead process was doing, not what is true now.
- * It comes back into the pool marked unverified, and something has to look at
- * it before it is handed to anybody.
- *
- * Where the pool lives is a decision, not a detail. Worktrees are created
- * outside the repository — never inside it, where they would appear as
- * untracked directories in the operator's own `git status`, and never inside a
- * synced folder like OneDrive or Dropbox, where a sync client racing an agent
- * over `.git` internals corrupts both.
+ * Thin TypeScript bridge over Toolroll's Rust checkout pool (`tui/crates/toolroll-engine/src/worktree_pool.rs`):
+ * - Every lease, release, reservation (`openat`/`renameat`/`O_NOFOLLOW` on pinned dirfds),
+ *   broken-checkout set-aside recovery, orphan survey, adoption, inspection, recreatability proof,
+ *   clean removal, slimming, discard, and leftover patch runs in `toolroll-engine` (via live
+ *   Executor IPC `/v1/worktrees/*` when attached, or async `toolroll-engine worktree <op>`).
  */
 
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { currentBootId } from "./boot-identity.js";
+import { execEngineLivenessSync, execEngineWorktreeAsync } from "./engine-launch.js";
 import { INCIDENT_QUIET_MS, recentGitIncident } from "./git-incident.js";
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync, readdirSync, renameSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { homedir, hostname } from "node:os";
-import { lockCheckout } from "./git-views.js";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { run, type ExecResult, type RunOptions } from "./exec.js";
-import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
-import { execEngineLivenessSync } from "./engine-launch.js";
-import { currentMachineId, isThisMachine, thisMachine } from "./machine-identity.js";
-import type { Run, Store, WorktreeRow } from "./store.js";
-import { HANDOFF_PREFIX, MAILBOX_SUFFIX, looksLikeProtocolFile, readMailbox } from "./evidence.js";
-import { parseHandoff } from "./decision.js";
-import { slimBytes, storageSizes } from "./storage.js";
 import { loopSlicer } from "./loop-yield.js";
-import { markNeverIndex } from "./never-index.js";
-import { endedInterrupted } from "./run-ending.js";
-import { checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
+import { currentMachineId, thisMachine } from "./machine-identity.js";
+import { storageSizes } from "./storage.js";
+import { gitIncidentRecord, type Git } from "./teardown-git.js";
+import { looksLikeProtocolFile } from "./evidence.js";
+import type { ExecResult, RunOptions } from "./exec.js";
+import type { Run, Store, WorktreeRow } from "./store.js";
 
 export type Runner = (
   file: string,
@@ -67,34 +47,33 @@ export type LeaseRequest = {
    * Reclaim this task's OWN leftover: when the checkout was released dirty
    * by a finished attempt of the same task (not a dead runner's, not
    * another task's), keep what it left as a patch under the last run's
-   * evidence and reset the tree for the next attempt. Without this a
-   * failed attempt's half-edit blocks every retry forever.
+   * evidence and reset the tree for the next attempt.
    */
   reclaim?: { evidenceRoot: string };
   /** With `base`: a branch that already exists (its checkout removed by storage retention) is checked out as it
-   * stands, as its kept checkout would have been reused. Without it, `base` always starts a new branch (and an
-   * existing one refuses). */
+   * stands, as its kept checkout would have been reused. */
   reuseBranch?: boolean;
   /**
    * Start from current main (fresh base): a checkout still at its recorded base — no commits of its own — and with no
-   * changes moves, with its branch, to `main` before the attempt. Anything else is never moved; the result says how
-   * far behind main it is. Needs `taskRef`. `recordedBase` null means no attempt on the branch recorded one yet, and
-   * then only a HEAD that main already contains counts as having no commits of its own.
+   * changes moves, with its branch, to `main` before the attempt.
    */
   freshBase?: { main: string; recordedBase: string | null };
+  /**
+   * Safe dirfd-pinned automatic recovery: when an existing released checkout owned by this task
+   * fails inspection/reset (e.g. a nested repository under `evidence/`), verify it holds no
+   * staged-only index changes, detached HEAD, worktree-local refs, or reflog-only commits,
+   * atomically set aside BOTH the working tree and its git admin directory via pinned `renameat`
+   * (never `git worktree prune`), and recreate a clean checkout of the same branch.
+   */
+  recover?: boolean;
 };
 
 /** Where a checkout stands against current main once its lease is granted (fresh base). */
 export type BaseStanding = {
-  /** HEAD as the attempt starts. */
   head: string;
-  /** Current main's commit. */
   main: string;
-  /** Commits on main that HEAD does not have. */
   behind: number;
-  /** Set when this lease moved the checkout to main: where it was, and how far behind that was. */
   moved: { from: string; behind: number } | null;
-  /** Why a checkout behind main stayed where it is. */
   kept: "has commits" | "has changes" | "not on its branch" | null;
 };
 
@@ -106,147 +85,58 @@ export type LeaseResult =
       reclaimed?: string;
       resumedFromRun?: number;
       recoveryKind?: "completed" | "partial";
-      /** With `freshBase`: where the checkout stands against main (null when main could not be read). */
       base?: BaseStanding | null;
+      /** Set when automatic broken-checkout recovery moved the broken copy + admin dir aside. */
+      setAside?: string;
     }
   | { ok: false; reason: LeaseFailure; message: string };
 
-export type LeaseFailure = "held" | "dirty" | "git" | "unverified" | "unknown-runner" | "in-use";
+export type LeaseFailure =
+  | "held"
+  | "dirty"
+  | "git"
+  | "unverified"
+  | "unknown-runner"
+  | "in-use"
+  | "reservation";
 
 /** Why storage retention left a checkout in place. */
 export type KeptWhy = "has changes" | "has commits" | "not on its branch" | "unreadable" | "git refused";
 
-/**
- * The note a lease leaves in the checkout, naming the process holding it.
- *
- * Deliberately inside the worktree rather than beside it: it travels with the
- * directory, and `git status` will show it as untracked, which is honest —
- * something is in there.
- */
+/** The note a lease leaves in the checkout, naming the process holding it. */
 export const MARKER = ".standing-orders-lease";
 
-/**
- * The reflog message of a branch Toolroll created, naming it: its creation entry is the proof, later, that the branch
- * is Toolroll's and how old it is. A branch copied or renamed from it names the old branch, so it proves nothing.
- */
+/** The reflog message of a branch Toolroll created, naming it. */
 export const branchCreatedMessage = (branch: string): string => `Toolroll created branch ${branch}`;
+
 /** Scouts' disposable branches: never landed work. */
 export const SCOUT_PREFIX = "toolroll-scout/";
 
-/** Checkouts this process is leasing or removing right now: a lease and storage retention never overlap on one. */
-const busy = new Map<string, "leasing" | "removing">();
-
-// Outside the checkout so removal cannot erase the reservation before git and the row update finish.
-const reservationPath = (path: string) => `${path}.occupancy`;
-// machineId (v150): this machine's stable id, so a hostname that moved with the network still reads as this machine.
-type Reservation = { pid: number; host: string; bootId: string | null; token: string; machineId?: string | null };
-function reservation(path: string): Reservation | null {
-  try {
-    const note = JSON.parse(readFileSync(reservationPath(path), "utf8")) as Reservation;
-    if (Number.isSafeInteger(note.pid) && note.pid > 0 && typeof note.host === "string" && typeof note.token === "string"
-      && (note.machineId === undefined || note.machineId === null || typeof note.machineId === "string")) return note;
-  } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; }
-  // An unreadable reservation is occupied, never a reason to delete someone's checkout.
-  return { pid: 0, host: "unknown", bootId: null, token: "unknown" };
-}
-function reservationAlive(note: Reservation): boolean {
-  if (note.pid === 0 || !isThisMachine(note)) return true;
-  if (note.bootId !== null && provenDeadByBootChange(note, { host: note.host, bootId: currentBootId() })) return false;
-  try { process.kill(note.pid, 0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
-}
-
-/** How long a reservation waits for another reservation of the same checkout to finish its file step. */
-const RESERVATION_LOCK_MS = 10_000;
-/** How long letting a reservation go waits for that step (longer: a reservation left behind names this live process). */
-const RESERVATION_RELEASE_LOCK_MS = 60_000;
-
-/** Marker creation and recovery are arbitrated by the operating system's own lock for this checkout's reservation
- * (git-views.ts lockCheckout: dropped the moment its process dies), never by a SQLite write transaction: a stalled
- * filesystem then holds this checkout's reservation, never every other process's database writes. Never git, a scan or
- * deletion. Atomic rename publishes a complete owner; a crash cannot leave a half-written reservation. */
-async function reserveCheckout(path: string): Promise<(() => Promise<void>) | null> {
-  const note: Reservation = { pid: process.pid, host: hostname(), bootId: currentBootId(), token: randomBytes(12).toString("hex"), machineId: currentMachineId() };
-  const file = reservationPath(path), temp = `${file}.${note.token}`;
-  const key = `reservation:${path}`;
-  let unlock: () => void;
-  try { unlock = await lockCheckout(realpathSync(homedir()), key, RESERVATION_LOCK_MS); } catch { return null; }
-  let held = false;
-  try {
-    const prior = reservation(path);
-    if (prior !== null && reservationAlive(prior)) return null;
-    try {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(temp, JSON.stringify(note), { flag: "wx", mode: 0o600 });
-      renameSync(temp, file);
-      held = true;
-    } catch { return null; }
-    finally { rmSync(temp, { force: true }); }
-  } finally { unlock(); }
-  if (!held) return null;
-  return async () => {
-    let unlockRelease: () => void;
-    try { unlockRelease = await lockCheckout(realpathSync(homedir()), key, RESERVATION_RELEASE_LOCK_MS); } catch { return; }
-    try { if (reservation(path)?.token === note.token) rmSync(file, { force: true }); } finally { unlockRelease(); }
-  };
-}
-
 /** What a kept checkout drops once its run ends (only where .gitignore hides it): dependencies and build output. */
-export const SLIM_NAMES: readonly string[] = ["node_modules", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", "coverage", "target"];
+export const SLIM_NAMES: readonly string[] = [
+  "node_modules", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", "coverage", "target",
+];
 
 /** Creating a worktree copies a tree; it is local work but not instant. */
 export const WORKTREE_TIMEOUT_MS = 60_000;
-const GIT = "git";
+
 const READ_ONLY = ["--no-optional-locks"] as const;
 
-/**
- * A path for this repository and branch that is stable across runs.
- *
- * Stable so that a second attempt at the same task reuses the checkout it
- * already paid for, and flattened so a branch called `feat/a/b` cannot escape
- * the pool root through its own slashes.
- */
+/** A path for this repository and branch that is stable across runs. */
 export function worktreePath(root: string, repo: string, branch: string): string {
-  // The readable part is for a person reading `ls`; the digest is what makes
-  // it correct. Flattening alone collides in two ways that both end with one
-  // task's work landing in another's checkout: `feat/a` and `feat-a` reduce to
-  // the same name, and `/x/api` and `/y/api` share a basename. The digest is
-  // taken over the full repository path and the exact branch, so neither can.
   const digest = createHash("sha256")
     .update(`${normalisePath(repo)}\u0000${branch}`, "utf8")
     .digest("hex")
     .slice(0, 8);
-
   return join(root, safeSegment(basenameOf(repo)), `${safeSegment(branch)}-${digest}`);
 }
 
 /** The pool root a checkout at `path` of `repo` was made under (worktreePath's layout), or null for one it didn't make. */
 export function poolRootOf(path: string, repo: string): string | null {
   const project = dirname(path);
-  return basename(project) === safeSegment(basenameOf(repo)) && /-[0-9a-f]{8}$/.test(basename(path)) ? dirname(project) : null;
-}
-
-/** Inspect names, not their destinations, before the plane writes into a pool. */
-function safePoolPath(root: string, target: string): boolean {
-  const base = resolve(root);
-  const rel = relative(base, resolve(target));
-  if (rel.startsWith("..") || rel.startsWith(sep)) return false;
-  let path = base;
-  for (const component of ["", ...rel.split(sep)]) {
-    path = join(path, component);
-    try { if (!lstatSync(path).isDirectory()) return false; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false; }
-  }
-  return true;
-}
-
-/** The checkout itself, strictly inside the pool as real paths, reached by real folders only: never a link out of it. */
-function insidePool(root: string, path: string): boolean {
-  if (!safePoolPath(root, path)) return false;
-  try {
-    const real = realpathSync(path), base = realpathSync(root);
-    return real !== base && real.startsWith(base + sep) && lstatSync(path).isDirectory();
-  } catch { return false; }
+  return basename(project) === safeSegment(basenameOf(repo)) && /-[0-9a-f]{8}$/.test(basename(path))
+    ? dirname(project)
+    : null;
 }
 
 function normalisePath(path: string): string {
@@ -258,7 +148,6 @@ function basenameOf(repo: string): string {
   return parts[parts.length - 1] ?? "repo";
 }
 
-/** Anything that is not a plain name becomes one; no separators survive. */
 function safeSegment(text: string): string {
   const cleaned = text.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^[.-]+/, "");
   return cleaned === "" ? "x" : cleaned;
@@ -271,9 +160,6 @@ export function recordWorktreeProcess(store: Store, path: string, runner: string
       (leaseEpoch !== undefined && leased.leaseEpoch !== leaseEpoch)) {
     throw new Error(`${path}: subprocess custody no longer matches its worktree lease`);
   }
-  // The boot the holder was born under rides the note (v53): after a
-  // verified boot change nothing of it survives, and the checkout is free
-  // without a PID probe that a reused pid could answer wrongly.
   const bootId = currentBootId();
   writeFileSync(join(path, MARKER), `${pid} ${runner} group ${bootId ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8");
 }
@@ -298,88 +184,114 @@ export function worktreeProcessOccupancy(path: string): { held: true; by: number
 }
 
 /**
- * A checkout's uncommitted work as one patch — tracked changes against HEAD,
- * then each untracked file against nothing (the lease note aside) — written
- * to `file`. Nothing in the checkout is touched. Every road that is about to
- * reset or clean a tree saves this first.
+ * A checkout's uncommitted work as one patch — routed through Rust `toolroll-engine worktree save-patch`.
  */
-export async function saveWorkPatch(runner: Runner, path: string, file: string, header: string): Promise<{ ok: true; file: string } | { ok: false; message: string }> {
-  const git = teardownGit(runner);
-  const status = await git(path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
-  if (status.code !== 0) return { ok: false, message: `${path} could not be inspected before its work was saved` };
-  const untracked = status.stdout
-    .split("\n")
-    .filter(line => line.startsWith("?? ") && !line.trimEnd().endsWith(MARKER))
-    .map(line => line.slice(3).trim());
-  const tracked = await git(path, [...READ_ONLY, "diff", "--binary", "--ignore-submodules=all", "HEAD"]);
-  if (tracked.code !== 0) return { ok: false, message: `${path}: git diff failed while saving its work (${firstLine(tracked.stderr)})` };
-  const parts = [tracked.stdout];
-  for (const one of untracked) {
-    // --no-index exits 1 when the sides differ; that is the expected answer.
-    const diff = await git(path, [...READ_ONLY, "diff", "--binary", "--no-index", "--ignore-submodules=all", "--", "/dev/null", one]);
-    if (diff.code > 1) return { ok: false, message: `${path}: ${one} could not be captured (${firstLine(diff.stderr)})` };
-    parts.push(diff.stdout);
-  }
+export async function saveWorkPatch(
+  _runner: Runner,
+  path: string,
+  file: string,
+  header: string,
+): Promise<{ ok: true; file: string } | { ok: false; message: string }> {
+  const machine = thisMachine();
   try {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, header + parts.join(""), { mode: 0o600 });
+    const { result } = await execEngineWorktreeAsync<{ ok: true; file: string } | { ok: false; message: string }>(
+      "save-patch",
+      { root: dirname(dirname(path)), path, file, header },
+      { dbPath: null, machineId: machine.id, hosts: machine.hosts },
+    );
+    return result;
   } catch (error) {
-    return { ok: false, message: `${path}: its work could not be written to ${file} (${error instanceof Error ? error.message : String(error)})` };
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
-  return { ok: true, file };
+}
+
+type StatelessMutation =
+  | { op: "saveWorktree"; row: WorktreeRow }
+  | { op: "forgetWorktree"; path: string }
+  | { op: "forgetWorktreeSetup"; path: string }
+  | { op: "recordBranchBaseMove"; taskRef: number; branch: string; from: string; to: string; now: string };
+
+function buildStatelessSnapshot(store: Store, runner?: string, paths: readonly string[] = []): Record<string, unknown> {
+  const runners: string[] = [];
+  if (runner !== undefined && store.getRunner(runner) !== null) runners.push(runner);
+  const worktrees = store.listWorktrees();
+  const runsMap = new Map<number, { id: number; role: string; outcome: string | null; reason: string | null; parentRun: number | null }>();
+  const latestRunByPath: Record<string, number> = {};
+  const latestRecoverableRunByPath: Record<string, number> = {};
+  const collectRun = (id: number | null, depth = 0): void => {
+    if (id === null || depth > 4 || runsMap.has(id)) return;
+    const runRow: Run | null = store.getRun(id);
+    if (runRow === null) return;
+    runsMap.set(runRow.id, {
+      id: runRow.id,
+      role: runRow.role,
+      outcome: runRow.outcome,
+      reason: runRow.reason,
+      parentRun: runRow.parentRun,
+    });
+    if (runRow.parentRun !== null) collectRun(runRow.parentRun, depth + 1);
+  };
+  for (const p of paths) {
+    const last = store.latestRunInWorktree(p);
+    if (last !== null) {
+      latestRunByPath[p] = last;
+      collectRun(last);
+    }
+    const rec = store.latestRecoverableRunInWorktree(p);
+    if (rec !== null) {
+      latestRecoverableRunByPath[p] = rec;
+      collectRun(rec);
+    }
+  }
+  const landingHolds: number[] = [];
+  try {
+    const rows = store.handle.prepare("SELECT key, value FROM housekeeping_cursor WHERE key LIKE 'landing_hold:%'").all() as { key?: unknown; value?: unknown }[];
+    const nowMs = Date.now();
+    for (const row of rows) {
+      const k = String(row.key ?? "");
+      const ref = Number(k.slice("landing_hold:".length));
+      if (!Number.isInteger(ref)) continue;
+      try {
+        const parsed = JSON.parse(String(row.value ?? "{}")) as { expiresMs?: unknown };
+        if (typeof parsed.expiresMs === "number" && parsed.expiresMs > nowMs) landingHolds.push(ref);
+      } catch { /* ignore */ }
+    }
+  } catch { /* table absent on legacy memory fixture */ }
+  return {
+    runners,
+    worktrees,
+    runs: [...runsMap.values()],
+    latestRunByPath,
+    latestRecoverableRunByPath,
+    landingHolds,
+  };
+}
+
+function applyStatelessMutations(store: Store, mutations: readonly Record<string, unknown>[] | undefined): void {
+  if (mutations === undefined || mutations.length === 0) return;
+  store.transact(() => {
+    for (const raw of mutations) {
+      const m = raw as StatelessMutation;
+      if (m.op === "saveWorktree") store.saveWorktree(m.row);
+      else if (m.op === "forgetWorktree") store.forgetWorktree(m.path);
+      else if (m.op === "forgetWorktreeSetup") store.forgetWorktreeSetup(m.path);
+      else if (m.op === "recordBranchBaseMove") store.recordBranchBaseMove(m.taskRef, m.branch, m.from, m.to, new Date(m.now));
+    }
+  });
 }
 
 export class WorktreePool {
-  private readonly runner: Runner;
-  /** The pool's own git in a project's repository and its checkouts (making, moving and reading them): hardened against
-   * a frozen view of the repository's config and info (teardown-git.ts checkoutGit), which agents can write. An injected
-   * runner (tests' stubbed git) is used as given. */
-  private readonly hardened: (repo: string) => Runner;
-
-  /** Carried to the independent storage sweep process. */
   get root(): string { return this.options.root; }
 
   constructor(
     private readonly store: Store,
     private readonly options: PoolOptions,
-  ) {
-    this.runner = options.runner ?? run;
-    // Bound to the project's repository from the pool's own request or record (teardown-git.ts GitBinding).
-    this.hardened = repo => this.runner === run ? checkoutGit(run, "build", { repo }) : this.runner;
-  }
+  ) {}
 
-  /**
-   * Take a working copy for this branch.
-   *
-   * Refused when somebody else holds it — losing is ordinary, and a caller
-   * that is told who holds it can go and do something else rather than poll.
-   */
-  /**
-   * Whether a live process is working in there, independently of what the
-   * database believes.
-   *
-   * treehouse's rule, and it exists because the database is the thing most
-   * likely to be wrong: a row saying "released" written by a process that then
-   * kept running, or a stale row from a crash, are both cases where the
-   * checkout is genuinely occupied and only the machine can say so. So each
-   * lease drops a note naming the process holding it, and `process.kill(pid, 0)`
-   * — which signals nothing and only asks whether the pid exists — is what
-   * answers the question afterwards.
-   *
-   * A pid can be recycled by the operating system, so this can say "in use"
-   * about a stranger. That is the safe direction: refusing a checkout somebody
-   * may be in costs a retry, and taking one they are in costs their work.
-   */
   inUse(path: string): { held: true; by: number } | { held: false } {
     return worktreeProcessOccupancy(path);
   }
 
-  /**
-   * Once a provider exists it, not the supervising console, is the process
-   * whose liveness protects this checkout. Rewriting the occupancy marker at
-   * spawn means a replacement control plane waits for an orphaned provider
-   * to finish instead of starting a second writer in the same worktree.
-   */
   markProviderOccupancy(path: string, runner: string, providerPid: number, leaseEpoch?: string | null): boolean {
     if (!Number.isInteger(providerPid) || providerPid <= 0) return false;
     const leased = this.store.getWorktree(path);
@@ -389,732 +301,207 @@ export class WorktreePool {
     catch { return false; }
   }
 
-  /** Spawn callbacks must fail if custody cannot be recorded. The transport
-   * kills and reaps its child before returning that callback failure. */
   recordProviderOccupancy(path: string, runner: string, providerPid: number, leaseEpoch?: string | null): void {
     if (!this.markProviderOccupancy(path, runner, providerPid, leaseEpoch)) {
       throw new Error(`${path}: the provider's worktree custody could not be recorded`);
     }
   }
 
-  async lease(request: LeaseRequest): Promise<LeaseResult> {
-    const target = worktreePath(this.options.root, request.repo, request.branch);
-    if (!safePoolPath(this.options.root, target)) return { ok: false, reason: "git", message: "The checkout pool contains a symlink or an unreadable folder." };
-    if (busy.has(target)) return { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` };
-    busy.set(target, "leasing");
-    const release = await reserveCheckout(target);
-    if (release === null) { busy.delete(target); return { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` }; }
-    try { return await this.leaseNow(request); } finally { await release(); busy.delete(target); }
+  private async callEngine<T>(
+    op: string,
+    body: Record<string, unknown>,
+    snapshotHint?: { runner?: string; paths?: readonly string[] },
+  ): Promise<T> {
+    const dbPath = this.store.databaseFile();
+    const machine = thisMachine();
+    const payload: Record<string, unknown> = { root: this.options.root, ...body };
+    if (dbPath === null) {
+      payload["snapshot"] = buildStatelessSnapshot(this.store, snapshotHint?.runner, snapshotHint?.paths);
+    }
+    const { result, mutations } = await execEngineWorktreeAsync<T>(op, payload, {
+      dbPath,
+      machineId: machine.id,
+      hosts: machine.hosts,
+    });
+    if (dbPath === null) applyStatelessMutations(this.store, mutations);
+    return result;
   }
 
-  private async leaseNow(request: LeaseRequest): Promise<LeaseResult> {
-    // A worktree leased to a runner nobody registered cannot be heartbeated
-    // and cannot be recovered — it would be a checkout that never comes back.
-    // The database enforces this too; catching it here is what turns a foreign
-    // key error into a sentence somebody can act on.
-    if (this.store.getRunner(request.runner) === null) {
-      return {
-        ok: false,
-        reason: "unknown-runner",
-        message: `no runner \`${request.runner}\` — register it before giving it work`,
-      };
-    }
-
-    const path = worktreePath(this.options.root, request.repo, request.branch);
-    const unsafe = (): LeaseResult => ({ ok: false, reason: "git", message: "The checkout pool contains a symlink or an unreadable folder." });
-    if (!safePoolPath(this.options.root, path)) return unsafe();
-    const existing = this.store.getWorktree(path);
-
-    // The machine outranks the database here. A row can say "released" while a
-    // process that never got to write its own ending is still working in the
-    // directory, and that is exactly when taking it away costs somebody a
-    // night's work.
-    const occupied = this.inUse(path);
-    if (occupied.held) {
-      return {
-        ok: false,
-        reason: "in-use",
-        message: `${path} is being used by process ${occupied.by} — leaving it alone`,
-      };
-    }
-
-    if (existing !== null && existing.releasedAt === null && existing.runner !== request.runner) {
-      return {
-        ok: false,
-        reason: "held",
-        message: `${path} is leased to ${existing.runner ?? "someone"}`,
-      };
-    }
-
-    // Re-inspect every released checkout at the lease boundary. `verified`
-    // says it was clean when released, not that no orphan/provider/person
-    // wrote to it afterwards; trusting that old bit is how a restored safety
-    // patch can be handed out without recovery lineage or silently reset.
-    let reclaimed: string | undefined;
-    let resumedFromRun: number | undefined;
-    let recoveryKind: "completed" | "partial" | undefined;
-    if (existing !== null && existing.releasedAt !== null) {
-      const dirty = await this.isDirty(path);
-      if (dirty === null) {
-        return { ok: false, reason: "git", message: `${path} could not be inspected` };
-      }
-      if (dirty) {
-        // The task's own leftover, from an attempt that finished and said
-        // so: kept as evidence, then cleared, so the retry starts from the
-        // branch and not from a half-edit. Anything else stays for a person.
-        const own = request.reclaim !== undefined && request.taskRef !== undefined && existing.taskRef === request.taskRef;
-        if (!own) {
-          return {
-            ok: false,
-            reason: "dirty",
-            message: `${path} has uncommitted or untracked work from a previous run — look before reusing it`,
-          };
-        }
-        const previousRun = this.store.latestRunInWorktree(path);
-        const recoveryRun = this.store.latestRecoverableRunInWorktree(path);
-        const recovery = recoveryRun === null ? null : this.recoverableDraft(path, recoveryRun, previousRun);
-        const kept = await this.keepLeftover(path, (request.reclaim as { evidenceRoot: string }).evidenceRoot, request.now);
-        if (!kept.ok) return { ok: false, reason: "git", message: kept.message };
-        reclaimed = kept.file;
-        if (recovery !== null) {
-          // The predecessor reached a structurally valid completed handoff
-          // before its runner disappeared. Keep its draft in place under the
-          // fresh lease so the successor reviews and verifies it. build()
-          // quarantines the old nonce-bound handoff before the new provider
-          // starts, so only the source draft crosses attempts — never the old
-          // attempt's authority.
-          resumedFromRun = recovery.runId;
-          recoveryKind = recovery.kind;
-        } else {
-          const reset = await this.resetTree(path);
-          if (!reset.ok) return { ok: false, reason: "git", message: reset.message };
-        }
-      }
-    }
-
-    const created = existing === null;
-    if (created) {
-      // A branch that already exists (its checkout removed by storage retention) is checked out as it stands, just
-      // as its kept checkout would have been reused; `base` only starts a branch that doesn't exist yet.
-      const branchExists = request.base !== undefined && request.reuseBranch === true &&
-        (await this.git(request.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${request.branch}`], READ_ONLY)).code === 0;
-      const fromBase = request.base !== undefined && !branchExists;
-      // Spotlight leaves the checkouts alone: the marker sits in the pool and the project's folder, never inside a
-      // checkout, where a build's `git add -A` would commit it (never-index.ts).
-      if (!safePoolPath(this.options.root, path)) return unsafe();
-      try { mkdirSync(dirname(path), { recursive: true }); } catch { return unsafe(); }
-      markNeverIndex(this.options.root);
-      markNeverIndex(dirname(path));
-      // A new branch is created first, on its own, so its reflog's first entry says Toolroll made it and when.
-      let made: string | null = null;
-      if (fromBase) {
-        const base = await this.git(request.repo, ["rev-parse", "--verify", "--quiet", `${request.base as string}^{commit}`], READ_ONLY);
-        const oid = base.stdout.trim();
-        if (base.code !== 0 || !/^[0-9a-f]{40,64}$/.test(oid)) return { ok: false, reason: "git", message: `git couldn't find ${request.base as string}` };
-        const branch = await this.git(request.repo, ["update-ref", "--create-reflog", "-m", branchCreatedMessage(request.branch), `refs/heads/${request.branch}`, oid, "0".repeat(oid.length)]);
-        if (branch.code !== 0) return { ok: false, reason: "git", message: firstLine(branch.stderr) };
-        made = oid;
-      }
-      if (!safePoolPath(this.options.root, path)) return unsafe();
-      const add = await this.git(request.repo, ["worktree", "add", path, request.branch]);
-      if (add.code !== 0) {
-        if (made !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, made]);
-        return { ok: false, reason: "git", message: firstLine(add.stderr) };
-      }
-    }
-
-    // Fresh base, inside the same reservation as everything above: nothing else leases, prunes or slims this
-    // checkout between the inspection and the move.
-    let base: BaseStanding | null | undefined;
-    if (request.freshBase !== undefined && request.taskRef !== undefined) {
-      const fresh = await this.freshen(request.repo, path, request.branch, request.taskRef, request.freshBase, request.now);
-      if (!fresh.ok) return { ok: false, reason: "git", message: fresh.message };
-      base = fresh.standing;
-    }
-
-    const row: WorktreeRow = {
-      path,
+  async lease(request: LeaseRequest): Promise<LeaseResult> {
+    const target = worktreePath(this.options.root, request.repo, request.branch);
+    const wire = {
       repo: request.repo,
       branch: request.branch,
       runner: request.runner,
-      taskRef: request.taskRef ?? null,
-      createdAt: existing?.createdAt ?? request.now.toISOString(),
-      leasedAt: request.now.toISOString(),
-      releasedAt: null,
-      // Freshly created, or inspected just above — either way, checked.
-      verified: true,
-      // The occupancy epoch (live-peek findings 16/28): fresh randomness,
-      // written by the SAME row write that grants the lease — it can never
-      // repeat and never lag the occupancy it names.
-      leaseEpoch: randomBytes(12).toString("hex"),
+      ...(request.taskRef === undefined ? {} : { taskRef: request.taskRef }),
+      now: request.now.toISOString(),
+      ...(request.base === undefined ? {} : { base: request.base }),
+      ...(request.reclaim === undefined ? {} : { reclaim: request.reclaim }),
+      reuseBranch: request.reuseBranch === true,
+      ...(request.freshBase === undefined ? {} : { freshBase: request.freshBase }),
+      recover: request.recover === true,
+      holderPid: process.pid,
     };
-    // The note goes down before the lease is granted. A checkout we cannot
-    // mark is one whose next holder cannot tell it is occupied — the in-use
-    // check would report it free while a process worked in it — so failing to
-    // write the note fails the lease rather than quietly leaving the gap.
-    if (!this.mark(path, request.runner)) {
-      return {
-        ok: false,
-        reason: "git",
-        message: `${path} could not be marked as in use, so it is not safe to hand out`,
-      };
-    }
-
-    this.store.saveWorktree(row);
-    return {
-      ok: true,
-      worktree: row,
-      created,
-      ...(reclaimed === undefined ? {} : { reclaimed }),
-      ...(resumedFromRun === undefined ? {} : { resumedFromRun }),
-      ...(recoveryKind === undefined ? {} : { recoveryKind }),
-      ...(base === undefined ? {} : { base }),
-    };
-  }
-
-  /**
-   * Move an untouched checkout to current main, or say how far behind it is. Untouched means all three: on its own
-   * branch, HEAD still the recorded base (or, with none recorded, a commit main already has), and nothing changed or
-   * untracked. The move is `git reset --keep`, which refuses rather than overwrite anything; HEAD and the tree are read
-   * again right before and after it, and any surprise fails the lease with the checkout left for a person.
-   */
-  private async freshen(repo: string, path: string, branch: string, taskRef: number, fresh: { main: string; recordedBase: string | null }, now: Date): Promise<{ ok: true; standing: BaseStanding | null } | { ok: false; message: string }> {
-    const read = async (args: readonly string[]) => {
-      const out = await this.hardened(repo)(GIT, [...READ_ONLY, ...args], { cwd: path, timeoutMs: WORKTREE_TIMEOUT_MS });
-      return out.code === 0 ? out.stdout.trim() : null;
-    };
-    const main = await read(["rev-parse", "--verify", "--quiet", `${fresh.main}^{commit}`]);
-    const head = await read(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-    if (main === null || head === null) return { ok: true, standing: null };
-    const count = await read(["rev-list", "--count", `${head}..${main}`]);
-    const behind = count === null ? NaN : Number(count);
-    if (!Number.isSafeInteger(behind)) return { ok: true, standing: null };
-    const stay = (kept: BaseStanding["kept"]): { ok: true; standing: BaseStanding } => ({ ok: true, standing: { head, main, behind, moved: null, kept } });
-    if (behind === 0) return stay(null);
-    if (await read(["symbolic-ref", "-q", "HEAD"]) !== `refs/heads/${branch}`) return stay("not on its branch");
-    if (fresh.recordedBase !== null && fresh.recordedBase !== head) return stay("has commits");
-    const contained = await this.hardened(repo)(GIT, [...READ_ONLY, "merge-base", "--is-ancestor", head, main], { cwd: path, timeoutMs: WORKTREE_TIMEOUT_MS });
-    if (contained.code !== 0) return stay("has commits");
-    if (await this.isDirty(path) !== false) return stay("has changes");
-
-    // Recorded before git moves it: a move that then fails leaves the next attempt's own base as the branch's origin.
-    this.store.recordBranchBaseMove(taskRef, branch, head, main, now);
-    const moved = await this.hardened(repo)(GIT, ["reset", "--keep", main], { cwd: path, timeoutMs: WORKTREE_TIMEOUT_MS });
-    const after = await read(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-    const branchNow = await read(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
-    if (moved.code !== 0 || after !== main || branchNow !== main || await this.isDirty(path) !== false) {
-      return { ok: false, message: `${path} could not be moved to current main (${firstLine(moved.stderr) || "it changed during the move"}) — leaving it for a person` };
-    }
-    return { ok: true, standing: { head: main, main, behind: 0, moved: { from: head, behind }, kept: null } };
-  }
-
-  /**
-   * A crash can strand either a finished handoff or a partial source draft.
-   * The expired lease can no longer authorize a commit, so this never ingests
-   * the old result. It classifies the recovery context for the next freshly
-   * fenced attempt, which must review and prove the inherited work itself.
-   */
-  private recoverableDraft(path: string, runId: number, latestRun: number | null): { runId: number; kind: "completed" | "partial" } | null {
-    const prior = this.store.getRun(runId);
-    if (prior === null) return null;
-    // Once a fresh attempt has explicitly inherited a validated draft, keep
-    // that lineage through an infrastructure/provider failure too. A warm
-    // park resume also uses parentRun, but its parent is `parked`, never the
-    // failed/interrupted source required here.
-    if (prior.parentRun !== null) {
-      const source = this.store.getRun(prior.parentRun);
-      if (source !== null && endedInterrupted(source)) {
-        return { runId: source.id, kind: "partial" };
-      }
-    }
-    // An attempt that stopped before its handoff (run 2085) left work it
-    // never got to hand off: kept in place for the next attempt, never reset
-    // — until a later attempt fails some other way. That failure may have
-    // broken the tree, and the work is already saved (its own patch, and the
-    // leftover patch the caller writes first), so the tree can be reset. A
-    // crash or a sign-in that stopped working says nothing about the tree.
-    // A resumed or repair turn is judged as part of the attempt it belongs to.
-    const attemptOf = (one: Run | null): Run | null =>
-      one !== null && one.role === "repair" && one.parentRun !== null ? this.store.getRun(one.parentRun) ?? one : one;
-    const brokeTree = (one: Run | null): boolean =>
-      one !== null && one.outcome === "failed" && one.reason !== "no-handoff" && one.reason !== "interrupted" && one.reason !== "auth-expired";
-    const attempt = attemptOf(prior)!;
-    const later = latestRun !== null && latestRun > runId ? attemptOf(this.store.getRun(latestRun)) : null;
-    const unhanded = attempt.outcome === "failed" && attempt.reason === "no-handoff"
-      ? attempt
-      : attempt.parentRun === null ? null : this.store.getRun(attempt.parentRun);
-    if (unhanded !== null && unhanded.outcome === "failed" && unhanded.reason === "no-handoff") {
-      return brokeTree(attempt) || brokeTree(later) ? null : { runId: unhanded.id, kind: "partial" };
-    }
-    if (prior.outcome !== null && !endedInterrupted(prior)) return null;
-    let names: string[];
     try {
-      names = readdirSync(path).filter(name => name.startsWith(HANDOFF_PREFIX) && name.endsWith(MAILBOX_SUFFIX));
-    } catch {
-      return { runId, kind: "partial" };
-    }
-    if (names.length !== 1) return { runId, kind: "partial" };
-    const read = readMailbox(join(path, names[0] as string));
-    if (!read.ok) return { runId, kind: "partial" };
-    const parsed = parseHandoff(read.raw.toString("utf8"));
-    return {
-      runId,
-      kind: parsed.ok && parsed.handoff.status === "completed" ? "completed" : "partial",
-    };
-  }
-
-  /**
-   * Preserve a dirty tree's work as one patch — tracked changes against
-   * HEAD, then each untracked file against nothing — under the evidence of
-   * the last run that lived in this checkout (or a leftover folder when no
-   * run is on record). Nothing is deleted here.
-   */
-  private async keepLeftover(path: string, evidenceRoot: string, now: Date): Promise<{ ok: true; file: string } | { ok: false; message: string }> {
-    const lastRun = this.store.latestRunInWorktree(path);
-    const dir = lastRun === null ? join(evidenceRoot, "leftover") : join(evidenceRoot, String(lastRun));
-    const file = join(dir, lastRun === null ? `${now.toISOString().replace(/[:.]/g, "-")}.patch` : "leftover.patch");
-    return saveWorkPatch(this.runner, path, file, `# leftover from ${path}\n# kept ${now.toISOString()} before the tree was reset for the next attempt\n`);
-  }
-
-  /** Back to HEAD, untracked gone, our lease note kept; proven clean after. */
-  private async resetTree(path: string): Promise<{ ok: true } | { ok: false; message: string }> {
-    const checkout = await this.teardown(path, ["checkout", "--", "."]);
-    if (checkout.code !== 0) return { ok: false, message: `${path}: git checkout failed while resetting (${firstLine(checkout.stderr)})` };
-    const clean = await this.teardown(path, ["clean", "-fd", "-e", MARKER]);
-    if (clean.code !== 0) return { ok: false, message: `${path}: git clean failed while resetting (${firstLine(clean.stderr)})` };
-    const dirty = await this.isDirty(path);
-    if (dirty !== false) return { ok: false, message: `${path} is still not clean after the reset — leaving it for a person` };
-    return { ok: true };
-  }
-
-  /** Leave a note naming the process holding this checkout. */
-  private mark(path: string, runner: string, pid = process.pid): boolean {
-    try {
-      writeFileSync(join(path, MARKER), `${pid} ${runner} process ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8");
-      return true;
-    } catch {
-      return false;
+      return await this.callEngine<LeaseResult>("lease", { request: wire }, { runner: request.runner, paths: [target] });
+    } catch (error) {
+      return { ok: false, reason: "git", message: error instanceof Error ? error.message : String(error) };
     }
   }
 
-  /**
-   * Hand a working copy back.
-   *
-   * The tree is inspected first, and dirt is reported rather than cleaned.
-   * `git reset --hard` leaves untracked files behind and destroys work that
-   * might have been repairable, which is why the failure taxonomy this project
-   * borrows says to preserve a failed commit rather than blanket-reset.
-   */
   async release(path: string, now: Date): Promise<LeaseResult> {
-    const existing = this.store.getWorktree(path);
-    if (existing === null) {
-      return { ok: false, reason: "git", message: `${path} is not a worktree we made` };
-    }
-
-    const dirty = await this.isDirty(path);
-    // The note goes before the row is written: a crash between the two should
-    // leave a checkout that looks free rather than one held by a pid that has
-    // gone, which is the direction that needs no human to unstick it.
     try {
-      rmSync(join(path, MARKER), { force: true });
+      return await this.callEngine<LeaseResult>("release", { path, now: now.toISOString() }, { paths: [path] });
+    } catch (error) {
+      return { ok: false, reason: "git", message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async discard(path: string, _now: Date): Promise<{ ok: true } | { ok: false; message: string }> {
+    try {
+      return await this.callEngine<{ ok: true } | { ok: false; message: string }>("discard", { path }, { paths: [path] });
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async discardChanges(path: string): Promise<{ ok: true; row: WorktreeRow } | { ok: false; message: string }> {
+    try {
+      return await this.callEngine<{ ok: true; row: WorktreeRow } | { ok: false; message: string }>(
+        "discard-changes",
+        { path },
+        { paths: [path] },
+      );
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async orphans(repo: string): Promise<{ ok: true; untracked: string[]; missing: string[] } | { ok: false; message: string }> {
+    try {
+      return await this.callEngine<{ ok: true; untracked: string[]; missing: string[] } | { ok: false; message: string }>(
+        "orphans",
+        { repo },
+      );
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async adopt(repo: string, now: Date): Promise<{ ok: true; adopted: string[]; forgotten: string[] } | { ok: false; message: string }> {
+    try {
+      return await this.callEngine<{ ok: true; adopted: string[]; forgotten: string[] } | { ok: false; message: string }>(
+        "adopt",
+        { repo, now: now.toISOString() },
+      );
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async inspect(path: string, git?: Git): Promise<"clean" | KeptWhy> {
+    if (git !== undefined) {
+      if (quietAfterIncident(path)) return "unreadable";
+      const status = await git(path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
+      if (status.code !== 0) return "unreadable";
+      const dirty = status.stdout.split("\n").filter(l => l.trim() !== "")
+        .some(l => !l.trimEnd().endsWith(MARKER) && !(l.startsWith("?? ") && looksLikeProtocolFile(l.slice(3).trim())));
+      if (dirty) return "has changes";
+      const own = await git(path, [...READ_ONLY, "rev-list", "-1", "HEAD", "--not", "--branches", "--tags", "--remotes"]);
+      if (own.code !== 0) return "unreadable";
+      return own.stdout.trim() === "" ? "clean" : "has commits";
+    }
+    try {
+      const res = await this.callEngine<{ result: "clean" | KeptWhy }>("inspect", { path });
+      return res.result;
     } catch {
-      // Nothing to do about it, and the pid check handles a note left behind.
+      return "unreadable";
     }
-
-    const row: WorktreeRow = {
-      ...existing,
-      runner: null,
-      releasedAt: now.toISOString(),
-      // Unknown counts as unverified. Saying "clean" about a tree we could not
-      // read would hand the next runner a surprise.
-      verified: dirty === false,
-      // Occupancy ended: the epoch rotates HERE too, so a peek proved
-      // against the tenancy that just ended can only discard (finding 28).
-      leaseEpoch: randomBytes(12).toString("hex"),
-    };
-    this.store.saveWorktree(row);
-
-    if (dirty === null) {
-      return { ok: false, reason: "git", message: `${path} could not be inspected on release` };
-    }
-    if (dirty) {
-      return {
-        ok: false,
-        reason: "dirty",
-        message: `${path} still has uncommitted or untracked work — it is kept, not cleaned`,
-      };
-    }
-    return { ok: true, worktree: row, created: false };
   }
 
-  /**
-   * Worktrees git knows about that this pool does not, and the reverse.
-   *
-   * The first is somebody else's business and is left alone. The second is
-   * ours: a row for a directory that is no longer there, which happens when a
-   * machine is reimaged or a pool root is deleted between runs.
-   */
-  /**
-   * Remove a released checkout and its branch (v4 review, finding 3): the
-   * read-only roles' workspaces are disposable, so the next attempt starts
-   * from the requested base instead of whatever the last one saw. Refused
-   * while a process holds the directory; a failure leaves the checkout
-   * where `worktrees` can see it rather than pretending it is gone.
-   */
-  async discard(path: string, now: Date): Promise<{ ok: true } | { ok: false; message: string }> {
-    const existing = this.store.getWorktree(path);
-    if (existing === null) return { ok: false, message: `${path} is not a worktree we made` };
-    if (existing.releasedAt === null) return { ok: false, message: `${path} is still leased — release it first` };
-    const occupied = this.inUse(path);
-    if (occupied.held) return { ok: false, message: `${path} is being used by process ${occupied.by} — leaving it alone` };
-    const removed = await this.teardown(existing.repo, ["worktree", "remove", "--force", path]);
-    if (removed.code !== 0) return { ok: false, message: `git worktree remove: ${removed.stderr.trim() || `exit ${removed.code}`}` };
-    // The branch is disposable too; a failure here is bookkeeping, not custody.
-    await this.teardown(existing.repo, ["branch", "-D", existing.branch]);
-    this.store.forgetWorktree(path);
-    void now;
-    return { ok: true };
-  }
-
-  async orphans(
-    repo: string,
-  ): Promise<{ ok: true; untracked: string[]; missing: string[] } | { ok: false; message: string }> {
-    const listed = await this.teardown(repo, ["worktree", "list", "--porcelain"]);
-    // A listing that failed is not a listing that came back empty. Treating
-    // it as empty would report every stored row as missing — and anything
-    // acting on that answer would erase real bookkeeping over a git hiccup.
-    if (listed.code !== 0) {
-      return {
-        ok: false,
-        message: `git could not list ${repo}'s worktrees — ${listed.stderr.trim() || `exit ${listed.code}`}`,
-      };
-    }
-    const onDisk = new Set(
-      listed.stdout
-        .split("\n")
-        .filter(line => line.startsWith("worktree "))
-        .map(line => line.slice("worktree ".length).trim()),
-    );
-
-    const ours = this.store.listWorktrees().filter(row => row.repo === repo);
-    const known = new Set(ours.map(row => row.path));
-
-    return {
-      ok: true,
-      untracked: [...onDisk].filter(path => !known.has(path) && path !== repo),
-      missing: ours.filter(row => !onDisk.has(row.path)).map(row => row.path),
-    };
-  }
-
-  /**
-   * Take responsibility for worktrees that exist but nothing recorded.
-   *
-   * These turn up after a crash between `git worktree add` and the row that
-   * should have followed it, or when a database is replaced while checkouts
-   * survive on disk. Left alone they are invisible: git knows about them,
-   * every pool query does not, and the same branch gets checked out again
-   * beside them.
-   *
-   * Adopted **released and unverified**, never leased. Nobody watched them
-   * being made, so they are a claim about the past — the same rule that
-   * governs a dead runner's worktrees, for the same reason.
-   *
-   * Rows whose directory is gone are dropped: a lease over a path that does
-   * not exist can only refuse work that could otherwise have run.
-   */
-  async adopt(
-    repo: string,
-    now: Date,
-  ): Promise<{ ok: true; adopted: string[]; forgotten: string[] } | { ok: false; message: string }> {
-    const found = await this.orphans(repo);
-    // Fail closed, before anything is written or forgotten: an answer built
-    // on a failed listing would adopt nothing and erase everything.
-    if (!found.ok) return found;
-
-    // Only what lives under this pool's root is ours to adopt. A worktree the
-    // operator made by hand, wherever they made it, is somebody's business —
-    // it is named by `orphans()` and left exactly where it is. Compared as
-    // real paths, because git reports where a directory actually is while the
-    // configured root may reach it through a symlink (macOS's /var, for one).
-    const real = (path: string) => {
-      try {
-        return realpathSync(path);
-      } catch {
-        return path;
-      }
-    };
-    const root = normalisePath(real(this.options.root)) + "/";
-    const adoptable = found.untracked.filter(path => normalisePath(real(path)).startsWith(root));
-    // Nothing to adopt or forget: no write transaction (each pass of every project would otherwise wait at the lock).
-    if (adoptable.length === 0 && found.missing.length === 0) return { ok: true, adopted: [], forgotten: [] };
-
-    // Git's listing is a survey, not permission to overwrite custody. A
-    // builder may create and record a worktree while the listing is in
-    // flight. Recheck under the writer transaction, and never forget an
-    // owned checkout or a directory that appeared after the listing.
-    return this.store.transact(() => {
-      const adopted: string[] = [];
-      const forgotten: string[] = [];
-      for (const path of adoptable) {
-        if (this.store.getWorktree(path) !== null || this.inUse(path).held) continue;
-        this.store.saveWorktree({
-          path,
-          repo,
-          // The branch is not knowable from the listing alone, and inventing one
-          // would be worse than admitting it: whoever verifies this will look.
-          branch: "unknown",
-          runner: null,
-          taskRef: null,
-          createdAt: now.toISOString(),
-          leasedAt: null,
-          releasedAt: now.toISOString(),
-          verified: false,
-        });
-        adopted.push(path);
-      }
-      for (const path of found.missing) {
-        const current = this.store.getWorktree(path);
-        if (current === null || current.repo !== repo || (current.runner !== null && current.releasedAt === null) || existsSync(path)) continue;
-        this.store.forgetWorktree(path);
-        forgotten.push(path);
-      }
-      return { ok: true as const, adopted, forgotten };
-    });
-  }
-
-  /**
-   * Whether a let-go checkout could go without losing anything: clean (build output that .gitignore hides is not
-   * work, and neither are the files Toolroll itself wrote in there), and everything its HEAD reaches on a branch, tag
-   * or remote. Reads only, through `git` when given (teardown's hardened git).
-   */
-  async inspect(path: string, git: Git = this.teardown): Promise<"clean" | KeptWhy> {
-    // A checkout that had a git incident lately is left alone (git-incident.ts): nothing re-runs git there each pass.
-    if (quietAfterIncident(path)) return "unreadable";
-    const dirty = await this.isDirty(path, true, git);
-    if (dirty !== false) return dirty === null ? "unreadable" : "has changes";
-    // Commits only this checkout's HEAD reaches (a detached HEAD moved on) exist nowhere else.
-    const own = await git(path, [...READ_ONLY, "rev-list", "-1", "HEAD", "--not", "--branches", "--tags", "--remotes"]);
-    if (own.code !== 0) return "unreadable";
-    return own.stdout.trim() === "" ? "clean" : "has commits";
-  }
-
-  /**
-   * Whether a checkout a task may still come back to can go, beyond `inspect`: a later lease of its branch must make the
-   * same checkout, and every commit its task recorded must outlive it (git's garbage collection counts a worktree's HEAD
-   * and reflog; once they go only a branch holds a commit). So: the folder is the pool's own, the checkout belongs to its
-   * project by the plane's record (`boundDirs`, not its `.git` file), its HEAD is its recorded branch, every recorded
-   * `heads` commit is on a branch, and no ref lives only in this worktree. Reads only; anything unreadable keeps it.
-   */
   async proveRecreatable(row: WorktreeRow, heads: readonly string[]): Promise<"clean" | KeptWhy> {
-    if (quietAfterIncident(row.path)) return "unreadable";
-    if (row.branch === "unknown" || !insidePool(this.options.root, row.path) || heads.some(one => !/^[0-9a-f]{40,64}$/.test(one))) return "unreadable";
-    const git = teardownGit(this.runner, { repo: row.repo });
-    const head = await git(row.path, [...READ_ONLY, "symbolic-ref", "-q", "HEAD"]);
-    if (head.code === 1) return "not on its branch";
-    if (head.code !== 0) return "unreadable";
-    if (head.stdout.trim() !== `refs/heads/${row.branch}`) return "not on its branch";
-    const branch = await git(row.repo, [...READ_ONLY, "rev-parse", "--verify", "--quiet", `refs/heads/${row.branch}^{commit}`]);
-    if (branch.code !== 0) return "unreadable";
-    if (heads.length > 0) {
-      const unheld = await git(row.repo, [...READ_ONLY, "rev-list", "-1", ...heads, "--not", "--branches"]);
-      if (unheld.code !== 0) return "unreadable";
-      if (unheld.stdout.trim() !== "") return "has commits";
+    try {
+      const res = await this.callEngine<{ result: "clean" | KeptWhy }>("prove-recreatable", { row, heads: [...heads] });
+      return res.result;
+    } catch {
+      return "unreadable";
     }
-    const own = await git(row.path, [...READ_ONLY, "for-each-ref", "--count=1", "refs/worktree", "refs/bisect", "refs/rewritten"]);
-    if (own.code !== 0) return "unreadable";
-    return own.stdout.trim() === "" ? "clean" : "has commits";
   }
 
-  /**
-   * Keep storage in check: remove the working copies nobody needs any more. Of `rows`, a checkout goes when it is
-   * let go, nothing holds it, `wanted` says it may go (asked again right before it goes, so a task coming back or a
-   * lease since keeps it) and `inspect` finds it clean, then clean still right before it goes (git refuses an edit
-   * made after that). Only the working copy goes: its branch, and so every commit,
-   * stays, and a later lease of the same branch makes a new one. At most `max` go per pass. Every git command goes
-   * through `git` when given: landed cleanup passes its hardened teardown git (teardown-git.ts). `proof` is asked last,
-   * inside the reservation, for what `inspect` doesn't cover (idle cleanup: `proveRecreatable`).
-   */
-  async prune(rows: readonly WorktreeRow[], wanted: (row: WorktreeRow, fresh: boolean) => boolean | Promise<boolean>, max = Infinity, git: Git = this.teardown, proof?: (row: WorktreeRow) => Promise<"clean" | KeptWhy>): Promise<{ removed: WorktreeRow[]; kept: { path: string; why: KeptWhy }[] }> {
+  async prune(
+    rows: readonly WorktreeRow[],
+    wanted: (row: WorktreeRow, fresh: boolean) => boolean | Promise<boolean>,
+    max = Infinity,
+    git?: Git,
+    proof?: (row: WorktreeRow) => Promise<"clean" | KeptWhy>,
+  ): Promise<{ removed: WorktreeRow[]; kept: { path: string; why: KeptWhy }[] }> {
     const removed: WorktreeRow[] = [];
     const kept: { path: string; why: KeptWhy }[] = [];
     const idle = (row: WorktreeRow | null, releasedAt: string) =>
       row !== null && row.runner === null && row.releasedAt === releasedAt && !this.inUse(row.path).held;
-    // Hundreds of rows, each judged and some read with git: the loop gets a turn between them (loop-yield.ts).
     const slice = loopSlicer();
     for (const row of rows) {
       if (removed.length >= max) break;
       await slice();
-      if (row.releasedAt === null || row.runner !== null || busy.has(row.path)) continue;
+      if (row.releasedAt === null || row.runner !== null) continue;
       const selected = wanted(row, false);
       if (!(typeof selected === "boolean" ? selected : await selected)) continue;
       if (!existsSync(row.path) || !idle(row, row.releasedAt)) continue;
       const found = await this.inspect(row.path, git);
       if (found !== "clean") { kept.push({ path: row.path, why: found }); continue; }
-      if (busy.has(row.path)) continue;
-      busy.set(row.path, "removing");
-      const release = await reserveCheckout(row.path);
-      if (release === null) { busy.delete(row.path); continue; }
+      let reserved: { ok: true; token: string } | { ok: false };
       try {
-        // A lease, or a task coming back, since the listing wins: look again right before removing.
+        reserved = await this.callEngine<{ ok: true; token: string } | { ok: false }>("reserve", { path: row.path });
+      } catch {
+        continue;
+      }
+      if (!reserved.ok) continue;
+      try {
         const now = this.store.getWorktree(row.path);
         if (!idle(now, row.releasedAt)) continue;
-        // Landed cleanup rechecks Git here; existing synchronous guards keep their synchronous path.
         const allowed = wanted(now as WorktreeRow, true);
         if (!(typeof allowed === "boolean" ? allowed : await allowed)) continue;
         const proven = proof === undefined ? "clean" : await proof(now as WorktreeRow);
         if (proven !== "clean") { kept.push({ path: row.path, why: proven }); continue; }
-        const gone = await this.removeCleanCopy(row, git);
-        if (gone !== "removed") { kept.push({ path: row.path, why: gone }); continue; }
-        removed.push(row);
-      } finally { await release(); busy.delete(row.path); }
+        const gone = await this.callEngine<{ status: "removed" | "kept" | "skipped"; why?: KeptWhy }>(
+          "remove-clean",
+          { row: now, reservationToken: reserved.token },
+          { paths: [row.path] },
+        );
+        if (gone.status === "removed") removed.push(row);
+        else if (gone.status === "kept" && gone.why !== undefined) kept.push({ path: row.path, why: gone.why });
+      } finally {
+        await this.callEngine("unreserve", { path: row.path, token: reserved.token }).catch(() => undefined);
+      }
     }
     return { removed, kept };
   }
 
-  /**
-   * Drop a let-go, idle checkout's dependencies and build output: the folders .gitignore hides that are named like
-   * them (SLIM_NAMES). Its work, tracked or untracked, is untouched. The setup stamp goes first, so the next lease
-   * runs the project's setup again and restores them. `wanted` is asked again right before anything goes; `deps`
-   * false keeps node_modules (no setup would restore it).
-   */
-  async slim(row: WorktreeRow, wanted: (row: WorktreeRow) => boolean, deps = true): Promise<{ ok: true; dropped: string[]; bytes: number } | { ok: false; message: string }> {
-    const idle = (now: WorktreeRow | null) => now !== null && now.runner === null && now.releasedAt !== null && now.releasedAt === row.releasedAt && !this.inUse(row.path).held;
-    if (busy.has(row.path) || !existsSync(row.path) || !idle(this.store.getWorktree(row.path))) return { ok: false, message: `${row.path} is in use` };
-    const listed = await this.teardown(row.path, [...READ_ONLY, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
-    if (listed.code !== 0) return { ok: false, message: `git couldn't list ${row.path}` };
-    const drop = listed.stdout.split("\0").filter(one => one.endsWith("/")).map(one => one.slice(0, -1))
-      .filter(one => { const name = one.split("/").at(-1)!; return SLIM_NAMES.includes(name) && (deps || name !== "node_modules"); });
-    if (drop.length === 0) return { ok: true, dropped: [], bytes: 0 };
-    const targets = drop.map(one => join(row.path, one));
-    // Measure uncached build-output folders asynchronously before holding the checkout so the hold stays short (node_modules counts 0).
-    const bytes = await slimBytes(targets, storageSizes);
-    if (busy.has(row.path)) return { ok: false, message: `${row.path} is in use` };
-    busy.set(row.path, "removing");
-    const release = await reserveCheckout(row.path);
-    if (release === null) { busy.delete(row.path); return { ok: false, message: `${row.path} is in use` }; }
-    const note = join(row.path, MARKER);
-    let held = false;
-    try {
-      const now = this.store.getWorktree(row.path);
-      if (!idle(now) || !wanted(now!)) return { ok: false, message: `${row.path} is in use` };
-      // Held while it slims: another process's lease sees this process in it.
-      try { writeFileSync(note, `${process.pid} storage-retention slimming ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); held = true; } catch { return { ok: false, message: `${row.path} couldn't be held` }; }
-      this.store.forgetWorktreeSetup(row.path);
-      for (const one of targets) await rm(one, { recursive: true, force: true, maxRetries: 3 });
-      storageSizes.forget(targets);
-      return { ok: true, dropped: drop, bytes };
-    } finally {
-      if (held) rmSync(note, { force: true });
-      await release();
-      busy.delete(row.path);
+  async slim(
+    row: WorktreeRow,
+    wanted: (row: WorktreeRow) => boolean,
+    deps = true,
+  ): Promise<{ ok: true; dropped: string[]; bytes: number } | { ok: false; message: string }> {
+    const now = this.store.getWorktree(row.path);
+    if (now === null || now.runner !== null || now.releasedAt === null || now.releasedAt !== row.releasedAt || !wanted(now)) {
+      return { ok: false, message: `${row.path} is in use` };
     }
-  }
-
-  /**
-   * Throw away a let-go checkout kept for its changes, on purpose: the working copy and what is uncommitted in it
-   * go; its branch, and every commit on it, stays. Refused while anything holds it.
-   */
-  async discardChanges(path: string): Promise<{ ok: true; row: WorktreeRow } | { ok: false; message: string }> {
-    const row = this.store.getWorktree(path);
-    if (row === null) return { ok: false, message: `${path} is not a checkout Toolroll made` };
-    if (row.releasedAt === null || row.runner !== null || busy.has(path)) return { ok: false, message: `${path} is in use — it can't be discarded now` };
-    const occupied = this.inUse(path);
-    if (occupied.held) return { ok: false, message: `${path} is being used by process ${occupied.by} — it can't be discarded now` };
-    busy.set(path, "removing");
-    const release = await reserveCheckout(path);
-    if (release === null) { busy.delete(path); return { ok: false, message: `${path} is in use` }; }
     try {
-      const fresh = this.store.getWorktree(path);
-      if (fresh === null || fresh.runner !== null || fresh.releasedAt !== row.releasedAt || this.inUse(path).held) return { ok: false, message: `${path} is in use` };
-      if (!existsSync(path)) {
-        this.store.transact(() => { const still = this.store.getWorktree(path); if (still !== null && still.runner === null && still.releasedAt === row.releasedAt) this.store.forgetWorktree(path); });
-        return { ok: true, row };
+      const res = await this.callEngine<{ ok: true; dropped: string[]; bytes: number } | { ok: false; message: string }>(
+        "slim",
+        { row: now, deps },
+        { paths: [row.path] },
+      );
+      if (res.ok && res.dropped.length > 0) {
+        storageSizes.forget(res.dropped.map(one => join(row.path, one)));
       }
-      return (await this.removeWorkingCopy(row)) ? { ok: true, row } : { ok: false, message: `git would not remove ${path}` };
-    } finally { await release(); busy.delete(path); }
-  }
-
-  /** Throw away one idle checkout's working copy, changes and all (the caller holds it in `busy`), and forget its row.
-   * Only `discardChanges`, where losing them is what a person asked for. */
-  private async removeWorkingCopy(row: WorktreeRow): Promise<boolean> {
-    // Held while it goes: another process's lease sees this process in it (the busy map is this process's only).
-    const note = join(row.path, MARKER);
-    try { writeFileSync(note, `${process.pid} storage-retention removing ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); } catch { return false; }
-    const gone = await this.teardown(row.repo, ["worktree", "remove", "--force", row.path]);
-    if (gone.code !== 0) { rmSync(note, { force: true }); return false; }
-    this.forgetRemoved(row);
-    return true;
-  }
-
-  /**
-   * Remove one idle checkout's working copy only while it is still clean (the caller holds it in `busy`, and its
-   * reservation outside the checkout holds it for other processes): inspected once more right before it goes, then
-   * removed without --force, so git itself refuses an edit made since. Only Toolroll's own files go first, because
-   * git's check would count them.
-   */
-  private async removeCleanCopy(row: WorktreeRow, git: Git): Promise<"removed" | KeptWhy> {
-    const found = await this.inspect(row.path, git);
-    if (found !== "clean") return found;
-    const status = await git(row.path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
-    if (status.code !== 0) return "unreadable";
-    for (const line of status.stdout.split("\n")) {
-      const name = line.startsWith("?? ") ? line.slice(3).trim() : "";
-      if (name === MARKER || (name !== "" && looksLikeProtocolFile(name))) rmSync(join(row.path, name), { recursive: true, force: true });
+      return res;
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
-    const gone = await git(row.repo, ["worktree", "remove", row.path]);
-    if (gone.code !== 0) return (await this.isDirty(row.path, false, git)) === false ? "git refused" : "has changes";
-    this.forgetRemoved(row);
-    return "removed";
-  }
-
-  private forgetRemoved(row: WorktreeRow): void {
-    this.store.transact(() => {
-      const still = this.store.getWorktree(row.path);
-      if (still !== null && still.runner === null && still.releasedAt === row.releasedAt) this.store.forgetWorktree(row.path);
-    });
-  }
-
-  /**
-   * Whether anybody's work is in there. null means we could not tell, which is
-   * neither clean nor dirty and must not be rounded to either.
-   *
-   * `--untracked-files=all` and no `--ignored`: build output that .gitignore
-   * hides is not work, but a file somebody dropped in and never staged is.
-   */
-  private async isDirty(path: string, ignoreOwnFiles = false, git: Git = this.teardown): Promise<boolean | null> {
-    const status = await git(path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
-    if (status.code !== 0) return null;
-
-    // Our own lease note is not the operator's work. Without this the marker
-    // makes every checkout permanently dirty, which would jam the pool shut on
-    // the first lease — untracked files counting as dirty is the right rule,
-    // and this is the one file it must not apply to.
-    // Deciding whether a checkout can go, the files Toolroll wrote at its top (a progress note, a handoff, a
-    // proof list) are not a person's work either; any other untracked or changed file still is.
-    return status.stdout
-      .split("\n")
-      .filter(line => line.trim() !== "")
-      .some(line => !line.trimEnd().endsWith(MARKER) && !(ignoreOwnFiles && line.startsWith("?? ") && looksLikeProtocolFile(line.slice(3).trim())));
-  }
-
-  /** All disposal and inspection paths share the hardened teardown boundary. */
-  private readonly teardown: Git = (cwd, args) => teardownGit(this.runner)(cwd, args);
-
-  private git(
-    cwd: string,
-    args: readonly string[],
-    prefix: readonly string[] = [],
-  ): Promise<ExecResult> {
-    return this.hardened(cwd)(GIT, [...prefix, ...args], { cwd, timeoutMs: WORKTREE_TIMEOUT_MS });
   }
 }
 
-function firstLine(text: string): string {
-  const [line = ""] = text.trim().split("\n");
-  return line;
-}
-
-/** Whether a checkout had a git incident within INCIDENT_QUIET_MS (by its real path, as incidents record it). */
 function quietAfterIncident(path: string): boolean {
   let real: string;
   try { real = realpathSync(path); } catch { return false; }

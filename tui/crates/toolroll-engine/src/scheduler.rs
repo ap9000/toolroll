@@ -76,8 +76,10 @@ struct SchedulerInner {
     project_limits_mtime: Option<std::time::SystemTime>,
     /// (runner, task_ref) -> active reservation while TS worker claims/launches
     pending: HashMap<(String, i64), PendingSlot>,
-    /// task_ref -> active landed-branch deletion refcount
+    /// task_ref -> active landed-branch deletion refcount (executor RPC)
     landing_holds: HashMap<i64, usize>,
+    /// task_ref -> active landed-branch deletion refcount (engine-owned housekeeping; survives executor disconnect)
+    engine_landing_holds: HashMap<i64, usize>,
     /// (runner, task_ref) -> cooldown deadline for task-specific TS refusals (cleared on dirty/gate!)
     cooldowns: HashMap<(String, i64), Instant>,
     /// Round-robin sequence per repo for fair tie-breaking
@@ -120,6 +122,7 @@ impl Scheduler {
                 project_limits_mtime: None,
                 pending: HashMap::new(),
                 landing_holds: HashMap::new(),
+                engine_landing_holds: HashMap::new(),
                 cooldowns: HashMap::new(),
                 repo_last_served: HashMap::new(),
                 serve_seq: 0,
@@ -404,6 +407,57 @@ impl Scheduler {
         }
     }
 
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
+    pub fn home_dir(&self) -> &Path {
+        &self.home_dir
+    }
+
+    pub fn is_landing_held(&self, task_ref: i64) -> bool {
+        self.inner
+            .lock()
+            .map(|g| {
+                g.landing_holds.contains_key(&task_ref)
+                    || g.engine_landing_holds.contains_key(&task_ref)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Atomically acquire engine-owned landing holds ONLY if no `task_ref` currently has an active
+    /// pending dispatch reservation. Used by Rust `landed_cleanup` before deleting a branch.
+    pub fn try_acquire_engine_landing_holds(&self, task_refs: &[i64]) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        g.pending.retain(|_, slot| slot.expires_at > now);
+        for &tr in task_refs {
+            if g.pending.keys().any(|(_, pending_tr)| *pending_tr == tr) {
+                return false;
+            }
+        }
+        for &tr in task_refs {
+            *g.engine_landing_holds.entry(tr).or_insert(0) += 1;
+        }
+        true
+    }
+
+    pub fn release_engine_landing_holds(&self, task_refs: &[i64]) {
+        if let Ok(mut g) = self.inner.lock() {
+            for &tr in task_refs {
+                if let Some(count) = g.engine_landing_holds.get_mut(&tr) {
+                    if *count <= 1 {
+                        g.engine_landing_holds.remove(&tr);
+                    } else {
+                        *count -= 1;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn acquire_landing_holds(&self, task_refs: &[i64]) {
         if let Ok(mut g) = self.inner.lock() {
             for &tr in task_refs {
@@ -559,6 +613,9 @@ impl Scheduler {
                 }
             }
             for &tr in g.landing_holds.keys() {
+                skip.insert(tr);
+            }
+            for &tr in g.engine_landing_holds.keys() {
                 skip.insert(tr);
             }
             for (r, tr) in g.cooldowns.keys() {

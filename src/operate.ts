@@ -2442,6 +2442,7 @@ async function buildCommand(
     runner,
     taskRef: ref.id,
     now,
+    recover: true,
     ...(text(flags, "base") === undefined ? {} : { base: text(flags, "base") as string }),
   });
   if (!leased.ok) return fail(write, json, "build", leased.reason, leased.message, EXIT.refused);
@@ -3313,6 +3314,7 @@ async function tickCommand(
         base: revised?.head ?? planStart!,
         // A plan branch from an earlier plan (its checkout removed by storage retention) is reused, as its kept checkout was.
         reuseBranch: true,
+        recover: true,
         reclaim: { evidenceRoot: context.evidenceRoot },
         // Each plan starts from current main unless it revises earlier work, which keeps that work's head.
         ...freshBaseFor(store, id, planBranch, planStart ?? base),
@@ -3735,6 +3737,7 @@ async function tickCommand(
       ...(exists.code === 0 ? {} : { base: buildBase }),
       reclaim: { evidenceRoot: context.evidenceRoot },
       ...(exists.code === 0 ? freshBaseFor(store, id, branch, buildFreshBase) : {}),
+      recover: true,
     });
     // A revision made at Toolroll's merge of main: recorded (from the merge commit to main's) only once the new branch is
     // proved to stand at exactly that commit, before its attempt opens, so the family's whole change runs from main's

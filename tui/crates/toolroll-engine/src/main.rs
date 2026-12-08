@@ -32,6 +32,10 @@ use toolroll_engine::supervise::{
     handle_supervision_route, DurableLaunchRecord, RunHostSupervisor, SupervisionHandle,
     SupervisorConfig,
 };
+use toolroll_engine::worktree_pool::{
+    dispatch_worktree_op, handle_worktree_route, open_cli_rw_db, SqliteWorktreeStore,
+    StatelessSnapshot, StatelessWorktreeStore,
+};
 use toolroll_engine::{schema_contract, version_line};
 
 fn main() {
@@ -53,6 +57,7 @@ fn main() {
         "backup-copy" => run_backup_copy(&args[1..]),
         "git-check" => run_git_check(&args[1..]),
         "liveness" => run_liveness(&args[1..]),
+        "worktree" => run_worktree(&args[1..]),
         "serve" => {
             if let Err(err) = protect_from_dumps() {
                 eprintln!("toolroll-engine: {err}");
@@ -740,19 +745,146 @@ fn run_liveness(args: &[String]) -> ! {
     }
 }
 
+fn run_worktree(args: &[String]) -> ! {
+    if args.is_empty() {
+        eprintln!(
+            "usage: toolroll-engine worktree <op> (--db <path> | --stateless) (--json <json> | --json-file <path>) [--home <dir>] [--self-pid <pid>] [--machine-id <id>] [--hosts <csv>]"
+        );
+        std::process::exit(2);
+    }
+    let op = args[0].as_str();
+    let (values, bools) = parse_cli_flags(
+        "worktree",
+        &args[1..],
+        &[
+            "--db",
+            "--json",
+            "--json-file",
+            "--home",
+            "--self-pid",
+            "--machine-id",
+            "--hosts",
+        ],
+        &["--stateless"],
+    );
+    let raw_json = if let Some(file) = values.get("--json-file") {
+        match std::fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("toolroll-engine worktree {op}: read --json-file: {e}");
+                std::process::exit(2);
+            }
+        }
+    } else if let Some(raw) = values.get("--json") {
+        (*raw).to_string()
+    } else {
+        eprintln!("toolroll-engine worktree {op}: missing --json or --json-file");
+        std::process::exit(2);
+    };
+    let body: Value = match serde_json::from_str(&raw_json) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("toolroll-engine worktree {op}: invalid JSON: {e}");
+            std::process::exit(2);
+        }
+    };
+    let home = values
+        .get("--home")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let mut machine = machine_context_from_os(Vec::new());
+    if let Some(pid_s) = values.get("--self-pid") {
+        if let Ok(p) = pid_s.parse::<u32>() {
+            machine.current_pid = p;
+        }
+    }
+    if let Some(mid) = values.get("--machine-id") {
+        machine.machine_id = Some((*mid).to_string());
+    }
+    if let Some(hosts) = values.get("--hosts") {
+        for h in hosts.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !machine.hosts.iter().any(|x| x == h) {
+                machine.hosts.push(h.to_string());
+            }
+        }
+    }
+
+    if bools.contains("--stateless") {
+        let snap: StatelessSnapshot = body
+            .get("snapshot")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let store = StatelessWorktreeStore::from_snapshot(snap);
+        match dispatch_worktree_op(op, &body, &home, &machine, &store) {
+            Ok(result) => {
+                let mutations = store.take_mutations();
+                println!("{}", json!({ "result": result, "mutations": mutations }));
+                std::process::exit(0);
+            }
+            Err((_, msg)) => {
+                eprintln!("toolroll-engine worktree {op}: {msg}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let Some(db_path) = values.get("--db") else {
+        eprintln!("toolroll-engine worktree {op}: missing --db or --stateless");
+        std::process::exit(2);
+    };
+    let conn = match open_cli_rw_db(Path::new(db_path)) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("toolroll-engine worktree {op}: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Some(ref mid) = machine.machine_id {
+        for alias in load_machine_aliases_from_conn(&conn, mid) {
+            if !alias.is_empty() && !machine.hosts.contains(&alias) {
+                machine.hosts.push(alias);
+            }
+        }
+    }
+    let store = SqliteWorktreeStore { conn: &conn };
+    match dispatch_worktree_op(op, &body, &home, &machine, &store) {
+        Ok(result) => {
+            println!(
+                "{}",
+                serde_json::to_string(&result).unwrap_or_else(|_| "{}".into())
+            );
+            std::process::exit(0);
+        }
+        Err((_, msg)) => {
+            eprintln!("toolroll-engine worktree {op}: {msg}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn build_role_router(
+    db: Arc<EngineDb>,
     scheduler: Arc<Scheduler>,
     supervisor: SupervisionHandle,
+    machine: MachineContext,
     metrics: Arc<EngineMetrics>,
     exec_events_tx: Option<mpsc::Sender<RoleEvent>>,
 ) -> RoleRouter {
     Arc::new(
         move |role: Role, method: String, path: String, body: Value| {
+            let db_c = db.clone();
             let sched = scheduler.clone();
             let sup = supervisor.clone();
+            let mach = machine.clone();
             let met = metrics.clone();
             let ev_tx = exec_events_tx.clone();
             Box::pin(async move {
+                if path.starts_with("/v1/worktrees/") {
+                    return handle_worktree_route(role, &method, &path, body, db_c, sched, mach)
+                        .await;
+                }
                 match (role, method.as_str(), path.as_str()) {
                     // Executor-only dispatch & landing-hold routes
                     (Role::Executor, "POST", "/v1/dispatch/pop") => {
@@ -1092,7 +1224,7 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
         .await
         .unwrap_or(0);
 
-    let sup_cfg = SupervisorConfig::new(PathBuf::from(&config.state_dir), machine);
+    let sup_cfg = SupervisorConfig::new(PathBuf::from(&config.state_dir), machine.clone());
     let (sup_handle, sup_task) = match RunHostSupervisor::spawn(
         sup_cfg,
         db.clone(),
@@ -1124,8 +1256,10 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
     };
 
     let router = build_role_router(
+        db.clone(),
         scheduler.clone(),
         sup_handle.clone(),
+        machine.clone(),
         metrics.clone(),
         exec_events_tx.clone(),
     );

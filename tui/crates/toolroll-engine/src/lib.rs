@@ -1,5 +1,6 @@
 pub mod db;
 pub mod git_guard;
+pub mod git_view;
 pub mod guard;
 pub mod ipc;
 pub mod liveness;
@@ -8,6 +9,7 @@ pub mod projection;
 pub mod runhost_watch;
 pub mod scheduler;
 pub mod supervise;
+pub mod worktree_pool;
 
 use serde::Deserialize;
 

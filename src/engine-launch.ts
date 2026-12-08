@@ -12,9 +12,9 @@
  *   coexistence preflight refuses unpatched Node SQLite (< 3.51.3 / < 3.50.7).
  */
 import { randomBytes } from "node:crypto";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, lstatSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -329,6 +329,97 @@ export function setActiveEngineClient(client: EngineChannel | null): void {
 /** Return this thread's live `toolroll-engine` channel, or null when running offline / without a daemon. */
 export function activeEngineClient(): EngineChannel | null {
   return currentEngineClient;
+}
+
+/** Run a one-shot `toolroll-engine <subcommand> ...` asynchronously off the Node event loop. */
+export function execEngineCliAsync<T>(args: readonly string[], timeoutMs = 120_000): Promise<T> {
+  let bin: string | null;
+  const override = process.env["TOOLROLL_ENGINE_BIN"];
+  if (typeof override === "string" && override !== "") bin = override;
+  else {
+    if (cachedLivenessBin === undefined) cachedLivenessBin = resolveEngineBinary();
+    bin = cachedLivenessBin;
+  }
+  if (bin === null) return Promise.reject(new Error("toolroll-engine binary not found"));
+  return new Promise<T>((resolveRes, rejectRes) => {
+    execFile(
+      bin,
+      [...args],
+      {
+        cwd: "/",
+        env: withoutLeadTokenEnv(process.env),
+        encoding: "utf8",
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+        maxBuffer: 16 * 1024 * 1024,
+      },
+      (error, stdout, stderr) => {
+        if (error !== null) {
+          const detail = String(stderr ?? "").trim() || error.message;
+          rejectRes(new Error(detail));
+          return;
+        }
+        try {
+          resolveRes(JSON.parse(String(stdout).trim()) as T);
+        } catch (parseErr) {
+          rejectRes(new Error(`toolroll-engine invalid JSON: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`));
+        }
+      },
+    );
+  });
+}
+
+/** Run a `toolroll-engine worktree <op>` operation via live Executor IPC or async CLI (file DB or stateless JSON). */
+export async function execEngineWorktreeAsync<T>(
+  op: string,
+  body: Record<string, unknown>,
+  options: {
+    dbPath: string | null;
+    machineId: string | null;
+    hosts: readonly string[];
+    timeoutMs?: number;
+  },
+): Promise<{ result: T; mutations?: readonly Record<string, unknown>[] }> {
+  const payload = { ...body, holderPid: process.pid };
+  const engine = activeEngineClient();
+  if (engine !== null && options.dbPath !== null) {
+    const res = await engine.request<T>("POST", `/v1/worktrees/${op}`, payload, options.timeoutMs ?? 120_000);
+    if (res.status === 200) return { result: res.body };
+    const msg = typeof (res.body as { error?: unknown } | null)?.error === "string"
+      ? String((res.body as { error: string }).error)
+      : `engine worktree ${op} failed (${res.status})`;
+    throw new Error(msg);
+  }
+  const serialized = JSON.stringify(payload);
+  let jsonFile: string | null = null;
+  const args: string[] = [
+    "worktree",
+    op,
+    ...(options.dbPath !== null ? ["--db", options.dbPath] : ["--stateless"]),
+    "--home", homedir(),
+    "--self-pid", String(process.pid),
+    ...(options.machineId !== null ? ["--machine-id", options.machineId] : []),
+    ...(options.hosts.length > 0 ? ["--hosts", options.hosts.join(",")] : []),
+  ];
+  if (Buffer.byteLength(serialized, "utf8") <= 48_000) {
+    args.push("--json", serialized);
+  } else {
+    jsonFile = join(tmpdir(), `toolroll-wt-${process.pid}-${randomBytes(8).toString("hex")}.json`);
+    writeFileSync(jsonFile, serialized, { mode: 0o600, flag: "wx" });
+    args.push("--json-file", jsonFile);
+  }
+  try {
+    if (options.dbPath === null) {
+      return await execEngineCliAsync<{ result: T; mutations?: readonly Record<string, unknown>[] }>(
+        args,
+        options.timeoutMs ?? 120_000,
+      );
+    }
+    const result = await execEngineCliAsync<T>(args, options.timeoutMs ?? 120_000);
+    return { result };
+  } finally {
+    if (jsonFile !== null) rmSync(jsonFile, { force: true });
+  }
 }
 
 /** Run a one-shot `toolroll-engine liveness <args>` check with minimal env; returns parsed JSON or null. */

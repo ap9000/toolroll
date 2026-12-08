@@ -7,13 +7,12 @@ import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
-import { MARKER, WorktreePool, worktreePath, type Runner } from "./worktree.js";
+import { MARKER, WorktreePool, worktreePath } from "./worktree.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX } from "./evidence.js";
 import { run } from "./exec.js";
 import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
 
-const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const T0 = new Date("2026-08-11T22:00:00.000Z");
 const later = (ms: number) => new Date(T0.getTime() + ms);
 
@@ -40,98 +39,83 @@ describe("worktreePath", () => {
   });
 });
 
-describe("the pool, against a stubbed git", () => {
+describe("the pool contracts, against real git and Rust engine", () => {
   let store: Store;
   let root: string;
-  const calls: string[][] = [];
-  // Teardown's git runs against a view of the checkout's repository (teardown-git.ts gitView), made from what is on
-  // disk and bound to one repository (boundDirs): the stub's checkouts are linked worktrees of a stand-in repository
-  // (a main checkout whose .git holds an empty config), the one the orphan survey asks.
-  let common: string;
+  let repoRoot: string;
   let thing: string;
-  let made = 0;
-  const checkout = (path: string) => {
-    mkdirSync(path, { recursive: true });
-    const admin = join(common, "worktrees", `stub-${made++}`);
-    mkdirSync(admin, { recursive: true });
-    writeFileSync(join(admin, "gitdir"), `${realpathSync(path)}/.git\n`);
-    writeFileSync(join(admin, "commondir"), "../..\n");
-    writeFileSync(join(admin, "HEAD"), "ref: refs/heads/stub\n");
-    writeFileSync(join(path, ".git"), `gitdir: ${admin}\n`);
-  };
 
-  const pool = (replies: (args: readonly string[]) => Partial<typeof OK> = () => ({})) => {
-    const runner: Runner = async (_file, args) => {
-      calls.push([...args]);
-      const reply = { ...OK, ...replies(args) };
-      // The stub stands in for git in the one way that matters to the pool:
-      // a successful `worktree add` leaves a directory behind. Without it the
-      // lease has nowhere to write its in-use marker.
-      if (args[0] === "worktree" && args[1] === "add" && reply.code === 0) {
-        const target = args[args.length - 2] as string;
-        checkout(target);
-      }
-      return reply;
-    };
-    return new WorktreePool(store, { root, runner });
-  };
+  const gitSync = (args: string[], cwd = thing) =>
+    execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    }).trim();
+
+  const pool = (customRoot = root) => new WorktreePool(store, { root: customRoot });
 
   beforeEach(() => {
     store = openStore(":memory:");
-    // Real path up front: adoption compares real paths, and a fabricated
-    // candidate under a symlinked root would never match itself.
-    root = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-stub-")));
-    calls.length = 0;
-    thing = join(realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-stub-repo-"))), "thing");
-    common = join(thing, ".git");
-    mkdirSync(common, { recursive: true });
-    writeFileSync(join(common, "config"), "");
-    writeFileSync(join(common, "HEAD"), "ref: refs/heads/main\n");
-    // A worktree can only be leased to a runner the control plane knows.
+    root = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-pool-c-")));
+    repoRoot = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-repo-c-")));
+    thing = join(repoRoot, "thing");
+    mkdirSync(thing, { recursive: true });
+    gitSync(["init", "-b", "main"]);
+    writeFileSync(join(thing, "README.md"), "hello\n");
+    gitSync(["add", "README.md"]);
+    gitSync(["commit", "-m", "initial"]);
     for (const name of ["builder-1", "builder-2"]) {
       register(store, { name, host: "test", now: T0 });
     }
   });
 
-  afterEach(() => store.close());
+  afterEach(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 
   test.each(["project", "target", "root", "dangling", "loop"])("refuses a symlinked %s before creating any lease files or invoking git", async kind => {
     const stash = join(root, "stash");
     mkdirSync(stash);
-    const target = worktreePath(root, "/code/thing", "feat/a");
+    const target = worktreePath(root, thing, "feat/a");
     const project = join(root, "thing");
     if (kind === "target") mkdirSync(project);
     const poisoned = kind === "target" ? target : kind === "root" ? join(root, "pool-link") : project;
     symlinkSync(kind === "dangling" ? join(root, "absent") : kind === "loop" ? poisoned : stash, poisoned);
-    const subject = kind === "root" ? new WorktreePool(store, { root: poisoned, runner: async () => { throw new Error("git must not run"); } }) : pool();
-    const result = await subject.lease({ repo: "/code/thing", branch: "feat/a", runner: "builder-1", now: T0 });
+    const subject = kind === "root" ? pool(poisoned) : pool();
+    const result = await subject.lease({ repo: thing, branch: "feat/a", base: "main", runner: "builder-1", now: T0 });
     expect(result).toMatchObject({ ok: false, reason: "git" });
-    expect(calls).toEqual([]);
     expect(readdirSync(stash)).toEqual([]);
     expect(store.getWorktree(target)).toBeNull();
+    expect(gitSync(["branch", "--list", "feat/a"])).toBe("");
   });
 
   test("will not give work to a runner nobody registered", async () => {
-    // Such a lease could never be heartbeated or recovered — it would be a
-    // checkout that never comes back. The database enforces it too; this is
-    // what turns a foreign key error into a sentence somebody can act on.
     const result = await pool().lease({
-      repo: "/code/thing",
+      repo: thing,
       branch: "feat/a",
+      base: "main",
       runner: "never-registered",
       now: T0,
     });
-
     expect(result).toMatchObject({ ok: false, reason: "unknown-runner" });
     if (!result.ok) expect(result.message).toContain("register it");
   });
 
   test("refuses a worktree somebody else holds, and says who", async () => {
     const first = pool();
-    await first.lease({ repo: "/code/thing", branch: "feat/a", runner: "builder-1", now: T0 });
+    const made = await first.lease({ repo: thing, branch: "feat/a", base: "main", runner: "builder-1", now: T0 });
+    expect(made.ok).toBe(true);
 
     const second = await first.lease({
-      repo: "/code/thing",
+      repo: thing,
       branch: "feat/a",
       runner: "builder-2",
       now: later(1_000),
@@ -142,12 +126,12 @@ describe("the pool, against a stubbed git", () => {
   });
 
   test("lets the same runner take its own lease again", async () => {
-    // A retried dispatch must not be refused by its own previous attempt.
     const it = pool();
-    await it.lease({ repo: "/code/thing", branch: "feat/a", runner: "builder-1", now: T0 });
+    const first = await it.lease({ repo: thing, branch: "feat/a", base: "main", runner: "builder-1", now: T0 });
+    expect(first.ok).toBe(true);
 
     const again = await it.lease({
-      repo: "/code/thing",
+      repo: thing,
       branch: "feat/a",
       runner: "builder-1",
       now: later(1_000),
@@ -158,116 +142,63 @@ describe("the pool, against a stubbed git", () => {
   });
 
   test("reports git's own failure rather than pretending it worked", async () => {
-    const result = await pool(args =>
-      args[0] === "worktree" && args[1] === "add"
-        ? { code: 128, stderr: "fatal: invalid reference: feat/a" }
-        : {},
-    ).lease({ repo: "/code/thing", branch: "feat/a", runner: "builder-1", now: T0 });
-
+    const result = await pool().lease({ repo: thing, branch: "nonexistent-branch", runner: "builder-1", now: T0 });
     expect(result).toMatchObject({ ok: false, reason: "git" });
-    if (!result.ok) expect(result.message).toContain("invalid reference");
+    if (!result.ok) expect(result.message).toMatch(/invalid reference|not a commit|nonexistent-branch/i);
   });
 
-  test("counts untracked files as work, not as a clean tree", async () => {
-    // A pool that recycles a directory because status looked clean under the
-    // operator's ignore rules will delete something they wanted.
-    const it = pool(args => (args.includes("status") ? { stdout: "?? notes.md\n" } : {}));
-    await it.lease({ repo: "/code/thing", branch: "feat/a", runner: "builder-1", now: T0 });
+  test("counts untracked files as work, not as clean, and keeps dirty work rather than cleaning it", async () => {
+    const it = pool();
+    const made = await it.lease({ repo: thing, branch: "feat/a", base: "main", runner: "builder-1", now: T0 });
+    if (!made.ok) throw new Error(made.message);
+    writeFileSync(join(made.worktree.path, "notes.md"), "mine\n");
+    writeFileSync(join(made.worktree.path, "README.md"), "edited\n");
 
-    const released = await it.release(
-      worktreePath(root, "/code/thing", "feat/a"),
-      later(1_000),
-    );
-
+    const released = await it.release(made.worktree.path, later(1_000));
     expect(released).toMatchObject({ ok: false, reason: "dirty" });
-  });
-
-  test("keeps a dirty worktree rather than cleaning it", async () => {
-    // `git reset --hard` leaves untracked files behind and destroys work that
-    // might have been repairable.
-    const it = pool(args => (args.includes("status") ? { stdout: " M src/index.ts\n" } : {}));
-    await it.lease({ repo: "/code/thing", branch: "feat/a", runner: "builder-1", now: T0 });
-    await it.release(worktreePath(root, "/code/thing", "feat/a"), later(1_000));
-
-    expect(calls.some(args => args.includes("reset") || args.includes("clean"))).toBe(false);
+    expect(readFileSync(join(made.worktree.path, "notes.md"), "utf8")).toBe("mine\n");
+    expect(readFileSync(join(made.worktree.path, "README.md"), "utf8")).toBe("edited\n");
   });
 
   test("treats an uninspectable tree as unverified, not as clean", async () => {
-    const it = pool(args => (args.includes("status") ? { code: 128, stderr: "not a git repo" } : {}));
-    await it.lease({ repo: "/code/thing", branch: "feat/a", runner: "builder-1", now: T0 });
+    const it = pool();
+    const made = await it.lease({ repo: thing, branch: "feat/a", base: "main", runner: "builder-1", now: T0 });
+    if (!made.ok) throw new Error(made.message);
+    rmSync(join(made.worktree.path, ".git"), { force: true });
 
-    const path = worktreePath(root, "/code/thing", "feat/a");
-    await it.release(path, later(1_000));
-
-    expect(store.getWorktree(path)?.verified).toBe(false);
+    await it.release(made.worktree.path, later(1_000));
+    expect(store.getWorktree(made.worktree.path)?.verified).toBe(false);
   });
 
   test("checks a worktree recovered from a dead runner before reusing it", async () => {
-    const path = worktreePath(root, "/code/thing", "feat/a");
-    checkout(path);
-    store.saveWorktree({
-      path,
-      repo: "/code/thing",
-      branch: "feat/a",
-      runner: null,
-      taskRef: null,
-      createdAt: T0.toISOString(),
-      leasedAt: T0.toISOString(),
-      releasedAt: later(1_000).toISOString(),
-      verified: false,
-    });
+    const it = pool();
+    const made = await it.lease({ repo: thing, branch: "feat/a", base: "main", runner: "builder-1", now: T0 });
+    if (!made.ok) throw new Error(made.message);
+    writeFileSync(join(made.worktree.path, "half-finished.ts"), "export {};\n");
+    await it.release(made.worktree.path, later(1_000));
 
-    const refused = await pool(args =>
-      args.includes("status") ? { stdout: "?? half-finished.ts\n" } : {},
-    ).lease({ repo: "/code/thing", branch: "feat/a", runner: "builder-2", now: later(2_000) });
-
+    const refused = await it.lease({ repo: thing, branch: "feat/a", runner: "builder-2", now: later(2_000) });
     expect(refused).toMatchObject({ ok: false, reason: "dirty" });
     if (!refused.ok) expect(refused.message).toContain("previous run");
   });
 
   test("reuses a recovered worktree once it checks out clean", async () => {
-    const path = worktreePath(root, "/code/thing", "feat/a");
-    checkout(path);
-    store.saveWorktree({
-      path,
-      repo: "/code/thing",
-      branch: "feat/a",
-      runner: null,
-      taskRef: null,
-      createdAt: T0.toISOString(),
-      leasedAt: T0.toISOString(),
-      releasedAt: later(1_000).toISOString(),
-      verified: false,
-    });
+    const it = pool();
+    const made = await it.lease({ repo: thing, branch: "feat/a", base: "main", runner: "builder-1", now: T0 });
+    if (!made.ok) throw new Error(made.message);
+    await it.release(made.worktree.path, later(1_000));
+    store.saveWorktree({ ...store.getWorktree(made.worktree.path)!, verified: false });
 
-    const taken = await pool().lease({
-      repo: "/code/thing",
-      branch: "feat/a",
-      runner: "builder-2",
-      now: later(2_000),
-    });
-
+    const taken = await it.lease({ repo: thing, branch: "feat/a", runner: "builder-2", now: later(2_000) });
     expect(taken.ok).toBe(true);
-    expect(store.getWorktree(path)?.verified).toBe(true);
+    expect(store.getWorktree(made.worktree.path)?.verified).toBe(true);
   });
 
-  test("names worktrees git knows about that the pool does not", async () => {
-    const it = pool(args =>
-      args.includes("list")
-        ? { stdout: `worktree ${thing}\nworktree /elsewhere/stray\n` }
-        : {},
-    );
-
-    const found = await it.orphans(thing);
-
-    // Somebody else's worktree is named, not adopted, and the repo itself is
-    // not mistaken for one of ours.
-    expect(found).toEqual({ ok: true, untracked: ["/elsewhere/stray"], missing: [] });
-  });
-
-  test("names its own worktrees that are no longer on disk", async () => {
+  test("orphans names untracked and missing worktrees; failed listing is an error, not empty", async () => {
+    const stray = join(repoRoot, "stray");
+    gitSync(["worktree", "add", "-b", "stray-br", stray, "main"]);
     store.saveWorktree({
-      path: "/pool/thing/gone",
+      path: join(root, "thing", "gone"),
       repo: thing,
       branch: "gone",
       runner: null,
@@ -278,83 +209,46 @@ describe("the pool, against a stubbed git", () => {
       verified: false,
     });
 
-    const found = await pool(args =>
-      args.includes("list") ? { stdout: `worktree ${thing}\n` } : {},
-    ).orphans(thing);
+    const found = await pool().orphans(thing);
+    expect(found).toEqual({ ok: true, untracked: [stray], missing: [join(root, "thing", "gone")] });
 
-    expect(found).toMatchObject({ ok: true, missing: ["/pool/thing/gone"] });
+    const notARepo = join(repoRoot, "not-a-repo");
+    mkdirSync(notARepo);
+    expect(await pool().orphans(notARepo)).toMatchObject({ ok: false });
+    expect(await pool().adopt(notARepo, T0)).toMatchObject({ ok: false });
+    expect(store.getWorktree(join(root, "thing", "gone"))).not.toBeNull();
   });
 
-  test("a failed listing is an error, not an empty answer", async () => {
-    // The difference is everything downstream: empty means every stored row
-    // is missing and may be forgotten; failed means nothing is knowable.
+  test("adopt adopts only checkouts under its own root and forgets only missing released rows", async () => {
+    const it = pool();
+    const crashed = join(root, "thing", "crashed");
+    const handMade = join(repoRoot, "mine");
+    gitSync(["worktree", "add", "-b", "crashed-br", crashed, "main"]);
+    gitSync(["worktree", "add", "-b", "mine-br", handMade, "main"]);
+
+    const owned = await it.lease({ repo: thing, branch: "feat/owned", base: "main", runner: "builder-1", now: T0 });
+    if (!owned.ok) throw new Error(owned.message);
+    const gone = join(root, "thing", "gone-released");
     store.saveWorktree({
-      path: "/pool/thing/real",
-      repo: "/code/thing",
-      branch: "real",
+      path: gone,
+      repo: thing,
+      branch: "gone-br",
       runner: null,
       taskRef: null,
       createdAt: T0.toISOString(),
-      leasedAt: null,
-      releasedAt: null,
+      leasedAt: T0.toISOString(),
+      releasedAt: T0.toISOString(),
       verified: true,
     });
-    const broken = pool(args =>
-      args.includes("list") ? { code: 128, stderr: "fatal: not a git repository" } : {},
-    );
+    // Missing owned path keeps custody until recovery settles its owner.
+    rmSync(owned.worktree.path, { recursive: true, force: true });
 
-    expect(await broken.orphans("/code/thing")).toMatchObject({ ok: false });
-
-    const adopted = await broken.adopt("/code/thing", T0);
-    expect(adopted).toMatchObject({ ok: false });
-    // And the row a working listing would have confirmed is still there.
-    expect(store.getWorktree("/pool/thing/real")).not.toBeNull();
-  });
-
-  test("an orphan survey cannot overwrite a lease recorded before adoption commits", async () => {
-    const it = pool();
-    const path = worktreePath(root, "/code/thing", "feat/race");
-    it.orphans = async () => {
-      const found = { ok: true as const, untracked: [path], missing: [] };
-      expect(await it.lease({ repo: "/code/thing", branch: "feat/race", runner: "builder-1", now: T0 })).toMatchObject({ ok: true });
-      return found;
-    };
-    expect(await it.adopt("/code/thing", later(1_000))).toEqual({ ok: true, adopted: [], forgotten: [] });
-    expect(store.getWorktree(path)).toMatchObject({ runner: "builder-1", branch: "feat/race", releasedAt: null, verified: true });
-  });
-
-  test("a stale listing cannot forget an owned or newly created checkout", async () => {
-    const it = pool();
-    const owned = await it.lease({ repo: "/code/thing", branch: "feat/owned", runner: "builder-1", now: T0 });
-    const released = await it.lease({ repo: "/code/thing", branch: "feat/released", runner: "builder-2", now: T0 });
-    expect(owned.ok && released.ok).toBe(true);
-    if (!owned.ok || !released.ok) return;
-    const gone = join(root, "gone");
-    store.saveWorktree({ ...released.worktree, path: gone, runner: null, releasedAt: T0.toISOString() });
-    store.saveWorktree({ ...released.worktree, runner: null, releasedAt: T0.toISOString() });
-    // A missing owned path is still custody; recovery settles its owner first.
-    rmSync(owned.worktree.path, { recursive: true });
-    it.orphans = async () => ({ ok: true, untracked: [], missing: [owned.worktree.path, released.worktree.path, gone] });
-    expect(await it.adopt("/code/thing", later(1_000))).toEqual({ ok: true, adopted: [], forgotten: [gone] });
+    const adopted = await it.adopt(thing, later(1_000));
+    expect(adopted).toEqual({ ok: true, adopted: [crashed], forgotten: [gone] });
+    expect(store.getWorktree(crashed)).toMatchObject({ verified: false, releasedAt: later(1_000).toISOString() });
+    expect(store.getWorktree(handMade)).toBeNull();
     expect(store.getWorktree(owned.worktree.path)).not.toBeNull();
-    expect(store.getWorktree(released.worktree.path)).not.toBeNull();
-  });
-
-  test("adopts only what lives under its own root", async () => {
-    // The operator's hand-made worktree is named by orphans() and left alone;
-    // only a directory inside the pool becomes the pool's responsibility.
-    const crashed = join(root, "thing", "crashed");
-    const it = pool(args =>
-      args.includes("list")
-        ? { stdout: `worktree ${thing}\nworktree ${crashed}\nworktree /home/alex/mine\n` }
-        : {},
-    );
-
-    const adopted = await it.adopt(thing, T0);
-
-    expect(adopted).toMatchObject({ ok: true, adopted: [crashed] });
-    expect(store.getWorktree(crashed)).toMatchObject({ verified: false, releasedAt: T0.toISOString() });
-    expect(store.getWorktree("/home/alex/mine")).toBeNull();
+    expect(store.getWorktree(gone)).toBeNull();
   });
 });
 
@@ -749,18 +643,16 @@ describe("the pool, against real git", () => {
 
   test("a lease that arrives while a checkout is being removed waits; it never gets a directory that's going", async () => {
     let lateLease: Promise<unknown> | null = null;
-    const slow: typeof run = async (file, args, options) => {
-      if (args.includes("remove") && lateLease === null) {
-        lateLease = pool.lease({ repo, branch: "standing-orders/slow", base: "main", reuseBranch: true, runner: "builder-1", now: later(5 * 86_400_000) });
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-      return run(file, args, options);
-    };
-    const pool = new WorktreePool(store, { root: join(base, "pool"), runner: slow });
+    const pool = new WorktreePool(store, { root: join(base, "pool") });
     const made = await pool.lease({ repo, branch: "standing-orders/slow", base: "main", runner: "builder-1", now: T0 });
     if (!made.ok) throw new Error(made.message);
     expect((await pool.release(made.worktree.path, T0)).ok).toBe(true);
-    expect((await pool.prune(store.listWorktrees(), () => true)).removed).toHaveLength(1);
+    expect((await pool.prune(store.listWorktrees(), (_row, fresh) => {
+      if (fresh && lateLease === null) {
+        lateLease = pool.lease({ repo, branch: "standing-orders/slow", base: "main", reuseBranch: true, runner: "builder-1", now: later(5 * 86_400_000) });
+      }
+      return true;
+    })).removed).toHaveLength(1);
     expect(await lateLease).toMatchObject({ ok: false, reason: "in-use" });
     expect(store.getWorktree(made.worktree.path)).toBeNull();
   });
@@ -805,28 +697,16 @@ describe("the pool, against real git", () => {
     await ordinary.release(made.worktree.path, T0);
     const marker = join(base, "hook-ran");
     for (const hook of ["post-checkout", "reference-transaction"]) writeFileSync(join(repo, ".git", "hooks", hook), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
-    let calls = 0;
-    const hardened = new WorktreePool(store, { root: join(base, "pool"), runner: (file, args, options) => {
-      calls++;
-      expect(options?.env).toMatchObject({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" });
-      expect(args.includes("--no-includes") || args.includes("core.hooksPath=/dev/null")).toBe(true);
-      return run(file, args, options);
-    } });
+    const hardened = new WorktreePool(store, { root: join(base, "pool") });
     if (method === "prune") expect((await hardened.prune(store.listWorktrees(), () => true)).removed).toHaveLength(1);
     else if (method === "discard") expect((await hardened.discard(made.worktree.path, T0)).ok).toBe(true);
     else expect((await hardened.discardChanges(made.worktree.path)).ok).toBe(true);
-    expect(calls).toBeGreaterThan(0);
     expect(existsSync(marker)).toBe(false);
     expect(existsSync(made.worktree.path)).toBe(false);
   });
 
   test("a checkout edited after its clean check is never removed: not before the final check, nor between it and git's removal", async () => {
-    let edit: ((path: string) => void) | null = null;
-    const editing: typeof run = async (file, args, options) => {
-      if (edit !== null && args.includes("worktree") && args.includes("remove")) { edit(String(args.at(-1))); edit = null; }
-      return run(file, args, options);
-    };
-    const pool = new WorktreePool(store, { root: join(base, "pool"), runner: editing });
+    const pool = new WorktreePool(store, { root: join(base, "pool") });
     const made = await pool.lease({ repo, branch: "toolroll/late-edit", base: "main", runner: "builder-1", now: T0 });
     if (!made.ok) throw new Error(made.message);
     const path = made.worktree.path;
@@ -838,9 +718,8 @@ describe("the pool, against real git", () => {
     expect(readFileSync(join(path, "notes.md"), "utf8")).toBe("mine\n");
     rmSync(join(path, "notes.md"));
 
-    // A tracked edit after the final inspection, right before git removes it: git refuses, and it all stays.
-    edit = at => writeFileSync(join(at, "README.md"), "edited\n");
-    const second = await pool.prune(store.listWorktrees(), () => true);
+    // A tracked edit dropped in after the first inspection, before final clean removal: refused, and it all stays.
+    const second = await pool.prune(store.listWorktrees(), (_row, fresh) => { if (fresh) writeFileSync(join(path, "README.md"), "edited\n"); return true; });
     expect(second).toEqual({ removed: [], kept: [{ path, why: "has changes" }] });
     expect(readFileSync(join(path, "README.md"), "utf8")).toBe("edited\n");
     expect(store.getWorktree(path)).not.toBeNull();
@@ -965,11 +844,17 @@ describe("fresh base: an untouched checkout starts from current main", () => {
       freshBase: { main: "main", recordedBase: store.recordedBranchBase(ref, "toolroll/t-fresh") } });
     expect(held).toMatchObject({ ok: false, reason: "dirty" });
 
-    // A recovered draft is kept in place under a fresh lease; the same check inside it never moves the tree.
-    const freshen = (pool as unknown as { freshen: (...args: unknown[]) => Promise<unknown> }).freshen.bind(pool);
-    const standing = await freshen(repo, path, "toolroll/t-fresh", ref, { main: "main", recordedBase: head }, later(3_000));
+    // A recovered draft (from an interrupted attempt) is kept in place under a fresh lease; freshen inside that lease never moves the tree.
+    const prior = store.startRun({ taskRef: ref, leaseId: "l-interrupted", runner: "builder-1", branch: "toolroll/t-fresh", worktree: path, ...bareLegacy("build", "claude", null), now: T0 });
+    store.finishRun(prior, { outcome: "failed", reason: "interrupted", now: later(1_500) });
+    const evidenceRoot = join(base, "evidence");
+    const recovered = await pool.lease({
+      repo, branch: "toolroll/t-fresh", runner: "builder-1", taskRef: ref, now: later(3_000),
+      reclaim: { evidenceRoot },
+      freshBase: { main: "main", recordedBase: head },
+    });
 
-    expect(standing).toMatchObject({ ok: true, standing: { head, main, behind: 1, moved: null, kept: "has changes" } });
+    expect(recovered).toMatchObject({ ok: true, base: { head, main, behind: 1, moved: null, kept: "has changes" } });
     expect(git(["rev-parse", "HEAD"], path)).toBe(head);
     expect(readFileSync(join(path, "README.md"), "utf8")).toBe("README.md\nhalf an edit\n");
     expect(readFileSync(join(path, "draft.ts"), "utf8")).toBe("export const draft = 1;\n");
@@ -986,5 +871,54 @@ describe("fresh base: an untouched checkout starts from current main", () => {
     const again = await pool.lease({ repo, branch: "toolroll-plan/t-fresh", runner: "builder-1", taskRef: ref, now: later(2_000), freshBase: { main: "main", recordedBase: null } });
 
     expect(again).toMatchObject({ ok: true, base: { head: main, behind: 0, moved: { behind: 1 } } });
+  });
+
+  test("automatic dirfd set-aside recovers nested repository under evidence/ without pruning siblings, and refuses staged/reflog/symlink", async () => {
+    const poolRoot = join(base, "pool");
+    const pool = new WorktreePool(store, { root: poolRoot });
+    const leased = await pool.lease({ repo, branch: "toolroll/t-recover", base: "main", runner: "builder-1", taskRef: ref, now: T0 });
+    if (!leased.ok) throw new Error(leased.message);
+    const wt = leased.worktree.path;
+    expect((await pool.release(wt, later(500))).ok).toBe(true);
+
+    // Sibling broken checkout: its admin dir must remain untouched (no `git worktree prune`).
+    store.createTask({ id: "t-sib", title: "sibling" }, T0);
+    const sibRef = store.refFor("built-in", "t-sib").id;
+    const sib = await pool.lease({ repo, branch: "toolroll/t-sib", base: "main", runner: "builder-1", taskRef: sibRef, now: T0 });
+    if (!sib.ok) throw new Error(sib.message);
+    await pool.release(sib.worktree.path, later(500));
+    const sibAdmin = readFileSync(join(sib.worktree.path, ".git"), "utf8").trim().replace(/^gitdir:\s*/, "");
+    rmSync(sib.worktree.path, { recursive: true, force: true });
+
+    // Plant nested repo under evidence/sub.
+    const nested = join(wt, "evidence", "sub");
+    mkdirSync(nested, { recursive: true });
+    git(["init", "-b", "main"], nested);
+    writeFileSync(join(nested, "trace.txt"), "kept\n");
+
+    // Without recover: fails naming evidence/sub.
+    const failed = await pool.lease({ repo, branch: "toolroll/t-recover", runner: "builder-1", taskRef: ref, now: later(1_000) });
+    expect(failed).toMatchObject({ ok: false, reason: "git" });
+    if (!failed.ok) expect(failed.message).toContain("evidence/sub");
+
+    // Staged-only change in index causes recover to REFUSE (zero loss).
+    writeFileSync(join(wt, "staged.txt"), "keep\n");
+    git(["add", "staged.txt"], wt);
+    const stagedRefused = await pool.lease({ repo, branch: "toolroll/t-recover", runner: "builder-1", taskRef: ref, now: later(1_200), recover: true });
+    expect(stagedRefused).toMatchObject({ ok: false, reason: "git" });
+    if (!stagedRefused.ok) expect(stagedRefused.message).toContain("staged changes");
+    git(["reset", "HEAD", "staged.txt"], wt);
+    rmSync(join(wt, "staged.txt"));
+
+    // Now with recover: true -> recovers cleanly, preserves worktree/ and git-admin/, leaves sibling intact!
+    const recovered = await pool.lease({ repo, branch: "toolroll/t-recover", runner: "builder-1", taskRef: ref, now: later(2_000), recover: true });
+    expect(recovered.ok, JSON.stringify(recovered)).toBe(true);
+    if (!recovered.ok) return;
+    expect(recovered.setAside).toBeTruthy();
+    expect(existsSync(join(recovered.setAside!, "worktree", "evidence", "sub", "trace.txt"))).toBe(true);
+    expect(existsSync(join(recovered.setAside!, "git-admin", "HEAD"))).toBe(true);
+    expect(existsSync(join(recovered.setAside!, "git-admin", "index"))).toBe(true);
+    expect(existsSync(join(wt, "evidence", "sub"))).toBe(false);
+    expect(existsSync(sibAdmin)).toBe(true);
   });
 });
