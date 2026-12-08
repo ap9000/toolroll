@@ -1,49 +1,51 @@
-//! Engine-side detached run-host supervision loop (`kqueue`/`inotify` + native `libproc`/`/proc`).
+//! Engine-side detached run-host supervision actor (`kqueue`/`inotify` hints + native `libproc`/`/proc`).
 //!
-//! Replaces TS 80 ms `/bin/ps` + double-`fsyncSync` polling (`src/run-host.ts` `tailRunHost`,
-//! `inspectRunHost`, `listRunHostRecords`) with an event-driven actor inside `toolroll-engine`:
-//! - Watches `<stateDir>/run-hosts/` (and `<stateDir>/runner-processes/`) via `RunHostWatcher`.
-//! - Attaches per-run watches to `<hostDir>/` and `<hostDir>/events.jsonl` plus kernel PID exit
-//!   watches (`EVFILT_PROC | NOTE_EXIT` on macOS).
-//! - Drains `events.jsonl` idempotently by `seq`, detects `exit.json` atomically, verifies host
-//!   crashes with exact start-time identity + race-closing `exit.json` re-check, and delivers
-//!   atomic `stop.json` requests.
-//! - Persists every state change into the v205 `engine_event` table (when DB-backed), broadcasts
-//!   live `ipc::RoleEvent` pushes, and records `run_host_event_lag_ms` in `EngineMetrics`.
-//! - Exposes `handle_supervision_route` matching `ipc::RoleRouter` for clean post-Slice-1 wiring.
+//! Invariants:
+//! - Watch notifications coalesce into `WatchDirty` hints; a periodic backstop reconciles the root
+//!   and re-arms stale/missing watches.
+//! - One pointer scan (`scan_run_host_ids`) and one host classification path (`reconcile_run`).
+//! - Event application (`engine_event`) and cursor (`housekeeping_cursor`, keyed by launch identity
+//!   and host seq) commit atomically in one `BEGIN IMMEDIATE` transaction; a DB error never advances
+//!   the cursor or publishes terminal state; terminal closeout recovers gaps from offset 0.
+//! - Proof routes accept IDs only (`deny_unknown_fields`), read facts + verification keys strictly
+//!   from engine-owned DB/state, and revalidate under a `BEGIN IMMEDIATE` claim/takeover boundary.
+//! - Console reads return status summaries only (never raw stdout/stderr).
 
 use crate::db::{EngineDb, WritePriority};
 use crate::ipc::{Role, RoleEvent};
 use crate::liveness::{
-    now_iso_utc, process_gone, prove_run_absent, verify_process_liveness, AbsenceProof, GoneReason,
-    HostAbsenceState, MachineContext, ProcessLiveness, ProcessProbe, RunAbsenceInput,
+    check_worktree_occupancy, now_iso_utc, parse_iso_timestamp_ms, prove_run_absent,
+    AbsenceBlocker, AbsenceEvidence, AbsenceProof, DurableLaunchPhase, HostAbsenceState,
+    MachineContext, ProcessProbe, RunAbsenceInput, RunAbsenceMode, RunProcessWitness,
+    WorktreeAbsenceInput, WorktreeOccupancy,
 };
 use crate::metrics::EngineMetrics;
 use crate::runhost_watch::{
-    inspect_run_host, list_run_host_records, parse_run_pointer_filename, read_run_host_events,
-    read_run_host_exit, read_run_host_spec, read_runner_process_record,
-    recorded_holder_proved_gone, run_host_events_path, run_host_pointer_path, run_hosts_root,
-    runner_process_file, verify_private_dir, write_run_host_stop, HolderGoneProof,
-    InspectedRunHost, ParseSpecResult, RunHostExitRecord, RunHostRecord, RunHostWatcher,
-    RunnerHolder, StopMode, StorageError, WatchEvent, WatchEventKind, WatchHandle, WatchTargetKind,
-    RUNNER_PROCESS_DIR,
+    inspect_run_host, inspect_run_host_in, recorded_holder_proved_gone, scan_run_host_ids,
+    sha256_hex, write_run_host_stop_verified, HolderGoneProof, InspectedRunHost, LaunchBinding,
+    PrivateDir, RunHostEventLine, RunHostExitRecord, RunHostRecord, RunHostWatcher, RunnerHolder,
+    StopMode, StorageError, WatchDirty, WatchHandle, WatchReceiver, WatchTarget,
+    RUNNER_PROCESS_DIR, RUN_HOSTS_DIR,
 };
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 pub const DEFAULT_SAFETY_LIVENESS_INTERVAL: Duration = Duration::from_secs(2);
+pub const DEFAULT_ABSENCE_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
     pub state_dir: PathBuf,
     pub machine: MachineContext,
-    /// Low-frequency safety backstop for native process liveness checks (NOT 80 ms polling!).
     pub safety_liveness_interval: Duration,
+    pub absence_grace: Duration,
 }
 
 impl SupervisorConfig {
@@ -52,6 +54,7 @@ impl SupervisorConfig {
             state_dir,
             machine,
             safety_liveness_interval: DEFAULT_SAFETY_LIVENESS_INTERVAL,
+            absence_grace: DEFAULT_ABSENCE_GRACE,
         }
     }
 }
@@ -63,17 +66,49 @@ pub enum SupervisedStatus {
     Exited,
     Crashed,
     UnsupportedVersion,
-    UntrustedStorage,
+    StorageError,
     HandedOff,
 }
 
 impl SupervisedStatus {
     pub fn is_terminal(self) -> bool {
-        !matches!(self, SupervisedStatus::Alive)
+        !matches!(
+            self,
+            SupervisedStatus::Alive | SupervisedStatus::StorageError
+        )
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Safe status-only exit summary (never includes stdout/stderr).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExitSummary {
+    pub code: i32,
+    pub timed_out: bool,
+    pub not_found: bool,
+    pub stopped: bool,
+    pub stopped_by_plane: bool,
+    pub last_seq: u64,
+    pub finished_at: String,
+    pub has_error: bool,
+}
+
+impl From<&RunHostExitRecord> for ExitSummary {
+    fn from(e: &RunHostExitRecord) -> Self {
+        Self {
+            code: e.code,
+            timed_out: e.timed_out,
+            not_found: e.not_found,
+            stopped: e.stopped,
+            stopped_by_plane: e.stopped_by_plane,
+            last_seq: e.last_seq,
+            finished_at: e.finished_at.clone(),
+            has_error: e.error.is_some(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackedRunSummary {
     pub run_id: i64,
@@ -82,33 +117,136 @@ pub struct TrackedRunSummary {
     pub role: String,
     pub provider: String,
     pub pid: u32,
-    pub started: String,
-    pub runtime_dist: String,
-    pub host_dir: String,
     pub last_seq: u64,
     pub status: SupervisedStatus,
     pub stop_requested: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit: Option<ExitSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
-/// Structured engine event produced whenever a run-host or runner-process record changes state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Engine-owned durable launch state in `housekeeping_cursor` (`run_launch:<run_id>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DurableLaunchRecord {
+    pub phase: DurableLaunchPhase,
+    #[serde(default)]
+    pub host_dir_name: Option<String>,
+    #[serde(default)]
+    pub spec_digest: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub started: Option<String>,
+}
+
+impl DurableLaunchRecord {
+    pub fn to_binding(&self) -> Option<LaunchBinding> {
+        (self.host_dir_name.is_some()
+            || self.spec_digest.is_some()
+            || self.pid.is_some()
+            || self.started.is_some())
+        .then(|| LaunchBinding {
+            host_dir_name: self.host_dir_name.clone(),
+            spec_digest: self.spec_digest.clone(),
+            pid: self.pid,
+            started: self.started.clone(),
+        })
+    }
+}
+
+fn read_cursor_json<T: for<'de> Deserialize<'de>>(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<T>, String> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM housekeeping_cursor WHERE key = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("read {key}: {e}"))?;
+    raw.map(|s| serde_json::from_str(&s).map_err(|e| format!("parse {key}: {e}")))
+        .transpose()
+}
+
+fn upsert_cursor_json<T: Serialize>(
+    txn: &Transaction<'_>,
+    key: &str,
+    val: &T,
+    now: &str,
+) -> Result<(), String> {
+    let s = serde_json::to_string(val).map_err(|e| format!("serialize {key}: {e}"))?;
+    txn.execute(
+        "INSERT INTO housekeeping_cursor (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        rusqlite::params![key, s, now],
+    )
+    .map_err(|e| format!("upsert {key}: {e}"))?;
+    Ok(())
+}
+
+pub fn record_durable_launch(
+    txn: &Transaction<'_>,
+    run_id: i64,
+    rec: &DurableLaunchRecord,
+) -> Result<(), String> {
+    upsert_cursor_json(txn, &format!("run_launch:{run_id}"), rec, &now_iso_utc())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedCursor {
+    run_id: i64,
+    pid: u32,
+    started: String,
+    spec_digest: String,
+    host_seq: u64,
+    engine_event_seq: Option<i64>,
+    terminal: bool,
+}
+
+pub fn launch_cursor_key(r: &RunHostRecord) -> String {
+    let h =
+        sha256_hex(format!("{}:{}:{}:{}", r.run_id, r.pid, r.started, r.spec_digest).as_bytes());
+    format!("run_host_cursor:{}:{}", r.run_id, &h[..24])
+}
+
+fn insert_engine_event_tx(
+    txn: &Transaction<'_>,
+    kind: &str,
+    task_ref: Option<i64>,
+    run_id: Option<i64>,
+    payload: &Value,
+    created_at: &str,
+) -> Result<i64, String> {
+    let s = serde_json::to_string(payload).map_err(|e| format!("serialize payload: {e}"))?;
+    txn.execute(
+        "INSERT INTO engine_event (kind, repo, task_ref, run_id, payload_json, created_at)
+         VALUES (?1, NULL, ?2, ?3, ?4, ?5)",
+        rusqlite::params![kind, task_ref, run_id, s, created_at],
+    )
+    .map_err(|e| format!("insert engine_event: {e}"))?;
+    Ok(txn.last_insert_rowid())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupervisionEvent {
-    pub seq: Option<i64>,
+    pub seq: i64,
     pub kind: String,
-    pub repo: Option<String>,
-    pub task_ref: Option<i64>,
     pub run_id: Option<i64>,
     pub payload: Value,
-    pub created_at: String,
 }
 
 impl SupervisionEvent {
-    /// Convert into an `ipc::RoleEvent` ready to push over an inherited `socketpair` FD.
     pub fn to_role_event(&self) -> RoleEvent {
         let mut payload = self.payload.clone();
-        if let (Some(seq), Some(obj)) = (self.seq, payload.as_object_mut()) {
-            obj.entry("engineEventSeq").or_insert_with(|| json!(seq));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.entry("engineEventSeq")
+                .or_insert_with(|| json!(self.seq));
         }
         RoleEvent {
             event: self.kind.clone(),
@@ -117,107 +255,289 @@ impl SupervisionEvent {
     }
 }
 
+struct SharedCtx {
+    config: SupervisorConfig,
+    db: Arc<EngineDb>,
+    metrics: Arc<EngineMetrics>,
+    probe: Arc<dyn ProcessProbe>,
+    event_tx: broadcast::Sender<SupervisionEvent>,
+    summaries: Mutex<HashMap<i64, TrackedRunSummary>>,
+    stop_requested: Mutex<HashSet<i64>>,
+}
+
+impl SharedCtx {
+    fn list_runs(&self) -> Vec<TrackedRunSummary> {
+        let mut out: Vec<_> = self
+            .summaries
+            .lock()
+            .map(|g| g.values().cloned().collect())
+            .unwrap_or_default();
+        out.sort_by_key(|r| r.run_id);
+        out
+    }
+
+    fn sync_summary(&self, s: &mut TrackedRunSummary) {
+        if self
+            .stop_requested
+            .lock()
+            .is_ok_and(|m| m.contains(&s.run_id))
+        {
+            s.stop_requested = true;
+        }
+        if let Ok(mut g) = self.summaries.lock() {
+            g.insert(s.run_id, s.clone());
+        }
+    }
+
+    async fn load_cursor<T: for<'de> Deserialize<'de> + Send + 'static>(
+        &self,
+        key: String,
+    ) -> Result<Option<T>, String> {
+        self.db
+            .read(Duration::from_secs(2), false, move |conn| {
+                read_cursor_json(conn, &key)
+            })
+            .await
+    }
+
+    async fn load_launch_binding(&self, run_id: i64) -> Option<LaunchBinding> {
+        self.load_cursor::<DurableLaunchRecord>(format!("run_launch:{run_id}"))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|l| l.to_binding())
+    }
+
+    async fn emit_event(
+        &self,
+        kind: &str,
+        task_ref: Option<i64>,
+        run_id: Option<i64>,
+        payload: Value,
+    ) -> Result<(), String> {
+        let (k, p, now) = (kind.to_string(), payload.clone(), now_iso_utc());
+        let seq = self
+            .db
+            .write_immediate(WritePriority::P1, move |txn| {
+                insert_engine_event_tx(txn, &k, task_ref, run_id, &p, &now)
+            })
+            .await?;
+        let _ = self.event_tx.send(SupervisionEvent {
+            seq,
+            kind: kind.to_string(),
+            run_id,
+            payload,
+        });
+        Ok(())
+    }
+}
+
+struct WatchedPath {
+    handle: WatchHandle,
+    dev_ino: (u64, u64),
+}
+
+fn path_dev_ino(path: &Path) -> Option<(u64, u64)> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    (!m.file_type().is_symlink()).then(|| (m.dev(), m.ino()))
+}
+
+fn ensure_watch(
+    watcher: &RunHostWatcher,
+    slot: &mut Option<WatchedPath>,
+    path: Option<&Path>,
+    target: WatchTarget,
+    force: bool,
+) {
+    let Some((p, id)) = path.and_then(|p| Some((p, path_dev_ino(p)?))) else {
+        if let Some(old) = slot.take() {
+            watcher.unwatch(old.handle);
+        }
+        return;
+    };
+    if !force && slot.as_ref().is_some_and(|w| w.dev_ino == id) {
+        return;
+    }
+    if let Some(old) = slot.take() {
+        watcher.unwatch(old.handle);
+    }
+    if let Ok(handle) = watcher.watch_path(p.to_path_buf(), target) {
+        *slot = Some(WatchedPath {
+            handle,
+            dev_ino: id,
+        });
+    }
+}
+
 struct TrackedRun {
     record: RunHostRecord,
-    host_dir: PathBuf,
-    events_path: PathBuf,
-    last_seq: u64,
+    host_dir_name: String,
+    launch_key: String,
     byte_offset: u64,
-    status: SupervisedStatus,
-    stop_requested: bool,
-    dir_watch: Option<WatchHandle>,
-    events_watch: Option<WatchHandle>,
+    summary: TrackedRunSummary,
+    dir_watch: Option<WatchedPath>,
+    events_watch: Option<WatchedPath>,
     pid_watched: bool,
 }
 
 impl TrackedRun {
-    fn summary(&self) -> TrackedRunSummary {
-        TrackedRunSummary {
-            run_id: self.record.run_id,
-            task_ref: self.record.task_ref,
-            task_id: self.record.task_id.clone(),
-            role: self.record.role.clone(),
-            provider: self.record.provider.clone(),
-            pid: self.record.pid,
-            started: self.record.started.clone(),
-            runtime_dist: self.record.runtime_dist.clone(),
-            host_dir: self.record.host_dir.clone(),
-            last_seq: self.last_seq,
-            status: self.status,
-            stop_requested: self.stop_requested,
+    fn new(
+        record: RunHostRecord,
+        host_dir_name: String,
+        launch_key: String,
+        last_seq: u64,
+    ) -> Self {
+        let summary = TrackedRunSummary {
+            run_id: record.run_id,
+            task_ref: record.task_ref,
+            task_id: record.task_id.clone(),
+            role: record.role.clone(),
+            provider: record.provider.clone(),
+            pid: record.pid,
+            last_seq,
+            status: SupervisedStatus::Alive,
+            stop_requested: false,
+            exit: None,
+            detail: None,
+        };
+        Self {
+            record,
+            host_dir_name,
+            launch_key,
+            byte_offset: 0,
+            summary,
+            dir_watch: None,
+            events_watch: None,
+            pid_watched: false,
         }
+    }
+
+    fn ensure_watches(&mut self, watcher: &RunHostWatcher, root: &Path, force: bool) {
+        let hp = root.join(&self.host_dir_name);
+        ensure_watch(
+            watcher,
+            &mut self.dir_watch,
+            Some(&hp),
+            WatchTarget::RunHosts,
+            force,
+        );
+        ensure_watch(
+            watcher,
+            &mut self.events_watch,
+            Some(&hp.join("events.jsonl")),
+            WatchTarget::RunHosts,
+            force,
+        );
+    }
+
+    fn unwatch(&mut self, watcher: &RunHostWatcher) {
+        if let Some(w) = self.dir_watch.take() {
+            watcher.unwatch(w.handle);
+        }
+        if let Some(w) = self.events_watch.take() {
+            watcher.unwatch(w.handle);
+        }
+        if self.pid_watched {
+            self.pid_watched = false;
+            watcher.unwatch_pid(self.record.pid);
+        }
+    }
+
+    fn transition(
+        &mut self,
+        watcher: &RunHostWatcher,
+        ctx: &SharedCtx,
+        status: SupervisedStatus,
+        exit: Option<ExitSummary>,
+        detail: Option<String>,
+    ) {
+        self.unwatch(watcher);
+        self.summary.status = status;
+        self.summary.exit = exit;
+        self.summary.detail = detail;
+        ctx.sync_summary(&mut self.summary);
     }
 }
 
 enum SupervisorCmd {
-    Rescan {
-        reply: oneshot::Sender<Vec<TrackedRunSummary>>,
-    },
-    ListRuns {
-        reply: oneshot::Sender<Vec<TrackedRunSummary>>,
-    },
-    InspectRun {
-        run_id: i64,
-        reply: oneshot::Sender<InspectedRunHost>,
-    },
-    RequestStop {
-        run_id: i64,
-        reason: String,
-        mode: StopMode,
-        reply: oneshot::Sender<Result<(), String>>,
-    },
-    Handoff {
-        reply: oneshot::Sender<Vec<i64>>,
-    },
-    ProveAbsence {
-        input: Box<RunAbsenceInput>,
-        reply: oneshot::Sender<AbsenceProof>,
-    },
-    ProveHolderGone {
-        database_file: PathBuf,
-        holder: RunnerHolder,
-        host: String,
-        reply: oneshot::Sender<HolderGoneProof>,
-    },
+    Reconcile(oneshot::Sender<Vec<TrackedRunSummary>>),
+    Handoff(oneshot::Sender<Vec<i64>>),
 }
 
-/// Async handle to a running `RunHostSupervisor` actor.
 #[derive(Clone)]
 pub struct SupervisionHandle {
+    ctx: Arc<SharedCtx>,
     cmd_tx: mpsc::Sender<SupervisorCmd>,
-    event_tx: broadcast::Sender<SupervisionEvent>,
     stop_tx: watch::Sender<bool>,
-    probe: Arc<dyn ProcessProbe>,
-    state_dir: PathBuf,
+}
+
+async fn replay_events_after(
+    db: &Arc<EngineDb>,
+    after: i64,
+) -> Result<Vec<(i64, RoleEvent)>, String> {
+    db.read(Duration::from_secs(5), false, move |conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, kind, payload_json FROM engine_event WHERE seq > ?1 ORDER BY seq ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([after], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, event, s) = row.map_err(|e| e.to_string())?;
+            let mut payload = serde_json::from_str::<Value>(&s).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = payload.as_object_mut() {
+                obj.entry("engineEventSeq").or_insert_with(|| json!(seq));
+            }
+            out.push((seq, RoleEvent { event, payload }));
+        }
+        Ok(out)
+    })
+    .await
 }
 
 impl SupervisionHandle {
     pub fn subscribe(&self) -> broadcast::Receiver<SupervisionEvent> {
-        self.event_tx.subscribe()
+        self.ctx.event_tx.subscribe()
     }
 
-    /// Spawn a lightweight forwarder converting `SupervisionEvent`s into `ipc::RoleEvent`s
-    /// for direct attachment to `ipc::serve_role_stream`'s `extra_events` channel.
+    /// Stream `RoleEvent`s over IPC; recovers broadcast lag gaps from SQLite `engine_event`.
     pub fn subscribe_role_events(&self) -> mpsc::Receiver<RoleEvent> {
-        let mut rx = self.event_tx.subscribe();
-        let mut stop = self.stop_tx.subscribe();
+        let (mut rx, mut stop, db) = (
+            self.ctx.event_tx.subscribe(),
+            self.stop_tx.subscribe(),
+            self.ctx.db.clone(),
+        );
         let (tx, out_rx) = mpsc::channel(256);
         tokio::spawn(async move {
+            let mut last_seq: i64 = 0;
             loop {
                 tokio::select! {
-                    _ = stop.changed() => {
-                        if *stop.borrow() { break; }
-                    }
-                    ev = rx.recv() => {
-                        match ev {
-                            Ok(e) => {
-                                if tx.send(e.to_role_event()).await.is_err() {
-                                    break;
+                    _ = stop.changed() => { if *stop.borrow() { break; } }
+                    ev = rx.recv() => match ev {
+                        Ok(e) => {
+                            if e.seq <= last_seq { continue; }
+                            last_seq = e.seq;
+                            if tx.send(e.to_role_event()).await.is_err() { break; }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            if let Ok(rows) = replay_events_after(&db, last_seq).await {
+                                for (seq, rev) in rows {
+                                    if seq <= last_seq { continue; }
+                                    last_seq = seq;
+                                    if tx.send(rev).await.is_err() { return; }
                                 }
                             }
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => break,
                         }
+                        Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
             }
@@ -225,34 +545,36 @@ impl SupervisionHandle {
         out_rx
     }
 
-    pub async fn rescan(&self) -> Result<Vec<TrackedRunSummary>, String> {
-        let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(SupervisorCmd::Rescan { reply: tx })
-            .await
-            .map_err(|_| "run-host supervisor closed".to_string())?;
-        rx.await
-            .map_err(|_| "run-host supervisor dropped reply".to_string())
+    pub fn list_runs(&self) -> Vec<TrackedRunSummary> {
+        self.ctx.list_runs()
     }
 
-    pub async fn list_runs(&self) -> Result<Vec<TrackedRunSummary>, String> {
-        let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(SupervisorCmd::ListRuns { reply: tx })
-            .await
-            .map_err(|_| "run-host supervisor closed".to_string())?;
-        rx.await
-            .map_err(|_| "run-host supervisor dropped reply".to_string())
+    pub fn get_run_summary(&self, run_id: i64) -> Option<TrackedRunSummary> {
+        self.ctx
+            .summaries
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&run_id).cloned())
     }
 
-    pub async fn inspect_run(&self, run_id: i64) -> Result<InspectedRunHost, String> {
+    async fn send_cmd<T>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<T>) -> SupervisorCmd,
+    ) -> Result<T, String> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
-            .send(SupervisorCmd::InspectRun { run_id, reply: tx })
+            .send(make(tx))
             .await
-            .map_err(|_| "run-host supervisor closed".to_string())?;
-        rx.await
-            .map_err(|_| "run-host supervisor dropped reply".to_string())
+            .map_err(|_| "supervisor closed".to_string())?;
+        rx.await.map_err(|_| "supervisor dropped reply".to_string())
+    }
+
+    pub async fn reconcile(&self) -> Result<Vec<TrackedRunSummary>, String> {
+        self.send_cmd(SupervisorCmd::Reconcile).await
+    }
+
+    pub async fn handoff(&self) -> Result<Vec<i64>, String> {
+        self.send_cmd(SupervisorCmd::Handoff).await
     }
 
     pub async fn request_stop(
@@ -261,71 +583,66 @@ impl SupervisionHandle {
         reason: impl Into<String>,
         mode: StopMode,
     ) -> Result<(), String> {
-        let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(SupervisorCmd::RequestStop {
-                run_id,
-                reason: reason.into(),
-                mode,
-                reply: tx,
-            })
-            .await
-            .map_err(|_| "run-host supervisor closed".to_string())?;
-        rx.await
-            .map_err(|_| "run-host supervisor dropped reply".to_string())?
+        let reason = reason.into();
+        let binding = self.ctx.load_launch_binding(run_id).await;
+        let record = write_run_host_stop_verified(
+            &self.ctx.config.state_dir,
+            run_id,
+            binding.as_ref(),
+            &reason,
+            mode,
+            self.ctx.probe.as_ref(),
+        )
+        .map_err(|e| e.to_string())?;
+        if let Ok(mut set) = self.ctx.stop_requested.lock() {
+            set.insert(run_id);
+        }
+        if let Ok(mut g) = self.ctx.summaries.lock() {
+            if let Some(s) = g.get_mut(&run_id) {
+                s.stop_requested = true;
+            }
+        }
+        let _ = self
+            .ctx
+            .emit_event(
+                "run_host.stop_requested",
+                Some(record.task_ref),
+                Some(run_id),
+                json!({
+                    "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id,
+                    "reason": reason, "mode": mode,
+                }),
+            )
+            .await;
+        Ok(())
     }
 
-    /// Stop tailing all live run hosts cleanly without writing `stop.json` or signalling any host.
-    /// Used during drained updates so running agents survive worker/engine restarts intact.
-    pub async fn handoff(&self) -> Result<Vec<i64>, String> {
-        let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(SupervisorCmd::Handoff { reply: tx })
-            .await
-            .map_err(|_| "run-host supervisor closed".to_string())?;
-        rx.await
-            .map_err(|_| "run-host supervisor dropped reply".to_string())
+    pub async fn prove_absence(&self, run_id: i64, mode: RunAbsenceMode) -> AbsenceProof {
+        prove_absence_under_claim_boundary(
+            &self.ctx.db,
+            &self.ctx.config.state_dir,
+            run_id,
+            mode,
+            &self.ctx.config.machine,
+            self.ctx.config.absence_grace,
+            Some(0),
+            self.ctx.probe.as_ref(),
+            |_, _| Ok(()),
+        )
+        .await
+        .0
     }
 
-    pub async fn prove_absence(&self, input: RunAbsenceInput) -> Result<AbsenceProof, String> {
-        let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(SupervisorCmd::ProveAbsence {
-                input: Box::new(input),
-                reply: tx,
-            })
-            .await
-            .map_err(|_| "run-host supervisor closed".to_string())?;
-        rx.await
-            .map_err(|_| "run-host supervisor dropped reply".to_string())
-    }
-
-    pub async fn prove_holder_gone(
-        &self,
-        database_file: PathBuf,
-        holder: RunnerHolder,
-        host: String,
-    ) -> Result<HolderGoneProof, String> {
-        let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(SupervisorCmd::ProveHolderGone {
-                database_file,
-                holder,
-                host,
-                reply: tx,
-            })
-            .await
-            .map_err(|_| "run-host supervisor closed".to_string())?;
-        rx.await
-            .map_err(|_| "run-host supervisor dropped reply".to_string())
-    }
-
-    pub fn probe(&self) -> &Arc<dyn ProcessProbe> {
-        &self.probe
-    }
-
-    pub fn state_dir(&self) -> &Path {
-        &self.state_dir
+    pub async fn prove_holder_gone(&self, runner: String) -> HolderGoneProof {
+        prove_holder_gone_under_takeover_boundary(
+            &self.ctx.db,
+            runner,
+            &self.ctx.config.machine,
+            self.ctx.probe.as_ref(),
+            |_, _| Ok(()),
+        )
+        .await
+        .0
     }
 
     pub fn shutdown(&self) {
@@ -333,1023 +650,998 @@ impl SupervisionHandle {
     }
 }
 
+// ---- Transactional Engine-Owned Proof Boundaries (HIGH 2) ------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OwnedRunSnap {
+    id: i64,
+    lease_id: String,
+    runner: String,
+    started_at: String,
+    finished_at: Option<String>,
+    provider_started_at: Option<String>,
+    worktree: Option<String>,
+    outcome: Option<String>,
+    claim_gen: Option<i64>,
+    claim_acquired_at: Option<String>,
+    claim_released_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AbsenceDbSnapshot {
+    runs: Vec<OwnedRunSnap>,
+    witnesses: Vec<RunProcessWitness>,
+    launch: Option<DurableLaunchRecord>,
+}
+
+const OWNED_RUNS_CTE: &str = "WITH RECURSIVE owned(id) AS (
+    SELECT id FROM run WHERE id = ?1
+    UNION ALL
+    SELECT r.id FROM run r JOIN owned o ON r.parent_run = o.id
+)";
+
+fn read_absence_db_snapshot(conn: &Connection, run_id: i64) -> Result<AbsenceDbSnapshot, String> {
+    let run_sql = format!(
+        "{OWNED_RUNS_CTE}
+         SELECT r.id, r.lease_id, r.runner, r.started_at, r.finished_at, r.provider_started_at,
+                r.worktree, r.outcome, c.lease_generation, c.acquired_at, c.released_at
+         FROM run r JOIN owned o ON r.id = o.id LEFT JOIN claim c ON c.lease_id = r.lease_id
+         ORDER BY r.id"
+    );
+    let mut stmt = conn.prepare(&run_sql).map_err(|e| e.to_string())?;
+    let runs: Vec<OwnedRunSnap> = stmt
+        .query_map([run_id], |r| {
+            Ok(OwnedRunSnap {
+                id: r.get(0)?,
+                lease_id: r.get(1)?,
+                runner: r.get(2)?,
+                started_at: r.get(3)?,
+                finished_at: r.get(4)?,
+                provider_started_at: r.get(5)?,
+                worktree: r.get(6)?,
+                outcome: r.get(7)?,
+                claim_gen: r.get(8)?,
+                claim_acquired_at: r.get(9)?,
+                claim_released_at: r.get(10)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let wit_sql = format!(
+        "{OWNED_RUNS_CTE}
+         SELECT w.id, w.pid, w.host, w.process_group, w.observed_at, w.exited_at, w.boot_id,
+                w.container, w.container_empty_at, w.machine_id
+         FROM run_process w JOIN owned o ON w.run = o.id ORDER BY w.id"
+    );
+    let mut w_stmt = conn.prepare(&wit_sql).map_err(|e| e.to_string())?;
+    let witnesses: Vec<RunProcessWitness> = w_stmt
+        .query_map([run_id], |row| {
+            let container: Option<String> = row.get(7)?;
+            let empty_at: Option<String> = row.get(8)?;
+            Ok(RunProcessWitness {
+                witness_id: row.get(0)?,
+                pid: row
+                    .get::<_, Option<i64>>(1)?
+                    .and_then(|p| u32::try_from(p).ok()),
+                process_group: row.get::<_, i64>(3)? != 0,
+                recorded_started: None,
+                host: row.get(2)?,
+                machine_id: row.get(9)?,
+                boot_id: row.get(6)?,
+                observed_at: row.get(4)?,
+                exited_at: row.get(5)?,
+                container_empty: container.map(|_| empty_at.is_some()),
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(AbsenceDbSnapshot {
+        runs,
+        witnesses,
+        launch: read_cursor_json(conn, &format!("run_launch:{run_id}"))?,
+    })
+}
+
+fn not_proven(b: AbsenceBlocker) -> AbsenceProof {
+    AbsenceProof::NotProven { blockers: vec![b] }
+}
+
+fn not_gone(why: impl Into<String>) -> HolderGoneProof {
+    HolderGoneProof::NotGone { why: why.into() }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn prove_absence_under_claim_boundary<T, F>(
+    db: &Arc<EngineDb>,
+    state_dir: &Path,
+    run_id: i64,
+    mode: RunAbsenceMode,
+    machine: &MachineContext,
+    absence_grace: Duration,
+    owned_subprocess_count: Option<usize>,
+    probe: &dyn ProcessProbe,
+    on_proven: F,
+) -> (AbsenceProof, Option<T>)
+where
+    T: Send + 'static,
+    F: FnOnce(&Transaction<'_>, &AbsenceEvidence) -> Result<T, String> + Send + 'static,
+{
+    let Ok(snap1) = db
+        .read(Duration::from_secs(5), false, move |c| {
+            read_absence_db_snapshot(c, run_id)
+        })
+        .await
+    else {
+        return (not_proven(AbsenceBlocker::EngineStateUnavailable), None);
+    };
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let grace_ms = absence_grace.as_millis() as i64;
+    let elapsed = |ts: &str| parse_iso_timestamp_ms(ts).is_some_and(|ms| now_ms - ms >= grace_ms);
+    let old_enough = !snap1.runs.is_empty()
+        && snap1.runs.iter().all(|r| {
+            elapsed(&r.started_at)
+                && (r.claim_released_at.is_some()
+                    || r.claim_acquired_at.as_deref().is_none_or(elapsed))
+        });
+
+    let mut worktree = WorktreeAbsenceInput::NoWorktree;
+    for wt in snap1.runs.iter().filter_map(|r| r.worktree.as_deref()) {
+        let occ = check_worktree_occupancy(Path::new(wt), machine, probe);
+        let blocked = !matches!(occ, WorktreeOccupancy::Unheld);
+        worktree = WorktreeAbsenceInput::Checked(occ);
+        if blocked {
+            break;
+        }
+    }
+
+    let binding = snap1
+        .launch
+        .as_ref()
+        .and_then(DurableLaunchRecord::to_binding);
+    let host_record = match inspect_run_host(state_dir, run_id, binding.as_ref(), probe) {
+        InspectedRunHost::Alive { record, .. } => HostAbsenceState::Alive { pid: record.pid },
+        InspectedRunHost::Exited { .. } => HostAbsenceState::Exited { run_id },
+        InspectedRunHost::UnsupportedVersion { message, .. } => {
+            HostAbsenceState::UnsupportedVersion { message }
+        }
+        InspectedRunHost::StorageError { reason } => HostAbsenceState::StorageError { reason },
+        InspectedRunHost::Crashed { record, reason, .. } => HostAbsenceState::Crashed {
+            pid: record.pid,
+            reason,
+        },
+        InspectedRunHost::NoPointer => HostAbsenceState::NoPointer,
+    };
+
+    let input = RunAbsenceInput {
+        run_id,
+        mode,
+        run_record_present: !snap1.runs.is_empty(),
+        provider_started_at: snap1
+            .runs
+            .iter()
+            .find_map(|r| r.provider_started_at.clone()),
+        witnesses: Some(snap1.witnesses.clone()),
+        owned_subprocess_count,
+        worktree,
+        host_record,
+        launch_phase: snap1
+            .launch
+            .as_ref()
+            .map(|l| l.phase)
+            .unwrap_or(DurableLaunchPhase::Unknown),
+        grace_elapsed: old_enough,
+        run_finished_at: snap1
+            .runs
+            .iter()
+            .find(|r| r.id == run_id)
+            .and_then(|r| r.finished_at.clone()),
+    };
+    let proof = prove_run_absent(&input, machine, probe);
+    let AbsenceProof::ProvenAbsent(evidence) = proof else {
+        return (proof, None);
+    };
+
+    let ev_clone = evidence.clone();
+    match db
+        .write_immediate(WritePriority::P0, move |txn| {
+            if read_absence_db_snapshot(txn, run_id)? != snap1 {
+                return Ok(None);
+            }
+            Ok(Some(on_proven(txn, &ev_clone)?))
+        })
+        .await
+    {
+        Ok(Some(val)) => (AbsenceProof::ProvenAbsent(evidence), Some(val)),
+        Ok(None) => (not_proven(AbsenceBlocker::StateChangedDuringProof), None),
+        Err(_) => (not_proven(AbsenceBlocker::EngineStateUnavailable), None),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HolderDbSnapshot {
+    db_parent_dir: PathBuf,
+    holder: RunnerHolder,
+    retired_at: Option<String>,
+    watch_leases: Vec<(String, String, i64)>,
+}
+
+fn read_holder_db_snapshot(
+    conn: &Connection,
+    runner: &str,
+) -> Result<Option<HolderDbSnapshot>, String> {
+    let db_file: String = conn
+        .query_row(
+            "SELECT file FROM pragma_database_list WHERE name = 'main'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let db_parent_dir = std::fs::canonicalize(&db_file)
+        .unwrap_or_else(|_| PathBuf::from(&db_file))
+        .parent()
+        .filter(|_| !db_file.is_empty())
+        .ok_or_else(|| "database path has no parent".to_string())?
+        .to_path_buf();
+    let Some((name, host, registered_at, credential_hash, retired_at)) = conn
+        .query_row(
+            "SELECT name, host, registered_at, credential_hash, retired_at FROM runner WHERE name = ?1",
+            [runner],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let mut stmt = conn
+        .prepare("SELECT repo, owner, generation FROM watch_lease WHERE runner = ?1 ORDER BY repo")
+        .map_err(|e| e.to_string())?;
+    let watch_leases = stmt
+        .query_map([runner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(Some(HolderDbSnapshot {
+        db_parent_dir,
+        holder: RunnerHolder {
+            name,
+            host,
+            registered_at,
+            credential_hash,
+        },
+        retired_at,
+        watch_leases,
+    }))
+}
+
+pub async fn prove_holder_gone_under_takeover_boundary<T, F>(
+    db: &Arc<EngineDb>,
+    runner: String,
+    machine: &MachineContext,
+    probe: &dyn ProcessProbe,
+    on_proven: F,
+) -> (HolderGoneProof, Option<T>)
+where
+    T: Send + 'static,
+    F: FnOnce(&Transaction<'_>, &str) -> Result<T, String> + Send + 'static,
+{
+    let rq = runner.clone();
+    let snap1 = match db
+        .read(Duration::from_secs(5), false, move |c| {
+            read_holder_db_snapshot(c, &rq)
+        })
+        .await
+    {
+        Ok(Some(s)) => s,
+        Ok(None) => return (not_gone(format!("runner {runner} not registered")), None),
+        Err(e) => return (not_gone(format!("engine state unavailable: {e}")), None),
+    };
+    let proof = recorded_holder_proved_gone(&snap1.db_parent_dir, &snap1.holder, machine, probe);
+    let HolderGoneProof::Gone { detail } = proof else {
+        return (proof, None);
+    };
+    let detail_clone = detail.clone();
+    match db
+        .write_immediate(WritePriority::P0, move |txn| {
+            if read_holder_db_snapshot(txn, &runner)?.as_ref() != Some(&snap1) {
+                return Ok(None);
+            }
+            Ok(Some(on_proven(txn, &detail_clone)?))
+        })
+        .await
+    {
+        Ok(Some(val)) => (HolderGoneProof::Gone { detail }, Some(val)),
+        Ok(None) => (
+            not_gone("runner registration or watch lease changed during exit proof"),
+            None,
+        ),
+        Err(e) => (not_gone(format!("takeover revalidation failed: {e}")), None),
+    }
+}
+
+// ---- RunHostSupervisor Actor -----------------------------------------------
+
 pub struct RunHostSupervisor {
-    config: SupervisorConfig,
-    db: Option<Arc<EngineDb>>,
-    metrics: Arc<EngineMetrics>,
-    probe: Arc<dyn ProcessProbe>,
+    ctx: Arc<SharedCtx>,
     watcher: RunHostWatcher,
-    event_tx: broadcast::Sender<SupervisionEvent>,
     runs: HashMap<i64, TrackedRun>,
-    state_dir_watch: Option<WatchHandle>,
-    run_hosts_root_watch: Option<WatchHandle>,
-    runner_procs_root_watch: Option<WatchHandle>,
+    reported_storage_errors: HashMap<i64, String>,
+    state_dir_watch: Option<WatchedPath>,
+    run_hosts_root_watch: Option<WatchedPath>,
+    runner_procs_root_watch: Option<WatchedPath>,
     reported_untrusted_root: bool,
     handed_off: bool,
 }
 
 impl RunHostSupervisor {
-    /// Start the event-driven supervision actor on the current Tokio runtime.
     pub fn spawn(
         config: SupervisorConfig,
-        db: Option<Arc<EngineDb>>,
+        db: Arc<EngineDb>,
         metrics: Arc<EngineMetrics>,
         probe: Arc<dyn ProcessProbe>,
     ) -> Result<(SupervisionHandle, tokio::task::JoinHandle<()>), String> {
+        Self::spawn_with_cap(config, db, metrics, probe, 512)
+    }
+
+    fn spawn_with_cap(
+        config: SupervisorConfig,
+        db: Arc<EngineDb>,
+        metrics: Arc<EngineMetrics>,
+        probe: Arc<dyn ProcessProbe>,
+        broadcast_cap: usize,
+    ) -> Result<(SupervisionHandle, tokio::task::JoinHandle<()>), String> {
         let (watcher, watch_rx) = RunHostWatcher::spawn()?;
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
-        let (event_tx, _) = broadcast::channel(512);
+        let (event_tx, _) = broadcast::channel(broadcast_cap);
         let (stop_tx, stop_rx) = watch::channel(false);
-
-        let handle = SupervisionHandle {
-            cmd_tx,
-            event_tx: event_tx.clone(),
-            stop_tx,
-            probe: probe.clone(),
-            state_dir: config.state_dir.clone(),
-        };
-
-        let mut actor = Self {
+        let ctx = Arc::new(SharedCtx {
             config,
             db,
             metrics,
             probe,
-            watcher,
             event_tx,
+            summaries: Mutex::new(HashMap::new()),
+            stop_requested: Mutex::new(HashSet::new()),
+        });
+        let handle = SupervisionHandle {
+            ctx: ctx.clone(),
+            cmd_tx,
+            stop_tx,
+        };
+        let mut actor = Self {
+            ctx,
+            watcher,
             runs: HashMap::new(),
+            reported_storage_errors: HashMap::new(),
             state_dir_watch: None,
             run_hosts_root_watch: None,
             runner_procs_root_watch: None,
             reported_untrusted_root: false,
             handed_off: false,
         };
-
-        let task = tokio::spawn(async move {
-            actor.run(watch_rx, cmd_rx, stop_rx).await;
-        });
-
+        let task = tokio::spawn(async move { actor.run(watch_rx, cmd_rx, stop_rx).await });
         Ok((handle, task))
     }
 
     async fn run(
         &mut self,
-        mut watch_rx: mpsc::Receiver<WatchEvent>,
+        mut watch_rx: WatchReceiver,
         mut cmd_rx: mpsc::Receiver<SupervisorCmd>,
         mut stop_rx: watch::Receiver<bool>,
     ) {
-        self.ensure_root_watches().await;
-        self.scan_run_hosts_root().await;
-
-        let mut safety_tick = tokio::time::interval(self.config.safety_liveness_interval);
-        safety_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let _ = safety_tick.tick().await;
-
+        self.rearm_watches(false);
+        self.reconcile_run_hosts(None).await;
+        let mut backstop = tokio::time::interval(self.ctx.config.safety_liveness_interval);
+        backstop.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let _ = backstop.tick().await;
         loop {
             tokio::select! {
-                _ = stop_rx.changed() => {
-                    if *stop_rx.borrow() {
-                        break;
+                _ = stop_rx.changed() => { if *stop_rx.borrow() { break; } }
+                Some(dirty) = watch_rx.recv() => { self.handle_dirty(dirty).await; }
+                Some(cmd) = cmd_rx.recv() => match cmd {
+                    SupervisorCmd::Reconcile(reply) => {
+                        if !self.handed_off {
+                            self.rearm_watches(false);
+                            self.reconcile_run_hosts(None).await;
+                        }
+                        let _ = reply.send(self.ctx.list_runs());
                     }
-                }
-                maybe_ev = watch_rx.recv() => {
-                    let Some(ev) = maybe_ev else { break };
-                    self.handle_watch_event(ev).await;
-                }
-                maybe_cmd = cmd_rx.recv() => {
-                    let Some(cmd) = maybe_cmd else { break };
-                    self.handle_command(cmd).await;
-                }
-                _ = safety_tick.tick() => {
-                    if !self.handed_off {
-                        self.ensure_root_watches().await;
-                        self.check_active_runs_liveness().await;
-                    }
-                }
+                    SupervisorCmd::Handoff(reply) => { let _ = reply.send(self.handoff_inner().await); }
+                },
+                _ = backstop.tick() => if !self.handed_off {
+                    self.rearm_watches(false);
+                    self.reconcile_run_hosts(None).await;
+                },
             }
         }
-
         self.unwatch_all();
         self.watcher.shutdown();
     }
 
-    async fn handle_command(&mut self, cmd: SupervisorCmd) {
-        match cmd {
-            SupervisorCmd::Rescan { reply } => {
-                if !self.handed_off {
-                    self.ensure_root_watches().await;
-                    self.scan_run_hosts_root().await;
-                    self.check_active_runs_liveness().await;
-                }
-                let _ = reply.send(self.summaries());
-            }
-            SupervisorCmd::ListRuns { reply } => {
-                let _ = reply.send(self.summaries());
-            }
-            SupervisorCmd::InspectRun { run_id, reply } => {
-                let res = inspect_run_host(&self.config.state_dir, run_id, self.probe.as_ref());
-                let _ = reply.send(res);
-            }
-            SupervisorCmd::RequestStop {
-                run_id,
-                reason,
-                mode,
-                reply,
-            } => {
-                let res = self.request_stop_inner(run_id, &reason, mode).await;
-                let _ = reply.send(res);
-            }
-            SupervisorCmd::Handoff { reply } => {
-                let handed = self.handoff_inner().await;
-                let _ = reply.send(handed);
-            }
-            SupervisorCmd::ProveAbsence { input, reply } => {
-                let mut filled = *input;
-                // Automatically resolve HostAbsenceState from private storage when caller left it unchecked.
-                if matches!(filled.host_record, HostAbsenceState::Unchecked) {
-                    filled.host_record = self.host_absence_state(filled.run_id);
-                }
-                let proof = prove_run_absent(&filled, &self.config.machine, self.probe.as_ref());
-                let _ = reply.send(proof);
-            }
-            SupervisorCmd::ProveHolderGone {
-                database_file,
-                holder,
-                host,
-                reply,
-            } => {
-                let proof = match runner_process_file(&database_file, &holder.name) {
-                    Ok(file) => recorded_holder_proved_gone(
-                        &file,
-                        &holder,
-                        &host,
-                        &self.config.machine,
-                        self.probe.as_ref(),
-                    ),
-                    Err(err) => HolderGoneProof::NotGone {
-                        why: format!("could not resolve runner process file: {err}"),
-                    },
-                };
-                let _ = reply.send(proof);
-            }
-        }
-    }
-
-    fn host_absence_state(&self, run_id: i64) -> HostAbsenceState {
-        match inspect_run_host(&self.config.state_dir, run_id, self.probe.as_ref()) {
-            InspectedRunHost::Alive { record, .. } => HostAbsenceState::Alive { pid: record.pid },
-            InspectedRunHost::Exited { .. } => HostAbsenceState::Exited { run_id },
-            InspectedRunHost::UnsupportedVersion { message, .. } => {
-                HostAbsenceState::UnsupportedVersion { message }
-            }
-            InspectedRunHost::UntrustedStorage { reason } => {
-                HostAbsenceState::UntrustedOrUnreadable { reason }
-            }
-            InspectedRunHost::Crashed { record, reason } => HostAbsenceState::Crashed {
-                pid: record.pid,
-                reason,
-            },
-            InspectedRunHost::NoHost => HostAbsenceState::NoRecordInPrivateDir,
-        }
-    }
-
-    async fn handle_watch_event(&mut self, ev: WatchEvent) {
+    async fn handle_dirty(&mut self, dirty: WatchDirty) {
         if self.handed_off {
             return;
         }
-        let lag_ms = ev.observed_at.elapsed().as_millis() as u64;
-        self.metrics.record_run_host_event_lag_ms(lag_ms);
-
-        match ev.kind {
-            WatchEventKind::QueueOverflow => {
-                self.ensure_root_watches().await;
-                self.scan_run_hosts_root().await;
-                self.check_active_runs_liveness().await;
-            }
-            WatchEventKind::ProcessExited { pid, run_id } => {
-                if let Some(tracked) = self.runs.get_mut(&run_id) {
-                    if tracked.record.pid == pid {
-                        tracked.pid_watched = false;
-                    }
-                }
-                self.advance_run(run_id, Some(ev.observed_at)).await;
-            }
-            WatchEventKind::PathDeletedOrRenamed => match ev.target {
-                Some(WatchTargetKind::RunHostsRoot) => {
-                    self.run_hosts_root_watch = None;
-                    self.ensure_root_watches().await;
-                    self.scan_run_hosts_root().await;
-                }
-                Some(WatchTargetKind::RunnerProcessesRoot) => {
-                    self.runner_procs_root_watch = None;
-                    self.ensure_root_watches().await;
-                    self.emit_runner_process_changed(ev.path, ev.file_name)
-                        .await;
-                }
-                Some(WatchTargetKind::RunHostDir { run_id }) => {
-                    if let Some(t) = self.runs.get_mut(&run_id) {
-                        t.dir_watch = None;
-                    }
-                    self.advance_run(run_id, Some(ev.observed_at)).await;
-                }
-                Some(WatchTargetKind::RunHostEventsFile { run_id }) => {
-                    if let Some(t) = self.runs.get_mut(&run_id) {
-                        t.events_watch = None;
-                    }
-                    self.advance_run(run_id, Some(ev.observed_at)).await;
-                }
-                None => {}
-            },
-            WatchEventKind::PathChanged => match ev.target {
-                Some(WatchTargetKind::RunHostsRoot) => {
-                    self.ensure_root_watches().await;
-                    if let Some(ref name) = ev.file_name {
-                        if let Some(run_id) = parse_run_pointer_filename(name) {
-                            self.discover_or_refresh_run(run_id).await;
-                            return;
-                        }
-                    }
-                    self.scan_run_hosts_root().await;
-                }
-                Some(WatchTargetKind::RunnerProcessesRoot) => {
-                    self.emit_runner_process_changed(ev.path, ev.file_name)
-                        .await;
-                }
-                Some(WatchTargetKind::RunHostDir { run_id })
-                | Some(WatchTargetKind::RunHostEventsFile { run_id }) => {
-                    self.advance_run(run_id, Some(ev.observed_at)).await;
-                }
-                None => {}
-            },
+        if let Some(obs) = dirty.observed_at {
+            self.ctx
+                .metrics
+                .record_run_host_event_lag_ms(obs.elapsed().as_millis() as u64);
+        }
+        if dirty.rearm_watches {
+            self.rearm_watches(true);
+        }
+        if dirty.run_hosts || dirty.rearm_watches {
+            self.reconcile_run_hosts(dirty.observed_at).await;
+        }
+        if dirty.runner_processes {
+            let _ = self
+                .ctx
+                .emit_event(
+                    "runner_process.changed",
+                    None,
+                    None,
+                    json!({ "hint": true }),
+                )
+                .await;
         }
     }
 
-    async fn ensure_root_watches(&mut self) {
-        let state_real = std::fs::canonicalize(&self.config.state_dir)
-            .unwrap_or_else(|_| self.config.state_dir.clone());
-        if self.state_dir_watch.is_none() && state_real.is_dir() {
-            if let Ok(h) = self
-                .watcher
-                .watch_path(state_real.clone(), WatchTargetKind::RunHostsRoot)
+    fn rearm_watches(&mut self, force: bool) {
+        let state_real = std::fs::canonicalize(&self.ctx.config.state_dir)
+            .unwrap_or_else(|_| self.ctx.config.state_dir.clone());
+        ensure_watch(
+            &self.watcher,
+            &mut self.state_dir_watch,
+            Some(&state_real),
+            WatchTarget::RunHosts,
+            force,
+        );
+
+        let rh_dir = PrivateDir::open_root(&self.ctx.config.state_dir, RUN_HOSTS_DIR).ok();
+        if let Some(ref root) = rh_dir {
+            self.reported_untrusted_root = false;
+            for t in self
+                .runs
+                .values_mut()
+                .filter(|t| t.summary.status == SupervisedStatus::Alive)
             {
-                self.state_dir_watch = Some(h);
+                t.ensure_watches(&self.watcher, root.path(), force);
             }
         }
+        ensure_watch(
+            &self.watcher,
+            &mut self.run_hosts_root_watch,
+            rh_dir.as_ref().map(PrivateDir::path),
+            WatchTarget::RunHosts,
+            force,
+        );
 
-        let rh_root = run_hosts_root(&self.config.state_dir);
-        match verify_private_dir(&rh_root) {
-            Ok(real) => {
+        let rp_dir = PrivateDir::open_root(&self.ctx.config.state_dir, RUNNER_PROCESS_DIR).ok();
+        ensure_watch(
+            &self.watcher,
+            &mut self.runner_procs_root_watch,
+            rp_dir.as_ref().map(PrivateDir::path),
+            WatchTarget::RunnerProcesses,
+            force,
+        );
+    }
+
+    async fn reconcile_run_hosts(&mut self, observed_at: Option<Instant>) {
+        let root_dir = match PrivateDir::open_root(&self.ctx.config.state_dir, RUN_HOSTS_DIR) {
+            Ok(d) => {
                 self.reported_untrusted_root = false;
-                if self.run_hosts_root_watch.is_none() {
-                    if let Ok(h) = self.watcher.watch_path(real, WatchTargetKind::RunHostsRoot) {
-                        self.run_hosts_root_watch = Some(h);
-                    }
-                }
+                d
             }
             Err(StorageError::NotFound) => {
-                self.reported_untrusted_root = false;
+                let active: Vec<i64> = self
+                    .runs
+                    .iter()
+                    .filter(|(_, t)| t.summary.status == SupervisedStatus::Alive)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in active {
+                    self.record_storage_error(id, "run-hosts root vanished".to_string())
+                        .await;
+                }
+                return;
             }
             Err(err) => {
                 if !self.reported_untrusted_root {
                     self.reported_untrusted_root = true;
-                    self.emit_event(
-                        "run_host.untrusted_storage",
-                        None,
-                        None,
-                        None,
-                        json!({
-                            "path": rh_root.display().to_string(),
-                            "reason": err.to_string(),
-                        }),
-                    )
-                    .await;
-                }
-            }
-        }
-
-        let rp_root = state_real.join(RUNNER_PROCESS_DIR);
-        if self.runner_procs_root_watch.is_none() {
-            if let Ok(real) = verify_private_dir(&rp_root) {
-                if let Ok(h) = self
-                    .watcher
-                    .watch_path(real, WatchTargetKind::RunnerProcessesRoot)
-                {
-                    self.runner_procs_root_watch = Some(h);
-                }
-            }
-        }
-    }
-
-    async fn scan_run_hosts_root(&mut self) {
-        let root = run_hosts_root(&self.config.state_dir);
-        let run_ids: Vec<i64> = match list_run_host_records(&self.config.state_dir) {
-            Ok(records) => records.into_iter().map(|r| r.run_id).collect(),
-            Err(err) => {
-                if !self.reported_untrusted_root {
-                    self.reported_untrusted_root = true;
-                    self.emit_event(
-                        "run_host.untrusted_storage",
-                        None,
-                        None,
-                        None,
-                        json!({
-                            "path": root.display().to_string(),
-                            "reason": err.to_string(),
-                        }),
-                    )
-                    .await;
+                    let _ = self
+                        .ctx
+                        .emit_event(
+                            "run_host.storage_error",
+                            None,
+                            None,
+                            json!({ "reason": err.to_string() }),
+                        )
+                        .await;
                 }
                 return;
             }
         };
-
-        // Also inspect any `run-<digits>.json` entry that failed strict validation (e.g. symlink /
-        // bad permissions) so tampering emits `run_host.untrusted_storage` instead of vanishing silently!
-        if let Ok(entries) = std::fs::read_dir(&root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(text) = name.to_str() else { continue };
-                let Some(run_id) = parse_run_pointer_filename(text) else {
-                    continue;
-                };
-                if !run_ids.contains(&run_id) && !self.runs.contains_key(&run_id) {
-                    self.discover_or_refresh_run(run_id).await;
-                }
-            }
-        }
-
-        for run_id in run_ids {
-            self.discover_or_refresh_run(run_id).await;
-        }
-    }
-
-    async fn discover_or_refresh_run(&mut self, run_id: i64) {
-        if let Some(existing) = self.runs.get(&run_id) {
-            if existing.status.is_terminal() {
-                return;
-            }
-            self.advance_run(run_id, None).await;
-            return;
-        }
-
-        match inspect_run_host(&self.config.state_dir, run_id, self.probe.as_ref()) {
-            InspectedRunHost::NoHost => {}
-            InspectedRunHost::UntrustedStorage { reason } => {
-                let ptr = run_host_pointer_path(&self.config.state_dir, run_id);
-                self.emit_event(
-                    "run_host.untrusted_storage",
-                    None,
-                    None,
-                    Some(run_id),
-                    json!({
-                        "runId": run_id,
-                        "path": ptr.display().to_string(),
-                        "reason": reason,
-                    }),
-                )
-                .await;
-            }
-            InspectedRunHost::UnsupportedVersion { record, message } => {
-                let record = *record;
-                let task_ref = record.task_ref;
-                let task_id = record.task_id.clone();
-                self.insert_terminal_record(record, SupervisedStatus::UnsupportedVersion);
-                self.emit_event(
-                    "run_host.unsupported_version",
-                    None,
-                    Some(task_ref),
-                    Some(run_id),
-                    json!({
-                        "runId": run_id,
-                        "taskRef": task_ref,
-                        "taskId": task_id,
-                        "message": message,
-                    }),
-                )
-                .await;
-            }
-            InspectedRunHost::Exited { record, exit, .. } => {
-                let record = *record;
-                let host_dir = PathBuf::from(&record.host_dir);
-                let events_path = run_host_events_path(&host_dir);
-                let mut tracked = TrackedRun {
-                    last_seq: record.last_seq,
-                    record,
-                    host_dir,
-                    events_path,
-                    byte_offset: 0,
-                    status: SupervisedStatus::Alive,
-                    stop_requested: false,
-                    dir_watch: None,
-                    events_watch: None,
-                    pid_watched: false,
-                };
-                let drained = self.drain_events_for(&mut tracked).await;
-                let _ = drained;
-                tracked.status = SupervisedStatus::Exited;
-                let last_seq = tracked.last_seq;
-                let task_ref = tracked.record.task_ref;
-                let task_id = tracked.record.task_id.clone();
-                self.runs.insert(run_id, tracked);
-                self.emit_exit_event(run_id, task_ref, &task_id, last_seq, &exit)
-                    .await;
-            }
-            InspectedRunHost::Crashed { record, reason } => {
-                let record = *record;
-                let host_dir = PathBuf::from(&record.host_dir);
-                let events_path = run_host_events_path(&host_dir);
-                let mut tracked = TrackedRun {
-                    last_seq: record.last_seq,
-                    record,
-                    host_dir,
-                    events_path,
-                    byte_offset: 0,
-                    status: SupervisedStatus::Alive,
-                    stop_requested: false,
-                    dir_watch: None,
-                    events_watch: None,
-                    pid_watched: false,
-                };
-                let _ = self.drain_events_for(&mut tracked).await;
-                tracked.status = SupervisedStatus::Crashed;
-                let pid = tracked.record.pid;
-                let task_ref = tracked.record.task_ref;
-                let task_id = tracked.record.task_id.clone();
-                let last_seq = tracked.last_seq;
-                self.runs.insert(run_id, tracked);
-                self.emit_crash_event(run_id, task_ref, &task_id, pid, last_seq, &reason)
-                    .await;
-            }
-            InspectedRunHost::Alive { record, .. } => {
-                let record = *record;
-                let host_dir = PathBuf::from(&record.host_dir);
-                let events_path = run_host_events_path(&host_dir);
-                let dir_watch = self
-                    .watcher
-                    .watch_path(host_dir.clone(), WatchTargetKind::RunHostDir { run_id })
-                    .ok();
-                let events_watch = if events_path.exists() {
-                    self.watcher
-                        .watch_path(
-                            events_path.clone(),
-                            WatchTargetKind::RunHostEventsFile { run_id },
-                        )
-                        .ok()
-                } else {
-                    None
-                };
-                let pid_watched = self.watcher.watch_pid(record.pid, run_id).is_ok();
-
-                let adopted_payload = json!({
-                    "runId": record.run_id,
-                    "taskRef": record.task_ref,
-                    "taskId": record.task_id,
-                    "pid": record.pid,
-                    "started": record.started,
-                    "runtimeDist": record.runtime_dist,
-                    "role": record.role,
-                    "provider": record.provider,
-                    "lastSeq": record.last_seq,
-                });
-                let task_ref = record.task_ref;
-
-                let mut tracked = TrackedRun {
-                    last_seq: record.last_seq,
-                    record,
-                    host_dir,
-                    events_path,
-                    byte_offset: 0,
-                    status: SupervisedStatus::Alive,
-                    stop_requested: false,
-                    dir_watch,
-                    events_watch,
-                    pid_watched,
-                };
-                self.emit_event(
-                    "run_host.adopted",
-                    None,
-                    Some(task_ref),
-                    Some(run_id),
-                    adopted_payload,
-                )
-                .await;
-                let _ = self.drain_events_for(&mut tracked).await;
-                self.runs.insert(run_id, tracked);
-                // Immediately check whether exit.json arrived during watch setup.
-                self.advance_run(run_id, None).await;
-            }
-        }
-    }
-
-    async fn advance_run(&mut self, run_id: i64, observed_at: Option<Instant>) {
-        let Some(mut tracked) = self.runs.remove(&run_id) else {
-            return;
-        };
-        if tracked.status.is_terminal() {
-            self.runs.insert(run_id, tracked);
-            return;
-        }
-
-        // Attach missing watches if hostDir/events.jsonl appeared after initial discovery.
-        if tracked.dir_watch.is_none() && tracked.host_dir.is_dir() {
-            tracked.dir_watch = self
-                .watcher
-                .watch_path(
-                    tracked.host_dir.clone(),
-                    WatchTargetKind::RunHostDir { run_id },
-                )
-                .ok();
-        }
-        if tracked.events_watch.is_none() && tracked.events_path.exists() {
-            tracked.events_watch = self
-                .watcher
-                .watch_path(
-                    tracked.events_path.clone(),
-                    WatchTargetKind::RunHostEventsFile { run_id },
-                )
-                .ok();
-        }
-
-        // 1. Always drain newly appended events.jsonl lines first.
-        let drain_res = self.drain_events_for(&mut tracked).await;
-        if let Err(StorageError::Untrusted(reason)) = drain_res {
-            self.unwatch_run(&mut tracked);
-            tracked.status = SupervisedStatus::UntrustedStorage;
-            let task_ref = tracked.record.task_ref;
-            let path = tracked.events_path.display().to_string();
-            self.runs.insert(run_id, tracked);
-            self.emit_event(
-                "run_host.untrusted_storage",
-                None,
-                Some(task_ref),
-                Some(run_id),
-                json!({ "runId": run_id, "path": path, "reason": reason }),
-            )
-            .await;
-            return;
-        }
-
-        // 2. Check for a valid exit.json matching run_id and spec_digest.
-        if let Some(exit) = self.read_matching_exit(&tracked) {
-            let _ = self.drain_events_for(&mut tracked).await;
-            self.unwatch_run(&mut tracked);
-            tracked.status = SupervisedStatus::Exited;
-            let task_ref = tracked.record.task_ref;
-            let task_id = tracked.record.task_id.clone();
-            let last_seq = tracked.last_seq;
-            if let Some(obs) = observed_at {
-                self.metrics
-                    .record_run_host_event_lag_ms(obs.elapsed().as_millis() as u64);
-            }
-            self.runs.insert(run_id, tracked);
-            self.emit_exit_event(run_id, task_ref, &task_id, last_seq, &exit)
-                .await;
-            return;
-        }
-
-        // 3. Verify host process liveness by exact start identity.
-        //    Alive or Unknown (e.g. EPERM) keeps tracking (fail closed!).
-        match verify_process_liveness(
-            tracked.record.pid,
-            &tracked.record.started,
-            self.probe.as_ref(),
-        ) {
-            ProcessLiveness::Alive | ProcessLiveness::Unknown { .. } => {
-                // Also verify spec.json wasn't corrupted or swapped underneath.
-                if let ParseSpecResult::Ok { digest, .. } =
-                    read_run_host_spec(Path::new(&tracked.record.spec_path))
-                {
-                    if digest != tracked.record.spec_digest {
-                        self.unwatch_run(&mut tracked);
-                        tracked.status = SupervisedStatus::Crashed;
-                        let pid = tracked.record.pid;
-                        let task_ref = tracked.record.task_ref;
-                        let task_id = tracked.record.task_id.clone();
-                        let last_seq = tracked.last_seq;
-                        self.runs.insert(run_id, tracked);
-                        self.emit_crash_event(
-                            run_id,
-                            task_ref,
-                            &task_id,
-                            pid,
-                            last_seq,
-                            "Run-host spec digest changed unexpectedly.",
-                        )
-                        .await;
-                        return;
-                    }
-                }
-                self.runs.insert(run_id, tracked);
-            }
-            ProcessLiveness::ProvenGone { reason } => {
-                // Drain events and re-check exit.json once after observing exit to close the
-                // race between the host renaming exit.json and exiting!
-                let _ = self.drain_events_for(&mut tracked).await;
-                if let Some(exit_after) = self.read_matching_exit(&tracked) {
-                    self.unwatch_run(&mut tracked);
-                    tracked.status = SupervisedStatus::Exited;
-                    let task_ref = tracked.record.task_ref;
-                    let task_id = tracked.record.task_id.clone();
-                    let last_seq = tracked.last_seq;
-                    self.runs.insert(run_id, tracked);
-                    self.emit_exit_event(run_id, task_ref, &task_id, last_seq, &exit_after)
-                        .await;
-                    return;
-                }
-
-                self.unwatch_run(&mut tracked);
-                tracked.status = SupervisedStatus::Crashed;
-                let pid = tracked.record.pid;
-                let task_ref = tracked.record.task_ref;
-                let task_id = tracked.record.task_id.clone();
-                let last_seq = tracked.last_seq;
-                let detail = match reason {
-                    GoneReason::NoSuchProcess => {
-                        format!("Run host process {pid} exited without writing an exit record.")
-                    }
-                    GoneReason::IdentityMismatch { recorded, observed } => format!(
-                        "Run host process {pid} was replaced by a reused PID (recorded {recorded}, observed {observed}) without writing an exit record."
-                    ),
-                };
-                self.runs.insert(run_id, tracked);
-                self.emit_crash_event(run_id, task_ref, &task_id, pid, last_seq, &detail)
-                    .await;
-            }
-        }
-    }
-
-    async fn check_active_runs_liveness(&mut self) {
-        let active_ids: Vec<i64> = self
-            .runs
-            .iter()
-            .filter(|(_, t)| t.status == SupervisedStatus::Alive)
-            .map(|(&id, _)| id)
+        let mut ids: BTreeSet<i64> = scan_run_host_ids(&root_dir)
+            .unwrap_or_default()
+            .into_iter()
             .collect();
-        for run_id in active_ids {
-            self.advance_run(run_id, None).await;
+        ids.extend(
+            self.runs
+                .iter()
+                .filter(|(_, t)| !t.summary.status.is_terminal())
+                .map(|(&id, _)| id),
+        );
+        for run_id in ids {
+            self.reconcile_run(&root_dir, run_id, observed_at).await;
         }
     }
 
-    async fn drain_events_for(&self, tracked: &mut TrackedRun) -> Result<usize, StorageError> {
-        let read =
-            read_run_host_events(&tracked.events_path, tracked.last_seq, tracked.byte_offset)?;
-        tracked.byte_offset = read.next_byte_offset;
-        if read.events.is_empty() {
-            return Ok(0);
+    /// Single host classification & reconciliation path for initial discovery and live updates.
+    async fn reconcile_run(
+        &mut self,
+        root_dir: &PrivateDir,
+        run_id: i64,
+        observed_at: Option<Instant>,
+    ) {
+        if self
+            .runs
+            .get(&run_id)
+            .is_some_and(|t| t.summary.status.is_terminal())
+        {
+            return;
         }
-        let count = read.events.len();
-        tracked.last_seq = read.last_seq;
-        for ev in read.events {
-            self.emit_event(
-                "run_host.event",
-                None,
-                Some(tracked.record.task_ref),
-                Some(tracked.record.run_id),
+        let binding = self.ctx.load_launch_binding(run_id).await;
+        match inspect_run_host_in(root_dir, run_id, binding.as_ref(), self.ctx.probe.as_ref()) {
+            InspectedRunHost::NoPointer => {
+                if self
+                    .runs
+                    .get(&run_id)
+                    .is_some_and(|t| t.summary.status == SupervisedStatus::Alive)
+                {
+                    self.record_storage_error(
+                        run_id,
+                        format!("run-{run_id}.json disappeared while active"),
+                    )
+                    .await;
+                }
+            }
+            InspectedRunHost::StorageError { reason } => {
+                self.record_storage_error(run_id, reason).await
+            }
+            InspectedRunHost::UnsupportedVersion {
+                record,
+                host_dir_name,
+                message,
+            } => {
+                self.reported_storage_errors.remove(&run_id);
+                let payload = json!({
+                    "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id, "message": message,
+                });
+                if self
+                    .ctx
+                    .emit_event(
+                        "run_host.unsupported_version",
+                        Some(record.task_ref),
+                        Some(run_id),
+                        payload,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    let lk = launch_cursor_key(&record);
+                    let mut t = TrackedRun::new(*record, host_dir_name, lk, 0);
+                    t.transition(
+                        &self.watcher,
+                        &self.ctx,
+                        SupervisedStatus::UnsupportedVersion,
+                        None,
+                        Some(message),
+                    );
+                    self.runs.insert(run_id, t);
+                }
+            }
+            InspectedRunHost::Alive {
+                record,
+                host_dir_name,
+            } => {
+                self.reported_storage_errors.remove(&run_id);
+                self.reconcile_alive(root_dir, *record, host_dir_name).await;
+            }
+            InspectedRunHost::Exited {
+                record,
+                exit,
+                host_dir_name,
+            } => {
+                self.reported_storage_errors.remove(&run_id);
+                let res = (Some(*exit), None);
+                self.finalize_terminal_run(root_dir, *record, host_dir_name, res, observed_at)
+                    .await;
+            }
+            InspectedRunHost::Crashed {
+                record,
+                host_dir_name,
+                reason,
+            } => {
+                self.reported_storage_errors.remove(&run_id);
+                let res = (None, Some(reason));
+                self.finalize_terminal_run(root_dir, *record, host_dir_name, res, observed_at)
+                    .await;
+            }
+        }
+    }
+
+    async fn reconcile_alive(
+        &mut self,
+        root_dir: &PrivateDir,
+        record: RunHostRecord,
+        host_dir_name: String,
+    ) {
+        let (run_id, lk) = (record.run_id, launch_cursor_key(&record));
+        if self.runs.get(&run_id).is_some_and(|t| t.launch_key != lk) {
+            if let Some(mut old) = self.runs.remove(&run_id) {
+                old.unwatch(&self.watcher);
+            }
+        }
+        if !self.runs.contains_key(&run_id) {
+            let Ok(cursor) = self.ctx.load_cursor::<PersistedCursor>(lk.clone()).await else {
+                return;
+            };
+            let seed = cursor.map(|c| c.host_seq).unwrap_or(0);
+            let adopted = json!({
+                "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id,
+                "pid": record.pid, "started": record.started, "runtimeDist": record.runtime_dist,
+                "role": record.role, "provider": record.provider, "lastSeq": seed,
+            });
+            if self
+                .ctx
+                .emit_event(
+                    "run_host.adopted",
+                    Some(record.task_ref),
+                    Some(run_id),
+                    adopted,
+                )
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut t = TrackedRun::new(record, host_dir_name, lk, seed);
+            t.pid_watched = self.watcher.watch_pid(t.record.pid).is_ok();
+            self.ctx.sync_summary(&mut t.summary);
+            self.runs.insert(run_id, t);
+        }
+        let read_res = {
+            let Some(t) = self.runs.get_mut(&run_id) else {
+                return;
+            };
+            t.summary.status = SupervisedStatus::Alive;
+            t.summary.detail = None;
+            t.ensure_watches(&self.watcher, root_dir.path(), false);
+            self.ctx.sync_summary(&mut t.summary);
+            let res = root_dir
+                .open_subdir(&t.host_dir_name)
+                .and_then(|d| d.read_events("events.jsonl", t.summary.last_seq, t.byte_offset));
+            (t.record.clone(), t.launch_key.clone(), res)
+        };
+        let (rec, key, res) = read_res;
+        match res {
+            Err(StorageError::NotFound) => {}
+            Err(err) => self.record_storage_error(run_id, err.to_string()).await,
+            Ok(read) if read.events.is_empty() => {
+                if let Some(t) = self.runs.get_mut(&run_id) {
+                    t.byte_offset = read.next_byte_offset;
+                }
+            }
+            Ok(read) => {
+                if let Ok((new_seq, committed)) =
+                    self.commit_run_batch(&rec, &key, read.events, None).await
+                {
+                    if let Some(t) = self.runs.get_mut(&run_id) {
+                        t.summary.last_seq = new_seq;
+                        t.byte_offset = read.next_byte_offset;
+                        self.ctx.sync_summary(&mut t.summary);
+                    }
+                    for ev in committed {
+                        let _ = self.ctx.event_tx.send(ev);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Single atomic DB commit for host events + optional terminal event + launch-scoped cursor.
+    async fn commit_run_batch(
+        &self,
+        record: &RunHostRecord,
+        launch_key: &str,
+        events: Vec<RunHostEventLine>,
+        terminal: Option<(&str, Value)>,
+    ) -> Result<(u64, Vec<SupervisionEvent>), String> {
+        let now = now_iso_utc();
+        let prepared: Vec<(u64, Value)> = events
+            .into_iter()
+            .map(|ev| {
+                (
+                    ev.seq,
+                    json!({
+                        "runId": record.run_id, "taskRef": record.task_ref, "taskId": record.task_id,
+                        "seq": ev.seq, "at": ev.at, "eventKind": ev.kind, "event": ev.raw,
+                    }),
+                )
+            })
+            .collect();
+        let (key, rec, term) = (
+            launch_key.to_string(),
+            record.clone(),
+            terminal.map(|(k, v)| (k.to_string(), v)),
+        );
+
+        self.ctx
+            .db
+            .write_immediate(WritePriority::P1, move |txn| {
+                let existing: Option<PersistedCursor> = read_cursor_json(txn, &key)?;
+                if term.is_some() && existing.as_ref().is_some_and(|c| c.terminal) {
+                    return Ok((existing.map(|c| c.host_seq).unwrap_or(0), Vec::new()));
+                }
+                let mut host_seq = existing.as_ref().map(|c| c.host_seq).unwrap_or(0);
+                let mut last_eng = existing.as_ref().and_then(|c| c.engine_event_seq);
+                let mut out = Vec::new();
+                for (seq, payload) in prepared {
+                    if seq <= host_seq {
+                        continue;
+                    }
+                    let eng = insert_engine_event_tx(
+                        txn,
+                        "run_host.event",
+                        Some(rec.task_ref),
+                        Some(rec.run_id),
+                        &payload,
+                        &now,
+                    )?;
+                    host_seq = seq;
+                    last_eng = Some(eng);
+                    out.push(SupervisionEvent {
+                        seq: eng,
+                        kind: "run_host.event".to_string(),
+                        run_id: Some(rec.run_id),
+                        payload,
+                    });
+                }
+                let is_term = term.is_some();
+                if let Some((kind, payload)) = term {
+                    let eng = insert_engine_event_tx(
+                        txn,
+                        &kind,
+                        Some(rec.task_ref),
+                        Some(rec.run_id),
+                        &payload,
+                        &now,
+                    )?;
+                    last_eng = Some(eng);
+                    out.push(SupervisionEvent {
+                        seq: eng,
+                        kind,
+                        run_id: Some(rec.run_id),
+                        payload,
+                    });
+                }
+                if !out.is_empty() {
+                    let cur = PersistedCursor {
+                        run_id: rec.run_id,
+                        pid: rec.pid,
+                        started: rec.started.clone(),
+                        spec_digest: rec.spec_digest.clone(),
+                        host_seq,
+                        engine_event_seq: last_eng,
+                        terminal: is_term || existing.as_ref().is_some_and(|c| c.terminal),
+                    };
+                    upsert_cursor_json(txn, &key, &cur, &now)?;
+                }
+                Ok((host_seq, out))
+            })
+            .await
+    }
+
+    async fn finalize_terminal_run(
+        &mut self,
+        root_dir: &PrivateDir,
+        record: RunHostRecord,
+        host_dir_name: String,
+        outcome: (Option<RunHostExitRecord>, Option<String>),
+        observed_at: Option<Instant>,
+    ) {
+        let (exit, crash_reason) = outcome;
+        let (run_id, lk) = (record.run_id, launch_cursor_key(&record));
+        let Ok(existing) = self.ctx.load_cursor::<PersistedCursor>(lk.clone()).await else {
+            return;
+        };
+        let committed_before = existing.as_ref().map(|c| c.host_seq).unwrap_or(0);
+        let t = self.runs.entry(run_id).or_insert_with(|| {
+            TrackedRun::new(
+                record.clone(),
+                host_dir_name.clone(),
+                lk.clone(),
+                committed_before,
+            )
+        });
+        t.summary.last_seq = committed_before;
+        let (status, exit_summary, detail) = match (&exit, &crash_reason) {
+            (Some(e), _) => (SupervisedStatus::Exited, Some(ExitSummary::from(e)), None),
+            (None, Some(r)) => (SupervisedStatus::Crashed, None, Some(r.clone())),
+            _ => return,
+        };
+        if existing.as_ref().is_some_and(|c| c.terminal) {
+            t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
+            return;
+        }
+        // Gap recovery: re-read events.jsonl from offset 0 starting at committed DB cursor.
+        let recovered = match root_dir
+            .open_subdir(&host_dir_name)
+            .and_then(|d| d.read_events("events.jsonl", committed_before, 0))
+        {
+            Ok(r) => r,
+            Err(err) => {
+                self.record_storage_error(run_id, format!("closeout events read: {err}"))
+                    .await;
+                return;
+            }
+        };
+        let final_seq = recovered.last_seq.max(committed_before);
+        let (kind, payload) = if let Some(ref e) = exit {
+            let mut p = json!({
+                "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id, "lastSeq": final_seq,
+                "exit": {
+                    "code": e.code, "timedOut": e.timed_out, "notFound": e.not_found,
+                    "stopped": e.stopped, "stoppedByPlane": e.stopped_by_plane,
+                    "sessionId": e.session_id, "lastSeq": e.last_seq, "finishedAt": e.finished_at,
+                    "error": e.error, "egressCounts": e.egress_counts,
+                },
+            });
+            if e.last_seq > final_seq {
+                p["eventGap"] = json!({ "committedSeq": final_seq, "exitLastSeq": e.last_seq });
+            }
+            ("run_host.exited", p)
+        } else {
+            (
+                "run_host.crashed",
                 json!({
-                    "runId": tracked.record.run_id,
-                    "taskRef": tracked.record.task_ref,
-                    "taskId": tracked.record.task_id,
-                    "seq": ev.seq,
-                    "at": ev.at,
-                    "eventKind": ev.kind,
-                    "event": ev.raw,
+                    "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id,
+                    "pid": record.pid, "lastSeq": final_seq, "reason": crash_reason.as_deref().unwrap_or("crashed"),
                 }),
             )
-            .await;
-        }
-        Ok(count)
-    }
-
-    fn read_matching_exit(&self, tracked: &TrackedRun) -> Option<RunHostExitRecord> {
-        let exit = read_run_host_exit(&tracked.host_dir).ok()?;
-        if exit.run_id == tracked.record.run_id && exit.spec_digest == tracked.record.spec_digest {
-            Some(exit)
-        } else {
-            None
-        }
-    }
-
-    async fn request_stop_inner(
-        &mut self,
-        run_id: i64,
-        reason: &str,
-        mode: StopMode,
-    ) -> Result<(), String> {
-        let (host_dir, task_ref, task_id) = if let Some(tracked) = self.runs.get_mut(&run_id) {
-            tracked.stop_requested = true;
-            (
-                tracked.host_dir.clone(),
-                Some(tracked.record.task_ref),
-                tracked.record.task_id.clone(),
-            )
-        } else {
-            match inspect_run_host(&self.config.state_dir, run_id, self.probe.as_ref()) {
-                InspectedRunHost::Alive { record, .. }
-                | InspectedRunHost::UnsupportedVersion { record, .. } => (
-                    PathBuf::from(&record.host_dir),
-                    Some(record.task_ref),
-                    record.task_id,
-                ),
-                other => {
-                    return Err(format!(
-                        "cannot stop run #{run_id}: host is not active ({other:?})"
-                    ));
-                }
-            }
         };
+        if let Ok((committed_seq, events)) = self
+            .commit_run_batch(&record, &lk, recovered.events, Some((kind, payload)))
+            .await
+        {
+            if let Some(obs) = observed_at {
+                self.ctx
+                    .metrics
+                    .record_run_host_event_lag_ms(obs.elapsed().as_millis() as u64);
+            }
+            if let Some(t) = self.runs.get_mut(&run_id) {
+                t.summary.last_seq = committed_seq.max(final_seq);
+                t.byte_offset = recovered.next_byte_offset;
+                t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
+            }
+            for ev in events {
+                let _ = self.ctx.event_tx.send(ev);
+            }
+        }
+    }
 
-        write_run_host_stop(&host_dir, reason, mode).map_err(|e| e.to_string())?;
-        self.emit_event(
-            "run_host.stop_requested",
-            None,
-            task_ref,
-            Some(run_id),
-            json!({
-                "runId": run_id,
-                "taskRef": task_ref,
-                "taskId": task_id,
-                "reason": reason,
-                "mode": mode,
-            }),
-        )
-        .await;
-        Ok(())
+    async fn record_storage_error(&mut self, run_id: i64, reason: String) {
+        if let Some(t) = self.runs.get_mut(&run_id) {
+            t.transition(
+                &self.watcher,
+                &self.ctx,
+                SupervisedStatus::StorageError,
+                None,
+                Some(reason.clone()),
+            );
+        }
+        if self.reported_storage_errors.get(&run_id) == Some(&reason) {
+            return;
+        }
+        let task_ref = self.runs.get(&run_id).map(|t| t.record.task_ref);
+        if self
+            .ctx
+            .emit_event(
+                "run_host.storage_error",
+                task_ref,
+                Some(run_id),
+                json!({ "runId": run_id, "reason": reason }),
+            )
+            .await
+            .is_ok()
+        {
+            self.reported_storage_errors.insert(run_id, reason);
+        }
     }
 
     async fn handoff_inner(&mut self) -> Vec<i64> {
         self.handed_off = true;
-        let active_ids: Vec<i64> = self
+        let mut active: Vec<i64> = self
             .runs
             .iter()
-            .filter(|(_, t)| t.status == SupervisedStatus::Alive)
+            .filter(|(_, t)| t.summary.status == SupervisedStatus::Alive)
             .map(|(&id, _)| id)
             .collect();
-        let mut handed = Vec::new();
-        for run_id in active_ids {
-            if let Some(mut tracked) = self.runs.remove(&run_id) {
-                self.unwatch_run(&mut tracked);
-                tracked.status = SupervisedStatus::HandedOff;
-                let task_ref = tracked.record.task_ref;
-                let task_id = tracked.record.task_id.clone();
-                let last_seq = tracked.last_seq;
-                let pid = tracked.record.pid;
-                self.runs.insert(run_id, tracked);
-                self.emit_event(
-                    "run_host.handed_off",
+        active.sort_unstable();
+        for &run_id in &active {
+            if let Some(t) = self.runs.get_mut(&run_id) {
+                t.transition(
+                    &self.watcher,
+                    &self.ctx,
+                    SupervisedStatus::HandedOff,
                     None,
-                    Some(task_ref),
-                    Some(run_id),
-                    json!({
-                        "runId": run_id,
-                        "taskRef": task_ref,
-                        "taskId": task_id,
-                        "pid": pid,
-                        "lastSeq": last_seq,
-                    }),
-                )
-                .await;
-                handed.push(run_id);
+                    None,
+                );
+                let payload = json!({
+                    "runId": run_id, "taskRef": t.record.task_ref, "taskId": t.record.task_id,
+                    "pid": t.record.pid, "lastSeq": t.summary.last_seq,
+                });
+                let task_ref = t.record.task_ref;
+                let _ = self
+                    .ctx
+                    .emit_event("run_host.handed_off", Some(task_ref), Some(run_id), payload)
+                    .await;
             }
         }
-        handed.sort_unstable();
-        handed
-    }
-
-    async fn emit_exit_event(
-        &self,
-        run_id: i64,
-        task_ref: i64,
-        task_id: &str,
-        last_seq: u64,
-        exit: &RunHostExitRecord,
-    ) {
-        self.emit_event(
-            "run_host.exited",
-            None,
-            Some(task_ref),
-            Some(run_id),
-            json!({
-                "runId": run_id,
-                "taskRef": task_ref,
-                "taskId": task_id,
-                "lastSeq": last_seq,
-                "exit": {
-                    "code": exit.code,
-                    "timedOut": exit.timed_out,
-                    "notFound": exit.not_found,
-                    "stopped": exit.stopped,
-                    "stoppedByPlane": exit.stopped_by_plane,
-                    "sessionId": exit.session_id,
-                    "lastSeq": exit.last_seq,
-                    "finishedAt": exit.finished_at,
-                    "error": exit.error,
-                    "egressCounts": exit.egress_counts,
-                },
-            }),
-        )
-        .await;
-    }
-
-    async fn emit_crash_event(
-        &self,
-        run_id: i64,
-        task_ref: i64,
-        task_id: &str,
-        pid: u32,
-        last_seq: u64,
-        reason: &str,
-    ) {
-        self.emit_event(
-            "run_host.crashed",
-            None,
-            Some(task_ref),
-            Some(run_id),
-            json!({
-                "runId": run_id,
-                "taskRef": task_ref,
-                "taskId": task_id,
-                "pid": pid,
-                "lastSeq": last_seq,
-                "reason": reason,
-            }),
-        )
-        .await;
-    }
-
-    async fn emit_runner_process_changed(
-        &self,
-        dir_path: Option<PathBuf>,
-        file_name: Option<String>,
-    ) {
-        let changed_file = match (dir_path.as_ref(), file_name.as_ref()) {
-            (Some(dir), Some(name)) => Some(dir.join(name)),
-            _ => None,
-        };
-        let (runner, runners, valid) = match changed_file.as_ref() {
-            Some(file) => match read_runner_process_record(file) {
-                Ok(rec) => (Some(rec.runner.clone()), vec![rec.runner], true),
-                Err(_) => (None, Vec::new(), false),
-            },
-            None => {
-                // On macOS kqueue, directory NOTE_WRITE omits the child filename; scan valid records.
-                let mut found = Vec::new();
-                if let Some(ref dir) = dir_path {
-                    if let Ok(entries) = std::fs::read_dir(dir) {
-                        for entry in entries.flatten() {
-                            if let Ok(rec) = read_runner_process_record(&entry.path()) {
-                                found.push(rec.runner);
-                            }
-                        }
-                    }
-                }
-                found.sort();
-                let single = if found.len() == 1 {
-                    found.first().cloned()
-                } else {
-                    None
-                };
-                let ok = !found.is_empty();
-                (single, found, ok)
-            }
-        };
-        self.emit_event(
-            "runner_process.changed",
-            None,
-            None,
-            None,
-            json!({
-                "path": changed_file.or(dir_path).map(|p| p.display().to_string()),
-                "fileName": file_name,
-                "runner": runner,
-                "runners": runners,
-                "valid": valid,
-            }),
-        )
-        .await;
-    }
-
-    async fn emit_event(
-        &self,
-        kind: &str,
-        repo: Option<String>,
-        task_ref: Option<i64>,
-        run_id: Option<i64>,
-        payload: Value,
-    ) {
-        let created_at = now_iso_utc();
-        let seq = if let Some(ref db) = self.db {
-            let kind_owned = kind.to_string();
-            let repo_owned = repo.clone();
-            let payload_str = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-            let created_owned = created_at.clone();
-            db.write_immediate(WritePriority::P1, move |txn| {
-                let has_table: bool = txn
-                    .query_row(
-                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'engine_event'",
-                        [],
-                        |_| Ok(true),
-                    )
-                    .unwrap_or(false);
-                if !has_table {
-                    return Ok(None);
-                }
-                txn.execute(
-                    "INSERT INTO engine_event (kind, repo, task_ref, run_id, payload_json, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    rusqlite::params![
-                        kind_owned,
-                        repo_owned,
-                        task_ref,
-                        run_id,
-                        payload_str,
-                        created_owned
-                    ],
-                )
-                .map_err(|e| format!("insert engine_event: {e}"))?;
-                Ok(Some(txn.last_insert_rowid()))
-            })
-            .await
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
-
-        let _ = self.event_tx.send(SupervisionEvent {
-            seq,
-            kind: kind.to_string(),
-            repo,
-            task_ref,
-            run_id,
-            payload,
-            created_at,
-        });
-    }
-
-    fn insert_terminal_record(&mut self, record: RunHostRecord, status: SupervisedStatus) {
-        let run_id = record.run_id;
-        let host_dir = PathBuf::from(&record.host_dir);
-        let events_path = run_host_events_path(&host_dir);
-        self.runs.insert(
-            run_id,
-            TrackedRun {
-                last_seq: record.last_seq,
-                record,
-                host_dir,
-                events_path,
-                byte_offset: 0,
-                status,
-                stop_requested: false,
-                dir_watch: None,
-                events_watch: None,
-                pid_watched: false,
-            },
-        );
-    }
-
-    fn summaries(&self) -> Vec<TrackedRunSummary> {
-        let mut out: Vec<TrackedRunSummary> = self.runs.values().map(TrackedRun::summary).collect();
-        out.sort_by_key(|r| r.run_id);
-        out
-    }
-
-    fn unwatch_run(&self, tracked: &mut TrackedRun) {
-        if let Some(h) = tracked.dir_watch.take() {
-            self.watcher.unwatch(h);
-        }
-        if let Some(h) = tracked.events_watch.take() {
-            self.watcher.unwatch(h);
-        }
-        if tracked.pid_watched {
-            tracked.pid_watched = false;
-            self.watcher.unwatch_pid(tracked.record.pid);
-        }
+        active
     }
 
     fn unwatch_all(&mut self) {
-        if let Some(h) = self.state_dir_watch.take() {
-            self.watcher.unwatch(h);
-        }
-        if let Some(h) = self.run_hosts_root_watch.take() {
-            self.watcher.unwatch(h);
-        }
-        if let Some(h) = self.runner_procs_root_watch.take() {
-            self.watcher.unwatch(h);
-        }
-        let ids: Vec<i64> = self.runs.keys().copied().collect();
-        for id in ids {
-            if let Some(mut t) = self.runs.remove(&id) {
-                self.unwatch_run(&mut t);
-                self.runs.insert(id, t);
+        for slot in [
+            &mut self.state_dir_watch,
+            &mut self.run_hosts_root_watch,
+            &mut self.runner_procs_root_watch,
+        ] {
+            if let Some(w) = slot.take() {
+                self.watcher.unwatch(w.handle);
             }
+        }
+        for t in self.runs.values_mut() {
+            t.unwatch(&self.watcher);
         }
     }
 }
 
-// ---- Composable RoleRouter Handler (ready to plug into main.rs after Slice 1 merges) ----
+// ---- Narrow Domain Route Handler (Role-Isolated, ID-Only Proofs) -----------
 
-/// Handle `/v1/supervise/*` and `/v1/liveness/*` requests with strict role isolation:
-/// - `Role::Console` may read `GET /v1/supervise/runs` and `GET /v1/supervise/runs/:id`.
-/// - `Role::Executor` may additionally stop, rescan, handoff, and run liveness/absence proofs.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProveAbsenceReq {
+    run_id: i64,
+    mode: RunAbsenceMode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProveHolderGoneReq {
+    runner: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StopRunReq {
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    mode: Option<StopMode>,
+}
+
+fn ok_json<T: Serialize>(val: &T) -> (u16, Value) {
+    (200, serde_json::to_value(val).unwrap_or_else(|_| json!({})))
+}
+
 pub async fn handle_supervision_route(
     role: Role,
     method: &str,
@@ -1358,133 +1650,71 @@ pub async fn handle_supervision_route(
     handle: &SupervisionHandle,
 ) -> Option<(u16, Value)> {
     match (method, path) {
-        ("GET", "/v1/supervise/runs") => match handle.list_runs().await {
-            Ok(runs) => Some((200, json!({ "runs": runs }))),
-            Err(err) => Some((500, json!({ "error": err }))),
-        },
-        ("POST", "/v1/supervise/rescan") if role == Role::Executor => match handle.rescan().await {
-            Ok(runs) => Some((200, json!({ "runs": runs }))),
-            Err(err) => Some((500, json!({ "error": err }))),
-        },
+        ("GET", "/v1/supervise/runs") => Some((200, json!({ "runs": handle.list_runs() }))),
         ("POST", "/v1/supervise/handoff") if role == Role::Executor => {
-            match handle.handoff().await {
-                Ok(handed_off) => Some((200, json!({ "handedOff": handed_off }))),
-                Err(err) => Some((500, json!({ "error": err }))),
-            }
-        }
-        ("POST", "/v1/liveness/process") if role == Role::Executor => {
-            let Some(pid_u64) = body.get("pid").and_then(Value::as_u64) else {
-                return Some((400, json!({ "error": "missing integer pid" })));
-            };
-            let Ok(pid) = u32::try_from(pid_u64) else {
-                return Some((400, json!({ "error": "pid out of range" })));
-            };
-            if let Some(started) = body.get("started").and_then(Value::as_str) {
-                let verdict = verify_process_liveness(pid, started, handle.probe().as_ref());
-                let gone = process_gone(pid, started, handle.probe().as_ref());
-                return Some((200, json!({ "verdict": verdict, "gone": gone })));
-            }
-            let identity = handle.probe().identity(pid, None);
-            let info = handle.probe().inspect(pid);
-            let existence = handle.probe().exists(pid);
-            Some((
-                200,
-                json!({ "pid": pid, "existence": existence, "identity": identity, "info": info }),
-            ))
+            Some(match handle.handoff().await {
+                Ok(h) => (200, json!({ "handedOff": h })),
+                Err(e) => (500, json!({ "error": e })),
+            })
         }
         ("POST", "/v1/liveness/prove-absence") if role == Role::Executor => {
-            let input: RunAbsenceInput = match serde_json::from_value(body) {
-                Ok(v) => v,
-                Err(err) => {
-                    return Some((400, json!({ "error": format!("invalid input: {err}") })))
+            match serde_json::from_value::<ProveAbsenceReq>(body) {
+                Ok(req) if req.run_id > 0 => {
+                    Some(ok_json(&handle.prove_absence(req.run_id, req.mode).await))
                 }
-            };
-            match handle.prove_absence(input).await {
-                Ok(proof) => Some((
-                    200,
-                    serde_json::to_value(proof).unwrap_or_else(|_| json!({})),
-                )),
-                Err(err) => Some((500, json!({ "error": err }))),
+                Ok(_) => Some((400, json!({ "error": "invalid run id" }))),
+                Err(e) => Some((400, json!({ "error": format!("invalid input: {e}") }))),
             }
         }
         ("POST", "/v1/liveness/prove-holder-gone") if role == Role::Executor => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Req {
-                database_file: String,
-                holder: RunnerHolder,
-                host: String,
-            }
-            let req: Req = match serde_json::from_value(body) {
-                Ok(v) => v,
-                Err(err) => {
-                    return Some((400, json!({ "error": format!("invalid input: {err}") })))
+            match serde_json::from_value::<ProveHolderGoneReq>(body) {
+                Ok(req) if !req.runner.is_empty() && !req.runner.contains('\0') => {
+                    Some(ok_json(&handle.prove_holder_gone(req.runner).await))
                 }
-            };
-            match handle
-                .prove_holder_gone(PathBuf::from(req.database_file), req.holder, req.host)
-                .await
-            {
-                Ok(proof) => Some((
-                    200,
-                    serde_json::to_value(proof).unwrap_or_else(|_| json!({})),
-                )),
-                Err(err) => Some((500, json!({ "error": err }))),
+                Ok(_) => Some((400, json!({ "error": "invalid runner name" }))),
+                Err(e) => Some((400, json!({ "error": format!("invalid input: {e}") }))),
             }
         }
         _ => {
-            if let Some(rest) = path.strip_prefix("/v1/supervise/runs/") {
-                if method == "GET" && !rest.contains('/') {
-                    let Ok(run_id) = rest.parse::<i64>() else {
-                        return Some((400, json!({ "error": "invalid run id" })));
-                    };
-                    return match handle.inspect_run(run_id).await {
-                        Ok(inspected) => Some((200, inspected_to_json(&inspected))),
-                        Err(err) => Some((500, json!({ "error": err }))),
-                    };
-                }
-                if method == "POST" && role == Role::Executor {
-                    if let Some(id_str) = rest.strip_suffix("/stop") {
-                        let Ok(run_id) = id_str.parse::<i64>() else {
-                            return Some((400, json!({ "error": "invalid run id" })));
-                        };
-                        let reason = body
-                            .get("reason")
-                            .and_then(Value::as_str)
-                            .unwrap_or("operator stop")
-                            .to_string();
-                        let mode = match body.get("mode").and_then(Value::as_str) {
-                            Some("hard") => StopMode::Hard,
-                            _ => StopMode::SafePoint,
-                        };
-                        return match handle.request_stop(run_id, reason, mode).await {
-                            Ok(()) => Some((200, json!({ "ok": true, "runId": run_id }))),
-                            Err(err) => Some((409, json!({ "error": err }))),
-                        };
+            let rest = path.strip_prefix("/v1/supervise/runs/")?;
+            if method == "GET" && !rest.contains('/') {
+                let Some(run_id) = rest.parse::<i64>().ok().filter(|&id| id > 0) else {
+                    return Some((400, json!({ "error": "invalid run id" })));
+                };
+                return Some(handle.get_run_summary(run_id).map_or_else(
+                    || (404, json!({ "error": "run not found" })),
+                    |s| ok_json(&s),
+                ));
+            }
+            if method == "POST" && role == Role::Executor {
+                let id_str = rest.strip_suffix("/stop")?;
+                let Some(run_id) = id_str.parse::<i64>().ok().filter(|&id| id > 0) else {
+                    return Some((400, json!({ "error": "invalid run id" })));
+                };
+                let req = if body.is_null() {
+                    StopRunReq::default()
+                } else {
+                    match serde_json::from_value::<StopRunReq>(body) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return Some((400, json!({ "error": format!("invalid input: {e}") })))
+                        }
                     }
-                }
+                };
+                let res = handle
+                    .request_stop(
+                        run_id,
+                        req.reason.unwrap_or_else(|| "operator stop".to_string()),
+                        req.mode.unwrap_or(StopMode::SafePoint),
+                    )
+                    .await;
+                return Some(match res {
+                    Ok(()) => (200, json!({ "ok": true, "runId": run_id })),
+                    Err(e) => (409, json!({ "error": e })),
+                });
             }
             None
         }
-    }
-}
-
-fn inspected_to_json(inspected: &InspectedRunHost) -> Value {
-    match inspected {
-        InspectedRunHost::Alive { record, .. } => json!({ "status": "alive", "record": record }),
-        InspectedRunHost::Exited { record, exit, .. } => {
-            json!({ "status": "exited", "record": record, "exit": exit })
-        }
-        InspectedRunHost::Crashed { record, reason } => {
-            json!({ "status": "crashed", "record": record, "reason": reason })
-        }
-        InspectedRunHost::UnsupportedVersion { record, message } => {
-            json!({ "status": "unsupported-version", "record": record, "message": message })
-        }
-        InspectedRunHost::UntrustedStorage { reason } => {
-            json!({ "status": "untrusted-storage", "reason": reason })
-        }
-        InspectedRunHost::NoHost => json!({ "status": "no-host" }),
     }
 }
 
@@ -1492,25 +1722,26 @@ fn inspected_to_json(inspected: &InspectedRunHost) -> Value {
 mod tests {
     use super::*;
     use crate::liveness::test_support::FakeProbe;
-    use crate::liveness::{
-        IdentityProvider, NativeProcessProbe, RunAbsenceMode, WorktreeAbsenceInput,
-    };
+    use crate::liveness::{IdentityProvider, NativeProcessProbe};
     use crate::runhost_watch::{
-        run_host_spec_path, run_host_stop_path, sha256_hex, write_atomic_private_bytes,
+        credential_digest, runner_process_filename, seal_runner_process_record, RunnerProcessEntry,
+        RunnerProcessRecord, RunnerProcessRole,
     };
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
     const BOOT_A: &str = "0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b";
 
+    fn mkdir_700(path: &Path) {
+        std::fs::create_dir_all(path).expect("mkdir");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
+    }
+
     fn scratch_state_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tr-sup-{label}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
+        mkdir_700(&dir);
         let real = std::fs::canonicalize(dir).expect("canonicalize");
-        let root = real.join("run-hosts");
-        std::fs::create_dir(&root).expect("mkdir run-hosts");
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
+        mkdir_700(&real.join(RUN_HOSTS_DIR));
         real
     }
 
@@ -1520,76 +1751,83 @@ mod tests {
         pid: u32,
         started: &str,
         protocol_v: u32,
-    ) -> (PathBuf, String) {
-        let host_dir = run_hosts_root(state_dir).join(format!("run-{run_id}-abc12345"));
-        std::fs::create_dir(&host_dir).expect("mkdir host_dir");
-        std::fs::set_permissions(&host_dir, std::fs::Permissions::from_mode(0o700))
-            .expect("chmod 700");
-        let spec_path = run_host_spec_path(&host_dir);
+    ) -> (PathBuf, String, String) {
+        let root_path = state_dir.join(RUN_HOSTS_DIR);
+        if !root_path.exists() {
+            mkdir_700(&root_path);
+        }
+        let host_name = format!("run-{run_id}-abc12345");
+        let host_path = root_path.join(&host_name);
+        if !host_path.exists() {
+            mkdir_700(&host_path);
+        }
+        let root = PrivateDir::open_root(state_dir, RUN_HOSTS_DIR).expect("open root");
+        let host = root.open_subdir(&host_name).expect("open host");
+
         let spec_json = json!({
-            "v": protocol_v,
-            "runId": run_id,
-            "runtimeDist": "/tmp/dist",
-            "hostDir": host_dir.display().to_string(),
-            "transport": "plain",
-            "file": "/bin/echo",
-            "args": ["hi"],
-            "env": {},
-            "secretEnv": [],
+            "v": protocol_v, "runId": run_id, "runtimeDist": "/tmp/dist",
+            "hostDir": host.path().display().to_string(), "transport": "plain",
+            "file": "/bin/echo", "args": ["hi"], "env": {}, "secretEnv": [],
             "owner": format!("run-{run_id}"),
         });
         let spec_bytes = serde_json::to_vec_pretty(&spec_json).unwrap();
-        write_atomic_private_bytes(&spec_path, &spec_bytes).expect("write spec");
         let digest = sha256_hex(&spec_bytes);
+        host.write_atomic("spec.json", &spec_bytes)
+            .expect("write spec");
 
         let rec = json!({
-            "v": 1,
-            "runId": run_id,
-            "hostDir": host_dir.display().to_string(),
-            "specPath": spec_path.display().to_string(),
-            "specDigest": digest,
-            "runtimeDist": "/tmp/dist",
-            "pid": pid,
-            "started": started,
-            "role": "builder",
-            "provider": "claude",
-            "model": null,
-            "taskRef": 99,
-            "taskId": format!("t-{run_id}"),
-            "leaseId": format!("lease-{run_id}"),
-            "branch": "task/test",
-            "worktree": null,
-            "phase": "build",
-            "lastSeq": 0,
-            "createdAt": "2026-12-08T00:00:00.000Z",
+            "v": 1, "runId": run_id,
+            "hostDir": host.path().display().to_string(),
+            "specPath": host.path().join("spec.json").display().to_string(),
+            "specDigest": digest, "runtimeDist": "/tmp/dist",
+            "pid": pid, "started": started, "role": "builder", "provider": "claude",
+            "taskRef": 99, "taskId": format!("t-{run_id}"), "lastSeq": 0,
         });
-        write_atomic_private_bytes(
-            &run_host_pointer_path(state_dir, run_id),
+        root.write_atomic(
+            &format!("run-{run_id}.json"),
             &serde_json::to_vec_pretty(&rec).unwrap(),
         )
         .expect("write pointer");
-        (host_dir, digest)
+        (host_path, host_name, digest)
     }
 
     async fn open_test_db(state_dir: &Path, metrics: Arc<EngineMetrics>) -> Arc<EngineDb> {
-        let db_path = state_dir.join("orders.db");
-        let db = EngineDb::open(&db_path, 2, metrics, false).expect("open db");
+        let db = EngineDb::open(&state_dir.join("orders.db"), 2, metrics, false).expect("open db");
         db.write_immediate(WritePriority::P0, |txn| {
             txn.execute_batch(
                 "CREATE TABLE engine_event (
-                    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
-                    kind         TEXT NOT NULL,
-                    repo         TEXT,
-                    task_ref     INTEGER,
-                    run_id       INTEGER,
-                    payload_json TEXT NOT NULL,
-                    created_at   TEXT NOT NULL
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, repo TEXT,
+                    task_ref INTEGER, run_id INTEGER, payload_json TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE run (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, lease_id TEXT NOT NULL,
+                    runner TEXT NOT NULL, parent_run INTEGER, worktree TEXT, outcome TEXT,
+                    started_at TEXT NOT NULL, finished_at TEXT, provider_started_at TEXT
+                );
+                CREATE TABLE claim (
+                    lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, lease_generation INTEGER NOT NULL,
+                    runner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, released_at TEXT
+                );
+                CREATE TABLE run_process (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, pid INTEGER,
+                    host TEXT NOT NULL, process_group INTEGER NOT NULL, observed_at TEXT NOT NULL,
+                    exited_at TEXT, boot_id TEXT, container TEXT, container_empty_at TEXT, machine_id TEXT
+                );
+                CREATE TABLE runner (
+                    name TEXT PRIMARY KEY, host TEXT NOT NULL, credential_hash TEXT NOT NULL,
+                    registered_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, retired_at TEXT
+                );
+                CREATE TABLE watch_lease (
+                    runner TEXT NOT NULL, repo TEXT NOT NULL, owner TEXT NOT NULL, generation INTEGER NOT NULL,
+                    started_at TEXT NOT NULL, expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL,
+                    PRIMARY KEY (runner, repo)
                 );",
             )
             .map_err(|e| e.to_string())
         })
         .await
-        .expect("create engine_event");
+        .expect("create schema");
         db
     }
 
@@ -1605,135 +1843,253 @@ mod tests {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(left, rx.recv()).await {
                 Ok(Ok(ev)) if pred(&ev) => return ev,
-                Ok(Ok(_)) => continue,
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Ok(_)) | Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
                 _ => break,
             }
         }
         panic!("timed out waiting for expected supervision event");
     }
 
-    #[tokio::test]
-    async fn supervisor_emits_adopted_events_stop_and_exited_and_persists_to_engine_event() {
-        let state_dir = scratch_state_dir("lifecycle");
-        let metrics = Arc::new(EngineMetrics::new());
-        let db = open_test_db(&state_dir, metrics.clone()).await;
-        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
-        let started = format!("darwin:{BOOT_A}:1796718000:123456");
-        probe.set_alive(4100, IdentityProvider::DarwinLibproc, &started);
-
-        let machine = MachineContext {
+    fn test_machine() -> MachineContext {
+        MachineContext {
             machine_id: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
             hosts: vec!["workstation.local".to_string()],
             current_pid: std::process::id(),
-        };
-        let cfg = SupervisorConfig {
-            state_dir: state_dir.clone(),
-            machine,
-            safety_liveness_interval: Duration::from_millis(200),
-        };
-        let (handle, task) =
-            RunHostSupervisor::spawn(cfg, Some(db.clone()), metrics.clone(), probe.clone())
-                .expect("spawn supervisor");
-        let mut rx = handle.subscribe();
-
-        // Create run-101 pointer + spec AFTER supervisor starts -> kqueue/inotify discovers it!
-        let (host_dir, digest) = setup_host_fixture(&state_dir, 101, 4100, &started, 1);
-        let adopted = next_event_matching(&mut rx, |e| {
-            e.kind == "run_host.adopted" && e.run_id == Some(101)
-        })
-        .await;
-        assert!(adopted.seq.is_some());
-
-        // Append seq 1 and seq 2 to events.jsonl -> supervisor emits run_host.event idempotently.
-        let events_path = run_host_events_path(&host_dir);
-        let ev1 = r#"{"v":1,"seq":1,"at":"2026-12-08T00:00:01.000Z","kind":"agent-spawned","pid":4101,"group":true}"#;
-        let ev2 = r#"{"v":1,"seq":2,"at":"2026-12-08T00:00:02.000Z","kind":"session","sessionId":"sess-101"}"#;
-        write_atomic_private_bytes(&events_path, format!("{ev1}\n{ev2}\n").as_bytes())
-            .expect("write events");
-
-        let e1 = next_event_matching(&mut rx, |e| {
-            e.kind == "run_host.event" && e.payload["seq"] == 1
-        })
-        .await;
-        assert_eq!(e1.payload["eventKind"], "agent-spawned");
-        let e2 = next_event_matching(&mut rx, |e| {
-            e.kind == "run_host.event" && e.payload["seq"] == 2
-        })
-        .await;
-        assert_eq!(e2.payload["eventKind"], "session");
-
-        // Request safe-point stop -> writes atomic stop.json + emits run_host.stop_requested.
-        handle
-            .request_stop(101, "operator stop test", StopMode::SafePoint)
-            .await
-            .expect("request stop");
-        assert!(run_host_stop_path(&host_dir).exists());
-        let stop_ev = next_event_matching(&mut rx, |e| e.kind == "run_host.stop_requested").await;
-        assert_eq!(stop_ev.payload["reason"], "operator stop test");
-
-        // Append seq 3 and atomically write exit.json -> supervisor drains seq 3 then emits run_host.exited!
-        {
-            let mut f = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&events_path)
-                .expect("open events");
-            writeln!(
-                f,
-                r#"{{"v":1,"seq":3,"at":"2026-12-08T00:00:03.000Z","kind":"exited","code":0,"timedOut":false,"notFound":false,"stopped":true,"stoppedByPlane":false}}"#
-            )
-            .expect("append seq 3");
         }
-        let exit_json = json!({
-            "v": 1,
-            "runId": 101,
-            "hostPid": 4100,
-            "hostStarted": started,
-            "specDigest": digest,
-            "code": 0,
-            "timedOut": false,
-            "notFound": false,
-            "stopped": true,
-            "stoppedByPlane": false,
-            "stdout": "done\n",
-            "stderr": "",
-            "sessionId": "sess-101",
-            "lastSeq": 3,
-            "egressCounts": null,
-            "finishedAt": "2026-12-08T00:00:03.000Z",
-            "error": null,
-        });
-        write_atomic_private_bytes(
-            &crate::runhost_watch::run_host_exit_path(&host_dir),
-            &serde_json::to_vec_pretty(&exit_json).unwrap(),
-        )
-        .expect("write exit.json");
+    }
 
-        let exited = next_event_matching(&mut rx, |e| {
-            e.kind == "run_host.exited" && e.run_id == Some(101)
-        })
-        .await;
-        assert_eq!(exited.payload["lastSeq"], 3);
-        assert_eq!(exited.payload["exit"]["code"], 0);
-        assert_eq!(exited.payload["exit"]["stopped"], true);
+    #[tokio::test]
+    async fn proof_routes_accept_ids_only_read_engine_state_and_revalidate_under_boundary() {
+        let state_dir = scratch_state_dir("high2-proofs");
+        mkdir_700(&state_dir.join(RUNNER_PROCESS_DIR));
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let machine = test_machine();
 
-        // Verify events were durably persisted into `engine_event`!
-        let persisted_count: i64 = db
-            .read(Duration::from_secs(2), false, |conn| {
-                conn.query_row(
-                    "SELECT COUNT(*) FROM engine_event WHERE run_id = 101",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(|e| e.to_string())
-            })
-            .await
-            .expect("query engine_event");
-        assert!(
-            persisted_count >= 5,
-            "expected >= 5 persisted engine_event rows, got {persisted_count}"
+        db.write_immediate(WritePriority::P0, |txn| {
+            txn.execute(
+                "INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at)
+                 VALUES ('lease-10', 10, 1, 'w-1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:05:00.000Z')",
+                [],
+            ).map_err(|e| e.to_string())?;
+            txn.execute(
+                "INSERT INTO run (id, task_ref, lease_id, runner, started_at)
+                 VALUES (10, 10, 'lease-10', 'w-1', '2026-01-01T00:00:00.000Z')",
+                [],
+            ).map_err(|e| e.to_string())?;
+            record_durable_launch(txn, 10, &DurableLaunchRecord {
+                phase: DurableLaunchPhase::BeforeHostSpawn,
+                host_dir_name: None, spec_digest: None, pid: None, started: None,
+            })?;
+            txn.execute(
+                "INSERT INTO runner (name, host, credential_hash, registered_at, heartbeat_at)
+                 VALUES ('w-1', 'workstation.local', ?1, '2026-10-29T12:00:00.000Z', '2026-10-29T12:00:00.000Z')",
+                ["b".repeat(64)],
+            ).map_err(|e| e.to_string())?;
+            Ok(())
+        }).await.unwrap();
+
+        let holder = RunnerHolder {
+            name: "w-1".to_string(),
+            host: "workstation.local".to_string(),
+            registered_at: "2026-10-29T12:00:00.000Z".to_string(),
+            credential_hash: "b".repeat(64),
+        };
+        let sealed = seal_runner_process_record(
+            &RunnerProcessRecord {
+                v: 1,
+                runner: holder.name.clone(),
+                host: holder.host.clone(),
+                registered_at: holder.registered_at.clone(),
+                credential: credential_digest(&holder.credential_hash),
+                processes: vec![RunnerProcessEntry {
+                    pid: 4700,
+                    role: RunnerProcessRole::Up,
+                    started: "2026-10-29T11:59:59.000Z".to_string(),
+                }],
+                signature: None,
+            },
+            &holder.credential_hash,
         );
-        assert!(metrics.snapshot().run_host_event_lag_ms.count >= 1);
+        PrivateDir::open_root(&state_dir, RUNNER_PROCESS_DIR)
+            .unwrap()
+            .write_atomic(
+                &runner_process_filename("w-1"),
+                &serde_json::to_vec(&sealed).unwrap(),
+            )
+            .unwrap();
+
+        let (handle, task) = RunHostSupervisor::spawn(
+            SupervisorConfig::new(state_dir.clone(), machine.clone()),
+            db.clone(),
+            metrics,
+            probe,
+        )
+        .unwrap();
+
+        let (st, _) = handle_supervision_route(
+            Role::Executor, "POST", "/v1/liveness/prove-absence",
+            json!({ "runId": 10, "mode": "recovery-before-redispatch", "hostRecord": { "status": "crashed" } }),
+            &handle,
+        ).await.unwrap();
+        assert_eq!(st, 400);
+
+        let (st, _) = handle_supervision_route(
+            Role::Executor, "POST", "/v1/liveness/prove-holder-gone",
+            json!({ "runner": "w-1", "databaseFile": "/tmp/fake.db", "credentialHash": "f".repeat(64) }),
+            &handle,
+        ).await.unwrap();
+        assert_eq!(st, 400);
+
+        assert!(handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/liveness/process",
+            json!({"pid": 1}),
+            &handle
+        )
+        .await
+        .is_none());
+
+        let (st, body) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/liveness/prove-absence",
+            json!({ "runId": 10, "mode": "processless-claim" }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!((st, body["outcome"].as_str()), (200, Some("proven-absent")));
+
+        db.write_immediate(WritePriority::P0, |txn| {
+            record_durable_launch(
+                txn,
+                10,
+                &DurableLaunchRecord {
+                    phase: DurableLaunchPhase::HostLaunchStarted,
+                    host_dir_name: None,
+                    spec_digest: None,
+                    pid: None,
+                    started: None,
+                },
+            )
+        })
+        .await
+        .unwrap();
+        let (st, body) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/liveness/prove-absence",
+            json!({ "runId": 10, "mode": "recovery-before-redispatch" }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!((st, body["outcome"].as_str()), (200, Some("not-proven")));
+
+        let (st, body) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/liveness/prove-holder-gone",
+            json!({ "runner": "w-1" }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!((st, body["gone"].as_str()), (200, Some("gone")));
+
+        let wt_dir = state_dir.join("wt-race");
+        std::fs::create_dir(&wt_dir).unwrap();
+        let wt_str = wt_dir.display().to_string();
+        db.write_immediate(WritePriority::P0, move |txn| {
+            txn.execute("UPDATE run SET worktree = ?1 WHERE id = 10", [wt_str])
+                .map_err(|e| e.to_string())?;
+            record_durable_launch(
+                txn,
+                10,
+                &DurableLaunchRecord {
+                    phase: DurableLaunchPhase::BeforeHostSpawn,
+                    host_dir_name: None,
+                    spec_digest: None,
+                    pid: None,
+                    started: None,
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+        struct MutateDbOnProbe {
+            db_path: PathBuf,
+            sql: String,
+        }
+        impl ProcessProbe for MutateDbOnProbe {
+            fn exists(&self, _pid: u32) -> crate::liveness::ProcessExistence {
+                let _ = Connection::open(&self.db_path)
+                    .unwrap()
+                    .execute_batch(&self.sql);
+                crate::liveness::ProcessExistence::Absent
+            }
+            fn pgid_exists(&self, _pgid: u32) -> crate::liveness::ProcessExistence {
+                crate::liveness::ProcessExistence::Absent
+            }
+            fn identity(&self, _pid: u32, _p: Option<IdentityProvider>) -> Option<String> {
+                None
+            }
+            fn inspect(&self, _pid: u32) -> Option<crate::liveness::ProcessInfo> {
+                None
+            }
+            fn boot_id(&self) -> Option<String> {
+                let _ = Connection::open(&self.db_path)
+                    .unwrap()
+                    .execute_batch(&self.sql);
+                Some(BOOT_A.to_string())
+            }
+        }
+        let claim_race = MutateDbOnProbe {
+            db_path: state_dir.join("orders.db"),
+            sql: "UPDATE run SET provider_started_at = '2026-12-08T01:00:00.000Z' WHERE id = 10;"
+                .to_string(),
+        };
+        let (race_proof, acted) = prove_absence_under_claim_boundary(
+            &db,
+            &state_dir,
+            10,
+            RunAbsenceMode::RecoveryBeforeRedispatch,
+            &machine,
+            DEFAULT_ABSENCE_GRACE,
+            Some(0),
+            &claim_race,
+            |_, _| Ok(true),
+        )
+        .await;
+        assert_eq!(acted, None);
+        assert_eq!(
+            race_proof,
+            AbsenceProof::NotProven {
+                blockers: vec![AbsenceBlocker::StateChangedDuringProof]
+            }
+        );
+
+        let takeover_race = MutateDbOnProbe {
+            db_path: state_dir.join("orders.db"),
+            sql: "UPDATE runner SET registered_at = '2026-12-08T02:00:00.000Z' WHERE name = 'w-1';"
+                .to_string(),
+        };
+        let (holder_race, took_over) = prove_holder_gone_under_takeover_boundary(
+            &db,
+            "w-1".to_string(),
+            &machine,
+            &takeover_race,
+            |_, _| Ok(true),
+        )
+        .await;
+        assert_eq!(took_over, None);
+        assert!(
+            matches!(holder_race, HolderGoneProof::NotGone { ref why } if why.contains("changed during exit proof"))
+        );
 
         handle.shutdown();
         let _ = task.await;
@@ -1742,126 +2098,289 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn supervisor_detects_pid_reuse_start_time_mismatch_as_crash_not_alive() {
-        let state_dir = scratch_state_dir("pid-reuse");
+    async fn event_cursor_commits_atomically_recovers_gaps_on_failure_and_persists_across_restart()
+    {
+        let state_dir = scratch_state_dir("high4-cursor");
         let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
         let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
-        let old_started = format!("darwin:{BOOT_A}:1796718000:111111");
-        let new_started = format!("darwin:{BOOT_A}:1796718000:222222");
-        probe.set_alive(4200, IdentityProvider::DarwinLibproc, &old_started);
-        let _ = setup_host_fixture(&state_dir, 202, 4200, &old_started, 1);
+        let started = format!("darwin:{BOOT_A}:1796718000:123456");
+        probe.set_alive(4100, IdentityProvider::DarwinLibproc, &started);
+        let (_, host_name, digest) = setup_host_fixture(&state_dir, 101, 4100, &started, 1);
 
-        let machine = MachineContext {
-            machine_id: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
-            hosts: vec!["workstation.local".to_string()],
-            current_pid: std::process::id(),
-        };
         let cfg = SupervisorConfig {
             state_dir: state_dir.clone(),
-            machine,
-            safety_liveness_interval: Duration::from_millis(100),
+            machine: test_machine(),
+            safety_liveness_interval: Duration::from_millis(120),
+            absence_grace: DEFAULT_ABSENCE_GRACE,
         };
         let (handle, task) =
-            RunHostSupervisor::spawn(cfg, None, metrics, probe.clone()).expect("spawn");
+            RunHostSupervisor::spawn(cfg.clone(), db.clone(), metrics.clone(), probe.clone())
+                .unwrap();
         let mut rx = handle.subscribe();
-
-        // Wait until adopted, then simulate PID 4200 being reused by a newer process with different start usec!
-        let runs = handle.rescan().await.expect("rescan");
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].status, SupervisedStatus::Alive);
-
-        probe.set_alive(4200, IdentityProvider::DarwinLibproc, &new_started);
-        let crashed = next_event_matching(&mut rx, |e| {
-            e.kind == "run_host.crashed" && e.run_id == Some(202)
-        })
-        .await;
-        assert!(
-            crashed.payload["reason"]
-                .as_str()
-                .unwrap_or("")
-                .contains("reused PID"),
-            "expected PID-reuse crash reason, got: {}",
-            crashed.payload
+        assert_eq!(
+            handle.reconcile().await.unwrap()[0].status,
+            SupervisedStatus::Alive
         );
 
+        db.write_immediate(WritePriority::P0, |txn| {
+            txn.execute_batch("CREATE TRIGGER fail_writes BEFORE INSERT ON engine_event BEGIN SELECT RAISE(ABORT, 'fault'); END;")
+                .map_err(|e| e.to_string())
+        }).await.unwrap();
+
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let host = root.open_subdir(&host_name).unwrap();
+        let ev1 = r#"{"v":1,"seq":1,"at":"2026-12-08T00:00:01.000Z","kind":"agent-spawned","pid":4101,"group":true}"#;
+        let ev2 = r#"{"v":1,"seq":2,"at":"2026-12-08T00:00:02.000Z","kind":"session","sessionId":"sess-101"}"#;
+        host.write_atomic("events.jsonl", format!("{ev1}\n{ev2}\n").as_bytes())
+            .unwrap();
+        let exit_json = json!({
+            "v": 1, "runId": 101, "hostPid": 4100, "hostStarted": started,
+            "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false,
+            "stdout": "SECRET_STDOUT", "stderr": "SECRET_STDERR",
+            "sessionId": "sess-101", "lastSeq": 2, "egressCounts": null,
+            "finishedAt": "2026-12-08T00:00:03.000Z", "error": null
+        });
+        host.write_atomic("exit.json", &serde_json::to_vec(&exit_json).unwrap())
+            .unwrap();
+
+        let during_fault = handle.reconcile().await.unwrap();
+        assert_eq!(
+            (during_fault[0].last_seq, during_fault[0].status),
+            (0, SupervisedStatus::Alive)
+        );
+
+        db.write_immediate(WritePriority::P0, |txn| {
+            txn.execute_batch("DROP TRIGGER fail_writes;")
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+
+        let after_fix = handle.reconcile().await.unwrap();
+        assert_eq!(
+            (after_fix[0].last_seq, after_fix[0].status),
+            (2, SupervisedStatus::Exited)
+        );
+
+        let e1 = next_event_matching(&mut rx, |e| {
+            e.kind == "run_host.event" && e.payload["seq"] == 1
+        })
+        .await;
+        let e2 = next_event_matching(&mut rx, |e| {
+            e.kind == "run_host.event" && e.payload["seq"] == 2
+        })
+        .await;
+        let exited = next_event_matching(&mut rx, |e| {
+            e.kind == "run_host.exited" && e.run_id == Some(101)
+        })
+        .await;
+        assert!(e1.seq < e2.seq && e2.seq < exited.seq);
+
+        let (st, detail) = handle_supervision_route(
+            Role::Console,
+            "GET",
+            "/v1/supervise/runs/101",
+            json!(null),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                st,
+                detail["status"].as_str(),
+                detail["exit"]["code"].as_i64()
+            ),
+            (200, Some("exited"), Some(0))
+        );
+        let raw_detail = serde_json::to_string(&detail).unwrap();
+        assert!(
+            !raw_detail.contains("SECRET_STDOUT")
+                && !raw_detail.contains("SECRET_STDERR")
+                && !raw_detail.contains("\"stdout\"")
+                && !raw_detail.contains("\"stderr\"")
+        );
+
+        let count_before: i64 = db
+            .read(Duration::from_secs(2), false, |c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM engine_event WHERE run_id = 101",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
         handle.shutdown();
         let _ = task.await;
+
+        let (handle2, task2) = RunHostSupervisor::spawn(cfg, db.clone(), metrics, probe).unwrap();
+        let runs2 = handle2.reconcile().await.unwrap();
+        assert_eq!(
+            (runs2[0].status, runs2[0].last_seq),
+            (SupervisedStatus::Exited, 2)
+        );
+        let count_after: i64 = db
+            .read(Duration::from_secs(2), false, |c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM engine_event WHERE run_id = 101",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(count_before, count_after);
+
+        handle2.shutdown();
+        let _ = task2.await;
+        db.shutdown();
         let _ = std::fs::remove_dir_all(&state_dir);
     }
 
     #[tokio::test]
-    async fn supervisor_detects_real_process_crash_and_enforces_handoff_and_role_routes() {
-        let state_dir = scratch_state_dir("real-crash");
+    async fn backstop_rearms_root_watch_and_role_stream_recovers_broadcast_lag_from_db() {
+        let state_dir = scratch_state_dir("lag-backstop");
+        std::fs::remove_dir(state_dir.join(RUN_HOSTS_DIR)).unwrap();
         let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1796718500:0");
+        probe.set_alive(4800, IdentityProvider::DarwinLibproc, &started);
+
+        let cfg = SupervisorConfig {
+            state_dir: state_dir.clone(),
+            machine: test_machine(),
+            safety_liveness_interval: Duration::from_millis(80),
+            absence_grace: DEFAULT_ABSENCE_GRACE,
+        };
+        let (handle, task) =
+            RunHostSupervisor::spawn_with_cap(cfg, db.clone(), metrics, probe, 2).unwrap();
+        let mut role_rx = handle.subscribe_role_events();
+
+        let (_, host_name, _) = setup_host_fixture(&state_dir, 202, 4800, &started, 1);
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let host = root.open_subdir(&host_name).unwrap();
+        let mut lines = String::new();
+        for s in 1..=8 {
+            lines.push_str(&format!(
+                r#"{{"v":1,"seq":{s},"at":"2026-12-08T00:00:0{s}.000Z","kind":"stdout","data":"msg-{s}"}}"#
+            ));
+            lines.push('\n');
+        }
+        host.write_atomic("events.jsonl", lines.as_bytes()).unwrap();
+
+        let mut seen = BTreeSet::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        while seen.len() < 8 && tokio::time::Instant::now() < deadline {
+            if let Ok(Some(ev)) =
+                tokio::time::timeout(Duration::from_millis(400), role_rx.recv()).await
+            {
+                if ev.event == "run_host.event" {
+                    if let Some(s) = ev.payload["seq"].as_u64() {
+                        seen.insert(s);
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, (1..=8).collect::<BTreeSet<_>>());
+
+        handle.shutdown();
+        let _ = task.await;
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn supervisor_detects_real_crash_enforces_handoff_and_serves_ipc_socketpair() {
+        use crate::ipc::{make_engine_state, serve_role_stream, RoleRouter};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixStream;
+        use zeroize::Zeroizing;
+
+        let state_dir = scratch_state_dir("real-crash-ipc");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let state = make_engine_state(db.clone(), metrics.clone(), 205).unwrap();
         let probe = Arc::new(NativeProcessProbe);
 
-        // Spawn a real child process to act as the run host, record its exact native start identity.
         let mut child = std::process::Command::new("/bin/sleep")
             .arg("30")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .expect("spawn child");
+            .unwrap();
         let cpid = child.id();
-        let started = probe.identity(cpid, None).expect("child identity");
-        let _ = setup_host_fixture(&state_dir, 303, cpid, &started, 1);
+        let started = probe.identity(cpid, None).unwrap();
+        let (host_dir, _, _) = setup_host_fixture(&state_dir, 303, cpid, &started, 1);
 
-        let machine = MachineContext {
-            machine_id: None,
-            hosts: vec!["localhost".to_string()],
-            current_pid: std::process::id(),
-        };
         let cfg = SupervisorConfig {
             state_dir: state_dir.clone(),
-            machine,
-            safety_liveness_interval: Duration::from_millis(150),
+            machine: test_machine(),
+            safety_liveness_interval: Duration::from_millis(120),
+            absence_grace: DEFAULT_ABSENCE_GRACE,
         };
-        let (handle, task) =
-            RunHostSupervisor::spawn(cfg, None, metrics, probe.clone()).expect("spawn");
-        let mut rx = handle.subscribe();
+        let (sup_handle, sup_task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics, probe).unwrap();
+        let mut rx = sup_handle.subscribe();
+        let role_events_rx = sup_handle.subscribe_role_events();
 
-        // Console can read runs, but CANNOT invoke executor-only stop/handoff routes!
-        let console_list = handle_supervision_route(
-            Role::Console,
-            "GET",
-            "/v1/supervise/runs",
-            json!(null),
-            &handle,
-        )
-        .await
-        .expect("console GET allowed");
-        assert_eq!(console_list.0, 200);
+        let sup_for_router = sup_handle.clone();
+        let router: RoleRouter = Arc::new(move |role, method, path, body| {
+            let h = sup_for_router.clone();
+            Box::pin(async move { handle_supervision_route(role, &method, &path, body, &h).await })
+        });
+        let (server_stream, client_stream) = UnixStream::pair().unwrap();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let ipc_task = tokio::spawn(serve_role_stream(
+            Role::Executor,
+            server_stream,
+            Zeroizing::new("1:suptoken".to_string()),
+            state,
+            Some(router),
+            Some(role_events_rx),
+            stop_rx,
+        ));
+
         assert!(handle_supervision_route(
             Role::Console,
             "POST",
             "/v1/supervise/runs/303/stop",
-            json!({"reason":"forbidden"}),
-            &handle,
+            json!({}),
+            &sup_handle
         )
         .await
         .is_none());
 
-        // Proof-of-absence fails closed while host 303 is alive even with provider_started_at = None!
-        let proof = handle
-            .prove_absence(RunAbsenceInput {
-                run_id: 303,
-                mode: RunAbsenceMode::RecoveryBeforeRedispatch,
-                run_record_present: true,
-                provider_started_at: None,
-                witnesses: Some(vec![]),
-                owned_subprocess_count: Some(0),
-                worktree: WorktreeAbsenceInput::NoWorktree,
-                host_record: HostAbsenceState::Unchecked,
-                expect_host_record: true,
-                grace_elapsed: true,
-                run_finished_at: None,
-            })
-            .await
-            .expect("prove absence");
-        assert!(!proof.is_proven_absent());
+        let _ = sup_handle.reconcile().await.unwrap();
 
-        // Kill the real child without writing exit.json -> supervisor emits run_host.crashed!
+        let (r, mut w) = tokio::io::split(client_stream);
+        let mut lines = BufReader::new(r).lines();
+        w.write_all(b"{\"id\":1,\"token\":\"1:suptoken\",\"method\":\"GET\",\"path\":\"/v1/supervise/runs\"}\n").await.unwrap();
+        let mut saw_resp = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(Some(line))) =
+                tokio::time::timeout(Duration::from_millis(500), lines.next_line()).await
+            {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v.get("id") == Some(&json!(1)) {
+                    assert_eq!(
+                        (v["status"].as_u64(), v["body"]["runs"][0]["runId"].as_i64()),
+                        (Some(200), Some(303))
+                    );
+                    saw_resp = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_resp);
+
         let _ = child.kill();
         let _ = child.wait();
         let crashed = next_event_matching(&mut rx, |e| {
@@ -1870,214 +2389,18 @@ mod tests {
         .await;
         assert_eq!(crashed.payload["pid"], cpid);
 
-        handle.shutdown();
-        let _ = task.await;
-        let _ = std::fs::remove_dir_all(&state_dir);
-    }
-
-    #[tokio::test]
-    async fn supervisor_handoff_leaves_live_host_running_without_stop_file() {
-        let state_dir = scratch_state_dir("handoff");
-        let metrics = Arc::new(EngineMetrics::new());
-        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
-        let started = format!("darwin:{BOOT_A}:1796718000:555555");
-        probe.set_alive(4300, IdentityProvider::DarwinLibproc, &started);
-        let (host_dir, _) = setup_host_fixture(&state_dir, 404, 4300, &started, 1);
-
-        let cfg = SupervisorConfig::new(
-            state_dir.clone(),
-            MachineContext {
-                machine_id: None,
-                hosts: vec!["localhost".to_string()],
-                current_pid: std::process::id(),
-            },
+        let (host_dir_2, _, _) = setup_host_fixture(
+            &state_dir,
+            404,
+            std::process::id(),
+            &NativeProcessProbe
+                .identity(std::process::id(), None)
+                .unwrap(),
+            1,
         );
-        let (handle, task) = RunHostSupervisor::spawn(cfg, None, metrics, probe).expect("spawn");
-        let mut rx = handle.subscribe();
-        let runs = handle.rescan().await.expect("rescan");
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].status, SupervisedStatus::Alive);
-
-        let handed = handle.handoff().await.expect("handoff");
-        assert_eq!(handed, vec![404]);
-        let ev = next_event_matching(&mut rx, |e| e.kind == "run_host.handed_off").await;
-        assert_eq!(ev.run_id, Some(404));
-        assert!(!run_host_stop_path(&host_dir).exists());
-
-        handle.shutdown();
-        let _ = task.await;
-        let _ = std::fs::remove_dir_all(&state_dir);
-    }
-
-    #[tokio::test]
-    async fn supervisor_watches_runner_processes_and_reports_unsupported_and_untrusted() {
-        let state_dir = scratch_state_dir("extra-cases");
-        let rp_dir = state_dir.join(RUNNER_PROCESS_DIR);
-        std::fs::create_dir(&rp_dir).expect("mkdir runner-processes");
-        std::fs::set_permissions(&rp_dir, std::fs::Permissions::from_mode(0o700))
-            .expect("chmod 700");
-
-        let metrics = Arc::new(EngineMetrics::new());
-        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
-        let cfg = SupervisorConfig::new(
-            state_dir.clone(),
-            MachineContext {
-                machine_id: None,
-                hosts: vec!["here".to_string()],
-                current_pid: std::process::id(),
-            },
-        );
-        let (handle, task) =
-            RunHostSupervisor::spawn(cfg, None, metrics, probe.clone()).expect("spawn");
-        let mut rx = handle.subscribe();
-
-        // 1. Unsupported protocol version -> run_host.unsupported_version.
-        let _ = setup_host_fixture(&state_dir, 505, 4505, "2026-12-08T00:00:00.000Z", 99);
-        let unsup = next_event_matching(&mut rx, |e| {
-            e.kind == "run_host.unsupported_version" && e.run_id == Some(505)
-        })
-        .await;
-        assert!(unsup.payload["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Unsupported"));
-
-        // 2. World-readable run-506.json -> run_host.untrusted_storage.
-        let bad_ptr = run_host_pointer_path(&state_dir, 506);
-        std::fs::write(&bad_ptr, "{}").expect("write bad ptr");
-        std::fs::set_permissions(&bad_ptr, std::fs::Permissions::from_mode(0o644))
-            .expect("chmod 644");
-        let untrusted = next_event_matching(&mut rx, |e| {
-            e.kind == "run_host.untrusted_storage" && e.run_id == Some(506)
-        })
-        .await;
-        assert!(untrusted.payload["reason"]
-            .as_str()
-            .unwrap_or("")
-            .contains("0600"));
-
-        // 3. Writing a signed runner-processes/<sha>.json triggers runner_process.changed via kqueue/inotify!
-        let holder = RunnerHolder {
-            name: "w-sup".to_string(),
-            host: "here".to_string(),
-            registered_at: "2026-10-29T12:00:00.000Z".to_string(),
-            credential_hash: "c".repeat(64),
-        };
-        let rec = crate::runhost_watch::seal_runner_process_record(
-            &crate::runhost_watch::RunnerProcessRecord {
-                v: 1,
-                runner: holder.name.clone(),
-                host: holder.host.clone(),
-                registered_at: holder.registered_at.clone(),
-                credential: crate::runhost_watch::credential_digest(&holder.credential_hash),
-                processes: vec![crate::runhost_watch::RunnerProcessEntry {
-                    pid: 4510,
-                    role: crate::runhost_watch::RunnerProcessRole::Up,
-                    started: "2026-10-29T11:59:59.000Z".to_string(),
-                }],
-                signature: None,
-            },
-            &holder.credential_hash,
-        );
-        let db_file = state_dir.join("orders.db");
-        std::fs::write(&db_file, "").expect("touch db");
-        let rp_file = runner_process_file(&db_file, &holder.name).expect("rp file");
-        write_atomic_private_bytes(&rp_file, &serde_json::to_vec(&rec).unwrap()).expect("write rp");
-
-        let rp_ev = next_event_matching(&mut rx, |e| e.kind == "runner_process.changed").await;
-        assert_eq!(rp_ev.payload["valid"], true);
-        assert_eq!(rp_ev.payload["runner"], "w-sup");
-
-        // Verify prove_holder_gone over handle returns Gone when pid 4510 is absent.
-        let proof = handle
-            .prove_holder_gone(db_file, holder, "here".to_string())
-            .await
-            .expect("prove holder gone");
-        assert!(proof.is_gone());
-
-        handle.shutdown();
-        let _ = task.await;
-        let _ = std::fs::remove_dir_all(&state_dir);
-    }
-
-    #[tokio::test]
-    async fn supervisor_streams_role_events_and_serves_routes_over_ipc_socketpair() {
-        use crate::ipc::{make_engine_state, serve_role_stream, RoleRouter};
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        use tokio::net::UnixStream;
-        use zeroize::Zeroizing;
-
-        let state_dir = scratch_state_dir("ipc-e2e");
-        let metrics = Arc::new(EngineMetrics::new());
-        let db = open_test_db(&state_dir, metrics.clone()).await;
-        let state = make_engine_state(db.clone(), metrics.clone(), 205).expect("engine state");
-
-        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
-        let started = format!("darwin:{BOOT_A}:1796718900:0");
-        probe.set_alive(4600, IdentityProvider::DarwinLibproc, &started);
-
-        let cfg = SupervisorConfig::new(
-            state_dir.clone(),
-            MachineContext {
-                machine_id: None,
-                hosts: vec!["here".to_string()],
-                current_pid: std::process::id(),
-            },
-        );
-        let (sup_handle, sup_task) =
-            RunHostSupervisor::spawn(cfg, Some(db.clone()), metrics, probe).expect("spawn sup");
-        let role_events_rx = sup_handle.subscribe_role_events();
-
-        let sup_for_router = sup_handle.clone();
-        let router: RoleRouter = Arc::new(move |role, method, path, body| {
-            let h = sup_for_router.clone();
-            Box::pin(async move { handle_supervision_route(role, &method, &path, body, &h).await })
-        });
-
-        let (server_stream, client_stream) = UnixStream::pair().expect("socketpair");
-        let (stop_tx, stop_rx) = watch::channel(false);
-        let token = Zeroizing::new("1:suptoken".to_string());
-        let ipc_task = tokio::spawn(serve_role_stream(
-            Role::Executor,
-            server_stream,
-            token,
-            state,
-            Some(router),
-            Some(role_events_rx),
-            stop_rx,
-        ));
-
-        let (r, mut w) = tokio::io::split(client_stream);
-        let mut lines = BufReader::new(r).lines();
-
-        // Create a live host -> pushed automatically over the socketpair as a RoleEvent!
-        let _ = setup_host_fixture(&state_dir, 606, 4600, &started, 1);
-        let pushed_line = tokio::time::timeout(Duration::from_secs(3), lines.next_line())
-            .await
-            .expect("push timeout")
-            .expect("io")
-            .expect("eof");
-        let pushed: Value = serde_json::from_str(&pushed_line).expect("json");
-        assert_eq!(pushed["event"], "run_host.adopted");
-        assert_eq!(pushed["payload"]["runId"], 606);
-        assert!(pushed["payload"]["engineEventSeq"].as_i64().is_some());
-
-        // Query GET /v1/supervise/runs over the same socketpair!
-        w.write_all(
-            b"{\"id\":1,\"token\":\"1:suptoken\",\"method\":\"GET\",\"path\":\"/v1/supervise/runs\"}\n",
-        )
-        .await
-        .expect("write req");
-        let resp_line = tokio::time::timeout(Duration::from_secs(3), lines.next_line())
-            .await
-            .expect("resp timeout")
-            .expect("io")
-            .expect("eof");
-        let resp: Value = serde_json::from_str(&resp_line).expect("json");
-        assert_eq!(resp["id"], 1);
-        assert_eq!(resp["status"], 200);
-        assert_eq!(resp["body"]["runs"][0]["runId"], 606);
-        assert_eq!(resp["body"]["runs"][0]["status"], "alive");
+        let _ = sup_handle.reconcile().await.unwrap();
+        assert_eq!(sup_handle.handoff().await.unwrap(), vec![404]);
+        assert!(!host_dir_2.join("stop.json").exists() && !host_dir.join("stop.json").exists());
 
         let _ = stop_tx.send(true);
         sup_handle.shutdown();
@@ -2085,6 +2408,86 @@ mod tests {
         drop(lines);
         let _ = ipc_task.await;
         let _ = sup_task.await;
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn supervisor_request_stop_refuses_unbound_launch_and_writes_stop_for_valid_launch() {
+        let state_dir = scratch_state_dir("stop-revalidate");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1796719000:0");
+        probe.set_alive(4900, IdentityProvider::DarwinLibproc, &started);
+        let (host_dir, host_name, digest) = setup_host_fixture(&state_dir, 501, 4900, &started, 1);
+
+        let hn = host_name.clone();
+        db.write_immediate(WritePriority::P0, move |txn| {
+            record_durable_launch(
+                txn,
+                501,
+                &DurableLaunchRecord {
+                    phase: DurableLaunchPhase::HostLaunchStarted,
+                    host_dir_name: Some(hn),
+                    spec_digest: Some("f".repeat(64)),
+                    pid: Some(4900),
+                    started: Some(started),
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+        let (handle, task) = RunHostSupervisor::spawn(
+            SupervisorConfig::new(state_dir.clone(), test_machine()),
+            db.clone(),
+            metrics,
+            probe,
+        )
+        .unwrap();
+        assert!(handle
+            .request_stop(501, "stop", StopMode::SafePoint)
+            .await
+            .is_err());
+        assert!(!host_dir.join("stop.json").exists());
+
+        db.write_immediate(WritePriority::P0, move |txn| {
+            record_durable_launch(
+                txn,
+                501,
+                &DurableLaunchRecord {
+                    phase: DurableLaunchPhase::HostLaunchStarted,
+                    host_dir_name: Some(host_name),
+                    spec_digest: Some(digest),
+                    pid: Some(4900),
+                    started: None,
+                },
+            )
+        })
+        .await
+        .unwrap();
+        handle
+            .request_stop(501, "stop", StopMode::SafePoint)
+            .await
+            .expect("stop succeeds");
+        assert!(host_dir.join("stop.json").exists());
+
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(host_dir.join("events.jsonl"))
+            .unwrap();
+        std::fs::set_permissions(
+            host_dir.join("events.jsonl"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        writeln!(f, r#"{{"v":1,"seq":1,"at":"2026-12-08T00:00:01.000Z","kind":"stop-received","reason":"stop"}}"#).unwrap();
+        assert_eq!(handle.reconcile().await.unwrap()[0].last_seq, 1);
+
+        handle.shutdown();
+        let _ = task.await;
         db.shutdown();
         let _ = std::fs::remove_dir_all(&state_dir);
     }
