@@ -414,7 +414,7 @@ import { noticeGitIncidents } from "./git-incident.js";
 import { containmentNotice, containmentStatus, currentContainment, describeContainment, resolveContainment, type EffectiveContainment } from "./containment.js";
 import { readPulls } from "./pulls.js";
 import { startMaintenance, busyRetryAfter } from "./maintenance.js";
-import { followUpTurn } from "./follow-up-beat.js";
+import { joinFollowUps, SLOW_EVERY_MS } from "./follow-up-beat.js";
 import { WakePoker, wakeHubFor } from "./wake-hub.js";
 import { livePin, modelWatchPass } from "./model-catalog.js";
 import { runModelsCommand } from "./models-cli.js";
@@ -7465,73 +7465,78 @@ async function runWatchLoop(args: {
   // versions, only when the person turned it on. It never touches work.
   // Follow-up checks (Run checks, and the full check a pull request waits for):
   // each waiting request runs once, on its exact commit, in a fresh checkout.
-  // The pass reads the whole store, so it runs once per process and database (follow-up-beat.ts): the first project
-  // loop due leads it for every project; the others move their own cards when it settled something.
-  let followUpsSeen = 0;
+  // Each loop checks its own project's results; the store-wide parts run once per process and database, each under its
+  // own claim (follow-up-beat.ts), so one project's long check or one slow part never holds the others.
+  const followUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalProject(repo) ?? resolve(repo)])]);
   const followUpChecks = startMaintenance({
     intervalMs: FOLLOW_UP_EVERY_MS,
     shouldStop: stopping,
     onError: error => progress(`watch: a follow-up check failed to run — ${describe(error)}; it is recorded on the result`),
+    onStop: () => followUps.leave(),
     run: async () => {
       if (store.isDemo()) return;
-      const pass = followUpTurn(context.databaseFile, FOLLOW_UP_EVERY_MS);
-      if (!pass.lead) {
-        if (pass.settled > followUpsSeen) { followUpsSeen = pass.settled; loopLag.during("followUps:cards", () => moveCards(store, repo, context.clock(), context.evidenceRoot)); }
-        return;
-      }
-      let settledHere = 0;
-      try {
-        await loopLag.during("followUps", async () => { settledHere = await followUpPass(pass.slow); });
-      } finally { pass.done(settledHere); followUpsSeen = pass.settled + settledHere; }
+      // Each step gives the worker's one loop a turn once a slice of synchronous work has gone by (loop-yield.ts), and
+      // the writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait.
+      const turn = loopSlicer();
+      await writerFree(store, WRITER_WAIT_MS);
+      await loopLag.during("followUps", () => projectChecks(followUps.mine, turn));
+      await turn();
+      await followUpPart("orphans", FOLLOW_UP_EVERY_MS, () => projectChecks(followUps.orphan, turn));
+      await followUpPart("core", FOLLOW_UP_EVERY_MS, async () => {
+        // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
+        if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
+        // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
+        // same command a person would type, at most every minute (release-resume.ts).
+        if (context.agentRunner === undefined && context.databaseFile !== ":memory:") {
+          void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
+            .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
+        }
+        await turn();
+        // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
+        requestMissingRechecks(store, context.evidenceRoot, context.clock());
+        // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
+        resumeParkedRepairs(store, context.evidenceRoot, context.clock());
+        await turn();
+        // The release checks that clear the nightly's failures on main (release-once.md, part 3).
+        const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());
+        if (settledChecks > 0) progress(`watch: settled ${settledChecks} release check(s)`);
+      });
+      // Plan-v2 §Slice B #5: retry queued "Land when clean" requests once the main checkout is clean.
+      await followUpPart("lands", FOLLOW_UP_EVERY_MS, async () => {
+        const pendingLand = await runPendingLocalLands(store, context.clock(), { root: context.evidenceRoot, ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }) });
+        if (pendingLand.landed.length > 0) progress(`watch: landed ${pendingLand.landed.length} queued local task(s)`);
+      });
+      // The slow reads act at most every 30 minutes per project; whether one is due is looked at every SLOW_EVERY_MS.
+      await followUpPart("slow", SLOW_EVERY_MS, async () => {
+        // The nightly check of main reads each project's recorded remote main.
+        await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner);
+        await turn();
+        // GitHub's nightly as release debt (nightly-github.ts): each opted-in project at most every 30 minutes, 60 s in
+        // all. A test's injected agent runner means a test: no real gh.
+        if (context.agentRunner === undefined) await refreshGithubNightlies(store, context.clock);
+        await turn();
+        // The flaky tests list's GitHub rows (flaky-ci.ts): read-only, each project at most every 30 minutes.
+        if (context.agentRunner === undefined) await refreshLearning(store, context.clock);
+      });
     },
   });
-  async function followUpPass(slow: boolean): Promise<number> {
-    // The pass gives the worker's one loop a turn once a slice of synchronous work has gone by (loop-yield.ts), and its
-    // writes wait at SQLite's write lock synchronously: it looks first, off the loop, so they rarely wait.
-    const turn = loopSlicer();
-    await writerFree(store, WRITER_WAIT_MS);
+  /** One store-wide part, when this loop's claim on it comes up (follow-up-beat.ts), named in the loop monitor. */
+  async function followUpPart(part: string, everyMs: number, body: () => Promise<void>): Promise<void> {
+    if (stopping()) return;
+    const release = followUps.claimPart(part, everyMs);
+    if (release === null) return;
+    try { await loopLag.during(`followUps:${part}`, body); } finally { release(); }
+  }
+  /** The batch and individual checks of the results `only` takes; a finished check may send a build's card down its
+   * failure path: now, not on the next beat. */
+  async function projectChecks(only: (repo: string | null) => boolean, turn: () => Promise<void>): Promise<void> {
     // Batch checks first: a cohort that is ready runs one check for all its results.
-    const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
+    const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping, only });
     if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
     await turn();
-    // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
-    if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
-    // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
-    // same command a person would type, at most every minute (release-resume.ts).
-    if (context.agentRunner === undefined && context.databaseFile !== ":memory:") {
-      void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
-        .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
-    }
-    await turn();
-    // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
-    requestMissingRechecks(store, context.evidenceRoot, context.clock());
-    // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
-    resumeParkedRepairs(store, context.evidenceRoot, context.clock());
-    await turn();
-    const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
+    const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping, only });
     if (ran > 0) progress(`watch: ran ${ran} follow-up check(s)`);
-    await turn();
-    // Plan-v2 §Slice B #5: retry queued "Land when clean" requests once the main checkout is clean.
-    const pendingLand = await runPendingLocalLands(store, context.clock(), { root: context.evidenceRoot, ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }) });
-    if (pendingLand.landed.length > 0) progress(`watch: landed ${pendingLand.landed.length} queued local task(s)`);
-    await turn();
-    // The nightly check of main and the release checks that clear its failures (release-once.md, part 3). The trusted
-    // mains are read at most every 30 minutes per project; whether one is due is looked at every SLOW_EVERY_MS.
-    if (slow) await loopLag.during("followUps:trustedMains", () => refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner));
-    await turn();
-    const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());
-    if (settledChecks > 0) progress(`watch: settled ${settledChecks} release check(s)`);
-    await turn();
-    // GitHub's nightly as release debt (nightly-github.ts): each opted-in project at most every 30 minutes, 60 s in
-    // all. A test's injected agent runner means a test: no real gh.
-    if (slow && context.agentRunner === undefined) await loopLag.during("followUps:githubNightlies", () => refreshGithubNightlies(store, context.clock));
-    await turn();
-    // The flaky tests list's GitHub rows (flaky-ci.ts): read-only, each project at most every 30 minutes.
-    if (slow && context.agentRunner === undefined) await loopLag.during("followUps:learning", () => refreshLearning(store, context.clock));
-    await turn();
-    // A finished check may send a build's card down its failure path: now, not on the next beat.
     if (ran + batched > 0) moveCards(store, repo, context.clock(), context.evidenceRoot);
-    return ran + batched;
   }
 
   // Reviews, publishing, assignment handoffs and overdue decisions run on their

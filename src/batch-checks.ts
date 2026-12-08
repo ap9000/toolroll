@@ -68,9 +68,9 @@ type Outcome = { ran: true; exitCode: number } | { ran: false; failure: string }
 type Attempt = { members: string[]; tested: string | null; outcome: "passed" | "failed" | "conflict" | "not-run" };
 
 /** The batch pass: settle what can't be checked, then check every cohort that is ready. Returns how many results it settled. */
-export async function runBatchChecks(store: Store, root: string, deps: CheckRunDeps & { shouldStop?: () => boolean } = {}): Promise<number> {
+export async function runBatchChecks(store: Store, root: string, deps: CheckRunDeps & { shouldStop?: () => boolean; only?: (repo: string | null) => boolean } = {}): Promise<number> {
   const now = deps.now ?? (() => new Date());
-  const waiting = waitingRequestsOfAnyKind(store, now()).filter(one => one.why === "batch");
+  const waiting = waitingRequestsOfAnyKind(store, now(), deps.only).filter(one => one.why === "batch");
   const cohorts = new Map<string, Member[]>();
   let settled = 0;
   for (const one of waiting) {

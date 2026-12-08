@@ -1,52 +1,74 @@
 /**
- * The follow-up pass (operate.ts, the watch loop's `followUps` beat) once per process and database, not once per
- * project. Every step of that pass reads the whole store (waiting checks, batch cohorts, release checks, trusted mains,
- * GitHub nightlies, the learning reads), so eleven project loops each running it every 5 s did the same work eleven
- * times on the worker's one event loop, and their slices piled into second-long blocks (0.9.152: 85 s of the worker's
- * CPU in 5 minutes on the owner's setup). Each loop's beat still fires; the first one due runs the pass for all of
- * them, and the others only move their own project's cards when that pass settled something.
+ * The follow-up beat (operate.ts, each watch loop's `followUps`) without every project doing the whole store's work.
  *
- * The slow reads (trusted mains, GitHub nightlies, learning) act at most every 30 minutes per project; their look at
- * whether anything is due scans the action ledger, so it runs at most every SLOW_EVERY_MS.
+ * 0.9.152 ran the whole pass in every project loop every 5 s: every step reads the whole store (waiting checks, batch
+ * cohorts, release checks, trusted mains, GitHub nightlies, the learning reads), so eleven loops did the same work
+ * eleven times on the worker's one event loop and their slices piled into second-long blocks (85 s of the worker's CPU
+ * in 5 minutes on the owner's setup). Now:
+ *
+ * - each loop runs its own project's checks (batch and individual), so one long check never holds another project's;
+ * - the store-wide parts run once per process and database, each part under its own claim (`claimPart`), so one part
+ *   that waits (a local land, a GitHub read) never holds another part, and checks of a project no loop here watches
+ *   are run by whichever loop claims `orphans`.
  */
 
-/** How often the pass looks whether a slow read is due. */
+/** How often the slow reads (trusted mains, GitHub nightlies, learning) look whether one is due: each acts at most
+ * every 30 minutes per project. */
 export const SLOW_EVERY_MS = 60_000;
 
-type Shared = { running: boolean; startedAt: number; slowAt: number; settled: number };
-const passes = new Map<string, Shared>();
+type Part = { running: boolean; startedAt: number };
+type Shared = { parts: Map<string, Part>; projects: Map<string, number> };
+const shared = new Map<string, Shared>();
 
-export type FollowUpTurn = {
-  /** This beat runs the pass for every project. */
-  lead: boolean;
-  /** The pass may run the slow reads (the lead's only). */
-  slow: boolean;
-  /** How many results the process's passes have settled so far: a loop moves its cards when this grew since its last look. */
-  settled: number;
-  /** The lead records what its pass settled and lets the next beat due run it. */
-  done: (settled: number) => void;
+export type FollowUpMember = {
+  /** This process's turn at a store-wide part for this database: a release to call once it is done, or null when
+   * another loop runs it now or ran it within `everyMs`. */
+  claimPart: (part: string, everyMs: number) => (() => void) | null;
+  /** Whether a result of `repo` is this loop's to check. */
+  mine: (repo: string | null) => boolean;
+  /** Whether a result of `repo` belongs to no project a loop here watches (the `orphans` part checks those). */
+  orphan: (repo: string | null) => boolean;
+  /** The loop stops: its project's checks become orphans until a loop watches it again. */
+  leave: () => void;
 };
 
 /**
- * This loop's turn at the follow-up pass for `database` (its file; a ":memory:" store is a test's own and never shared):
- * it leads when no pass runs for that database and none started within `everyMs`. `now` is wall time: this is only how
- * often the pass runs.
+ * Join the follow-up beat of `database` as the loop of `own` (its project's paths). A ":memory:" store is a test's own
+ * and never shared: its loop runs every part itself and checks every project's results, as before. `now` is wall time:
+ * this is only how often a part runs.
  */
-export function followUpTurn(database: string, everyMs: number, now: () => number = Date.now): FollowUpTurn {
-  if (database === ":memory:" || database === "") return { lead: true, slow: true, settled: 0, done: () => {} };
-  let shared = passes.get(database);
-  if (shared === undefined) { shared = { running: false, startedAt: -Infinity, slowAt: -Infinity, settled: 0 }; passes.set(database, shared); }
-  const at = now();
-  // A little under the beat: two loops whose timers fire a few ms apart are one pass, not two.
-  if (shared.running || at - shared.startedAt < everyMs * 0.9) return { lead: false, slow: false, settled: shared.settled, done: () => {} };
-  const one = shared;
-  one.running = true;
-  one.startedAt = at;
-  const slow = at - one.slowAt >= SLOW_EVERY_MS;
-  if (slow) one.slowAt = at;
-  let finished = false;
+export function joinFollowUps(database: string, own: readonly string[], now: () => number = Date.now): FollowUpMember {
+  const ownSet = new Set(own);
+  if (database === ":memory:" || database === "") {
+    return { claimPart: () => () => {}, mine: () => true, orphan: () => false, leave: () => {} };
+  }
+  let one = shared.get(database);
+  if (one === undefined) { one = { parts: new Map(), projects: new Map() }; shared.set(database, one); }
+  const at = one;
+  for (const path of ownSet) at.projects.set(path, (at.projects.get(path) ?? 0) + 1);
+  let left = false;
   return {
-    lead: true, slow, settled: one.settled,
-    done: settled => { if (finished) return; finished = true; one.running = false; one.settled += settled; },
+    claimPart: (name, everyMs) => {
+      let part = at.parts.get(name);
+      if (part === undefined) { part = { running: false, startedAt: -Infinity }; at.parts.set(name, part); }
+      const started = now();
+      // A little under the beat: two loops whose timers fire a few ms apart are one run, not two.
+      if (part.running || started - part.startedAt < everyMs * 0.9) return null;
+      const held = part;
+      held.running = true;
+      held.startedAt = started;
+      let released = false;
+      return () => { if (!released) { released = true; held.running = false; } };
+    },
+    mine: repo => repo !== null && ownSet.has(repo),
+    orphan: repo => repo === null || !at.projects.has(repo),
+    leave: () => {
+      if (left) return;
+      left = true;
+      for (const path of ownSet) {
+        const count = (at.projects.get(path) ?? 1) - 1;
+        if (count <= 0) at.projects.delete(path); else at.projects.set(path, count);
+      }
+    },
   };
 }

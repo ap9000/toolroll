@@ -195,8 +195,8 @@ export function requestFollowUpChecks(store: Store, input: { runId: number; leve
 }
 
 /** Requests nobody has started yet, oldest first. Batch requests wait for the batch pass (batch-checks.ts). */
-export function waitingCheckRequests(store: Store, now: Date): FollowUpCheck[] {
-  return waitingRequestsOfAnyKind(store, now).filter(one => one.why !== "batch");
+export function waitingCheckRequests(store: Store, now: Date, only?: (repo: string | null) => boolean): FollowUpCheck[] {
+  return waitingRequestsOfAnyKind(store, now, only).filter(one => one.why !== "batch");
 }
 
 /** Each connection's reading of the ledger's check requests and starts, through `through` (its highest id then). */
@@ -228,8 +228,9 @@ function unstartedRequestRuns(store: Store): number[] {
   return runs;
 }
 
-export function waitingRequestsOfAnyKind(store: Store, now: Date): FollowUpCheck[] {
-  const runs = unstartedRequestRuns(store);
+/** Every waiting request, or only those of results whose project `only` takes (each watch loop checks its own). */
+export function waitingRequestsOfAnyKind(store: Store, now: Date, only?: (repo: string | null) => boolean): FollowUpCheck[] {
+  const runs = unstartedRequestRuns(store).filter(runId => only === undefined || only(repoOfRun(store, runId)));
   return runs.flatMap(runId => recoveryCheckBlock(store, runId) !== null ? [] : followUpChecksOf(store, runId, now).filter(one => one.state === "waiting"));
 }
 
@@ -385,9 +386,9 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
 }
 
 /** The worker's pass: run every waiting request, one at a time. */
-export async function runWaitingChecks(store: Store, root: string, deps: CheckRunDeps & { shouldStop?: () => boolean } = {}): Promise<number> {
+export async function runWaitingChecks(store: Store, root: string, deps: CheckRunDeps & { shouldStop?: () => boolean; only?: (repo: string | null) => boolean } = {}): Promise<number> {
   let ran = 0;
-  for (const one of waitingCheckRequests(store, (deps.now ?? (() => new Date()))())) {
+  for (const one of waitingCheckRequests(store, (deps.now ?? (() => new Date()))(), deps.only)) {
     if (deps.shouldStop?.() === true) break;
     const done = await runFollowUpCheck(store, root, one.request, deps);
     if (done !== null && done.state !== "waiting" && done.state !== "recovery-held") ran++;
