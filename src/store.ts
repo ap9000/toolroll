@@ -156,7 +156,7 @@ import { usageOf } from "./run-efficiency.js";
 import { endedInterrupted, wasInterrupted } from "./run-ending.js";
 import { YOUIYOUX_FILED_VIA } from "./contracts/youiyoux-request.js";
 import { cardShowsScope, cardTermsDigest, shownTermsDigest } from "./chat-terms.js";
-import { markedRunningSql, moveTask } from "./task-moves.js";
+import { CLEAR_LAUNCH_HOLD_SQL, markedRunningSql, moveTask } from "./task-moves.js";
 
 // PR #263 follow-up: the built-ins the Store money seal uses, captured as this module is evaluated, so code that later
 // replaces `Object.defineProperty` and the like can't fool the seal or the lock (lockStoreMoneyMethods refuses when
@@ -2194,6 +2194,8 @@ export class Store {
     const prior = this.getOne("SELECT state FROM task WHERE id = ?", taskId);
     const { changes } = this.runSql(`UPDATE task SET state = 'cancelled', updated_at = ? WHERE id = ?${filter}`, now.toISOString(), taskId, ...(admittedFrom ?? []));
     if (Number(changes) === 0) return { changed: false };
+    // Nothing left to launch: the launch hold goes with the cancellation (task-moves.ts does the same for done/failed).
+    this.runSql(CLEAR_LAUNCH_HOLD_SQL, taskId);
     // Replaced: the successor is part of the cancellation, so every surface says "Replaced by <id>".
     if (ref !== undefined && replacedBy !== undefined) {
       this.runSql(`INSERT INTO task_replacement (task_ref, successor, by, at) VALUES (?, ?, ?, ?) ON CONFLICT (task_ref) DO UPDATE SET successor = excluded.successor, by = excluded.by, at = excluded.at`, Number(ref["id"]), replacedBy, currentActor() === null ? null : actorLabel(currentActor()!), now.toISOString());
@@ -2756,8 +2758,9 @@ export class Store {
       "unhold",
       () => this.transact(() => {
         if (seenHold !== undefined && !this.exists("SELECT 1 AS hit FROM hold WHERE id = ? AND task_ref = ? AND owner_kind = 'operator'", seenHold, taskRef)) return false;
-        // The operator's own hold, and the storage check's (dispose.ts holdForStorage): a person's "Try again".
-        const { changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND (owner_kind = 'operator' OR (owner_kind = 'backoff' AND owner_id = 'storage:' || task_ref))", taskRef);
+        // The operator's own hold, the storage check's (dispose.ts holdForStorage) and a launch that kept failing
+        // (launch-failures.ts): a person's "Try again". The launch's row goes in force or not, so its streak starts over.
+        const { changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND (owner_kind = 'operator' OR (owner_kind = 'backoff' AND (owner_id = 'storage:' || task_ref OR owner_id = 'launch:' || task_ref)))", taskRef);
         if (Number(changes) === 0) return false;
         this.bumpWake();
         // The release fact (Telegram task updates) says what is true NOW:
@@ -2780,6 +2783,17 @@ export class Store {
       }),
       lifted => lifted,
     );
+  }
+
+  /** One owner's hold row, in force or not (a Toolroll backoff keeps its row after its time passes: launch-failures.ts). */
+  ownedHold(ownerKind: HoldOwner, ownerId: string): Hold | null { return this.mapOne("SELECT * FROM hold WHERE owner_kind = ? AND owner_id = ?", readHold, ownerKind, ownerId); }
+
+  /** Delete exactly this hold row, as it was read, only once its time has passed: one statement, so a hold rewritten
+   * in between (a new reason, a later time, or no end at all) is never the one deleted. */
+  releaseLapsedHold(hold: Hold, now: Date): boolean {
+    const { changes } = this.runSql("DELETE FROM hold WHERE id = ? AND owner_kind = ? AND owner_id = ? AND reason = ? AND held_at = ? AND until IS NOT NULL AND until = ? AND until <= ?",
+      hold.id, hold.ownerKind, hold.ownerId, hold.reason, hold.heldAt, hold.until, now.toISOString());
+    return Number(changes) > 0;
   }
 
   /** Lift exactly one owner's hold, whoever else may still be holding. */
@@ -17197,6 +17211,41 @@ export function watchLeaseRow(store: Store, runner: string, repo: string): { own
 export function reviveWatchLease(store: Store, runner: string, repo: string, owner: string, generation: number, ttlMs: number, now: Date): boolean {
   const { changes } = dbRun(store.handle, "UPDATE watch_lease SET expires_at = ?, heartbeat_at = ? WHERE runner = ? AND repo = ? AND owner = ? AND generation = ?", new Date(now.getTime() + Math.min(ttlMs, MAX_WATCH_LEASE_MS)).toISOString(), now.toISOString(), runner, repo, owner, generation);
   return Number(changes) > 0;
+}
+
+/** The currently running ACP check claimed by this exact watch (runner, repo, owner), if any. WAL read: never blocks on a writer. */
+export function runningAcpCheckForWatch(store: Store, runner: string, watch: { repo: string; owner: string }): AcpCheckRequest | null {
+  return dbMapOne(
+    store.handle,
+    "SELECT * FROM acp_check_request WHERE runner = ? AND state = 'running' AND watch_repo = ? AND watch_owner = ? ORDER BY id LIMIT 1",
+    readAcpCheck,
+    runner,
+    watch.repo,
+    watch.owner,
+  );
+}
+
+/**
+ * Release a claimed ACP check back to 'pending' when this watch couldn't start it (no task or steps bound yet, still
+ * unexpired), or return false if it already progressed, expired, or no longer belongs to this watch.
+ */
+export function releaseAcpCheck(
+  store: Store,
+  id: number,
+  watch: { repo: string; owner: string },
+  now: Date,
+  options: { restoreRepoNull?: boolean } = {},
+): boolean {
+  return store.transact(() => {
+    const row = store.acpCheck(id);
+    if (row === null || row.state !== "running" || row.watch?.repo !== watch.repo || row.watch?.owner !== watch.owner) return false;
+    if (row.taskRef !== null || row.stepsUsed !== 0 || row.expiresAt <= now.toISOString()) return false;
+    if (store.getTask(`agent-check-${id}`) !== null) return false;
+    const sql = options.restoreRepoNull === true
+      ? "UPDATE acp_check_request SET state = 'pending', watch_repo = NULL, watch_owner = NULL, repo = NULL WHERE id = ? AND state = 'running' AND watch_repo = ? AND watch_owner = ? AND task_ref IS NULL AND steps_used = 0"
+      : "UPDATE acp_check_request SET state = 'pending', watch_repo = NULL, watch_owner = NULL WHERE id = ? AND state = 'running' AND watch_repo = ? AND watch_owner = ? AND task_ref IS NULL AND steps_used = 0";
+    return Number(dbRun(store.handle, sql, id, watch.repo, watch.owner).changes) === 1;
+  });
 }
 
 // ---- shared row-coercion & SQL helpers (appended: ordinals above are pinned) ----------------------------------------

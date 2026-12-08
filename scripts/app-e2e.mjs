@@ -4369,13 +4369,21 @@ async function readBrief() {
     const done = (async () => {
       while (on) {
         try {
-          let [cli, api] = await Promise.all([cliStatus(), apiStatus()]);
-          // A state that moved between the two reads: read both again once before calling it a disagreement.
-          if (api !== null && !sameState(cli, api)) [cli, api] = await Promise.all([cliStatus(), apiStatus()]);
-          if (api !== null) {
-            parity.samples++;
-            parity.states.add(cli.state);
-            if (!sameState(cli, api)) parity.mismatches.push({ cli: { state: cli.state, id: cli.id, to: cli.to }, api: { state: api.state, id: api.id, to: api.to } });
+          // Bracket the slower CLI subprocess between two fast API reads so a state transition during CLI startup
+          // (e.g. idle -> downloading -> restarting) is never misreported as disagreement, while any real mismatch
+          // while the state is stationary is still caught.
+          const apiBefore = await apiStatus();
+          const cli = await cliStatus();
+          const apiAfter = await apiStatus();
+          if (apiAfter !== null) {
+            if (sameState(cli, apiAfter) || sameState(cli, apiBefore)) {
+              parity.samples++;
+              parity.states.add(cli.state);
+            } else if (sameState(apiBefore, apiAfter)) {
+              parity.samples++;
+              parity.states.add(cli.state);
+              parity.mismatches.push({ cli: { state: cli.state, id: cli.id, to: cli.to }, api: { state: apiAfter.state, id: apiAfter.id, to: apiAfter.to } });
+            }
           }
         } catch { /* the console or command is mid-restart: the next sample reads again */ }
         await new Promise(resolve => setTimeout(resolve, 400));

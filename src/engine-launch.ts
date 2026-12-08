@@ -95,16 +95,41 @@ export class EngineRoleClient {
   private nextId = 1;
   private buffer = "";
   private closed = false;
+  private disconnectError: Error | null = null;
   private readonly pending = new Map<number, { resolve: (res: { status: number; body: unknown }) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly eventHandlers: ((event: RolePushEvent) => void)[] = [];
+  private readonly disconnectHandlers: ((err: Error) => void)[] = [];
 
   constructor(stream: Duplex, token: string) {
     this.stream = stream;
     this.token = token;
     stream.setEncoding("utf8");
     stream.on("data", (chunk: string) => this.onData(chunk));
-    stream.on("error", err => this.failAll(err instanceof Error ? err : new Error(String(err))));
-    stream.on("close", () => this.failAll(new Error("engine channel closed")));
+    stream.on("error", err => this.handleDisconnect(err instanceof Error ? err : new Error(String(err))));
+    stream.on("end", () => this.handleDisconnect(new Error("engine channel ended")));
+    stream.on("close", () => this.handleDisconnect(new Error("engine channel closed")));
+    if (stream.destroyed || stream.errored !== null) {
+      this.handleDisconnect(stream.errored ?? new Error("engine channel closed"));
+    }
+  }
+
+  get disconnected(): boolean {
+    return this.closed;
+  }
+
+  onDisconnect(handler: (err: Error) => void): () => void {
+    if (this.closed) {
+      const err = this.disconnectError ?? new Error("engine channel closed");
+      queueMicrotask(() => {
+        try { handler(err); } catch { /* listener failure must not break transport */ }
+      });
+      return () => {};
+    }
+    this.disconnectHandlers.push(handler);
+    return () => {
+      const idx = this.disconnectHandlers.indexOf(handler);
+      if (idx >= 0) this.disconnectHandlers.splice(idx, 1);
+    };
   }
 
   onEvent(handler: (event: RolePushEvent) => void): () => void {
@@ -116,7 +141,11 @@ export class EngineRoleClient {
   }
 
   request<T = unknown>(method: "GET" | "POST" | "DELETE", path: string, body: unknown = null, timeoutMs = 10_000): Promise<{ status: number; body: T }> {
-    if (this.closed) return Promise.reject(new Error("engine channel closed"));
+    if (this.closed || this.stream.destroyed || this.stream.errored !== null) {
+      const err = this.stream.errored ?? this.disconnectError ?? new Error("engine channel closed");
+      this.handleDisconnect(err);
+      return Promise.reject(err);
+    }
     const id = this.nextId++;
     return new Promise((resolveReq, rejectReq) => {
       const timer = setTimeout(() => {
@@ -130,23 +159,20 @@ export class EngineRoleClient {
         timer,
       });
       const frame = `${JSON.stringify({ id, token: this.token, method, path, body })}\n`;
-      this.stream.write(frame, err => {
-        if (err !== null && err !== undefined) {
-          const entry = this.pending.get(id);
-          if (entry !== undefined) {
-            clearTimeout(entry.timer);
-            this.pending.delete(id);
-            entry.reject(err);
+      try {
+        this.stream.write(frame, err => {
+          if (err !== null && err !== undefined) {
+            this.handleDisconnect(err instanceof Error ? err : new Error(String(err)));
           }
-        }
-      });
+        });
+      } catch (err) {
+        this.handleDisconnect(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
   close(): void {
-    this.closed = true;
-    this.failAll(new Error("engine client closed"));
-    this.stream.destroy();
+    this.handleDisconnect(new Error("engine client closed"));
   }
 
   private onData(chunk: string): void {
@@ -175,12 +201,22 @@ export class EngineRoleClient {
     }
   }
 
-  private failAll(err: Error): void {
+  private handleDisconnect(err: Error): void {
+    const first = !this.closed;
     this.closed = true;
+    if (this.disconnectError === null) this.disconnectError = err;
     for (const [id, entry] of this.pending) {
       clearTimeout(entry.timer);
       this.pending.delete(id);
-      entry.reject(err);
+      entry.reject(this.disconnectError);
+    }
+    if (!this.stream.destroyed) {
+      try { this.stream.destroy(); } catch { /* ignore */ }
+    }
+    if (first) {
+      for (const handler of [...this.disconnectHandlers]) {
+        try { handler(this.disconnectError); } catch { /* listener failure must not break transport */ }
+      }
     }
   }
 }
@@ -214,6 +250,15 @@ function mintRoleToken(generation = 1): string {
   return `${generation}:${randomBytes(32).toString("hex")}`;
 }
 
+function safeLog(onLog: ((line: string) => void) | undefined, line: string): void {
+  if (onLog === undefined) return;
+  try {
+    onLog(line);
+  } catch {
+    /* logging failure must never disrupt engine I/O or recovery */
+  }
+}
+
 /**
  * Spawn `toolroll-engine serve` with dump-protection FD 4 handshake, FD 3 JSON bootstrap,
  * and anonymous `socketpair` FDs (5 = console, 6 = executor).
@@ -239,50 +284,104 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
   if (withExecutor) { executorFd = stdio.length; stdio.push("pipe"); }
 
   const child = spawn(binary, ["serve"], { stdio, env: withoutLeadTokenEnv(process.env) });
-  const stderrLines: string[] = [];
-  child.stderr?.setEncoding("utf8");
-  child.stderr?.on("data", (chunk: string) => {
-    for (const line of chunk.split("\n")) {
-      if (line.trim() === "") continue;
-      stderrLines.push(line);
-      options.onLog?.(line);
-    }
-  });
-  child.stdout?.setEncoding("utf8");
-  child.stdout?.on("data", (chunk: string) => {
-    for (const line of chunk.split("\n")) {
-      if (line.trim() !== "") options.onLog?.(line);
-    }
-  });
-
   const configStream = child.stdio[3] as Duplex;
   const readyStream = child.stdio[4] as Duplex;
   const consoleStream = consoleFd !== null ? (child.stdio[consoleFd] as Duplex) : null;
   const executorStream = executorFd !== null ? (child.stdio[executorFd] as Duplex) : null;
 
+  // Attach error listeners to the child and every stdio/IPC pipe immediately at spawn time: on Linux, FD 3+ pipes are
+  // AF_UNIX socketpairs, and an abrupt engine exit (or SIGTERM before FD 3 is drained) delivers ECONNRESET on read.
+  const logPipeError = (label: string) => (err: Error): void => {
+    safeLog(options.onLog, `toolroll-engine ${label} pipe error: ${err.message}`);
+  };
+  child.on("error", err => {
+    safeLog(options.onLog, `toolroll-engine process error: ${err.message}`);
+  });
+  child.stdout?.on("error", logPipeError("stdout"));
+  child.stderr?.on("error", logPipeError("stderr"));
+  configStream.on("error", logPipeError("config"));
+  readyStream.on("error", logPipeError("ready"));
+  consoleStream?.on("error", () => {});
+  executorStream?.on("error", () => {});
+
+  const destroyPipes = (): void => {
+    for (const s of [configStream, readyStream, consoleStream, executorStream, child.stdout, child.stderr]) {
+      if (s !== null && s !== undefined && !s.destroyed) {
+        try { s.destroy(); } catch { /* ignore */ }
+      }
+    }
+  };
+
+  const stderrLines: string[] = [];
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    for (const line of chunk.split("\n")) {
+      if (line.trim() === "") continue;
+      if (stderrLines.length < 32) stderrLines.push(line);
+      safeLog(options.onLog, line);
+    }
+  });
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    for (const line of chunk.split("\n")) {
+      if (line.trim() !== "") safeLog(options.onLog, line);
+    }
+  });
+
   // Wait for FD 4 dump-protection ready line before sending capability tokens on FD 3.
-  await new Promise<void>((resolveReady, rejectReady) => {
-    let seen = "";
-    const timer = setTimeout(() => {
-      rejectReady(new Error(`toolroll-engine did not report ready within 5s: ${stderrLines.join(" | ")}`));
-    }, 5_000);
-    timer.unref?.();
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      clearTimeout(timer);
-      rejectReady(new Error(`toolroll-engine exited before ready (code=${code}, signal=${signal}): ${stderrLines.join(" | ")}`));
-    };
-    child.once("exit", onExit);
-    readyStream.setEncoding("utf8");
-    readyStream.on("data", (chunk: string) => {
-      seen += chunk;
-      if (seen.includes(READY_LINE)) {
+  try {
+    await new Promise<void>((resolveReady, rejectReady) => {
+      let seen = "";
+      let settled = false;
+      const settle = (err?: Error): void => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         child.off("exit", onExit);
-        readyStream.destroy();
-        resolveReady();
-      }
+        child.off("error", onChildError);
+        readyStream.off("data", onReadyData);
+        readyStream.off("error", onReadyError);
+        readyStream.off("close", onReadyClose);
+        if (err !== undefined) rejectReady(err);
+        else resolveReady();
+      };
+      const timer = setTimeout(() => {
+        settle(new Error(`toolroll-engine did not report ready within 5s: ${stderrLines.join(" | ")}`));
+      }, 5_000);
+      timer.unref?.();
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        settle(new Error(`toolroll-engine exited before ready (code=${code}, signal=${signal}): ${stderrLines.join(" | ")}`));
+      };
+      const onChildError = (err: Error) => {
+        settle(new Error(`toolroll-engine failed to start (${err.message}): ${stderrLines.join(" | ")}`));
+      };
+      const onReadyError = (err: Error) => {
+        settle(new Error(`toolroll-engine ready pipe failed (${err.message}): ${stderrLines.join(" | ")}`));
+      };
+      const onReadyClose = () => {
+        settle(new Error(`toolroll-engine ready pipe closed before ready: ${stderrLines.join(" | ")}`));
+      };
+      const onReadyData = (chunk: string) => {
+        seen += chunk;
+        if (seen.includes(READY_LINE)) {
+          readyStream.destroy();
+          settle();
+        }
+      };
+      child.once("exit", onExit);
+      child.once("error", onChildError);
+      readyStream.setEncoding("utf8");
+      readyStream.on("data", onReadyData);
+      readyStream.once("error", onReadyError);
+      readyStream.once("close", onReadyClose);
     });
-  });
+  } catch (err) {
+    destroyPipes();
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill("SIGKILL"); } catch { /* gone */ }
+    }
+    throw err;
+  }
 
   const bootstrapPayload = {
     dbPath: options.dbPath,
@@ -297,18 +396,30 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
     disableCheckpointer: options.disableCheckpointer === true,
     homeDir: homedir(),
   };
+  // Drain EOF on the read half of FD 3 so it closes once the engine finishes reading; peer reset on early exit is handled by the error listener above.
+  configStream.once("end", () => { if (!configStream.destroyed) configStream.destroy(); });
+  configStream.resume();
   configStream.end(JSON.stringify(bootstrapPayload));
 
   const stop = async (timeoutMs = 5_000): Promise<void> => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    await new Promise<void>(done => {
-      const timer = setTimeout(() => {
-        try { child.kill("SIGKILL"); } catch { /* gone */ }
-      }, timeoutMs);
-      timer.unref?.();
-      child.once("exit", () => { clearTimeout(timer); done(); });
-      try { child.kill("SIGTERM"); } catch { clearTimeout(timer); done(); }
-    });
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>(done => {
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          done();
+        };
+        const timer = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch { /* gone */ }
+        }, timeoutMs);
+        timer.unref?.();
+        child.once("exit", finish);
+        try { child.kill("SIGTERM"); } catch { finish(); }
+      });
+    }
+    destroyPipes();
   };
 
   return { child, binary, consoleStream, consoleToken, executorStream, executorToken, stop };
@@ -317,41 +428,160 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
 /** What dispatch and the git guards need from an engine: requests and its pushed events. */
 export type EngineChannel = Pick<EngineRoleClient, "request" | "onEvent">;
 
-const RESTART_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
+/** Default backoff delays between consecutive engine restart attempts (1s -> 60s cap). */
+export const ENGINE_RESTART_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000] as const;
+const HEALTH_PROBE_TIMEOUT_MS = 5_000;
+/** Consecutive failed restart attempts before a persistent failure is surfaced once and retries continue quietly. */
+const PERSISTENT_FAILURE_THRESHOLD = 3;
+
+export type OwnEngineOptions = Omit<SpawnEngineOptions, "withConsole" | "withExecutor" | "ephemeral"> & {
+  /** Backoff schedule (ms) for consecutive restart attempts; defaults to `ENGINE_RESTART_BACKOFF_MS` (1s -> 60s). */
+  restartBackoffMs?: readonly number[];
+  /** Timeout (ms) for the executor `GET /v1/health` readiness probe after spawn. */
+  healthTimeoutMs?: number;
+};
+
+/** Wait briefly for an exiting engine's stderr pipe to drain so startup errors (e.g. `open db failed`) are captured. */
+async function drainStartupStderr(engine: SpawnedEngine): Promise<void> {
+  const stderr = engine.child.stderr;
+  if (stderr === null || stderr.destroyed || stderr.readableEnded) return;
+  await new Promise<void>(done => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stderr.off("end", finish);
+      stderr.off("close", finish);
+      stderr.off("error", finish);
+      done();
+    };
+    const timer = setTimeout(finish, 200);
+    timer.unref?.();
+    stderr.once("end", finish);
+    stderr.once("close", finish);
+    stderr.once("error", finish);
+  });
+}
 
 /**
  * A worker's own engine (`toolroll up`'s worker role and a standalone `toolroll watch` alike): an ephemeral
  * `toolroll-engine` child on an anonymous socketpair, ended with its parent, and started again whenever it exits on its
  * own, so a crashed engine never leaves the builder silently not building. Requests made while it restarts fail and are
- * retried by their callers; every pushed-event listener is carried over to the new engine, which announces itself with
- * a `dispatch.ready`.
+ * retried by their callers; each engine is verified with `GET /v1/health` (confirming database open and executor
+ * readiness) before resetting backoff or announcing `dispatch.ready`, and persistent startup failures are surfaced once
+ * while backing off up to 60s.
  */
 export class OwnEngine implements EngineChannel {
   private engine: SpawnedEngine;
   private client: EngineRoleClient;
   private readonly handlers: ((event: RolePushEvent) => void)[] = [];
-  private readonly detach: (() => void)[] = [];
+  private readonly detach = new Map<(event: RolePushEvent) => void, () => void>();
   private stopped = false;
   private failures = 0;
+  private restartFailures = 0;
+  private persistentFailureReported = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightRestart: Promise<void> | null = null;
+  private startingClient: EngineRoleClient | null = null;
   private readonly options: SpawnEngineOptions;
+  private readonly backoffMs: readonly number[];
+  private readonly healthTimeoutMs: number;
 
-  private constructor(options: SpawnEngineOptions, engine: SpawnedEngine) {
+  private constructor(
+    options: SpawnEngineOptions,
+    backoffMs: readonly number[],
+    healthTimeoutMs: number,
+    engine: SpawnedEngine,
+    client: EngineRoleClient,
+  ) {
     this.options = options;
+    this.backoffMs = backoffMs;
+    this.healthTimeoutMs = healthTimeoutMs;
     this.engine = engine;
-    this.client = OwnEngine.clientOf(engine);
+    this.client = client;
     this.watch();
   }
 
-  /** Start the first engine; its failure (a missing binary, a Node SQLite below the floor) is the caller's to say. */
-  static async start(options: Omit<SpawnEngineOptions, "withConsole" | "withExecutor" | "ephemeral">): Promise<OwnEngine> {
-    const full: SpawnEngineOptions = { ...options, withExecutor: true, ephemeral: true };
-    return new OwnEngine(full, await spawnEngine(full));
+  /** Start the first engine and verify it opened the database; its failure is the caller's to say. */
+  static async start(options: OwnEngineOptions): Promise<OwnEngine> {
+    const { restartBackoffMs, healthTimeoutMs: rawHealthTimeoutMs, ...spawnBase } = options;
+    const full: SpawnEngineOptions = { ...spawnBase, withExecutor: true, ephemeral: true };
+    const backoffMs = restartBackoffMs !== undefined && restartBackoffMs.length > 0
+      ? [...restartBackoffMs]
+      : ENGINE_RESTART_BACKOFF_MS;
+    const healthTimeoutMs = rawHealthTimeoutMs ?? HEALTH_PROBE_TIMEOUT_MS;
+    const { engine, client } = await OwnEngine.launchAndVerify(full, healthTimeoutMs);
+    return new OwnEngine(full, backoffMs, healthTimeoutMs, engine, client);
   }
 
   private static clientOf(engine: SpawnedEngine): EngineRoleClient {
     if (engine.executorStream === null || engine.executorToken === null) throw new Error("toolroll-engine started without its executor channel");
     return new EngineRoleClient(engine.executorStream, engine.executorToken);
+  }
+
+  private static async launchAndVerify(
+    options: SpawnEngineOptions,
+    healthTimeoutMs: number,
+    track?: {
+      isStopped: () => boolean;
+      setStarting: (client: EngineRoleClient | null) => void;
+    },
+  ): Promise<{ engine: SpawnedEngine; client: EngineRoleClient }> {
+    const startupLogs: string[] = [];
+    let verified = false;
+    const spawnOpts: SpawnEngineOptions = {
+      ...options,
+      onLog: line => {
+        if (!verified) {
+          if (startupLogs.length < 32) startupLogs.push(line);
+          return;
+        }
+        safeLog(options.onLog, line);
+      },
+    };
+    const engine = await spawnEngine(spawnOpts);
+    if (track?.isStopped()) {
+      await engine.stop(2_000).catch(() => {});
+      throw new Error("engine stopped during startup");
+    }
+    let client: EngineRoleClient;
+    try {
+      client = OwnEngine.clientOf(engine);
+    } catch (err) {
+      await engine.stop(2_000).catch(() => {});
+      throw err;
+    }
+    track?.setStarting(client);
+    try {
+      // `GET /v1/health` is served only after `EngineDb::open` and role-stream setup succeed.
+      const health = await client.request<{ ok?: boolean }>("GET", "/v1/health", null, healthTimeoutMs);
+      if (health.status !== 200 || health.body?.ok !== true) {
+        throw new Error(`toolroll-engine health check failed (status ${health.status})`);
+      }
+      if (track?.isStopped()) {
+        throw new Error("engine stopped during startup");
+      }
+      if (client.disconnected || engine.child.exitCode !== null || engine.child.signalCode !== null) {
+        throw new Error("toolroll-engine exited immediately after health check");
+      }
+      verified = true;
+      for (const line of startupLogs) safeLog(options.onLog, line);
+      return { engine, client };
+    } catch (err) {
+      const wasDisconnected = client.disconnected;
+      client.close();
+      if (!track?.isStopped() && (wasDisconnected || engine.child.exitCode !== null || engine.child.signalCode !== null)) {
+        await drainStartupStderr(engine);
+      }
+      await engine.stop(2_000).catch(() => {});
+      const detail = startupLogs.length > 0
+        ? startupLogs.join(" | ")
+        : (err instanceof Error ? err.message : String(err));
+      throw new Error(detail);
+    } finally {
+      track?.setStarting(null);
+    }
   }
 
   request<T = unknown>(method: "GET" | "POST" | "DELETE", path: string, body: unknown = null, timeoutMs = 10_000): Promise<{ status: number; body: T }> {
@@ -360,56 +590,140 @@ export class OwnEngine implements EngineChannel {
 
   onEvent(handler: (event: RolePushEvent) => void): () => void {
     this.handlers.push(handler);
-    const off = this.client.onEvent(handler);
-    this.detach.push(off);
+    this.detach.set(handler, this.client.onEvent(handler));
     return () => {
       const at = this.handlers.indexOf(handler);
       if (at >= 0) this.handlers.splice(at, 1);
-      off();
+      this.detach.get(handler)?.();
+      this.detach.delete(handler);
     };
   }
 
-  private watch(): void {
-    const child = this.engine.child;
-    child.once("exit", (code, signal) => {
-      if (this.stopped || child !== this.engine.child) return;
-      this.client.close();
-      const wait = RESTART_BACKOFF_MS[Math.min(this.failures, RESTART_BACKOFF_MS.length - 1)]!;
-      this.failures += 1;
-      this.options.onLog?.(`toolroll-engine stopped on its own (${signal ?? `exit ${code}`}); starting it again in ${wait / 1000}s`);
-      this.restartTimer = setTimeout(() => { this.restartTimer = null; void this.restart(); }, wait);
-      this.restartTimer.unref?.();
-    });
+  private scheduleRestart(): number | null {
+    if (this.stopped || this.restartTimer !== null) return null;
+    const wait = this.backoffMs[Math.min(this.failures, this.backoffMs.length - 1)]!;
+    this.failures += 1;
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      void this.restart();
+    }, wait);
+    this.restartTimer.unref?.();
+    return wait;
   }
 
-  private async restart(): Promise<void> {
+  private emitLocal(event: RolePushEvent): void {
+    for (const handler of [...this.handlers]) {
+      try { handler(event); } catch { /* a listener's failure stays its own */ }
+    }
+  }
+
+  private watch(): void {
+    const engine = this.engine;
+    const client = this.client;
+    let handled = false;
+    const onDown = (why: string): void => {
+      if (handled || this.stopped || engine !== this.engine) return;
+      handled = true;
+      let wait: number | null = null;
+      try {
+        // Arm the restart timer before closing or logging so a callback failure can never wedge recovery.
+        wait = this.scheduleRestart();
+        client.close();
+        if (engine.child.exitCode === null && engine.child.signalCode === null) {
+          void engine.stop(2_000).catch(() => {});
+        }
+      } finally {
+        if (!this.stopped && this.restartTimer === null && engine === this.engine) {
+          wait = this.scheduleRestart();
+        }
+      }
+      if (wait !== null) {
+        safeLog(this.options.onLog, `toolroll-engine stopped on its own (${why}); starting it again in ${wait / 1000}s`);
+      }
+    };
+    if (engine.child.exitCode !== null || engine.child.signalCode !== null) {
+      queueMicrotask(() => onDown(engine.child.signalCode ?? `exit ${engine.child.exitCode}`));
+    } else {
+      engine.child.once("exit", (code, signal) => onDown(signal ?? `exit ${code}`));
+    }
+    client.onDisconnect(err => onDown(err.message));
+  }
+
+  private restart(): Promise<void> {
+    const run = this.runRestart();
+    this.inFlightRestart = run;
+    void run.finally(() => {
+      if (this.inFlightRestart === run) this.inFlightRestart = null;
+    });
+    return run;
+  }
+
+  private async runRestart(): Promise<void> {
     if (this.stopped) return;
-    let engine: SpawnedEngine;
-    try { engine = await spawnEngine(this.options); } catch (error) {
-      const wait = RESTART_BACKOFF_MS[Math.min(this.failures, RESTART_BACKOFF_MS.length - 1)]!;
-      this.failures += 1;
-      this.options.onLog?.(`toolroll-engine couldn't start again (${error instanceof Error ? error.message : String(error)}); trying again in ${wait / 1000}s`);
-      this.restartTimer = setTimeout(() => { this.restartTimer = null; void this.restart(); }, wait);
-      this.restartTimer.unref?.();
+    let launched: { engine: SpawnedEngine; client: EngineRoleClient };
+    try {
+      launched = await OwnEngine.launchAndVerify(this.options, this.healthTimeoutMs, {
+        isStopped: () => this.stopped,
+        setStarting: client => { this.startingClient = client; },
+      });
+    } catch (error) {
+      if (this.stopped) return;
+      this.restartFailures += 1;
+      const wait = this.scheduleRestart();
+      if (wait !== null) {
+        const detail = error instanceof Error ? error.message : String(error);
+        const maxWait = this.backoffMs[this.backoffMs.length - 1]!;
+        if (this.restartFailures >= PERSISTENT_FAILURE_THRESHOLD) {
+          if (!this.persistentFailureReported) {
+            this.persistentFailureReported = true;
+            safeLog(
+              this.options.onLog,
+              `toolroll-engine still can't start (${detail}); retrying quietly in ${wait / 1000}s (up to every ${maxWait / 1000}s) until it recovers`,
+            );
+            this.emitLocal({ event: "engine.unavailable", payload: { reason: detail, attempts: this.restartFailures } });
+          }
+        } else {
+          safeLog(
+            this.options.onLog,
+            `toolroll-engine couldn't start again (${detail}); trying again in ${wait / 1000}s`,
+          );
+        }
+      }
       return;
     }
-    if (this.stopped) { await engine.stop(); return; }
-    this.engine = engine;
-    this.client = OwnEngine.clientOf(engine);
-    this.failures = 0;
-    for (const off of this.detach.splice(0)) off();
-    for (const handler of this.handlers) this.detach.push(this.client.onEvent(handler));
-    this.watch();
-    this.options.onLog?.("toolroll-engine started again");
-    for (const handler of [...this.handlers]) {
-      try { handler({ event: "dispatch.ready", payload: { reason: "restart" } }); } catch { /* a listener's failure stays its own */ }
+    if (this.stopped) {
+      launched.client.close();
+      await launched.engine.stop(2_000).catch(() => {});
+      return;
     }
+    this.engine = launched.engine;
+    this.client = launched.client;
+    this.failures = 0;
+    this.restartFailures = 0;
+    this.persistentFailureReported = false;
+    for (const off of this.detach.values()) off();
+    this.detach.clear();
+    for (const handler of this.handlers) this.detach.set(handler, this.client.onEvent(handler));
+    this.watch();
+    safeLog(this.options.onLog, "toolroll-engine started again");
+    this.emitLocal({ event: "dispatch.ready", payload: { reason: "restart" } });
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
-    if (this.restartTimer !== null) { clearTimeout(this.restartTimer); this.restartTimer = null; }
+    if (this.restartTimer !== null) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    this.startingClient?.close();
     this.client.close();
     await this.engine.stop();
+    if (this.inFlightRestart !== null) {
+      await this.inFlightRestart;
+    }
+    if (this.restartTimer !== null) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
   }
 }

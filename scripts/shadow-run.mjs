@@ -361,8 +361,17 @@ async function shadowRun(options) {
   mkdirSync(gitDir);
   const realGit = spawnSync("/usr/bin/xcrun", ["-f", "git"], { encoding: "utf8" });
   if (realGit.status === 0 && existsSync(realGit.stdout.trim())) symlinkSync(realGit.stdout.trim(), join(gitDir, "git"));
+  // Stand-in agents, as live has real ones on its PATH: without them nothing passes the installed-agent check, so the
+  // worker never reaches a launch and a launch that fails on live (a checkout git refuses, a lost claim) never shows
+  // here. They answer --version and refuse to work: the fence already stops every launch before an agent would start
+  // (the pool and the projects are read-only here), and a stand-in that did start would only fail.
+  const agentDir = join(root, "agent-bin");
+  mkdirSync(agentDir, { mode: 0o700 });
+  for (const [name, version] of [["claude", "2.1.290 (Claude Code)"], ["codex", "codex-cli 0.130.0"]]) {
+    writeFileSync(join(agentDir, name), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo ${sbString(version)}; exit 0; fi\necho "shadow run: the stand-in ${name} does no work" >&2\nexit 1\n`, { mode: 0o755 });
+  }
   const outer = { ...process.env, PATH: [gitDir, dirname(realpathSync(process.execPath)), "/usr/bin", "/bin"].join(":") };
-  const made = isolatedEnvironment({ root: world, owner: root, outer, set: { TOOLROLL_DB: copy, TOOLROLL_NO_PLAN_PROBE: "1", TOOLROLL_NO_TASK_CLASSIFIER: "1", TOOLROLL_ENGINE_METRICS_EVERY_S: "20" } });
+  const made = isolatedEnvironment({ root: world, owner: root, first: [agentDir], outer, set: { TOOLROLL_DB: copy, TOOLROLL_NO_PLAN_PROBE: "1", TOOLROLL_NO_TASK_CLASSIFIER: "1", TOOLROLL_ENGINE_METRICS_EVERY_S: "20" } });
   const env = () => { assertIsolated(made.env, { root }); return made.env; };
 
   const workerProfile = join(root, "fence-worker.sb");

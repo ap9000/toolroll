@@ -16,7 +16,7 @@ import type { Store } from "./store.js";
 /** How a project loop ended, as much as recovery needs (operate.ts WatchLoopResult). */
 export type LoopEnd =
   | { ok: true }
-  | { ok: false; reason: "watch-busy" | "lease-lost" | "reconciliation-failed" | "loop-failed"; lost?: string; busy?: boolean; cleanupIncomplete?: boolean };
+  | { ok: false; reason: "watch-busy" | "lease-lost" | "reconciliation-failed" | "loop-failed" | "shutdown-failed"; lost?: string; busy?: boolean; cleanupIncomplete?: boolean };
 
 /** Lease-lost causes that are about the lease, not about who this worker is. "unbound" and "missing" are left to the
  * admission check (a removed project is not admitted); a credential refusal is identity, and stops the worker. */
@@ -35,6 +35,7 @@ export function loopEndRecovery(end: LoopEnd, relaunching: boolean): "relaunch" 
     case "lease-lost": return end.lost !== undefined && LEASE_CAUSES_RELAUNCHED.has(end.lost) ? "relaunch" : "fatal";
     case "reconciliation-failed":
     case "loop-failed": return end.busy === true ? "relaunch" : "fatal";
+    case "shutdown-failed": return "fatal";
   }
 }
 

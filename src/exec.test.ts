@@ -1,6 +1,7 @@
 import { describe, test, expect, vi } from "vitest";
 import { fakePid } from "../test/fake-pid.js";
 import { createHash } from "node:crypto";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import {
   cumulativeLiveResult, runAcpSession, resolveChildEnv, withSandboxEnv,
   run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, terminateLiveProviders, NOT_FOUND_CODE,
@@ -111,20 +112,98 @@ describe("run", () => {
 
 describe("the provider process group (M6.12)", () => {
   test("an idle watchdog resets on observable progress and stops a silent provider", async () => {
-    const progressing = await runStreamJsonl(
-      process.execPath,
-      ["-e", "let n=0;const t=setInterval(()=>{console.log(JSON.stringify({type:'thread.started',thread_id:String(++n)}));if(n===5){clearInterval(t);}},60)"],
-      { idleTimeoutMs: 180, processGroup: true },
-    );
-    expect(progressing.timedOut).toBe(false);
-    expect(progressing.code).toBe(0);
-    expect(progressing.stdout).toContain('"thread_id":"5"');
-
-    const silent = await runStreamJsonl(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
-      idleTimeoutMs: 150,
-      processGroup: true,
+    // Coordinate child progress over a loopback socket and drive the parent's watchdog timers
+    // deterministically so slow Node startup or CI scheduler jitter never causes a timing flake.
+    const sockets: Socket[] = [];
+    let onNextPeer: ((socket: Socket) => void) | null = null;
+    const nextPeer = (): Promise<Socket> => new Promise(resolve => { onNextPeer = resolve; });
+    const server = createServer(socket => {
+      sockets.push(socket);
+      socket.on("error", () => {});
+      const cb = onNextPeer;
+      onNextPeer = null;
+      cb?.(socket);
     });
-    expect(silent.timedOut).toBe(true);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+
+    try {
+      const progressScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        let buf = "", n = 0;
+        s.setEncoding("utf8");
+        s.on("data", chunk => {
+          buf += chunk;
+          for (let nl = buf.indexOf("\\n"); nl >= 0; nl = buf.indexOf("\\n")) {
+            buf = buf.slice(nl + 1);
+            console.log(JSON.stringify({ type: "thread.started", thread_id: String(++n) }));
+          }
+        });
+        s.on("end", () => process.exit(0));
+      `;
+      const silentScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        s.on("error", () => {});
+        setInterval(() => {}, 1000);
+      `;
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const seenIds = new Set<string>();
+      let waitForId: { id: string; resolve: () => void } | null = null;
+      const awaitEvent = (id: string): Promise<void> => {
+        if (seenIds.has(id)) return Promise.resolve();
+        return new Promise(resolve => { waitForId = { id, resolve }; });
+      };
+      const peerConnected = nextPeer();
+      const progressingPromise = runStreamJsonl(process.execPath, ["-e", progressScript], {
+        idleTimeoutMs: 180,
+        processGroup: true,
+        onStreamEvent: event => {
+          const id = String(event["thread_id"] ?? "");
+          if (id !== "") {
+            seenIds.add(id);
+            if (waitForId?.id === id) {
+              const done = waitForId.resolve;
+              waitForId = null;
+              done();
+            }
+          }
+        },
+      });
+      const peer = await peerConnected;
+      // Five steps x 120ms = 600ms total (> 180ms idle ceiling); each observed event resets the watchdog.
+      for (let step = 1; step <= 5; step++) {
+        vi.advanceTimersByTime(120);
+        const arrived = awaitEvent(String(step));
+        peer.write("go\n");
+        await arrived;
+      }
+      vi.useRealTimers();
+      peer.end();
+      const progressing = await progressingPromise;
+      expect(progressing.timedOut).toBe(false);
+      expect(progressing.code).toBe(0);
+      expect(progressing.stdout).toContain('"thread_id":"5"');
+
+      // A provider that connects (proving it is running) and emits nothing is stopped when the idle limit elapses.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const silentConnected = nextPeer();
+      const silentPromise = runStreamJsonl(process.execPath, ["-e", silentScript], {
+        idleTimeoutMs: 150,
+        processGroup: true,
+      });
+      await silentConnected;
+      vi.advanceTimersByTime(150);
+      vi.useRealTimers();
+      const silent = await silentPromise;
+      expect(silent.timedOut).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      for (const s of sockets) s.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 
   test("a processGroup child's whole tree dies at the timeout — no orphaned grandchildren", async () => {

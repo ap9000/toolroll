@@ -110,7 +110,7 @@ export type LeaseResult =
     }
   | { ok: false; reason: LeaseFailure; message: string };
 
-export type LeaseFailure = "held" | "dirty" | "git" | "unverified" | "unknown-runner" | "in-use";
+export type LeaseFailure = "held" | "dirty" | "git" | "unverified" | "unknown-runner" | "in-use" | "reservation";
 
 /** Why storage retention left a checkout in place. */
 export type KeptWhy = "has changes" | "has commits" | "not on its branch" | "unreadable" | "git refused";
@@ -164,7 +164,7 @@ const RESERVATION_RELEASE_LOCK_MS = 60_000;
  * (git-views.ts lockCheckout: dropped the moment its process dies), never by a SQLite write transaction: a stalled
  * filesystem then holds this checkout's reservation, never every other process's database writes. Never git, a scan or
  * deletion. Atomic rename publishes a complete owner; a crash cannot leave a half-written reservation. */
-async function reserveCheckout(path: string): Promise<(() => Promise<void>) | null> {
+async function reserveCheckout(path: string, cannotWrite?: (why: string) => void): Promise<(() => Promise<void>) | null> {
   const note: Reservation = { pid: process.pid, host: hostname(), bootId: currentBootId(), token: randomBytes(12).toString("hex"), machineId: currentMachineId() };
   const file = reservationPath(path), temp = `${file}.${note.token}`;
   const key = `reservation:${path}`;
@@ -179,14 +179,24 @@ async function reserveCheckout(path: string): Promise<(() => Promise<void>) | nu
       writeFileSync(temp, JSON.stringify(note), { flag: "wx", mode: 0o600 });
       renameSync(temp, file);
       held = true;
-    } catch { return null; }
-    finally { rmSync(temp, { force: true }); }
+    } catch (error) {
+      // Not someone else's checkout: this machine can't write the reservation (a read-only pool, a full disk). Said as
+      // itself, never as "in use", so it is counted as the persistent failure it is (launch-failures.ts).
+      cannotWrite?.(error instanceof Error ? error.message : String(error));
+      return null;
+    } finally {
+      if (!held) {
+        try { rmSync(temp, { force: true }); } catch { /* best-effort cleanup: never mask publish error */ }
+      }
+    }
   } finally { unlock(); }
   if (!held) return null;
   return async () => {
     let unlockRelease: () => void;
     try { unlockRelease = await lockCheckout(realpathSync(homedir()), key, RESERVATION_RELEASE_LOCK_MS); } catch { return; }
-    try { if (reservation(path)?.token === note.token) rmSync(file, { force: true }); } finally { unlockRelease(); }
+    try { if (reservation(path)?.token === note.token) rmSync(file, { force: true }); }
+    catch { /* best-effort cleanup: never mask the lease outcome */ }
+    finally { unlockRelease(); }
   };
 }
 
@@ -351,6 +361,27 @@ export async function saveWorkPatch(runner: Runner, path: string, file: string, 
   return { ok: true, file };
 }
 
+/** The first nested repository (a folder holding its own `.git`) inside a checkout, relative to it, for a person to read:
+ * a bounded walk by name only (no links followed, never into a `.git`). Words, never a decision: git's own refusal
+ * (teardown-git.ts) is what keeps git out of such a checkout. */
+export function nestedRepositoryIn(root: string, limit = 20_000): string | null {
+  // Breadth first, dependency folders last: a scratch repository sits a few folders down, node_modules is huge.
+  const queue: string[] = [""], later: string[] = [];
+  let seen = 0;
+  while ((queue.length > 0 || later.length > 0) && seen < limit) {
+    const rel = (queue.length > 0 ? queue.shift() : later.shift()) as string;
+    let names: string[];
+    try { names = readdirSync(join(root, rel)); } catch { continue; }
+    for (const name of names) {
+      if (++seen > limit) break;
+      if (name === ".git") { if (rel !== "") return rel.slice(0, 300); continue; }
+      const child = rel === "" ? name : join(rel, name);
+      try { if (lstatSync(join(root, child)).isDirectory()) (name === "node_modules" ? later : queue).push(child); } catch { /* gone: skip */ }
+    }
+  }
+  return null;
+}
+
 export class WorktreePool {
   private readonly runner: Runner;
   /** The pool's own git in a project's repository and its checkouts (making, moving and reading them): hardened against
@@ -424,9 +455,24 @@ export class WorktreePool {
     if (!safePoolPath(this.options.root, target)) return { ok: false, reason: "git", message: "The checkout pool contains a symlink or an unreadable folder." };
     if (busy.has(target)) return { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` };
     busy.set(target, "leasing");
-    const release = await reserveCheckout(target);
-    if (release === null) { busy.delete(target); return { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` }; }
-    try { return await this.leaseNow(request); } finally { await release(); busy.delete(target); }
+    let release: (() => Promise<void>) | null = null;
+    try {
+      let unwritable: string | null = null;
+      try {
+        release = await reserveCheckout(target, why => { unwritable = why; });
+      } catch (error) {
+        const why = unwritable ?? (error instanceof Error ? error.message : String(error));
+        return { ok: false, reason: "reservation", message: `${target} could not be reserved: ${why}` };
+      }
+      if (release === null) {
+        return unwritable === null
+          ? { ok: false, reason: "in-use", message: `${target} is busy; try again in a moment` }
+          : { ok: false, reason: "reservation", message: `${target} could not be reserved: ${unwritable}` };
+      }
+      return await this.leaseNow(request);
+    } finally {
+      try { if (release !== null) await release(); } finally { busy.delete(target); }
+    }
   }
 
   private async leaseNow(request: LeaseRequest): Promise<LeaseResult> {
@@ -476,9 +522,12 @@ export class WorktreePool {
     let resumedFromRun: number | undefined;
     let recoveryKind: "completed" | "partial" | undefined;
     if (existing !== null && existing.releasedAt !== null) {
-      const dirty = await this.isDirty(path);
-      if (dirty === null) {
-        return { ok: false, reason: "git", message: `${path} could not be inspected` };
+      const dirty = await this.dirtyOrWhy(path);
+      if (typeof dirty === "string") {
+        // Git's own words say why. A nested repository (an agent's scratch repository, often under the ignored
+        // evidence/ folder) is named, so the person knows exactly what to remove (launch-failures.ts words it).
+        const nested = nestedRepositoryIn(path);
+        return { ok: false, reason: "git", message: nested === null ? `${path} could not be inspected (${dirty})` : `${path} has a nested repository at ${nested}, so git won't run there (${dirty})` };
       }
       if (dirty) {
         // The task's own leftover, from an attempt that finished and said
@@ -1095,6 +1144,14 @@ export class WorktreePool {
       if (still !== null && still.runner === null && still.releasedAt === row.releasedAt) this.store.forgetWorktree(row.path);
     });
   }
+
+  /** isDirty, but an inspection that failed says why: git's first line, or its exit code. */
+  private async dirtyOrWhy(path: string): Promise<boolean | string> {
+    const status = await this.teardown(path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
+    if (status.code !== 0) return firstLine(status.stderr) || `git exited ${status.code}`;
+    return status.stdout.split("\n").filter(line => line.trim() !== "").some(line => !line.trimEnd().endsWith(MARKER));
+  }
+
 
   /**
    * Whether anybody's work is in there. null means we could not tell, which is

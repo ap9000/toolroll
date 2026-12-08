@@ -64,6 +64,8 @@ export function backfillMemoryUse(store: Store, now: Date, limit = 200): number 
   const lessonFrom = store.serviceCursor(CURSOR_LESSONS), knowledgeFrom = store.serviceCursor(CURSOR_KNOWLEDGE);
   const lessons = store.handle.prepare("SELECT run, repo, payload, sha, created_at FROM learning_snapshot WHERE run > ? ORDER BY run LIMIT ?").all(lessonFrom, limit);
   const knowledge = store.handle.prepare("SELECT k.run, k.repo, k.payload, k.sha, r.role FROM knowledge_snapshot k JOIN run r ON r.id = k.run WHERE k.run > ? ORDER BY k.run LIMIT ?").all(knowledgeFrom, limit);
+  // Nothing new: no write transaction (it waits at SQLite's write lock with the worker's loop stopped).
+  if (lessons.length === 0 && knowledge.length === 0) return 0;
   store.transact(() => {
     for (const row of lessons) {
       const payload = String(row["payload"]);

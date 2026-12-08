@@ -187,10 +187,33 @@ export function readRuntimeUpdate(stateDir: string, file = journalFile(stateDir)
   return j;
 }
 
-/** The update `--rollback` returns from: the last one that completed, whatever was attempted since. */
+/** The runtime an update replaced: the one its service definition ran before the switch (saved then), when that names a
+ * Toolroll runtime with a version, else its recorded `from`. 0.9.152 and older recorded the `toolroll` command's own
+ * runtime as `from` even when the service ran another build (`npm i -g` moved the command first), so a rollback went
+ * "back" to the release it was already on; the saved definition says what really ran. */
+export function replacedRuntime(j: RuntimeUpdateJournal): RuntimeRef {
+  const saved = j.kind === "update" ? j.switched?.unit?.saved : undefined;
+  if (saved) {
+    try {
+      for (const dist of unitRuntimes(readFileSync(saved, "utf8"))) {
+        const version = runtimeVersionAt(dist);
+        if (version !== null) return { version, dist };
+      }
+    } catch { /* the recorded `from` below */ }
+  }
+  return j.from;
+}
+
+/** An update that moved to another release: what `--rollback` returns from. One that reinstalled the release already
+ * running (`--node` alone, or bringing a drifted command along) changed no release, so it never replaces it. */
+const changesRelease = (j: RuntimeUpdateJournal): boolean => j.kind === "update" && replacedRuntime(j).version !== j.to.version;
+const rollbackPoint = (j: RuntimeUpdateJournal | null): j is RuntimeUpdateJournal => j !== null && j.phase === "complete" && changesRelease(j);
+
+/** The update `--rollback` returns from: the last one that completed and changed the release, whatever was attempted
+ * since. */
 export function lastCompletedUpdate(stateDir: string): RuntimeUpdateJournal | null {
   const kept = hasRecord(lastUpdateFile(stateDir)) ? readRuntimeUpdate(stateDir, lastUpdateFile(stateDir)) : readRuntimeUpdate(stateDir);
-  return kept?.kind === "update" && kept.phase === "complete" ? kept : null;
+  return rollbackPoint(kept) ? kept : null;
 }
 
 /** Before a new attempt replaces the saved journal: a completed update is kept as what `--rollback` returns from.
@@ -198,7 +221,7 @@ export function lastCompletedUpdate(stateDir: string): RuntimeUpdateJournal | nu
  * first refused or failed attempt. */
 function keepCompletedUpdate(stateDir: string): void {
   const saved = readRuntimeUpdate(stateDir);
-  if (saved?.kind !== "update" || saved.phase !== "complete") return;
+  if (!rollbackPoint(saved)) return;
   const kept = hasRecord(lastUpdateFile(stateDir)) ? readRuntimeUpdate(stateDir, lastUpdateFile(stateDir)) : null;
   if (kept && (kept.finishedAt ?? "") >= (saved.finishedAt ?? "")) return;
   durableJson(lastUpdateFile(stateDir), saved);
@@ -685,7 +708,7 @@ export function pointUnitNode(text: string, node: string): string {
 /** The Nodes the new release will run on: `--node` when given, else each one the service and watch definitions name. */
 function serviceNodes(j: RuntimeUpdateJournal, system: UpdateSystem): string[] {
   if (j.node !== undefined) return [j.node];
-  const units = [system.serviceUnit(j.from, j.databaseFile), ...system.watchUnits(j.from)].filter((one): one is string => one !== null);
+  const units = [system.serviceUnit(j.from, j.databaseFile), ...new Set(runtimesReplaced(j).flatMap(one => system.watchUnits(one)))].filter((one): one is string => one !== null);
   const nodes = units.map(unit => { try { return unitNode(readFileSync(unit, "utf8")); } catch { return null; } }).filter((one): one is string => one !== null);
   return [...new Set(nodes)];
 }
@@ -723,24 +746,39 @@ function pointLink(path: string, target: string): void {
   symlinkSync(target, temp); durableRename(temp, path);
 }
 
+/** The runtimes an update switches away from: the service's (`from`) and, when the `toolroll` command ran another
+ * build, the command's. */
+const runtimesReplaced = (j: RuntimeUpdateJournal): RuntimeRef[] => j.command && j.command.dist !== j.from.dist ? [j.from, j.command] : [j.from];
+
 /** What runs the current version: its service definition (or this database's own service, whatever build it runs)
  * and every command on PATH. */
 function switchable(j: RuntimeUpdateJournal, system: UpdateSystem): { unit: string | null; watches: string[]; links: string[] } {
-  const unit = system.serviceUnit(j.from, j.databaseFile), watches = system.watchUnits(j.from), links = system.commands(j.from);
+  // A rollback switches from what the service definition runs now, whatever the journals said: the runtime it found
+  // there stays as `from`, and the one it was told (the command's, then) is kept as `command`.
+  if (j.kind === "rollback") {
+    const drift = serviceDrift(system.serviceUnit(j.from, j.databaseFile), j.from);
+    if (drift !== null && drift.service.version !== null) {
+      if (j.command === undefined) j.command = j.from;
+      j.from = { version: drift.service.version, dist: drift.service.dist };
+    }
+  }
+  const sources = runtimesReplaced(j);
+  const unit = system.serviceUnit(j.from, j.databaseFile) ?? (j.command ? system.serviceUnit(j.command, j.databaseFile) : null);
+  const watches = [...new Set(sources.flatMap(one => system.watchUnits(one)))], links = [...new Set(sources.flatMap(one => system.commands(one)))];
   if (!unit && watches.length === 0 && links.length === 0) throw new Refusal(`No background service or toolroll command runs ${j.from.version} from ${j.from.dist}, so there is nothing to switch. Nothing was changed.`);
   const real = (path: string) => { try { return realpathSync(path); } catch { return null; } };
-  const root = real(dirname(j.from.dist)) ?? dirname(j.from.dist);
+  const roots = sources.map(one => real(dirname(one.dist)) ?? dirname(one.dist));
   for (const link of links) {
     if (!lstatSync(link).isSymbolicLink()) throw new Refusal(`${link} is not a link Toolroll can switch (a shim or a copy), so it would keep running ${j.from.version}. Remove it or reinstall with npm, then update again. Nothing was changed.`);
     const target = real(link);
-    if (target === null || !target.startsWith(root + sep)) throw new Refusal(`${link} runs a different Toolroll (${target ?? "a missing file"}), not ${j.from.version}, so it cannot be switched. Remove it, then update again. Nothing was changed.`);
+    if (target === null || !roots.some(root => target.startsWith(root + sep))) throw new Refusal(`${link} runs a different Toolroll (${target ?? "a missing file"}), not ${j.from.version}, so it cannot be switched. Remove it, then update again. Nothing was changed.`);
     // A link is replaced by a rename beside it: its folder must take one, or the switch would stop halfway.
     try { accessSync(dirname(link), constants.W_OK); }
     catch { throw new Refusal(`${dirname(link)} cannot be written, so ${link} would keep running ${j.from.version}. Make that folder writable, then update again. Nothing was changed.`); }
   }
   // The service may run an older build than `from` (it drifted); it must still name a Toolroll runtime to point anew.
   if (unit) { const text = readFileSync(unit, "utf8"); if (!text.includes(j.from.dist) && unitRuntimes(text).length === 0) throw new Refusal("The service definition does not name a Toolroll runtime. Nothing was changed."); }
-  for (const one of watches) if (!readFileSync(one, "utf8").includes(j.from.dist)) throw new Refusal("The service definition does not name the current runtime. Nothing was changed.");
+  for (const one of watches) { const text = readFileSync(one, "utf8"); if (!sources.some(source => text.includes(source.dist))) throw new Refusal("The service definition does not name the current runtime. Nothing was changed."); }
   return { unit, watches, links };
 }
 
@@ -819,6 +857,10 @@ export type StartOptions = {
   realign?: boolean;
   /** `toolroll update --node <path>`: the Node the service and every watch run from now on (already validated). */
   node?: string;
+  /** The runtime the background service runs when it is not `current` (the `toolroll` command was moved first, e.g.
+   * by `npm i -g`): that is what the update replaces and what `--rollback` returns to. `current` stays the runtime the
+   * commands are switched from. startRuntimeUpdate reads it from the service definition when not given. */
+  service?: RuntimeRef;
 };
 
 function nextAt(hhmm: string, now: Date): Date {
@@ -849,7 +891,10 @@ export function prepareRuntimeUpdate(o: StartOptions, now: Date): RuntimeUpdateJ
   if (!existsSync(o.databaseFile)) return { refused: `Toolroll isn't set up on this computer yet (there's no database at ${o.databaseFile}), so there's nothing to update. Nothing was changed. To get the newest command, run npm install -g toolroll@latest.` };
   try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
   const at = o.when === "at" ? nextAt(o.at ?? "03:00", now).toISOString() : null;
-  const j = newJournal("update", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: o.current, to: { version: o.version, dist: "" }, when: o.when, at, actor: o.actor }, now);
+  // `from` is what the service runs, never merely the command that asked: the command may already be the new release.
+  const from = o.service ?? o.current;
+  const j = newJournal("update", { stateDir: o.stateDir, databaseFile: o.databaseFile, from, to: { version: o.version, dist: "" }, when: o.when, at, actor: o.actor }, now);
+  if (realOr(from.dist) !== realOr(o.current.dist)) j.command = o.current;
   if (o.node !== undefined) j.node = o.node;
   save(j, "scheduled", at ? `Scheduled for ${at}.` : o.when === "when-idle" ? "Waiting for running work to finish before starting. New work stays open." : "Starting update. Running agents will carry over.", now);
   if (at) ledger(j.databaseFile, now, j.actor, "toolroll update scheduled", "scheduled", `${j.from.version} → ${j.to.version} at ${at}`);
@@ -859,25 +904,42 @@ export function prepareRuntimeUpdate(o: StartOptions, now: Date): RuntimeUpdateJ
 /** Start an update: stage, verify, then run the journaled steps. */
 export async function startRuntimeUpdate(o: StartOptions, system: UpdateSystem): Promise<UpdateOutcome> {
   if (o.version === o.current.version && o.realign !== true && o.node === undefined) return { ok: true, phase: "complete", message: `Toolroll ${o.version} is current.`, journal: null };
-  const j = prepareRuntimeUpdate(o, system.now());
+  const j = prepareRuntimeUpdate({ ...o, ...(o.service === undefined ? serviceRuntimeOf(system, o) : {}) }, system.now());
   if ("refused" in j) return { ok: false, phase: "refused", message: j.refused, journal: null };
   return driveRuntimeUpdate(j, system);
 }
 
+/** The runtime the service definition runs when it is another build than the command's (`current`), with its version. */
+function serviceRuntimeOf(system: UpdateSystem, o: { current: RuntimeRef; databaseFile: string }): { service: RuntimeRef } | Record<string, never> {
+  let unit: string | null;
+  try { unit = system.serviceUnit(o.current, o.databaseFile); } catch { return {}; }
+  const drift = serviceDrift(unit, o.current);
+  return drift !== null && drift.service.version !== null ? { service: { version: drift.service.version, dist: drift.service.dist } } : {};
+}
+
 /** Return to the runtime and database backup an update replaced. */
 export async function startRuntimeRollback(o: { stateDir: string; databaseFile: string; current: RuntimeRef; actor: string; when: When }, system: UpdateSystem): Promise<UpdateOutcome> {
-  const j = prepareRuntimeRollback(o, system.now());
+  // The `toolroll` command asking runs `current`: its links are switched from it too.
+  const j = prepareRuntimeRollback({ ...o, command: o.current }, system.now());
   if ("refused" in j) return { ok: false, phase: "refused", message: j.refused, journal: null };
   return driveRuntimeUpdate(j, system);
 }
 
 /** Record a rollback without running it (the console's job resumes exactly this journal id, as for an update). */
-export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When }, now: Date): RuntimeUpdateJournal | { refused: string } {
-  let last: RuntimeUpdateJournal | null;
-  try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); last = lastCompletedUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
+export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When; command?: RuntimeRef }, now: Date): RuntimeUpdateJournal | { refused: string } {
+  let last: RuntimeUpdateJournal | null, saved: RuntimeUpdateJournal | null;
+  try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); last = lastCompletedUpdate(o.stateDir); saved = readRuntimeUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
   if (!last || !last.backupPath || !last.backupHash) return { refused: "There is no completed update to roll back." };
-  if (!existsSync(join(last.from.dist, "bin.js")) || !existsSync(last.backupPath) || (last.codingBackupPath && !existsSync(last.codingBackupPath))) return { refused: `The previous runtime (${last.from.version}) or its backup is no longer on this machine. Nothing was changed.` };
-  const j = newJournal("rollback", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: last.to, to: last.from, when: o.when, at: null, actor: o.actor }, now);
+  const back = replacedRuntime(last);
+  if (!existsSync(join(back.dist, "bin.js")) || !existsSync(last.backupPath) || (last.codingBackupPath && !existsSync(last.codingBackupPath))) return { refused: `The previous runtime (${back.version}) or its backup is no longer on this machine. Nothing was changed.` };
+  // What runs now, never what a later attempt only tried: the newest completed update's runtime (`last` itself, or a
+  // later one that kept the release, `--node` alone), or what a cancelled, refused or restored attempt left in place
+  // (its `from`, and its command's). The switch reads the service definition again before it changes anything.
+  const leftInPlace = saved !== null && saved.kind === "update" && saved.id !== last.id && ["cancelled", "refused", "restored"].includes(saved.phase) ? saved : null;
+  const running = saved?.kind === "update" && saved.phase === "complete" ? saved.to : leftInPlace !== null ? leftInPlace.from : last.to;
+  const j = newJournal("rollback", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: running, to: back, when: o.when, at: null, actor: o.actor }, now);
+  const command = o.command ?? leftInPlace?.command;
+  if (command !== undefined && realOr(command.dist) !== realOr(running.dist)) j.command = command;
   j.restoreFrom = { path: last.backupPath, hash: last.backupHash, updateId: last.id, ...(last.codingBackupPath && last.codingBackupHash ? { codingPath: last.codingBackupPath, codingHash: last.codingBackupHash } : {}) };
   save(j, "scheduled", `Rolling back to ${j.to.version}.`, now);
   return j;
@@ -1084,13 +1146,17 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
     j.handoff = false;
     // Committed: run-host records kept behind the gate for a possible rollback go once their runs are closed.
     try { pruneGatedRunHostRecords(j); } catch { /* the next worker start prunes them */ }
+    // An update that kept the release (`--node` alone) leaves the rollback to the release before it as it was.
+    const kept = j.kind !== "update" ? null : changesRelease(j) ? null : (() => { try { return lastCompletedUpdate(j.stateDir); } catch { return null; } })();
+    const back = kept === null ? null : replacedRuntime(kept);
     const done = j.kind === "update"
-      ? finish(true, "complete", `Toolroll ${j.to.version} is running. Your previous version (${j.from.version}) and its backup are kept; toolroll update --rollback returns to them.`, "toolroll updated", "complete", verb)
+      ? finish(true, "complete", changesRelease(j) ? `Toolroll ${j.to.version} is running. Your previous version (${replacedRuntime(j).version}) and its backup are kept; toolroll update --rollback returns to them.`
+        : `Toolroll ${j.to.version} is running.${j.node === undefined ? "" : ` The service now runs on ${j.node}.`}${back === null ? "" : ` toolroll update --rollback still returns to ${back.version}.`}`, "toolroll updated", "complete", verb)
       : finish(true, "complete", `Back on Toolroll ${j.to.version} with the database from before the update. The records made since are kept in ${basename(j.backupPath ?? "")}.`, "toolroll rolled back", "complete", verb);
     // What --rollback returns from, kept apart from the journal a later refused or failed attempt replaces.
     // The update is done: failing to write this must never send it back through the restore below.
-    try { if (j.kind === "update") durableJson(lastUpdateFile(j.stateDir), j); else rmSync(lastUpdateFile(j.stateDir), { force: true }); } catch { /* the journal still holds it until the next attempt */ }
-    try { pruneRuntimes(j.stateDir, [j.to.dist, j.from.dist, ...liveRunHostRuntimes(j.stateDir, system.hostProbe)]); } catch { /* an old runtime left on disk is harmless */ }
+    try { if (j.kind !== "update") rmSync(lastUpdateFile(j.stateDir), { force: true }); else if (changesRelease(j)) durableJson(lastUpdateFile(j.stateDir), j); } catch { /* the journal still holds it until the next attempt */ }
+    try { pruneRuntimes(j.stateDir, [j.to.dist, j.from.dist, replacedRuntime(j).dist, ...back === null ? [] : [back.dist], ...liveRunHostRuntimes(j.stateDir, system.hostProbe)]); } catch { /* an old runtime left on disk is harmless */ }
     return done;
   } catch (error) {
     if ((error as { simulatedCrash?: boolean }).simulatedCrash) throw error;
@@ -1254,12 +1320,28 @@ function waitingWords(live: LiveWork): string {
   return `Waiting on ${live.agents} running ${live.agents === 1 ? "agent" : "agents"}${shown ? ` (${shown})` : ""}. New work is not paused.`;
 }
 
+/** Everything the saved journals still point at: the rollback point (`.last.json`) and the newest attempt, each with
+ * its own stage (database and coding backups, the saved service definition), what it replaced and what it brought.
+ * Updates that keep the release (`--node` alone) don't move the rollback point, so its stage can be older than the
+ * newest runtimes and must never go with them. A journal that can't be read keeps nothing extra (pruning is optional;
+ * the newest runtimes are still kept). */
+function retainedByJournals(stateDir: string): string[] {
+  const paths: string[] = [];
+  for (const read of [() => readRuntimeUpdate(stateDir, lastUpdateFile(stateDir)), () => readRuntimeUpdate(stateDir)]) {
+    let j: RuntimeUpdateJournal | null = null;
+    try { j = read(); } catch { j = null; }
+    if (j === null) continue;
+    paths.push(join(j.stageDir, "update.json"), j.from.dist, j.to.dist, replacedRuntime(j).dist);
+  }
+  return paths;
+}
+
 /** Keep the newest release-* runtimes (and any in `keep` or named by a live run-host spec), at most KEEP_RUNTIMES;
  * deploy-browser's browser-* and the rollback-* records are not this updater's to remove. */
 export function pruneRuntimes(stateDir: string, keep: readonly string[], probe?: ProcessProbe): string[] {
   const root = join(stateDir, "staged-upgrades");
   if (!existsSync(root)) return [];
-  const allKeep = [...new Set([...keep, ...liveRunHostRuntimes(stateDir, probe)])];
+  const allKeep = [...new Set([...keep, ...retainedByJournals(stateDir), ...liveRunHostRuntimes(stateDir, probe)])];
   // A partial or older stage file still says when it started; one that is not JSON (or is null) falls back to the mtime.
   const started = (dir: string) => { try { const at = stagedStartedAt(JSON.parse(readFileSync(join(dir, "update.json"), "utf8"))); if (at !== null) return at; } catch { /* below */ } return statSync(dir).mtime.toISOString(); };
   const releases = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name.startsWith("release-"))
@@ -1304,7 +1386,7 @@ export function runtimeUpdateStatus(stateDir: string, now: Date = new Date()): R
   const carryingOver = j?.carried !== undefined && recent
     ? j.carried.adopted + j.carried.closedOut
     : countOpenAgents(j?.databaseFile ?? join(stateDir, "orders.db"));
-  return { journal: j, running, whatsNew, lastUpdate: last ? { from: last.from.version, to: last.to.version } : null, expectedRestartSeconds, carryingOver };
+  return { journal: j, running, whatsNew, lastUpdate: last ? { from: replacedRuntime(last).version, to: last.to.version } : null, expectedRestartSeconds, carryingOver };
 }
 /** An update that is waiting, what on, and the one action that clears it: for `toolroll status` and the console.
  * `inTheWay` asks whether a finished run still holds it up; a stopped update whose run has since cleared says nothing. */
@@ -1889,8 +1971,12 @@ async function keptRunHostTrees(j: RuntimeUpdateJournal, system: UpdateSystem): 
  * version, its commands, its service, its console, and its worker adopting every live run after the failed worker
  * stopped). With no service here, the commands alone are checked. */
 async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSystem, restarted: boolean): Promise<boolean> {
+  // Links put back to another runtime than `from` (the command's own, when the service ran another build) are checked
+  // by their own restore, not against `from`.
+  const backTo = realOr(join(j.from.dist, "bin.js"));
   const view: RuntimeUpdateJournal = {
     ...j, from: j.to, to: j.from,
+    ...j.switched ? { switched: { ...j.switched, links: j.switched.links.filter(link => realOr(resolve(dirname(link.path), link.previous)) === backTo) } } : {},
     timing: { ...j.timing, stoppedAt: j.timing?.restoreStoppedAt ?? j.timing?.stoppedAt ?? null },
   };
   if (!restarted) return true;

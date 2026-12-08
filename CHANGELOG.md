@@ -4,6 +4,19 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.153 — 2026-12-08
+
+The worker stops looping and stalling; rollback returns to the right release.
+
+### Fixed
+- Follow-up work (checks, repairs, release settling) runs once per process instead of once per project every 5 s,
+  and each project runs its own checks, so one slow check never holds up another. Worker CPU fell ~85%.
+- A task that can't start backs off, says why (e.g. "nested repository at evidence/…"), and after a few identical
+  failures stops and asks you once under Needs you ("Can't start", Try again), instead of retrying forever.
+- `toolroll update --rollback` returns to the release the service actually ran before, even after an update run
+  from a newer command, `--node`-only updates, or a cancelled attempt; pruning keeps every backup a rollback needs.
+- A project folder the service can't read is re-checked with backoff instead of every 5 s.
+
 ## 0.9.152 — 2026-12-08
 
 A new Rust engine runs dispatch, so the worker no longer freezes.

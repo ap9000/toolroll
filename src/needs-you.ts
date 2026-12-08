@@ -8,7 +8,7 @@
 
 /** What a person is asked for. */
 export type NeedKey =
-  | "approval" | "card" | "answer" | "questions" | "sign-in" | "stop-unproven" | "hold" | "storage"
+  | "approval" | "card" | "answer" | "questions" | "sign-in" | "stop-unproven" | "hold" | "storage" | "launch"
   | "choose-project" | "define-task" | "fix-request" | "choose-agent" | "fix-dependency" | "add-requirement"
   | "connect-builder" | "start-builder" | "vanished" | "review-result" | "rebuild" | "replan" | "earlier-version" | "history" | "finding" | "plan-again" | "planning-stopped" | "other";
 /** What the work waits for when no person can act. */
@@ -66,6 +66,8 @@ export const NEEDS: Readonly<Record<NeedKey, Need>> = {
   hold: { sentence: () => "A hold is keeping this task from starting. Review it to release it.", action: { code: "inspect-hold", label: "Review hold" } },
   // The storage check couldn't finish (protected-storage.ts): its own words say which program macOS may need to allow.
   storage: { sentence: () => "Toolroll couldn't finish checking other apps' data before starting. Allow it in Privacy & Security, then try again.", action: { code: "unhold", label: "Try again" }, useReason: always },
+  // A launch that failed the same way again and again (launch-failures.ts): its own words say what failed and the way on.
+  launch: { sentence: () => "Toolroll couldn't start this task, the same way several times in a row, so it stopped trying. Try again.", action: { code: "unhold", label: "Try again" }, useReason: always },
   "choose-project": { sentence: () => "Choose a project so it can start.", action: { code: "place-task", label: "Choose a project" } },
   "define-task": { sentence: () => "Say what the task should do so it can be planned.", action: { code: "write-scope", label: "Define the task" } },
   "fix-request": { sentence: () => "The request can't be planned as written. Edit it so the planner can start.", action: { code: "write-scope", label: "Edit the request" },
@@ -158,7 +160,7 @@ export const NEED_ASK: Readonly<Record<NeedKey, Ask>> = {
   finding: "decide", approval: "decide", card: "decide", answer: "decide", questions: "decide", "choose-project": "decide", "define-task": "decide",
   "fix-request": "decide", "choose-agent": "decide",
   "review-result": "review", rebuild: "review", replan: "decide",
-  "sign-in": "unblock", "stop-unproven": "unblock", hold: "unblock", storage: "unblock", "fix-dependency": "unblock",
+  "sign-in": "unblock", "stop-unproven": "unblock", hold: "unblock", storage: "unblock", launch: "unblock", "fix-dependency": "unblock",
   "add-requirement": "unblock", "connect-builder": "unblock", "start-builder": "unblock", vanished: "unblock", "earlier-version": "unblock", history: "unblock", "plan-again": "unblock", "planning-stopped": "unblock", other: "unblock",
 };
 
@@ -272,6 +274,7 @@ export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   "vanished-run": { stage: "needs-you", need: "vanished", act: "reconcile-run" },
   held: { stage: "needs-you", need: "hold", act: "inspect-hold" },
   "storage-blocked": { stage: "needs-you", need: "storage", act: "unhold" },
+  "launch-blocked": { stage: "needs-you", need: "launch", act: "unhold" },
   "terminal-dependency": { stage: "needs-you", need: "fix-dependency", act: "repair-dependency" },
   "needs-project": { stage: "needs-you", need: "choose-project", act: "place-task" },
   "needs-scope": { stage: "needs-you", need: "define-task", act: "write-scope" },

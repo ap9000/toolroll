@@ -170,3 +170,18 @@ describe("CH1a direct check recovery hold", () => {
   });
 
 });
+
+describe("each watch loop's own follow-up checks", () => {
+  it("a project's loop picks only its own project's waiting checks, so another project's long check never holds them", () => {
+    const mine = built("mine"), theirs = built("theirs"), other = join(root, "other");
+    store.setVerifyCommand({ repo: other, command: "synthetic-check", timeoutMs: 1000, approvedBy: "fixture" }, now);
+    store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(other, theirs.ref);
+    ask(mine); ask(theirs);
+    expect(waitingCheckRequests(store, now, one => one === repo).map(one => one.runId)).toEqual([mine.run]);
+    expect(waitingCheckRequests(store, now, one => one === other).map(one => one.runId)).toEqual([theirs.run]);
+    // Read again (the ledger read since is incremental): the same answer, and a new request shows up.
+    const third = built("third"); ask(third);
+    expect(waitingCheckRequests(store, now).map(one => one.runId)).toEqual([mine.run, theirs.run, third.run]);
+  });
+});
+

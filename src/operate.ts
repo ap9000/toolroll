@@ -18,7 +18,7 @@ import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "./acp-agents.js";
 import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
-import { runAcpChecks } from "./acp-check.js";
+import { forgetUnnamedAcpCheck, runAcpChecks, settleAcpChecksForRunner, settleStrandedAcpCheck, settleStrandedAcpCheckInTx } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
 import { adapterPolicy } from "./server/route-policy.js";
@@ -52,6 +52,7 @@ import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./rem
 import { startCommitFor, type StartCommit } from "./fresh-start.js";
 import { joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
+import { retryWriteOnBusy } from "./busy-retry.js";
 import { awaitWriter, loopSlicer, writerFree, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
@@ -318,6 +319,7 @@ import {
   recoverDead,
   recoveredAnything,
   acquireWatchLeaseAuthed,
+  heartbeatWatchLeaseAuthed,
   renewWatchLeaseAuthed,
   type WatchRenewal,
   type WatchRenewalRefusal,
@@ -346,10 +348,11 @@ import { mintCoordinator, revokeCoordinator, listCoordinators } from "./coordina
 import { serveMcp } from "./mcp.js";
 import { createInterface } from "node:readline";
 import { hashPassword } from "./scope.js";
-import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword } from "./store.js";
+import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, watchLeaseRow } from "./store.js";
 import { propose, approve, addApprover, authenticateAccount, authenticateApprover as passwordApprover, approvalOf, hashToken as hashApproverToken, type ExecutionProfile, modeFilingCoverage, acceptanceLinesToInput, parseAcceptanceCriteria, splitAcceptanceRubric, rubricIsPlaceholder, isCommitSha, credentialProof, rememberedLogin, personApprovalOf } from "./scope.js";
 import { CHAT_APPROVE_ALL, presetTerms, modeTermsJson, modeDigestOf, modeTermsFromJson, modeWords, MODE_MAX_DAYS, type ModeName } from "./modes.js";
 import { WorktreePool, type BaseStanding } from "./worktree.js";
+import { clearLaunchFailures, failLaunch, launchVerdictWords } from "./launch-failures.js";
 import { baseStandingWords, freshBaseFor, taskBaseOf } from "./task-base.js";
 import { requestTaskStop, resumeTaskStop, taskControlOf } from "./task-control.js";
 import { worktreeAdoptionNotice } from "./worktree-notices.js";
@@ -414,6 +417,7 @@ import { noticeGitIncidents } from "./git-incident.js";
 import { containmentNotice, containmentStatus, currentContainment, describeContainment, resolveContainment, type EffectiveContainment } from "./containment.js";
 import { readPulls } from "./pulls.js";
 import { startMaintenance, busyRetryAfter } from "./maintenance.js";
+import { joinFollowUps, SLOW_EVERY_MS } from "./follow-up-beat.js";
 import { WakePoker, wakeHubFor } from "./wake-hub.js";
 import { livePin, modelWatchPass } from "./model-catalog.js";
 import { runModelsCommand } from "./models-cli.js";
@@ -437,6 +441,13 @@ import { ruleHoldOf } from "./route-store.js";
 import { wasInterrupted } from "./run-ending.js";
 import { loginFileOf, migrateLegacyLogin, removeStaleSavedLogin, savedLoginFile, writableLoginFile } from "./login-secrets.js";
 import { runWords } from "./needs-you.js";
+
+/** The follow-up beat (follow-up checks, batch checks, release checks): one pass per process every 5 s. */
+const FOLLOW_UP_EVERY_MS = 5_000;
+/** How often the worker proves again a saved project it refused, while its recorded admission stays as it was. */
+const REFUSED_RETRY_MS = 30_000;
+/** The longest a saved project that doesn't answer waits between proofs (upDeferredRetry). */
+const DEFERRED_RETRY_MAX_MS = 5 * 60_000;
 
 export type Write = (line: string) => void;
 
@@ -498,6 +509,8 @@ export type OperateOptions = {
   reviewEveryMs?: number;
   /** Injected by tests: how often a watch renews its project lease (default WATCH_HEARTBEAT_MS). */
   watchHeartbeatMs?: number;
+  /** Injected by tests: how long a stopping watch retries final writes on SQLITE_BUSY (default SHUTDOWN_WRITE_WAIT_MS). */
+  watchShutdownWriteMs?: number;
   /** Injected by tests: the first wait before a stopped project loop is started again (default 1 s, doubling to 30 s). */
   loopRelaunchMs?: number;
   /** Injected by tests: the operating system this runs on (check access: no sign-ins on Linux yet). */
@@ -1565,7 +1578,7 @@ const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignmen
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
-  "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "loopRelaunchMs",
+  "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "watchShutdownWriteMs", "loopRelaunchMs",
   "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "releaseIo", "installBin",
   "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent",
 ] as const;
@@ -2857,6 +2870,14 @@ async function tickCommand(
       : store.listReady(clock(), runner);
   const considered = ready.length;
   const dispatched: TickOutcome[] = [];
+  // Launch failures never loop (launch-failures.ts): a launch that failed is noted against its task, with its words,
+  // in the same transaction that hands its claim back (so no other builder takes it in between); the same kind of
+  // failure again backs the task off, and after a few it waits on a person, once. The words go to the log.
+  const launchFailed = (taskRef: number, taskId: string, reason: string, message: string, lease: string): string => {
+    const at = clock();
+    return `${message}${launchVerdictWords(failLaunch(store, { taskRef, taskId, reason, message, lease }, () => release(store, lease, at), at), at)}`;
+  };
+
   // Every walk settled before anything dispatches: a crash anywhere leaves a state this pass closes the same way.
   reconcileWalks(store, clock());
   // The stale-scan (dispatch v3, finding 20): mirrors the courtesy filter
@@ -3310,11 +3331,12 @@ async function tickCommand(
         ...freshBaseFor(store, id, planBranch, planStart ?? base),
       });
       if (!planLeased.ok) {
-        release(store, lease, clock());
-        dispatched.push({ id, outcome: "failed", reason: planLeased.reason });
+        dispatched.push({ id, outcome: "failed", reason: planLeased.reason, detail: launchFailed(ref.id, id, planLeased.reason, planLeased.message, lease) });
         broke++;
         continue;
       }
+      // The planner's own failures back off on their own (claim.ts sealPlanFailure): its launch got this far.
+      clearLaunchFailures(store, ref.id, clock());
       // Route provenance (v47): the planner names the route it ran under —
       // a live recommendation before any scope exists — and its exact leg,
       // stamped in the admission transaction.
@@ -3528,11 +3550,11 @@ async function tickCommand(
         base: scoutStart,
       });
       if (!scoutLeased.ok) {
-        release(store, lease, clock());
-        dispatched.push({ id, outcome: "failed", reason: scoutLeased.reason });
+        dispatched.push({ id, outcome: "failed", reason: scoutLeased.reason, detail: launchFailed(ref.id, id, scoutLeased.reason, scoutLeased.message, lease) });
         broke++;
         continue;
       }
+      clearLaunchFailures(store, ref.id, clock());
       // Route provenance (v47): a scout runs the sealed build leg's agent
       // (the same sealed profile a build proves against) and says so — a
       // legacy row's scout is keyed by its proven profile.
@@ -3739,8 +3761,7 @@ async function tickCommand(
         // Made at the merge, but not proved there: no attempt opens on an unrecorded base. The next pass finds the branch
         // and records the move from the merge it stands at (above), or builds on whatever it is.
         await worktrees.release(leased.worktree.path, clock());
-        release(store, lease, clock());
-        dispatched.push({ id, outcome: "failed", reason: "git", detail: "Toolroll couldn't confirm the new branch stands at its merge of main; it tries again." });
+        dispatched.push({ id, outcome: "failed", reason: "git", detail: launchFailed(ref.id, id, "git", "Toolroll couldn't confirm the new branch stands at its merge of main", lease) });
         broke++;
         continue;
       } else caughtUp = { ...caughtUp, result: { kind: "unavailable" } };
@@ -3748,8 +3769,7 @@ async function tickCommand(
     if (!leased.ok) {
       // The task is fine; this machine's pool is not. Hand the claim back so
       // a healthier pass can take it, and let the exit code say we broke.
-      release(store, lease, clock());
-      dispatched.push({ id, outcome: "failed", reason: leased.reason });
+      dispatched.push({ id, outcome: "failed", reason: leased.reason, detail: launchFailed(ref.id, id, leased.reason, leased.message, lease) });
       broke++;
       continue;
     }
@@ -3964,10 +3984,13 @@ async function tickCommand(
         dispatched.push({ id, outcome: "stopped", reason: "service-stop", detail: result.ok ? "" : result.message.slice(0, 200), branch, worktree: leased.worktree.path });
         break;
       case "invariant":
-        dispatched.push({ id, outcome: "failed", reason: disposition.reason });
+        // dispose.ts noted it and handed the claim back in one transaction (failLaunch): its words, and what happens next.
+        dispatched.push({ id, outcome: "failed", reason: disposition.reason, detail: `${result.ok ? "" : result.message}${disposition.launch}` });
         broke++;
         break;
     }
+    // The agent ran (or its result was kept): the task's run of launch failures, if any, is over.
+    if (disposition.kind !== "invariant" && disposition.kind !== "skipped") clearLaunchFailures(store, ref.id, clock());
   }
   untakenTrial?.giveBack();
 
@@ -6978,10 +7001,10 @@ const WATCH_HEARTBEAT_MS = RUNNER_HEARTBEAT_MS;
  */
 type WatchLoopResult =
   | { ok: true; ticks: number; built: number; broke: number; incarnation: string }
-  | { ok: false; reason: "watch-busy" | "lease-lost" | "reconciliation-failed" | "loop-failed"; detail: string; ticks: number; built: number; broke: number;
+  | { ok: false; reason: "watch-busy" | "lease-lost" | "reconciliation-failed" | "loop-failed" | "shutdown-failed"; detail: string; ticks: number; built: number; broke: number;
       /** lease-lost: what the last renewal proved (runner.ts WatchRenewal), or "error" when it failed some other way. */
       lost?: WatchRenewalRefusal | "error";
-      /** loop-failed / reconciliation-failed: the cause was the database being busy (a typed transient failure). */
+      /** loop-failed / reconciliation-failed / shutdown-failed: the cause was the database being busy (a typed transient failure). */
       busy?: boolean };
 
 /** The start repair runs once per process, not once per project loop. */
@@ -7045,6 +7068,8 @@ const TELEGRAM_STOP_WAIT_MS = 5_000;
 
 /** A watch's cleanup step still running after this long says which (self-healing, item 6). */
 const CLEANUP_SLOW_MS = 30_000;
+/** How long a stopping watch retries its final writes (episode end, lease release) when SQLite is busy. */
+const SHUTDOWN_WRITE_WAIT_MS = 5_000;
 /** A worker's stop may run this long past its grace before it ends itself, once its own builds are proved stopped. */
 const SHUTDOWN_DEADLINE_MS = 60_000;
 /** How often the worker tells `up` it is alive, and how long `up` waits without a word before restarting it. */
@@ -7147,6 +7172,9 @@ async function runWatchLoop(args: {
     const repaired = repairStaleStatuses(store, new Date());
     if (repaired.exitsRecorded > 0) progress(`watch: recorded ${repaired.exitsRecorded} finished process exit(s) left open by an earlier version`);
   }
+  // Match runUpWorkerRole: the watch control loop's connection waits at most CONTROL_WRITER_WAIT_MS at SQLite's write
+  // lock so a competing writer fails busy into each pass's retry instead of freezing lease renewals and timers for 15s.
+  if (context.databaseFile !== ":memory:") shortWriterWait(store);
 
   // A false renewal is FATAL (arc 2 finding 15): the lease or the
   // credential is gone, and admitting one more pass would be work done for
@@ -7176,29 +7204,35 @@ async function runWatchLoop(args: {
   const stopping = (): boolean => args.isStopping() || leaseLost || failed;
 
   const heartbeatEveryMs = context.watchHeartbeatMs ?? WATCH_HEARTBEAT_MS;
+  const drainBeatMs = Math.min(heartbeatEveryMs, 2_000);
+  const shutdownLeaseTtlMs = Math.min(WATCH_LEASE_MS, Math.max(drainBeatMs * 4, 2_000));
+  let draining = false;
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatStopped = false;
   let busyBeats = 0;
   const scheduleBeat = (ms: number): void => {
     if (heartbeatStopped) return;
+    if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
     heartbeatTimer = setTimeout(beat, ms);
     heartbeatTimer.unref?.();
   };
   function beat(): void {
     heartbeatTimer = null;
     if (heartbeatStopped || leaseLost) return;
+    const ttlMs = draining ? shutdownLeaseTtlMs : WATCH_LEASE_MS;
+    const nextBeatMs = draining ? drainBeatMs : heartbeatEveryMs;
     let answer: WatchRenewal | null = null;
     let problem: string | null = null;
     try {
       // A short wait at the lock (Store.briefly): fifteen seconds blocked here starves every other timer of the worker.
-      answer = briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS }, new Date()));
+      answer = briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs }, new Date()));
     } catch (error) {
       if (isDatabaseBusy(error)) {
         busyBeats++;
         if (!custodyUnknown) progress(`watch: ${runner} on ${repo}: the database is busy, so this worker can't prove it still holds the project yet — no new work starts until it can`);
         custodyUnknown = true;
         args.engineCoordinator?.syncAdmission(repo);
-        scheduleBeat(Math.min(heartbeatEveryMs, 1_000 * 2 ** Math.min(busyBeats - 1, 4)));
+        scheduleBeat(Math.min(nextBeatMs, 1_000 * 2 ** Math.min(busyBeats - 1, 4)));
         return;
       }
       problem = `renewal could not be proved: ${describe(error)}`;
@@ -7212,7 +7246,7 @@ async function runWatchLoop(args: {
         progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
         wakes.poke();
       }
-      scheduleBeat(heartbeatEveryMs);
+      scheduleBeat(nextBeatMs);
       return;
     }
     leaseLostReason = answer === null ? "error" : answer.reason;
@@ -7457,57 +7491,79 @@ async function runWatchLoop(args: {
   // versions, only when the person turned it on. It never touches work.
   // Follow-up checks (Run checks, and the full check a pull request waits for):
   // each waiting request runs once, on its exact commit, in a fresh checkout.
+  // Each loop checks its own project's results; the store-wide parts run once per process and database, each under its
+  // own claim (follow-up-beat.ts), so one project's long check or one slow part never holds the others.
+  const followUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalProject(repo) ?? resolve(repo)])]);
   const followUpChecks = startMaintenance({
-    intervalMs: 5_000,
+    intervalMs: FOLLOW_UP_EVERY_MS,
     shouldStop: stopping,
     onError: error => progress(`watch: a follow-up check failed to run — ${describe(error)}; it is recorded on the result`),
-    run: () => loopLag.during("followUps", async () => {
+    onStop: () => followUps.leave(),
+    run: async () => {
       if (store.isDemo()) return;
-      // Every project's beat shares the worker's one loop: each step gives it a turn once a slice of synchronous work
-      // has gone by (loop-yield.ts), so eleven projects' passes interleave instead of stacking into one long block.
+      // Each step gives the worker's one loop a turn once a slice of synchronous work has gone by (loop-yield.ts), and
+      // the writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait.
       const turn = loopSlicer();
-      // Batch checks first: a cohort that is ready runs one check for all its results.
-      const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
-      if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
+      await writerFree(store, WRITER_WAIT_MS);
+      await loopLag.during("followUps", () => projectChecks(followUps.mine, turn));
       await turn();
-      // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
-      if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
-      // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
-      // same command a person would type, at most every minute (release-resume.ts).
-      if (context.agentRunner === undefined && context.databaseFile !== ":memory:") {
-        void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
-          .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
-      }
-      await turn();
-      // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
-      requestMissingRechecks(store, context.evidenceRoot, context.clock());
-      // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
-      resumeParkedRepairs(store, context.evidenceRoot, context.clock());
-      await turn();
-      const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
-      if (ran > 0) progress(`watch: ran ${ran} follow-up check(s)`);
-      await turn();
+      await followUpPart("orphans", FOLLOW_UP_EVERY_MS, () => projectChecks(followUps.orphan, turn));
+      await followUpPart("core", FOLLOW_UP_EVERY_MS, async () => {
+        // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
+        if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
+        // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
+        // same command a person would type, at most every minute (release-resume.ts).
+        if (context.agentRunner === undefined && context.databaseFile !== ":memory:") {
+          void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
+            .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
+        }
+        await turn();
+        // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
+        requestMissingRechecks(store, context.evidenceRoot, context.clock());
+        // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
+        resumeParkedRepairs(store, context.evidenceRoot, context.clock());
+        await turn();
+        // The release checks that clear the nightly's failures on main (release-once.md, part 3).
+        const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());
+        if (settledChecks > 0) progress(`watch: settled ${settledChecks} release check(s)`);
+      });
       // Plan-v2 §Slice B #5: retry queued "Land when clean" requests once the main checkout is clean.
-      const pendingLand = await runPendingLocalLands(store, context.clock(), { root: context.evidenceRoot, ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }) });
-      if (pendingLand.landed.length > 0) progress(`watch: landed ${pendingLand.landed.length} queued local task(s)`);
-      await turn();
-      // The nightly check of main and the release checks that clear its failures (release-once.md, part 3).
-      await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner);
-      await turn();
-      const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());
-      if (settledChecks > 0) progress(`watch: settled ${settledChecks} release check(s)`);
-      await turn();
-      // GitHub's nightly as release debt (nightly-github.ts): each opted-in project at most every 30 minutes, 60 s in
-      // all. A test's injected agent runner means a test: no real gh.
-      if (context.agentRunner === undefined) await refreshGithubNightlies(store, context.clock);
-      await turn();
-      // The flaky tests list's GitHub rows (flaky-ci.ts): read-only, each project at most every 30 minutes.
-      if (context.agentRunner === undefined) await refreshLearning(store, context.clock);
-      await turn();
-      // A finished check may send a build's card down its failure path: now, not on the next beat.
-      if (ran + batched > 0) moveCards(store, repo, context.clock(), context.evidenceRoot);
-    }),
+      await followUpPart("lands", FOLLOW_UP_EVERY_MS, async () => {
+        const pendingLand = await runPendingLocalLands(store, context.clock(), { root: context.evidenceRoot, ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }) });
+        if (pendingLand.landed.length > 0) progress(`watch: landed ${pendingLand.landed.length} queued local task(s)`);
+      });
+      // The slow reads act at most every 30 minutes per project; whether one is due is looked at every SLOW_EVERY_MS.
+      await followUpPart("slow", SLOW_EVERY_MS, async () => {
+        // The nightly check of main reads each project's recorded remote main.
+        await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner);
+        await turn();
+        // GitHub's nightly as release debt (nightly-github.ts): each opted-in project at most every 30 minutes, 60 s in
+        // all. A test's injected agent runner means a test: no real gh.
+        if (context.agentRunner === undefined) await refreshGithubNightlies(store, context.clock);
+        await turn();
+        // The flaky tests list's GitHub rows (flaky-ci.ts): read-only, each project at most every 30 minutes.
+        if (context.agentRunner === undefined) await refreshLearning(store, context.clock);
+      });
+    },
   });
+  /** One store-wide part, when this loop's claim on it comes up (follow-up-beat.ts), named in the loop monitor. */
+  async function followUpPart(part: string, everyMs: number, body: () => Promise<void>): Promise<void> {
+    if (stopping()) return;
+    const release = followUps.claimPart(part, everyMs);
+    if (release === null) return;
+    try { await loopLag.during(`followUps:${part}`, body); } finally { release(); }
+  }
+  /** The batch and individual checks of the results `only` takes; a finished check may send a build's card down its
+   * failure path: now, not on the next beat. */
+  async function projectChecks(only: (repo: string | null) => boolean, turn: () => Promise<void>): Promise<void> {
+    // Batch checks first: a cohort that is ready runs one check for all its results.
+    const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping, only });
+    if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
+    await turn();
+    const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping, only });
+    if (ran > 0) progress(`watch: ran ${ran} follow-up check(s)`);
+    if (ran + batched > 0) moveCards(store, repo, context.clock(), context.evidenceRoot);
+  }
 
   // Reviews, publishing, assignment handoffs and overdue decisions run on their
   // own beat regardless of what the build lanes are doing, so a long build in
@@ -7688,6 +7744,12 @@ async function runWatchLoop(args: {
     }),
   });
 
+  let episodeEnded = false;
+  let leaseReleased = false;
+  let acpCheckCleared = true;
+  let shutdownWriteError: unknown = null;
+  let shutdownWriteBusy = false;
+
   try {
     // Startup recovery still precedes the first dispatch: admission stays paused until its gate part succeeds, and the
     // rest of the pass (a remote fetch, cleanup walks) no longer holds the first dispatch back.
@@ -7709,11 +7771,12 @@ async function runWatchLoop(args: {
       // The housekeeping pass runs whenever the loop spins — and the loop only
       // spins when the sequence moved or a timer came due, so this IS the schedule.
       let tickBroke = false;
+      let retryAfterStrandedAcp = false;
       // Housekeeping (and the ledger seal after it) writes synchronously: it runs once no other process holds the write
-      // lock (loop-yield.ts). Still held after WRITER_WAIT_MS: this pass is let go as broken (no re-spin), and the next
-      // look tries again, instead of waiting it out statement by statement with every project stopped behind it.
-      const writable = await writerFree(store, WRITER_WAIT_MS);
-      if (!writable) {
+      // lock (loop-yield.ts). Still held after WRITER_WAIT_MS (or taken during an async step inside tickCommand): this
+      // pass is let go as broken (no re-spin), and the next look tries again, instead of crashing the watch loop.
+      let busy = !(await writerFree(store, WRITER_WAIT_MS));
+      if (busy) {
         lastTick = now;
         brokeCount++;
         tickBroke = true;
@@ -7723,33 +7786,91 @@ async function runWatchLoop(args: {
         quiet.length = 0;
         // On the housekeeping thread when the service has one (housekeeper.ts): the tick's reads and writes never hold
         // this loop. Its envelope lines come back for the pass's words.
-        const code = housekeeper === null
-          ? await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext))
-          : await (async () => {
-            const acpCode = dispatchWorker !== null
-              ? (await dispatchWorker.acpChecks([...passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" })])).code
-              : await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" }), quietContext));
-            if (acpCode !== EXIT.ok) return acpCode;
-            const tick = housekeeper.tick([...passFlags({ "housekeeping-only": "1", "no-acp-checks": "1" })]);
-            const stopWatch = setInterval(() => { if (stopping()) tick.stop(); }, 250);
-            stopWatch.unref?.();
-            try { const done = await tick.done; quiet.push(...done.lines); return done.code; } finally { clearInterval(stopWatch); }
-          })();
-        ticks++;
-        lastPassAt = new Date().toISOString();
-        if (code === EXIT.failed) {
-          // A broken pass is NOT work (setup review): it must not re-spin
-          // the loop — the next look waits for the tick cadence or a wake,
-          // and the line says WHAT broke, from the pass's own envelope.
+        let code: number | null = null;
+        let passBusyDetail: string | null = null;
+        try {
+          code = housekeeper === null
+            ? await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext))
+            : await (async () => {
+              const acp = dispatchWorker !== null
+                ? await dispatchWorker.acpChecks([...passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" })])
+                : { code: await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" }), quietContext)), lines: [] as string[], busy: false };
+              if (acp.busy === true) throw new WriterBusy();
+              if (acp.code !== EXIT.ok) { quiet.push(...acp.lines); return acp.code; }
+              const tick = housekeeper.tick([...passFlags({ "housekeeping-only": "1", "no-acp-checks": "1" })]);
+              const stopWatch = setInterval(() => { if (stopping()) tick.stop(); }, 250);
+              stopWatch.unref?.();
+              try { const done = await tick.done; quiet.push(...done.lines); return done.code; } finally { clearInterval(stopWatch); }
+            })();
+        } catch (error) {
+          if (!isDatabaseBusy(error)) throw error;
+          busy = true;
           brokeCount++;
           tickBroke = true;
-          progress(`watch: pass ${ticks} — ${brokenWords(quiet)}`);
+          passBusyDetail = describe(error);
+          progress(`watch: pass ${ticks + 1} — ${new WriterBusy().message}`);
+        }
+        // Never move on while this watch still owns a stranded 'running' ACP check (e.g. SQLite stayed busy through
+        // both a check write and failAcpCheck): wait asynchronously until the database is writable (yielding the loop
+        // so heartbeats and stop/takeover keep running) and release it back to 'pending' or mark it failed first.
+        const acpWatch = { repo: canonicalRepo, owner: incarnation };
+        const stranded = runningAcpCheckForWatch(store, runner, acpWatch);
+        if (stranded !== null) {
+          const acpReason = `the check stopped: ${passBusyDetail ?? "the check pass did not finish"}`;
+          const loopEnding = (): boolean => stopping() || (deadline !== null && Date.now() >= deadline);
+          let cleared = false;
+          let backoffMs = 25;
+          while (!loopEnding()) {
+            const settled = await settleStrandedAcpCheck(store, {
+              runner,
+              watch: acpWatch,
+              id: stranded.id,
+              reason: acpReason,
+              allowReleaseToPending: busy && stranded.taskRef === null && stranded.stepsUsed === 0,
+              clock: context.clock,
+              budgetMs: 500,
+            });
+            if (settled.ok) {
+              cleared = true;
+              if (settled.outcome === "released") progress(`watch: released stranded ACP check #${stranded.id} back to pending once the database became writable`);
+              else if (settled.outcome === "failed") progress(`watch: marked stranded ACP check #${stranded.id} failed once the database became writable`);
+              break;
+            }
+            await writerFree(store, backoffMs);
+            backoffMs = Math.min(500, backoffMs * 2);
+          }
+          if (cleared) {
+            try {
+              const poolDir = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
+              await settleAcpChecksForRunner({
+                store,
+                runner,
+                token,
+                watch: acpWatch,
+                pool: new WorktreePool(store, { root: poolDir, ...(context.gitRunner === undefined ? {} : { runner: context.gitRunner }) }),
+                clock: context.clock,
+              });
+            } catch { /* next pass retries teardown */ }
+            retryAfterStrandedAcp = true;
+          }
+        }
+        if (code !== null) {
+          ticks++;
+          lastPassAt = new Date().toISOString();
+          if (code === EXIT.failed) {
+            // A broken pass is NOT work (setup review): it must not re-spin
+            // the loop — the next look waits for the tick cadence or a wake,
+            // and the line says WHAT broke, from the pass's own envelope.
+            brokeCount++;
+            tickBroke = true;
+            progress(`watch: pass ${ticks} — ${brokenWords(quiet)}`);
+          }
         }
       }
 
       // v103: seal whatever the ledger gained since the last pass into its chain (when housekeeper runs ticks, it seals
       // off-loop on the housekeeping thread so the worker control loop avoids sync ledger writes).
-      if (writable && housekeeper === null) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
+      if (!busy && housekeeper === null) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
 
       // Web push and outgoing webhooks ride the service's own delivery beat (joinServiceBeats, live-wakeups.md):
       // every 5 s, and at once when the wake moves with new rows, never behind a build on this path.
@@ -7768,13 +7889,22 @@ async function runWatchLoop(args: {
 
         if (source !== null) {
           quiet.length = 0;
-          await bridgeCommand(
-            ["telegram"],
-            passFlags(primary.channel === "telegram" ? {} : { "inbound-only": "1" }),
-            quietContext,
-          );
+          try {
+            await bridgeCommand(
+              ["telegram"],
+              passFlags(primary.channel === "telegram" ? {} : { "inbound-only": "1" }),
+              quietContext,
+            );
+          } catch (error) {
+            if (!isDatabaseBusy(error)) throw error;
+            progress(`watch: bridge pass skipped — ${new WriterBusy().message}`);
+          }
         }
       }
+
+      // If we just cleared a stranded ACP check after a busy storm, loop back immediately (waiting on custody if paused)
+      // so the released check or the next queued ACP check on this runner doesn't sit idle for tickEveryMs.
+      if (retryAfterStrandedAcp && !stopping()) continue;
 
       // Work-conserving: if the world moved while we worked, go again now.
       // A BROKEN pass moves the sequence itself and must not count as the
@@ -7805,6 +7935,17 @@ async function runWatchLoop(args: {
     // Kept, not thrown yet: the lanes must see the stop, and the cleanup below must run first.
     fail(error);
   } finally {
+    // Shorten our own lease expiry as soon as shutdown starts so if the database later stays locked through final
+    // cleanup (or this process dies during drain), a replacement watch can take over promptly instead of waiting 60s.
+    draining = true;
+    if (!leaseLost && !heartbeatStopped) {
+      try {
+        briefly(store, () => heartbeatWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: shutdownLeaseTtlMs }, new Date()), 25);
+      } catch (error) {
+        if (!isDatabaseBusy(error)) progress(`watch: could not shorten watch lease during shutdown (${describe(error)})`);
+      }
+      if (drainBeatMs < heartbeatEveryMs) scheduleBeat(drainBeatMs);
+    }
     // Self-healing, item 6: each cleanup step is named while it runs, and one still running after CLEANUP_SLOW_MS
     // says which. Nothing is abandoned here (a lane may hold a build); the worker's deadline and `up`'s watchdog
     // deal with a step that never ends, through the owned-process containment.
@@ -7849,8 +7990,101 @@ async function runWatchLoop(args: {
     await step("the Teams follower", () => teamsFollower);
     await step("the Discord follower", () => discordFollower);
     cleanupStage = "releasing the project";
-    store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, new Date());
-    store.releaseWatchLease(runner, repo, incarnation, new Date());
+    const shutdownWriteMs = context.watchShutdownWriteMs ?? SHUTDOWN_WRITE_WAIT_MS;
+    const shutdownDeadline = performance.now() + shutdownWriteMs;
+    const acpWatch = { repo: canonicalRepo, owner: incarnation };
+    const strandedAtStop = runningAcpCheckForWatch(store, runner, acpWatch);
+    acpCheckCleared = strandedAtStop === null;
+    // Retry final shutdown writes (any stranded ACP check, episode end, and lease release) atomically with bounded
+    // backoff yielding the event loop. Never silently discard busy: if any required final write still can't commit by
+    // the deadline, a normal stop returns not-ok below.
+    let loggedShutdownBusy = false;
+    const noteShutdownBusy = (): void => {
+      if (loggedShutdownBusy) return;
+      loggedShutdownBusy = true;
+      progress("watch: database is busy during shutdown — retrying final writes");
+    };
+    const commitFinalWrites = (): void => {
+      let clearedAcpId: number | null = null;
+      store.transact(() => {
+        const now = new Date();
+        if (!acpCheckCleared && strandedAtStop !== null) {
+          clearedAcpId = settleStrandedAcpCheckInTx(store, {
+            runner,
+            watch: acpWatch,
+            id: strandedAtStop.id,
+            reason: "the watch stopped while the check was running",
+            allowReleaseToPending: strandedAtStop.taskRef === null && strandedAtStop.stepsUsed === 0,
+            clock: context.clock,
+          }).clearedId;
+        }
+        if (!episodeEnded) store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, now);
+        if (!leaseReleased) store.releaseWatchLease(runner, repo, incarnation, now);
+      });
+      forgetUnnamedAcpCheck(clearedAcpId);
+      acpCheckCleared = true;
+      episodeEnded = true;
+      leaseReleased = true;
+    };
+    try {
+      const committed = await retryWriteOnBusy(store, commitFinalWrites, {
+        budgetMs: Math.max(0, shutdownDeadline - performance.now()),
+        onBusy: noteShutdownBusy,
+      });
+      if (!committed.ok) {
+        shutdownWriteError = committed.error;
+        shutdownWriteBusy = true;
+      }
+    } catch (error) {
+      // Non-busy error in combined tx: attempt each missing write independently so a failed episode write still releases the lease.
+      shutdownWriteError = error;
+    }
+    if (!leaseReleased) {
+      try {
+        const remaining = Math.max(0, shutdownDeadline - performance.now());
+        const released = await retryWriteOnBusy(
+          store,
+          () => { store.releaseWatchLease(runner, repo, incarnation, new Date()); },
+          { budgetMs: remaining, attemptWaitMs: remaining > 0 ? 50 : 0, onBusy: noteShutdownBusy },
+        );
+        if (released.ok) leaseReleased = true;
+        else if (shutdownWriteError === null) { shutdownWriteError = released.error; shutdownWriteBusy = true; }
+      } catch (error) {
+        if (shutdownWriteError === null) shutdownWriteError = error;
+      }
+    }
+    if (!episodeEnded) {
+      try {
+        const remaining = Math.max(0, shutdownDeadline - performance.now());
+        const ended = await retryWriteOnBusy(
+          store,
+          () => { store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, new Date()); },
+          { budgetMs: remaining, attemptWaitMs: remaining > 0 ? 50 : 0, onBusy: noteShutdownBusy },
+        );
+        if (ended.ok) episodeEnded = true;
+        else if (shutdownWriteError === null) { shutdownWriteError = ended.error; shutdownWriteBusy = true; }
+      } catch (error) {
+        if (shutdownWriteError === null) shutdownWriteError = error;
+      }
+    }
+    if (!acpCheckCleared && strandedAtStop !== null) {
+      try {
+        const remaining = Math.max(0, shutdownDeadline - performance.now());
+        const settled = await settleStrandedAcpCheck(store, {
+          runner,
+          watch: acpWatch,
+          id: strandedAtStop.id,
+          reason: "the watch stopped while the check was running",
+          allowReleaseToPending: strandedAtStop.taskRef === null && strandedAtStop.stepsUsed === 0,
+          clock: context.clock,
+          budgetMs: remaining,
+        });
+        if (settled.ok) acpCheckCleared = true;
+        else if (shutdownWriteError === null) { shutdownWriteError = settled.error; shutdownWriteBusy = true; }
+      } catch (error) {
+        if (shutdownWriteError === null) shutdownWriteError = error;
+      }
+    }
     cleanupStage = null;
   }
   if (failed) throw failure;
@@ -7860,6 +8094,18 @@ async function runWatchLoop(args: {
   }
   if (reconciliationFailure !== null) {
     return { ok: false, reason: "reconciliation-failed", detail: reconciliationFailure, ticks, built, broke: brokeCount, busy: reconciliationBusy };
+  }
+  if (!episodeEnded || !leaseReleased || !acpCheckCleared) {
+    const missing = [
+      ...(!acpCheckCleared ? ["stranded ACP check cleanup"] : []),
+      ...(!episodeEnded ? ["episode end"] : []),
+      ...(!leaseReleased ? ["lease release"] : []),
+    ].join(" and ");
+    const held = !leaseReleased ? watchLeaseRow(store, runner, repo) : null;
+    const until = held !== null && held.owner === incarnation ? ` (lease stays held until ${held.expiresAt})` : "";
+    const detail = `watch stopped, but could not commit ${missing}: ${describe(shutdownWriteError ?? new WriterBusy())}${until}`;
+    progress(`watch: ${detail}`);
+    return { ok: false, reason: "shutdown-failed", detail, ticks, built, broke: brokeCount, busy: shutdownWriteBusy };
   }
   return { ok: true, ticks, built, broke: brokeCount, incarnation };
 }
@@ -7956,7 +8202,7 @@ async function watchCommand(
   }
 
   if (!result.ok) {
-    return fail(write, json, "watch", result.reason, result.detail, result.reason === "reconciliation-failed" || result.reason === "loop-failed" ? EXIT.failed : EXIT.refused, {
+    return fail(write, json, "watch", result.reason, result.detail, result.reason === "reconciliation-failed" || result.reason === "loop-failed" || result.reason === "shutdown-failed" ? EXIT.failed : EXIT.refused, {
       ticks: result.ticks,
       built: result.built,
       broke: result.broke,
@@ -13459,7 +13705,7 @@ function upNeedsOneProcess(options: OperateOptions): boolean {
   return options.openDatabase !== undefined || options.desktopIdentity !== undefined || options.additionalProjectRepos !== undefined ||
     options.agentRunner !== undefined || options.gitRunner !== undefined || options.telegramTransport !== undefined || options.telegramEnv !== undefined ||
     options.publishExec !== undefined || options.dispatchAdapter !== undefined || options.flowTriggerIo !== undefined || options.flowStepIo !== undefined ||
-    options.flowEveryMs !== undefined || options.reviewEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.loopRelaunchMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
+    options.flowEveryMs !== undefined || options.reviewEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.watchShutdownWriteMs !== undefined || options.loopRelaunchMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
     options.integrationIo !== undefined || options.shouldStop !== undefined || options.leadSeams !== undefined || options.waitSleep !== undefined ||
     options.releaseIo !== undefined || options.installBin !== undefined || options.tempRoots !== undefined || options.filingSizer !== undefined ||
     options.now !== undefined || options.folderLook !== undefined;
@@ -14217,6 +14463,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   // The start's own projects and folders were resolved by `up`: taken as they are, never read again on this thread.
   const dynamicCeiling = resolveCeiling(config.repos, config.projectRoots, path => resolve(path)).ceiling;
   const rejected = new Set<string>();
+  /** When each refused saved line was last proved, and whether its admission was recorded then. */
+  const refused = new Map<string, { at: number; recorded: boolean }>();
   // Saved lines' identities, resolved off the thread under a deadline (project-identity.ts): a line whose folder
   // doesn't answer is skipped this pass, and never holds up the others.
   const lineIdentities = projectIdentities();
@@ -14225,6 +14473,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const deferred = upDeferredRetry(config.deferredRepos ?? [], input => upProveSaved(gitRun, input));
   const deferredGenerations = config.deferredGenerations ?? {};
   const reportDeferred = (): void => port.send({ type: "deferred", repos: deferred.list() });
+  // The saved-projects pass, named in the worker's event-loop monitor (loop-lag.ts) like every other pass.
+  const registryLag = joinLoopLag("registry", line => progress(`watch: ${line}`));
   const registrySupervisor = (async (): Promise<void> => {
     const sleep = (ms: number) => new Promise(resolveSleep => setTimeout(resolveSleep, ms));
     while (!stopping) {
@@ -14256,7 +14506,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (stopping) break;
         // Skipped at start because it didn't answer: connected on the start's own authority once it does.
         if (deferred.has(candidate)) {
-          await connectDeferred(candidate);
+          await registryLag.during("deferred", () => connectDeferred(candidate));
           continue;
         }
         const canonical = lineIdentities.known(candidate);
@@ -14264,6 +14514,10 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (canonical === undefined) continue;
         // Still letting go of an earlier removal: it rejoins on the next pass after its watch has stopped.
         if (canonical !== null && (activeRepos.has(canonical) || releasedRepos.has(canonical))) continue;
+        // Refused a moment ago and nothing about its admission changed: its folder is proved again (a git process)
+        // every REFUSED_RETRY_MS, not on every 500 ms pass.
+        const refusedAt = refused.get(candidate);
+        if (refusedAt !== undefined && Date.now() - refusedAt.at < REFUSED_RETRY_MS && refusedAt.recorded === admissionRecorded(store, canonical ?? candidate)) continue;
         const approvedAdditions = context.additionalProjectRepos?.() ?? [];
         // A start serving nothing yet (its saved projects all away) is an empty ceiling, never the unscoped mode: a
         // name that matches no path stands in, so a line saved later still needs its recorded admission.
@@ -14271,17 +14525,20 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         const admittedCeiling = { repos: admittedRepos.length === 0 && dynamicCeiling.roots.length === 0 ? ["/\0nothing-admitted"] : admittedRepos, roots: dynamicCeiling.roots, canon: (path: string) => lineIdentities.known(path) ?? null };
         // A project added after this start (`repos add`, the lead, the console) carries its recorded admission; a
         // registry line alone is not authority. Either way the folder is proved to be that Git checkout again.
-        const allowed = canonical !== null &&
-          ((await authorizedProject(admittedCeiling, canonical)) || admissionRecorded(store, canonical)) &&
-          (await proveRepo(canonical)) === canonical;
+        const proving: string = canonical ?? "";
+        const allowed = canonical !== null && await registryLag.during("projects", async () =>
+          ((await authorizedProject(admittedCeiling, proving)) || admissionRecorded(store, proving)) &&
+          (await proveRepo(proving)) === proving);
         if (!allowed) {
           if (!rejected.has(candidate)) {
             rejected.add(candidate);
             progress(`project not connected — ${candidate} isn't a Git repository added with \`toolroll repos add\` or the console`);
           }
+          refused.set(candidate, { at: Date.now(), recorded: admissionRecorded(store, canonical ?? candidate) });
           continue;
         }
         rejected.delete(candidate);
+        refused.delete(candidate);
         admittedLines.set(canonical, [...new Set([...admittedLines.get(canonical) ?? [], candidate])]);
         await launchRepo(canonical, true);
       }
@@ -14290,7 +14547,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   })().catch(error => {
     fatal = `the project registry stopped (${describe(error)})`;
     stop();
-  });
+  }).finally(() => registryLag.stop());
   /**
    * A saved project the start couldn't reach, back now: connected only as the very folder that was saved (a parent
    * checkout found because the saved one lost its .git is another project, needing its own admission), and only while
@@ -14400,7 +14657,13 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   if (readinessTimer !== undefined) clearInterval(readinessTimer);
   await registrySupervisor;
   await Promise.all(relaunches.values());
-  await Promise.all(loopResults.values());
+  const endedLoops = await Promise.all(loopResults.values());
+  if (fatal === null) {
+    const failedShutdown = endedLoops.find(one => !one.result.ok && one.result.reason === "shutdown-failed");
+    if (failedShutdown !== undefined && !failedShutdown.result.ok) {
+      fatal = `${prefix(failedShutdown.repo)}${failedShutdown.result.detail}`;
+    }
+  }
   await engineDispatch?.close();
   await stopLiveBackups?.();
   // The follower was aborted with the stop. A send or a chat turn it is still finishing keeps its own durable record;
@@ -14550,7 +14813,7 @@ async function evalsAbandonCommand(flags: Map<string, string | true>, context: C
  * (`keepOnly`) or come back as some other checkout (`revoke`) is gone for good, so a line saved again later needs its
  * recorded admission like any other addition. `retry` answers the proof when one is due and answered, else null.
  */
-export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: string) => Promise<T | null>, everyMs = 5_000, now: () => number = Date.now): {
+export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: string) => Promise<T | null>, everyMs = 5_000, now: () => number = Date.now, maxEveryMs = DEFERRED_RETRY_MAX_MS): {
   has: (input: string) => boolean;
   list: () => string[];
   retry: (input: string) => Promise<T | null>;
@@ -14559,20 +14822,31 @@ export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: str
 } {
   // Wall time, not the store's clock (a test's may stand still): this is only how often a folder is asked.
   const nextAt = new Map<string, number>(inputs.map(input => [input, now() + everyMs]));
+  // Each proof is a git process started from this thread, and starting one in a folder the service can't read (macOS
+  // privacy folders: ~/Documents) took up to 1.9 s on 0.9.152, the worker's loop stopped meanwhile. A folder that keeps
+  // not answering is asked half as often each time, at least every `maxEveryMs`.
+  const waits = new Map<string, number>(inputs.map(input => [input, everyMs]));
   return {
     has: input => nextAt.has(input),
     list: () => [...nextAt.keys()],
     retry: async input => {
       const due = nextAt.get(input);
       if (due === undefined || now() < due) return null;
-      nextAt.set(input, now() + everyMs);
-      return prove(input);
+      const wait = waits.get(input) ?? everyMs;
+      nextAt.set(input, now() + wait);
+      const proved = await prove(input);
+      if (proved === null && nextAt.has(input)) {
+        const next = Math.min(maxEveryMs, wait * 2);
+        waits.set(input, next);
+        nextAt.set(input, now() + next);
+      }
+      return proved;
     },
-    revoke: input => { nextAt.delete(input); },
+    revoke: input => { nextAt.delete(input); waits.delete(input); },
     keepOnly: saved => {
       const keep = new Set(saved);
       let changed = false;
-      for (const input of [...nextAt.keys()]) if (!keep.has(input)) { nextAt.delete(input); changed = true; }
+      for (const input of [...nextAt.keys()]) if (!keep.has(input)) { nextAt.delete(input); waits.delete(input); changed = true; }
       return changed;
     },
   };
@@ -15346,6 +15620,8 @@ async function flakyCommand(positional: readonly string[], flags: Map<string, st
 /** The watch loop's background learning pass (docs/plans/learning-loops.md): advisory reads, each project at most every
  * 30 minutes through the plane's own gh. A failure here never reaches the loop: it is tried on the next pass. */
 export async function refreshLearning(store: Store, now: () => Date, reads?: GhRead): Promise<void> {
+  // Its writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait (loop-yield.ts).
+  await writerFree(store, WRITER_WAIT_MS);
   try { backfillMemoryUse(store, now()); } catch { /* advisory: the next pass tries again */ }
   // Project memory's clean-up proposals: deterministic, a quiet project at most weekly. Nothing changes until a person accepts.
   for (const repo of store.knownRepos()) { try { scheduledTidy(store, repo, now()); } catch { /* the next pass tries again */ } }
@@ -18023,7 +18299,7 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
       acpFlags.set("acp-checks-only", "1");
       void tickCommand(acpFlags, acpContext).then(
         code => post({ type: "acp-done", id: message.id, code, lines }),
-        error => post({ type: "acp-done", id: message.id, code: EXIT.failed, lines: [...lines, JSON.stringify({ ok: false, error: describe(error) })] }),
+        error => post({ type: "acp-done", id: message.id, code: EXIT.failed, lines: [...lines, JSON.stringify({ ok: false, error: describe(error) })], busy: isDatabaseBusy(error) }),
       );
       return;
     }

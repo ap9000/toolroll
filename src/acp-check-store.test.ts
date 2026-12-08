@@ -13,7 +13,7 @@ import { acquire } from "./claim.js";
 import { intersectNetworks, type NetworkProfile } from "./egress.js";
 import type { InvokeResult, LaunchNetwork } from "./invoke.js";
 import { register } from "./runner.js";
-import { MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
+import { MAX_WATCH_LEASE_MS, openStore, shortWriterWait, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
 
 const T0 = new Date("2026-10-19T12:00:00.000Z");
@@ -419,6 +419,99 @@ test("env isolation failure verdict includes /usr/bin/env exit code and bounded 
       expect(await runWithIsolation({ fileDenied: true, envClear: false, envCode: 0, envStderr: "" }))
         .toBe("session-ok: a key the launch should shed reached the agent's environment (it printed the canary)");
     } finally {
+      fileStore.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a claimed ACP check that hits SQLITE_BUSY never stays stranded 'running' or blocks later checks on the runner", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-acp-busy-")));
+  const repoA = join(dir, "my-app");
+  const bin = join(dir, "bin");
+  try {
+    mkdirSync(repoA, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repoA, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repoA, "README.md"), "hi\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "init");
+    copyFileSync(join(import.meta.dirname, "..", "test", "fixtures", "fake-acp-agent.mjs"), join(bin, "opencode"));
+    chmodSync(join(bin, "opencode"), 0o755);
+
+    const dbFile = join(dir, "state.db");
+    const fileStore = openStore(dbFile);
+    const blocker = openStore(dbFile);
+    try {
+      const now = new Date();
+      register(fileStore, { name: RUNNER, host: "test", capacity: 9, repos: [repoA], now, newToken: () => "tok" });
+      expect(fileStore.acquireWatchLease(RUNNER, repoA, "watch-a", 60 * 60_000, now).ok).toBe(true);
+      shortWriterWait(fileStore, 50);
+      const pool = new WorktreePool(fileStore, { root: join(dir, "worktrees") });
+      const env = { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
+
+      // Subcase 1: SQLite locks AFTER claimAcpCheck and BEFORE createTask (untouched check).
+      const id1 = fileStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", by: "alex" }, now);
+      let lockNextNetwork = true;
+      const realNet = fileStore.projectNetwork.bind(fileStore);
+      fileStore.projectNetwork = (r: string) => {
+        if (lockNextNetwork) {
+          lockNextNetwork = false;
+          blocker.handle.exec("BEGIN IMMEDIATE");
+        }
+        return realNet(r);
+      };
+      await expect(runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env,
+        invoke: async () => ({ kind: "refused", reason: "stopped", providerVersion: null, diagnostic: "spy" }),
+      })).rejects.toThrow(/database is locked/i);
+      fileStore.projectNetwork = realNet;
+      blocker.handle.exec("ROLLBACK");
+
+      // Once DB is writable, the next pass clears the stranded untouched check (back to pending, then runs it)
+      // instead of leaving it stranded 'running' and blocking later checks.
+      const id2 = fileStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", repo: repoA, by: "alex" }, now);
+      const invokedIds: number[] = [];
+      const spyInvoke = async (_s: Store, _r: number, _spec: unknown, _inv: unknown, opts?: Parameters<typeof import("./invoke.js").invokeAgent>[4]): Promise<InvokeResult> => {
+        if (opts?.acpCheck?.requestId !== undefined) invokedIds.push(opts.acpCheck.requestId);
+        return { kind: "refused", reason: "stopped", providerVersion: null, diagnostic: "spy stop" };
+      };
+      await runAcpChecks({ store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, invoke: spyInvoke });
+      expect(fileStore.acpCheck(id1)?.state).toBe("failed");
+      expect(invokedIds).toEqual([id1]);
+      await runAcpChecks({ store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, invoke: spyInvoke });
+      expect(fileStore.acpCheck(id2)?.state).toBe("failed");
+      expect(invokedIds).toEqual([id1, id2]);
+
+      // Subcase 2: SQLite locks AFTER bindAcpCheck (during pool.lease), blocking both check fail write AND failAcpCheck.
+      const id3 = fileStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", repo: repoA, by: "alex" }, now);
+      const id4 = fileStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", repo: repoA, by: "alex" }, now);
+      const realLease = pool.lease.bind(pool);
+      let lockOnce = true;
+      pool.lease = async opts => {
+        if (lockOnce) {
+          lockOnce = false;
+          blocker.handle.exec("BEGIN IMMEDIATE");
+          return { ok: false, reason: "git", message: "simulated checkout failure" };
+        }
+        return realLease(opts);
+      };
+      await expect(runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, invoke: spyInvoke,
+      })).rejects.toThrow(/database is locked/i);
+      pool.lease = realLease;
+      blocker.handle.exec("ROLLBACK");
+      // Next pass closes stranded bound check id3 as 'failed' (settled) and immediately runs id4.
+      await runAcpChecks({ store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, invoke: spyInvoke });
+      expect(fileStore.acpCheck(id3)?.state).toBe("failed");
+      expect(fileStore.acpCheck(id3)?.settledAt).not.toBeNull();
+      expect(fileStore.acpCheck(id4)?.state).toBe("failed");
+      expect(invokedIds).toEqual([id1, id2, id4]);
+    } finally {
+      try { blocker.handle.exec("ROLLBACK"); } catch { /* not open */ }
+      blocker.close();
       fileStore.close();
     }
   } finally {
