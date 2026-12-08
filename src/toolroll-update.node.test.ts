@@ -12,7 +12,7 @@ import { pointUnitNode, unitNode, type UpdateSystem } from "./toolroll-update.js
 import { launchdPlist } from "./daemon.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
 import type { NodeRuntime } from "./engine-sqlite-floor.js";
-import { fixture } from "../test/toolroll-update-kit.js";
+import { fixture, provenance } from "../test/toolroll-update-kit.js";
 
 const OLD = "/nodes/v22.22.0/bin/node";
 const NEW = "/nodes/v24.21.0/bin/node";
@@ -117,9 +117,10 @@ test("pointUnitNode changes only the Node a plist or a systemd unit runs, and pu
 test("the CLI refuses at preview, validates --node, and offers the patched Node already here", async () => {
   const { f, system } = engineFixture();
   try {
+    let using = system;
     const run = async (...args: string[]) => {
       const lines: string[] = [];
-      const code = await runUpdateCommand(args, line => lines.push(line), { system, current: f.current, method: { kind: "npm" } as never, latest: async () => ({ version: "0.7.0" }), databaseFile: f.databaseFile });
+      const code = await runUpdateCommand(args, line => lines.push(line), { system: using, current: f.current, method: { kind: "npm" } as never, latest: async () => ({ version: "0.7.0" }), databaseFile: f.databaseFile });
       return { code, text: lines.join("\n") };
     };
     const preview = await run();
@@ -136,5 +137,12 @@ test("the CLI refuses at preview, validates --node, and offers the patched Node 
     expect(ok.code).toBe(0);
     expect(ok.text).toContain(`The background service moves from ${OLD} to ${NEW}.`);
     expect(f.calls).toEqual([]);
+    // On the release the service already runs, --node alone realigns it onto the patched Node (verified, switched).
+    const same = await run("--version", "0.6.0", "--node", NEW);
+    expect(same).toMatchObject({ code: 0, text: `The background service runs on ${OLD}; this moves it to ${NEW}.\nAdd --yes to bring them together: Toolroll 0.6.0 is downloaded again and verified as an update is, carrying running agents over without pausing work, the database is backed up and rehearsed, and the service and the toolroll command are pointed at it.` });
+    using = { ...system, attestations: async () => provenance({ version: "0.6.0" }) };
+    const moved = await run("--version", "0.6.0", "--node", NEW, "--yes");
+    expect(moved).toMatchObject({ code: 0, text: expect.stringContaining("Toolroll 0.6.0 is running.") });
+    expect(unitNode(readFileSync(f.unit, "utf8"))).toBe(NEW);
   } finally { f.close(); }
 });
