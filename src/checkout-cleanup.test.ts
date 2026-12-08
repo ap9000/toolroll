@@ -4,6 +4,9 @@
  * still under way, or a result still waiting for review, keeps its checkout and its family's.
  */
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { archiveTaskFamily, openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { COMPLETION_ACTION, MERGED_ACTION } from "./result-completion.js";
@@ -12,13 +15,15 @@ import { taskStatuses } from "./checkout-cleanup.js";
 const T0 = new Date("2026-11-01T10:00:00.000Z");
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 const repo = "/tmp/checkout-cleanup-rule-repo";
+let dir: string;
 let store: Store;
 
 beforeEach(() => {
-  store = openStore(":memory:");
+  dir = mkdtempSync(join(tmpdir(), "so-checkout-rule-"));
+  store = openStore(join(dir, "orders.db"));
   register(store, { name: "builder-1", host: "test", now: T0 });
 });
-afterEach(() => store.close());
+afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
 type End = "ready" | "failed" | "queued" | "cancelled";
 /** A task with one finished build on `toolroll/<id>`, left as `end` says; its run id. */

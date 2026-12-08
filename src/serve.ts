@@ -7,7 +7,7 @@ import { consoleFolderGate, syncProjectIdentities, type ProjectIdentities } from
 import { inFolderScope, type FolderGate } from "./folder-gate.js";
 import { firstTasksOffThread, recoverLearningOffThread } from "./learning-look.js";
 import { loadOrCreateVapidKeys } from "./push.js";
-import { checkoutPlan } from "./checkout-cleanup.js";
+import { checkoutPlan, checkoutPlanForDatabase } from "./checkout-cleanup.js";
 import { latestReleaseFor, usageChipOf, type ProjectSettingsView, type ToolsView } from "./settings-data.js";
 import { LastChecks } from "./server/last-checks.js";
 import { adoptLeadOpenRouterKey, openRouterCredentialKey, readOpenRouterKey } from "./openrouter-key.js";
@@ -49,7 +49,6 @@ import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFol
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
 import { startMaintenance } from './maintenance.js';
-import { checkoutPlanOffLoop } from './checkout-plan-off-loop.js';
 import { asReadOnlyRequest } from './read-only-request.js';
 import { connectionsOf,localConnectOf,oneClickOf,type ConnectVisit } from "./mcp-connect.js";
 import { MOBILE_VIEWPORT_SCRIPT } from "./mobile-viewport.js";
@@ -246,6 +245,7 @@ import { sourceKey } from "./source-key.js";
 import { readSsoSettings } from "./sso-settings.js";
 import type { ChatConfig,CoordinatorProposal,DirectChatProviderId,LeadMessage,LeadProposal,LeadTurn,SubscriptionChatProviderId } from "./store.js";
 import {
+briefly,
 LEAD_THREAD,
 latestLeadTurnOfThread,
 liftOldSubscriptionTurnDefault,
@@ -1094,8 +1094,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       ...(method === "POST" && who.via === "cookie" && request.headers["x-toolroll-act"] === "in-place" && request.headers["x-toolroll-client"] === "terminal" ? { terminalAct: true } : {}),
       ...(who.via === "bearer" && who.principal !== undefined ? { tokenProjects: who.principal.projects } : {}),
     };
-    // A read ahead writes nothing, not even a slow request's record.
-    if (purpose !== 'prefetch') response.once("finish", () => keepSlowRequest(store, timeline, matchedRoute?.id ?? "unmatched", response.statusCode, clock()));
+    // A read ahead writes nothing, not even a slow request's record. Defer off the response finish tick and drop on lock busy.
+    if (purpose !== 'prefetch') {
+      response.once("finish", () => {
+        const routeId = matchedRoute?.id ?? "unmatched";
+        const statusCode = response.statusCode;
+        const finishedAt = clock();
+        setImmediate(() => {
+          try { briefly(store, () => keepSlowRequest(store, timeline, routeId, statusCode, finishedAt), 50); } catch { /* drop telemetry on busy/closed store */ }
+        });
+      });
+    }
     if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
       const body = isWriteMethod ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP, matchedRoute?.stage === "console" && matchedRoute.jsonBody === true) : null;
@@ -2408,9 +2417,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           }
         }
         if (databaseFile !== null && lastChecks.due("storage", 30 * 60_000)) {
-          // On a thread of its own (checkout-plan-off-loop.ts): each checkout's look is a whole synchronous .git walk.
+          // Executed off the console event loop in Rust (`toolroll-engine checkout plan` / `/v1/checkout-plan`).
           waits.push(lastChecks.run("storage", () => databaseFile === ":memory:" ? checkoutPlan(store, storagePool(databaseFile), clock(), { manual: true })
-            : checkoutPlanOffLoop(databaseFile, options.poolRoot ?? join(dirname(databaseFile), "worktrees"), clock(), { manual: true })));
+            : checkoutPlanForDatabase(databaseFile, options.poolRoot ?? join(dirname(databaseFile), "worktrees"), clock(), { manual: true })));
         }
         // The same reading the chrome does, outside a page visit, so it releases a stalled `toolroll update` and a stalled
         // desktop update in every folder the chrome looks in.

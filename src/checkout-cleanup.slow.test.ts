@@ -607,15 +607,16 @@ test("without a setup to restore them, a kept checkout keeps its dependencies an
   expect(existsSync(join(review, "dist"))).toBe(false);
 });
 
-test("checkout cleanup sends every Git invocation through the hardened boundary", async () => {
+test("checkout cleanup sends every Git invocation through the hardened Rust boundary", async () => {
   const path = await task("hardened", "completed");
-  let calls = 0;
-  const checked = new WorktreePool(store, { root: join(dir, "worktrees"), runner: (file, args, options) => {
-    calls++;
-    expect(options?.env).toMatchObject({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" });
-    expect(args.includes("--no-includes") || args.includes("core.hooksPath=/dev/null")).toBe(true);
-    return run(file, args, options);
-  } });
-  expect((await cleanCheckouts(store, checked, () => at(1000), { manual: true, actor: "test", repo })).removed.map(row => row.path)).toEqual([path]);
-  expect(calls).toBeGreaterThan(0);
+  const canary = join(dir, "fsmonitor-canary");
+  // Plant a hostile core.fsmonitor hook in the repo config: Rust's hardened teardown git refuses/blocks it
+  // and must never execute the command.
+  await run("git", ["config", "core.fsmonitor", `touch ${canary}`], { cwd: repo });
+  const done = await cleanCheckouts(store, pool, () => at(1000), { manual: true, actor: "test", repo });
+  expect(existsSync(canary)).toBe(false);
+  expect(done.removed).toEqual([]);
+  // Removing the hostile config lets Rust's hardened boundary cleanly remove the checkout.
+  await run("git", ["config", "--unset", "core.fsmonitor"], { cwd: repo });
+  expect((await cleanCheckouts(store, pool, () => at(1000), { manual: true, actor: "test", repo })).removed.map(row => row.path)).toEqual([path]);
 });

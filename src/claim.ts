@@ -81,7 +81,6 @@ import type { ParsedReport } from "./scout-report.js";
 import { moveOnIfExhausted } from "./fallback.js";
 import { moveTask } from "./task-moves.js";
 import { quietHolds, RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
-import { landingHeld } from "./landing-holds.js";
 
 
 export type Claim = {
@@ -195,8 +194,8 @@ export function acquire(
   // copy, so a second replay cannot double-stamp, and Store.replay's T→T
   // contract holds for every other user.
   const replayed = store.hasMutationRecord(options.mutation ?? {});
-  // A landed branch of this task is being deleted on this process's control loop right now (landing-holds.ts).
-  if (landingHeld(taskRef)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
+  // A landed branch of this task is being deleted right now (durable SQLite landing_hold cursor).
+  if (store.isLandingHeld(taskRef, options.now)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
   const result = inTransaction(store, () => acquireLocked(store, taskRef, runner, options, "refuse"));
   return replayed && result.ok ? { ...result, replayed: true } : result;
 }
@@ -223,6 +222,9 @@ function acquireLocked(
   return (
     store.replay(mutation, "acquire", () => {
       const stamp = now.toISOString();
+      if (store.isLandingHeld(taskRef, now)) {
+        return { ok: false as const, reason: "held" as const, by: "landed-work cleanup", until: stamp };
+      }
       // THE RUNNER GATE, first leg (MCP gateway spec v6). Identity is
       // proven INSIDE this transaction — the row re-read, the hash
       // re-compared — so a takeover between the caller's own auth and
@@ -413,7 +415,7 @@ export { missingCapability } from "./dispatch.js";
  * check runs real agents, so the runner's capacity is counted where the claim lands, as for dispatch.
  */
 export function acquireForCheck(store: Store, taskRef: number, runner: string, options: AcquireOptions): AcquireResult | NotReady {
-  if (landingHeld(taskRef)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
+  if (store.isLandingHeld(taskRef, options.now)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
   return inTransaction(store, () => {
     const registered = store.getRunner(runner);
     if (registered !== null && store.liveClaimCount(runner, options.now) >= registered.runner.capacity) {
@@ -441,9 +443,8 @@ export function acquireIfReady(
   },
 ): AcquireResult | NotReady {
   const role = options.dispatchRole ?? "builder";
-  // A landed branch of this task is being deleted on this thread right now (landing-holds.ts): the deletion holds the
-  // task from before its last looks until git has removed the branch, awaits included, so no dispatch claim lands between.
-  if (landingHeld(taskRef)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
+  // A landed branch of this task is being deleted right now (durable SQLite landing_hold cursor, serialized with Rust).
+  if (store.isLandingHeld(taskRef, options.now)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
   return inTransaction(store, () => {
     const why = taskReadinessBlocker(store, taskRef, options.now);
     if (why !== null) return { ok: false as const, reason: "not-ready" as const, message: why.message };

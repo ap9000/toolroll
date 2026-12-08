@@ -3,7 +3,7 @@
  * sweep forward, and what it did is saved for `toolroll storage` and Settings → Storage. The worker's own pass runs it
  * without anyone running a command; the unit tests keep it off unless a test turns it on.
  */
-import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +27,6 @@ import { runtimesInUse } from "./staged-runtimes.js";
 import { lastSweep, nextSweepAt, RETRY_MS, saveSweep, executeSweep as sweepStorage, sweepWords, SWEEP_EVERY_MS, type SweepDeps, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { sweepStorage as childSweep, liveUse } from "./storage-sweep.js";
 import { foregroundSweeps, sweepObservations } from "../test/sweep-observations.js";
-import { storageSweepSupervisor, type SweepCompletion } from "./storage-sweep-process.js";
 import { idleStorageSweep, type SweepSchedule } from "./storage-sweep-schedule.js";
 import { registerRunner } from "../test/tick-kit.js";
 
@@ -182,33 +181,31 @@ test("a one-shot reconcile neither claims nor loses the sweep; the service's own
   const empty = await cli("storage", []);
   expect(empty.out).toContain("Not swept yet.");
   expect(empty.out).toContain("Automatic sweep: waiting: no Toolroll service running.");
-  // Wait for the supervisor to hand its result over (the record is saved inside that same callback), however long the
-  // child takes on a busy machine.
-  const supervisor = storageSweepSupervisor(file);
   // Nothing here is about the macOS background policy (storage-sweep-process.slow.test.ts proves it).
   cleanups.push(foregroundSweeps(dir).restore);
-  const start = supervisor.start.bind(supervisor);
-  let finished!: (result: SweepCompletion) => void;
-  const completion = new Promise<SweepCompletion>(resolve => { finished = resolve; });
-  const launch = vi.spyOn(supervisor, "start").mockImplementation((request, complete, owner) =>
-    start(request, result => { try { complete(result); } finally { finished(result); done = true; } }, owner));
-  cleanups.push(() => launch.mockRestore());
-  // A one-shot reconcile exits before a child would finish: it leaves the sweep, unclaimed, to the service.
+  // A one-shot reconcile exits before a background sweep would finish: it leaves the sweep, unclaimed, to the service.
   const pass = await cli("reconcile", ["--repo", repo, "--pool", join(dir, "worktrees"), "--json"]);
   expect(pass.code).toBe(0);
   expect(JSON.parse(pass.out).storageSweep).toBeNull();
-  expect(launch).not.toHaveBeenCalled();
   store = openStore(file);
   expect(store.serviceCursor("storage-sweep")).toBe(0);
   expect(lastSweep(store)).toBeNull();
   store.close();
   for (const path of stale) expect(existsSync(path)).toBe(true);
-  // The long-lived service's pass claims it and saves what it did; its stop fence lands once the sweep is saved.
-  const watch = await cli("watch", ["--runner", "builder-1", "--token", token, "--repo", repo, "--pool", join(dir, "worktrees"),
-    "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "25", "--json"]);
+  // The long-lived service's pass claims it on the Rust engine and saves what it did; stop once the sweep is saved.
+  const observer = openStore(file);
+  options.shouldStop = () => {
+    if (!done && lastSweep(observer) !== null) done = true;
+    return done;
+  };
+  let watch: { code: number; out: string };
+  try {
+    watch = await cli("watch", ["--runner", "builder-1", "--token", token, "--repo", repo, "--pool", join(dir, "worktrees"),
+      "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "25", "--json"]);
+  } finally {
+    observer.close();
+  }
   expect(watch.code, watch.out).toBe(0);
-  expect(launch).toHaveBeenCalledTimes(1);
-  expect(await completion).toMatchObject({ ok: true });
   store = openStore(file);
   expect(lastSweep(store)?.parts.find(one => one.kind === "test temp")).toMatchObject({ count: 2 });
   store.close();
@@ -226,7 +223,6 @@ test("a one-shot reconcile neither claims nor loses the sweep; the service's own
   // A later one-shot pass doesn't sweep again either.
   const again = JSON.parse((await cli("reconcile", ["--repo", repo, "--pool", join(dir, "worktrees"), "--json"])).out) as { storageSweep: unknown };
   expect(again.storageSweep).toBeNull();
-  expect(launch).toHaveBeenCalledTimes(1);
   store = openStore(file);
 });
 

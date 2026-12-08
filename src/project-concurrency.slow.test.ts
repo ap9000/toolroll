@@ -47,10 +47,12 @@ describe("project concurrency settings", () => {
       }
       // Verify v206 -> v207 migration imports legacy project-concurrency.json (and ignores a damaged file).
       const { DatabaseSync } = await import("node:sqlite");
-      const { v206Schema } = await import("../test/schema-history.js");
+      const { v206Schema, V206_SHAPE_SHA256 } = await import("../test/schema-history.js");
+      const { schemaShape } = await import("./store-baseline.js");
       const legacyDb = join(dir, "legacy.db");
       const raw = new DatabaseSync(legacyDb);
       raw.exec(v206Schema());
+      expect(schemaShape(raw as never)).toBe(V206_SHAPE_SHA256);
       raw.exec("INSERT INTO schema_version (version) VALUES (206)");
       raw.exec("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, '00000000-0000-4000-8000-000000000206', '00000000000000000000000000000207', '2026-11-20T00:00:00.000Z')");
       raw.close();

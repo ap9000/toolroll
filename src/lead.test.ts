@@ -1,5 +1,8 @@
 import { pluginGithub, pluginSkill } from "../test/plugin-fixtures.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chatTurnAccounting, leadTimeoutNotice, openStore, type ChatConfig, type Store } from "./store.js";
 import { fileTaskProposal } from "./proposal.js";
 import { propose } from "./scope.js";
@@ -61,6 +64,7 @@ function scripted(responses: (Response | (() => Response))[]) {
 }
 
 describe("the lead's turn", () => {
+  let dir: string;
   let store: Store;
   let who: VerifiedApprover;
   let clockAt = T0.getTime();
@@ -74,7 +78,8 @@ describe("the lead's turn", () => {
   };
 
   beforeEach(() => {
-    store = openStore(":memory:");
+    dir = mkdtempSync(join(tmpdir(), "so-lead-turn-"));
+    store = openStore(join(dir, "orders.db"));
     clockAt = T0.getTime();
     store.saveApprover("root", "r".repeat(64), T0);
     store.saveApprover("alex", "h".repeat(64), T0);
@@ -105,7 +110,7 @@ describe("the lead's turn", () => {
     );
   });
 
-  afterEach(() => store.close());
+  afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
   // Successful fixture sessions allow the current worst-case tool envelope; explicit exhaustion cases keep their exact caps.
   const session = (ceilingMicrousd = 10_000_000, approver = "alex", credentialKey = CREDENTIAL) => {

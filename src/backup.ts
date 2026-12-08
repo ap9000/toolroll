@@ -16,12 +16,13 @@
  * current database as a copy, and with --dry-run changes nothing.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createRequire } from "node:module";
-import type { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { BACKUP_EVERY_HOURS, MAX_KEEP } from "./settings-data.js";
+import { databaseFileOf, execEngineHousekeepingAsync, execEngineHousekeepingSync } from "./engine-launch.js";
 import { verifyLedgerChain } from "./ledger-chain.js";
 import { DEFAULT_LIVENESS_MS } from "./runner.js";
 import { openStore, readSchemaVersion, SCHEMA_VERSION, type BackupSettings, type Database, type Store } from "./store.js";
@@ -37,8 +38,6 @@ const BACKUP_NAME = /^(?:toolroll|standing-orders)-(?:([0-9a-f]{8})-)?(\d{4}-\d{
 /** The oldest schema whose ledger has a hash chain to verify. */
 export const OLDEST_RESTORABLE = 103;
 export { BACKUP_EVERY_HOURS, MAX_KEEP };
-/** How long the console's lease lasts without a renewal: a console that stopped holds it no longer than this. */
-const LEASE_MS = 3 * 60_000;
 /** A worker that heartbeat this recently is taken to be running (runner.ts DEFAULT_LIVENESS_MS). */
 const RUNNER_FRESH_MS = DEFAULT_LIVENESS_MS;
 
@@ -49,10 +48,9 @@ export const backupFolderOf = (settings: BackupSettings, databaseFile: string) =
 const stampOf = (now: Date) => now.toISOString().replace(/\.\d+Z$/, "").replace("T", "-").replace(/:/g, "");
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-/** Loaded on first use, as store.ts does, so modules that only import this one (the console, and tests that load it
- * in a browser-like environment) never need `node:sqlite` itself. */
-function sqlite(): { backup: typeof sqliteBackup; DatabaseSync: typeof DatabaseSync } {
-  return createRequire(import.meta.url)("node:sqlite") as { backup: typeof sqliteBackup; DatabaseSync: typeof DatabaseSync };
+/** Loaded on first use for `restoreDatabase` (offline CLI operation). */
+function sqlite(): { DatabaseSync: typeof DatabaseSync } {
+  return createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSync };
 }
 
 function connect(file: string): DatabaseSync {
@@ -61,25 +59,15 @@ function connect(file: string): DatabaseSync {
   return db;
 }
 
-/** Copy `sourceFile` into `target` with the online backup (all pages in one step: one consistent snapshot, and
- * writers carry on meanwhile), then make the copy one self-contained file and check it. */
+/** Copy `sourceFile` into `target` with Rust's stepped online SQLite backup, checked and fsynced off the Node loop. */
 export async function onlineCopy(sourceFile: string, target: string): Promise<{ bytes: number; schemaVersion: number | null }> {
-  const source = connect(sourceFile);
-  // Every page in one step (SQLite's -1 means that too, but newer Node builds take only a positive rate).
-  try { await sqlite().backup(source, target, { rate: 1_000_000 }); } finally { source.close(); }
-  chmodSync(target, 0o600);
-  const copy = connect(target);
-  let schemaVersion: number | null;
-  try {
-    copy.exec("PRAGMA journal_mode = DELETE");
-    const check = copy.prepare("PRAGMA quick_check").get();
-    if (check?.["quick_check"] !== "ok") throw new Error(`the copy failed SQLite's check (${String(check?.["quick_check"] ?? "no answer")})`);
-    const version = readSchemaVersion(copy as unknown as Database);
-    schemaVersion = version.ok ? version.version : null;
-  } finally { copy.close(); }
-  const handle = openSync(target, "r");
-  try { fsyncSync(handle); } finally { closeSync(handle); }
-  return { bytes: statSync(target).size, schemaVersion };
+  const res = await execEngineHousekeepingAsync<{ ok: true; bytes: number; schemaVersion: number | null }>(
+    "backup",
+    "online-copy",
+    { source: sourceFile, target },
+    { dbPath: null },
+  );
+  return { bytes: res.bytes, schemaVersion: res.schemaVersion };
 }
 
 /** A folder the operator may choose: a full path, outside every project and build checkout (agents work there). */
@@ -131,74 +119,45 @@ export function pruneBackups(folder: string, keep: number, owner: BackupOwner): 
   return removed;
 }
 
-/** A failure in plain words: the common file-system ones by name, anything else as SQLite or Node said it. */
-function failureWords(error: unknown, folder: string): string {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  if (code === "EACCES" || code === "EPERM" || code === "EROFS") return `Toolroll isn't allowed to write to ${folder}.`;
-  if (code === "ENOSPC" || code === "EDQUOT") return `The disk holding ${folder} is full.`;
-  if (code === "ENOTDIR" || code === "EEXIST") return `${folder} isn't a folder.`;
-  return message(error);
-}
-
 /** The checkpoint made before a backup: the head it records, a broken chain's first break (none recorded), or null (nothing new since the last). */
 export type BackupCheckpoint = { through: number; hash: string } | { problem: string } | null;
 export type BackupOutcome = { ok: true; id: number; file: string; bytes: number; removed: number; checkpoint: BackupCheckpoint } | { ok: false; id: number; error: string };
 
-/** Back the database up now, keep the newest N, and record how it went. */
-export async function backupNow(store: Store, databaseFile: string, trigger: "scheduled" | "manual", clock: () => Date = () => new Date()): Promise<BackupOutcome> {
-  const settings = store.backupSettings();
-  const folder = backupFolderOf(settings, databaseFile);
-  const id = store.startBackupRun(trigger, clock());
-  let partial: string | null = null;
-  try {
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const stamp = `${databaseTag(databaseFile)}-${stampOf(clock())}`;
-    let name = `toolroll-${stamp}.db`;
-    for (let n = 2; existsSync(join(folder, name)); n++) name = `toolroll-${stamp}-${n}.db`;
-    // The whole chain walked and its head checkpointed first, so the copy carries the checkpoint. A broken chain gets
-    // none (the walk raises the console's chain alarm, as any whole walk does); the backup goes ahead either way.
-    let checkpoint: BackupCheckpoint;
-    try { checkpoint = store.ledgerCheckpoint("system", clock(), {}); } catch (error) { checkpoint = { problem: message(error) }; }
-    partial = join(folder, `.${name}.${randomBytes(4).toString("hex")}.partial`);
-    const made = await onlineCopy(databaseFile, partial);
-    const file = join(folder, name);
-    renameSync(partial, file);
-    partial = null;
-    const removed = pruneBackups(folder, settings.keep, backupOwner(store, databaseFile));
-    store.finishBackupRun(id, { ok: true, file, bytes: made.bytes, schemaVersion: made.schemaVersion, removed }, clock());
-    return { ok: true, id, file, bytes: made.bytes, removed, checkpoint };
-  } catch (error) {
-    if (partial !== null) rmSync(partial, { force: true });
-    const words = failureWords(error, folder);
-    store.finishBackupRun(id, { ok: false, error: words }, clock());
-    if (trigger === "scheduled") {
-      const day = clock().toISOString().slice(0, 10);
-      store.enqueueNotification({ dedupeKey: `backup-failed:${day}`, kind: "backup-failed", pushClass: "attention", link: "/settings/backups",
-        subject: "A backup failed", body: `The scheduled backup didn't finish: ${words.slice(0, 200)}`, source: { installation: true } }, clock());
-    }
-    return { ok: false, id, error: words };
-  }
+/** Back the database up now via Rust `toolroll-engine backup now`, keeping the newest N and recording how it went. */
+export async function backupNow(_store: Store, databaseFile: string, trigger: "scheduled" | "manual", clock: () => Date = () => new Date()): Promise<BackupOutcome> {
+  return execEngineHousekeepingAsync<BackupOutcome>(
+    "backup",
+    "now",
+    { trigger, now: clock().toISOString() },
+    { dbPath: databaseFile },
+  );
 }
 
 /** Whether a scheduled backup is due: the last good one is older than the schedule, and the last try over an hour ago. */
 export function backupDue(store: Store, now: Date): boolean {
-  const settings = store.backupSettings();
-  if (!settings.enabled) return false;
-  const runs = store.backupRuns(50);
-  const last = runs[0];
-  if (last !== undefined && last.finishedAt === null && now.getTime() - Date.parse(last.startedAt) < 60 * 60_000) return false;
-  const good = runs.find(one => one.ok === true);
-  const every = settings.everyHours * 60 * 60_000;
-  if (good !== undefined && now.getTime() - Date.parse(good.startedAt) < every) return false;
-  return last === undefined || now.getTime() - Date.parse(last.startedAt) >= Math.min(every, 60 * 60_000);
+  const dbPath = databaseFileOf(store.handle);
+  if (dbPath === null) {
+    const settings = store.backupSettings();
+    if (!settings.enabled) return false;
+    const runs = store.backupRuns(50);
+    const last = runs[0];
+    if (last !== undefined && last.finishedAt === null && now.getTime() - Date.parse(last.startedAt) < 60 * 60_000) return false;
+    const good = runs.find(one => one.ok === true);
+    const every = settings.everyHours * 60 * 60_000;
+    if (good !== undefined && now.getTime() - Date.parse(good.startedAt) < every) return false;
+    return last === undefined || now.getTime() - Date.parse(last.startedAt) >= Math.min(every, 60 * 60_000);
+  }
+  return execEngineHousekeepingSync<{ due: boolean }>("backup", "due", { now: now.toISOString() }, { dbPath }).due;
 }
 
-/** One pass of the loop beside the console: renew the lease (a restore sees it), and back up when due. */
-export async function backupPass(store: Store, databaseFile: string, holder: string, clock: () => Date = () => new Date()): Promise<BackupOutcome | null> {
-  const now = clock();
-  if (!store.holdBackupLease(holder, now, new Date(now.getTime() + LEASE_MS))) return null;
-  if (!backupDue(store, now)) return null;
-  return backupNow(store, databaseFile, "scheduled", clock);
+/** One pass of the loop beside the console: renew the lease and back up when due via Rust (off the console event loop). */
+export async function backupPass(_store: Store, databaseFile: string, holder: string, clock: () => Date = () => new Date()): Promise<BackupOutcome | null> {
+  return execEngineHousekeepingAsync<BackupOutcome | null>(
+    "backup",
+    "pass",
+    { holder, now: clock().toISOString() },
+    { dbPath: databaseFile },
+  );
 }
 
 /** The loop beside the console: a pass a minute. */

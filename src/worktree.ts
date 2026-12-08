@@ -357,9 +357,9 @@ export class WorktreePool {
     }
   }
 
-  async discard(path: string, _now: Date): Promise<{ ok: true } | { ok: false; message: string }> {
+  async discard(path: string, now: Date): Promise<{ ok: true } | { ok: false; message: string }> {
     try {
-      return await this.callEngine<{ ok: true } | { ok: false; message: string }>("discard", { path }, { paths: [path] });
+      return await this.callEngine<{ ok: true } | { ok: false; message: string }>("discard", { path, now: now.toISOString() }, { paths: [path] });
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }

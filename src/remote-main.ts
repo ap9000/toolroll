@@ -218,6 +218,8 @@ export class RemoteMains {
   constructor(private readonly store: Store, private readonly runner: Runner = run, private readonly scratch: string,
     private readonly helper: string = CREDENTIAL_HELPER) {}
 
+  get evidenceRoot(): string { return this.scratch; }
+
   private exec(dir: string, args: readonly string[], file: "never" | "always" = "never"): Promise<ExecResult> {
     return this.runner("git", ["--git-dir", dir, ...hardened(this.helper, file), ...args],
       { cwd: dir, envAllowlist: ENV_ALLOWLIST, env: ENV, timeoutMs: FETCH_TIMEOUT_MS, maxBuffer: 512 * 1024 * 1024 });

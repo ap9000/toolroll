@@ -1,24 +1,24 @@
 /**
- * Off-loop TS Dispatch, Landed-Branch Deletion, Review Beat & ACP Check Worker (Slice 1).
+ * Off-loop TS Dispatch, Review Beat, Reconcile & ACP Check Worker (Slices 1–3).
  *
- * Runs dedicated `worker_thread`s per worker process (one for dispatch, one for review beats) so:
+ * Runs dedicated `worker_thread`s per worker process (one for dispatch, one for review beats/reconcile) so:
  * 1. Full single-task dispatch policy (`tickCommand --task-ref <n>`) runs completely off the worker
  *    control loop (fixing `launch` event-loop freezes while preserving 100% of live policy: fallback
  *    selection, attestation, policy, budget, release-check quiet, mode rail, claim, worktree, spawn).
- * 2. Landed-branch deletion (`deleteBranchHere`) runs on THIS EXACT SAME V8 thread, sharing both
- *    synchronous in-thread `landing-holds.ts` (`holdLanding`/`landingHeld`) AND `withCheckoutLock`
- *    AND Rust `/v1/landing-holds/{acquire,release}` with `acquireIfReady` (fixes Codex Round-1 HIGH 3).
+ * 2. Landed-branch deletion runs natively in Rust (`toolroll-engine` `/v1/housekeeping/landed/delete-branch`,
+ *    serialized with claims via Rust `Scheduler` landing holds, OS `CheckoutLock`, and durable
+ *    `housekeeping_cursor('landing_hold:<task_ref>')`).
  * 3. `reviewBeat` (`expireOverdueDecisions`, `reviewSlots.start`, `syncAssignmentHandoffs`,
- *    `finishGreenResults`) runs off the worker control loop on its own thread, so its long passes never queue a
- *    dispatch behind them; `acp-checks` (they claim) run on the dispatch thread.
- * 4. Shares `ownedCountsBuffer()` and `liveProvidersBuffer()` so `housekeeper` and `endAfterExitProof`
- *    see every provider child spawned inside this thread accurately, and `hardStop()` terminates them all.
+ *    `finishGreenResults`) and reconcile/housekeeping RPC calls run off the worker control loop on
+ *    the review lane, so neither blocks the worker loop or queues dispatches behind them;
+ *    `acp-checks` (they claim) run on the dispatch thread.
+ * 4. Shares `ownedCountsBuffer()` and `liveProvidersBuffer()` so `endAfterExitProof` sees every
+ *    provider child spawned inside this thread accurately, and `hardStop()` terminates them all.
  */
 import { randomUUID } from "node:crypto";
 import { MessageChannel, Worker, type MessagePort } from "node:worker_threads";
 import { liveProvidersBuffer, ownedCountsBuffer } from "./exec.js";
-import type { BranchDeletionResult } from "./housekeeper.js";
-import { branchTasks, type LandedBranchDeletion } from "./landed-cleanup.js";
+import { branchTasks, type BranchDeletionResult, type LandedBranchDeletion } from "./landed-cleanup.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { bridgeEngineToPort, type EngineChannel } from "./engine-launch.js";
 import type { Store } from "./store.js";
@@ -40,22 +40,28 @@ export type DispatchWorkerStart = Omit<DispatchWorkerSetup, "engine"> & {
   enginePort?: MessagePort;
 };
 
+type ReconcileGateResult = { ok: true; lines: string[] } | { ok: false; lines: string[]; error: string | null; busy: boolean };
+type ReconcileAfterResult = { ok: true } | { ok: false; stopped: boolean; busy: boolean; error: string };
+
 export type ToDispatchWorker =
   | { type: "dispatch"; id: string; taskRef: number; repo: string; flags: [string, string | true][]; pauseSlot: number }
-  | { type: "delete-branch"; id: string; item: LandedBranchDeletion }
   | { type: "review-beat"; id: string; runner: string; token: string; repos: string[]; watchIncarnation: string }
   | { type: "drain-reviews"; id: string; repos?: string[]; stop?: boolean }
   | { type: "acp-checks"; id: string; flags: [string, string | true][] }
+  | { type: "reconcile-pass"; id: string; repo: string; flags: [string, string | true][]; json: boolean; service: boolean; tempRoots?: readonly string[] }
+  | { type: "housekeeping-tick"; id: string; flags: [string, string | true][] }
   | { type: "stopping"; id: string }
   | { type: "stop-all" }
   | { type: "hard-stop" };
 
 export type FromDispatchWorker =
   | { type: "dispatched"; id: string; code: number; lines: string[] }
-  | { type: "branch-deleted"; id: string; result: BranchDeletionResult }
   | { type: "review-done"; id: string; finished: string[]; logs: string[]; error?: string; busy?: boolean }
   | { type: "reviews-drained"; id: string }
   | { type: "acp-done"; id: string; code: number; lines: string[] }
+  | ({ type: "reconcile-gate"; id: string } & ReconcileGateResult)
+  | ({ type: "reconcile-after"; id: string } & ReconcileAfterResult)
+  | { type: "housekeeping-tick-done"; id: string; code: number; lines: string[] }
   | { type: "log"; line: string };
 
 export type DispatchCandidate = {
@@ -80,7 +86,6 @@ export type DispatchWorkerHandle = {
     stop: () => void;
     setPaused: (paused: boolean) => void;
   };
-  deleteBranch: (item: LandedBranchDeletion) => Promise<BranchDeletionResult>;
   reviewBeat: (req: { runner: string; token: string; repos: string[]; watchIncarnation: string }) => Promise<{
     finished: string[];
     logs: string[];
@@ -89,6 +94,15 @@ export type DispatchWorkerHandle = {
   }>;
   drainReviews: (repos?: readonly string[], stop?: boolean) => Promise<void>;
   acpChecks: (flags: [string, string | true][]) => Promise<{ code: number; lines: string[] }>;
+  reconcilePass: (req: { repo: string; flags: [string, string | true][]; json: boolean; service: boolean; tempRoots?: readonly string[] }) => {
+    gate: Promise<ReconcileGateResult>;
+    after: Promise<ReconcileAfterResult>;
+    stop: () => void;
+  };
+  housekeepingTick: (flags: [string, string | true][]) => {
+    done: Promise<{ code: number; lines: string[] }>;
+    stop: () => void;
+  };
   stopAll: () => void;
   hardStop: () => void;
   close: () => Promise<void>;
@@ -114,14 +128,15 @@ export function startDispatchWorker(
   } satisfies DispatchWorkerStart;
 
   const dispatches = new Map<string, (res: { code: number; lines: string[] }) => void>();
-  const deletions = new Map<string, (res: BranchDeletionResult) => void>();
   const reviews = new Map<string, (res: { finished: string[]; logs: string[]; error?: string; busy?: boolean }) => void>();
   const reviewDrains = new Map<string, () => void>();
   const acps = new Map<string, (res: { code: number; lines: string[] }) => void>();
+  const reconciles = new Map<string, { gate: (res: ReconcileGateResult) => void; after: (res: ReconcileAfterResult) => void; gated: boolean }>();
+  const hkTicks = new Map<string, (res: { code: number; lines: string[] }) => void>();
 
-  // Two threads of the same module: `dispatch` takes claims, landed-branch deletions and ACP checks (one thread, so a
-  // claim and a deletion share landing-holds.ts); `review` runs the review beats, whose passes can run for seconds on a
-  // big database and must never hold a dispatch behind them.
+  // Two threads of the same module: `dispatch` takes claims and ACP checks; `review` runs review beats and
+  // thin TS reconcile/housekeeping coordination (delegating heavy DB/git/backup/sweep work to Rust), so long
+  // housekeeping or review passes never queue a dispatch behind them and never block the worker control loop.
   type Lane = "dispatch" | "review";
   const workers: Record<Lane, Worker | null> = { dispatch: null, review: null };
   const engineBridges: Record<Lane, (() => void) | null> = { dispatch: null, review: null };
@@ -137,12 +152,17 @@ export function startDispatchWorker(
   const failPending = (why: string, lane: Lane | null = null): void => {
     if (lane !== "review") {
       for (const [id, done] of dispatches) { done({ code: 1, lines: [JSON.stringify({ ok: false, error: why })] }); dispatches.delete(id); }
-      for (const [id, done] of deletions) { done({ outcome: "waits", why }); deletions.delete(id); }
       for (const [id, done] of acps) { done({ code: 1, lines: [JSON.stringify({ ok: false, error: why })] }); acps.delete(id); }
     }
     if (lane !== "dispatch") {
       for (const [id, done] of reviews) { done({ finished: [], logs: [], error: why, busy: false }); reviews.delete(id); }
       for (const [id, done] of reviewDrains) { done(); reviewDrains.delete(id); }
+      for (const [id, one] of reconciles) {
+        if (!one.gated) one.gate({ ok: false, lines: [], error: why, busy: false });
+        one.after({ ok: false, stopped: false, busy: false, error: why });
+        reconciles.delete(id);
+      }
+      for (const [id, done] of hkTicks) { done({ code: 1, lines: [JSON.stringify({ ok: false, error: why })] }); hkTicks.delete(id); }
     }
   };
 
@@ -172,7 +192,6 @@ export function startDispatchWorker(
     spawned.on("message", (msg: FromDispatchWorker) => {
       if (msg.type === "log") { onLog?.(msg.line); return; }
       if (msg.type === "dispatched") { dispatches.get(msg.id)?.({ code: msg.code, lines: msg.lines }); dispatches.delete(msg.id); return; }
-      if (msg.type === "branch-deleted") { deletions.get(msg.id)?.(msg.result); deletions.delete(msg.id); return; }
       if (msg.type === "review-done") {
         reviews.get(msg.id)?.({
           finished: msg.finished,
@@ -184,7 +203,27 @@ export function startDispatchWorker(
         return;
       }
       if (msg.type === "reviews-drained") { reviewDrains.get(msg.id)?.(); reviewDrains.delete(msg.id); return; }
-      if (msg.type === "acp-done") { acps.get(msg.id)?.({ code: msg.code, lines: msg.lines }); acps.delete(msg.id); }
+      if (msg.type === "acp-done") { acps.get(msg.id)?.({ code: msg.code, lines: msg.lines }); acps.delete(msg.id); return; }
+      if (msg.type === "housekeeping-tick-done") { hkTicks.get(msg.id)?.({ code: msg.code, lines: msg.lines }); hkTicks.delete(msg.id); return; }
+      if (msg.type === "reconcile-gate") {
+        const one = reconciles.get(msg.id);
+        if (one === undefined) return;
+        one.gated = true;
+        const { type: _t, id: _i, ...answer } = msg;
+        one.gate(answer as ReconcileGateResult);
+        if (!answer.ok) {
+          one.after({ ok: false, stopped: false, busy: answer.busy, error: answer.error ?? "the gate failed" });
+          reconciles.delete(msg.id);
+        }
+        return;
+      }
+      if (msg.type === "reconcile-after") {
+        const one = reconciles.get(msg.id);
+        if (one === undefined) return;
+        const { type: _t, id: _i, ...answer } = msg;
+        one.after(answer as ReconcileAfterResult);
+        reconciles.delete(msg.id);
+      }
     });
     spawned.on("error", err => {
       if (workers[lane] === spawned) {
@@ -264,14 +303,6 @@ export function startDispatchWorker(
         },
       };
     },
-    deleteBranch(item) {
-      const id = randomUUID();
-      if (closing || closed) return Promise.resolve({ outcome: "waits", why: "dispatch worker closed" });
-      return new Promise<BranchDeletionResult>(resolve => {
-        deletions.set(id, resolve);
-        send({ type: "delete-branch", id, item });
-      });
-    },
     reviewBeat(req) {
       const id = randomUUID();
       if (closing || closed) return Promise.resolve({ finished: [], logs: [] });
@@ -290,6 +321,39 @@ export function startDispatchWorker(
         acps.set(id, resolve);
         send({ type: "acp-checks", id, flags });
       });
+    },
+    reconcilePass(req) {
+      const id = randomUUID();
+      if (closing || closed) {
+        return {
+          gate: Promise.resolve({ ok: false, lines: [], error: "dispatch worker closed", busy: false }),
+          after: Promise.resolve({ ok: false, stopped: true, busy: false, error: "dispatch worker closed" }),
+          stop: () => {},
+        };
+      }
+      let resolveGate!: (res: ReconcileGateResult) => void;
+      let resolveAfter!: (res: ReconcileAfterResult) => void;
+      const gate = new Promise<ReconcileGateResult>(r => { resolveGate = r; });
+      const after = new Promise<ReconcileAfterResult>(r => { resolveAfter = r; });
+      reconciles.set(id, { gate: resolveGate, after: resolveAfter, gated: false });
+      send({ type: "reconcile-pass", id, ...req }, "review");
+      return {
+        gate,
+        after,
+        stop: () => { if (reconciles.has(id)) send({ type: "stopping", id }, "review"); },
+      };
+    },
+    housekeepingTick(flags) {
+      const id = randomUUID();
+      if (closing || closed) return { done: Promise.resolve({ code: 0, lines: [] }), stop: () => {} };
+      const done = new Promise<{ code: number; lines: string[] }>(resolve => {
+        hkTicks.set(id, resolve);
+        send({ type: "housekeeping-tick", id, flags }, "review");
+      });
+      return {
+        done,
+        stop: () => { if (hkTicks.has(id)) send({ type: "stopping", id }, "review"); },
+      };
     },
     stopAll() {
       Atomics.store(admissionView, 0, 1);
@@ -328,8 +392,6 @@ export type RepoDispatchHooks = {
   onBroke: (lines: string[]) => void;
   /** Optional in-process dispatcher when test seams prevent using a worker_thread. */
   inProcessDispatch?: (taskRef: number, flags: [string, string | true][]) => Promise<{ code: number; lines: string[] }>;
-  /** Optional in-process branch deleter when test seams prevent using a worker_thread. */
-  inProcessDeleteBranch?: (item: LandedBranchDeletion) => Promise<BranchDeletionResult>;
 };
 
 function parseDispatchedOutcome(lines: readonly string[], exitCode: number): { outcome: "completed" | "skipped" | "failed"; reason?: string } {
@@ -437,10 +499,24 @@ export class DispatchCoordinator {
   }
 
   /**
-   * Delete a landed branch behind BOTH Rust's `/v1/landing-holds/{acquire,release}` AND the
-   * exact same V8 thread that executes `acquireIfReady` (`DispatchWorker` or in-process main thread).
+   * Delete a landed branch serialized with claims via Rust's `/v1/housekeeping/landed/delete-branch`
+   * (or when a test supplies `fallbackDelete`, holding Rust's `/v1/landing-holds/{acquire,release}`).
    */
   async deleteBranch(item: LandedBranchDeletion, fallbackDelete?: (item: LandedBranchDeletion) => Promise<BranchDeletionResult>): Promise<BranchDeletionResult> {
+    if (fallbackDelete === undefined) {
+      try {
+        const res = await this.engine.request<BranchDeletionResult>(
+          "POST",
+          "/v1/housekeeping/landed/delete-branch",
+          { item, now: new Date().toISOString() },
+          60_000,
+        );
+        if (res.status === 200) return res.body;
+        return { outcome: "waits", why: `engine delete-branch failed (${res.status})` };
+      } catch {
+        return { outcome: "waits", why: "engine delete-branch failed" };
+      }
+    }
     let taskRefs: number[] = [];
     try { taskRefs = branchTasks(this.store, item); } catch { taskRefs = []; }
     let acquired = false;
@@ -449,17 +525,12 @@ export class DispatchCoordinator {
         const res = await this.engine.request("POST", "/v1/landing-holds/acquire", { taskRefs }, 5_000);
         acquired = res.status === 200;
       } catch {
-        // Fail closed: if Rust could not confirm the landing hold, defer deletion instead of racing claim.
         return { outcome: "waits", why: "engine landing hold could not be acquired" };
       }
       if (!acquired) return { outcome: "waits", why: "engine landing hold refused" };
     }
     try {
-      if (this.worker !== null) return await this.worker.deleteBranch(item);
-      const hooks = this.repos.get(item.repo) ?? this.repos.get(this.canonicalToKey.get(item.repo) ?? "");
-      if (hooks?.inProcessDeleteBranch !== undefined) return await hooks.inProcessDeleteBranch(item);
-      if (fallbackDelete !== undefined) return await fallbackDelete(item);
-      return { outcome: "waits", why: "no branch deleter available" };
+      return await fallbackDelete(item);
     } finally {
       if (acquired && taskRefs.length > 0) {
         try { await this.engine.request("POST", "/v1/landing-holds/release", { taskRefs }, 5_000); } catch { /* cleared on disconnect */ }

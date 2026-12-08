@@ -46,7 +46,7 @@ export function projectConcurrencyShapeProblem(db: Database): string | null {
 function importLegacyProjectConcurrency(db: Database, file: string): void {
   if (file === ":memory:") return;
   const legacy = join(dirname(file), "project-concurrency.json");
-  let entries: [string, number][] = [];
+  const entries: [string, number][] = [];
   try {
     const st = lstatSync(legacy, { throwIfNoEntry: false });
     if (st === undefined || !st.isFile() || st.size > 262_144) return;

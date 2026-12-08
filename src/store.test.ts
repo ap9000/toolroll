@@ -1,4 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { carriedChatDailyTurns, chatDailyCapReached, databasePath, isLifecycleNotification, LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, liftOldSubscriptionTurnDefault, openStore, resolveChatDailyTurns, BUILT_IN, type Capability, type Store } from "./store.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
@@ -1783,7 +1786,8 @@ describe("run admission proves route provenance before any row exists (v48)", ()
 
 describe("restarting planning when a scope is rewritten (v119)", () => {
   test("a planning task moves to a new generation: strikes clear, old questions close, a waiting revision is rejected with its hold, and revision numbers continue", () => {
-    const store = openStore(":memory:");
+    const dir = mkdtempSync(join(tmpdir(), "so-store-plan-"));
+    const store = openStore(join(dir, "orders.db"));
     try {
       store.createTask({ id: "p", title: "planned" }, T0);
       store.createTask({ id: "q", title: "not planning" }, T0);
@@ -1823,7 +1827,7 @@ describe("restarting planning when a scope is rewritten (v119)", () => {
       expect(store.getRun(fresh)?.planningGeneration).toBe(1);
       expect(store.getRun(run)?.planningGeneration).toBe(0);
       expect(store.ledgerChain({ full: true })).toMatchObject({ ok: true });
-    } finally { store.close(); }
+    } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("chat daily turn cap: 0 means no limit for subscriptions, API refuses 0 and never inherits it, and openChatTurn/openLeadTurn admit past 50 when cap is 0", () => {

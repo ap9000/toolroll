@@ -43,15 +43,14 @@ import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords,
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
 import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
-import { lastSweep, saveSweep, sweepDetails, sweepWords as storageSweepWords, type SweepPart, type SweepRecord } from "./storage-sweep.js";
+import { lastSweep, saveSweep, storageSweepOff, sweepDetails, sweepWords as storageSweepWords, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse } from "./shared-deps.js";
-import { cleanLandedBacklog, deleteBranchHere, gitOf, landedBacklog, reconcileLanded, setBranchDeleter, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
+import { cleanLandedBacklog, evaluateProvenLanded, finishLanded, gitOf, landedBacklog, reconcileLanded, recordLandedIntent, BACKLOG_DAYS, type LandedPlan, type LandedStep, type RustProvenResult } from "./landed-cleanup.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
 import { startCommitFor, type StartCommit } from "./fresh-start.js";
 import { joinLoopLag, type LoopLag } from "./loop-lag.js";
-import { joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
 import { awaitWriter, loopSlicer, writerFree, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
@@ -70,7 +69,6 @@ import { agentsSignedOutLines, checkIntegrations, integrationsBrokenLine, integr
 import { buildHandoff, handoffLines, loginAccount, runOnboard, type HandoffLogin, type OnboardIo } from "./agent-onboard.js";
 import { autoSelectFirstRunDefault, detectFirstRunAgents, formatFirstRunAgentsTable, type FirstRunDetection } from "./first-run-detect.js";
 import { backupFiles, backupFolderOf, backupOwner, backupNow, restoreDatabase, startBackups } from "./backup.js";
-import { startLiveBackups } from "./live-backup.js";
 import { pushLimitSink } from "./provider-limits.js";
 import { filingSizing, installFilingSizer, ownerSizer, refineFiledSizing, setTaskSizing, settleSizings, taskSizingSetting, type Sizer } from "./task-sizing.js";
 import { tierLines, tierReport } from "./tier-report.js";
@@ -403,10 +401,10 @@ import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
 import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
-import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
+import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
 import { disableNodeAutoCheckpoint } from "./db-tuning.js";
-import { OwnEngine, PortEngineChannel, setActiveEngineClient } from "./engine-launch.js";
+import { activeEngineClientFor, OwnEngine, PortEngineChannel, setActiveEngineClient } from "./engine-launch.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords } from "./engine-sqlite-floor.js";
 import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
 import { installedGitFloorProblem } from "./git-floor.js";
@@ -7342,24 +7340,13 @@ async function runWatchLoop(args: {
   // Reconciliation has its own cadence and sink. Sharing tick's sink would
   // interleave envelopes while a build awaits its provider or project check.
   const sweepOwner = {};
-  // The service's reconcile passes run on the housekeeping thread (housekeeper.ts), never on this loop: a pass that
-  // waits on the write lock or walks a .git stops that thread, not every project's lease, claims and builds. A watch
-  // with in-memory test seams (a fake git, gh or agent runner a thread can't receive) runs them here, as before.
+  // The service's reconcile passes run off the worker control loop via DispatchWorker's review thread
+  // + Rust engine (`/v1/housekeeping/{gate,after}`), so no pass ever stalls lease renewals or builds.
   const engineCoordinator = args.engineCoordinator ?? null;
   const dispatchWorker = args.dispatchWorker ?? null;
-  const housekeeper: Housekeeper | null = housekeepingOffLoop(context, runFor)
-    ? joinHousekeeper(
-        { databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null, engineActive: engineCoordinator !== null },
-        undefined,
-        item => engineCoordinator !== null
-          ? engineCoordinator.deleteBranch(item, i => deleteBranchHere(store, gitOf(context.gitRunner), i, () => new Date()))
-          : deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()),
-      )
-    : null;
-  const housekeepingLoop = randomUUID();
   const maintenance = startMaintenance({
     intervalMs: reconcileEveryMs,
-    onStop: () => { storageSweepSupervisor(context.databaseFile).stop(sweepOwner); housekeeper?.stopSweep(housekeepingLoop); },
+    onStop: () => { storageSweepSupervisor(context.databaseFile).stop(sweepOwner); },
     shouldStop: stopping,
     onError: error => {
       reconciliationReady = false;
@@ -7375,16 +7362,20 @@ async function runWatchLoop(args: {
       const maintenanceLines: string[] = [];
       const maintenanceContext: Context = { ...quietContext, ...(runFor === null ? { sweepOwner } : {}), write: line => maintenanceLines.push(line) };
       if (runFor !== null) delete maintenanceContext.sweepOwner;
-      if (housekeeper !== null) {
-        const pass = housekeeper.pass({ repo, loop: housekeepingLoop, flags: [...passFlags()], json: maintenanceContext.json });
-        // The pass ends at its next step once this loop is stopping, as reconcileAfterPart's `stopping` did here.
+      if (dispatchWorker !== null) {
+        const pass = dispatchWorker.reconcilePass({
+          repo,
+          flags: [...passFlags()],
+          json: maintenanceContext.json,
+          service: runFor === null,
+          ...(context.tempRoots === undefined ? {} : { tempRoots: [...context.tempRoots] }),
+        });
         const stopWatch = setInterval(() => { if (stopping()) pass.stop(); }, 250);
         stopWatch.unref?.();
         try {
-          const gate = await loopLag.during("reconcile:gate", () => pass.gate);
+          const gate = await pass.gate;
           if (!gate.ok) {
             const message = gate.error ?? gate.lines.join(" ");
-            // A busy database is the busy failure it was here (WriterBusy, or SQLITE_BUSY from a statement).
             throw gate.busy ? Object.assign(new WriterBusy(), { message }) : new Error(message);
           }
           if (reconciliationFailure !== null) progress("watch: reconciliation recovered — new work may resume");
@@ -7717,7 +7708,6 @@ async function runWatchLoop(args: {
         const code = await loopLag.during("launch", () => tickCommand(merged, laneContext));
         return { code, lines };
       },
-      inProcessDeleteBranch: item => deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()),
     }),
   });
 
@@ -7754,16 +7744,14 @@ async function runWatchLoop(args: {
       } else {
         lastTick = now;
         quiet.length = 0;
-        // On the housekeeping thread when the service has one (housekeeper.ts): the tick's reads and writes never hold
-        // this loop. Its envelope lines come back for the pass's words.
-        const code = housekeeper === null
+        // Off the control loop when DispatchWorker is active: ACP checks run on the dispatch lane and
+        // housekeeping ticks + ledger sealing run on the review lane + Rust engine.
+        const code = dispatchWorker === null
           ? await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext))
           : await (async () => {
-            const acpCode = dispatchWorker !== null
-              ? (await dispatchWorker.acpChecks([...passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" })])).code
-              : await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" }), quietContext));
+            const acpCode = (await dispatchWorker.acpChecks([...passFlags({ "housekeeping-only": "1", "acp-checks-only": "1" })])).code;
             if (acpCode !== EXIT.ok) return acpCode;
-            const tick = housekeeper.tick([...passFlags({ "housekeeping-only": "1", "no-acp-checks": "1" })]);
+            const tick = dispatchWorker.housekeepingTick([...passFlags({ "housekeeping-only": "1", "no-acp-checks": "1" })]);
             const stopWatch = setInterval(() => { if (stopping()) tick.stop(); }, 250);
             stopWatch.unref?.();
             try { const done = await tick.done; quiet.push(...done.lines); return done.code; } finally { clearInterval(stopWatch); }
@@ -7780,9 +7768,8 @@ async function runWatchLoop(args: {
         }
       }
 
-      // v103: seal whatever the ledger gained since the last pass into its chain (when housekeeper runs ticks, it seals
-      // off-loop on the housekeeping thread so the worker control loop avoids sync ledger writes).
-      if (writable && housekeeper === null) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
+      // v103: seal whatever the ledger gained (when DispatchWorker + Rust engine run ticks, Rust seals off-loop).
+      if (writable && dispatchWorker === null) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
 
       // Web push and outgoing webhooks ride the service's own delivery beat (joinServiceBeats, live-wakeups.md):
       // every 5 s, and at once when the wake moves with new rows, never behind a build on this path.
@@ -7874,7 +7861,6 @@ async function runWatchLoop(args: {
     await step("the model check", () => modelWatch.stop());
     await step("deliveries and fast CI", () => leaveServiceBeats());
     stopHeartbeat();
-    await step("the housekeeping thread", async () => { await housekeeper?.release(); });
     loopLag.stop();
     followController.abort();
     if (follower !== null) await step("the Telegram follower", () => follower);
@@ -13933,7 +13919,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   // would ever build, so a worker that can't start them refuses to start, in words, instead of idling silently.
   let engineDispatch: EngineDispatch | null;
   try {
-    engineDispatch = await startEngineDispatch(context, { runner: runnerName, repos: config.repos, runFor: config.forMs, progress });
+    engineDispatch = await startEngineDispatch(context, { runner: runnerName, repos: config.repos, runFor: config.forMs, enableLiveBackup: context.agentRunner === undefined, progress });
   } catch (error) {
     port.send({ type: "failed", reason: "start", detail: `the worker's engine couldn't start: ${describe(error)}` });
     return EXIT.failed;
@@ -14412,11 +14398,6 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   }
   try { notifyVersionLive(context.store, dirname(context.databaseFile), PACKAGE_VERSION, clock()); } catch { /* A display fact; never blocks the worker. */ }
   recordRunnerVersion(dirname(context.databaseFile), runnerName, PACKAGE_VERSION, clock());
-  // v137: the continuous database copy, off the hot path (live-backup.ts: a worker thread copies, checks and hashes).
-  // Never inside a project or a build checkout. A test's injected agent runner means a test: no background copies.
-  const stopLiveBackups = context.agentRunner === undefined
-    ? startLiveBackups(store, context.databaseFile, () => [...new Set([...activeRepos, ...store.knownRepos(), pool])])
-    : null;
 
   // Ready once every project's loop holds its lease; a loop that failed to start ends this worker instead.
   if (fatal === null && !stopping) port.send({ type: "ready", role: "worker", build, pid: process.pid, url: null, port: null });
@@ -14447,7 +14428,6 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   await Promise.all(relaunches.values());
   await Promise.all(loopResults.values());
   await engineDispatch?.close();
-  await stopLiveBackups?.();
   // The follower was aborted with the stop. A send or a chat turn it is still finishing keeps its own durable record;
   // the service does not wait past this for it.
   await new Promise<void>(done => {
@@ -17620,7 +17600,7 @@ type ReconcileGate = {
   repo: string;
   recovered: ReturnType<typeof recoverDead>;
   closedRuns: Awaited<ReturnType<typeof closeOutRuns>>;
-  reaped: ReturnType<typeof reap>;
+  reaped: readonly { leaseId: string }[];
   liveSwept: ReturnType<typeof sweepLiveLogs>;
   worktrees: WorktreePool;
   adoption: Extract<Awaited<ReturnType<WorktreePool["adopt"]>>, { ok: true }>;
@@ -17708,14 +17688,20 @@ async function reconcileGatePart(
       );
     }
   }
-  const reaped = reap(store, clock());
+  const engine = context.gitRunner === undefined ? activeEngineClientFor(context.databaseFile) : null;
+  let reaped: readonly { leaseId: string }[] = [];
+  if (engine === null) {
+    reaped = reap(store, clock());
+  }
 
   // Live-window display files age out here (arc 1): finalized runs after a
   // day, orphans on mtime, active runs untouchable. Never evidence, never
   // load-bearing — a sweep that finds nothing is the common case.
   const liveSwept = sweepLiveLogs(store, context.evidenceRoot, clock());
-  // What each agent did last goes by the same rules, from its own row.
-  try { store.sweepRunActivity(clock(), LIVE_RETAIN_MS, LIVE_FILE_BOUND); } catch { /* display state: the next pass sweeps */ }
+  // What each agent did last goes by the same rules, from its own row (handled in Rust gate when engine is active).
+  if (engine === null) {
+    try { store.sweepRunActivity(clock(), LIVE_RETAIN_MS, LIVE_FILE_BOUND); } catch { /* display state: the next pass sweeps */ }
+  }
 
   // Result records and earned rules (results-routing.md): re-evaluate finished families, switch off any rule whose
   // sealed trigger has fired, and hold tasks approved under it before worktree adoption and before admission opens
@@ -17728,7 +17714,28 @@ async function reconcileGatePart(
     root: pool,
     ...(context.gitRunner === undefined ? {} : { runner: context.gitRunner }),
   });
-  const adoption = await worktrees.adopt(repo, clock());
+
+  let adoption: Awaited<ReturnType<WorktreePool["adopt"]>>;
+  if (engine !== null) {
+    const gateRes = await engine.request<{
+      ok: boolean;
+      reaped?: string[];
+      error?: string;
+    }>("POST", "/v1/housekeeping/gate", {
+      repo,
+      poolRoot: pool,
+      now: clock().toISOString(),
+      skipAdopt: true,
+      holderPid: process.pid,
+    }, 120_000);
+    if (gateRes.status !== 200 || gateRes.body === null || typeof gateRes.body !== "object") {
+      return { ok: false, code: fail(write, json, "reconcile", "git", gateRes.body?.error ?? `engine housekeeping gate failed (${gateRes.status})`, EXIT.failed, { recovered, reaped: [] }) };
+    }
+    reaped = (gateRes.body.reaped ?? []).map(leaseId => ({ leaseId }));
+    adoption = await worktrees.adopt(repo, clock());
+  } else {
+    adoption = await worktrees.adopt(repo, clock());
+  }
   if (adoption.ok) {
     const now = clock();
     const notice = worktreeAdoptionNotice(repo, adoption.adopted, now);
@@ -17802,152 +17809,125 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
     }
   });
 
-  // Per-pass private folders from before the kept ones (remote-main.ts): a few go each pass, never one this process made.
-  try { await step("reconcile:leftovers", () => sweepRemoteMainLeftovers(context.evidenceRoot, WORKER_STARTED, LEFTOVER_SWEEP_LIMIT)); } catch { /* the next pass tries again */ }
-
-  // Landed work (landed-cleanup.ts): finish teardowns a crash cut short, then mark newly landed results complete (a
-  // ledger entry says why) and remove their clean checkouts and local build and plan branches.
+  const engine = context.gitRunner === undefined ? activeEngineClientFor(context.databaseFile) : null;
   let landed: Awaited<ReturnType<typeof reconcileLanded>> = { completed: [], steps: [] };
-  // Completion trusts only the recorded remote's main, fetched by this process into the project's own private folder
-  // (kept between passes, checked before each use).
-  const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
-  try { await ready(); landed = await step("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
-  const landedGone = landed.steps.filter(one => one.outcome === "removed");
-
-  // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
-  // notices main has fixed are put away, at most a bounded number a pass, each with its reason in the ledger.
-  await ready();
   let tidied: TidyItem[] = [];
-  try { tidied = runTidy(store, clock(), releaseFactsFor(context.databaseFile), TIDY_PASS_LIMIT, { principal: "operator", repos: [repo], includeUnplaced: false }); } catch { /* the next pass tries again */ }
-
-  // Result records (results-routing.md, slice 1): each finished family's record is evaluated again from its rows —
-  // a completion, a follow-up check, a revision, a proof, a merge or the task ending each change what it says.
-  try { reevaluateResultRecords(store, canonicalProject(repo) ?? resolve(repo), context.evidenceRoot, clock()); } catch { /* the next pass tries again */ }
-  // Earned rules (results-routing.md, slice 2): each live rule checked against its sealed terms on the records just
-  // evaluated; tasks approved under one that switched itself off are held for a new approval.
-  try { routeRulesPass(store, canonicalProject(repo) ?? resolve(repo), clock()); } catch { /* the next pass tries again */ }
-
-  go();
-  // Refresh checkout sizes in the background (single-flight, at most every 5 min); never awaited here or at launch.
-  storageSizes.want(store.listWorktrees().map(one => one.path));
-  void storageSizes.refresh();
-
-  // Checkout cleanup (Settings → Storage): finished work's clean checkouts go as the setting says (by default when
-  // the task is complete or cancelled); their branches stay. Each removal is in the ledger.
-  // Completing or cancelling a task stops anything still running from its checkout first.
-  await ready();
-  const { closedCheckouts, pruned } = await step("reconcile:cleanup", async () => {
-    const closedCheckouts = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
-    const pruned = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
-    return { closedCheckouts, pruned };
-  });
-  // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
-  await ready();
-  const slimmed = await step("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo, budgetMs: SLIM_PASS_MS }));
-
-  // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
+  let closedCheckouts: Awaited<ReturnType<typeof closeOutCheckouts>> = [];
+  let pruned: Awaited<ReturnType<typeof cleanCheckouts>> = { removed: [], kept: [], freed: 0 };
+  let slimmed: Awaited<ReturnType<typeof slimKeptCheckouts>> = { slimmed: [] };
   let retention: RetentionSweep | null = null;
-  // On the housekeeping thread the daily sweep doesn't VACUUM: that holds the write lock for seconds while the control
-  // loop writes. Free pages are reused as they are; a sweep by hand (`toolroll retention`) still reclaims the file.
-  try { retention = await step("reconcile:retention", () => dailyRetention(store, context.evidenceRoot, clock(), { reclaim: context.offLoop !== true })); } catch { retention = null; /* the next pass tries again */ }
-  const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
-
-  // The storage sweep (storage-sweep.ts): stale test temp folders, orphans Toolroll left running, finished
-  // checkouts, extra staged runtimes and dependency installs unused for a week; saved for Settings → Storage.
-  // Only the long-lived service (its watch passes `sweepOwner`) starts one, once due and while nothing is running or
-  // waiting (storage-sweep-schedule.ts). A one-shot reconcile would exit and lose the claimed sweep, so it leaves it.
-  // Launch only: report a result here only if it already completed. Later results save independently.
   let storageSwept: SweepRecord | null = null;
-  if (context.sweepOwner !== undefined) {
+
+  if (engine !== null) {
+    // Close out any processes still running in finished checkouts before Rust cleans/slims checkouts.
+    await ready();
+    closedCheckouts = await step("reconcile:close-out checkouts", () => closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo)));
+    go();
+    // Run heavy after-gate housekeeping serially in Rust (`/v1/housekeeping/after`): leftover sweep,
+    // landed teardown + scan, checkout clean + persisted-cursor slimming, daily retention (no VACUUM),
+    // idle storage sweep (single-flight thread-scoped background I/O), and ledger sealing.
     try {
-      storageSwept = step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
-    } catch { storageSwept = null; /* the next pass tries again */ }
+      const afterRes = await step("reconcile:engine after", () => engine.request<{
+        ok: boolean;
+        landedSteps?: LandedStep[];
+        landedProven?: RustProvenResult[];
+        cleaned?: Awaited<ReturnType<typeof cleanCheckouts>>;
+        slimmed?: Awaited<ReturnType<typeof slimKeptCheckouts>>;
+        retention?: RetentionSweep | null;
+        error?: string;
+      }>("POST", "/v1/housekeeping/after", {
+        repo,
+        evidenceRoot: context.evidenceRoot,
+        poolRoot: worktrees.root,
+        now: clock().toISOString(),
+        service: context.sweepOwner !== undefined,
+        skipStorageSweep: storageSweepOff(),
+        ...(context.tempRoots === undefined ? {} : { tempRoots: [...context.tempRoots] }),
+        holderPid: process.pid,
+      }, 300_000));
+      if (afterRes.status !== 200 || afterRes.body === null || typeof afterRes.body !== "object") {
+        throw new Error(afterRes.body?.error ?? `engine housekeeping after failed (${afterRes.status})`);
+      }
+      const steps = [...(afterRes.body.landedSteps ?? [])];
+      const completed: string[] = [];
+      const proven = afterRes.body.landedProven ?? [];
+      if (proven.length > 0 && !stopping()) {
+        const { found } = evaluateProvenLanded(store, proven, clock(), context.evidenceRoot);
+        const recordedIds = new Set<number>();
+        for (const one of found) {
+          const recorded = recordLandedIntent(store, one, clock(), context.evidenceRoot);
+          if (!recorded.ok) continue;
+          recordedIds.add(recorded.id);
+          if (recorded.completed) completed.push(one.taskId);
+        }
+        if (recordedIds.size > 0 && !stopping()) {
+          const remotes = new RemoteMains(store, undefined, context.evidenceRoot);
+          try {
+            steps.push(...await finishLanded(store, worktrees, gitOf(undefined), remotes, clock, { repo, limit: 40, only: recordedIds, evidenceRoot: context.evidenceRoot }));
+          } finally { await remotes.close(); }
+        }
+      }
+      landed = { completed, steps };
+      pruned = afterRes.body.cleaned ?? pruned;
+      slimmed = afterRes.body.slimmed ?? slimmed;
+      retention = afterRes.body.retention ?? null;
+    } catch (error) {
+      if (error instanceof AfterPartStopped) throw error;
+      throw error;
+    }
+
+    await ready();
+    try { tidied = runTidy(store, clock(), releaseFactsFor(context.databaseFile), TIDY_PASS_LIMIT, { principal: "operator", repos: [repo], includeUnplaced: false }); } catch { /* the next pass tries again */ }
+    try { reevaluateResultRecords(store, canonicalProject(repo) ?? resolve(repo), context.evidenceRoot, clock()); } catch { /* the next pass tries again */ }
+    try { routeRulesPass(store, canonicalProject(repo) ?? resolve(repo), clock()); } catch { /* the next pass tries again */ }
+    go();
+    storageSizes.want(store.listWorktrees().map(one => one.path));
+    void storageSizes.refresh();
+  } else {
+    // Per-pass private folders from before the kept ones (remote-main.ts): a few go each pass, never one this process made.
+    try { await step("reconcile:leftovers", () => sweepRemoteMainLeftovers(context.evidenceRoot, WORKER_STARTED, LEFTOVER_SWEEP_LIMIT)); } catch { /* the next pass tries again */ }
+
+    // Landed work (landed-cleanup.ts): finish teardowns a crash cut short, then mark newly landed results complete
+    // and remove their clean checkouts and local build and plan branches.
+    const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
+    try { await ready(); landed = await step("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
+
+    // Tidy (task-tidy.md) + result records + earned rules.
+    await ready();
+    try { tidied = runTidy(store, clock(), releaseFactsFor(context.databaseFile), TIDY_PASS_LIMIT, { principal: "operator", repos: [repo], includeUnplaced: false }); } catch { /* the next pass tries again */ }
+    try { reevaluateResultRecords(store, canonicalProject(repo) ?? resolve(repo), context.evidenceRoot, clock()); } catch { /* the next pass tries again */ }
+    try { routeRulesPass(store, canonicalProject(repo) ?? resolve(repo), clock()); } catch { /* the next pass tries again */ }
+
+    go();
+    storageSizes.want(store.listWorktrees().map(one => one.path));
+    void storageSizes.refresh();
+
+    await ready();
+    const cleaned = await step("reconcile:cleanup", async () => {
+      const closed = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
+      const done = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
+      return { closed, done };
+    });
+    closedCheckouts = cleaned.closed;
+    pruned = cleaned.done;
+
+    await ready();
+    slimmed = await step("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo, budgetMs: SLIM_PASS_MS }));
+
+    try { retention = await step("reconcile:retention", () => dailyRetention(store, context.evidenceRoot, clock(), { reclaim: context.offLoop !== true })); } catch { retention = null; }
+
+    if (context.sweepOwner !== undefined) {
+      try {
+        storageSwept = step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
+      } catch { storageSwept = null; }
+    }
   }
+
+  const landedGone = landed.steps.filter(one => one.outcome === "removed");
+  const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
   const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);
 
-
   return { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained, storageSwept, swept };
-}
-
-/**
- * The housekeeping thread's side (housekeeper.ts, housekeeper-thread.ts): each project's reconcile pass, run exactly as
- * the watch ran it on its loop (the gate, then the rest), on this thread's own connection. The gate's verdict is
- * answered as soon as it is known; the rest of the pass follows. A loop that is stopping ends its pass at the next step
- * (AfterPartStopped), and a loop's storage sweep belongs to that loop (its own owner, stopped with its maintenance).
- */
-export function hostHousekeeping(port: import("node:worker_threads").MessagePort, setup: HousekeeperStart): void {
-  const opened = openStoreNoMigrate(setup.databaseFile);
-  if (!opened.ok) throw new Error(opened.message);
-  const store = opened.store;
-  if (setup.engineActive === true) disableNodeAutoCheckpoint(store.handle);
-  const stoppingPasses = new Set<string>();
-  // One storage-sweep owner per watch loop, as each runWatchLoop had its own `sweepOwner`.
-  const owners = new Map<string, object>();
-  const post = (message: FromHousekeeper): void => port.postMessage(message);
-  // The control loop's builds' children (exec.ts ownedProcessCount), read from its shared counts at each decision: a run
-  // still tracked there is never closed out or proved stopped from here.
-  mirrorOwnedProcesses(readOwnedCounts(setup.owned));
-  // Landed branches are deleted by the control loop (the thread that takes claims): handed over and waited for.
-  const deletions = new Map<string, (result: BranchDeletionResult) => void>();
-  setBranchDeleter(item => new Promise<BranchDeletionResult>(done => {
-    const id = randomUUID();
-    deletions.set(id, done);
-    post({ type: "delete-branch", id, item });
-  }));
-  port.on("message", (message: ToHousekeeper) => {
-    if (message.type === "ping") { post({ type: "pong", id: message.id }); return; }
-    if (message.type === "branch-deleted") { deletions.get(message.id)?.(message.result); deletions.delete(message.id); return; }
-    if (message.type === "stopping") { stoppingPasses.add(message.id); return; }
-    if (message.type === "stop-sweep") { const owner = owners.get(message.loop); if (owner !== undefined) storageSweepSupervisor(setup.databaseFile).stop(owner); return; }
-    if (message.type === "tick") {
-      // The housekeeping tick, as a cron `toolroll tick --housekeeping-only` in another process would run it: it starts
-      // no build (max 0) and admits nothing from here.
-      const { id } = message;
-      const lines: string[] = [];
-      const tickContext: Context = { store, write: line => lines.push(line), json: true, now: new Date(), clock: () => new Date(), evidenceRoot: setup.evidenceRoot,
-        databaseFile: setup.databaseFile, telegramTokenFile: setup.telegramTokenFile, offLoop: true, shouldStop: () => stoppingPasses.has(id), shouldPauseAdmission: () => true };
-      // Nothing that claims or starts an agent runs here (the ACP checks stay on the control loop, whose registry its hard
-      // stop and exit proof stop and count), whatever the message asked.
-      const tickFlags = new Map(message.flags);
-      tickFlags.set("no-acp-checks", "1");
-      tickFlags.delete("acp-checks-only");
-      void tickCommand(tickFlags, tickContext)
-        .then(code => {
-          // v103: seal whatever the ledger gained on this housekeeping thread instead of the worker's control loop.
-          try { briefly(store, () => store.sealLedger()); } catch { /* next pass retries */ }
-          post({ type: "tick", id, code, lines });
-        }, error => post({ type: "tick", id, code: EXIT.failed, lines: [...lines, JSON.stringify({ ok: false, error: describe(error) })] }))
-        .finally(() => stoppingPasses.delete(id));
-      return;
-    }
-    void (async () => {
-      const { id } = message;
-      const lines: string[] = [];
-      let owner = owners.get(message.loop);
-      if (owner === undefined) { owner = {}; owners.set(message.loop, owner); }
-      const now = new Date();
-      const passContext: Context = { store, write: line => lines.push(line), json: message.json, now, clock: () => new Date(), evidenceRoot: setup.evidenceRoot,
-        databaseFile: setup.databaseFile, telegramTokenFile: setup.telegramTokenFile, offLoop: true, ...(setup.service ? { sweepOwner: owner } : {}) };
-      const stopping = (): boolean => stoppingPasses.has(id);
-      let gated: Awaited<ReturnType<typeof reconcileGatePart>>;
-      try {
-        await awaitWriter(store);
-        gated = await reconcileGatePart(new Map(message.flags), passContext, awaitWriter);
-      } catch (error) {
-        stoppingPasses.delete(id);
-        post({ type: "gate", id, ok: false, lines, error: describe(error), busy: isDatabaseBusy(error) });
-        return;
-      }
-      if (!gated.ok) { stoppingPasses.delete(id); post({ type: "gate", id, ok: false, lines, error: null, busy: false }); return; }
-      post({ type: "gate", id, ok: true, lines });
-      try {
-        await reconcileAfterPart(gated.gate, passContext, undefined, stopping, awaitWriter);
-        post({ type: "after", id, ok: true });
-      } catch (error) {
-        post({ type: "after", id, ok: false, stopped: error instanceof AfterPartStopped, busy: isDatabaseBusy(error), error: describe(error) });
-      } finally { stoppingPasses.delete(id); }
-    })();
-  });
 }
 
 /**
@@ -17967,21 +17947,22 @@ async function reviewBeatPass(store: Store, args: { runner: string; token: strin
 }
 
 /**
- * Dedicated off-loop Dispatch, Landed-Branch Deletion, Review Beat & ACP Check worker thread
+ * Dedicated off-loop Dispatch, Review Beat, Reconcile & ACP Check worker thread
  * (`src/dispatch-worker.ts`, `src/dispatch-worker-thread.ts`).
  *
- * Runs single-task dispatch (`tickCommand --task-ref`), `deleteBranchHere`, `reviewBeat`, and
- * `acp-checks` on the EXACT SAME V8 thread so `acquireIfReady` and `deleteBranchHere` share
- * synchronous in-thread `landing-holds.ts` mutual exclusion + `withCheckoutLock` + Rust's
- * `/v1/landing-holds/{acquire,release}`, while keeping the worker control loop completely free.
+ * Runs single-task dispatch (`tickCommand --task-ref`), `acp-checks` on the `dispatch` lane, and
+ * `reviewBeat`, `reconcile-pass`, and `housekeeping-tick` on the `review` lane (delegating heavy
+ * housekeeping/backups/cleanup/retention/sweeps to Rust over the bridged `PortEngineChannel`),
+ * keeping the worker control loop completely free.
  */
 export function hostDispatchWorker(port: import("node:worker_threads").MessagePort, setup: DispatchWorkerStart): void {
   attachSharedOwnedCounts(setup.owned);
   attachSharedLiveProviders(setup.liveProviders);
+  let bridgedEngine: PortEngineChannel | null = null;
   if (setup.enginePort !== undefined) {
-    const channel = new PortEngineChannel(setup.enginePort);
-    setActiveEngineClient(channel);
-    setActiveGitEngineClient(channel);
+    bridgedEngine = new PortEngineChannel(setup.enginePort);
+    setActiveEngineClient(bridgedEngine, setup.databaseFile);
+    setActiveGitEngineClient(bridgedEngine);
   }
   const opened = openStoreNoMigrate(setup.databaseFile);
   if (!opened.ok) throw new Error(opened.message);
@@ -17993,6 +17974,7 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
   const stoppingIds = new Set<string>();
   const stoppingReviewRepos = new Set<string>();
   const activeReviewBeats = new Set<Promise<void>>();
+  const sweepOwner = {};
   let stopAllFlag = false;
   const isGloballyStopped = (): boolean => stopAllFlag || Atomics.load(admissionView, 0) !== 0;
   const post = (message: FromDispatchWorker): void => port.postMessage(message);
@@ -18030,12 +18012,80 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
       })();
       return;
     }
-    if (message.type === "delete-branch") {
-      void deleteBranchHere(store, gitOf(undefined), message.item, () => new Date())
-        .then(
-          result => post({ type: "branch-deleted", id: message.id, result }),
-          () => post({ type: "branch-deleted", id: message.id, result: { outcome: "waits", why: "the deletion failed" } }),
-        );
+    if (message.type === "reconcile-pass") {
+      const { id } = message;
+      void (async () => {
+        const lines: string[] = [];
+        const now = new Date();
+        const passContext: Context = {
+          store,
+          write: line => lines.push(line),
+          json: message.json,
+          now,
+          clock: () => new Date(),
+          evidenceRoot: setup.evidenceRoot,
+          databaseFile: setup.databaseFile,
+          telegramTokenFile: setup.telegramTokenFile,
+          offLoop: true,
+          ...(message.service ? { sweepOwner } : {}),
+          ...(message.tempRoots === undefined ? {} : { tempRoots: message.tempRoots }),
+        };
+        const stopping = (): boolean => isGloballyStopped() || stoppingIds.has(id);
+        let gated: Awaited<ReturnType<typeof reconcileGatePart>>;
+        try {
+          await awaitWriter(store);
+          gated = await reconcileGatePart(new Map(message.flags), passContext, awaitWriter);
+        } catch (error) {
+          stoppingIds.delete(id);
+          post({ type: "reconcile-gate", id, ok: false, lines, error: describe(error), busy: isDatabaseBusy(error) });
+          return;
+        }
+        if (!gated.ok) {
+          stoppingIds.delete(id);
+          post({ type: "reconcile-gate", id, ok: false, lines, error: null, busy: false });
+          return;
+        }
+        post({ type: "reconcile-gate", id, ok: true, lines });
+        try {
+          await reconcileAfterPart(gated.gate, passContext, undefined, stopping, awaitWriter);
+          post({ type: "reconcile-after", id, ok: true });
+        } catch (error) {
+          post({ type: "reconcile-after", id, ok: false, stopped: error instanceof AfterPartStopped, busy: isDatabaseBusy(error), error: describe(error) });
+        } finally {
+          stoppingIds.delete(id);
+        }
+      })();
+      return;
+    }
+    if (message.type === "housekeeping-tick") {
+      const { id } = message;
+      const lines: string[] = [];
+      const tickContext: Context = {
+        store,
+        write: line => lines.push(line),
+        json: true,
+        now: new Date(),
+        clock: () => new Date(),
+        evidenceRoot: setup.evidenceRoot,
+        databaseFile: setup.databaseFile,
+        telegramTokenFile: setup.telegramTokenFile,
+        offLoop: true,
+        shouldStop: () => isGloballyStopped() || stoppingIds.has(id),
+        shouldPauseAdmission: () => true,
+      };
+      const tickFlags = new Map(message.flags);
+      tickFlags.set("no-acp-checks", "1");
+      tickFlags.delete("acp-checks-only");
+      void tickCommand(tickFlags, tickContext)
+        .then(async code => {
+          if (bridgedEngine !== null) {
+            try { await bridgedEngine.request("POST", "/v1/housekeeping/ledger/seal", {}, 10_000); } catch { /* next pass retries */ }
+          } else {
+            try { briefly(store, () => store.sealLedger()); } catch { /* next pass retries */ }
+          }
+          post({ type: "housekeeping-tick-done", id, code, lines });
+        }, error => post({ type: "housekeeping-tick-done", id, code: EXIT.failed, lines: [...lines, JSON.stringify({ ok: false, error: describe(error) })] }))
+        .finally(() => stoppingIds.delete(id));
       return;
     }
     if (message.type === "review-beat") {
@@ -18164,16 +18214,17 @@ type EngineDispatch = {
  * below the floor — engine-sqlite-floor.ts). Null only for an in-memory database (tests), which no engine can open:
  * such a watch reconciles and reviews but builds nothing.
  */
-async function startEngineDispatch(context: Context, args: { runner: string; repos: readonly string[]; runFor: number | null; progress: (line: string) => void }): Promise<EngineDispatch | null> {
+async function startEngineDispatch(context: Context, args: { runner: string; repos: readonly string[]; runFor: number | null; enableLiveBackup?: boolean; progress: (line: string) => void }): Promise<EngineDispatch | null> {
   if (context.databaseFile === ":memory:") return null;
   const engine = await OwnEngine.start({
     dbPath: context.databaseFile,
     stateDir: dirname(context.databaseFile),
     runner: args.runner,
     repos: [...args.repos],
+    enableLiveBackup: args.enableLiveBackup === true,
     onLog: line => args.progress(`engine: ${line}`),
   });
-  setActiveEngineClient(engine);
+  setActiveEngineClient(engine, context.databaseFile);
   setActiveGitEngineClient(engine);
   disableNodeAutoCheckpoint(context.store.handle);
   const worker = dispatchOffLoop(context, args.runFor)
@@ -18194,11 +18245,4 @@ async function startEngineDispatch(context: Context, args: { runner: string; rep
       await engine.stop();
     },
   };
-}
-
-/** Whether a watch runs its reconcile passes on the housekeeping thread: a database file (not memory) and none of the
- * in-memory seams tests inject (a thread can't receive a function), and not a bounded test watch. */
-function housekeepingOffLoop(context: Context, runFor: number | null): boolean {
-  return runFor === null && context.databaseFile !== ":memory:" && context.gitRunner === undefined && context.agentRunner === undefined
-    && context.dispatchAdapter === undefined && context.publishExec === undefined && context.upOneProcess !== true;
 }

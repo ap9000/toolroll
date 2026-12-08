@@ -19,8 +19,7 @@ import { loopSlicer, writerFree, WRITER_WAIT_MS } from "../../src/loop-yield.js"
 import { assignmentOf } from "../../src/assignment.js";
 import { ReadExecutor } from "../../src/read-executor.js";
 import { diagnoseTaskDispatch } from "../../src/dispatch.js";
-import { checkoutPlan } from "../../src/checkout-cleanup.js";
-import { checkoutPlanOffLoop } from "../../src/checkout-plan-off-loop.js";
+import { checkoutPlan, checkoutPlanForDatabase } from "../../src/checkout-cleanup.js";
 import { WorktreePool } from "../../src/worktree.js";
 import { enterSweepBackground, foregroundWrites, SWEEP_NICE } from "../../src/storage-sweep-process.js";
 import { pruneCheckResults } from "../../src/check-facts.js";
@@ -94,7 +93,7 @@ async function consoleRole(): Promise<void> {
     planning = true;
     const started = performance.now();
     try {
-      if (env.LAB_CONSOLE === "fixed") await checkoutPlanOffLoop(dbFile, env.LAB_FIXTURE_POOL, new Date(), { manual: true });
+      if (env.LAB_CONSOLE === "fixed") await checkoutPlanForDatabase(dbFile, env.LAB_FIXTURE_POOL, new Date(), { manual: true });
       else await checkoutPlan(store, new WorktreePool(store, { root: env.LAB_FIXTURE_POOL }), new Date(), { manual: true });
       say({ plan: performance.now() - started });
     }

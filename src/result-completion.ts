@@ -82,38 +82,6 @@ export function pullRequestMerge(store: Store, runId: number): PullRequestMerge 
   return row === undefined ? null : mergeOf(row);
 }
 
-/** A task's current result (its newest finished build or scout run, the one completion is recorded against), and when
- * that exact head's pull request merged (null: not merged, merged at another head, or work came after it). */
-export type CurrentResult = { run: number; head: string | null; finishedAt: string; mergedAt: string | null };
-
-/**
- * Every task's current result, by task_ref id, read in one pass. A merge belongs to the run and head it merged: it
- * counts only while that run is still the newest work on its task. A later build or scout run is a new current result,
- * whose own pull request has to merge; a repair run that finished after it with another (or an unknown) head makes it
- * wait for review again, and one at the merged head changes nothing. (A repair of the build itself runs while that
- * build is open, so it finishes before it and is part of its result.)
- */
-export function currentResults(store: Store): Map<number, CurrentResult> {
-  const out = new Map<number, CurrentResult>();
-  const rows = store.handle.prepare(`SELECT res.task_ref AS ref, res.id AS id, res.head_revision AS head, res.finished_at AS finished_at
-    FROM run res WHERE res.id IN (SELECT MAX(x.id) FROM run x WHERE x.finished_at IS NOT NULL AND x.role IN ('builder','scout') GROUP BY x.task_ref)`).all();
-  const merges = new Map(store.handle.prepare(`${PULL_REQUEST_MERGE} WHERE p.run IN (SELECT MAX(x.id) FROM run x WHERE x.finished_at IS NOT NULL AND x.role IN ('builder','scout') GROUP BY x.task_ref)`)
-    .all().map(row => [Number(row["run"]), mergeOf(row)]));
-  // Finished repair runs, by task: work that may have come after its result.
-  const repairs = new Map<number, { finishedAt: string; head: string | null }[]>();
-  for (const row of store.handle.prepare("SELECT task_ref AS ref, finished_at, head_revision AS head FROM run WHERE role = 'repair' AND finished_at IS NOT NULL").all()) {
-    const ref = Number(row["ref"]);
-    repairs.set(ref, [...repairs.get(ref) ?? [], { finishedAt: String(row["finished_at"]), head: row["head"] === null ? null : String(row["head"]) }]);
-  }
-  for (const row of rows) {
-    const ref = Number(row["ref"]), run = Number(row["id"]), head = row["head"] === null ? null : String(row["head"]), finishedAt = String(row["finished_at"]);
-    const merge = merges.get(run);
-    const workedOn = (repairs.get(ref) ?? []).some(one => one.finishedAt > finishedAt && one.head !== head);
-    out.set(ref, { run, head, finishedAt, mergedAt: merge !== undefined && head !== null && merge.headSha === head && !workedOn ? merge.mergedAt : null });
-  }
-  return out;
-}
-
 /** The files a build changed, renames on both sides; null when the inventory can't be read whole. */
 export function changedFilesOf(store: Store, runId: number, root: string): string[] | null {
   const stat = store.artifactsFor(runId).find(one => one.kind === "diff-stat");

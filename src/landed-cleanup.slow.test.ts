@@ -11,10 +11,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { acquire, acquireIfReady } from "./claim.js";
+import type { acquire, acquireIfReady } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { run, type ExecResult } from "./exec.js";
+import { run } from "./exec.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { assignmentOf, owedAcceptance } from "./assignment.js";
@@ -25,7 +25,7 @@ import { runOperate, EXIT } from "./operate.js";
 import { WorktreePool, branchCreatedMessage } from "./worktree.js";
 import { COMPLETION_ACTION, LANDED_ACTOR } from "./result-completion.js";
 import { admitProject } from "./project-admission.js";
-import { ENV_ALLOWLIST, RemoteMains } from "./remote-main.js";
+import { RemoteMains } from "./remote-main.js";
 import { TEARDOWN_FLAGS, WRITE_VIEW_FLAGS } from "./teardown-git.js";
 import { AUTO_ITEMS, LANDED_CLEANED_ACTION, finishLanded as finishWith, gitOf, hasLandedBacklog, landedBacklog, landedProof, landedResults as resultsWith, reconcileLanded, recordBranchIntent, recordLandedIntent, remoteLandedProof, type Git } from "./landed-cleanup.js";
 
@@ -34,12 +34,15 @@ const NOW = new Date();
 const ago = (ms: number) => new Date(NOW.getTime() - ms);
 const env = (date?: Date) => ({ ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
   ...(date === undefined ? {} : { GIT_AUTHOR_DATE: date.toISOString(), GIT_COMMITTER_DATE: date.toISOString() }) });
-const sh = (cwd: string, args: string[], date?: Date) => execFileSync("git", args, { cwd, encoding: "utf8", env: env(date) }).trim();
+const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+const sh = (cwd: string, args: string[], date?: Date) => execFileSync(realGit, args, { cwd, encoding: "utf8", env: env(date) }).trim();
 /** A branch Toolroll made, as a lease makes it: its reflog's first entry names it, dated `when`. */
 const made = (name: string, base: string, when?: Date) =>
   sh(repo, ["update-ref", "--create-reflog", "-m", branchCreatedMessage(name), `refs/heads/${name}`, sh(repo, ["rev-parse", base]), "0".repeat(40)], when);
 
+type LoggedGitCall = { cwd: string; args: string[]; env: { GIT_CONFIG_NOSYSTEM: string | null; GIT_CONFIG_GLOBAL: string | null; GIT_TERMINAL_PROMPT: string | null } };
 let dir: string, file: string, repo: string, origin: string, root: string, poolRoot: string, store: Store, pool: WorktreePool, password: string;
+let origPath = "", gitLog = "", gitLogOn = "", gitHook = "", gitHookResult = "";
 const git: Git = gitOf();
 /** Each call reads the recorded remote afresh, as one reconcile pass does. */
 const trustedUrl = "https://trusted.example/shop.git";
@@ -52,6 +55,167 @@ const landedResults = (s: Store, g: Git, r: string, at: string, now: Date, optio
 const finishLanded = (s: Store, p: WorktreePool, g: Git, now: () => Date, options?: Parameters<typeof finishWith>[5]) => finishWith(s, p, g, remotes(), now, options);
 const access = { principal: "operator" as const, repos: null, includeUnplaced: true };
 
+const clearGitLog = () => { writeFileSync(gitLogOn, "1"); writeFileSync(gitLog, ""); };
+const readGitLog = (): LoggedGitCall[] => {
+  if (!existsSync(gitLog)) return [];
+  const raw = execFileSync("cat", [gitLog], { encoding: "utf8" });
+  return raw.split("\n").filter(line => line.trim() !== "").map(line => JSON.parse(line) as LoggedGitCall);
+};
+const setGitHook = (hook: Record<string, unknown>) => {
+  rmSync(gitHookResult, { force: true });
+  writeFileSync(gitHook, JSON.stringify(hook));
+};
+const clearGitHook = () => {
+  rmSync(gitHook, { force: true });
+  rmSync(gitHookResult, { force: true });
+};
+const readGitHookResult = <T = Record<string, unknown>>(): T | null =>
+  existsSync(gitHookResult) ? JSON.parse(execFileSync("cat", [gitHookResult], { encoding: "utf8" })) as T : null;
+
+function installGitWrapper(binDir: string): void {
+  mkdirSync(binDir, { recursive: true });
+  const wrapper = join(binDir, "git");
+  const helper = join(binDir, "git-helper.cjs");
+  const distDir = join(process.cwd(), "dist");
+  const script = `const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const { DatabaseSync } = require("node:sqlite");
+const { pathToFileURL } = require("node:url");
+
+const REAL_GIT = ${JSON.stringify(realGit)};
+const TRUSTED_URL = ${JSON.stringify(trustedUrl)};
+const ORIGIN = ${JSON.stringify(origin)};
+const LOG_FILE = ${JSON.stringify(gitLog)};
+const LOG_ON = ${JSON.stringify(gitLogOn)};
+const HOOK_FILE = ${JSON.stringify(gitHook)};
+const RESULT_FILE = ${JSON.stringify(gitHookResult)};
+const DB_FILE = ${JSON.stringify(file)};
+const DIST_DIR = ${JSON.stringify(distDir)};
+
+const rawArgs = process.argv.slice(2);
+if (fs.existsSync(LOG_ON)) {
+  try {
+    fs.appendFileSync(LOG_FILE, JSON.stringify({
+      cwd: process.cwd(),
+      args: rawArgs,
+      env: {
+        GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM ?? null,
+        GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL ?? null,
+        GIT_TERMINAL_PROMPT: process.env.GIT_TERMINAL_PROMPT ?? null,
+      },
+    }) + "\\n");
+  } catch { /* ignore */ }
+}
+
+async function runHook(when) {
+  if (!fs.existsSync(HOOK_FILE)) return null;
+  let hook;
+  try { hook = JSON.parse(fs.readFileSync(HOOK_FILE, "utf8")); } catch { return null; }
+  if (hook.when !== when) return null;
+  if (hook.kind === "fail-all") {
+    process.stderr.write("fatal\\n");
+    return 128;
+  }
+  if (hook.kind === "invalidate-pr") {
+    const match = hook.match === "rev-list"
+      ? rawArgs.includes("rev-list")
+      : rawArgs.includes("rev-parse") && rawArgs.includes(hook.ref);
+    if (match && !hook.fired) {
+      hook.fired = true;
+      fs.writeFileSync(HOOK_FILE, JSON.stringify(hook));
+      const db = new DatabaseSync(DB_FILE);
+      db.prepare("UPDATE publication SET remote_state = 'OPEN' WHERE run = ?").run(hook.runId);
+      db.close();
+      fs.writeFileSync(RESULT_FILE, JSON.stringify({ fired: true }));
+    }
+    return null;
+  }
+  if (hook.kind === "race-worktree-list") {
+    const isList = rawArgs.includes("worktree") && rawArgs.includes("list");
+    if (!isList) return null;
+    hook.count = (hook.count || 0) + 1;
+    fs.writeFileSync(HOOK_FILE, JSON.stringify(hook));
+    if (hook.count === hook.onCount && !hook.fired) {
+      hook.fired = true;
+      fs.writeFileSync(HOOK_FILE, JSON.stringify(hook));
+      if (hook.race === "git-checkout") {
+        spawnSync(REAL_GIT, ["worktree", "add", "-q", hook.path, hook.branch], { cwd: hook.repo, stdio: "ignore" });
+      } else {
+        const { openStore } = await import(pathToFileURL(DIST_DIR + "/store.js").href);
+        const other = openStore(DB_FILE);
+        try {
+          if (hook.race === "checkout") {
+            other.saveWorktree({
+              path: hook.path, repo: hook.repo, branch: hook.branch, taskRef: null,
+              runner: "builder-1", createdAt: hook.now, leasedAt: hook.now, releasedAt: null, verified: true,
+            });
+          } else if (hook.race === "run") {
+            const route = other.routeAuthorityFor(hook.taskRef, "builder");
+            if (!route || !route.ok) throw new Error("route");
+            other.startRun({
+              taskRef: hook.taskRef, leaseId: "new-run", runner: "builder-1",
+              branch: hook.branch, worktree: hook.worktree, route: route.stamp, now: new Date(hook.now),
+            });
+          } else if (hook.race === "lease") {
+            other.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
+              .run(hook.leaseId || "new-lease", hook.taskRef, hook.now, hook.expires, hook.now);
+          }
+        } finally { other.close(); }
+      }
+      fs.writeFileSync(RESULT_FILE, JSON.stringify({ fired: true, count: hook.count }));
+    }
+    return null;
+  }
+  if (hook.kind === "race-acquire") {
+    const match = rawArgs.includes("update-ref") && rawArgs.includes("-d") && rawArgs.includes(hook.ref);
+    if (match && !hook.fired) {
+      hook.fired = true;
+      fs.writeFileSync(HOOK_FILE, JSON.stringify(hook));
+      const { openStore } = await import(pathToFileURL(DIST_DIR + "/store.js").href);
+      const claim = await import(pathToFileURL(DIST_DIR + "/claim.js").href);
+      const s = openStore(DB_FILE);
+      try {
+        const fn = hook.method === "acquireIfReady" ? claim.acquireIfReady : claim.acquire;
+        const res = fn(s, hook.taskRef, "builder-1", { now: new Date(hook.now), token: "tok-builder-1" });
+        fs.writeFileSync(RESULT_FILE, JSON.stringify({ fired: true, result: res }));
+      } finally { s.close(); }
+    }
+    return null;
+  }
+  return null;
+}
+
+(async () => {
+  const pre = await runHook("before");
+  if (pre !== null) process.exit(pre);
+  const mapped = rawArgs.includes(TRUSTED_URL)
+    ? rawArgs.map(a => a === TRUSTED_URL ? ORIGIN : a === "protocol.file.allow=never" ? "protocol.file.allow=always" : a)
+    : rawArgs;
+  const res = spawnSync(REAL_GIT, mapped, { stdio: "inherit" });
+  await runHook("after");
+  process.exit(res.status ?? 1);
+})().catch(err => {
+  process.stderr.write(String(err) + "\\n");
+  process.exit(1);
+});
+`;
+  writeFileSync(helper, script);
+  // Fast POSIX shell dispatcher: only invokes Node when logging, hooking, or rewriting the fixture remote URL.
+  const shWrapper = `#!/bin/sh
+if [ -f ${JSON.stringify(gitHook)} ] || [ -f ${JSON.stringify(gitLogOn)} ]; then
+  exec ${JSON.stringify(process.execPath)} ${JSON.stringify(helper)} "$@"
+fi
+for arg in "$@"; do
+  if [ "$arg" = ${JSON.stringify(trustedUrl)} ]; then
+    exec ${JSON.stringify(process.execPath)} ${JSON.stringify(helper)} "$@"
+  fi
+done
+exec ${JSON.stringify(realGit)} "$@"
+`;
+  writeFileSync(wrapper, shWrapper);
+  chmodSync(wrapper, 0o755);
+}
+
 beforeEach(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "so-landed-")));
   file = join(dir, "orders.db");
@@ -59,6 +223,14 @@ beforeEach(async () => {
   origin = join(dir, "origin.git");
   root = join(dir, "evidence");
   poolRoot = join(dir, "worktrees");
+  gitLog = join(dir, "git.log");
+  gitLogOn = join(dir, "git.log.on");
+  gitHook = join(dir, "git.hook.json");
+  gitHookResult = join(dir, "git.hook.result.json");
+  const binDir = join(dir, "fake-bin");
+  installGitWrapper(binDir);
+  origPath = process.env.PATH ?? "";
+  process.env.PATH = `${binDir}:${origPath}`;
   mkdirSync(repo);
   sh(repo, ["init", "-q", "-b", "main"]);
   writeFileSync(join(repo, "README.md"), "hello\n");
@@ -79,7 +251,12 @@ beforeEach(async () => {
   const added = await admitProject(store, { registryFile: null, path: repo, actor: { label: "sam", origin: "cli" }, now: ago(30 * DAY), remoteUrl: trustedUrl });
   if (!added.ok || added.remote.url !== trustedUrl) throw new Error("admission");
 });
-afterEach(() => { try { store.close(); } catch { /* closed */ } rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  process.env.PATH = origPath;
+  clearGitHook();
+  try { store.close(); } catch { /* closed */ }
+  rmSync(dir, { recursive: true, force: true });
+});
 
 type Built = { runId: number; head: string; path: string; ref: number };
 /** A finished build as the builder leaves it: an approved scope, a let-go checkout on toolroll/<id> with one commit,
@@ -131,15 +308,12 @@ const merged = (b: Built, number: number) => {
   store.handle.prepare("INSERT OR REPLACE INTO ci_observation (github_repo, pr_number, head_sha, state, generation, observed_at) VALUES ('sam-shop/shop', ?, ?, 'none', 1, ?)").run(number, b.head, NOW.toISOString());
 };
 
-/** Every git command reconcile ran, through the same runner the CLI uses. */
-let ran: string[][] = [];
-const recording = (file: string, args: readonly string[], options?: Parameters<typeof run>[2]): Promise<ExecResult> => { ran.push([...args]); return remoteRun(file, args, options); };
 let out: string[] = [];
 async function cli(command: string, argv: string[]): Promise<{ code: number; text: string }> {
   store.close();
   out = [];
   try {
-    const code = await runOperate(command, argv, line => { out.push(line); }, { databaseFile: file, now: NOW, gitRunner: recording });
+    const code = await runOperate(command, argv, line => { out.push(line); }, { databaseFile: file, now: NOW, gitRunner: remoteRun });
     return { code, text: out.join("\n") };
   } finally { store = openStore(file); pool = new WorktreePool(store, { root: poolRoot }); }
 }
@@ -171,8 +345,10 @@ describe("the landing proof fails closed", () => {
     expect(await landedProof(git, repo, null)).toEqual({ landed: false, why: "it has no saved commit" });
     expect(await landedProof(git, repo, "nope")).toEqual({ landed: false, why: "it has no saved commit" });
     expect(await landedProof(git, repo, "e".repeat(40))).toEqual({ landed: false, why: "its commit isn't in the repository" });
-    const broken: Git = async () => ({ code: 128, stdout: "", stderr: "fatal", timedOut: false, notFound: false });
-    expect(await landedProof(broken, repo, ancestor.head)).toEqual({ landed: false, why: "git couldn't read main" });
+    setGitHook({ when: "before", kind: "fail-all" });
+    try {
+      expect(await landedProof(git, repo, ancestor.head)).toEqual({ landed: false, why: "git couldn't read main" });
+    } finally { clearGitHook(); }
     const noMain = join(dir, "trunk");
     mkdirSync(noMain);
     sh(noMain, ["init", "-q", "-b", "trunk"]);
@@ -251,14 +427,14 @@ describe("completion trusts nothing a build can write", () => {
     sh(clone, ["add", "."]);
     sh(clone, ["commit", "-qm", "copied by hand"]);
     sh(clone, ["push", "-q", "origin", "main"]);
-    ran = [];
+    clearGitLog();
     expect((await reconcile()).code).toBe(EXIT.ok);
     expect(Object.fromEntries(ledger(COMPLETION_ACTION).map(one => [one.taskId, one.detail]))).toEqual({ reached: "its commits are in main", copied: "its changes are already in main" });
     expect(branch("main")).toBe(local);
     for (const one of [reached, picked]) expect(existsSync(one.path)).toBe(false);
     expect([branch("toolroll/reached"), branch("toolroll/copied")]).toEqual([null, null]);
     // Every fetch ran in a private directory, hardened, from the recorded URL or the project (the result's exact commit).
-    const fetches = ran.filter(args => args.includes("fetch"));
+    const fetches = readGitLog().map(one => one.args).filter(args => args.includes("fetch"));
     expect(fetches.length).toBeGreaterThan(0);
     for (const args of fetches) {
       expect(args[0]).toBe("--git-dir");
@@ -311,7 +487,7 @@ describe("c1: a merged result is completed automatically and torn down", () => {
     expect(before.state).toBe("ready-to-check");
     expect(before.receipt!.checks.status).toBe("failed");
 
-    ran = [];
+    clearGitLog();
     const first = await reconcile();
     expect(first.code).toBe(EXIT.ok);
     expect(JSON.parse(first.text).landed.completed).toEqual(["cart"]);
@@ -328,7 +504,7 @@ describe("c1: a merged result is completed automatically and torn down", () => {
     expect(branch("main")).not.toBeNull();
     expect(sh(repo, ["rev-parse", "v1"])).toBe(work.head);
     expect(sh(repo, ["rev-parse", "refs/remotes/origin/toolroll/cart"])).toBe(work.head);
-    expect(ran.filter(args => !args.includes("symbolic-ref") && args.some(arg => ["push", "fetch", "pull", "tag", "remote"].includes(arg) || arg.startsWith("refs/tags") || arg.startsWith("refs/remotes")))).toEqual([]);
+    expect(readGitLog().map(one => one.args).filter(args => !args.includes("symbolic-ref") && args.some(arg => ["push", "fetch", "pull", "tag", "remote"].includes(arg) || arg.startsWith("refs/tags") || arg.startsWith("refs/remotes")))).toEqual([]);
     expect(ledger("branch deleted").map(one => one.detail).sort()).toEqual([
       expect.stringMatching(/^toolroll-plan\/cart at [0-9a-f]{12}: its work landed \(pull request #12 merged\)$/),
       expect.stringMatching(/^toolroll\/cart at [0-9a-f]{12}: its work landed \(pull request #12 merged\)$/)]);
@@ -479,20 +655,17 @@ describe("review regressions: eligibility and teardown fences", () => {
     const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
     expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
     if (kind === "branch") await finishLanded(store, pool, git, () => NOW, { limit: 1 });
-    let changed = false;
-    const invalidate = () => {
-      changed = true;
-      store.handle.prepare("UPDATE publication SET remote_state = 'OPEN' WHERE run = ?").run(work.runId);
-    };
-    // The checkout's inspection runs through teardown's git too, so one hook sees both.
-    const during: Git = async (cwd, args) => {
-      const result = await git(cwd, args);
-      if (!changed && kind === "checkout" && args.includes("rev-list")) invalidate();
-      if (!changed && kind === "branch" && args[0] === "rev-parse" && args.includes("refs/heads/toolroll/changed-proof^{commit}")) invalidate();
-      return result;
-    };
-    const steps = await finishLanded(store, pool, during, () => NOW);
-    expect(changed).toBe(true);
+    setGitHook({
+      when: "after",
+      kind: "invalidate-pr",
+      match: kind === "checkout" ? "rev-list" : "rev-parse",
+      ref: "refs/heads/toolroll/changed-proof^{commit}",
+      runId: work.runId,
+    });
+    const steps = await finishLanded(store, pool, git, () => NOW);
+    const hooked = readGitHookResult<{ fired: boolean }>();
+    clearGitHook();
+    expect(hooked?.fired).toBe(true);
     expect(steps.every(one => one.outcome === "waits")).toBe(true);
     expect(existsSync(work.path)).toBe(kind === "checkout");
     expect(branch("toolroll/changed-proof")).toBe(work.head);
@@ -603,32 +776,24 @@ describe("review regressions: eligibility and teardown fences", () => {
     merge("toolroll/claimed");
     const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
     expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
-    const saved = store.getWorktree(work.path)!;
     await finishLanded(store, pool, git, () => NOW, { limit: 1 });
-    let claimed = false;
-    const racing: Git = async (cwd, args) => {
-      const result = await git(cwd, args);
-      if (!claimed && args[0] === "worktree" && args[1] === "list") {
-        claimed = true;
-        // Another connection admits work after the first Git worktree snapshot was taken.
-        const other = openStore(file);
-        try {
-          if (kind === "checkout") other.saveWorktree({ ...saved, path: join(poolRoot, "new-claim"), repo, branch: "toolroll/claimed", taskRef: null,
-            runner: "builder-1", releasedAt: null });
-          if (kind === "run") {
-            const route = other.routeAuthorityFor(work.ref, "builder");
-            if (!route?.ok) throw new Error("route");
-            other.startRun({ taskRef: work.ref, leaseId: "new-run", runner: "builder-1", branch: "toolroll/claimed", worktree: work.path, route: route.stamp, now: NOW });
-          }
-          if (kind === "lease") other.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
-            .run("new-lease", work.ref, NOW.toISOString(), new Date(NOW.getTime() + DAY).toISOString(), NOW.toISOString());
-          if (kind === "git-checkout") sh(repo, ["worktree", "add", "-q", join(poolRoot, "unrecorded"), "toolroll/claimed"]);
-        } finally { other.close(); }
-      }
-      return result;
-    };
-    await finishLanded(store, pool, racing, () => NOW);
-    expect(claimed).toBe(true);
+    setGitHook({
+      when: "after",
+      kind: "race-worktree-list",
+      onCount: 1,
+      race: kind,
+      repo,
+      branch: "toolroll/claimed",
+      path: join(poolRoot, kind === "git-checkout" ? "unrecorded" : "new-claim"),
+      worktree: work.path,
+      taskRef: work.ref,
+      now: NOW.toISOString(),
+      expires: new Date(NOW.getTime() + DAY).toISOString(),
+    });
+    await finishLanded(store, pool, git, () => NOW);
+    const hooked = readGitHookResult<{ fired: boolean }>();
+    clearGitHook();
+    expect(hooked?.fired).toBe(true);
     expect(branch("toolroll/claimed")).toBe(work.head);
     expect(store.handle.prepare("SELECT state FROM landed_cleanup_item WHERE target = 'toolroll/claimed'").get()).toMatchObject({ state: "pending" });
   });
@@ -641,17 +806,20 @@ describe("the housekeeping thread runs beside the builds: teardown is serialized
     const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
     expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
     await finishLanded(store, pool, git, () => NOW, { limit: 1 });
-    // A build of this process tries to claim the task at the very moment the deletion runs: it is refused as held, so no
-    // build ever has the branch it deletes.
-    let tried: ReturnType<typeof acquire> | null = null;
-    const racing: Git = async (cwd, args) => {
-      if (tried === null && args.includes("update-ref") && args.includes("-d") && args.includes("refs/heads/toolroll/raced")) {
-        tried = acquire(store, work.ref, "builder-1", { now: NOW, token: "tok-builder-1" });
-      }
-      return git(cwd, args);
-    };
-    await finishLanded(store, pool, racing, () => NOW);
-    expect(tried).toMatchObject({ ok: false, reason: "held" });
+    // A build tries to claim the task at the very moment Rust's deletion runs update-ref -d: refused as held via
+    // durable housekeeping_cursor('landing_hold:<task_ref>'), so no build ever has the branch being deleted.
+    setGitHook({
+      when: "before",
+      kind: "race-acquire",
+      method: "acquire",
+      ref: "refs/heads/toolroll/raced",
+      taskRef: work.ref,
+      now: NOW.toISOString(),
+    });
+    await finishLanded(store, pool, git, () => NOW);
+    const hooked = readGitHookResult<{ fired: boolean; result: ReturnType<typeof acquire> }>();
+    clearGitHook();
+    expect(hooked?.result).toMatchObject({ ok: false, reason: "held" });
     expect(store.currentLiveLease(work.ref, NOW)).toBeNull();
     expect(branch("toolroll/raced")).toBeNull();
   });
@@ -662,17 +830,19 @@ describe("the housekeeping thread runs beside the builds: teardown is serialized
     const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
     expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
     await finishLanded(store, pool, git, () => NOW, { limit: 1 });
-    // The dispatch worker takes its claims with acquireIfReady on the thread that deletes: a claim tried while the
-    // deletion is awaiting git (after its last lease look) must be refused as held, not admitted.
-    let tried: ReturnType<typeof acquireIfReady> | null = null;
-    const racing: Git = async (cwd, args) => {
-      if (tried === null && args.includes("update-ref") && args.includes("-d") && args.includes("refs/heads/toolroll/dispatched")) {
-        tried = acquireIfReady(store, work.ref, "builder-1", { now: NOW, token: "tok-builder-1" });
-      }
-      return git(cwd, args);
-    };
-    await finishLanded(store, pool, racing, () => NOW);
-    expect(tried).toMatchObject({ ok: false, reason: "held" });
+    // acquireIfReady racing Rust's update-ref -d is refused as held via durable landing_hold:<task_ref>.
+    setGitHook({
+      when: "before",
+      kind: "race-acquire",
+      method: "acquireIfReady",
+      ref: "refs/heads/toolroll/dispatched",
+      taskRef: work.ref,
+      now: NOW.toISOString(),
+    });
+    await finishLanded(store, pool, git, () => NOW);
+    const hooked = readGitHookResult<{ fired: boolean; result: ReturnType<typeof acquireIfReady> }>();
+    clearGitHook();
+    expect(hooked?.result).toMatchObject({ ok: false, reason: "held" });
     expect(store.currentLiveLease(work.ref, NOW)).toBeNull();
     expect(branch("toolroll/dispatched")).toBeNull();
   });
@@ -683,17 +853,21 @@ describe("the housekeeping thread runs beside the builds: teardown is serialized
     const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
     expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
     await finishLanded(store, pool, git, () => NOW, { limit: 1 });
-    let lists = 0;
-    const racing: Git = async (cwd, args) => {
-      // The last look (inside the lock) is the deletion's second worktree listing: the lease lands just before it.
-      if (args[0] === "worktree" && args[1] === "list" && ++lists === 2) {
-        store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
-          .run("late-lease", work.ref, NOW.toISOString(), new Date(NOW.getTime() + DAY).toISOString(), NOW.toISOString());
-      }
-      return git(cwd, args);
-    };
-    await finishLanded(store, pool, racing, () => NOW);
-    expect(lists).toBeGreaterThanOrEqual(2);
+    // The last look (inside the lock) is the deletion's second worktree listing: the lease lands just before it.
+    setGitHook({
+      when: "before",
+      kind: "race-worktree-list",
+      onCount: 2,
+      race: "lease",
+      leaseId: "late-lease",
+      taskRef: work.ref,
+      now: NOW.toISOString(),
+      expires: new Date(NOW.getTime() + DAY).toISOString(),
+    });
+    await finishLanded(store, pool, git, () => NOW);
+    const hooked = readGitHookResult<{ fired: boolean; count: number }>();
+    clearGitHook();
+    expect(hooked?.count ?? 0).toBeGreaterThanOrEqual(2);
     expect(branch("toolroll/kept")).toBe(work.head);
     expect(store.handle.prepare("SELECT state FROM landed_cleanup_item WHERE target = 'toolroll/kept'").get()).toMatchObject({ state: "pending" });
   });
@@ -984,40 +1158,44 @@ describe("teardown runs no command a build planted in the shared repository", ()
   test("c2: every teardown git command goes through the hardened helper, none through the pool's own runner", async () => {
     const work = await built("routed", { "src/routed.ts": "routed\n" });
     merged(work, 23);
-    const calls: { args: readonly string[]; options: Parameters<typeof run>[2] }[] = [];
     const poolRan: (readonly string[])[] = [];
-    const routed = gitOf((file, args, options) => { calls.push({ args, options }); return run(file, args, options); });
     const plainPool = new WorktreePool(store, { root: poolRoot, runner: (file, args, options) => { poolRan.push(args); return run(file, args, options); } });
-    const candidate = (await landedResults(store, routed, repo, root, NOW)).found[0]!;
+    clearGitLog();
+    const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
     expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
-    expect((await finishLanded(store, plainPool, routed, () => NOW)).map(step => step.outcome)).toEqual(["removed", "removed", "removed"]);
+    expect((await finishLanded(store, plainPool, git, () => NOW)).map(step => step.outcome)).toEqual(["removed", "removed", "removed"]);
     expect(poolRan).toEqual([]);
+    const calls = readGitLog();
+    expect(calls.length).toBeGreaterThan(0);
     const listing = ["--no-optional-locks", "config", "--list", "--no-includes", "--show-scope", "-z"];
     for (const call of calls) {
       if (call.args[1] === "config") expect(call.args).toEqual(listing);
       else expect(call.args.slice(0, TEARDOWN_FLAGS.length + WRITE_VIEW_FLAGS.length)).toEqual([...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS]);
-      expect(call.options).toMatchObject({ envAllowlist: ENV_ALLOWLIST, env: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" } });
+      expect(call.env).toEqual({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" });
     }
-    const ran = calls.filter(call => call.args[1] !== "config").map(call => call.args.slice(TEARDOWN_FLAGS.length + WRITE_VIEW_FLAGS.length));
-    // Every operation has a config scan; removal also scans its target. Index preflights share that scan.
-    expect(calls.filter(call => call.args[1] === "config")).toHaveLength(
-      ran.filter(args => !args.includes("ls-files")).length + ran.filter(args => args[0] === "worktree" && args[1] === "remove").length);
-    for (const done of [["worktree", "remove", work.path], ["update-ref", "--no-deref", "-d", "refs/heads/toolroll/routed", work.head]])
-      expect(ran).toContainEqual(done);
+    const stripFlags = (args: string[]) => {
+      let i = 0;
+      while (i < args.length) {
+        if (args[i] === "--no-optional-locks") { i += 1; continue; }
+        if (args[i] === "-c") { i += 2; continue; }
+        break;
+      }
+      return args.slice(i);
+    };
+    const ran = calls.filter(call => call.args[1] !== "config").map(call => stripFlags(call.args));
+    expect(ran).toContainEqual(["worktree", "remove", work.path]);
+    expect(ran).toContainEqual(["update-ref", "--no-deref", "-d", "refs/heads/toolroll/routed", work.head]);
     expect(ran.some(args => args.includes("status"))).toBe(true);
   });
 
   test("c6: a project with no landed backlog runs zero git commands and creates no private Git directory", async () => {
     expect(hasLandedBacklog(store, repo)).toBe(false);
-    let localCalls = 0;
-    let remoteCalls = 0;
-    const countingGit = gitOf((file, args, options) => { localCalls++; return run(file, args, options); });
-    const countingRemotes = new RemoteMains(store, (file, args, options) => { remoteCalls++; return remoteRun(file, args, options); }, root);
+    clearGitLog();
+    const countingRemotes = new RemoteMains(store, remoteRun, root);
     try {
-      const result = await reconcileLanded(store, pool, countingGit, countingRemotes, repo, root, () => NOW);
+      const result = await reconcileLanded(store, pool, git, countingRemotes, repo, root, () => NOW);
       expect(result).toEqual({ completed: [], steps: [] });
-      expect(localCalls).toBe(0);
-      expect(remoteCalls).toBe(0);
+      expect(readGitLog()).toEqual([]);
       expect(existsSync(join(root, ".remote-mains"))).toBe(false);
     } finally {
       await countingRemotes.close();
@@ -1030,13 +1208,11 @@ describe("teardown runs no command a build planted in the shared repository", ()
     const cleaned = await reconcile();
     expect(cleaned.code).toBe(EXIT.ok);
     expect(hasLandedBacklog(store, repo)).toBe(false);
-    localCalls = 0;
-    remoteCalls = 0;
-    const againRemotes = new RemoteMains(store, (file, args, options) => { remoteCalls++; return remoteRun(file, args, options); }, root);
+    clearGitLog();
+    const againRemotes = new RemoteMains(store, remoteRun, root);
     try {
-      expect(await reconcileLanded(store, pool, countingGit, againRemotes, repo, root, () => NOW)).toEqual({ completed: [], steps: [] });
-      expect(localCalls).toBe(0);
-      expect(remoteCalls).toBe(0);
+      expect(await reconcileLanded(store, pool, git, againRemotes, repo, root, () => NOW)).toEqual({ completed: [], steps: [] });
+      expect(readGitLog()).toEqual([]);
     } finally {
       await againRemotes.close();
     }

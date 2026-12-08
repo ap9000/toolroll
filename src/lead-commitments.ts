@@ -185,14 +185,22 @@ export function commitmentMetLine(one: Pick<Commitment, 'what' | 'outcome'>): st
  * and report a met condition once — the state change and the message share one transaction. Returns how many reported. */
 export function checkLeadCommitments(store: Store, now: Date, root?: string): number {
   const at = now.toISOString();
+  // Read-before-lock: skip both UPDATEs and the due scan when no open promises exist.
+  if (store.handle.prepare("SELECT 1 FROM lead_commitment WHERE state = 'open' LIMIT 1").get() === undefined) return 0;
   let reported = 0;
-  store.handle.prepare("UPDATE lead_commitment SET state = 'expired', closed_at = ?, outcome = 'Expired after 7 days without the condition being met.' WHERE state = 'open' AND expires_at <= ?").run(at, at);
+  if (store.handle.prepare("SELECT 1 FROM lead_commitment WHERE state = 'open' AND expires_at <= ? LIMIT 1").get(at) !== undefined) {
+    store.handle.prepare("UPDATE lead_commitment SET state = 'expired', closed_at = ?, outcome = 'Expired after 7 days without the condition being met.' WHERE state = 'open' AND expires_at <= ?").run(at, at);
+  }
   // A promise made in a reply that was not delivered (it failed before any text was shown, or its turn is gone) was
   // never heard: drop it now, whenever it was next due, so nothing waits on it. An interrupted reply whose text was
   // shown keeps its promises.
-  store.handle.prepare(`UPDATE lead_commitment SET state = 'cancelled', closed_at = ?, closed_by = 'lead', outcome = 'The reply that made this promise was not delivered.'
+  if (store.handle.prepare(`SELECT 1 FROM lead_commitment
     WHERE state = 'open' AND turn IS NOT NULL AND NOT EXISTS (SELECT 1 FROM mate_turn t WHERE t.id = lead_commitment.turn AND t.state IN ('queued', 'running'))
-      AND NOT ${SHOWN('lead_commitment.turn')}`).run(at);
+      AND NOT ${SHOWN('lead_commitment.turn')} LIMIT 1`).get() !== undefined) {
+    store.handle.prepare(`UPDATE lead_commitment SET state = 'cancelled', closed_at = ?, closed_by = 'lead', outcome = 'The reply that made this promise was not delivered.'
+      WHERE state = 'open' AND turn IS NOT NULL AND NOT EXISTS (SELECT 1 FROM mate_turn t WHERE t.id = lead_commitment.turn AND t.state IN ('queued', 'running'))
+        AND NOT ${SHOWN('lead_commitment.turn')}`).run(at);
+  }
   const due = store.handle.prepare("SELECT * FROM lead_commitment WHERE state = 'open' AND check_at <= ? ORDER BY check_at, id LIMIT ?").all(at, PASS_LIMIT);
   for (const row of due) {
     const one = readCommitment(row);

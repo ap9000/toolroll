@@ -149,7 +149,7 @@ import { billingOf, budgetStates, canPrice, claudeMachineBilling, countsToward, 
 import { DEFAULT_PERIODS, periodWords, type RetentionKind, type RetentionPeriods } from "./retention.js";
 import { DEFAULT_CLEANUP, DEFAULT_IDLE, cleanupWords, idleWords, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
-import { IN_RANGE, safeWhole, sealLedger, verifyLedgerChain, type LedgerChainReport, type VerifiedHead } from "./ledger-chain.js";
+import { IN_RANGE, recordLedgerCheckpoint, safeWhole, sealLedger, verifyLedgerChain, type LedgerChainReport, type VerifiedHead } from "./ledger-chain.js";
 import { NO_RULES, filerFor, isProtectedWork, protectedChanges, rulesWords, type ApprovalGate, type ApprovalRules, type ApproverKind, type Filer, type FilerKind } from "./approval-policy.js";
 import { configBase, envValue, namedPath, headWithin, withoutLeadTokenEnv } from "./names.js";
 import { chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
@@ -4108,11 +4108,11 @@ export class Store {
 
   // ---- The ledger chain (v103) --------------------------------------------
 
-  /** Seal every ledger entry written since the last seal (the worker does this each pass; readers before they read). */
+  /** Seal every ledger entry written since the last seal via Rust `toolroll-engine ledger seal`. */
   sealLedger(): number {
     // Nothing written since the last seal: no write lock at all (every project's pass calls this; sealIfFree's check).
     if (!this.transacting && this.ledgerSealed()) return 0;
-    return this.transact(() => sealLedger(this.db));
+    return sealLedger(this.db);
   }
 
   /** Whether every ledger entry is already sealed (one read, no lock). */
@@ -4124,23 +4124,10 @@ export class Store {
   /** Seal if the database is free within a moment; a reader never waits on (or fails for) a busy worker, and what's
    * left is sealed on the worker's next pass (the report counts it as unsealed). */
   private sealIfFree(): void {
-    if (this.transacting) { sealLedger(this.db); return; }
     // Nothing new: no lock at all.
     if (this.ledgerSealed()) return;
-    try { beginWriteWithin(this.db, 200); }
+    try { sealLedger(this.db, 200); }
     catch (error) { if (isDatabaseBusy(error)) return; throw error; }
-    this.transacting = true;
-    try { sealLedger(this.db); this.db.exec("COMMIT"); }
-    catch (error) { this.db.exec("ROLLBACK"); throw error; }
-    finally { this.transacting = false; }
-  }
-
-  /** Reads that must see one moment of the database (the chain and its seals). */
-  private readAtOnce<T>(body: () => T): T {
-    if (this.transacting) return body();
-    this.db.exec("BEGIN");
-    try { const result = body(); this.db.exec("COMMIT"); return result; }
-    catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
   /** The head this process last walked the whole chain to (and when), so a page view checks only what's new; and,
@@ -4163,7 +4150,7 @@ export class Store {
     const cached = alarm === null ? this.chainHead : null;
     const whole = cached === null || !recent(cached.walkedAt);
     const checkedAt = whole ? new Date(now).toISOString() : cached!.checkedAt;
-    const report = this.readAtOnce(() => verifyLedgerChain(this.db, whole ? undefined : cached!, checkedAt));
+    const report = verifyLedgerChain(this.db, whole ? undefined : cached!, checkedAt);
     // Inside someone's transaction, what was read may yet roll back: nothing is remembered from it.
     if (this.transacting) return report;
     // A walk counts as fresh from when it finished (a long one mustn't send everyone waiting on it into another).
@@ -4187,27 +4174,7 @@ export class Store {
   ledgerCheckpoint(by: string, now: Date, automatic?: { head?: { through: number; hash: string } }): { through: number; hash: string } | { problem: string } | null {
     const report = this.ledgerChain({ full: true });
     if (!report.ok) return { problem: report.problem?.what ?? "the chain doesn't verify" };
-    if (automatic !== undefined) {
-      const head = automatic.head ?? (report.through === null ? null : { through: report.through, hash: report.head });
-      if (head === null || report.through === null || head.through > report.through) return null;
-      return this.transact(() => {
-        if (this.getOne("SELECT hash FROM ledger_seal WHERE id = ?", head.through)?.["hash"] !== head.hash) return { problem: `entry #${head.through} isn't sealed as ${head.hash.slice(0, 12)}` };
-        const newest = this.getOne(`SELECT MAX(through) AS through FROM ledger_checkpoint WHERE typeof(through) = 'integer' AND through ${IN_RANGE}`)?.["through"];
-        if (newest != null && Number(newest) >= head.through) return null;
-        this.runSql("INSERT INTO ledger_checkpoint (through, hash, at, by) VALUES (?, ?, ?, ?)", head.through, head.hash, now.toISOString(), by);
-        return head;
-      });
-    }
-    return this.transact(() => {
-      sealLedger(this.db);
-      const last = this.getOne(`SELECT id, hash FROM ledger_seal WHERE id ${IN_RANGE} ORDER BY id DESC LIMIT 1`);
-      if (last === undefined) return null;
-      const through = Number(last["id"]), hash = String(last["hash"]);
-      this.runSql("INSERT INTO ledger_checkpoint (through, hash, at, by) VALUES (?, ?, ?, ?)", through, hash, now.toISOString(), by);
-      this.recordAction({ at: now.toISOString(), actor: by, repo: null, taskId: null, runId: null, action: "ledger checkpoint", outcome: "recorded", source: "policy", detail: `${through}:${hash}` });
-      sealLedger(this.db);
-      return { through, hash };
-    });
+    return recordLedgerCheckpoint(this.db, by, now, automatic);
   }
 
   /** The checkpoints kept so far, newest first. */
@@ -8080,9 +8047,11 @@ export class Store {
    * dispatched and settles at zero.
    */
   sweepStaleChatTurns(now: Date): number {
+    const stamp = now.toISOString();
+    if (!this.exists("SELECT 1 FROM chat_turn WHERE state IN ('queued','running') AND deadline_at < ? LIMIT 1", stamp)) return 0;
     const swept = this.runSql(`UPDATE chat_turn SET state = 'failed', failure_reason = 'crashed', generation = generation + 1, unknown_spend = CASE WHEN started_at IS NOT NULL AND billing_reported IS NOT 'subscription' THEN 1
                                 ELSE 0 END, settled_microusd = CASE WHEN started_at IS NOT NULL AND billing_reported IS NOT 'subscription' THEN settled_microusd ELSE 0 END, finished_at = ? WHERE state IN ('queued','running')
-                                AND deadline_at < ?`, now.toISOString(), now.toISOString());
+                                AND deadline_at < ?`, stamp, stamp);
     return Number(swept.changes);
   }
 
@@ -12368,9 +12337,16 @@ export class Store {
    * at its own deadline, it keeps the proposals its completed tool calls
    * drafted and says, in the thread, that the reply took too long. */
   sweepStaleLeadTurns(now: Date): number {
+    const stamp = now.toISOString();
+    // Read-before-lock: skip BEGIN IMMEDIATE when neither chat_turn nor mate_turn has an expired live row.
+    if (!this.transacting
+      && !this.exists("SELECT 1 FROM chat_turn WHERE state IN ('queued','running') AND deadline_at < ? LIMIT 1", stamp)
+      && !this.exists("SELECT 1 FROM mate_turn WHERE state IN ('queued','running') AND deadline_at < ? LIMIT 1", stamp)) {
+      return 0;
+    }
     return this.transact(() => {
       this.sweepStaleChatTurns(now);
-      const rows = this.getAll("SELECT id, session, thread, reserved_microusd AS reserved FROM mate_turn WHERE state IN ('queued','running') AND deadline_at < ?", now.toISOString());
+      const rows = this.getAll("SELECT id, session, thread, reserved_microusd AS reserved FROM mate_turn WHERE state IN ('queued','running') AND deadline_at < ?", stamp);
       for (const row of rows) {
         const id = Number(row["id"]);
         const settled = this.getOne("SELECT COALESCE(SUM(settled_microusd), 0) AS n FROM chat_turn WHERE mate_turn = ? AND settled_microusd IS NOT NULL", id);
@@ -12436,11 +12412,12 @@ export class Store {
   /** Pending rows expire after seven days; a revoked credential's pending rows expire at once. */
   sweepCoordinatorProposals(now: Date, cid?: string): number {
     const cutoff = new Date(now.getTime() - 7 * 24 * 3_600_000).toISOString();
-    const changed =
-      cid === undefined
-        ? this.runSql("UPDATE coordinator_proposal SET state = 'expired', resolved_at = ? WHERE state = 'pending' AND created_at < ?", now.toISOString(), cutoff)
-        : this.runSql("UPDATE coordinator_proposal SET state = 'expired', resolved_at = ? WHERE state IN ('pending','confirming') AND cid = ?", now.toISOString(), cid);
-    return Number(changed.changes);
+    if (cid === undefined) {
+      if (!this.exists("SELECT 1 FROM coordinator_proposal WHERE state = 'pending' AND created_at < ? LIMIT 1", cutoff)) return 0;
+      return Number(this.runSql("UPDATE coordinator_proposal SET state = 'expired', resolved_at = ? WHERE state = 'pending' AND created_at < ?", now.toISOString(), cutoff).changes);
+    }
+    if (!this.exists("SELECT 1 FROM coordinator_proposal WHERE state IN ('pending','confirming') AND cid = ? LIMIT 1", cid)) return 0;
+    return Number(this.runSql("UPDATE coordinator_proposal SET state = 'expired', resolved_at = ? WHERE state IN ('pending','confirming') AND cid = ?", now.toISOString(), cid).changes);
   }
 
   recentLeadTurns(approver: string, limit = 10): LeadTurn[] { return this.mapAll("SELECT * FROM mate_turn WHERE approver = ? ORDER BY id DESC LIMIT ?", readLeadTurn, approver, Math.max(1, Math.min(limit, 100))); }

@@ -197,6 +197,7 @@ export type SpawnEngineOptions = {
   repos?: readonly string[];
   readerThreads?: number;
   disableCheckpointer?: boolean;
+  enableLiveBackup?: boolean;
   skipSqliteFloorCheck?: boolean;
   onLog?: (line: string) => void;
 };
@@ -296,6 +297,7 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
     ...(options.runner === undefined ? {} : { runner: options.runner }),
     ...(options.repos === undefined ? {} : { repos: [...options.repos] }),
     disableCheckpointer: options.disableCheckpointer === true,
+    enableLiveBackup: options.enableLiveBackup === true,
     homeDir: homedir(),
   };
   configStream.end(JSON.stringify(bootstrapPayload));
@@ -319,11 +321,17 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
 export type EngineChannel = Pick<EngineRoleClient, "request" | "onEvent">;
 
 let currentEngineClient: EngineChannel | null = null;
+let currentEngineDbPath: string | null = null;
 let cachedLivenessBin: string | null | undefined = undefined;
 
+function canonicalPathMaybe(path: string): string {
+  try { return realpathSync(path); } catch { return resolve(path); }
+}
+
 /** Attach this thread's live `toolroll-engine` channel (main worker thread or bridged `worker_thread`). */
-export function setActiveEngineClient(client: EngineChannel | null): void {
+export function setActiveEngineClient(client: EngineChannel | null, dbPath: string | null = null): void {
   currentEngineClient = client;
+  currentEngineDbPath = client === null || dbPath === null ? null : canonicalPathMaybe(dbPath);
 }
 
 /** Return this thread's live `toolroll-engine` channel, or null when running offline / without a daemon. */
@@ -331,8 +339,118 @@ export function activeEngineClient(): EngineChannel | null {
   return currentEngineClient;
 }
 
+/** Return the active engine channel only when it owns `dbPath` (or when no `dbPath` filter is supplied). */
+export function activeEngineClientFor(dbPath: string | null | undefined): EngineChannel | null {
+  if (currentEngineClient === null) return null;
+  if (dbPath === undefined || dbPath === null || currentEngineDbPath === null) return currentEngineClient;
+  return canonicalPathMaybe(dbPath) === currentEngineDbPath ? currentEngineClient : null;
+}
+
+/** Return a Store's main SQLite file path, or null for an in-memory database. */
+export function databaseFileOf(db: { prepare: (sql: string) => { all: (...params: unknown[]) => Record<string, unknown>[] } }): string | null {
+  const main = db.prepare("PRAGMA database_list").all().find(row => row["name"] === "main");
+  const file = main?.["file"];
+  return typeof file === "string" && file !== "" && file !== ":memory:" ? file : null;
+}
+
+function resolveEngineBinForCall(): string {
+  let bin: string | null;
+  const override = process.env["TOOLROLL_ENGINE_BIN"];
+  if (typeof override === "string" && override !== "") bin = override;
+  else {
+    if (cachedLivenessBin === undefined) cachedLivenessBin = resolveEngineBinary();
+    bin = cachedLivenessBin;
+  }
+  if (bin === null) throw new Error("toolroll-engine binary not found");
+  return bin;
+}
+
+/** Run a Slice 3 housekeeping operation via live engine IPC when attached to the same DB, else async CLI off the Node event loop. */
+export async function execEngineHousekeepingAsync<T>(
+  group: string,
+  op: string,
+  body: Record<string, unknown>,
+  options: { dbPath?: string | null; route?: string; timeoutMs?: number } = {},
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const payload: Record<string, unknown> = {
+    ...body,
+    ...(options.dbPath !== undefined && options.dbPath !== null ? { db: options.dbPath } : {}),
+    home: homedir(),
+    holderPid: process.pid,
+  };
+  const engine = activeEngineClientFor(options.dbPath);
+  if (engine !== null && (options.dbPath === undefined || options.dbPath !== null)) {
+    const route = options.route ?? `/v1/housekeeping/${group}/${op}`;
+    const res = await engine.request<T>("POST", route, payload, timeoutMs);
+    if (res.status === 200) return res.body;
+    const msg = typeof (res.body as { error?: unknown } | null)?.error === "string"
+      ? String((res.body as { error: string }).error)
+      : `engine housekeeping ${group}/${op} failed (${res.status})`;
+    throw new Error(msg);
+  }
+  const serialized = JSON.stringify(payload);
+  let jsonFile: string | null = null;
+  const args: string[] = [group, op];
+  if (Buffer.byteLength(serialized, "utf8") <= 48_000) {
+    args.push("--json", serialized);
+  } else {
+    jsonFile = join(tmpdir(), `toolroll-hk-${process.pid}-${randomBytes(8).toString("hex")}.json`);
+    writeFileSync(jsonFile, serialized, { mode: 0o600, flag: "wx" });
+    args.push("--json-file", jsonFile);
+  }
+  try {
+    return await execEngineCliAsync<T>(args, timeoutMs);
+  } finally {
+    if (jsonFile !== null) rmSync(jsonFile, { force: true });
+  }
+}
+
+/** Run a Slice 3 housekeeping operation synchronously via `toolroll-engine <group> <op>` CLI (never reads stdin). */
+export function execEngineHousekeepingSync<T>(
+  group: string,
+  op: string,
+  body: Record<string, unknown>,
+  options: { dbPath?: string | null; timeoutMs?: number } = {},
+): T {
+  const bin = resolveEngineBinForCall();
+  const payload: Record<string, unknown> = {
+    ...body,
+    ...(options.dbPath !== undefined && options.dbPath !== null ? { db: options.dbPath } : {}),
+    home: homedir(),
+    holderPid: process.pid,
+  };
+  const serialized = JSON.stringify(payload);
+  let jsonFile: string | null = null;
+  const args: string[] = [group, op];
+  if (Buffer.byteLength(serialized, "utf8") <= 48_000) {
+    args.push("--json", serialized);
+  } else {
+    jsonFile = join(tmpdir(), `toolroll-hk-${process.pid}-${randomBytes(8).toString("hex")}.json`);
+    writeFileSync(jsonFile, serialized, { mode: 0o600, flag: "wx" });
+    args.push("--json-file", jsonFile);
+  }
+  try {
+    const ran = spawnSync(bin, args, {
+      cwd: "/",
+      env: withoutLeadTokenEnv(process.env),
+      encoding: "utf8",
+      timeout: options.timeoutMs ?? 120_000,
+      killSignal: "SIGKILL",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (ran.status !== 0) {
+      const detail = String(ran.stderr ?? "").trim() || ran.error?.message || `toolroll-engine ${group} ${op} exited ${ran.status}`;
+      throw new Error(detail);
+    }
+    return JSON.parse(String(ran.stdout).trim()) as T;
+  } finally {
+    if (jsonFile !== null) rmSync(jsonFile, { force: true });
+  }
+}
+
 /** Run a one-shot `toolroll-engine <subcommand> ...` asynchronously off the Node event loop. */
-export function execEngineCliAsync<T>(args: readonly string[], timeoutMs = 120_000): Promise<T> {
+function execEngineCliAsync<T>(args: readonly string[], timeoutMs = 120_000): Promise<T> {
   let bin: string | null;
   const override = process.env["TOOLROLL_ENGINE_BIN"];
   if (typeof override === "string" && override !== "") bin = override;

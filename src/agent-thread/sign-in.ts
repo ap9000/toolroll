@@ -144,12 +144,18 @@ export function resetFlexibleSignInsForRestore(store: Store, input: { now: Date;
 }
 export async function tidyFlexibleSignIns(store: Store, state: string, input: { now: Date; person?: string; waitMs?: number }): Promise<{ deleted: number; left: number }> {
   const at = input.now.toISOString();
-  store.transact(() => {
-    retireSignIns(store, "state = 'staged' AND retire_after <= ?", at, at);
-    for (const row of store.handle.prepare("SELECT person, generation, account_generation FROM flexible_sign_in WHERE state IN ('staged', 'active')").all()) {
-      if (!standingAccount(store, String(row["person"]), Number(row["account_generation"]))) retireSignIns(store, "person = ? AND generation = ? AND state IN ('staged', 'active')", at, String(row["person"]), String(row["generation"]));
-    }
-  });
+  // Read-before-lock: only open a write transaction when an expired staged row or non-standing account actually exists.
+  const hasExpiredStaged = store.handle.prepare("SELECT 1 FROM flexible_sign_in WHERE state = 'staged' AND retire_after <= ? LIMIT 1").get(at) !== undefined;
+  const openRows = store.handle.prepare("SELECT person, generation, account_generation FROM flexible_sign_in WHERE state IN ('staged', 'active')").all();
+  const hasNonStanding = openRows.some(row => !standingAccount(store, String(row["person"]), Number(row["account_generation"])));
+  if (hasExpiredStaged || hasNonStanding) {
+    store.transact(() => {
+      retireSignIns(store, "state = 'staged' AND retire_after <= ?", at, at);
+      for (const row of store.handle.prepare("SELECT person, generation, account_generation FROM flexible_sign_in WHERE state IN ('staged', 'active')").all()) {
+        if (!standingAccount(store, String(row["person"]), Number(row["account_generation"]))) retireSignIns(store, "person = ? AND generation = ? AND state IN ('staged', 'active')", at, String(row["person"]), String(row["generation"]));
+      }
+    });
+  }
   const people = (input.person === undefined ? store.handle.prepare("SELECT DISTINCT person FROM flexible_sign_in WHERE state = 'retiring'").all() : store.handle.prepare("SELECT DISTINCT person FROM flexible_sign_in WHERE state = 'retiring' AND person = ?").all(input.person)).map(row => String(row["person"]));
   let deleted = 0, left = 0;
   for (const person of people) {

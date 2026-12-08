@@ -135,6 +135,7 @@ export class RequestBudget {
   private readonly flushMs: number;
   private readonly usage = new Map<string, Usage>();
   private lastFlush: number;
+  private lastPrune = 0;
 
   constructor(options: RequestBudgetOptions) {
     this.store = options.store;
@@ -207,13 +208,22 @@ export class RequestBudget {
     }
   }
 
-  /** Save every changed entry. A server calls this on a timer and when it closes. */
+  /** Save every changed entry. A server calls this on a timer and when it closes. Idle passes issue zero SQLite writes. */
   flush(): void {
     const now = this.clock();
     this.lastFlush = now;
-    for (const [id, usage] of this.usage) if (usage.dirty) this.save(id, usage, now);
-    // Saved rows whose every count has expired are no use to anyone.
-    this.store.handle.prepare("DELETE FROM request_budget_usage WHERE saved_at <= ?").run(now - DAY - MINUTE);
+    let wrote = false;
+    for (const [id, usage] of this.usage) {
+      if (usage.dirty) { this.save(id, usage, now); wrote = true; }
+    }
+    // Expire old saved rows at most every 5 minutes (or after writing), and only when a row actually qualifies.
+    if (wrote || this.lastPrune === 0 || now - this.lastPrune >= 5 * MINUTE) {
+      const cutoff = now - DAY - MINUTE;
+      this.lastPrune = now;
+      if (this.store.handle.prepare("SELECT 1 FROM request_budget_usage WHERE saved_at <= ? LIMIT 1").get(cutoff) !== undefined) {
+        this.store.handle.prepare("DELETE FROM request_budget_usage WHERE saved_at <= ?").run(cutoff);
+      }
+    }
   }
 
   private save(id: string, usage: Usage, now: number): void {

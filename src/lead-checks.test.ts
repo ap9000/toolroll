@@ -28,7 +28,7 @@ describe("the lead checks before it speaks", () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), "so-lead-checks-")));
     SETTLED = join(dir, "settled"); OPEN = join(dir, "open");
     for (const repo of [SETTLED, OPEN]) { mkdirSync(repo); execFileSync("git", ["init", "-q", repo]); }
-    store = openStore(":memory:");
+    store = openStore(join(dir, "orders.db"));
     store.saveApprover("alex", "h".repeat(64), T0);
     const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [SETTLED, OPEN]);
     if (!verified.ok) throw new Error(verified.reason);

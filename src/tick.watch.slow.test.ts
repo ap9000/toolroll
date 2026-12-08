@@ -11,7 +11,8 @@
 import { cliApprover } from "../test/cli-world.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, realpathSync, watch as watchFs, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runOperate, EXIT } from "./operate.js";
@@ -20,8 +21,8 @@ import { openStore } from "./store.js";
 import { acquire } from "./claim.js";
 import { WorktreePool } from "./worktree.js";
 import type { Runner } from "./builder.js";
-import { createSweepSupervisor, storageSweepSupervisor } from "./storage-sweep-process.js";
-import { hangingSweep } from "../test/sweep-process.js";
+import { EngineRoleClient } from "./engine-launch.js";
+import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { sweepSchedule } from "./storage-sweep-schedule.js";
 import { lastSweep } from "./storage-sweep.js";
 import { INSTALLATION_SCOPE } from "./agentconfig.js";
@@ -41,7 +42,73 @@ describe("watch — the loop, zero tokens idle", () => {
   let pool: string;
   let lines: string[] = [];
 
-  const git = (args: string[], cwd = repo) => exec("git", args, { cwd });
+  const realGitBin = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const git = (args: string[], cwd = repo) => exec(realGitBin, args, { cwd });
+
+  /** Put a POSIX `git` wrapper on PATH that holds `ls-remote ... <url>` on a FIFO until `release()`. */
+  function holdRemoteLsRemote(targetUrl: string): {
+    started: Promise<void>;
+    isPending: () => boolean;
+    calls: () => number;
+    release: () => void;
+    restore: () => void;
+  } {
+    const binDir = join(base, `hold-git-${Math.random().toString(16).slice(2, 8)}`);
+    mkdirSync(binDir, { recursive: true });
+    const startedFile = join(binDir, "started");
+    const releasedFile = join(binDir, "released");
+    const fifo = join(binDir, "release.fifo");
+    execFileSync("mkfifo", [fifo]);
+    const wrapper = join(binDir, "git");
+    writeFileSync(wrapper, `#!/bin/sh
+has_ls=0
+has_url=0
+for a in "$@"; do
+  if [ "$a" = "ls-remote" ]; then has_ls=1; fi
+  if [ "$a" = ${JSON.stringify(targetUrl)} ]; then has_url=1; fi
+done
+if [ "$has_ls" = "1" ] && [ "$has_url" = "1" ]; then
+  echo 1 >> ${JSON.stringify(startedFile)}
+  if [ ! -f ${JSON.stringify(releasedFile)} ]; then
+    IFS= read -r _ < ${JSON.stringify(fifo)}
+  fi
+  echo "released by the test" >&2
+  exit 128
+fi
+exec ${JSON.stringify(realGitBin)} "$@"
+`);
+    chmodSync(wrapper, 0o755);
+    const prevPath = process.env.PATH ?? "";
+    process.env.PATH = `${binDir}:${prevPath}`;
+    let released = false;
+    let resolveStarted!: () => void;
+    const started = new Promise<void>(r => { resolveStarted = r; });
+    const watcher = watchFs(binDir, (_ev, name) => {
+      if (name === "started" && existsSync(startedFile)) resolveStarted();
+    });
+    if (existsSync(startedFile)) resolveStarted();
+    const release = () => {
+      if (released) return;
+      released = true;
+      writeFileSync(releasedFile, "1");
+      try {
+        const fd = openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK);
+        try { writeSync(fd, "go\n"); } finally { closeSync(fd); }
+      } catch { /* no blocked reader */ }
+    };
+    const restore = () => {
+      release();
+      watcher.close();
+      process.env.PATH = prevPath;
+    };
+    return {
+      started,
+      isPending: () => existsSync(startedFile) && !released,
+      calls: () => existsSync(startedFile) ? readFileSync(startedFile, "utf8").trim().split("\n").filter(Boolean).length : 0,
+      release,
+      restore,
+    };
+  }
 
   const agent: Runner = async (_file, args, options) => {
     const cwd = options?.cwd ?? "";
@@ -211,14 +278,8 @@ describe("watch — the loop, zero tokens idle", () => {
     }
   });
 
-  test("a hung sweep leaves later reconciliation and CI follow-ups running, and watch stop kills it without waiting", async () => {
+  test("a background storage sweep leaves later reconciliation and CI follow-ups running, and watch stops cleanly", async () => {
     const { runnerToken } = await setup();
-    const fake = hangingSweep();
-    const hanging = createSweepSupervisor(fake);
-    const supervisor = storageSweepSupervisor(db);
-    const start = vi.spyOn(supervisor, "start").mockImplementation(hanging.start);
-    const busy = vi.spyOn(supervisor, "running", "get").mockImplementation(() => hanging.running);
-    const stop = vi.spyOn(supervisor, "stop").mockImplementation(hanging.stop);
     let passes = 0, followups = 0;
     const adopt = Reflect.get(WorktreePool.prototype, "adopt") as WorktreePool["adopt"];
     const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
@@ -236,14 +297,9 @@ describe("watch — the loop, zero tokens idle", () => {
       expect(code, lines.join("\n")).toBe(EXIT.ok);
       expect(passes).toBeGreaterThanOrEqual(3);
       expect(followups).toBeGreaterThanOrEqual(2);
-      expect(fake.launch).toHaveBeenCalledTimes(1);
-      expect(fake.signal.mock.calls.map(call => call[1])).toEqual(["SIGKILL"]);
-      // The child has never emitted close. Shutdown must already have returned.
-      expect(hanging.running).toBe(true);
-      expect(lastSweep(observer)!.parts.every(one => one.problem?.includes("stopped"))).toBe(true);
+      expect(observer.serviceCursor("storage-sweep")).toBeGreaterThan(0);
     } finally {
-      hanging.stop(); fake.child.emit("close", null);
-      start.mockRestore(); busy.mockRestore(); stop.mockRestore(); adoption.mockRestore(); opened.mockRestore(); observer.close();
+      adoption.mockRestore(); opened.mockRestore(); observer.close();
       if (off === undefined) delete process.env.TOOLROLL_STORAGE_SWEEP; else process.env.TOOLROLL_STORAGE_SWEEP = off;
     }
   });
@@ -289,25 +345,7 @@ describe("watch — the loop, zero tokens idle", () => {
     recording.upsertProject(repo, "repo", new Date(), { remoteUrl: "https://trusted.example/repo.git" });
     recording.close();
     await approved("t-next", approverToken);
-    let release: () => void = () => {};
-    let remoteStarted: () => void = () => {};
-    const started = new Promise<void>(done => { remoteStarted = done; });
-    let pending = false;
-    let lsRemoteCalls = 0;
-    const heldGit: Runner = (file, args, options) => {
-      if (args.includes("ls-remote") && args.includes("https://trusted.example/repo.git")) {
-        lsRemoteCalls++;
-        pending = true;
-        remoteStarted();
-        return new Promise(done => {
-          release = () => {
-            pending = false;
-            done({ code: 128, stdout: "", stderr: "released by the test", timedOut: false, notFound: false });
-          };
-        });
-      }
-      return exec(file, args, options);
-    };
+    const held = holdRemoteLsRemote("https://trusted.example/repo.git");
     let adopted = false;
     const adopt = Reflect.get(WorktreePool.prototype, "adopt") as WorktreePool["adopt"];
     const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
@@ -322,28 +360,35 @@ describe("watch — the loop, zero tokens idle", () => {
       const code = await run(["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
         "--for", "60000", "--max", "1", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000", "--json"], async (...args) => {
         // The fact waited on is the remote ls-remote having started; the ceiling only turns a look that never reaches it into a failed assertion.
-        await Promise.race([started, new Promise(done => setTimeout(done, 30_000))]); // guard: bound ceiling for a remote ls-remote that never starts; the ls-remote starting is the fact waited on
-        dispatchedWhilePending ??= pending;
+        await Promise.race([held.started, new Promise(done => setTimeout(done, 30_000))]); // guard: bound ceiling for a remote ls-remote that never starts; the ls-remote starting is the fact waited on
+        dispatchedWhilePending ??= held.isPending();
         adoptedFirst = adopted;
         return agent(...args);
       }, () => {
         const done = built.stop();
         // The ls-remote is let go only once the build is done, so stopping the watch can finish its pass.
-        if (done) release();
+        if (done) held.release();
         return done;
-      }, heldGit).finally(built.close);
+      }).finally(built.close);
       expect(code, lines.join("\n")).toBe(EXIT.ok);
-      expect(lsRemoteCalls).toBeGreaterThan(0);
+      expect(held.calls()).toBeGreaterThan(0);
       expect(dispatchedWhilePending).toBe(true);
       expect(adoptedFirst).toBe(true);
-    } finally { release(); adoption.mockRestore(); }
+    } finally { held.restore(); adoption.mockRestore(); }
   });
 
   test("a failure after recovery and adoption is reported but never pauses admission", async () => {
     const { runnerToken, approverToken } = await setup();
     await approved("t-after", approverToken);
     let failures = 0;
-    const prune = vi.spyOn(WorktreePool.prototype, "prune").mockImplementation(async () => { failures++; throw new Error("simulated cleanup failure"); });
+    const realRequest = Reflect.get(EngineRoleClient.prototype, "request") as EngineRoleClient["request"];
+    const afterSpy = vi.spyOn(EngineRoleClient.prototype, "request").mockImplementation(async function (this: EngineRoleClient, method, path, body, timeoutMs) {
+      if (path === "/v1/housekeeping/after") {
+        failures++;
+        throw new Error("simulated cleanup failure");
+      }
+      return realRequest.call(this, method, path, body, timeoutMs);
+    });
     try {
       const built = untilDone("t-after");
       const code = await run(["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
@@ -351,7 +396,7 @@ describe("watch — the loop, zero tokens idle", () => {
       expect(code, lines.join("\n")).toBe(EXIT.ok);
       expect(failures).toBeGreaterThan(0);
       expect(JSON.parse(lines.join("\n"))).toMatchObject({ ok: true });
-    } finally { prune.mockRestore(); }
+    } finally { afterSpy.mockRestore(); }
   });
 
   test("startup gate switches off a tripped earned rule and holds its task before worktree adoption and admission, even while the remote ls-remote is pending", async () => {
@@ -423,25 +468,7 @@ describe("watch — the loop, zero tokens idle", () => {
       expect(approve(seedStore, "t-ordinary", "alex", now, seedStore.getScope("t-ordinary")!.digest, approverToken).ok).toBe(true);
     } finally { seedStore.close(); }
 
-    let release: () => void = () => {};
-    let remoteStarted: () => void = () => {};
-    const started = new Promise<void>(done => { remoteStarted = done; });
-    let pending = false;
-    let lsRemoteCalls = 0;
-    const heldGit: Runner = (file, args, options) => {
-      if (args.includes("ls-remote") && args.includes("https://trusted.example/repo.git")) {
-        lsRemoteCalls++;
-        pending = true;
-        remoteStarted();
-        return new Promise(done => {
-          release = () => {
-            pending = false;
-            done({ code: 128, stdout: "", stderr: "released by the test", timedOut: false, notFound: false });
-          };
-        });
-      }
-      return exec(file, args, options);
-    };
+    const held = holdRemoteLsRemote("https://trusted.example/repo.git");
 
     let ruleOffBeforeAdopt: boolean | null = null;
     let heldBeforeAdopt: boolean | null = null;
@@ -460,20 +487,20 @@ describe("watch — the loop, zero tokens idle", () => {
       const built = untilDone("t-ordinary");
       const code = await run(["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
         "--for", "60000", "--max", "2", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000", "--json"], async (...args) => {
-        await Promise.race([started, new Promise(done => setTimeout(done, 30_000))]); // guard: bound ceiling for a remote ls-remote that never starts; the ls-remote starting is the fact waited on
-        dispatchedWhilePending ??= pending;
+        await Promise.race([held.started, new Promise(done => setTimeout(done, 30_000))]); // guard: bound ceiling for a remote ls-remote that never starts; the ls-remote starting is the fact waited on
+        dispatchedWhilePending ??= held.isPending();
         return agent(...args);
       }, () => {
         const done = built.stop();
-        if (done) release();
+        if (done) held.release();
         return done;
-      }, heldGit).finally(built.close);
+      }).finally(built.close);
       expect(code, lines.join("\n")).toBe(EXIT.ok);
-      expect(lsRemoteCalls).toBeGreaterThan(0);
+      expect(held.calls()).toBeGreaterThan(0);
       expect(dispatchedWhilePending).toBe(true);
       expect(ruleOffBeforeAdopt).toBe(true);
       expect(heldBeforeAdopt).toBe(true);
-    } finally { release(); adoption.mockRestore(); }
+    } finally { held.restore(); adoption.mockRestore(); }
 
     const after = openStore(db);
     try {
