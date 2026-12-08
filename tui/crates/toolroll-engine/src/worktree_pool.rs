@@ -1073,6 +1073,12 @@ pub struct SqliteWorktreeStore<'a> {
     pub conn: &'a Connection,
 }
 
+impl<'a> SqliteWorktreeStore<'a> {
+    pub fn new(conn: &'a Connection) -> Self {
+        Self { conn }
+    }
+}
+
 impl<'a> WorktreeStore for SqliteWorktreeStore<'a> {
     fn has_runner(&self, runner: &str) -> Result<bool, String> {
         let found: Option<String> = self
@@ -1284,6 +1290,17 @@ pub struct EngineDbWorktreeStore {
     pub rt: tokio::runtime::Handle,
     pub scheduler_hold_check: Option<Arc<dyn Fn(i64) -> bool + Send + Sync>>,
     pub write_priority: WritePriority,
+}
+
+impl EngineDbWorktreeStore {
+    pub fn new(db: Arc<EngineDb>, rt: tokio::runtime::Handle) -> Self {
+        Self {
+            db,
+            rt,
+            scheduler_hold_check: None,
+            write_priority: WritePriority::P2,
+        }
+    }
 }
 
 impl WorktreeStore for EngineDbWorktreeStore {
@@ -1722,6 +1739,23 @@ enum LeaseAttempt {
 }
 
 impl<'a> PoolContext<'a> {
+    pub fn new(
+        store: &'a dyn WorktreeStore,
+        root: PathBuf,
+        home: PathBuf,
+        machine: MachineContext,
+        probe: &'a dyn ProcessProbe,
+        _state_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            root,
+            home,
+            machine,
+            probe,
+            store,
+        }
+    }
+
     pub fn in_use(&self, path: &Path) -> (bool, u32) {
         match check_worktree_occupancy(path, &self.machine, self.probe) {
             WorktreeOccupancy::Unheld => (false, 0),

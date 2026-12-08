@@ -1,13 +1,20 @@
+pub mod backup;
+pub mod checkout_cleanup;
 pub mod db;
 pub mod git_guard;
 pub mod git_view;
 pub mod guard;
+pub mod housekeeping;
 pub mod ipc;
+pub mod landed_cleanup;
+pub mod ledger;
 pub mod liveness;
 pub mod metrics;
 pub mod projection;
+pub mod retention;
 pub mod runhost_watch;
 pub mod scheduler;
+pub mod storage_sweep;
 pub mod supervise;
 pub mod worktree_pool;
 

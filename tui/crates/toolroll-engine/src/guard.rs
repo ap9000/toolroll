@@ -175,6 +175,8 @@ pub struct BootstrapConfig {
     pub disable_checkpointer: bool,
     #[serde(default)]
     pub home_dir: Option<String>,
+    #[serde(default)]
+    pub enable_live_backup: bool,
 }
 
 impl std::fmt::Debug for BootstrapConfig {

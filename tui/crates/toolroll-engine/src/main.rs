@@ -5,11 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
+use toolroll_engine::backup::spawn_live_backup_loop;
 use toolroll_engine::db::{backup_copy, verify_sqlite_floor, EngineDb};
 use toolroll_engine::git_guard::{
     check_config_include, check_lfs_config, has_nested_repo, pinned_walk,
 };
 use toolroll_engine::guard::{protect_from_dumps, read_bootstrap_from_fds, EXIT_UNPROTECTED};
+use toolroll_engine::housekeeping::{
+    handle_housekeeping_route, run_housekeeping_cli, HousekeepingCoordinator,
+};
 use toolroll_engine::ipc::{
     adopt_socketpair_fd, bind_cli_socket, make_engine_state, serve_cli_socket, serve_role_stream,
     spawn_lag_monitor, Role, RoleEvent, RoleRouter, CLI_SOCKET_NAME, ENGINE_IPC_DIR,
@@ -58,6 +62,12 @@ fn main() {
         "git-check" => run_git_check(&args[1..]),
         "liveness" => run_liveness(&args[1..]),
         "worktree" => run_worktree(&args[1..]),
+        "ledger" => run_housekeeping_cli("ledger", &args[1..]),
+        "backup" => run_housekeeping_cli("backup", &args[1..]),
+        "retention" => run_housekeeping_cli("retention", &args[1..]),
+        "checkout" => run_housekeeping_cli("checkout", &args[1..]),
+        "landed" => run_housekeeping_cli("landed", &args[1..]),
+        "sweep" => run_housekeeping_cli("sweep", &args[1..]),
         "serve" => {
             if let Err(err) = protect_from_dumps() {
                 eprintln!("toolroll-engine: {err}");
@@ -868,6 +878,7 @@ fn build_role_router(
     db: Arc<EngineDb>,
     scheduler: Arc<Scheduler>,
     supervisor: SupervisionHandle,
+    housekeeping: Arc<HousekeepingCoordinator>,
     machine: MachineContext,
     metrics: Arc<EngineMetrics>,
     exec_events_tx: Option<mpsc::Sender<RoleEvent>>,
@@ -877,6 +888,7 @@ fn build_role_router(
             let db_c = db.clone();
             let sched = scheduler.clone();
             let sup = supervisor.clone();
+            let hk = housekeeping.clone();
             let mach = machine.clone();
             let met = metrics.clone();
             let ev_tx = exec_events_tx.clone();
@@ -884,6 +896,9 @@ fn build_role_router(
                 if path.starts_with("/v1/worktrees/") {
                     return handle_worktree_route(role, &method, &path, body, db_c, sched, mach)
                         .await;
+                }
+                if path == "/v1/checkout-plan" || path.starts_with("/v1/housekeeping/") {
+                    return handle_housekeeping_route(role, &method, &path, body, hk).await;
                 }
                 match (role, method.as_str(), path.as_str()) {
                     // Executor-only dispatch & landing-hold routes
@@ -1255,14 +1270,37 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
         (None, None)
     };
 
+    let housekeeping = HousekeepingCoordinator::new(
+        db.clone(),
+        scheduler.clone(),
+        PathBuf::from(&config.db_path),
+        PathBuf::from(&config.state_dir),
+        scheduler.home_dir().to_path_buf(),
+        machine.clone(),
+    );
+
     let router = build_role_router(
         db.clone(),
         scheduler.clone(),
         sup_handle.clone(),
+        housekeeping.clone(),
         machine.clone(),
         metrics.clone(),
         exec_events_tx.clone(),
     );
+
+    if config.enable_live_backup
+        && std::env::var("TOOLROLL_LIVE_BACKUP")
+            .map(|v| !v.trim().eq_ignore_ascii_case("off"))
+            .unwrap_or(true)
+    {
+        tasks.push(spawn_live_backup_loop(
+            db.clone(),
+            PathBuf::from(&config.db_path),
+            PathBuf::from(&config.state_dir),
+            stop_rx.clone(),
+        ));
+    }
 
     if let Some(ev_tx) = exec_events_tx {
         let mut sup_exec_rx = sup_handle.subscribe_role_events(Role::Executor, initial_event_seq);
