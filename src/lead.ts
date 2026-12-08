@@ -331,6 +331,72 @@ export function activitySummary(reads: number, proposals: number, steps: number,
   return [`read ${reads}`, `proposed ${proposals}`, `${steps} step${steps === 1 ? "" : "s"}`, ...(cacheShare === null ? [] : [`${Math.round(cacheShare * 100)}% cached`])].join(" · ");
 }
 
+/** Strip Anthropic signed thinking blocks from prior assistant messages when the tools/model prefix changes so a
+ * subsequent request never replays a signature bound to a different tools array (Anthropic prefix-check rules). */
+function stripAssistantThinking(history: LeadHistoryMessage[]): void {
+  for (let i = 0; i < history.length; i++) {
+    const entry = history[i]!;
+    if (entry.role !== "assistant") continue;
+    if (entry.thinking === undefined && entry.blocks === undefined) continue;
+    const keptBlocks = entry.blocks?.filter(block => block.type !== "thinking" && block.type !== "redacted_thinking");
+    history[i] = {
+      role: "assistant",
+      text: entry.text,
+      calls: entry.calls,
+      ...(keptBlocks !== undefined && keptBlocks.length > 0 ? { blocks: keptBlocks } : {}),
+    };
+  }
+}
+
+/** Recursively scan decoded strings inside structured tool arguments or decoded JSON tool results so JSON escapes
+ * (such as `\n` or `\t` preceding a line-start key) cannot hide a word boundary from `scanForSecrets`. */
+function hasSecretInDecodedValue(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return scanForSecrets(value).length > 0;
+  if (depth > 32) {
+    try { return scanForSecrets(JSON.stringify(value) ?? "").length > 0; } catch { return true; }
+  }
+  if (Array.isArray(value)) return value.some(item => hasSecretInDecodedValue(item, depth + 1));
+  if (typeof value === "object" && value !== null) {
+    for (const [key, item] of Object.entries(value)) {
+      if (scanForSecrets(key).length > 0 || hasSecretInDecodedValue(item, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+/** Scan decoded text carried in `history` — including multiline Anthropic `thinking` blocks, assistant/operator text,
+ * tool arguments, and JSON-decoded tool results — before JSON serialization can escape newlines/tabs and mask `\b`. */
+function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
+  for (const entry of history) {
+    if (entry.role === "operator") {
+      if (scanForSecrets(entry.text).length > 0) return true;
+    } else if (entry.role === "assistant") {
+      if (scanForSecrets(entry.text).length > 0) return true;
+      if (entry.thinking !== undefined) {
+        for (const thought of entry.thinking) {
+          if (thought.type === "thinking" && scanForSecrets(thought.thinking).length > 0) return true;
+        }
+      }
+      if (entry.blocks !== undefined) {
+        for (const block of entry.blocks) {
+          if (block.type === "thinking" && scanForSecrets(block.thinking).length > 0) return true;
+          if (block.type === "text" && scanForSecrets(block.text).length > 0) return true;
+          if (block.type === "tool_use" && hasSecretInDecodedValue(block.input)) return true;
+        }
+      }
+      for (const call of entry.calls) {
+        if (hasSecretInDecodedValue(call.args)) return true;
+      }
+    } else {
+      if (scanForSecrets(entry.result).length > 0) return true;
+      try {
+        if (hasSecretInDecodedValue(JSON.parse(entry.result))) return true;
+      } catch { /* non-JSON tool result already scanned raw above */ }
+    }
+  }
+  return false;
+}
+
 /** A tool result as the model sees it, measured as embedded; over the cap it becomes a typed refusal. */
 function capped(value: unknown): string {
   const text = JSON.stringify(value);
@@ -447,7 +513,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   // smaller (the advertised set) and is scanned whole before every dispatch.
   const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS);
   const base = direct ? composeDirect("", LEAD_TOOL_SCHEMAS, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
-  if (scanForSecrets(base).length > 0) return refuse("secret-in-context");
+  if (scanForSecrets(document).length > 0 || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history) || scanForSecrets(base).length > 0) return refuse("secret-in-context");
   // Fit the bounded tool loop to the already-authorized remaining allowance.
   // Context/history growth must not demand a larger budget for a simple reply.
   // Each chosen step retains the same worst-case call/output accounting.
@@ -606,6 +672,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     if (claim === null || shownControl || replyCarriesDeliverable(text) || store.listLeadTurnEvidence(turnId).length > 0) return null;
     return claim;
   };
+  let lastAdvertisedPrefix: string | null = null;
   while (steps < maxSteps) {
     const blocked = guard(await revalidated());
     if (blocked !== null) return blocked;
@@ -619,7 +686,21 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     const advertised = quick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
     const coreToolsCount = quick ? advertised.length : advertised.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
     const advertisedNames = new Set(advertised.map(one => one.name));
+    // Anthropic prefix-check rule: signed thinking blocks are bound to the tools array and model that produced them.
+    // Whenever find_tools expands the tools array (or a quick step escalates to the main model), drop earlier signed
+    // thinking blocks from history so we never replay a signature against a changed tools prefix.
+    const advertisedPrefix = `${stepModel}\0${advertised.map(one => one.name).join(",")}`;
+    if (lastAdvertisedPrefix !== null && advertisedPrefix !== lastAdvertisedPrefix) {
+      stripAssistantThinking(history);
+    }
+    lastAdvertisedPrefix = advertisedPrefix;
     const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs);
+    // Scan decoded text (including multiline thinking blocks, tool args, and decoded tool results) BEFORE JSON
+    // serialization so `\n`/`\t` JSON escapes cannot mask word boundaries in `scanForSecrets`, while keeping signed
+    // thinking blocks untouched when clean.
+    if (scanForSecrets(document).length > 0 || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history)) {
+      return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
+    }
     const request = direct ? composeDirect(input.key as string, advertised, true, stepBudget) : composeSubscription(advertised, coreToolsCount, stepBudget);
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
     const outboundForScan = direct ? composeDirect(input.key as string, advertised, false, stepBudget).body : (request as string);

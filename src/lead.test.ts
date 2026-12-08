@@ -280,6 +280,85 @@ describe("the lead's turn", () => {
     expect(secretScript.bodies).toHaveLength(1);
   });
 
+  test("signed thinking blocks are dropped from prior steps when find_tools changes the tools array, and preserved when tools stay stable", async () => {
+    const redacted = { type: "redacted_thinking" as const, data: "EmwKAhgB_before_find_blob" };
+    const thought1 = { type: "thinking" as const, thinking: "Searching for flow tools.", signature: "sig-before-find" };
+    const thought2 = { type: "thinking" as const, thinking: "Now reading flows.", signature: "sig-after-find" };
+    const script = scripted([
+      answer([redacted, thought1, { type: "text", text: "Let me look up flow tools." }, call("find_tools", { query: "read the flows" }, "toolu_find")]),
+      answer([thought2, call("get_flows", {}, "toolu_flows")]),
+      text("No flows yet."),
+    ]);
+    const outcome = await turn("what flows do I have?", script.fetcher, { session: session(25_000_000) });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3, reply: "No flows yet." });
+    type ReqBody = { tools: { name: string }[]; messages: { role: string; content: Record<string, unknown>[] }[] };
+    const req1 = JSON.parse(script.bodies[0]!) as ReqBody;
+    const req2 = JSON.parse(script.bodies[1]!) as ReqBody;
+    const req3 = JSON.parse(script.bodies[2]!) as ReqBody;
+    expect(req1.tools.map(t => t.name)).not.toContain("get_flows");
+    expect(req2.tools.map(t => t.name)).toContain("get_flows");
+    // Step 2 has a changed tools array, so step 1's signed thinking and redacted_thinking blocks must not be replayed.
+    const req2Assistants = req2.messages.filter(m => m.role === "assistant");
+    expect(req2Assistants).toHaveLength(1);
+    expect(req2Assistants[0]!.content).toEqual([
+      { type: "text", text: "Let me look up flow tools." },
+      { type: "tool_use", id: "toolu_find", name: "find_tools", input: { query: "read the flows" } },
+    ]);
+    // Step 3 keeps the exact same tools array as step 2, so step 2's signed thinking is preserved unchanged while step 1 stays stripped.
+    const req3Assistants = req3.messages.filter(m => m.role === "assistant");
+    expect(req3Assistants).toHaveLength(2);
+    expect(req3Assistants[0]!.content).toEqual(req2Assistants[0]!.content);
+    expect(req3Assistants[1]!.content).toEqual([
+      thought2,
+      { type: "tool_use", id: "toolu_flows", name: "get_flows", input: {} },
+    ]);
+
+    // When find_tools matches nothing (tools array unchanged), signed thinking stays intact.
+    const noMatchScript = scripted([
+      answer([{ type: "thinking", thinking: "Trying search.", signature: "sig-unchanged" }, call("find_tools", { query: "zzzz qqqq" }, "toolu_miss")]),
+      text("Nothing matched."),
+    ]);
+    expect(await turn("find something unknown", noMatchScript.fetcher, { session: session(25_000_000) })).toMatchObject({ ok: true, steps: 2 });
+    const noMatchReq2 = JSON.parse(noMatchScript.bodies[1]!) as ReqBody;
+    expect(noMatchReq2.messages.filter(m => m.role === "assistant").at(-1)!.content).toEqual([
+      { type: "thinking", thinking: "Trying search.", signature: "sig-unchanged" },
+      { type: "tool_use", id: "toolu_miss", name: "find_tools", input: { query: "zzzz qqqq" } },
+    ]);
+  });
+
+  test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
+    // In JSON, `\nAKIA...` serializes as `\\nAKIA...` where `n` destroys `\b` in AWS/GitHub/etc. patterns.
+    const newlineScript = scripted([
+      answer([{ type: "thinking", thinking: "Notes from context:\nAKIAABCDEFGHIJKLMNOP\nend", signature: "sig-nl-secret" }, call("recap", {}, "toolu_nl")]),
+      text("never sent"),
+    ]);
+    const nlRefused = await turn("check notes", newlineScript.fetcher, { session: session(25_000_000) });
+    expect(nlRefused).toMatchObject({ ok: false, failed: "secret-refused", unknownSpend: false });
+    expect(newlineScript.bodies).toHaveLength(1);
+
+    // Tab escape (`\t` -> `\\t`) also masks `\b` in serialized JSON; decoded scan catches it too.
+    const tabScript = scripted([
+      answer([{ type: "thinking", thinking: `token:\tghp_${"a".repeat(36)}`, signature: "sig-tab-secret" }, call("recap", {}, "toolu_tab")]),
+      text("never sent"),
+    ]);
+    const tabRefused = await turn("check tokens", tabScript.fetcher, { session: session(25_000_000) });
+    expect(tabRefused).toMatchObject({ ok: false, failed: "secret-refused", unknownSpend: false });
+    expect(tabScript.bodies).toHaveLength(1);
+
+    // Multiline thinking without credentials is preserved unchanged on the next step.
+    const cleanThought = { type: "thinking" as const, thinking: "Line 1\nLine 2\tindented\nLine 3", signature: "sig-clean-ml" };
+    const cleanScript = scripted([
+      answer([cleanThought, call("recap", {}, "toolu_clean")]),
+      text("All clear."),
+    ]);
+    expect(await turn("status?", cleanScript.fetcher, { session: session(25_000_000) })).toMatchObject({ ok: true, steps: 2, reply: "All clear." });
+    const req2 = JSON.parse(cleanScript.bodies[1]!) as { messages: { role: string; content: unknown }[] };
+    expect(req2.messages.find(m => m.role === "assistant")!.content).toEqual([
+      cleanThought,
+      { type: "tool_use", id: "toolu_clean", name: "recap", input: {} },
+    ]);
+  });
+
   test("a conversation remains live across days until it is explicitly ended", async () => {
     const live = session();
     const first = scripted([text("I will remember that.")]);
