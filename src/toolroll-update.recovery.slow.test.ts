@@ -8,7 +8,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "./store.js";
-import { createRunHostDir, inspectRunHost, RUN_HOST_PROTOCOL_VERSION, spawnRunHost, writeRunHostRecord } from "./run-host.js";
+import { createRunHostDir, inspectRunHost, RUN_HOST_PROTOCOL_VERSION, runHostEventsPath, spawnRunHost, writeRunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, releaseStalledUpdate, startRuntimeRollback, startRuntimeUpdate, waitingUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATER_START_MS } from "./toolroll-update.js";
 import { REGISTRY } from "./releases.js";
@@ -17,7 +17,7 @@ import { oldReleaseProblem, runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
-import { TARBALL, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID, createRunHostTracker, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { TARBALL, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID, createRunHostTracker, pollUntil, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 
 const hosts = createRunHostTracker();
 afterEach(async () => { await hosts.cleanup(); });
@@ -704,7 +704,7 @@ function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string,
     createdAt: "2026-09-29T19:59:00.000Z",
   });
   launched.releaseGate();
-  return launched;
+  return { ...launched, hostDir };
 }
 
 test("c7-rollback: failed health check leaves hosts alive when old dist adopts, stops & hands back safely when old dist lacks capabilities.json, and pruneRuntimes protects live-host dists", async () => {
@@ -744,6 +744,9 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
       } finally { d.close(); }
 
       const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe);
+      // Wait for the detached host to write `host-started` before rollback stops it, so
+      // `waitForHostExit` verifies the stop rather than racing against tsx startup under load.
+      await pollUntil(() => existsSync(runHostEventsPath(launched.hostDir)), { timeoutMs: 15_000, label: "run-host startup" });
       const outcome = await f.start({ hostProbe: probe, healthy: async j => j.phase === "rolling-back" }, "now");
       expect(outcome.phase).toBe("restored");
       // The run host was stopped and removed before switching back to the non-adoptable old dist.

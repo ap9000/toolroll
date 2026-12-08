@@ -1174,6 +1174,10 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
           ...(spec.acp.mcpOffer === undefined ? {} : { mcpOffer: spec.acp.mcpOffer }),
         },
       }),
+      beforeSpawn: () => {
+        checkStopFile();
+        return !stopped;
+      },
       onSpawn: pid => {
         agentPid = pid;
         emit({ kind: "agent-spawned", pid, group: spec.processGroup ?? true });
