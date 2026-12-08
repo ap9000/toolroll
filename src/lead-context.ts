@@ -19,7 +19,7 @@ import { publicChatText } from './chat-display.js';
 import { leadIdentityOf } from './lead-identity.js';
 import { conditionWords, openCommitments } from './lead-commitments.js';
 import { aboutYouOf } from './lead-about.js';
-import { peopleIndexOf, peopleLines, teamRoomOf } from './lead-people.js';
+import { firstNameOf, peopleIndexOf, peopleLines, teamRoomOf } from './lead-people.js';
 import { compactCapabilitiesOf } from './lead-capabilities.js';
 import { integrationsNow, type Integration } from './integrations.js';
 import { relevantMemoryHits } from './project-memory.js';
@@ -100,11 +100,7 @@ export type LeadContextOptions = {
   authMode?: (provider: ProviderId) => AuthMode;
 };
 
-/** "alex.pelletier@example.com" → "Alex". */
-export function firstNameOf(account: string): string {
-  const first = account.split('@')[0]!.split(/[\s._-]+/).find(one => one !== '') ?? '';
-  return first === '' ? '' : first[0]!.toUpperCase() + first.slice(1);
-}
+export { firstNameOf };
 
 /** Today in the person's own time zone: "Friday 2026-10-02 14:05". An unknown zone reads as UTC. */
 function localNow(now: Date, timeZone: string): { timeZone: string; today: string } {

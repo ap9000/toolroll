@@ -6,7 +6,6 @@
  * names are shown on purpose, everything else is scrubbed by the caller. */
 import { createHash } from "node:crypto";
 import type { Store, SubagentRow } from "./store.js";
-import { firstNameOf } from "./lead-context.js";
 import { labelOf, nameOf, zonesOf } from "./subagent-admin.js";
 import { parseSoul } from "./subagents.js";
 import { deskOf } from "./subagent-desk.js";
@@ -17,6 +16,12 @@ type TeamEntry = { id: string; conversation: string; name: string; members: stri
 export type PeopleIndex = { people: PersonEntry[]; subagents: SubagentEntry[]; teams: TeamEntry[] };
 
 const OPEN_TASK = new Set(["queued", "running", "failed"]);
+/** "alex.pelletier@example.com" → "Alex". */
+export function firstNameOf(account: string): string {
+  const first = account.split("@")[0]!.split(/[\s._-]+/).find(one => one !== "") ?? "";
+  return first === "" ? "" : first[0]!.toUpperCase() + first.slice(1);
+}
+
 /** get_person's id shapes. */
 export const PERSON_ID = /^(p[0-9a-f]{8}|t[0-9]{1,9}|c[0-9a-f]{8})$/;
 const stableId = (prefix: "p" | "c", key: string) => `${prefix}${createHash("sha256").update(key).digest("hex").slice(0, 8)}`;
