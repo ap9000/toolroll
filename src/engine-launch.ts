@@ -250,6 +250,15 @@ function mintRoleToken(generation = 1): string {
   return `${generation}:${randomBytes(32).toString("hex")}`;
 }
 
+function safeLog(onLog: ((line: string) => void) | undefined, line: string): void {
+  if (onLog === undefined) return;
+  try {
+    onLog(line);
+  } catch {
+    /* logging failure must never disrupt engine I/O or recovery */
+  }
+}
+
 /**
  * Spawn `toolroll-engine serve` with dump-protection FD 4 handshake, FD 3 JSON bootstrap,
  * and anonymous `socketpair` FDs (5 = console, 6 = executor).
@@ -283,10 +292,10 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
   // Attach error listeners to the child and every stdio/IPC pipe immediately at spawn time: on Linux, FD 3+ pipes are
   // AF_UNIX socketpairs, and an abrupt engine exit (or SIGTERM before FD 3 is drained) delivers ECONNRESET on read.
   const logPipeError = (label: string) => (err: Error): void => {
-    options.onLog?.(`toolroll-engine ${label} pipe error: ${err.message}`);
+    safeLog(options.onLog, `toolroll-engine ${label} pipe error: ${err.message}`);
   };
   child.on("error", err => {
-    options.onLog?.(`toolroll-engine process error: ${err.message}`);
+    safeLog(options.onLog, `toolroll-engine process error: ${err.message}`);
   });
   child.stdout?.on("error", logPipeError("stdout"));
   child.stderr?.on("error", logPipeError("stderr"));
@@ -308,14 +317,14 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
   child.stderr?.on("data", (chunk: string) => {
     for (const line of chunk.split("\n")) {
       if (line.trim() === "") continue;
-      stderrLines.push(line);
-      options.onLog?.(line);
+      if (stderrLines.length < 32) stderrLines.push(line);
+      safeLog(options.onLog, line);
     }
   });
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
     for (const line of chunk.split("\n")) {
-      if (line.trim() !== "") options.onLog?.(line);
+      if (line.trim() !== "") safeLog(options.onLog, line);
     }
   });
 
@@ -419,14 +428,49 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
 /** What dispatch and the git guards need from an engine: requests and its pushed events. */
 export type EngineChannel = Pick<EngineRoleClient, "request" | "onEvent">;
 
-const RESTART_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
+/** Default backoff delays between consecutive engine restart attempts (1s -> 60s cap). */
+export const ENGINE_RESTART_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000] as const;
+const HEALTH_PROBE_TIMEOUT_MS = 5_000;
+/** Consecutive failed restart attempts before a persistent failure is surfaced once and retries continue quietly. */
+const PERSISTENT_FAILURE_THRESHOLD = 3;
+
+export type OwnEngineOptions = Omit<SpawnEngineOptions, "withConsole" | "withExecutor" | "ephemeral"> & {
+  /** Backoff schedule (ms) for consecutive restart attempts; defaults to `ENGINE_RESTART_BACKOFF_MS` (1s -> 60s). */
+  restartBackoffMs?: readonly number[];
+  /** Timeout (ms) for the executor `GET /v1/health` readiness probe after spawn. */
+  healthTimeoutMs?: number;
+};
+
+/** Wait briefly for an exiting engine's stderr pipe to drain so startup errors (e.g. `open db failed`) are captured. */
+async function drainStartupStderr(engine: SpawnedEngine): Promise<void> {
+  const stderr = engine.child.stderr;
+  if (stderr === null || stderr.destroyed || stderr.readableEnded) return;
+  await new Promise<void>(done => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stderr.off("end", finish);
+      stderr.off("close", finish);
+      stderr.off("error", finish);
+      done();
+    };
+    const timer = setTimeout(finish, 200);
+    timer.unref?.();
+    stderr.once("end", finish);
+    stderr.once("close", finish);
+    stderr.once("error", finish);
+  });
+}
 
 /**
  * A worker's own engine (`toolroll up`'s worker role and a standalone `toolroll watch` alike): an ephemeral
  * `toolroll-engine` child on an anonymous socketpair, ended with its parent, and started again whenever it exits on its
  * own, so a crashed engine never leaves the builder silently not building. Requests made while it restarts fail and are
- * retried by their callers; every pushed-event listener is carried over to the new engine, which announces itself with
- * a `dispatch.ready`.
+ * retried by their callers; each engine is verified with `GET /v1/health` (confirming database open and executor
+ * readiness) before resetting backoff or announcing `dispatch.ready`, and persistent startup failures are surfaced once
+ * while backing off up to 60s.
  */
 export class OwnEngine implements EngineChannel {
   private engine: SpawnedEngine;
@@ -435,25 +479,109 @@ export class OwnEngine implements EngineChannel {
   private readonly detach = new Map<(event: RolePushEvent) => void, () => void>();
   private stopped = false;
   private failures = 0;
+  private restartFailures = 0;
+  private persistentFailureReported = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightRestart: Promise<void> | null = null;
+  private startingClient: EngineRoleClient | null = null;
   private readonly options: SpawnEngineOptions;
+  private readonly backoffMs: readonly number[];
+  private readonly healthTimeoutMs: number;
 
-  private constructor(options: SpawnEngineOptions, engine: SpawnedEngine) {
+  private constructor(
+    options: SpawnEngineOptions,
+    backoffMs: readonly number[],
+    healthTimeoutMs: number,
+    engine: SpawnedEngine,
+    client: EngineRoleClient,
+  ) {
     this.options = options;
+    this.backoffMs = backoffMs;
+    this.healthTimeoutMs = healthTimeoutMs;
     this.engine = engine;
-    this.client = OwnEngine.clientOf(engine);
+    this.client = client;
     this.watch();
   }
 
-  /** Start the first engine; its failure (a missing binary, a Node SQLite below the floor) is the caller's to say. */
-  static async start(options: Omit<SpawnEngineOptions, "withConsole" | "withExecutor" | "ephemeral">): Promise<OwnEngine> {
-    const full: SpawnEngineOptions = { ...options, withExecutor: true, ephemeral: true };
-    return new OwnEngine(full, await spawnEngine(full));
+  /** Start the first engine and verify it opened the database; its failure is the caller's to say. */
+  static async start(options: OwnEngineOptions): Promise<OwnEngine> {
+    const { restartBackoffMs, healthTimeoutMs: rawHealthTimeoutMs, ...spawnBase } = options;
+    const full: SpawnEngineOptions = { ...spawnBase, withExecutor: true, ephemeral: true };
+    const backoffMs = restartBackoffMs !== undefined && restartBackoffMs.length > 0
+      ? [...restartBackoffMs]
+      : ENGINE_RESTART_BACKOFF_MS;
+    const healthTimeoutMs = rawHealthTimeoutMs ?? HEALTH_PROBE_TIMEOUT_MS;
+    const { engine, client } = await OwnEngine.launchAndVerify(full, healthTimeoutMs);
+    return new OwnEngine(full, backoffMs, healthTimeoutMs, engine, client);
   }
 
   private static clientOf(engine: SpawnedEngine): EngineRoleClient {
     if (engine.executorStream === null || engine.executorToken === null) throw new Error("toolroll-engine started without its executor channel");
     return new EngineRoleClient(engine.executorStream, engine.executorToken);
+  }
+
+  private static async launchAndVerify(
+    options: SpawnEngineOptions,
+    healthTimeoutMs: number,
+    track?: {
+      isStopped: () => boolean;
+      setStarting: (client: EngineRoleClient | null) => void;
+    },
+  ): Promise<{ engine: SpawnedEngine; client: EngineRoleClient }> {
+    const startupLogs: string[] = [];
+    let verified = false;
+    const spawnOpts: SpawnEngineOptions = {
+      ...options,
+      onLog: line => {
+        if (!verified) {
+          if (startupLogs.length < 32) startupLogs.push(line);
+          return;
+        }
+        safeLog(options.onLog, line);
+      },
+    };
+    const engine = await spawnEngine(spawnOpts);
+    if (track?.isStopped()) {
+      await engine.stop(2_000).catch(() => {});
+      throw new Error("engine stopped during startup");
+    }
+    let client: EngineRoleClient;
+    try {
+      client = OwnEngine.clientOf(engine);
+    } catch (err) {
+      await engine.stop(2_000).catch(() => {});
+      throw err;
+    }
+    track?.setStarting(client);
+    try {
+      // `GET /v1/health` is served only after `EngineDb::open` and role-stream setup succeed.
+      const health = await client.request<{ ok?: boolean }>("GET", "/v1/health", null, healthTimeoutMs);
+      if (health.status !== 200 || health.body?.ok !== true) {
+        throw new Error(`toolroll-engine health check failed (status ${health.status})`);
+      }
+      if (track?.isStopped()) {
+        throw new Error("engine stopped during startup");
+      }
+      if (client.disconnected || engine.child.exitCode !== null || engine.child.signalCode !== null) {
+        throw new Error("toolroll-engine exited immediately after health check");
+      }
+      verified = true;
+      for (const line of startupLogs) safeLog(options.onLog, line);
+      return { engine, client };
+    } catch (err) {
+      const wasDisconnected = client.disconnected;
+      client.close();
+      if (!track?.isStopped() && (wasDisconnected || engine.child.exitCode !== null || engine.child.signalCode !== null)) {
+        await drainStartupStderr(engine);
+      }
+      await engine.stop(2_000).catch(() => {});
+      const detail = startupLogs.length > 0
+        ? startupLogs.join(" | ")
+        : (err instanceof Error ? err.message : String(err));
+      throw new Error(detail);
+    } finally {
+      track?.setStarting(null);
+    }
   }
 
   request<T = unknown>(method: "GET" | "POST" | "DELETE", path: string, body: unknown = null, timeoutMs = 10_000): Promise<{ status: number; body: T }> {
@@ -471,6 +599,24 @@ export class OwnEngine implements EngineChannel {
     };
   }
 
+  private scheduleRestart(): number | null {
+    if (this.stopped || this.restartTimer !== null) return null;
+    const wait = this.backoffMs[Math.min(this.failures, this.backoffMs.length - 1)]!;
+    this.failures += 1;
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      void this.restart();
+    }, wait);
+    this.restartTimer.unref?.();
+    return wait;
+  }
+
+  private emitLocal(event: RolePushEvent): void {
+    for (const handler of [...this.handlers]) {
+      try { handler(event); } catch { /* a listener's failure stays its own */ }
+    }
+  }
+
   private watch(): void {
     const engine = this.engine;
     const client = this.client;
@@ -478,49 +624,106 @@ export class OwnEngine implements EngineChannel {
     const onDown = (why: string): void => {
       if (handled || this.stopped || engine !== this.engine) return;
       handled = true;
-      client.close();
-      if (engine.child.exitCode === null && engine.child.signalCode === null) {
-        void engine.stop(2_000).catch(() => {});
+      let wait: number | null = null;
+      try {
+        // Arm the restart timer before closing or logging so a callback failure can never wedge recovery.
+        wait = this.scheduleRestart();
+        client.close();
+        if (engine.child.exitCode === null && engine.child.signalCode === null) {
+          void engine.stop(2_000).catch(() => {});
+        }
+      } finally {
+        if (!this.stopped && this.restartTimer === null && engine === this.engine) {
+          wait = this.scheduleRestart();
+        }
       }
-      const wait = RESTART_BACKOFF_MS[Math.min(this.failures, RESTART_BACKOFF_MS.length - 1)]!;
-      this.failures += 1;
-      this.options.onLog?.(`toolroll-engine stopped on its own (${why}); starting it again in ${wait / 1000}s`);
-      this.restartTimer = setTimeout(() => { this.restartTimer = null; void this.restart(); }, wait);
-      this.restartTimer.unref?.();
+      if (wait !== null) {
+        safeLog(this.options.onLog, `toolroll-engine stopped on its own (${why}); starting it again in ${wait / 1000}s`);
+      }
     };
-    engine.child.once("exit", (code, signal) => onDown(signal ?? `exit ${code}`));
+    if (engine.child.exitCode !== null || engine.child.signalCode !== null) {
+      queueMicrotask(() => onDown(engine.child.signalCode ?? `exit ${engine.child.exitCode}`));
+    } else {
+      engine.child.once("exit", (code, signal) => onDown(signal ?? `exit ${code}`));
+    }
     client.onDisconnect(err => onDown(err.message));
   }
 
-  private async restart(): Promise<void> {
+  private restart(): Promise<void> {
+    const run = this.runRestart();
+    this.inFlightRestart = run;
+    void run.finally(() => {
+      if (this.inFlightRestart === run) this.inFlightRestart = null;
+    });
+    return run;
+  }
+
+  private async runRestart(): Promise<void> {
     if (this.stopped) return;
-    let engine: SpawnedEngine;
-    try { engine = await spawnEngine(this.options); } catch (error) {
-      const wait = RESTART_BACKOFF_MS[Math.min(this.failures, RESTART_BACKOFF_MS.length - 1)]!;
-      this.failures += 1;
-      this.options.onLog?.(`toolroll-engine couldn't start again (${error instanceof Error ? error.message : String(error)}); trying again in ${wait / 1000}s`);
-      this.restartTimer = setTimeout(() => { this.restartTimer = null; void this.restart(); }, wait);
-      this.restartTimer.unref?.();
+    let launched: { engine: SpawnedEngine; client: EngineRoleClient };
+    try {
+      launched = await OwnEngine.launchAndVerify(this.options, this.healthTimeoutMs, {
+        isStopped: () => this.stopped,
+        setStarting: client => { this.startingClient = client; },
+      });
+    } catch (error) {
+      if (this.stopped) return;
+      this.restartFailures += 1;
+      const wait = this.scheduleRestart();
+      if (wait !== null) {
+        const detail = error instanceof Error ? error.message : String(error);
+        const maxWait = this.backoffMs[this.backoffMs.length - 1]!;
+        if (this.restartFailures >= PERSISTENT_FAILURE_THRESHOLD) {
+          if (!this.persistentFailureReported) {
+            this.persistentFailureReported = true;
+            safeLog(
+              this.options.onLog,
+              `toolroll-engine still can't start (${detail}); retrying quietly in ${wait / 1000}s (up to every ${maxWait / 1000}s) until it recovers`,
+            );
+            this.emitLocal({ event: "engine.unavailable", payload: { reason: detail, attempts: this.restartFailures } });
+          }
+        } else {
+          safeLog(
+            this.options.onLog,
+            `toolroll-engine couldn't start again (${detail}); trying again in ${wait / 1000}s`,
+          );
+        }
+      }
       return;
     }
-    if (this.stopped) { await engine.stop(); return; }
-    this.engine = engine;
-    this.client = OwnEngine.clientOf(engine);
+    if (this.stopped) {
+      launched.client.close();
+      await launched.engine.stop(2_000).catch(() => {});
+      return;
+    }
+    this.engine = launched.engine;
+    this.client = launched.client;
     this.failures = 0;
+    this.restartFailures = 0;
+    this.persistentFailureReported = false;
     for (const off of this.detach.values()) off();
     this.detach.clear();
     for (const handler of this.handlers) this.detach.set(handler, this.client.onEvent(handler));
     this.watch();
-    this.options.onLog?.("toolroll-engine started again");
-    for (const handler of [...this.handlers]) {
-      try { handler({ event: "dispatch.ready", payload: { reason: "restart" } }); } catch { /* a listener's failure stays its own */ }
-    }
+    safeLog(this.options.onLog, "toolroll-engine started again");
+    this.emitLocal({ event: "dispatch.ready", payload: { reason: "restart" } });
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
-    if (this.restartTimer !== null) { clearTimeout(this.restartTimer); this.restartTimer = null; }
+    if (this.restartTimer !== null) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    this.startingClient?.close();
     this.client.close();
     await this.engine.stop();
+    if (this.inFlightRestart !== null) {
+      await this.inFlightRestart;
+    }
+    if (this.restartTimer !== null) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
   }
 }
