@@ -91,9 +91,9 @@ export type RunOptions = ProcessTreeObserver & {
    */
   timeoutMs?: number;
   /**
-   * No-progress watchdog for streaming children. It is re-armed whenever
-   * stdout or stderr produces bytes. When this is supplied without
-   * timeoutMs there is deliberately no absolute wall-clock ceiling.
+   * No-progress watchdog, re-armed whenever stdout or stderr produces bytes.
+   * When this is supplied without timeoutMs there is deliberately no absolute
+   * wall-clock ceiling.
    */
   idleTimeoutMs?: number;
   /** Ends a process-group run early, exactly as its timeout does: the whole group is killed and the result reads timed out. */
@@ -701,6 +701,48 @@ export const DEFAULT_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 20 * 60_000;
 export const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024;
 
+function createWatchdog(
+  clocks: { hardMs?: number; idleMs?: number },
+  onTimeout: () => void,
+  onIdle?: () => boolean,
+): { touch: () => void; stop: () => void } {
+  const { hardMs, idleMs } = clocks;
+  let fired = false;
+  let hardTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const fire = (): void => {
+    if (fired) return;
+    fired = true;
+    onTimeout();
+  };
+  const idle = (): void => {
+    let handled = false;
+    try { handled = onIdle?.() === true; } catch { handled = false; }
+    if (handled) armIdle();
+    else fire();
+  };
+  const armIdle = (): void => {
+    if (idleMs === undefined || fired) return;
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    idleTimer = setTimeout(idle, idleMs);
+    idleTimer.unref?.();
+  };
+  if (hardMs !== undefined) {
+    hardTimer = setTimeout(fire, hardMs);
+    hardTimer.unref?.();
+  }
+  armIdle();
+
+  return {
+    touch: armIdle,
+    stop: () => {
+      if (hardTimer !== undefined) clearTimeout(hardTimer);
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+    },
+  };
+}
+
 /**
  * A streaming process may run for hours while it is making observable
  * progress. This controller keeps the ordinary hard timeout available for
@@ -719,40 +761,7 @@ function streamWatchdog(
   // activity-based idle watchdog rather than falling back to DEFAULT_TIMEOUT_MS (15 s hard wall-clock kill).
   const hardMs = options.timeoutMs;
   const idleMs = options.idleTimeoutMs ?? (options.timeoutMs === undefined ? DEFAULT_STREAM_IDLE_TIMEOUT_MS : undefined);
-  let fired = false;
-  let hardTimer: ReturnType<typeof setTimeout> | undefined;
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const fire = (): void => {
-    if (fired) return;
-    fired = true;
-    onTimeout();
-  };
-  const idle = (): void => {
-    let handled = false;
-    try { handled = onIdle?.() === true; } catch { handled = false; }
-    if (handled) armIdle();
-    else fire();
-  };
-  const armIdle = (): void => {
-    if (idleMs === undefined) return;
-    if (idleTimer !== undefined) clearTimeout(idleTimer);
-    idleTimer = setTimeout(idle, idleMs);
-    idleTimer.unref?.();
-  };
-  if (hardMs !== undefined) {
-    hardTimer = setTimeout(fire, hardMs);
-    hardTimer.unref?.();
-  }
-  armIdle();
-
-  return {
-    touch: armIdle,
-    stop: () => {
-      if (hardTimer !== undefined) clearTimeout(hardTimer);
-      if (idleTimer !== undefined) clearTimeout(idleTimer);
-    },
-  };
+  return createWatchdog({ ...(hardMs === undefined ? {} : { hardMs }), ...(idleMs === undefined ? {} : { idleMs }) }, onTimeout, onIdle);
 }
 
 const MAX_BUFFER_ERROR = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
@@ -802,7 +811,11 @@ export async function retryTransientSpawn(
 }
 
 export function run(file: string, args: readonly string[], options: RunOptions = {}): Promise<ExecResult> {
-  const { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, maxBuffer = DEFAULT_MAX_BUFFER } = options;
+  const { cwd, maxBuffer = DEFAULT_MAX_BUFFER } = options;
+  const idleTimeoutMs = options.idleTimeoutMs;
+  // Ordinary shell commands supply neither clock and keep DEFAULT_TIMEOUT_MS (15 s).
+  // A caller that supplies idleTimeoutMs without timeoutMs wants an activity-based watchdog with no 15 s hard kill.
+  const timeoutMs = options.timeoutMs ?? (idleTimeoutMs === undefined ? DEFAULT_TIMEOUT_MS : undefined);
   const childEnv = resolveChildEnv(options);
 
   // A provider run needs its own process group; execFile cannot give one,
@@ -810,7 +823,8 @@ export function run(file: string, args: readonly string[], options: RunOptions =
   if (options.processGroup === true) {
     return retryTransientSpawn(() =>
       runBufferedGroup(file, args, {
-        timeoutMs,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
         maxBuffer,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
@@ -850,15 +864,18 @@ export function run(file: string, args: readonly string[], options: RunOptions =
         // execFile's timeout sends SIGTERM and nothing more: a process that survives it (one that ignores or blocks
         // it) never exits, and its caller would wait forever. SIGKILL follows a short grace later.
         let hardKill: ReturnType<typeof setTimeout> | undefined;
+        let lastResort: ReturnType<typeof setTimeout> | undefined;
         let heldOutput = false;
+        let idleTimedOut = false;
         let settledRun = false;
         let seenOut = "", seenErr = "";
+        let idleWatchdog: { touch: () => void; stop: () => void } | null = null;
         const child = execFile(
           wrapped.file,
           wrapped.args,
           {
             cwd,
-            timeout: timeoutMs,
+            ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
             maxBuffer,
             encoding: "utf8",
             shell: false,
@@ -867,6 +884,8 @@ export function run(file: string, args: readonly string[], options: RunOptions =
           },
           (error, stdout, rawStderr) => {
             if (hardKill !== undefined) clearTimeout(hardKill);
+            if (lastResort !== undefined) clearTimeout(lastResort);
+            idleWatchdog?.stop();
             if (settledRun) return;
             settledRun = true;
             const stderr = heldOutput ? `${rawStderr}\n${PIPES_HELD_NOTE}`.trim() : rawStderr;
@@ -874,12 +893,41 @@ export function run(file: string, args: readonly string[], options: RunOptions =
               resolve({ result: { code: 0, stdout, stderr, timedOut: false, notFound: false, ...(heldOutput ? { heldOutput: true } : {}) }, transient: false });
               return;
             }
+            const described = describeFailure(error as ExecError, stdout, stderr);
+            const result = idleTimedOut && !described.notFound && (error as ExecError).code !== MAX_BUFFER_ERROR
+              ? { ...described, code: TIMEOUT_CODE, timedOut: true }
+              : described;
             resolve({
-              result: { ...describeFailure(error as ExecError, stdout, stderr), ...(heldOutput ? { heldOutput: true } : {}) },
+              result: { ...result, ...(heldOutput ? { heldOutput: true } : {}) },
               transient: isTransientSpawnFailure(error as ExecError),
             });
           },
         );
+        const armHardKill = (delayMs: number): void => {
+          if (hardKill !== undefined) clearTimeout(hardKill);
+          hardKill = setTimeout(() => {
+            try { child.kill("SIGKILL"); } catch { /* gone */ }
+            // A child that doesn't exit even after SIGKILL (stuck in the kernel) never reaches "close": settle as timed
+            // out shortly after, so no caller (or lock it holds) waits on it forever.
+            lastResort = setTimeout(() => {
+              if (settledRun) return;
+              settledRun = true;
+              idleWatchdog?.stop();
+              // What it wrote is kept (bounded like maxBuffer); the reason is added, never substituted.
+              const note = `the command didn't exit after it was killed (${TERM_GRACE_MS} ms grace)`;
+              resolve({ result: { code: TIMEOUT_CODE, stdout: seenOut, stderr: seenErr === "" ? note : `${seenErr}\n${note}`, timedOut: true, notFound: false }, transient: false });
+            }, TERM_GRACE_MS);
+            lastResort.unref?.();
+          }, delayMs);
+          hardKill.unref?.();
+        };
+        if (idleTimeoutMs !== undefined) {
+          idleWatchdog = createWatchdog({ idleMs: idleTimeoutMs }, () => {
+            idleTimedOut = true;
+            try { child.kill("SIGTERM"); } catch { /* gone */ }
+            armHardKill(TERM_GRACE_MS);
+          });
+        }
         // execFile calls back on "close". A command that exited while something it started still holds its output
         // (git's git-remote-https, a background job) would leave a call with no timeout pending forever, holding any
         // lock its caller took: drainPipesAfterExit closes held pipes PIPES_AFTER_EXIT_MS after exit, and the result
@@ -887,27 +935,15 @@ export function run(file: string, args: readonly string[], options: RunOptions =
         drainPipesAfterExit(child, () => { heldOutput = true; });
         // A copy of what arrives, for the last-resort result only (execFile's own buffers reach just its callback).
         const keep = (into: "out" | "err") => (chunk: string | Buffer) => {
+          idleWatchdog?.touch();
           const text = String(chunk);
           if (into === "out") { if (seenOut.length < maxBuffer) seenOut += text.slice(0, maxBuffer - seenOut.length); }
           else if (seenErr.length < maxBuffer) seenErr += text.slice(0, maxBuffer - seenErr.length);
         };
         child.stdout?.on("data", keep("out"));
         child.stderr?.on("data", keep("err"));
-        if (timeoutMs > 0) {
-          hardKill = setTimeout(() => {
-            try { child.kill("SIGKILL"); } catch { /* gone */ }
-            // A child that doesn't exit even after SIGKILL (stuck in the kernel) never reaches "close": settle as timed
-            // out shortly after, so no caller (or lock it holds) waits on it forever.
-            const lastResort = setTimeout(() => {
-              if (settledRun) return;
-              settledRun = true;
-              // What it wrote is kept (bounded like maxBuffer); the reason is added, never substituted.
-              const note = `the command didn't exit after it was killed (${TERM_GRACE_MS} ms grace)`;
-              resolve({ result: { code: TIMEOUT_CODE, stdout: seenOut, stderr: seenErr === "" ? note : `${seenErr}\n${note}`, timedOut: true, notFound: false }, transient: false });
-            }, TERM_GRACE_MS);
-            lastResort.unref?.();
-          }, timeoutMs + TERM_GRACE_MS);
-          hardKill.unref?.();
+        if (timeoutMs !== undefined && timeoutMs > 0) {
+          armHardKill(timeoutMs + TERM_GRACE_MS);
         }
       }),
   );
@@ -926,7 +962,7 @@ export { drainPipesAfterExit, PIPES_AFTER_EXIT_MS, PIPES_HELD_NOTE } from "./pip
 function runBufferedGroup(
   file: string,
   args: readonly string[],
-  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; timeoutMs: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: () => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; confinement?: "required" },
+  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: () => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; confinement?: "required" },
 ): Promise<SpawnAttempt> {
   return new Promise(resolve => {
     let child!: ReturnType<typeof spawn>;
@@ -966,10 +1002,16 @@ function runBufferedGroup(
     let attachFailure: string | null = null;
     void attached.then(outcome => { if (!outcome.ok) attachFailure = outcome.detail; });
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup(child);
-    }, bag.timeoutMs);
+    const watchdog = createWatchdog(
+      {
+        ...(bag.timeoutMs === undefined ? {} : { hardMs: bag.timeoutMs }),
+        ...(bag.idleTimeoutMs === undefined ? {} : { idleMs: bag.idleTimeoutMs }),
+      },
+      () => {
+        timedOut = true;
+        killGroup(child);
+      },
+    );
     // The caller's deadline, when it owns one: the same group kill as the timer.
     const aborted = (): void => {
       timedOut = true;
@@ -980,6 +1022,7 @@ function runBufferedGroup(
 
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
+      watchdog.touch();
       stdout += chunk;
       if (stdout.length > bag.maxBuffer) {
         overflowed = true;
@@ -989,6 +1032,7 @@ function runBufferedGroup(
     });
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
+      watchdog.touch();
       if (stderr.length < bag.maxBuffer) stderr += chunk.slice(0, bag.maxBuffer - stderr.length);
       try { bag.onStderr?.(chunk); } catch { /* a listener never breaks the run */ }
     });
@@ -999,7 +1043,7 @@ function runBufferedGroup(
     const finish = (code: number | null): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      watchdog.stop();
       bag.signal?.removeEventListener("abort", aborted);
       untrackLiveProvider(child);
       // The OS object is settled BEFORE the answer: a root that exited is

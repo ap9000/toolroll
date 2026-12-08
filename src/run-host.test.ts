@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { createServer, type AddressInfo, type Socket } from "node:net";
+import { DEFAULT_TIMEOUT_MS } from "./exec.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -349,6 +351,99 @@ describe("detached run host (src/run-host.ts)", () => {
     expect(distSupportsAdopt(dir)).toBe(true);
     writeFileSync(join(dir, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: false }));
     expect(distSupportsAdopt(dir)).toBe(false);
+  });
+
+  test("plain transport spec with only idleTimeoutMs honors the idle watchdog instead of the 15 s hard kill", async () => {
+    const sockets: Socket[] = [];
+    let onNextPeer: ((socket: Socket) => void) | null = null;
+    const nextPeer = (): Promise<Socket> => new Promise(resolve => { onNextPeer = resolve; });
+    const server = createServer(socket => {
+      sockets.push(socket);
+      socket.on("error", () => {});
+      const cb = onNextPeer;
+      onNextPeer = null;
+      cb?.(socket);
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+
+    try {
+      const stateDir = scratch();
+      // Active plain host with idleTimeoutMs > 15 s and no timeoutMs must survive past DEFAULT_TIMEOUT_MS.
+      const activeDir = createRunHostDir(stateDir, 305);
+      const waitScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        s.on("end", () => { process.stdout.write("survived-past-15s\\n"); process.exit(0); });
+        s.resume();
+      `;
+      writeRunHostSpec({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId: 305,
+        runtimeDist: join(stateDir, "dist"),
+        hostDir: activeDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", waitScript],
+        cwd: stateDir,
+        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+        secretEnv: [],
+        owner: "test-plain-idle-active",
+        processGroup: true,
+        idleTimeoutMs: 60_000,
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const activePeerPromise = nextPeer();
+      const activeRun = runHostProcess(runHostSpecPath(activeDir), { gated: false });
+      const activePeer = await activePeerPromise;
+      vi.advanceTimersByTime(DEFAULT_TIMEOUT_MS + 5_000);
+      vi.useRealTimers();
+      activePeer.end();
+      expect(await activeRun).toBe(0);
+      const activeExit = readRunHostExit(activeDir);
+      expect(activeExit).not.toBeNull();
+      expect(activeExit?.timedOut).toBe(false);
+      expect(activeExit?.code).toBe(0);
+      expect(activeExit?.stdout.trim()).toBe("survived-past-15s");
+
+      // Silent plain host with only idleTimeoutMs is stopped when the idle limit elapses.
+      const silentDir = createRunHostDir(stateDir, 306);
+      const silentScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        s.on("error", () => {});
+        setInterval(() => {}, 1000);
+      `;
+      writeRunHostSpec({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId: 306,
+        runtimeDist: join(stateDir, "dist"),
+        hostDir: silentDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", silentScript],
+        cwd: stateDir,
+        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+        secretEnv: [],
+        owner: "test-plain-idle-silent",
+        processGroup: true,
+        idleTimeoutMs: 500,
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const silentPeerPromise = nextPeer();
+      const silentRun = runHostProcess(runHostSpecPath(silentDir), { gated: false });
+      await silentPeerPromise;
+      vi.advanceTimersByTime(500);
+      vi.useRealTimers();
+      await silentRun;
+      const silentExit = readRunHostExit(silentDir);
+      expect(silentExit).not.toBeNull();
+      expect(silentExit?.timedOut).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      for (const s of sockets) s.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });
 

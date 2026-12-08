@@ -279,6 +279,123 @@ describe("the provider process group (M6.12)", () => {
     }
   });
 
+  test("run() with only idleTimeoutMs honors the idle watchdog and does not inherit the 15 s hard kill", async () => {
+    const sockets: Socket[] = [];
+    let onNextPeer: ((socket: Socket) => void) | null = null;
+    const nextPeer = (): Promise<Socket> => new Promise(resolve => { onNextPeer = resolve; });
+    const server = createServer(socket => {
+      sockets.push(socket);
+      socket.on("error", () => {});
+      const cb = onNextPeer;
+      onNextPeer = null;
+      cb?.(socket);
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+
+    try {
+      const progressScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        let buf = "", n = 0;
+        s.setEncoding("utf8");
+        s.on("data", chunk => {
+          buf += chunk;
+          for (let nl = buf.indexOf("\\n"); nl >= 0; nl = buf.indexOf("\\n")) {
+            buf = buf.slice(nl + 1);
+            process.stdout.write("tick-" + (++n) + "\\n");
+          }
+        });
+        s.on("end", () => process.exit(0));
+      `;
+      const waitScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        s.on("end", () => { process.stdout.write("ok\\n"); process.exit(0); });
+        s.resume();
+      `;
+      const silentScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        s.on("error", () => {});
+        setInterval(() => {}, 1000);
+      `;
+
+      // processGroup: true — active output resets idleTimeoutMs past DEFAULT_TIMEOUT_MS (15 s).
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let seen = "";
+      let waitFor: { token: string; resolve: () => void } | null = null;
+      const awaitTick = (token: string): Promise<void> =>
+        seen.includes(token) ? Promise.resolve() : new Promise(resolve => { waitFor = { token, resolve }; });
+      const groupPeerPromise = nextPeer();
+      const groupActive = run(NODE, ["-e", progressScript], {
+        idleTimeoutMs: 5_000,
+        processGroup: true,
+        onStdout: chunk => {
+          seen += chunk;
+          if (waitFor !== null && seen.includes(waitFor.token)) {
+            const done = waitFor.resolve;
+            waitFor = null;
+            done();
+          }
+        },
+      });
+      const groupPeer = await groupPeerPromise;
+      // 4 x 4.5 s = 18 s > DEFAULT_TIMEOUT_MS (15 s), each gap < 5 s idle limit.
+      for (let step = 1; step <= 4; step++) {
+        vi.advanceTimersByTime(4_500);
+        const arrived = awaitTick(`tick-${step}\n`);
+        groupPeer.write("go\n");
+        const stepOutcome = await Promise.race([
+          arrived.then(() => "tick" as const),
+          groupActive.then(() => "exited" as const),
+        ]);
+        if (stepOutcome === "exited") break;
+      }
+      vi.useRealTimers();
+      groupPeer.end();
+      const groupResult = await groupActive;
+      expect(groupResult.timedOut).toBe(false);
+      expect(groupResult.code).toBe(0);
+      expect(groupResult.stdout).toContain("tick-4\n");
+
+      // processGroup: true — silent child is killed at idleTimeoutMs.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const groupSilentPeer = nextPeer();
+      const groupSilent = run(NODE, ["-e", silentScript], { idleTimeoutMs: 250, processGroup: true });
+      await groupSilentPeer;
+      vi.advanceTimersByTime(250);
+      vi.useRealTimers();
+      expect((await groupSilent).timedOut).toBe(true);
+
+      // processGroup: false — idleTimeoutMs > 15 s does not inherit the 15 s hard kill.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const plainPeerPromise = nextPeer();
+      const plainActive = run(NODE, ["-e", waitScript], { idleTimeoutMs: 60_000 });
+      const plainPeer = await plainPeerPromise;
+      vi.advanceTimersByTime(DEFAULT_TIMEOUT_MS + 5_000);
+      vi.useRealTimers();
+      plainPeer.end();
+      const plainResult = await plainActive;
+      expect(plainResult.timedOut).toBe(false);
+      expect(plainResult.code).toBe(0);
+      expect(plainResult.stdout.trim()).toBe("ok");
+
+      // processGroup: false — silent child is killed at idleTimeoutMs.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const plainSilentPeer = nextPeer();
+      const plainSilent = run(NODE, ["-e", silentScript], { idleTimeoutMs: 250 });
+      await plainSilentPeer;
+      vi.advanceTimersByTime(250);
+      vi.useRealTimers();
+      expect((await plainSilent).timedOut).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      for (const s of sockets) s.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
   test("a processGroup child's whole tree dies at the timeout — no orphaned grandchildren", async () => {
     // A parent that spawns a grandchild and exits nothing: without group
     // semantics, killing the parent leaves the grandchild running.
