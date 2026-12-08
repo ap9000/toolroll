@@ -426,10 +426,7 @@ mod native_os {
     }
 
     pub fn compat_identity(pid: u32, provider: Option<IdentityProvider>) -> Option<String> {
-        match provider {
-            None => identity(pid, Some(IdentityProvider::PsIso)),
-            other => identity(pid, other),
-        }
+        identity(pid, provider)
     }
 
     pub fn boot_source() -> Option<&'static str> {
@@ -2289,10 +2286,15 @@ mod tests {
         let me = std::process::id();
         let compat = compat_process_identity(me, None).expect("own compat identity");
         #[cfg(target_os = "macos")]
-        assert_eq!(
-            parse_identity_provider(&compat),
-            Some(IdentityProvider::PsIso)
-        );
+        {
+            assert_eq!(
+                parse_identity_provider(&compat),
+                Some(IdentityProvider::DarwinLibproc)
+            );
+            let ps = compat_process_identity(me, Some(IdentityProvider::PsIso))
+                .expect("explicit ps compat identity");
+            assert_eq!(parse_identity_provider(&ps), Some(IdentityProvider::PsIso));
+        }
         #[cfg(target_os = "linux")]
         assert_eq!(
             parse_identity_provider(&compat),
@@ -2329,5 +2331,41 @@ mod tests {
         let ctx = machine_context_from_os(vec!["alias.local".to_string()]);
         assert!(!ctx.hosts.is_empty());
         assert_eq!(ctx.current_pid, me);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_default_identity_includes_microseconds_and_boot_id() {
+        let me = std::process::id();
+        let id = compat_process_identity(me, None).expect("default macos identity");
+        assert_eq!(
+            parse_identity_provider(&id),
+            Some(IdentityProvider::DarwinLibproc),
+            "default macOS identity must use darwin:<boot>:<sec>:<usec>, got {id}"
+        );
+        assert!(id.starts_with("darwin:"));
+        // Same second but different microsecond must be detected as reused (ProvenGone).
+        let mut parts = id.split(':');
+        let prefix = parts.next().unwrap();
+        let boot = parts.next().unwrap();
+        let sec = parts.next().unwrap();
+        let usec: u64 = parts.next().unwrap().parse().unwrap();
+        let other_usec = if usec == 0 { 1 } else { usec - 1 };
+        let same_sec_other_usec = format!("{prefix}:{boot}:{sec}:{other_usec}");
+        assert!(matches!(
+            verify_process_liveness(me, &same_sec_other_usec, &NativeProcessProbe),
+            ProcessLiveness::ProvenGone {
+                reason: GoneReason::IdentityMismatch { .. }
+            }
+        ));
+        // Different boot UUID must also be detected as reused.
+        let other_boot = if boot == BOOT_A { BOOT_B } else { BOOT_A };
+        let diff_boot = format!("{prefix}:{other_boot}:{sec}:{usec}");
+        assert!(matches!(
+            verify_process_liveness(me, &diff_boot, &NativeProcessProbe),
+            ProcessLiveness::ProvenGone {
+                reason: GoneReason::IdentityMismatch { .. }
+            }
+        ));
     }
 }

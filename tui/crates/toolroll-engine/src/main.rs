@@ -23,7 +23,7 @@ use toolroll_engine::liveness::{
 };
 use toolroll_engine::metrics::EngineMetrics;
 use toolroll_engine::runhost_watch::{
-    inspect_private_run_host_json, list_private_run_hosts_json, read_runner_process_file_in,
+    inspect_private_run_host_json, list_private_run_hosts_json_lazy, read_runner_process_file_in,
     record_stands_for, recorded_holder_proved_gone, runner_process_filename, HolderGoneProof,
     LaunchBinding, RunnerHolder, RUNNER_PROCESS_DIR,
 };
@@ -306,48 +306,52 @@ fn load_runner_holder_from_db(
     Ok((db_parent, holder, machine))
 }
 
-fn load_launch_binding_from_db(db_path: &Path, run_id: i64) -> Option<LaunchBinding> {
-    let conn = open_readonly_db(db_path).ok()?;
-    let raw: String = conn
+fn load_launch_binding_from_db(
+    db_path: &Path,
+    run_id: i64,
+) -> Result<Option<LaunchBinding>, String> {
+    let conn = open_readonly_db(db_path)?;
+    let raw: Option<String> = conn
         .query_row(
             "SELECT value FROM housekeeping_cursor WHERE key = ?1",
             [format!("run_launch:{run_id}")],
             |r| r.get(0),
         )
         .optional()
-        .ok()??;
-    let rec: DurableLaunchRecord = serde_json::from_str(&raw).ok()?;
-    rec.require_binding().ok()
+        .map_err(|e| format!("read run_launch:{run_id}: {e}"))?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let rec: DurableLaunchRecord =
+        serde_json::from_str(&raw).map_err(|e| format!("parse run_launch:{run_id}: {e}"))?;
+    rec.require_binding().map(Some)
 }
 
-fn load_all_launch_bindings_from_db(db_path: &Path) -> HashMap<i64, LaunchBinding> {
+fn load_all_launch_bindings_from_db(
+    db_path: &Path,
+) -> Result<HashMap<i64, Result<LaunchBinding, String>>, String> {
+    let conn = open_readonly_db(db_path)?;
+    let mut stmt = conn
+        .prepare("SELECT key, value FROM housekeeping_cursor WHERE key GLOB 'run_launch:*'")
+        .map_err(|e| format!("prepare run_launch scan: {e}"))?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| format!("query run_launch scan: {e}"))?;
     let mut out = HashMap::new();
-    let Ok(conn) = open_readonly_db(db_path) else {
-        return out;
-    };
-    let Ok(mut stmt) =
-        conn.prepare("SELECT key, value FROM housekeeping_cursor WHERE key GLOB 'run_launch:*'")
-    else {
-        return out;
-    };
-    let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-    else {
-        return out;
-    };
-    for (key, val) in rows.flatten() {
+    for row in rows {
+        let (key, val) = row.map_err(|e| format!("read run_launch row: {e}"))?;
         let Some(run_id) = key
             .strip_prefix("run_launch:")
             .and_then(|s| s.parse::<i64>().ok())
         else {
             continue;
         };
-        if let Ok(rec) = serde_json::from_str::<DurableLaunchRecord>(&val) {
-            if let Ok(b) = rec.require_binding() {
-                out.insert(run_id, b);
-            }
-        }
+        let parsed = serde_json::from_str::<DurableLaunchRecord>(&val)
+            .map_err(|e| format!("parse {key}: {e}"))
+            .and_then(|rec| rec.require_binding());
+        out.insert(run_id, parsed);
     }
-    out
+    Ok(out)
 }
 
 fn run_liveness(args: &[String]) -> ! {
@@ -704,9 +708,16 @@ fn run_liveness(args: &[String]) -> ! {
                 println!("{}", json!({ "status": "no-host" }));
                 std::process::exit(0);
             }
-            let binding = values
-                .get("--db")
-                .and_then(|p| load_launch_binding_from_db(Path::new(p), run_id));
+            let binding = match values.get("--db") {
+                Some(p) => match load_launch_binding_from_db(Path::new(p), run_id) {
+                    Ok(b) => b,
+                    Err(reason) => {
+                        println!("{}", json!({ "status": "storage-error", "reason": reason }));
+                        std::process::exit(0);
+                    }
+                },
+                None => None,
+            };
             let res = inspect_private_run_host_json(
                 &state_dir,
                 run_id,
@@ -725,11 +736,14 @@ fn run_liveness(args: &[String]) -> ! {
                 &[],
             );
             let state_dir = require_path(&values, "--state-dir", usage);
-            let bindings = values
-                .get("--db")
-                .map(|p| load_all_launch_bindings_from_db(Path::new(p)))
-                .unwrap_or_default();
-            let res = list_private_run_hosts_json(&state_dir, &bindings, &NativeProcessProbe);
+            let res = list_private_run_hosts_json_lazy(
+                &state_dir,
+                || match values.get("--db") {
+                    Some(p) => load_all_launch_bindings_from_db(Path::new(p)),
+                    None => Ok(HashMap::new()),
+                },
+                &NativeProcessProbe,
+            );
             println!("{res}");
             std::process::exit(0);
         }

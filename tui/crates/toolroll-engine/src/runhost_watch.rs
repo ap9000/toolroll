@@ -721,10 +721,7 @@ fn read_bound_exit(
         || exit.run_id != record.run_id
         || exit.spec_digest != record.spec_digest
         || exit.host_pid != record.pid
-        || exit
-            .host_started
-            .as_deref()
-            .is_some_and(|s| s != record.started)
+        || exit.host_started.as_deref() != Some(record.started.as_str())
     {
         return Err(StorageError::Untrusted(
             "exit.json version/runId/specDigest/host mismatch".to_string(),
@@ -911,28 +908,38 @@ fn inspect_private_run_host_in_json(
         pid: record.pid,
         started: record.started.clone(),
     });
+    // Check PID identity FIRST before reading spec.json so missing/unreadable/malformed
+    // spec.json can never retire a live run (always fails closed as storage-error).
+    let liveness = verify_process_liveness(record.pid, &record.started, probe);
+    let pid_note = match &liveness {
+        ProcessLiveness::Alive => format!(" (host pid {} is still alive)", record.pid),
+        ProcessLiveness::Unknown { reason } => {
+            format!(" (host pid {} liveness unknown: {reason})", record.pid)
+        }
+        ProcessLiveness::ProvenGone { .. } => String::new(),
+    };
     let host_dir = match root_dir.open_subdir(&dir_name) {
         Ok(d) => d,
         Err(err) => {
-            return serde_json::json!({ "status": "storage-error", "reason": format!("host dir: {err}") })
+            return serde_json::json!({ "status": "storage-error", "reason": format!("host dir: {err}{pid_note}") })
         }
     };
     let spec_bytes = match host_dir.read_file("spec.json", MAX_SPEC_BYTES) {
         Ok(b) => b,
         Err(err) => {
-            return serde_json::json!({ "status": "crashed", "record": raw_record, "reason": format!("unreadable spec.json: {err}") })
+            return serde_json::json!({ "status": "storage-error", "reason": format!("unreadable spec.json: {err}{pid_note}") })
         }
     };
     let spec_digest = sha256_hex(&spec_bytes);
     let raw_spec: Value = match serde_json::from_slice(&spec_bytes) {
         Ok(v) => v,
         Err(_) => {
-            return serde_json::json!({ "status": "crashed", "record": raw_record, "reason": "spec.json is not valid JSON" })
+            return serde_json::json!({ "status": "storage-error", "reason": format!("spec.json is not valid JSON{pid_note}") })
         }
     };
     // When bound to a durable launch, check digest BEFORE protocol version (Codex round-3 HIGH 1).
     if binding.is_some() && spec_digest != effective_binding.spec_digest {
-        return serde_json::json!({ "status": "storage-error", "reason": "spec.json digest does not match durable launch" });
+        return serde_json::json!({ "status": "storage-error", "reason": format!("spec.json digest does not match durable launch{pid_note}") });
     }
     if raw_spec.get("v").and_then(Value::as_u64) != Some(u64::from(RUN_HOST_PROTOCOL_VERSION)) {
         let got = raw_spec
@@ -946,34 +953,35 @@ fn inspect_private_run_host_in_json(
         });
     }
     if spec_digest != record.spec_digest {
-        return serde_json::json!({ "status": "crashed", "record": raw_record, "reason": "Run-host spec digest does not match the recorded launch." });
+        return serde_json::json!({ "status": "storage-error", "reason": format!("Run-host spec digest does not match the recorded launch{pid_note}") });
     }
     if let Err((_, msg)) = verify_bound_spec(&host_dir, &record, &effective_binding) {
-        return serde_json::json!({ "status": "crashed", "record": raw_record, "reason": msg });
+        return serde_json::json!({ "status": "storage-error", "reason": format!("{msg}{pid_note}") });
     }
-    let check_exit = || match read_bound_exit(&host_dir, &record) {
-        Ok(Some(exit)) => Some(serde_json::json!({
-            "status": "exited",
-            "record": raw_record,
-            "spec": raw_spec,
-            "exit": exit,
-        })),
-        Err(err) => Some(serde_json::json!({
-            "status": "storage-error",
-            "reason": err.to_string(),
-        })),
-        Ok(None) => None,
-    };
-    if let Some(ex) = check_exit() {
-        return ex;
+    match read_bound_exit(&host_dir, &record) {
+        Ok(Some(exit)) => {
+            return serde_json::json!({
+                "status": "exited",
+                "record": raw_record,
+                "spec": raw_spec,
+                "exit": exit,
+            });
+        }
+        Err(err) => {
+            return serde_json::json!({
+                "status": "storage-error",
+                "reason": err.to_string(),
+            });
+        }
+        Ok(None) => {}
     }
-    match verify_process_liveness(record.pid, &record.started, probe) {
+    match liveness {
         ProcessLiveness::Alive | ProcessLiveness::Unknown { .. } => serde_json::json!({
             "status": "alive",
             "record": raw_record,
             "spec": raw_spec,
         }),
-        ProcessLiveness::ProvenGone { reason } => check_exit().unwrap_or_else(|| {
+        ProcessLiveness::ProvenGone { reason } => {
             let detail = match reason {
                 GoneReason::NoSuchProcess => format!(
                     "Run host process {} exited without writing an exit record.",
@@ -989,60 +997,167 @@ fn inspect_private_run_host_in_json(
                 "record": raw_record,
                 "reason": detail,
             })
-        }),
+        }
     }
 }
 
 /// One native scan of `<stateDir>/run-hosts/` returning all valid records + live runtimes/pids/count.
+/// Any unreadable/untrusted root, scan failure, binding error, or host `storage-error` returns
+/// `status: "unknown"` (fail-closed: never mistaken for zero live hosts).
 pub fn list_private_run_hosts_json(
     state_dir: &Path,
-    bindings: &HashMap<i64, LaunchBinding>,
+    bindings: &HashMap<i64, Result<LaunchBinding, String>>,
     probe: &dyn ProcessProbe,
 ) -> Value {
+    list_private_run_hosts_json_lazy(state_dir, || Ok(bindings.clone()), probe)
+}
+
+/// One native scan of `<stateDir>/run-hosts/` returning all valid records + live runtimes/pids/count.
+/// Opens and scans `<stateDir>/run-hosts/` before loading durable DB bindings so an absent/empty
+/// `run-hosts/` directory does not fail database-rollback recovery when the live DB is unreadable.
+/// When at least one host pointer exists, any DB load failure, binding error, unreadable/untrusted
+/// storage, or live unsupported-version host returns `status: "unknown"` (fail-closed: never zero).
+pub fn list_private_run_hosts_json_lazy<F>(
+    state_dir: &Path,
+    load_bindings: F,
+    probe: &dyn ProcessProbe,
+) -> Value
+where
+    F: FnOnce() -> Result<HashMap<i64, Result<LaunchBinding, String>>, String>,
+{
     let root_dir = match PrivateDir::open_root(state_dir, RUN_HOSTS_DIR) {
         Ok(d) => d,
-        Err(_) => {
+        Err(StorageError::NotFound) => {
             return serde_json::json!({
+                "status": "ok",
                 "records": [],
                 "liveRuntimes": [],
                 "livePids": [],
                 "liveCount": 0,
             })
         }
+        Err(err) => {
+            return serde_json::json!({
+                "status": "unknown",
+                "reason": format!("run-hosts root: {err}"),
+            })
+        }
     };
-    let ids = scan_run_host_ids(&root_dir).unwrap_or_default();
+    let ids = match scan_run_host_ids(&root_dir) {
+        Ok(ids) => ids,
+        Err(err) => {
+            return serde_json::json!({
+                "status": "unknown",
+                "reason": format!("scan run-hosts: {err}"),
+            })
+        }
+    };
+    if ids.is_empty() {
+        return serde_json::json!({
+            "status": "ok",
+            "records": [],
+            "liveRuntimes": [],
+            "livePids": [],
+            "liveCount": 0,
+        });
+    }
+    let bindings = match load_bindings() {
+        Ok(b) => b,
+        Err(reason) => {
+            return serde_json::json!({
+                "status": "unknown",
+                "reason": reason,
+            })
+        }
+    };
     let mut records = Vec::new();
     let mut live_runtimes: Vec<String> = Vec::new();
     let mut live_pids: Vec<u32> = Vec::new();
     for id in ids {
-        let Ok(bytes) = root_dir.read_file(&format!("run-{id}.json"), MAX_RECORD_BYTES) else {
-            continue;
+        if let Some(Err(reason)) = bindings.get(&id) {
+            return serde_json::json!({
+                "status": "unknown",
+                "reason": format!("run #{id} durable launch binding error: {reason}"),
+            });
+        }
+        let bytes = match root_dir.read_file(&format!("run-{id}.json"), MAX_RECORD_BYTES) {
+            Ok(b) => b,
+            Err(StorageError::NotFound) => continue,
+            Err(err) => {
+                return serde_json::json!({
+                    "status": "unknown",
+                    "reason": format!("run-{id}.json unreadable: {err}"),
+                })
+            }
         };
         let Ok(raw_rec) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
+            return serde_json::json!({
+                "status": "unknown",
+                "reason": format!("run-{id}.json is not valid JSON"),
+            });
         };
         let Ok(parsed) = serde_json::from_value::<RunHostRecord>(raw_rec.clone()) else {
-            continue;
+            return serde_json::json!({
+                "status": "unknown",
+                "reason": format!("run-{id}.json failed schema validation"),
+            });
         };
         if parsed.v != RUN_HOST_PROTOCOL_VERSION || parsed.run_id != id || parsed.pid <= 1 {
-            continue;
+            return serde_json::json!({
+                "status": "unknown",
+                "reason": format!("run-{id}.json failed binding checks"),
+            });
         }
-        records.push(raw_rec);
-        let inspected = inspect_private_run_host_in_json(&root_dir, id, bindings.get(&id), probe);
-        if inspected.get("status").and_then(Value::as_str) == Some("alive") {
-            live_pids.push(parsed.pid);
-            if let Some(dist) = inspected
-                .pointer("/spec/runtimeDist")
-                .and_then(Value::as_str)
-            {
-                if !dist.is_empty() && !live_runtimes.iter().any(|d| d == dist) {
-                    live_runtimes.push(dist.to_string());
+        let binding = bindings.get(&id).and_then(|r| r.as_ref().ok());
+        let inspected = inspect_private_run_host_in_json(&root_dir, id, binding, probe);
+        match inspected.get("status").and_then(Value::as_str) {
+            Some("no-host") => continue,
+            Some("storage-error") => {
+                let reason = inspected
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("untrusted host storage");
+                return serde_json::json!({
+                    "status": "unknown",
+                    "reason": format!("run #{id}: {reason}"),
+                });
+            }
+            Some("unsupported-version") => {
+                if !matches!(
+                    verify_process_liveness(parsed.pid, &parsed.started, probe),
+                    ProcessLiveness::ProvenGone { .. }
+                ) {
+                    let msg = inspected
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unsupported run-host protocol version");
+                    return serde_json::json!({
+                        "status": "unknown",
+                        "reason": format!("run #{id}: {msg}"),
+                    });
                 }
+                records.push(raw_rec);
+            }
+            Some("alive") => {
+                records.push(raw_rec);
+                live_pids.push(parsed.pid);
+                if let Some(dist) = inspected
+                    .pointer("/spec/runtimeDist")
+                    .and_then(Value::as_str)
+                {
+                    if !dist.is_empty() && !live_runtimes.iter().any(|d| d == dist) {
+                        live_runtimes.push(dist.to_string());
+                    }
+                }
+            }
+            _ => {
+                records.push(raw_rec);
             }
         }
     }
     let live_count = live_pids.len();
     serde_json::json!({
+        "status": "ok",
         "records": records,
         "liveRuntimes": live_runtimes,
         "livePids": live_pids,
@@ -2891,5 +3006,92 @@ mod tests {
             st.classify_event(30, INO_IGNORED, None),
             (false, true, true)
         );
+    }
+
+    #[test]
+    fn offline_inspect_fails_closed_on_missing_or_malformed_spec_and_null_exit_host_started() {
+        let state_dir = scratch_private_dir("s2wire-f1-f2");
+        let probe = FakeProbe::new(Some(BOOT_A));
+        let started = format!("darwin:{BOOT_A}:1796718000:123456");
+        probe.set_alive(4700, IdentityProvider::DarwinLibproc, &started);
+        let (host, binding) = setup_valid_host(&state_dir, 77, 4700, &started, 1);
+
+        // Finding 2: exit.json with hostStarted: null must be rejected by read_bound_exit.
+        let null_started_exit = serde_json::json!({
+            "v": 1, "runId": 77, "hostPid": 4700, "hostStarted": null,
+            "specDigest": binding.spec_digest, "code": 0,
+            "timedOut": false, "notFound": false, "stopped": false, "stoppedByPlane": false,
+            "stdout": "", "stderr": "", "sessionId": null, "lastSeq": 0,
+            "egressCounts": null, "finishedAt": "2026-12-08T00:00:01.000Z", "error": null,
+        });
+        host.write_atomic(
+            "exit.json",
+            &serde_json::to_vec(&null_started_exit).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            read_bound_exit_for_run(&state_dir, 77, &binding),
+            Err(StorageError::Untrusted(_))
+        ));
+        let _ = std::fs::remove_file(host.path().join("exit.json"));
+
+        // Finding 1: malformed spec.json with a live PID must return storage-error, NEVER crashed.
+        host.write_atomic("spec.json", b"{not valid json").unwrap();
+        let malformed = inspect_private_run_host_json(&state_dir, 77, None, &probe);
+        assert_eq!(malformed["status"], "storage-error");
+
+        // Finding 1: missing/unreadable spec.json with a live PID must return storage-error, NEVER crashed.
+        std::fs::remove_file(host.path().join("spec.json")).unwrap();
+        let missing = inspect_private_run_host_json(&state_dir, 77, None, &probe);
+        assert_eq!(missing["status"], "storage-error");
+
+        // Finding 1: even when PID is gone, missing spec.json fails closed as storage-error, NEVER crashed.
+        probe.remove(4700);
+        let missing_gone = inspect_private_run_host_json(&state_dir, 77, None, &probe);
+        assert_eq!(missing_gone["status"], "storage-error");
+
+        // Finding 7: census reports status="unknown" on corrupt/untrusted host storage or binding error, never empty/zero.
+        let census_corrupt = list_private_run_hosts_json(&state_dir, &HashMap::new(), &probe);
+        assert_eq!(census_corrupt["status"], "unknown");
+
+        // Restore valid spec and verify a durable binding lookup error still makes census "unknown".
+        let (_host2, _binding2) = setup_valid_host(&state_dir, 77, 4700, &started, 1);
+        let mut bad_bindings: HashMap<i64, Result<LaunchBinding, String>> = HashMap::new();
+        bad_bindings.insert(77, Err("corrupt run_launch:77".to_string()));
+        let census_bad_binding = list_private_run_hosts_json(&state_dir, &bad_bindings, &probe);
+        assert_eq!(census_bad_binding["status"], "unknown");
+
+        // When host pointers exist, a failing DB loader fails closed as "unknown".
+        let census_db_err = list_private_run_hosts_json_lazy(
+            &state_dir,
+            || Err("file is not a database".to_string()),
+            &probe,
+        );
+        assert_eq!(census_db_err["status"], "unknown");
+
+        // When no run-hosts directory exists at all, DB loader is not required (allows DB rollback).
+        let empty_dir = scratch_private_dir("s2wire-f7-empty");
+        let census_empty = list_private_run_hosts_json_lazy(
+            &empty_dir,
+            || Err("file is not a database".to_string()),
+            &probe,
+        );
+        assert_eq!(census_empty["status"], "ok");
+        assert_eq!(census_empty["liveCount"], 0);
+        let _ = std::fs::remove_dir_all(&empty_dir);
+
+        std::fs::set_permissions(
+            state_dir.join(RUN_HOSTS_DIR),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+        let census_untrusted = list_private_run_hosts_json(&state_dir, &HashMap::new(), &probe);
+        assert_eq!(census_untrusted["status"], "unknown");
+
+        let _ = std::fs::set_permissions(
+            state_dir.join(RUN_HOSTS_DIR),
+            std::fs::Permissions::from_mode(0o700),
+        );
+        let _ = std::fs::remove_dir_all(&state_dir);
     }
 }

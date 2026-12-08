@@ -33,9 +33,10 @@ use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
 
 pub const DEFAULT_SAFETY_LIVENESS_INTERVAL: Duration = Duration::from_secs(2);
 pub const DEFAULT_ABSENCE_GRACE: Duration = Duration::from_secs(30);
@@ -160,6 +161,8 @@ pub struct TrackedRunSummary {
     pub provider: String,
     pub pid: u32,
     pub last_seq: u64,
+    #[serde(default)]
+    pub applied_seq: u64,
     pub status: SupervisedStatus,
     pub stop_requested: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -261,8 +264,15 @@ pub fn record_durable_launch(
 #[serde(rename_all = "camelCase")]
 struct PersistedCursor {
     host_seq: u64,
+    #[serde(default)]
+    applied_seq: u64,
     engine_event_seq: Option<i64>,
     terminal: bool,
+}
+
+pub fn launch_cursor_key_from_binding(run_id: i64, b: &LaunchBinding) -> String {
+    let h = sha256_hex(format!("{}:{}:{}:{}", run_id, b.pid, b.started, b.spec_digest).as_bytes());
+    format!("run_host_cursor:{}:{}", run_id, &h[..24])
 }
 
 pub fn launch_cursor_key(r: &RunHostRecord) -> String {
@@ -364,13 +374,19 @@ struct SharedCtx {
     metrics: Arc<EngineMetrics>,
     probe: Arc<dyn ProcessProbe>,
     event_tx: broadcast::Sender<SupervisionEvent>,
+    replay_notify: Arc<Notify>,
+    replay_gen: Arc<AtomicU64>,
     summaries: Mutex<HashMap<i64, TrackedRunSummary>>,
     stop_requested: Mutex<HashSet<i64>>,
     #[cfg(test)]
-    reconcile_count: std::sync::atomic::AtomicU64,
+    reconcile_count: AtomicU64,
 }
 
 impl SharedCtx {
+    fn wake_subscribers(&self) {
+        self.replay_gen.fetch_add(1, Ordering::Release);
+        self.replay_notify.notify_waiters();
+    }
     fn list_runs(&self) -> Vec<TrackedRunSummary> {
         let mut out: Vec<_> = self
             .summaries
@@ -502,6 +518,7 @@ impl TrackedRun {
             provider: record.provider.clone(),
             pid: record.pid,
             last_seq,
+            applied_seq: 0,
             status: SupervisedStatus::Alive,
             stop_requested: false,
             exit: None,
@@ -615,6 +632,16 @@ async fn replay_events_after(
     .await
 }
 
+async fn max_engine_event_seq(db: &Arc<EngineDb>) -> Result<i64, String> {
+    db.read(Duration::from_secs(2), false, |conn| {
+        conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM engine_event", [], |r| {
+            r.get(0)
+        })
+        .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 async fn send_or_stop(
     tx: &mpsc::Sender<RoleEvent>,
     stop: &mut watch::Receiver<bool>,
@@ -634,23 +661,37 @@ impl SupervisionHandle {
     }
 
     /// Stream role-filtered `RoleEvent`s starting after `after_seq`.
-    /// Replays from SQLite on attach (incl. startup), on broadcast lag, and on seq gaps;
-    /// a failed replay holds live delivery and retries from the cursor without advancing past gaps.
+    /// Replays from SQLite on attach (incl. startup), on broadcast lag, on seq gaps, on
+    /// cross-engine wake notifications, and on periodic durable-state checks so commits by
+    /// another engine process are always observed from SQLite.
     pub fn subscribe_role_events(&self, role: Role, after_seq: i64) -> mpsc::Receiver<RoleEvent> {
-        let (mut rx, mut stop, db) = (
+        let (mut rx, mut stop, db, replay_notify, replay_gen) = (
             self.ctx.event_tx.subscribe(),
             self.stop_tx.subscribe(),
             self.ctx.db.clone(),
+            self.ctx.replay_notify.clone(),
+            self.ctx.replay_gen.clone(),
         );
+        let durable_interval = self
+            .ctx
+            .config
+            .safety_liveness_interval
+            .min(Duration::from_millis(500))
+            .max(Duration::from_millis(25));
         let (tx, out_rx) = mpsc::channel(256);
         tokio::spawn(async move {
             let mut cursor = after_seq;
             let mut needs_replay = true;
+            let mut seen_gen = replay_gen.load(Ordering::Acquire);
+            let mut durable_tick = tokio::time::interval(durable_interval);
+            durable_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let _ = durable_tick.tick().await;
             loop {
                 if *stop.borrow() || tx.is_closed() {
                     break;
                 }
                 if needs_replay {
+                    seen_gen = replay_gen.load(Ordering::Acquire);
                     match replay_events_after(&db, role, cursor).await {
                         Ok((rows, high_water, scanned)) => {
                             for (seq, rev) in rows {
@@ -674,8 +715,23 @@ impl SupervisionHandle {
                     }
                     continue;
                 }
+                let notified = replay_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if replay_gen.load(Ordering::Acquire) != seen_gen {
+                    needs_replay = true;
+                    continue;
+                }
                 tokio::select! {
                     _ = stop.changed() => { if *stop.borrow() { break; } }
+                    _ = &mut notified => {
+                        needs_replay = true;
+                    }
+                    _ = durable_tick.tick() => {
+                        if max_engine_event_seq(&db).await.is_ok_and(|max| max > cursor) {
+                            needs_replay = true;
+                        }
+                    }
                     ev = rx.recv() => match ev {
                         Ok(e) => {
                             if e.seq <= cursor { continue; }
@@ -828,42 +884,226 @@ impl SupervisionHandle {
             .map_err(|e| (409, e.to_string()))
     }
 
-    /// Executor-only replay of committed `run_host.event` payloads for `run_id` with host `seq > after_seq`.
-    pub async fn read_run_events(&self, run_id: i64, after_seq: u64) -> Result<Vec<Value>, String> {
-        self.ctx
+    /// Executor-only replay of committed `run_host.event` payloads for `run_id` with host `seq > after_seq`,
+    /// combined with durable cursor (`appliedSeq`, `ingestedSeq`) and durable terminal state from SQLite
+    /// so commits made by another engine process are always visible.
+    pub async fn read_run_events_with_state(
+        &self,
+        run_id: i64,
+        after_seq: u64,
+    ) -> Result<(Vec<Value>, Option<TrackedRunSummary>, u64, u64), String> {
+        let local_summary = self.get_run_summary(run_id);
+        let (events, durable_term, durable_host_seq, durable_applied_seq, max_ev_seq) = self
+            .ctx
             .db
             .read(Duration::from_secs(5), false, move |conn| {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT seq, payload_json FROM engine_event
-                         WHERE run_id = ?1 AND kind = 'run_host.event'
+                        "SELECT seq, kind, payload_json FROM engine_event
+                         WHERE run_id = ?1
+                           AND kind IN (
+                             'run_host.event','run_host.exited','run_host.crashed',
+                             'run_host.unsupported_version','run_host.handed_off'
+                           )
                          ORDER BY seq ASC",
                     )
                     .map_err(|e| e.to_string())?;
                 let rows = stmt
                     .query_map([run_id], |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
                     })
                     .map_err(|e| e.to_string())?;
                 let mut out = Vec::new();
+                let mut max_ev_seq = 0u64;
+                let mut durable_term: Option<(String, Value)> = None;
                 for row in rows {
-                    let (eng_seq, raw) = row.map_err(|e| e.to_string())?;
+                    let (eng_seq, kind, raw) = row.map_err(|e| e.to_string())?;
                     let Ok(mut payload) = serde_json::from_str::<Value>(&raw) else {
                         continue;
                     };
-                    let host_seq = payload.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                    if host_seq <= after_seq {
-                        continue;
+                    if kind == "run_host.event" {
+                        let host_seq = payload.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                        max_ev_seq = max_ev_seq.max(host_seq);
+                        if host_seq <= after_seq {
+                            continue;
+                        }
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.entry("engineEventSeq")
+                                .or_insert_with(|| json!(eng_seq));
+                        }
+                        out.push(payload);
+                    } else {
+                        if let Some(ls) = payload.get("lastSeq").and_then(Value::as_u64) {
+                            max_ev_seq = max_ev_seq.max(ls);
+                        }
+                        durable_term = Some((kind, payload));
                     }
-                    if let Some(obj) = payload.as_object_mut() {
-                        obj.entry("engineEventSeq")
-                            .or_insert_with(|| json!(eng_seq));
-                    }
-                    out.push(payload);
                 }
-                Ok(out)
+                let cursor = match read_cursor_json::<DurableLaunchRecord>(
+                    conn,
+                    &format!("run_launch:{run_id}"),
+                )?
+                .and_then(|r| r.require_binding().ok())
+                {
+                    Some(b) => read_cursor_json::<PersistedCursor>(
+                        conn,
+                        &launch_cursor_key_from_binding(run_id, &b),
+                    )?,
+                    None => {
+                        let raw_cur: Option<String> = conn
+                            .query_row(
+                                "SELECT value FROM housekeeping_cursor WHERE key GLOB ?1 ORDER BY updated_at DESC LIMIT 1",
+                                [format!("run_host_cursor:{run_id}:*")],
+                                |r| r.get(0),
+                            )
+                            .optional()
+                            .map_err(|e| e.to_string())?;
+                        raw_cur
+                            .and_then(|s| serde_json::from_str::<PersistedCursor>(&s).ok())
+                    }
+                };
+                let (d_host, d_applied) = cursor
+                    .map(|c| (c.host_seq, c.applied_seq))
+                    .unwrap_or((0, 0));
+                Ok((out, durable_term, d_host, d_applied, max_ev_seq))
+            })
+            .await?;
+
+        let ingested_seq = durable_host_seq
+            .max(max_ev_seq)
+            .max(local_summary.as_ref().map(|s| s.last_seq).unwrap_or(0));
+        let applied_seq =
+            durable_applied_seq.max(local_summary.as_ref().map(|s| s.applied_seq).unwrap_or(0));
+        let mut summary = local_summary;
+        if let Some((term_kind, term_payload)) = durable_term {
+            let needs_terminal = summary.as_ref().is_none_or(|s| !s.status.is_terminal());
+            if needs_terminal {
+                let (status, exit, detail) = match term_kind.as_str() {
+                    "run_host.exited" => {
+                        let ex = term_payload.get("exit").map(|e| ExitSummary {
+                            code: e.get("code").and_then(Value::as_i64).unwrap_or(0) as i32,
+                            timed_out: e.get("timedOut").and_then(Value::as_bool).unwrap_or(false),
+                            not_found: e.get("notFound").and_then(Value::as_bool).unwrap_or(false),
+                            stopped: e.get("stopped").and_then(Value::as_bool).unwrap_or(false),
+                            stopped_by_plane: e
+                                .get("stoppedByPlane")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            last_seq: e
+                                .get("lastSeq")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(ingested_seq),
+                            finished_at: e
+                                .get("finishedAt")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            has_error: e.get("error").is_some_and(|v| !v.is_null()),
+                        });
+                        (SupervisedStatus::Exited, ex, None)
+                    }
+                    "run_host.crashed" => (
+                        SupervisedStatus::Crashed,
+                        None,
+                        term_payload
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    ),
+                    "run_host.unsupported_version" => (
+                        SupervisedStatus::UnsupportedVersion,
+                        None,
+                        term_payload
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    ),
+                    _ => (SupervisedStatus::HandedOff, None, None),
+                };
+                if let Some(ref mut s) = summary {
+                    s.status = status;
+                    s.exit = exit;
+                    s.detail = detail;
+                    s.last_seq = s.last_seq.max(ingested_seq);
+                    s.applied_seq = s.applied_seq.max(applied_seq);
+                } else {
+                    summary = Some(TrackedRunSummary {
+                        run_id,
+                        task_ref: term_payload
+                            .get("taskRef")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        task_id: term_payload
+                            .get("taskId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        role: String::new(),
+                        provider: String::new(),
+                        pid: term_payload.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32,
+                        last_seq: ingested_seq,
+                        applied_seq,
+                        status,
+                        stop_requested: false,
+                        exit,
+                        detail,
+                    });
+                }
+            }
+        }
+        if let Some(ref mut s) = summary {
+            s.last_seq = s.last_seq.max(ingested_seq);
+            s.applied_seq = s.applied_seq.max(applied_seq);
+        }
+        Ok((events, summary, applied_seq, ingested_seq))
+    }
+
+    /// Executor-only monotonic acknowledgement of consumer-applied host event sequence.
+    pub async fn ack_applied_seq(&self, run_id: i64, seq: u64) -> Result<u64, (u16, String)> {
+        if run_id <= 0 {
+            return Err((400, "invalid run id".to_string()));
+        }
+        let binding = self
+            .ctx
+            .load_launch_binding(run_id)
+            .await
+            .map_err(|e| (409, e))?;
+        let key = launch_cursor_key_from_binding(run_id, &binding);
+        let now = now_iso_utc();
+        let updated = self
+            .ctx
+            .db
+            .write_immediate(WritePriority::P1, move |txn| {
+                let mut cur =
+                    read_cursor_json::<PersistedCursor>(txn, &key)?.unwrap_or(PersistedCursor {
+                        host_seq: 0,
+                        applied_seq: 0,
+                        engine_event_seq: None,
+                        terminal: false,
+                    });
+                cur.applied_seq = cur.applied_seq.max(seq);
+                upsert_cursor_json(txn, &key, &cur, &now)?;
+                Ok(cur.applied_seq)
             })
             .await
+            .map_err(|e| (500, e))?;
+        if let Ok(mut g) = self.ctx.summaries.lock() {
+            if let Some(s) = g.get_mut(&run_id) {
+                s.applied_seq = s.applied_seq.max(updated);
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Executor-only replay of committed `run_host.event` payloads for `run_id` with host `seq > after_seq`.
+    pub async fn read_run_events(&self, run_id: i64, after_seq: u64) -> Result<Vec<Value>, String> {
+        self.read_run_events_with_state(run_id, after_seq)
+            .await
+            .map(|(events, _, _, _)| events)
     }
 
     pub async fn request_stop(
@@ -1410,10 +1650,12 @@ impl RunHostSupervisor {
             metrics,
             probe,
             event_tx,
+            replay_notify: Arc::new(Notify::new()),
+            replay_gen: Arc::new(AtomicU64::new(0)),
             summaries: Mutex::new(HashMap::new()),
             stop_requested: Mutex::new(HashSet::new()),
             #[cfg(test)]
-            reconcile_count: std::sync::atomic::AtomicU64::new(0),
+            reconcile_count: AtomicU64::new(0),
         });
         let handle = SupervisionHandle {
             ctx: ctx.clone(),
@@ -1722,7 +1964,8 @@ impl RunHostSupervisor {
             let Ok(cursor) = self.ctx.load_cursor::<PersistedCursor>(lk.clone()).await else {
                 return;
             };
-            let seed = cursor.map(|c| c.host_seq).unwrap_or(0);
+            let seed = cursor.as_ref().map(|c| c.host_seq).unwrap_or(0);
+            let applied_seed = cursor.as_ref().map(|c| c.applied_seq).unwrap_or(0);
             let adopted = json!({
                 "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id,
                 "pid": record.pid, "started": record.started, "runtimeDist": record.runtime_dist,
@@ -1742,6 +1985,7 @@ impl RunHostSupervisor {
                 return;
             }
             let mut t = TrackedRun::new(record, host_dir_name, lk, seed);
+            t.summary.applied_seq = applied_seed;
             self.ctx.sync_summary(&mut t.summary);
             self.runs.insert(run_id, t);
         }
@@ -1776,13 +2020,20 @@ impl RunHostSupervisor {
                 } else if let Ok((new_seq, committed)) =
                     self.commit_run_batch(&rec, &key, read.events, None).await
                 {
+                    let mut prev_seq = 0u64;
                     if let Some(t) = self.runs.get_mut(&run_id) {
+                        prev_seq = t.summary.last_seq;
                         t.summary.last_seq = new_seq;
                         t.byte_offset = read.next_byte_offset;
                         self.ctx.sync_summary(&mut t.summary);
                     }
-                    for ev in committed {
-                        let _ = self.ctx.event_tx.send(ev);
+                    if committed.is_empty() && new_seq > prev_seq {
+                        // Another engine committed these events to SQLite; wake local subscribers to replay.
+                        self.ctx.wake_subscribers();
+                    } else {
+                        for ev in committed {
+                            let _ = self.ctx.event_tx.send(ev);
+                        }
                     }
                 }
             }
@@ -1822,6 +2073,7 @@ impl RunHostSupervisor {
                 let existing: Option<PersistedCursor> = read_cursor_json(txn, &key)?;
                 let was_term = existing.as_ref().is_some_and(|c| c.terminal);
                 let mut host_seq = existing.as_ref().map(|c| c.host_seq).unwrap_or(0);
+                let applied_seq = existing.as_ref().map(|c| c.applied_seq).unwrap_or(0);
                 if term.is_some() && was_term {
                     return Ok((host_seq, Vec::new()));
                 }
@@ -1859,6 +2111,7 @@ impl RunHostSupervisor {
                 if !out.is_empty() {
                     let cur = PersistedCursor {
                         host_seq,
+                        applied_seq,
                         engine_event_seq: last_eng,
                         terminal: is_term || was_term,
                     };
@@ -1883,6 +2136,7 @@ impl RunHostSupervisor {
             return;
         };
         let committed_before = existing.as_ref().map(|c| c.host_seq).unwrap_or(0);
+        let applied_before = existing.as_ref().map(|c| c.applied_seq).unwrap_or(0);
         let t = self.runs.entry(run_id).or_insert_with(|| {
             TrackedRun::new(
                 record.clone(),
@@ -1892,6 +2146,7 @@ impl RunHostSupervisor {
             )
         });
         t.summary.last_seq = committed_before;
+        t.summary.applied_seq = t.summary.applied_seq.max(applied_before);
         let (status, exit_summary, detail) = match (&exit, &crash_reason) {
             (Some(e), _) => (SupervisedStatus::Exited, Some(ExitSummary::from(e)), None),
             (None, Some(r)) => (SupervisedStatus::Crashed, None, Some(r.clone())),
@@ -1900,6 +2155,8 @@ impl RunHostSupervisor {
         if existing.as_ref().is_some_and(|c| c.terminal) {
             self.storage_errors.clear_dedup(Some(run_id));
             t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
+            // Another engine already committed the terminal event in SQLite; wake local subscribers to replay it.
+            self.ctx.wake_subscribers();
             return;
         }
         // Gap recovery: re-read events.jsonl from offset 0 starting at committed DB cursor.
@@ -1955,8 +2212,13 @@ impl RunHostSupervisor {
                 t.byte_offset = recovered.next_byte_offset;
                 t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
             }
-            for ev in events {
-                let _ = self.ctx.event_tx.send(ev);
+            if events.is_empty() {
+                // Another engine won the terminal commit inside the DB transaction; wake local subscribers to replay.
+                self.ctx.wake_subscribers();
+            } else {
+                for ev in events {
+                    let _ = self.ctx.event_tx.send(ev);
+                }
             }
         }
     }
@@ -2075,6 +2337,12 @@ struct StopRunReq {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AckAppliedReq {
+    seq: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RegisterLaunchReq {
     phase: DurableLaunchPhase,
     #[serde(default)]
@@ -2172,20 +2440,42 @@ pub async fn handle_supervision_route(
                         return Some((400, json!({ "error": "invalid run id" })));
                     };
                     let after_seq = parse_query_u64(query, "afterSeq");
-                    return Some(match handle.read_run_events(run_id, after_seq).await {
-                        Ok(events) => (
-                            200,
-                            json!({
-                                "runId": run_id,
-                                "summary": handle.get_run_summary(run_id),
-                                "events": events,
-                            }),
-                        ),
-                        Err(e) => (500, json!({ "error": e })),
-                    });
+                    return Some(
+                        match handle.read_run_events_with_state(run_id, after_seq).await {
+                            Ok((events, summary, applied_seq, ingested_seq)) => (
+                                200,
+                                json!({
+                                    "runId": run_id,
+                                    "summary": summary,
+                                    "appliedSeq": applied_seq,
+                                    "ingestedSeq": ingested_seq,
+                                    "events": events,
+                                }),
+                            ),
+                            Err(e) => (500, json!({ "error": e })),
+                        },
+                    );
                 }
             }
             if method == "POST" && role == Role::Executor {
+                if let Some(id_str) = rest.strip_suffix("/ack") {
+                    let Some(run_id) = id_str.parse::<i64>().ok().filter(|&id| id > 0) else {
+                        return Some((400, json!({ "error": "invalid run id" })));
+                    };
+                    let req: AckAppliedReq = match serde_json::from_value(body) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return Some((400, json!({ "error": format!("invalid input: {e}") })))
+                        }
+                    };
+                    return Some(match handle.ack_applied_seq(run_id, req.seq).await {
+                        Ok(applied_seq) => (
+                            200,
+                            json!({ "ok": true, "runId": run_id, "appliedSeq": applied_seq }),
+                        ),
+                        Err((st, msg)) => (st, json!({ "error": msg })),
+                    });
+                }
                 if let Some(id_str) = rest.strip_suffix("/launch") {
                     let Some(run_id) = id_str.parse::<i64>().ok().filter(|&id| id > 0) else {
                         return Some((400, json!({ "error": "invalid run id" })));
@@ -3958,6 +4248,203 @@ mod tests {
         handle.shutdown();
         let _ = task.await;
         db.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn two_engines_second_subscriber_observes_terminal_commit_from_sqlite() {
+        let state_dir = scratch_state_dir("s2wire-f5-two-engines");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db_a = open_test_db(&state_dir, metrics.clone()).await;
+        let db_b = EngineDb::open(&state_dir.join("orders.db"), 2, metrics.clone(), false)
+            .expect("open second db");
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1796721000:42");
+        probe.set_alive(9501, IdentityProvider::DarwinLibproc, &started);
+        let (_host_path, host_name, digest) =
+            setup_host_fixture(&state_dir, 951, 9501, &started, 1);
+        record_bound_launch(&db_a, 951, &host_name, &digest, 9501, &started).await;
+
+        let mut cfg_a = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg_a.safety_liveness_interval = Duration::from_secs(60);
+        let (handle_a, task_a) =
+            RunHostSupervisor::spawn(cfg_a, db_a.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup A");
+
+        let mut cfg_b = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg_b.safety_liveness_interval = Duration::from_secs(60);
+        let (handle_b, task_b) =
+            RunHostSupervisor::spawn(cfg_b, db_b.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup B");
+
+        handle_a.reconcile().await.unwrap();
+        handle_b.reconcile().await.unwrap();
+
+        let mut exec_b = handle_b.subscribe_role_events(Role::Executor, 0);
+        let mut cons_b = handle_b.subscribe_role_events(Role::Console, 0);
+        // Drain initial adopted events before terminal commit.
+        let _ = tokio::time::timeout(Duration::from_secs(2), exec_b.recv()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), cons_b.recv()).await;
+
+        // Write exit.json and let engine A commit the terminal event first.
+        let exit_rec = json!({
+            "v": 1, "runId": 951, "hostPid": 9501, "hostStarted": started,
+            "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false,
+            "stdout": "ok", "stderr": "", "sessionId": null, "lastSeq": 0,
+            "egressCounts": null, "finishedAt": "2026-12-08T00:00:05.000Z", "error": null,
+        });
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        root.open_subdir(&host_name)
+            .unwrap()
+            .write_atomic("exit.json", &serde_json::to_vec(&exit_rec).unwrap())
+            .unwrap();
+
+        handle_a.reconcile().await.unwrap();
+        assert_eq!(
+            handle_a.get_run_summary(951).unwrap().status,
+            SupervisedStatus::Exited
+        );
+
+        // Engine B now reconciles and sees existing.terminal == true committed by Engine A.
+        // Its Executor and Console subscribers MUST observe run_host.exited from SQLite.
+        handle_b.reconcile().await.unwrap();
+
+        let wait_exited = |mut rx: mpsc::Receiver<RoleEvent>| async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(left, rx.recv()).await {
+                    Ok(Some(ev)) if ev.event == "run_host.exited" => return Some(ev),
+                    Ok(Some(_)) => continue,
+                    _ => break,
+                }
+            }
+            None
+        };
+        let got_exec = wait_exited(exec_b).await;
+        let got_cons = wait_exited(cons_b).await;
+        assert!(
+            got_exec.is_some(),
+            "second engine Executor subscriber must observe terminal commit from SQLite"
+        );
+        assert!(
+            got_cons.is_some(),
+            "second engine Console subscriber must observe terminal commit from SQLite"
+        );
+
+        // Engine B's GET /events also reflects durable terminal summary & appliedSeq straight from SQLite.
+        let (st_ack, ack_body) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/runs/951/ack",
+            json!({ "seq": 3 }),
+            &handle_a,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st_ack, 200);
+        assert_eq!(ack_body["appliedSeq"], 3);
+        // Console is denied POST /ack (403 -> None from router).
+        assert!(handle_supervision_route(
+            Role::Console,
+            "POST",
+            "/v1/supervise/runs/951/ack",
+            json!({ "seq": 3 }),
+            &handle_a,
+        )
+        .await
+        .is_none());
+
+        let (st_ev, ev_b) = handle_supervision_route(
+            Role::Executor,
+            "GET",
+            "/v1/supervise/runs/951/events?afterSeq=0",
+            Value::Null,
+            &handle_b,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st_ev, 200);
+        assert_eq!(ev_b["appliedSeq"], 3);
+        assert_eq!(ev_b["summary"]["status"], "exited");
+
+        handle_a.shutdown();
+        handle_b.shutdown();
+        let _ = task_a.await;
+        let _ = task_b.await;
+        db_b.shutdown();
+        db_a.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn second_engine_subscriber_observes_other_engine_commit_without_local_reconcile() {
+        let state_dir = scratch_state_dir("s2wire-f5-durable-tick");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db_a = open_test_db(&state_dir, metrics.clone()).await;
+        let db_b = EngineDb::open(&state_dir.join("orders.db"), 2, metrics.clone(), false)
+            .expect("open second db");
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1796722000:77");
+        probe.set_alive(9502, IdentityProvider::DarwinLibproc, &started);
+        let (_host_path, host_name, digest) =
+            setup_host_fixture(&state_dir, 952, 9502, &started, 1);
+        record_bound_launch(&db_a, 952, &host_name, &digest, 9502, &started).await;
+
+        let mut cfg_a = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg_a.safety_liveness_interval = Duration::from_secs(60);
+        let (handle_a, task_a) =
+            RunHostSupervisor::spawn(cfg_a, db_a.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup A");
+
+        let mut cfg_b = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg_b.safety_liveness_interval = Duration::from_millis(50);
+        let (handle_b, task_b) =
+            RunHostSupervisor::spawn(cfg_b, db_b.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup B");
+
+        let mut exec_b = handle_b.subscribe_role_events(Role::Executor, 0);
+
+        // Engine A commits terminal exit directly; Engine B's subscriber observes it via durable SQLite check.
+        let exit_rec = json!({
+            "v": 1, "runId": 952, "hostPid": 9502, "hostStarted": started,
+            "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false,
+            "stdout": "ok", "stderr": "", "sessionId": null, "lastSeq": 0,
+            "egressCounts": null, "finishedAt": "2026-12-08T00:00:06.000Z", "error": null,
+        });
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        root.open_subdir(&host_name)
+            .unwrap()
+            .write_atomic("exit.json", &serde_json::to_vec(&exit_rec).unwrap())
+            .unwrap();
+        handle_a.reconcile().await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut saw_exited = false;
+        while tokio::time::Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, exec_b.recv()).await {
+                Ok(Some(ev)) if ev.event == "run_host.exited" => {
+                    saw_exited = true;
+                    break;
+                }
+                Ok(Some(_)) => continue,
+                _ => break,
+            }
+        }
+        assert!(
+            saw_exited,
+            "subscriber on Engine B must observe Engine A's durable SQLite commit via periodic re-check"
+        );
+
+        handle_a.shutdown();
+        handle_b.shutdown();
+        let _ = task_a.await;
+        let _ = task_b.await;
+        db_b.shutdown();
+        db_a.shutdown();
         let _ = std::fs::remove_dir_all(&state_dir);
     }
 }
