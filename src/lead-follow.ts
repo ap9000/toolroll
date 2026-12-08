@@ -16,7 +16,7 @@ import { publicChatText } from './chat-display.js';
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
 import { updateAdmissionPaused } from './update-gate.js';
 import { checkLeadCommitments, commitmentMetLine, getCommitment, type Commitment } from './lead-commitments.js';
-import { moveSweepCursor, OBSERVE_ROUNDS, sweepIfMovedAsync, writeObserved } from './sweep-gate.js';
+import { moveSweepCursor, OBSERVE_ROUNDS, OwnWrites, sweepIfMovedAsync, writeObserved } from './sweep-gate.js';
 import { WORKSPACE_REVISION_KEY } from './workspace-revision.js';
 import { loopSlicer } from './loop-yield.js';
 
@@ -139,6 +139,8 @@ async function observe(input: LeadFollowInput, grant: Grant, now: Date): Promise
   // Only a root whose status changed is written, in a short transaction of its own that projects nothing (sweep-gate.ts
   // writeObserved). The whole page in one transaction held the write lock 1-7 s every 5 s on the live service.
   let pending = roots.map(row => String(row['external_id']));
+  // This scan's own status events change no other root's reading: a root read before one of them still stands after it.
+  const own = new OwnWrites();
   for (let round = 0; round < OBSERVE_ROUNDS && pending.length > 0; round++) {
     const observed = input.observe !== undefined
       ? await input.observe({ grant, now: now.toISOString(), root, ids: pending })
@@ -148,7 +150,10 @@ async function observe(input: LeadFollowInput, grant: Grant, now: Date): Promise
       if (one.seen === null || followStatusCurrent(store, grant.id, one.seen.assignment, one.seen.override)) continue;
       const seen = one.seen;
       // A commit since it was read: read it again (outside the lock) on the next round.
-      if (!writeObserved(store, one.revision, seen, value => noteFollowStatus(store, grant.id, value.assignment, now, value.action, value.override))) moved.push(one.externalId);
+      let at = -1;
+      const written = writeObserved(store, one.revision, seen, value => noteFollowStatus(store, grant.id, value.assignment, now, value.action, value.override),
+        current => { at = current; return own.stands(one.revision, current); });
+      if (written) own.wrote(store, at); else moved.push(one.externalId);
     }
     pending = moved;
   }

@@ -13306,8 +13306,9 @@ export class Store {
 
   /** A structured all-clear (or an operator's), by name. */
   clearQuota(runner: string, provider: string, scope: string, authMode: "subscription" | "api-key" | "agent-login" = "subscription", credentialFp = ""): boolean {
-    const { changes } = this.runSql("DELETE FROM quota WHERE runner = ? AND provider = ? AND scope = ? AND auth_mode = ? AND credential_fp = ?", runner, provider, scope, authMode, credentialFp);
-    return Number(changes) > 0;
+    // One transaction with the workspace revision it moves: a reader that checks the revision (sweep-gate.ts
+    // writeObserved) never sees the quota gone while the revision still says it stands.
+    return this.transact(() => Number(this.runSql("DELETE FROM quota WHERE runner = ? AND provider = ? AND scope = ? AND auth_mode = ? AND credential_fp = ?", runner, provider, scope, authMode, credentialFp).changes) > 0);
   }
 
   /**

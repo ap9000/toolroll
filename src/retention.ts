@@ -190,7 +190,7 @@ async function folderBytes(dir: string): Promise<number> {
 export type RetentionSweep = { at: string; counts: RetentionCount[]; freed: number; ledgerId: number | null; lifecycle?: NotificationLifecycleSweep };
 
 /** Delete what the plan names (checking each again first) and write one ledger entry. Nothing to do when every kind is forever. */
-export async function sweepRetention(store: Store, evidenceRoot: string, now: Date, actor = "worker"): Promise<RetentionSweep> {
+export async function sweepRetention(store: Store, evidenceRoot: string, now: Date, actor = "worker", options: { reclaim?: boolean } = {}): Promise<RetentionSweep> {
   const periods = store.retentionPeriods();
   store.setServiceCursor(SWEEP_CURSOR, now.getTime(), now);
   // Progress updates and undeliverable legacy receipts go on a fixed rule, whatever the chosen periods.
@@ -274,7 +274,8 @@ export async function sweepRetention(store: Store, evidenceRoot: string, now: Da
   const what = [counts.filter(one => one.count > 0).map(countWords).join(", "), lifecycleWords(lifecycle)].filter(Boolean).join("; ");
   const detail = what === "" ? "nothing was due" : freed > 0 ? `${what}; about ${bytesWords(freed)} freed` : what;
   const ledgerId = store.recordAction({ at: now.toISOString(), actor, repo: null, taskId: null, runId: null, action: "retention sweep", outcome: removed ? "removed" : lifecycle.settled > 0 ? "changed" : "nothing due", source: "policy", detail });
-  reclaimDatabase(store.handle, "retention");
+  // `reclaim: false` (the service's housekeeping thread): no VACUUM, which holds the write lock for seconds.
+  if (options.reclaim !== false) reclaimDatabase(store.handle, "retention");
   return { at: now.toISOString(), counts, freed, ledgerId, lifecycle };
 }
 
@@ -284,13 +285,13 @@ function retentionDue(store: Store, now: Date): boolean {
 }
 
 /** The daily sweep, when it's due: one worker takes it (the cursor moves in the same transaction). */
-export async function dailyRetention(store: Store, evidenceRoot: string, now: Date): Promise<RetentionSweep | null> {
+export async function dailyRetention(store: Store, evidenceRoot: string, now: Date, options: { reclaim?: boolean } = {}): Promise<RetentionSweep | null> {
   const mine = store.transact(() => {
     if (!retentionDue(store, now)) return false;
     store.setServiceCursor(SWEEP_CURSOR, now.getTime(), now);
     return true;
   });
-  return mine ? sweepRetention(store, evidenceRoot, now) : null;
+  return mine ? sweepRetention(store, evidenceRoot, now, "worker", options) : null;
 }
 
 export function lastSweepAt(store: Store): string | null {

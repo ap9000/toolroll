@@ -161,6 +161,16 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     } finally { await reads.close(); }
   });
 
+  test("a scan's own status events don't spoil the rest of its page: every changed root on it is recorded in one pass", async () => {
+    for (let i = 0; i < 8; i++) file(`c${i}`, at(-10));
+    follow(t0);
+    await pass(at(1));
+    for (let i = 0; i < 8; i++) store.setTaskState(`c${i}`, "cancelled", at(2));
+    store.transact(() => store.bumpWake());
+    await pass(at(3));
+    for (let i = 0; i < 8; i++) expect(followEvents().filter(([task]) => task === `c${i}`).at(-1)).toEqual([`c${i}`, "cancelled"]);
+  });
+
   test("a baseline is remembered, so a later transition that stamps no time still wakes the lead", async () => {
     file("old", at(-10));
     follow(t0);

@@ -19,7 +19,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
-import { onOwnedChange, ownedSnapshot } from "./exec.js";
+import { ownedCountsBuffer } from "./exec.js";
 import { withoutLeadTokenEnv } from "./names.js";
 
 /** What the thread says about a pass's gate (the part that must finish before any claim). */
@@ -32,6 +32,8 @@ type HousekeepingPass = { gate: Promise<HousekeepingGate>; after: Promise<Housek
 
 type HousekeepingRequest = { repo: string; loop: string; flags: [string, string | true][]; json: boolean };
 export type HousekeeperSetup = { databaseFile: string; evidenceRoot: string; telegramTokenFile: string; service: boolean };
+/** What the thread starts with: the setup and the control loop's owned-children counts (exec.ts ownedCountsBuffer). */
+export type HousekeeperStart = HousekeeperSetup & { owned: SharedArrayBuffer };
 
 /** Main thread → housekeeping thread. */
 export type ToHousekeeper =
@@ -39,12 +41,11 @@ export type ToHousekeeper =
   | { type: "tick"; id: string; flags: [string, string | true][] }
   | { type: "stopping"; id: string }
   | { type: "stop-sweep"; loop: string }
-  // The control loop's live children by owner tag (exec.ts ownedProcessCount): the whole registry when the thread
-  // starts, before any pass, then each change.
-  | { type: "owned"; entries: [string, number][] };
+  | { type: "ping"; id: string };
 /** Housekeeping thread → main thread. */
 export type FromHousekeeper = ({ type: "gate"; id: string } & HousekeepingGate) | ({ type: "after"; id: string } & HousekeepingAfter)
-  | { type: "tick"; id: string; code: number; lines: string[] };
+  | { type: "tick"; id: string; code: number; lines: string[] }
+  | { type: "pong"; id: string };
 /** A housekeeping tick's outcome: its exit code and the envelope lines it wrote. */
 type HousekeepingTick = { code: number; lines: string[] };
 
@@ -59,12 +60,14 @@ export type Housekeeper = {
 };
 
 type Pending = { gate: (answer: HousekeepingGate) => void; after: (answer: HousekeepingAfter) => void; gated: boolean };
-type Shared = { worker: Worker | null; pending: Map<string, Pending>; ticks: Map<string, (answer: HousekeepingTick) => void>; members: number; setup: HousekeeperSetup; entry: URL | string | undefined; unmirror: (() => void) | null };
+type Shared = { worker: Worker | null; pending: Map<string, Pending>; ticks: Map<string, (answer: HousekeepingTick) => void>; pongs: Map<string, () => void>; members: number; setup: HousekeeperSetup; entry: URL | string | undefined };
 const shared = new Map<string, Shared>();
 
 /** The thread's entry: the built sibling, or the TypeScript source through tsx (tests and source checkouts). */
 function spawn(setup: HousekeeperSetup, entry: URL | string | undefined): Worker {
-  const options = { workerData: setup, env: withoutLeadTokenEnv(process.env) };
+  // The control loop's builds' children, in shared memory: a run still tracked here is never closed out or proved
+  // stopped from the thread (exec.ts readOwnedCounts).
+  const options = { workerData: { ...setup, owned: ownedCountsBuffer() } satisfies HousekeeperStart, env: withoutLeadTokenEnv(process.env) };
   if (entry !== undefined) return new Worker(entry, options);
   return import.meta.url.endsWith(".ts")
     ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./housekeeper-thread.ts", import.meta.url).href)}); });`, { ...options, eval: true })
@@ -74,8 +77,7 @@ function spawn(setup: HousekeeperSetup, entry: URL | string | undefined): Worker
 /** A thread that ended or failed answers every pass it held: its gate fails (retried by the loop's busy/failure path). */
 function lost(state: Shared, why: string): void {
   state.worker = null;
-  state.unmirror?.();
-  state.unmirror = null;
+  for (const [id, done] of state.pongs) { done(); state.pongs.delete(id); }
   for (const [id, done] of state.ticks) { done({ code: 1, lines: [JSON.stringify({ ok: false, error: why })] }); state.ticks.delete(id); }
   for (const [id, one] of state.pending) {
     if (!one.gated) one.gate({ ok: false, lines: [], error: why, busy: false });
@@ -88,11 +90,8 @@ function workerOf(state: Shared): Worker {
   if (state.worker !== null) return state.worker;
   const worker = spawn(state.setup, state.entry);
   state.worker = worker;
-  // The registry first, then every change: messages arrive in order, so the thread knows each run's children before it
-  // looks at any run. A child is registered when its build spawns it, long before the run can have an outcome.
-  worker.postMessage({ type: "owned", entries: ownedSnapshot() } satisfies ToHousekeeper);
-  state.unmirror = onOwnedChange((owner, count) => { try { worker.postMessage({ type: "owned", entries: [[owner, count]] } satisfies ToHousekeeper); } catch { /* ended */ } });
   worker.on("message", (message: FromHousekeeper) => {
+    if (message.type === "pong") { state.pongs.get(message.id)?.(); state.pongs.delete(message.id); return; }
     if (message.type === "tick") { state.ticks.get(message.id)?.({ code: message.code, lines: message.lines }); state.ticks.delete(message.id); return; }
     const one = state.pending.get(message.id);
     if (one === undefined) return;
@@ -117,7 +116,7 @@ function workerOf(state: Shared): Worker {
 export function joinHousekeeper(setup: HousekeeperSetup, entry?: URL | string): Housekeeper {
   const key = setup.databaseFile;
   let state = shared.get(key);
-  if (state === undefined) { state = { worker: null, pending: new Map(), ticks: new Map(), members: 0, setup, entry, unmirror: null }; shared.set(key, state); }
+  if (state === undefined) { state = { worker: null, pending: new Map(), ticks: new Map(), pongs: new Map(), members: 0, setup, entry }; shared.set(key, state); }
   const joined = state;
   joined.members++;
   let released = false;
@@ -147,8 +146,19 @@ export function joinHousekeeper(setup: HousekeeperSetup, entry?: URL | string): 
       if (shared.get(key) === joined) shared.delete(key);
       const worker = joined.worker;
       if (worker === null) return;
+      // Everything sent before (each loop's stop-sweep: the sweep's result and retry are saved in its stop) is handled
+      // before the thread ends: messages are taken in order, so its answer to this one comes after them. Bounded.
+      const id = randomUUID();
+      await new Promise<void>(done => {
+        const timer = setTimeout(done, RELEASE_DRAIN_MS);
+        joined.pongs.set(id, () => { clearTimeout(timer); done(); });
+        try { worker.postMessage({ type: "ping", id } satisfies ToHousekeeper); } catch { clearTimeout(timer); done(); }
+      });
       lost(joined, "the housekeeping thread was stopped");
       await worker.terminate();
     },
   };
 }
+
+/** How long the last loop's release waits for the thread to take what was sent before it. */
+const RELEASE_DRAIN_MS = 5_000;

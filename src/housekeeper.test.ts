@@ -4,7 +4,11 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { joinHousekeeper } from "./housekeeper.js";
+import { ownedCountsBuffer, readOwnedCounts, run } from "./exec.js";
 import { openStore } from "./store.js";
+import { MessageChannel } from "node:worker_threads";
+import { hostHousekeeping } from "./operate.js";
+import { acquireWatchLeaseAuthed, register } from "./runner.js";
 
 let root: string;
 beforeEach(() => { root = realpathSync(mkdtempSync(join(tmpdir(), "housekeeper-"))); });
@@ -41,24 +45,17 @@ parentPort.on("message", message => {
   } finally { await housekeeper.release(); }
 });
 
-test("the thread hears the control loop's owned children before its first pass", async () => {
-  // A stand-in thread that answers each pass with the owner registry it has heard so far.
-  const entry = join(root, "echo-thread.mjs");
-  writeFileSync(entry, `import { parentPort } from "node:worker_threads";
-const heard = [];
-parentPort.on("message", message => {
-  if (message.type === "owned") { heard.push(message.entries); return; }
-  if (message.type !== "pass") return;
-  parentPort.postMessage({ type: "gate", id: message.id, ok: true, lines: [JSON.stringify(heard)] });
-  parentPort.postMessage({ type: "after", id: message.id, ok: true });
-});`);
-  const housekeeper = joinHousekeeper({ databaseFile: join(root, "echo.db"), evidenceRoot: root, telegramTokenFile: join(root, "token"), service: true }, entry);
-  try {
-    const gate = await housekeeper.pass({ repo: root, loop: "loop-1", flags: [], json: true }).gate;
-    expect(gate.ok).toBe(true);
-    // The registry snapshot came first (empty here: this test process owns no build children).
-    expect(JSON.parse(gate.lines[0]!)).toEqual([[]]);
-  } finally { await housekeeper.release(); }
+test("the thread reads the control loop's owned children from shared counts that move with the spawn itself", async () => {
+  const counts = readOwnedCounts(ownedCountsBuffer());
+  expect(counts("lab-run-tag")).toBe(0);
+  let spawned = false;
+  const running = run(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], { owner: "lab-run-tag", processGroup: true, timeoutMs: 10_000, onSpawn: () => { spawned = true; } });
+  // Registered with the spawn itself (exec.ts registerOwned): once the child exists, the count says so.
+  while (!spawned) await new Promise(done => setImmediate(done));
+  await new Promise(done => setImmediate(done));
+  expect(counts("lab-run-tag")).toBe(1);
+  await running;
+  expect(counts("lab-run-tag")).toBe(0);
 });
 
 test("a thread that dies answers its passes: the gate fails (the loop retries) instead of waiting forever", async () => {
@@ -88,4 +85,26 @@ test("the real housekeeping thread runs a project's reconcile pass on its own co
     const after = await pass.after;
     expect(after).toEqual({ ok: true });
   } finally { await housekeeper.release(); }
+}, 60_000);
+
+test("the housekeeping thread's tick never runs an ACP check (it claims and starts an agent): those stay on the control loop", async () => {
+  const repo = join(root, "repo");
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
+  const databaseFile = join(root, "orders.db");
+  const store = openStore(databaseFile);
+  const now = new Date();
+  register(store, { name: "builder-1", host: "h", capacity: 1, repos: [realpathSync(repo)], now, newToken: () => "tok-1" });
+  // The watch's lease: what lets a pass claim a check (store.claimAcpCheck).
+  expect(acquireWatchLeaseAuthed(store, { runner: "builder-1", token: "tok-1", repo: realpathSync(repo), owner: "watch-1", ttlMs: 60_000 }, now).ok).toBe(true);
+  const check = store.requestAcpCheck({ provider: "opencode", runner: "builder-1", model: "fake/model", by: "alex" }, now);
+  const channel = new MessageChannel();
+  hostHousekeeping(channel.port1, { databaseFile, evidenceRoot: join(root, "evidence"), telegramTokenFile: join(root, "token"), service: false, owned: ownedCountsBuffer() });
+  try {
+    const answer = new Promise<{ code: number }>(done => channel.port2.on("message", (message: { type: string; code: number }) => { if (message.type === "tick") done(message); }));
+    // Even a message that asks for them (an incarnation, no --no-acp-checks) runs none here.
+    channel.port2.postMessage({ type: "tick", id: "t1", flags: [["runner", "builder-1"], ["token", "tok-1"], ["repo", realpathSync(repo)], ["incarnation", "watch-1"], ["housekeeping-only", "1"], ["json", true], ["pool", join(root, "worktrees")]] });
+    await answer;
+    expect(store.acpCheck(check)?.state).toBe("pending");
+  } finally { channel.port1.close(); channel.port2.close(); store.close(); }
 }, 60_000);

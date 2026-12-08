@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openStore, type Store } from "./store.js";
+import { briefly, openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { entryHash, LEDGER_GENESIS, matchesOutsideCheckpoint, sealLedger, verifyLedgerChain } from "./ledger-chain.js";
 import { mintCoordinator } from "./coordinator.js";
@@ -338,4 +338,20 @@ test("the command line verifies the chain, compares a copied checkpoint, and mak
   expect((await run(["export", "--from", "2026-09-21", "--to", "2026-09-20"])).code).toBe(2);
   store = openStore(file);
   expect(store.actionLedger({ repos: null, instance: true, limit: 5 }).find(one => one.action === "ledger exported")).toMatchObject({ source: "access", detail: expect.stringContaining("2026-09-20 to 2026-09-20") });
+});
+
+test("a seal looked at under a short wait gives up at once while another connection writes, and seals nothing then", () => {
+  store.recordAction({ at: new Date().toISOString(), actor: "t", repo: null, taskId: null, runId: null, action: "x", outcome: "y", source: "work" });
+  const other = openStore(file);
+  other.handle.exec("BEGIN IMMEDIATE");
+  try {
+    const started = performance.now();
+    expect(() => briefly(store, () => store.sealLedger())).toThrow(/locked|busy/i);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  } finally { other.handle.exec("ROLLBACK"); other.close(); }
+  expect(store.sealLedger()).toBeGreaterThan(0);
+  // Nothing left to seal: no write transaction at all.
+  const other2 = openStore(file);
+  other2.handle.exec("BEGIN IMMEDIATE");
+  try { expect(store.sealLedger()).toBe(0); } finally { other2.handle.exec("ROLLBACK"); other2.close(); }
 });

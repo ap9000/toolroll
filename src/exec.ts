@@ -210,32 +210,44 @@ function registerOwned(owner: string | undefined, child: import("node:child_proc
     ownedChildren.set(owner, set);
   }
   set.add(child);
-  ownedChanged(owner);
+  sharedOwned(owner, 1);
   child.once("close", () => {
     const owned = ownedChildren.get(owner);
     if (owned === undefined) return;
-    owned.delete(child);
+    if (owned.delete(child)) sharedOwned(owner, -1);
     if (owned.size === 0) ownedChildren.delete(owner);
-    ownedChanged(owner);
   });
 }
 
-/** Who hears each change in an owner tag's live children: the housekeeping thread's mirror (housekeeper.ts). */
-const ownedListeners = new Set<(owner: string, count: number) => void>();
-function ownedChanged(owner: string): void {
-  const count = ownedChildren.get(owner)?.size ?? 0;
-  for (const listener of ownedListeners) { try { listener(owner, count); } catch { /* a listener never fails a spawn */ } }
+/**
+ * The registry's counts in shared memory, for the worker's housekeeping thread (housekeeper.ts): one counter per bucket of
+ * owner tags, moved in the same synchronous step that registers or drops a child, so a thread reading it never sees a
+ * child its build has spawned as gone. Tags that share a bucket add up: a reading can only be too high (a run's close-out
+ * waits), never too low.
+ */
+const OWNED_BUCKETS = 4096;
+let ownedShared: Int32Array | null = null;
+function ownedBucket(owner: string): number {
+  let hash = 0x811c9dc5;
+  for (let at = 0; at < owner.length; at++) hash = Math.imul(hash ^ owner.charCodeAt(at), 0x01000193);
+  return (hash >>> 0) % OWNED_BUCKETS;
 }
-/** Hear each change in how many live children an owner tag has; the return value stops listening. */
-export function onOwnedChange(listener: (owner: string, count: number) => void): () => void {
-  ownedListeners.add(listener);
-  return () => { ownedListeners.delete(listener); };
+function sharedOwned(owner: string, by: number): void { if (ownedShared !== null) Atomics.add(ownedShared, ownedBucket(owner), by); }
+/** The shared counts (made on first ask, filled from the registry as it stands). */
+export function ownedCountsBuffer(): SharedArrayBuffer {
+  if (ownedShared === null) {
+    ownedShared = new Int32Array(new SharedArrayBuffer(OWNED_BUCKETS * 4));
+    for (const [owner, set] of ownedChildren) Atomics.add(ownedShared, ownedBucket(owner), set.size);
+  }
+  return ownedShared.buffer as SharedArrayBuffer;
 }
-/** Every owner tag with live children now, and how many. */
-export function ownedSnapshot(): [string, number][] {
-  return [...ownedChildren].map(([owner, set]) => [owner, set.size]);
+/** In the housekeeping thread: read the control loop's registry from its shared counts. */
+export function readOwnedCounts(buffer: SharedArrayBuffer): (owner: string) => number {
+  const view = new Int32Array(buffer);
+  return owner => Atomics.load(view, ownedBucket(owner));
 }
-/** In the housekeeping thread: the worker's own children by owner tag, as its control loop reports them. */
+
+/** In the housekeeping thread: the worker's own children by owner tag, read from its control loop's shared counts. */
 let ownedMirror: ((owner: string) => number) | null = null;
 /** The housekeeping thread reads the control loop's registry through `read` (ownedProcessCount counts both): a run whose
  * builder still holds a child is "still tracked here" on that thread exactly as it is on the loop. */

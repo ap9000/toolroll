@@ -63,12 +63,33 @@ export function commitObserved<T>(store: Store, read: () => T | null, write: (va
 
 /** The write half of commitObserved for a root read elsewhere (a read worker) at `revision`: written, or false when a
  * meaningful commit landed since (nothing is written; the caller reads it again). */
-export function writeObserved<T>(store: Store, revision: number, seen: T, write: (value: T) => void): boolean {
+export function writeObserved<T>(store: Store, revision: number, seen: T, write: (value: T) => void,
+  /** Whether the revision as it stands now still vouches for a read made at `revision` (default: only itself). */
+  stands: (now: number) => boolean = now => now === revision): boolean {
   return store.transact(() => {
-    if (store.serviceCursor(WORKSPACE_REVISION_KEY) !== revision) return false;
+    if (!stands(store.serviceCursor(WORKSPACE_REVISION_KEY))) return false;
     write(seen);
     return true;
   });
+}
+
+/**
+ * A sweep's own writes, so they don't spoil the rest of its page: after a write that was the only commit in between
+ * (the revision moved by exactly one, inside the write's own transaction), a read made before it still stands. Use only
+ * when the sweep's writes can't change what its other roots read (a root's own status event).
+ */
+export class OwnWrites {
+  readonly #before = new Map<number, number>();
+  /** Whether a read made at `readAt` still stands at `now`. */
+  stands(readAt: number, now: number): boolean {
+    for (let at: number | undefined = now, hops = 0; at !== undefined && hops < 256; at = this.#before.get(at), hops++) if (at === readAt) return true;
+    return false;
+  }
+  /** After a write validated at `at`: the revision it left, when it was the only commit. */
+  wrote(store: Store, at: number): void {
+    const after = store.serviceCursor(WORKSPACE_REVISION_KEY);
+    if (after === at + 1) this.#before.set(after, at);
+  }
 }
 /** How many times commitObserved reads a root before leaving it for the next pass. */
 export const OBSERVE_ROUNDS = 3;
