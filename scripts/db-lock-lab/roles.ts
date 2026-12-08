@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { briefly, isDatabaseBusy, openStore, type Store } from "../../src/store.js";
+import { briefly, isDatabaseBusy, openStore, shortWriterWait, type Store } from "../../src/store.js";
 import { loopSlicer, writerFree, WRITER_WAIT_MS } from "../../src/loop-yield.js";
 import { assignmentOf } from "../../src/assignment.js";
 import { ReadExecutor } from "../../src/read-executor.js";
@@ -263,6 +263,8 @@ async function housekeeping(store: Store, write: Write, project: number, until: 
 async function workerRole(): Promise<void> {
   const mode = env.LAB_WORKER ?? "sync";
   const store = open();
+  // The build: the control loop's connection waits at most 250 ms at the write lock (store.ts shortWriterWait).
+  if (mode === "thread") shortWriterWait(store);
   let write: Write;
   let writer: ReturnType<typeof fork> | null = null;
   if (mode === "ipc") {
