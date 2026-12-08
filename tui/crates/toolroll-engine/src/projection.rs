@@ -14,9 +14,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const ENGINE_DIRTY_CURSOR_KEY: &str = "engine-dirty:v1";
+pub const ENGINE_DIRTY_OVERFLOW_KEY: &str = "engine-dirty:overflow";
 pub const AUTH_TRIAL_MS: i64 = 10 * 60_000;
 const REBUILD_BATCH_SIZE: usize = 100;
 const DIRTY_DRAIN_LIMIT: i64 = 500;
+const PRODUCT_DOT_NAMES: &[&str] = &[".toolroll", ".standing-orders", ".nightorders"];
 
 /// Format epoch milliseconds as canonical ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SS.sssZ`),
 /// matching JS `Date.prototype.toISOString()` lexicographic ordering.
@@ -112,47 +114,151 @@ pub struct ProjectionRow {
     pub updated_at: String,
 }
 
-fn read_auth_mode_hint(state_dir: &Path, provider: &str) -> String {
+/// Resolve `keysDir(home)` identically to `src/keys.ts` (`namedPath(home, ["keys"], { dot: true })`):
+/// the first of `~/.toolroll/keys`, `~/.standing-orders/keys`, `~/.nightorders/keys` that exists,
+/// else `<namedFolder>/keys`.
+pub fn resolve_keys_dir(home_dir: &Path) -> std::path::PathBuf {
+    for name in PRODUCT_DOT_NAMES {
+        let candidate = home_dir.join(name).join("keys");
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    for name in PRODUCT_DOT_NAMES {
+        let folder = home_dir.join(name);
+        if folder.join("orders.db").exists() {
+            return folder.join("keys");
+        }
+    }
+    for name in PRODUCT_DOT_NAMES {
+        let folder = home_dir.join(name);
+        if folder.exists() {
+            return folder.join("keys");
+        }
+    }
+    home_dir.join(PRODUCT_DOT_NAMES[0]).join("keys")
+}
+
+/// Exact parity with `src/keys.ts` `readAuthModeStrict(provider, home)` (Codex HIGH b):
+/// - ACP/Pi (non-keyed) providers -> `"agent-login"`
+/// - `"openrouter"` -> `"api-key"` (never subscription)
+/// - `"claude"`, `"codex"` -> default `"subscription"` when absent/EPERM
+/// - `"gemini"` -> default `"api-key"` when absent/EPERM
+/// - Corrupt/unreadable file -> `""` (fail-open to TS so TS reports the broken auth file)
+pub fn read_auth_mode_hint(home_dir: &Path, provider: &str) -> String {
     if provider.is_empty() {
         return String::new();
     }
-    let path = state_dir.join("keys").join(format!("{provider}.auth"));
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        // Absent auth file defaults to subscription for subscription-capable native providers;
-        // return empty string to stay conservative (fail-open to TS) if ambiguous.
-        return match provider {
-            "claude" | "codex" | "gemini" => "subscription".to_string(),
-            "openrouter" => "api-key".to_string(),
-            _ => String::new(),
-        };
+    match provider {
+        "openrouter" => return "api-key".to_string(),
+        "claude" | "codex" | "gemini" => {}
+        _ => return "agent-login".to_string(),
+    }
+    let default_mode = match provider {
+        "claude" | "codex" => "subscription",
+        "gemini" => "api-key",
+        _ => return String::new(),
     };
-    match raw.trim() {
-        "subscription" => "subscription".to_string(),
-        "api-key" => "api-key".to_string(),
-        "agent-login" => "agent-login".to_string(),
-        _ => String::new(),
+    let path = resolve_keys_dir(home_dir).join(format!("{provider}.auth"));
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => match raw.trim() {
+            "subscription" => "subscription".to_string(),
+            "api-key" => "api-key".to_string(),
+            _ => String::new(),
+        },
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::EPERM)
+            {
+                default_mode.to_string()
+            } else {
+                String::new()
+            }
+        }
     }
 }
 
-fn parse_leg_provider(route_json: &str, phase: &str) -> Option<String> {
+/// Snapshot of file-backed auth modes for the three switchable providers so file edits
+/// immediately invalidate `task_dispatch_state.auth_key` and cooldowns (Codex HIGH b).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AuthModesSnapshot {
+    pub claude: String,
+    pub codex: String,
+    pub gemini: String,
+}
+
+impl AuthModesSnapshot {
+    pub fn read(home_dir: &Path) -> Self {
+        Self {
+            claude: read_auth_mode_hint(home_dir, "claude"),
+            codex: read_auth_mode_hint(home_dir, "codex"),
+            gemini: read_auth_mode_hint(home_dir, "gemini"),
+        }
+    }
+}
+
+/// Refresh `task_dispatch_state.auth_key` for every projected row of `claude`, `codex`, `gemini`
+/// when any auth-mode file changes on disk.
+pub async fn refresh_auth_keys(db: &Arc<EngineDb>, home_dir: &Path) -> Result<usize, String> {
+    let snap = AuthModesSnapshot::read(home_dir);
+    let now = now_iso();
+    let changed = db
+        .write_immediate(WritePriority::P1, move |tx| {
+            let mut total = 0usize;
+            for (provider, auth) in [
+                ("claude", snap.claude.as_str()),
+                ("codex", snap.codex.as_str()),
+                ("gemini", snap.gemini.as_str()),
+            ] {
+                let prefix = format!("{provider}:%");
+                let n = tx
+                    .execute(
+                        "UPDATE task_dispatch_state
+                         SET auth_key = ?1, updated_at = ?2
+                         WHERE (provider_key = ?3 OR provider_key LIKE ?4) AND auth_key <> ?1",
+                        params![auth, now, provider, prefix],
+                    )
+                    .map_err(|e| format!("refresh auth_key for {provider}: {e}"))?;
+                total += n;
+            }
+            Ok(total)
+        })
+        .await?;
+    Ok(changed)
+}
+
+fn parse_leg_provider_model(route_json: &str, phase: &str) -> Option<(String, Option<String>)> {
     let val: Value = serde_json::from_str(route_json).ok()?;
     let legs = val.get("legs")?.as_array()?;
     for leg in legs {
         if leg.get("phase").and_then(Value::as_str) == Some(phase) {
-            return leg
-                .get("provider")
+            let provider = leg.get("provider").and_then(Value::as_str)?.to_string();
+            let model = leg
+                .get("model")
                 .and_then(Value::as_str)
-                .map(|s| s.to_string());
+                .filter(|m| !m.is_empty())
+                .map(|m| m.to_string());
+            return Some((provider, model));
         }
     }
     None
 }
 
-fn parse_profile_provider(profile_json: &str) -> Option<String> {
+fn parse_profile_provider_model(profile_json: &str) -> Option<(String, Option<String>)> {
     let val: Value = serde_json::from_str(profile_json).ok()?;
-    val.get("provider")
+    let provider = val.get("provider").and_then(Value::as_str)?.to_string();
+    let model = val
+        .get("model")
         .and_then(Value::as_str)
-        .map(|s| s.to_string())
+        .filter(|m| !m.is_empty())
+        .map(|m| m.to_string());
+    Some((provider, model))
+}
+
+fn format_provider_key(provider: &str, model: Option<&str>) -> String {
+    match model {
+        Some(m) if !m.is_empty() => format!("{provider}:{m}"),
+        _ => provider.to_string(),
+    }
 }
 
 fn min_future_iso(a: Option<String>, b: Option<String>) -> Option<String> {
@@ -214,27 +320,51 @@ pub fn eval_task_local_state(
 
     let runner_slot = assigned_runner.unwrap_or_default();
     let updated_at = now_iso_str.to_string();
+    let make_row = |state: &'static str,
+                    dispatch_role: Option<&'static str>,
+                    blocker_code: Option<&'static str>,
+                    next_eval_at: Option<String>,
+                    provider_key: String,
+                    auth_key: String| ProjectionRow {
+        task_ref,
+        task_id: task_id.clone(),
+        repo: repo.clone(),
+        runner_slot: runner_slot.clone(),
+        priority,
+        created_at: created_at.clone(),
+        state,
+        dispatch_role,
+        blocker_code,
+        next_eval_at,
+        provider_key,
+        auth_key,
+        updated_at: updated_at.clone(),
+    };
+    let blocked = |code: &'static str, next_eval_at: Option<String>| {
+        make_row(
+            "blocked",
+            None,
+            Some(code),
+            next_eval_at,
+            String::new(),
+            String::new(),
+        )
+    };
 
     if task_state == "done" || task_state == "cancelled" || task_state == "failed" {
-        return Ok(Some(ProjectionRow {
-            task_ref,
-            task_id,
-            repo,
-            runner_slot,
-            priority,
-            created_at,
-            state: "terminal",
-            dispatch_role: None,
-            blocker_code: Some(match task_state.as_str() {
-                "done" => "complete",
-                "cancelled" => "cancelled",
-                _ => "failed",
-            }),
-            next_eval_at: None,
-            provider_key: String::new(),
-            auth_key: String::new(),
-            updated_at,
-        }));
+        let code = match task_state.as_str() {
+            "done" => "complete",
+            "cancelled" => "cancelled",
+            _ => "failed",
+        };
+        return Ok(Some(make_row(
+            "terminal",
+            None,
+            Some(code),
+            None,
+            String::new(),
+            String::new(),
+        )));
     }
 
     // Archived?
@@ -247,21 +377,7 @@ pub fn eval_task_local_state(
         .map(|v| v != 0)
         .map_err(|e| format!("eval archive {task_ref}: {e}"))?;
     if archived {
-        return Ok(Some(ProjectionRow {
-            task_ref,
-            task_id,
-            repo,
-            runner_slot,
-            priority,
-            created_at,
-            state: "blocked",
-            dispatch_role: None,
-            blocker_code: Some("archived"),
-            next_eval_at: None,
-            provider_key: String::new(),
-            auth_key: String::new(),
-            updated_at,
-        }));
+        return Ok(Some(blocked("archived", None)));
     }
 
     // Active newest claim?
@@ -277,21 +393,14 @@ pub fn eval_task_local_state(
         .optional()
         .map_err(|e| format!("eval claim {task_ref}: {e}"))?;
     if task_state == "running" || live_claim_expires.is_some() {
-        return Ok(Some(ProjectionRow {
-            task_ref,
-            task_id,
-            repo,
-            runner_slot,
-            priority,
-            created_at,
-            state: "running",
-            dispatch_role: None,
-            blocker_code: None,
-            next_eval_at: live_claim_expires,
-            provider_key: String::new(),
-            auth_key: String::new(),
-            updated_at,
-        }));
+        return Ok(Some(make_row(
+            "running",
+            None,
+            None,
+            live_claim_expires,
+            String::new(),
+            String::new(),
+        )));
     }
 
     // Active hold?
@@ -325,27 +434,14 @@ pub fn eval_task_local_state(
             )
             .unwrap_or(None)
         };
-        return Ok(Some(ProjectionRow {
-            task_ref,
-            task_id,
-            repo,
-            runner_slot,
-            priority,
-            created_at,
-            state: "blocked",
-            dispatch_role: None,
-            blocker_code: Some(match owner_kind.as_str() {
-                "decision" => "waiting-decision",
-                "incident" => "waiting-incident",
-                "backoff" => "retry-scheduled",
-                "stop" => "stopped",
-                _ => "held",
-            }),
-            next_eval_at: next_hold_expiry,
-            provider_key: String::new(),
-            auth_key: String::new(),
-            updated_at,
-        }));
+        let code = match owner_kind.as_str() {
+            "decision" => "waiting-decision",
+            "incident" => "waiting-incident",
+            "backoff" => "retry-scheduled",
+            "stop" => "stopped",
+            _ => "held",
+        };
+        return Ok(Some(blocked(code, next_hold_expiry)));
     }
 
     // Unfinished dependency?
@@ -362,21 +458,7 @@ pub fn eval_task_local_state(
         .map(|v| v != 0)
         .map_err(|e| format!("eval edges {task_ref}: {e}"))?;
     if has_blocker {
-        return Ok(Some(ProjectionRow {
-            task_ref,
-            task_id,
-            repo,
-            runner_slot,
-            priority,
-            created_at,
-            state: "blocked",
-            dispatch_role: None,
-            blocker_code: Some("waiting-dependency"),
-            next_eval_at: None,
-            provider_key: String::new(),
-            auth_key: String::new(),
-            updated_at,
-        }));
+        return Ok(Some(blocked("waiting-dependency", None)));
     }
 
     // Ineligible external mirror?
@@ -392,21 +474,7 @@ pub fn eval_task_local_state(
         .map(|v| v != 0)
         .map_err(|e| format!("eval mirror {task_ref}: {e}"))?;
     if bad_mirror {
-        return Ok(Some(ProjectionRow {
-            task_ref,
-            task_id,
-            repo,
-            runner_slot,
-            priority,
-            created_at,
-            state: "blocked",
-            dispatch_role: None,
-            blocker_code: Some("external-mirror"),
-            next_eval_at: None,
-            provider_key: String::new(),
-            auth_key: String::new(),
-            updated_at,
-        }));
+        return Ok(Some(blocked("external-mirror", None)));
     }
 
     // Scope approval & role classification.
@@ -447,21 +515,7 @@ pub fn eval_task_local_state(
 
     let wants_plan = plan == "requested" && !scope_has_seal;
     if !wants_plan && !scope_has_seal {
-        return Ok(Some(ProjectionRow {
-            task_ref,
-            task_id,
-            repo,
-            runner_slot,
-            priority,
-            created_at,
-            state: "blocked",
-            dispatch_role: None,
-            blocker_code: Some("unapproved"),
-            next_eval_at: None,
-            provider_key: String::new(),
-            auth_key: String::new(),
-            updated_at,
-        }));
+        return Ok(Some(blocked("unapproved", None)));
     }
 
     let dispatch_role = if wants_plan {
@@ -473,84 +527,74 @@ pub fn eval_task_local_state(
     };
 
     // Resolve the (provider_key, auth_key) the gate pre-filter may key on; an open fallback walk stays unkeyed.
+    // `provider_key` carries `<provider>:<sealed_model>` when the model is sealed (matching `claim.ts`'s exact quota
+    // `scope = options.model ?? ""`), or `<provider>` when the model is not sealed (failing open for quota checks).
     let mut provider_key = String::new();
     let mut auth_key = String::new();
 
-    if dispatch_role == "builder" {
-        if let Some((_, _, _, ref approved_route, _, ref approved_profile)) = scope_row {
-            // Any open fallback walk is TypeScript's to resolve (fallback.ts dispatchEntryOf): it may move to the next
-            // entry, close the walk because a paid grant was withdrawn, or return to the base route. The projection
-            // keeps such a task unkeyed (provider_key = '') so no Rust gate pre-filter can hide it from that decision.
-            let open_walk: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM fallback_walk WHERE task_ref = ?1 AND state = 'open')",
-                    [task_ref],
-                    |r| r.get::<_, i64>(0),
-                )
-                .map(|v| v != 0)
-                .map_err(|e| format!("eval fallback_walk {task_ref}: {e}"))?;
-            if !open_walk {
-                if let Some(route_str) = approved_route.as_deref() {
-                    if let Some(p) = parse_leg_provider(route_str, "build") {
-                        provider_key = p;
-                    }
-                } else if let Some(prof_str) = approved_profile.as_deref() {
-                    if let Some(p) = parse_profile_provider(prof_str) {
-                        provider_key = p;
-                    }
-                }
-                if !provider_key.is_empty() {
-                    auth_key = read_auth_mode_hint(state_dir, &provider_key);
-                }
+    if let Some((_, _, _, ref approved_route, ref proposed_route, ref approved_profile)) = scope_row
+    {
+        let resolved = if dispatch_role == "planner" {
+            proposed_route
+                .as_deref()
+                .and_then(|s| parse_leg_provider_model(s, "plan"))
+        } else {
+            // Any open fallback walk on a builder task is TypeScript's to resolve (fallback.ts dispatchEntryOf):
+            // keep it unkeyed (provider_key = '') so no Rust gate pre-filter can hide it from that decision.
+            let open_walk = dispatch_role == "builder"
+                && conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM fallback_walk WHERE task_ref = ?1 AND state = 'open')",
+                        [task_ref],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map(|v| v != 0)
+                    .map_err(|e| format!("eval fallback_walk {task_ref}: {e}"))?;
+            if open_walk {
+                None
+            } else {
+                approved_route
+                    .as_deref()
+                    .and_then(|s| parse_leg_provider_model(s, "build"))
+                    .or_else(|| {
+                        approved_profile
+                            .as_deref()
+                            .and_then(parse_profile_provider_model)
+                    })
             }
-        }
-    } else if dispatch_role == "planner" {
-        if let Some((_, _, _, _, ref proposed_route, ..)) = scope_row {
-            if let Some(route_str) = proposed_route.as_deref() {
-                if let Some(p) = parse_leg_provider(route_str, "plan") {
-                    provider_key = p;
-                    auth_key = read_auth_mode_hint(state_dir, &provider_key);
-                }
-            }
-        }
-    } else if dispatch_role == "scout" {
-        if let Some((_, _, _, ref approved_route, _, ref approved_profile)) = scope_row {
-            if let Some(route_str) = approved_route.as_deref() {
-                if let Some(p) = parse_leg_provider(route_str, "build") {
-                    provider_key = p;
-                }
-            } else if let Some(prof_str) = approved_profile.as_deref() {
-                if let Some(p) = parse_profile_provider(prof_str) {
-                    provider_key = p;
-                }
-            }
-            if !provider_key.is_empty() {
-                auth_key = read_auth_mode_hint(state_dir, &provider_key);
-            }
+        };
+        if let Some((provider, model)) = resolved {
+            auth_key = read_auth_mode_hint(state_dir, &provider);
+            provider_key = format_provider_key(&provider, model.as_deref());
         }
     }
 
-    Ok(Some(ProjectionRow {
-        task_ref,
-        task_id,
-        repo,
-        runner_slot,
-        priority,
-        created_at,
-        state: "ready",
-        dispatch_role: Some(dispatch_role),
-        blocker_code: None,
-        next_eval_at: None,
+    Ok(Some(make_row(
+        "ready",
+        Some(dispatch_role),
+        None,
+        None,
         provider_key,
         auth_key,
-        updated_at,
-    }))
+    )))
 }
 
 fn upsert_projection_row(
     tx: &rusqlite::Transaction<'_>,
     row: &ProjectionRow,
 ) -> Result<(), String> {
+    // Evict any stale projection row that still owns this UNIQUE `task_id` under a deleted `task_ref`
+    // before inserting/updating the replacement reference (Codex HIGH c).
+    tx.execute(
+        "DELETE FROM task_dispatch_state WHERE task_id = ?1 AND task_ref <> ?2",
+        params![row.task_id, row.task_ref],
+    )
+    .map_err(|e| {
+        format!(
+            "evict stale task_id {} for {}: {e}",
+            row.task_id, row.task_ref
+        )
+    })?;
     tx.execute(
         "INSERT INTO task_dispatch_state
           (task_ref, task_id, repo, runner_slot, priority, created_at, state, dispatch_role,
@@ -596,8 +640,9 @@ pub struct GateTable {
     pub update_paused: bool,
     pub runner_capacity: HashMap<String, i64>,
     pub runner_repos: HashMap<String, HashSet<String>>,
-    /// (runner, provider, auth_mode) -> exhausted (only provider-wide `scope = ''` with future/null reset).
-    pub exhausted_quotas: HashSet<(String, String, String)>,
+    /// (runner, provider, scope, auth_mode) -> exhausted (ONLY `credential_fp = ''` with future/null reset,
+    /// matching `src/claim.ts` `store.quotaState(runner, provider, model ?? "", now, authMode)`).
+    pub exhausted_quotas: HashSet<(String, String, String, String)>,
     /// (runner, provider) -> probe (only `state = 'unavailable'`).
     pub unavailable_readiness: HashMap<(String, String), String>,
     /// provider -> paused without a trial currently due.
@@ -644,15 +689,15 @@ impl GateTable {
 
         let mut next_gate_wake_iso: Option<String> = None;
 
-        // Runner-keyed provider-wide quotas (`scope = ''` and `state = 'exhausted'`).
-        // Model-scoped (`scope <> ''`) and `half-open` quotas are deliberately NOT excluded here
-        // so authoritative TS policy evaluates them without hiding eligible tasks.
+        // Runner-keyed quotas matching `claim.ts`'s exact live claim key (`credential_fp = ''` and `state = 'exhausted'`).
+        // Fingerprinted rows (`credential_fp <> ''`) and `half-open` rows are NOT loaded here so authoritative TS policy
+        // evaluates them without hiding eligible tasks (Codex HIGH b).
         let mut exhausted_quotas = HashSet::new();
         {
             let mut stmt = conn
                 .prepare(
-                    "SELECT runner, provider, auth_mode, reset_at FROM quota
-                     WHERE scope = '' AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?1)",
+                    "SELECT runner, provider, scope, auth_mode, reset_at FROM quota
+                     WHERE credential_fp = '' AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?1)",
                 )
                 .map_err(|e| format!("gate quota: {e}"))?;
             let rows = stmt
@@ -661,13 +706,14 @@ impl GateTable {
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
-                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
                     ))
                 })
                 .map_err(|e| format!("gate quota map: {e}"))?;
             for row in rows.flatten() {
-                exhausted_quotas.insert((row.0, row.1, row.2));
-                if let Some(reset) = row.3 {
+                exhausted_quotas.insert((row.0, row.1, row.2, row.3));
+                if let Some(reset) = row.4 {
                     next_gate_wake_iso = min_future_iso(next_gate_wake_iso, Some(reset));
                 }
             }
@@ -734,33 +780,49 @@ impl GateTable {
         })
     }
 
-    /// True ONLY when `(provider, auth_mode)` is unambiguously blocked for THIS runner.
-    /// Empty `provider` (legacy/unrouted/dynamic) always returns `false` (fail-open to TS).
-    pub fn is_pair_paused_for_runner(&self, runner: &str, provider: &str, auth_mode: &str) -> bool {
-        if provider.is_empty() {
+    /// True ONLY when `(provider_key, auth_mode)` is unambiguously blocked for THIS runner.
+    /// Empty `provider_key` (legacy/unrouted/dynamic/open fallback) always returns `false` (fail-open to TS).
+    /// `provider_key` is `<provider>:<sealed_model>` when the model is sealed or `<provider>` otherwise;
+    /// quota rows filter ONLY when both `sealed_model` and `auth_mode` are known and match `claim.ts`'s exact key.
+    pub fn is_pair_paused_for_runner(
+        &self,
+        runner: &str,
+        provider_key: &str,
+        auth_mode: &str,
+    ) -> bool {
+        if provider_key.is_empty() {
             return false;
         }
+        let (provider, sealed_model) = match provider_key.split_once(':') {
+            Some((p, m)) => (p, Some(m)),
+            None => (provider_key, None),
+        };
         if self.auth_paused_providers.contains(provider) {
             return true;
         }
-        if !auth_mode.is_empty()
-            && self.exhausted_quotas.contains(&(
-                runner.to_string(),
-                provider.to_string(),
-                auth_mode.to_string(),
-            ))
-        {
-            return true;
+        if let Some(model) = sealed_model {
+            if !auth_mode.is_empty()
+                && self.exhausted_quotas.contains(&(
+                    runner.to_string(),
+                    provider.to_string(),
+                    model.to_string(),
+                    auth_mode.to_string(),
+                ))
+            {
+                return true;
+            }
         }
         if let Some(probe) = self
             .unavailable_readiness
             .get(&(runner.to_string(), provider.to_string()))
         {
             // Exact parity with `src/phase-routing.ts` `readinessRefuses`:
-            // a login probe failure refuses subscription only, never api-key / agent-login.
-            let login_only =
-                probe == "login" && !auth_mode.is_empty() && auth_mode != "subscription";
-            if !login_only {
+            // a login probe failure refuses subscription only; unknown/empty auth_mode fails open to TS.
+            if probe == "login" {
+                if auth_mode == "subscription" {
+                    return true;
+                }
+            } else {
                 return true;
             }
         }
@@ -774,6 +836,7 @@ pub struct DrainSummary {
     pub updated_tasks: Vec<i64>,
     pub gates_touched: bool,
     pub last_seq: i64,
+    pub needs_rebuild: bool,
 }
 
 /// Snapshot-consistent full rebuild (Fixes Codex Round-1 HIGH 2):
@@ -785,116 +848,156 @@ pub struct DrainSummary {
 ///    and reopening admission (`admission_open = true`).
 pub async fn rebuild_dispatch_projection(
     db: &Arc<EngineDb>,
-    state_dir: &Path,
+    home_dir: &Path,
     admission_open: &AtomicBool,
 ) -> Result<GateTable, String> {
-    rebuild_dispatch_projection_with_hook(db, state_dir, admission_open, None).await
+    rebuild_dispatch_projection_with_hook(db, home_dir, admission_open, None).await
 }
 
 pub async fn rebuild_dispatch_projection_with_hook(
     db: &Arc<EngineDb>,
-    state_dir: &Path,
+    home_dir: &Path,
     admission_open: &AtomicBool,
-    after_snapshot_hook: Option<Box<dyn FnOnce() + Send>>,
+    mut after_snapshot_hook: Option<Box<dyn FnOnce() + Send>>,
 ) -> Result<GateTable, String> {
     admission_open.store(false, Ordering::Release);
     let started = Instant::now();
-    let state_dir_owned = state_dir.to_path_buf();
-    let now_str = now_iso();
-    let now_str_read = now_str.clone();
 
-    // Step 1: Single consistent WAL read transaction capturing cursor_0 AND all source rows together.
-    let (cursor_0, computed_rows): (i64, Vec<ProjectionRow>) = db
-        .read(Duration::from_secs(15), false, move |conn| {
-            conn.execute_batch("BEGIN DEFERRED;")
-                .map_err(|e| format!("rebuild begin: {e}"))?;
-            let res = (|| {
-                let cursor_0: i64 = conn
-                    .query_row("SELECT COALESCE(MAX(seq), 0) FROM engine_dirty", [], |r| {
-                        r.get(0)
-                    })
-                    .map_err(|e| format!("rebuild max seq: {e}"))?;
-                let mut stmt = conn
-                    .prepare("SELECT id FROM task_ref WHERE backend = 'built-in' ORDER BY id ASC")
-                    .map_err(|e| format!("rebuild list refs: {e}"))?;
-                let refs: Vec<i64> = stmt
-                    .query_map([], |r| r.get::<_, i64>(0))
-                    .map_err(|e| format!("rebuild map refs: {e}"))?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| format!("rebuild collect refs: {e}"))?;
-                drop(stmt);
+    for attempt in 0..8 {
+        let home_dir_owned = home_dir.to_path_buf();
+        let now_str = now_iso();
+        let now_str_read = now_str.clone();
 
-                let mut rows = Vec::with_capacity(refs.len());
-                for task_ref in refs {
-                    if let Some(row) =
-                        eval_task_local_state(conn, task_ref, &state_dir_owned, &now_str_read)?
-                    {
-                        rows.push(row);
+        // Step 1: Single consistent WAL read transaction capturing cursor_0, overflow_0, AND all source rows together.
+        let (cursor_0, overflow_0, computed_rows): (i64, i64, Vec<ProjectionRow>) = db
+            .read(Duration::from_secs(15), false, move |conn| {
+                conn.execute_batch("BEGIN DEFERRED;")
+                    .map_err(|e| format!("rebuild begin: {e}"))?;
+                let res = (|| {
+                    let cursor_0: i64 = conn
+                        .query_row("SELECT COALESCE(MAX(seq), 0) FROM engine_dirty", [], |r| {
+                            r.get(0)
+                        })
+                        .map_err(|e| format!("rebuild max seq: {e}"))?;
+                    let overflow_0: i64 = conn
+                        .query_row(
+                            "SELECT COALESCE(CAST(value AS INTEGER), 0) FROM housekeeping_cursor WHERE key = ?1",
+                            [ENGINE_DIRTY_OVERFLOW_KEY],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("rebuild overflow read: {e}"))?
+                        .unwrap_or(0);
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT id FROM task_ref WHERE backend = 'built-in' ORDER BY id ASC",
+                        )
+                        .map_err(|e| format!("rebuild list refs: {e}"))?;
+                    let refs: Vec<i64> = stmt
+                        .query_map([], |r| r.get::<_, i64>(0))
+                        .map_err(|e| format!("rebuild map refs: {e}"))?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| format!("rebuild collect refs: {e}"))?;
+                    drop(stmt);
+
+                    let mut rows = Vec::with_capacity(refs.len());
+                    for task_ref in refs {
+                        if let Some(row) =
+                            eval_task_local_state(conn, task_ref, &home_dir_owned, &now_str_read)?
+                        {
+                            rows.push(row);
+                        }
                     }
-                }
-                Ok((cursor_0, rows))
-            })();
-            let _ = conn.execute_batch("COMMIT;");
-            res
-        })
-        .await?;
+                    Ok((cursor_0, overflow_0, rows))
+                })();
+                let _ = conn.execute_batch("COMMIT;");
+                res
+            })
+            .await?;
 
-    if let Some(hook) = after_snapshot_hook {
-        hook();
-    }
+        if attempt == 0 {
+            if let Some(hook) = after_snapshot_hook.take() {
+                hook();
+            }
+        }
 
-    let snapshot_refs: HashSet<i64> = computed_rows.iter().map(|r| r.task_ref).collect();
+        let snapshot_refs: HashSet<i64> = computed_rows.iter().map(|r| r.task_ref).collect();
 
-    // Step 2: Upsert in 100-row short BEGIN IMMEDIATE batches.
-    for chunk in computed_rows.chunks(REBUILD_BATCH_SIZE) {
-        let batch = chunk.to_vec();
+        // Step 2: Prune orphans absent from snapshot FIRST (before upserting) so a deleted+reused
+        // task_id cannot collide on UNIQUE(task_id) with a stale task_ref (Codex HIGH c).
         db.write_immediate(WritePriority::P1, move |tx| {
-            for row in &batch {
-                upsert_projection_row(tx, row)?;
+            let mut existing_stmt = tx
+                .prepare("SELECT task_ref FROM task_dispatch_state")
+                .map_err(|e| format!("prune select: {e}"))?;
+            let existing: Vec<i64> = existing_stmt
+                .query_map([], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("prune map: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("prune collect: {e}"))?;
+            drop(existing_stmt);
+            for task_ref in existing {
+                if !snapshot_refs.contains(&task_ref) {
+                    tx.execute(
+                        "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
+                        [task_ref],
+                    )
+                    .map_err(|e| format!("prune delete {task_ref}: {e}"))?;
+                }
             }
             Ok(())
         })
         .await?;
-    }
 
-    // Step 3: Prune orphans absent from snapshot and persist cursor_0 (NOT post-scan MAX(seq)!).
-    let now_cursor = now_iso();
-    db.write_immediate(WritePriority::P1, move |tx| {
-        let mut existing_stmt = tx
-            .prepare("SELECT task_ref FROM task_dispatch_state")
-            .map_err(|e| format!("prune select: {e}"))?;
-        let existing: Vec<i64> = existing_stmt
-            .query_map([], |r| r.get::<_, i64>(0))
-            .map_err(|e| format!("prune map: {e}"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("prune collect: {e}"))?;
-        drop(existing_stmt);
-        for task_ref in existing {
-            if !snapshot_refs.contains(&task_ref) {
+        // Step 3: Upsert in 100-row short BEGIN IMMEDIATE batches.
+        for chunk in computed_rows.chunks(REBUILD_BATCH_SIZE) {
+            let batch = chunk.to_vec();
+            db.write_immediate(WritePriority::P1, move |tx| {
+                for row in &batch {
+                    upsert_projection_row(tx, row)?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
+
+        // Step 4: Persist cursor_0, trim drained engine_dirty <= cursor_0, and clear overflow ONLY
+        // if no newer overflow happened after our snapshot (`CAST(value AS INTEGER) <= overflow_0`).
+        let now_cursor = now_iso();
+        db.write_immediate(WritePriority::P1, move |tx| {
+            tx.execute(
+                "INSERT INTO housekeeping_cursor (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                params![ENGINE_DIRTY_CURSOR_KEY, cursor_0.to_string(), now_cursor],
+            )
+            .map_err(|e| format!("save cursor_0: {e}"))?;
+            tx.execute("DELETE FROM engine_dirty WHERE seq <= ?1", [cursor_0])
+                .map_err(|e| format!("delete drained <= cursor_0: {e}"))?;
+            if overflow_0 > 0 {
                 tx.execute(
-                    "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
-                    [task_ref],
+                    "DELETE FROM housekeeping_cursor
+                     WHERE key = ?1 AND CAST(value AS INTEGER) <= ?2",
+                    params![ENGINE_DIRTY_OVERFLOW_KEY, overflow_0],
                 )
-                .map_err(|e| format!("prune delete {task_ref}: {e}"))?;
+                .map_err(|e| format!("clear overflow <= {overflow_0}: {e}"))?;
+            }
+            Ok(())
+        })
+        .await?;
+
+        // Step 5: Replay all subsequent engine_dirty changes (seq > cursor_0) BEFORE reopening admission!
+        // If another overflow occurred concurrently before Step 4 trimmed engine_dirty, rebuild again cleanly.
+        let mut overflowed_again = false;
+        loop {
+            let drained = drain_engine_dirty(db, home_dir).await?;
+            if drained.needs_rebuild {
+                overflowed_again = true;
+                break;
+            }
+            if drained.processed_dirty == 0 {
+                break;
             }
         }
-        tx.execute(
-            "INSERT INTO housekeeping_cursor (key, value, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            params![ENGINE_DIRTY_CURSOR_KEY, cursor_0.to_string(), now_cursor],
-        )
-        .map_err(|e| format!("save cursor_0: {e}"))?;
-        // Safe to delete engine_dirty entries strictly <= cursor_0 (already reflected in snapshot).
-        tx.execute("DELETE FROM engine_dirty WHERE seq <= ?1", [cursor_0])
-            .map_err(|e| format!("delete drained <= cursor_0: {e}"))?;
-        Ok(())
-    })
-    .await?;
-
-    // Step 4: Replay all subsequent engine_dirty changes (seq > cursor_0) BEFORE reopening admission!
-    loop {
-        let drained = drain_engine_dirty(db, state_dir).await?;
-        if drained.processed_dirty == 0 {
+        if !overflowed_again {
             break;
         }
     }
@@ -914,21 +1017,35 @@ pub async fn rebuild_dispatch_projection_with_hook(
 
 /// Drain up to `DIRTY_DRAIN_LIMIT` entries from `engine_dirty`, recompute affected rows,
 /// delete orphaned `task_dispatch_state` rows (sole writer!), and advance `housekeeping_cursor`.
+/// If `housekeeping_cursor('engine-dirty:overflow')` is present, returns `needs_rebuild = true`
+/// immediately so the caller runs a snapshot-consistent full rebuild instead of missing updates.
 pub async fn drain_engine_dirty(
     db: &Arc<EngineDb>,
-    state_dir: &Path,
+    home_dir: &Path,
 ) -> Result<DrainSummary, String> {
     let started = Instant::now();
-    let state_dir_owned = state_dir.to_path_buf();
+    let home_dir_owned = home_dir.to_path_buf();
     let now_str = now_iso();
 
-    let (batch, lag_rows): (Vec<(i64, String, String)>, i64) = db
+    let (overflow_pending, batch, lag_rows): (bool, Vec<(i64, String, String)>, i64) = db
         .read(Duration::from_secs(5), false, |conn| {
+            let overflow: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(CAST(value AS INTEGER), 0) FROM housekeeping_cursor WHERE key = ?1",
+                    [ENGINE_DIRTY_OVERFLOW_KEY],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None)
+                .unwrap_or(0);
             let lag: i64 = conn
                 .query_row("SELECT COUNT(*) FROM engine_dirty", [], |r| r.get(0))
                 .unwrap_or(0);
+            if overflow > 0 {
+                return Ok((true, Vec::new(), lag));
+            }
             if lag == 0 {
-                return Ok((Vec::new(), 0));
+                return Ok((false, Vec::new(), 0));
             }
             let mut stmt = conn
                 .prepare("SELECT seq, kind, key_id FROM engine_dirty ORDER BY seq ASC LIMIT ?1")
@@ -944,12 +1061,18 @@ pub async fn drain_engine_dirty(
                 .map_err(|e| format!("drain map: {e}"))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("drain collect: {e}"))?;
-            Ok((rows, lag))
+            Ok((false, rows, lag))
         })
         .await?;
 
     db.metrics()
         .set_engine_dirty_lag_rows(lag_rows.max(0) as u64);
+    if overflow_pending {
+        return Ok(DrainSummary {
+            needs_rebuild: true,
+            ..DrainSummary::default()
+        });
+    }
     if batch.is_empty() {
         return Ok(DrainSummary::default());
     }
@@ -1031,7 +1154,7 @@ pub async fn drain_engine_dirty(
             let mut affected = Vec::with_capacity(refs.len() + deletes.len());
             for task_ref in refs {
                 affected.push(task_ref);
-                match eval_task_local_state(conn, task_ref, &state_dir_owned, &now_str)? {
+                match eval_task_local_state(conn, task_ref, &home_dir_owned, &now_str)? {
                     Some(row) => upserts.push(row),
                     None => deletes.push(task_ref),
                 }
@@ -1043,15 +1166,16 @@ pub async fn drain_engine_dirty(
 
     let now_commit = now_iso();
     db.write_immediate(WritePriority::P1, move |tx| {
-        for row in &to_upsert {
-            upsert_projection_row(tx, row)?;
-        }
+        // Delete orphaned rows BEFORE upserting replacements so a deleted+reused task_id never collides (Codex HIGH c).
         for orphan_ref in &to_delete_refs {
             tx.execute(
                 "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
                 [orphan_ref],
             )
             .map_err(|e| format!("delete orphan projection {orphan_ref}: {e}"))?;
+        }
+        for row in &to_upsert {
+            upsert_projection_row(tx, row)?;
         }
         tx.execute("DELETE FROM engine_dirty WHERE seq <= ?1", [last_seq])
             .map_err(|e| format!("delete drained dirty <= {last_seq}: {e}"))?;
@@ -1073,14 +1197,15 @@ pub async fn drain_engine_dirty(
         updated_tasks: affected_refs,
         gates_touched,
         last_seq,
+        needs_rebuild: false,
     })
 }
 
 /// Re-evaluate any `task_dispatch_state` rows whose `next_eval_at <= now` (e.g. hold/claim expiry).
-pub async fn refresh_due_timers(db: &Arc<EngineDb>, state_dir: &Path) -> Result<Vec<i64>, String> {
+pub async fn refresh_due_timers(db: &Arc<EngineDb>, home_dir: &Path) -> Result<Vec<i64>, String> {
     let now_str = now_iso();
     let now_read = now_str.clone();
-    let state_dir_owned = state_dir.to_path_buf();
+    let home_dir_owned = home_dir.to_path_buf();
 
     let (upserts, deletes, touched): (Vec<ProjectionRow>, Vec<i64>, Vec<i64>) = db
         .read(Duration::from_secs(5), false, move |conn| {
@@ -1101,7 +1226,7 @@ pub async fn refresh_due_timers(db: &Arc<EngineDb>, state_dir: &Path) -> Result<
             let mut up = Vec::new();
             let mut del = Vec::new();
             for task_ref in &refs {
-                match eval_task_local_state(conn, *task_ref, &state_dir_owned, &now_read)? {
+                match eval_task_local_state(conn, *task_ref, &home_dir_owned, &now_read)? {
                     Some(row) => up.push(row),
                     None => del.push(*task_ref),
                 }
@@ -1115,15 +1240,15 @@ pub async fn refresh_due_timers(db: &Arc<EngineDb>, state_dir: &Path) -> Result<
     }
 
     db.write_immediate(WritePriority::P1, move |tx| {
-        for row in &upserts {
-            upsert_projection_row(tx, row)?;
-        }
         for orphan in &deletes {
             tx.execute(
                 "DELETE FROM task_dispatch_state WHERE task_ref = ?1",
                 [orphan],
             )
             .map_err(|e| format!("due timer delete {orphan}: {e}"))?;
+        }
+        for row in &upserts {
+            upsert_projection_row(tx, row)?;
         }
         Ok(())
     })
@@ -1136,11 +1261,11 @@ pub async fn refresh_due_timers(db: &Arc<EngineDb>, state_dir: &Path) -> Result<
 /// `projection_drift_repaired_total`.
 pub async fn reconcile_slice(
     db: &Arc<EngineDb>,
-    state_dir: &Path,
+    home_dir: &Path,
     after_task_ref: i64,
     limit: i64,
 ) -> Result<(i64, usize), String> {
-    let state_dir_owned = state_dir.to_path_buf();
+    let home_dir_owned = home_dir.to_path_buf();
     let now_str = now_iso();
     let (next_cursor, drifts, orphans): (i64, Vec<ProjectionRow>, Vec<i64>) = db
         .read(Duration::from_secs(5), true, move |conn| {
@@ -1163,7 +1288,7 @@ pub async fn reconcile_slice(
             let mut to_fix = Vec::new();
             for task_ref in refs {
                 let Some(expected) =
-                    eval_task_local_state(conn, task_ref, &state_dir_owned, &now_str)?
+                    eval_task_local_state(conn, task_ref, &home_dir_owned, &now_str)?
                 else {
                     continue;
                 };
@@ -1228,12 +1353,12 @@ pub async fn reconcile_slice(
     let repaired = drifts.len() + orphans.len();
     if repaired > 0 {
         db.write_immediate(WritePriority::P2, move |tx| {
-            for row in &drifts {
-                upsert_projection_row(tx, row)?;
-            }
             for o in &orphans {
                 tx.execute("DELETE FROM task_dispatch_state WHERE task_ref = ?1", [o])
                     .map_err(|e| format!("reconcile delete orphan {o}: {e}"))?;
+            }
+            for row in &drifts {
+                upsert_projection_row(tx, row)?;
             }
             Ok(())
         })
@@ -1263,7 +1388,7 @@ mod tests {
              CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
              CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
-             CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', state TEXT NOT NULL, reset_at TEXT);
+             CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
              CREATE TABLE provider_readiness (runner TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL, probe TEXT);
              CREATE TABLE provider_auth_pause (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, opened_at TEXT NOT NULL, lifted_at TEXT, last_trial_at TEXT);
              CREATE TABLE task_dispatch_state (
@@ -1378,9 +1503,9 @@ mod tests {
                  VALUES (1, 'dig1', 'c1', 1, 99, 'open')",
                 [],
             ).unwrap();
-            // Runner A has claude/subscription exhausted AND login unavailable; runner B is unaffected.
+            // Runner A has claude/claude-sonnet/subscription exhausted AND codex login unavailable; runner B is unaffected.
             conn.execute(
-                "INSERT INTO quota (runner, provider, scope, auth_mode, state, reset_at) VALUES ('runner-a', 'claude', '', 'subscription', 'exhausted', NULL)",
+                "INSERT INTO quota (runner, provider, scope, auth_mode, credential_fp, state, reset_at) VALUES ('runner-a', 'claude', 'claude-sonnet', 'subscription', '', 'exhausted', NULL)",
                 [],
             ).unwrap();
             conn.execute(
@@ -1426,12 +1551,274 @@ mod tests {
         let base = eval_task_local_state(&conn, 1, &dir, "2026-12-07T00:05:00.000Z")
             .unwrap()
             .expect("row");
-        assert_eq!(base.provider_key, "claude");
+        assert_eq!(base.provider_key, "claude:claude-sonnet");
 
-        // runner-a's claude/subscription is paused, while runner-b's is NOT!
-        assert!(gates.is_pair_paused_for_runner("runner-a", "claude", "subscription"));
-        assert!(!gates.is_pair_paused_for_runner("runner-b", "claude", "subscription"));
+        // runner-a's claude:claude-sonnet/subscription is paused, while runner-b's is NOT!
+        assert!(gates.is_pair_paused_for_runner(
+            "runner-a",
+            "claude:claude-sonnet",
+            "subscription"
+        ));
+        assert!(!gates.is_pair_paused_for_runner(
+            "runner-b",
+            "claude:claude-sonnet",
+            "subscription"
+        ));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// HIGH (b): Gemini defaults to api-key (matching src/keys.ts), and quota rows must filter
+    /// ONLY when the projected (model, credential_fp) matches claim.ts's exact live claim key.
+    #[test]
+    fn high_b_gemini_default_api_key_and_exact_quota_key_matching() {
+        let dir = std::env::temp_dir().join(format!("tr-high-b-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        let conn = Connection::open(&db_path).unwrap();
+        seed_minimal_schema(&conn);
+
+        let gemini_route =
+            r#"{"legs":[{"phase":"build","provider":"gemini","model":"gemini-2.5-pro"}]}"#;
+        let claude_route =
+            r#"{"legs":[{"phase":"build","provider":"claude","model":"claude-sonnet"}]}"#;
+        conn.execute_batch(
+            "INSERT INTO task VALUES ('t-gem', 'Gemini task', 'queued', '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', 5);
+             INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't-gem', '/repo');
+             INSERT INTO task VALUES ('t-cla', 'Claude task', 'queued', '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', 5);
+             INSERT INTO task_ref (id, backend, external_id, repo) VALUES (2, 'built-in', 't-cla', '/repo');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_scope (task_id, digest, approved_at, approved_digest, approved_route_json)
+             VALUES ('t-gem', 'd1', '2026-12-07T00:00:00.000Z', 'd1', ?1)",
+            [gemini_route],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_scope (task_id, digest, approved_at, approved_digest, approved_route_json)
+             VALUES ('t-cla', 'd2', '2026-12-07T00:00:00.000Z', 'd2', ?1)",
+            [claude_route],
+        )
+        .unwrap();
+        // Gemini login unavailable MUST NOT hide a default Gemini (api-key) task.
+        conn.execute(
+            "INSERT INTO provider_readiness (runner, provider, state, probe) VALUES ('r1', 'gemini', 'unavailable', 'login')",
+            [],
+        )
+        .unwrap();
+        // Provider-wide quota (scope = '') and fingerprinted quota (credential_fp != '') MUST NOT hide a model-sealed task.
+        conn.execute(
+            "INSERT INTO quota (runner, provider, scope, auth_mode, credential_fp, state, reset_at)
+             VALUES ('r1', 'claude', '', 'subscription', '', 'exhausted', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO quota (runner, provider, scope, auth_mode, credential_fp, state, reset_at)
+             VALUES ('r1', 'claude', 'claude-sonnet', 'subscription', 'fp-old', 'exhausted', NULL)",
+            [],
+        )
+        .unwrap();
+
+        let gem_row = eval_task_local_state(&conn, 1, &dir, "2026-12-07T00:05:00.000Z")
+            .unwrap()
+            .expect("gemini row");
+        assert_eq!(
+            gem_row.auth_key, "api-key",
+            "Gemini defaults to api-key in TS"
+        );
+
+        let cla_row = eval_task_local_state(&conn, 2, &dir, "2026-12-07T00:05:00.000Z")
+            .unwrap()
+            .expect("claude row");
+        let gates =
+            GateTable::refresh(&conn, parse_utc_ms("2026-12-07T00:05:00.000Z").unwrap()).unwrap();
+        assert!(
+            !gates.is_pair_paused_for_runner("r1", &gem_row.provider_key, &gem_row.auth_key),
+            "Gemini api-key task must not be hidden by subscription login failure"
+        );
+        assert!(
+            !gates.is_pair_paused_for_runner("r1", &cla_row.provider_key, &cla_row.auth_key),
+            "model-sealed task must not be hidden by scope='' or non-empty credential_fp quota"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// HIGH (c): Deleting a task and reusing its task_id under a new task_ref must NOT wedge
+    /// incremental drain or full rebuild (including after restart).
+    #[tokio::test]
+    async fn high_c_reused_deleted_task_id_does_not_wedge_drain_or_rebuild() {
+        let dir = std::env::temp_dir().join(format!("tr-high-c-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+            seed_minimal_schema(&conn);
+            conn.execute_batch(
+                "CREATE TRIGGER engine_dirty_tr_ins AFTER INSERT ON task_ref BEGIN
+                   INSERT INTO engine_dirty(kind, key_id, created_at) VALUES ('task', CAST(NEW.id AS TEXT), '2026-12-07T00:00:00.000Z');
+                 END;
+                 CREATE TRIGGER engine_dirty_tr_del AFTER DELETE ON task_ref BEGIN
+                   INSERT INTO engine_dirty(kind, key_id, created_at) VALUES ('task', CAST(OLD.id AS TEXT), '2026-12-07T00:00:00.000Z');
+                 END;
+                 INSERT INTO task VALUES ('t-reuse', 'First', 'queued', '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', 5);
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't-reuse', '/repo');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t-reuse', 'd1', '2026-12-07T00:00:00.000Z', 'd1');",
+            )
+            .unwrap();
+        }
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let admission = AtomicBool::new(false);
+        rebuild_dispatch_projection(&db, &dir, &admission)
+            .await
+            .expect("initial rebuild");
+
+        // Delete task_ref 1 and reuse external_id 't-reuse' under task_ref 2.
+        {
+            let ext = Connection::open(&db_path).unwrap();
+            ext.execute_batch(
+                "DELETE FROM task_ref WHERE id = 1;
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (2, 'built-in', 't-reuse', '/repo');",
+            )
+            .unwrap();
+        }
+        // Incremental drain MUST succeed without UNIQUE(task_id) collision!
+        let drained = drain_engine_dirty(&db, &dir)
+            .await
+            .expect("incremental drain must handle deleted+reused task_id");
+        assert!(drained.processed_dirty >= 2);
+
+        let cur_ref: i64 = db
+            .read(Duration::from_secs(2), false, |conn| {
+                conn.query_row(
+                    "SELECT task_ref FROM task_dispatch_state WHERE task_id = 't-reuse'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .expect("read after drain");
+        assert_eq!(cur_ref, 2);
+
+        // Now simulate restart: task_ref 2 replaced by task_ref 3 while task_dispatch_state still holds 2.
+        {
+            let ext = Connection::open(&db_path).unwrap();
+            ext.execute_batch(
+                "DELETE FROM task_ref WHERE id = 2;
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (3, 'built-in', 't-reuse', '/repo');",
+            )
+            .unwrap();
+        }
+        rebuild_dispatch_projection(&db, &dir, &admission)
+            .await
+            .expect("restart rebuild must handle deleted+reused task_id");
+
+        let after_restart: i64 = db
+            .read(Duration::from_secs(2), false, |conn| {
+                conn.query_row(
+                    "SELECT task_ref FROM task_dispatch_state WHERE task_id = 't-reuse'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .expect("read after restart rebuild");
+        assert_eq!(after_restart, 3);
+
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MEDIUM: Dirty-queue overflow marker triggers a full rebuild instead of silently dropping
+    /// invalidations, and a concurrent overflow increment during rebuild is not lost.
+    #[tokio::test]
+    async fn medium_dirty_overflow_triggers_full_rebuild_including_concurrent_overflow() {
+        let dir = std::env::temp_dir().join(format!("tr-overflow-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+            seed_minimal_schema(&conn);
+            conn.execute_batch(
+                "INSERT INTO task VALUES ('t-ov', 'Overflow task', 'queued', '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', 5);
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't-ov', '/repo');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t-ov', 'd1', '2026-12-07T00:00:00.000Z', 'd1');",
+            )
+            .unwrap();
+        }
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let admission = AtomicBool::new(false);
+        rebuild_dispatch_projection(&db, &dir, &admission)
+            .await
+            .expect("initial rebuild");
+
+        // Simulate dirty-queue overflow: mutate task state directly (without engine_dirty row) and set overflow marker.
+        {
+            let ext = Connection::open(&db_path).unwrap();
+            ext.execute_batch(
+                "INSERT INTO task_archive (task_ref) VALUES (1);
+                 INSERT INTO housekeeping_cursor (key, value, updated_at)
+                   VALUES ('engine-dirty:overflow', '1', '2026-12-07T00:01:00.000Z');",
+            )
+            .unwrap();
+        }
+        let drained = drain_engine_dirty(&db, &dir).await.expect("drain check");
+        assert!(
+            drained.needs_rebuild,
+            "overflow marker must request a full rebuild"
+        );
+
+        // Concurrent overflow during rebuild: hook unarchives task 1 and increments overflow to 2 AFTER snapshot read!
+        let concurrent_path = db_path.clone();
+        let hook = Box::new(move || {
+            let ext = Connection::open(&concurrent_path).unwrap();
+            ext.execute_batch(
+                "DELETE FROM task_archive WHERE task_ref = 1;
+                 UPDATE housekeeping_cursor SET value = '2' WHERE key = 'engine-dirty:overflow';",
+            )
+            .expect("concurrent overflow mutation");
+        });
+        rebuild_dispatch_projection_with_hook(&db, &dir, &admission, Some(hook))
+            .await
+            .expect("rebuild with concurrent overflow");
+
+        let (state, remaining_overflow): (String, i64) = db
+            .read(Duration::from_secs(2), false, |conn| {
+                let st: String = conn
+                    .query_row(
+                        "SELECT state FROM task_dispatch_state WHERE task_ref = 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let ov: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM housekeeping_cursor WHERE key = 'engine-dirty:overflow'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok((st, ov))
+            })
+            .await
+            .expect("verify after rebuild");
+        assert_eq!(
+            state, "ready",
+            "concurrent overflow unarchive must be picked up by second rebuild pass"
+        );
+        assert_eq!(remaining_overflow, 0);
+
+        db.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

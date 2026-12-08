@@ -65,30 +65,53 @@ fn main() {
     }
 }
 
-fn run_backup_copy(args: &[String]) -> ! {
-    let mut from: Option<PathBuf> = None;
-    let mut to: Option<PathBuf> = None;
+fn parse_cli_flags<'a>(
+    cmd: &str,
+    args: &'a [String],
+    value_flags: &[&str],
+    bool_flags: &[&str],
+) -> (
+    std::collections::HashMap<&'a str, &'a str>,
+    std::collections::HashSet<&'a str>,
+) {
+    let mut values = std::collections::HashMap::new();
+    let mut bools = std::collections::HashSet::new();
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--from" if i + 1 < args.len() => {
-                from = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--to" if i + 1 < args.len() => {
-                to = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            other => {
-                eprintln!("toolroll-engine backup-copy: unknown argument {other}");
-                std::process::exit(2);
-            }
+        let arg = args[i].as_str();
+        if value_flags.contains(&arg) && i + 1 < args.len() {
+            values.insert(arg, args[i + 1].as_str());
+            i += 2;
+        } else if bool_flags.contains(&arg) {
+            bools.insert(arg);
+            i += 1;
+        } else {
+            eprintln!("toolroll-engine {cmd}: unknown argument {arg}");
+            std::process::exit(2);
         }
     }
-    let (Some(src), Some(dst)) = (from, to) else {
-        eprintln!("usage: toolroll-engine backup-copy --from <src> --to <dst>");
-        std::process::exit(2);
-    };
+    (values, bools)
+}
+
+fn require_path(
+    values: &std::collections::HashMap<&str, &str>,
+    flag: &str,
+    usage: &str,
+) -> PathBuf {
+    match values.get(flag) {
+        Some(v) => PathBuf::from(v),
+        None => {
+            eprintln!("usage: {usage}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn run_backup_copy(args: &[String]) -> ! {
+    let usage = "toolroll-engine backup-copy --from <src> --to <dst>";
+    let (values, _) = parse_cli_flags("backup-copy", args, &["--from", "--to"], &[]);
+    let src = require_path(&values, "--from", usage);
+    let dst = require_path(&values, "--to", usage);
     match backup_copy(&src, &dst) {
         Ok(bytes) => {
             println!("{{\"ok\":true,\"bytes\":{bytes}}}");
@@ -106,37 +129,19 @@ fn run_git_check(args: &[String]) -> ! {
         eprintln!("usage: toolroll-engine git-check <pinned|nested|config-include|lfs-config> ...");
         std::process::exit(2);
     }
+    let rest = &args[1..];
     match args[0].as_str() {
         "pinned" => {
-            let mut common: Option<PathBuf> = None;
-            let mut gitdir: Option<PathBuf> = None;
-            let mut linked = false;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--common" if i + 1 < args.len() => {
-                        common = Some(PathBuf::from(&args[i + 1]));
-                        i += 2;
-                    }
-                    "--gitdir" if i + 1 < args.len() => {
-                        gitdir = Some(PathBuf::from(&args[i + 1]));
-                        i += 2;
-                    }
-                    "--linked" => {
-                        linked = true;
-                        i += 1;
-                    }
-                    other => {
-                        eprintln!("toolroll-engine git-check pinned: unknown argument {other}");
-                        std::process::exit(2);
-                    }
-                }
-            }
-            let (Some(c), Some(g)) = (common, gitdir) else {
-                eprintln!("usage: toolroll-engine git-check pinned --common <dir> --gitdir <dir> [--linked]");
-                std::process::exit(2);
-            };
-            let res = pinned_walk(&c, &g, linked);
+            let usage = "toolroll-engine git-check pinned --common <dir> --gitdir <dir> [--linked]";
+            let (values, bools) = parse_cli_flags(
+                "git-check pinned",
+                rest,
+                &["--common", "--gitdir"],
+                &["--linked"],
+            );
+            let c = require_path(&values, "--common", usage);
+            let g = require_path(&values, "--gitdir", usage);
+            let res = pinned_walk(&c, &g, bools.contains("--linked"));
             println!(
                 "{}",
                 serde_json::to_string(&res).unwrap_or_else(|_| "{}".into())
@@ -144,24 +149,9 @@ fn run_git_check(args: &[String]) -> ! {
             std::process::exit(0);
         }
         "nested" => {
-            let mut path: Option<PathBuf> = None;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--path" if i + 1 < args.len() => {
-                        path = Some(PathBuf::from(&args[i + 1]));
-                        i += 2;
-                    }
-                    other => {
-                        eprintln!("toolroll-engine git-check nested: unknown argument {other}");
-                        std::process::exit(2);
-                    }
-                }
-            }
-            let Some(p) = path else {
-                eprintln!("usage: toolroll-engine git-check nested --path <dir>");
-                std::process::exit(2);
-            };
+            let usage = "toolroll-engine git-check nested --path <dir>";
+            let (values, _) = parse_cli_flags("git-check nested", rest, &["--path"], &[]);
+            let p = require_path(&values, "--path", usage);
             match has_nested_repo(&p) {
                 Ok(nested) => {
                     println!("{}", json!({ "nested": nested }));
@@ -174,51 +164,17 @@ fn run_git_check(args: &[String]) -> ! {
             }
         }
         "config-include" => {
-            let mut file: Option<PathBuf> = None;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--file" if i + 1 < args.len() => {
-                        file = Some(PathBuf::from(&args[i + 1]));
-                        i += 2;
-                    }
-                    other => {
-                        eprintln!(
-                            "toolroll-engine git-check config-include: unknown argument {other}"
-                        );
-                        std::process::exit(2);
-                    }
-                }
-            }
-            let Some(f) = file else {
-                eprintln!("usage: toolroll-engine git-check config-include --file <path>");
-                std::process::exit(2);
-            };
-            let found = check_config_include(&f);
-            println!("{}", json!({ "found": found }));
+            let usage = "toolroll-engine git-check config-include --file <path>";
+            let (values, _) = parse_cli_flags("git-check config-include", rest, &["--file"], &[]);
+            let f = require_path(&values, "--file", usage);
+            println!("{}", json!({ "found": check_config_include(&f) }));
             std::process::exit(0);
         }
         "lfs-config" => {
-            let mut checkout: Option<PathBuf> = None;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--checkout" if i + 1 < args.len() => {
-                        checkout = Some(PathBuf::from(&args[i + 1]));
-                        i += 2;
-                    }
-                    other => {
-                        eprintln!("toolroll-engine git-check lfs-config: unknown argument {other}");
-                        std::process::exit(2);
-                    }
-                }
-            }
-            let Some(c) = checkout else {
-                eprintln!("usage: toolroll-engine git-check lfs-config --checkout <dir>");
-                std::process::exit(2);
-            };
-            let unsafe_cfg = check_lfs_config(&c);
-            println!("{}", json!({ "unsafe": unsafe_cfg }));
+            let usage = "toolroll-engine git-check lfs-config --checkout <dir>";
+            let (values, _) = parse_cli_flags("git-check lfs-config", rest, &["--checkout"], &[]);
+            let c = require_path(&values, "--checkout", usage);
+            println!("{}", json!({ "unsafe": check_lfs_config(&c) }));
             std::process::exit(0);
         }
         other => {
@@ -477,15 +433,23 @@ fn spawn_wake_watcher(
                 _ = tick.tick() => {
                     let sig = wal_signature(&wal_path);
                     let wal_changed = sig != last_wal_sig;
+                    let auth_changed = scheduler.auth_modes_changed();
                     let wake_due = last_sync.elapsed().as_millis() as u64 >= scheduler.next_wake_hint_ms();
-                    if wal_changed || wake_due {
+                    if wal_changed || auth_changed || wake_due {
                         last_wal_sig = sig;
                         last_sync = Instant::now();
                         if let Ok(changed) = scheduler.sync_state().await {
                             if changed {
+                                let reason = if auth_changed {
+                                    "auth"
+                                } else if wal_changed {
+                                    "wal"
+                                } else {
+                                    "timer"
+                                };
                                 let _ = exec_events_tx.try_send(RoleEvent {
                                     event: "dispatch.ready".to_string(),
-                                    payload: json!({"reason": if wal_changed { "wal" } else { "timer" }}),
+                                    payload: json!({"reason": reason}),
                                 });
                             }
                         }
@@ -525,7 +489,14 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
         }
     };
 
-    let scheduler = Scheduler::new(db.clone(), PathBuf::from(&config.state_dir));
+    let home_dir = config
+        .home_dir
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(&config.state_dir));
+    let scheduler = Scheduler::new(db.clone(), PathBuf::from(&config.state_dir), home_dir);
     let (stop_tx, stop_rx) = watch::channel(false);
     let lag_task = spawn_lag_monitor(metrics.clone(), stop_rx.clone());
 

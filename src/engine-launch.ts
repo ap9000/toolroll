@@ -14,7 +14,7 @@
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { Socket } from "node:net";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -101,12 +101,6 @@ export class EngineRoleClient {
     stream.on("data", (chunk: string) => this.onData(chunk));
     stream.on("error", err => this.failAll(err instanceof Error ? err : new Error(String(err))));
     stream.on("close", () => this.failAll(new Error("engine channel closed")));
-  }
-
-  static fromInheritedFd(fd: number, token: string): EngineRoleClient {
-    const socket = new Socket({ fd, readable: true, writable: true });
-    socket.unref?.();
-    return new EngineRoleClient(socket, token);
   }
 
   onEvent(handler: (event: RolePushEvent) => void): () => void {
@@ -297,6 +291,7 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
     ...(options.runner === undefined ? {} : { runner: options.runner }),
     ...(options.repos === undefined ? {} : { repos: [...options.repos] }),
     disableCheckpointer: options.disableCheckpointer === true,
+    homeDir: homedir(),
   };
   configStream.end(JSON.stringify(bootstrapPayload));
 
