@@ -347,11 +347,26 @@ function deniesTerminals(deny: string): boolean {
   return path === "" || path === "/dev" || devices.includes(path) || /^\/dev\/ttys[0-9]*$/.test(path);
 }
 
+function seatbeltUnixSocketDenies(paths: readonly string[]): string[] {
+  const quote = (p: string) => `"${p.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const ipcDirs = [...new Set(paths.filter(p => /(?:^|\/)engine-ipc$/.test(p)))];
+  if (ipcDirs.length === 0) return [];
+  const subpaths = ipcDirs.map(p => `(subpath ${quote(p)})`).join(" ");
+  return [
+    "; Toolroll: deny Unix socket access to the Rust engine IPC folder",
+    `(deny network-outbound (remote unix-socket ${subpaths}))`,
+    `(deny network-inbound (local unix-socket ${subpaths}))`,
+    `(deny file-read* file-write* ${subpaths})`,
+  ];
+}
+
 /** Toolroll's rules for a launch's terms, in order: its own terminal (unless its read denies cover the devices), a
  * check's Chromium service, then the denies that must come last. */
 export function seatbeltRulesFor(terms: SrtTerms): string {
-  const denied = [...terms.readConfig.denyOnly, ...terms.readConfig.literalDenyOnly ?? []].some(one => deniesTerminals(typeof one === "string" ? one : String(one)));
+  const allDenied = [...terms.readConfig.denyOnly, ...terms.readConfig.literalDenyOnly ?? []].map(one => typeof one === "string" ? one : String(one));
+  const denied = allDenied.some(one => deniesTerminals(one));
   return [...denied ? [] : [SEATBELT_PTY], ...terms.browser === true ? [SEATBELT_CHROMIUM] : [], SEATBELT_NO_OTHER_TERMINAL,
+    ...seatbeltUnixSocketDenies(allDenied),
     ...terms.keychain === true ? [] : [SEATBELT_NO_KEYCHAIN]].join("\n");
 }
 
