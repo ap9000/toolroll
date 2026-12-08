@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { readTelegramUpdate } from "./contracts/telegram-callback.js";
 import { nameTelegramBot } from "./chat-voice.js";
+import { retryWriteOnBusy } from "./busy-retry.js";
 import type { Store } from "./store.js";
 import { BRIDGE_LEASE_MS, type TelegramTransport } from "./telegram-api.js";
 import {
@@ -114,6 +115,7 @@ export async function bridgePass(
   }
 
   const report: BridgeReport = { sent: 0, answered: 0, paired: 0, ignored: 0, backlog: false, problems: [] };
+  let releaseError: Error | null = null;
   try {
     if (options.deliver !== false) {
       await deliverTelegramOutbox(store, botId, transport, owner, clock, report, options.readProjects, options.canDeliver, options.conversation?.phoneOrigin, options.conversation?.evidenceRoot);
@@ -136,8 +138,10 @@ export async function bridgePass(
       }
     }
   } finally {
-    store.releaseBridgeLease(botId, owner, clock());
+    const released = await retryWriteOnBusy(store, () => store.releaseBridgeLease(botId, owner, clock()), { budgetMs: 2_000 });
+    if (!released.ok) releaseError = released.error;
   }
+  if (releaseError !== null) throw releaseError;
   return { ok: true, report };
 }
 

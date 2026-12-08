@@ -29,6 +29,7 @@ describe("which stopped loops are relaunched", () => {
     ["a start whose project another live watch holds", { ok: false, reason: "watch-busy" }, false, "fatal"],
     ["a relaunch whose project another live watch still holds: wait more, never take it", { ok: false, reason: "watch-busy" }, true, "relaunch"],
     ["a loop whose cleanup did not finish (its lanes may still run)", { ok: false, reason: "loop-failed", busy: true, cleanupIncomplete: true }, true, "fatal"],
+    ["a loop whose shutdown final writes could not commit", { ok: false, reason: "shutdown-failed", busy: true }, false, "fatal"],
   ];
   test.each(cases)("%s", (_name, end, relaunching, expected) => {
     expect(loopEndRecovery(end, relaunching)).toBe(expected);
