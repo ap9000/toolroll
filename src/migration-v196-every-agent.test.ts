@@ -22,7 +22,7 @@ const fileIn = (name: string) => { const dir = mkdtempSync(join(tmpdir(), "toolr
 const T0 = "2026-12-02T00:00:00.000Z";
 const NOW = new Date(T0);
 const TABLES = V196_WIDENED.map(([table]) => table);
-const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", ...V196_STEPS, "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries"];
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", ...V196_STEPS, "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries", "engine-base", "engine-triggers"];
 const PI = "a".repeat(32), GEMINI = "b".repeat(32), CLAUDE = "c".repeat(32);
 
 /** The exact statements the older build ran when a chat_config CHECK failed (removed from setChatConfig in v196). */
@@ -89,7 +89,8 @@ function held(file: string) {
     return {
       rows: Object.fromEntries([...TABLES, "direct_chat_turn"].map(table => [table, db.prepare(`SELECT rowid AS _rowid, * FROM ${table} ORDER BY rowid`).all()])),
       sequence: db.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name").all(),
-      objects: db.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type <> 'table' AND tbl_name IN (${TABLES.map(() => "?").join(",")}) ORDER BY type, name`).all(...TABLES),
+      // v206 added engine_dirty_* coexistence triggers on dispatch/gate source tables; every v195 index and trigger stays intact.
+      objects: db.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type <> 'table' AND name NOT LIKE 'engine_dirty_%' AND tbl_name IN (${TABLES.map(() => "?").join(",")}) ORDER BY type, name`).all(...TABLES),
     };
   } finally { db.close(); }
 }

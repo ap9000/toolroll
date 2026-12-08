@@ -335,6 +335,7 @@ function rebuildViaTable(db: Database, table: "decision" | "run_stop", expectedO
 
 /** v192's step (called inside an IMMEDIATE transaction with foreign_keys OFF): widens decision & run_stop via checks. */
 export function adoptPhoneVia(db: Database): void {
+  if (phoneViaShapeProblem(db) === null) return;
   rebuildViaTable(db, "decision", 1);
   db.exec(DECISION_V192_INDEXES);
   db.exec(DECISION_V192_TRIGGERS);

@@ -1,0 +1,28 @@
+[package]
+name = "toolroll-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "toolroll_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "toolroll-engine"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "net", "io-util", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+libc = "0.2"
+sha2 = "0.10"
+zeroize = "1"
+# Bundled patched SQLite (>= 3.54.0 via libsqlite3-sys >= 0.39.0): fixes the documented WAL-reset corruption bug
+# (3.51.3) and RUSTSEC-2026-0459 (3.54.0). Loadable extensions remain omitted; FTS5 is enabled by bundled build.
+rusqlite = { version = "0.43", features = ["bundled", "backup", "hooks", "limits", "modern_sqlite"] }
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }

@@ -24,7 +24,7 @@ const T0 = "2026-12-01T00:00:00.000Z";
 const NEW_AGENTS = ["grok", "copilot", "kiro", "amp", "droid"] as const;
 const TABLES = V195_WIDENED.map(([table]) => table);
 /** Every step an upgrade from v194 runs (v196's follow v195's). */
-const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads", "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries"];
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads", "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries", "engine-base", "engine-triggers"];
 
 /** A file exactly as the v194 baseline made it, stamped v194: this build's baseline with v196's and v195's clauses
  * narrowed back (its shape is held to the one 0.9.132 shipped). */
@@ -74,7 +74,8 @@ function held(file: string) {
         return row;
       })])),
       sequence: db.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name").all(),
-      objects: db.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type <> 'table' AND tbl_name IN (${TABLES.map(() => "?").join(",")}) ORDER BY type, name`).all(...TABLES),
+      // v206 added engine_dirty_* coexistence triggers on dispatch/gate source tables; every v194 index and trigger stays intact.
+      objects: db.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type <> 'table' AND name NOT LIKE 'engine_dirty_%' AND tbl_name IN (${TABLES.map(() => "?").join(",")}) ORDER BY type, name`).all(...TABLES),
     };
   } finally { db.close(); }
 }

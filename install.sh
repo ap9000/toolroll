@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/ap9000/toolroll/main/install.sh | sh
 #
-# It checks everything it needs first (Node.js 22.20 or newer, git 2.41 or newer,
+# It checks everything it needs first (Node.js 22.23+, 24.21+ or 26, git 2.41 or newer,
 # and on Linux the sandbox tools); if anything is missing, it lists all of it with
 # the commands that install it, and stops. Then it installs
 # the `toolroll` command with npm (`standing-orders`, the older name, still
@@ -48,15 +48,33 @@ else
   node_how="install it from https://nodejs.org/en/download, or with \`brew install node\`"
 fi
 if ! command -v node >/dev/null 2>&1; then
-  need "Node.js 22.20 or newer (none was found)"
+  need "Node.js 22.23+, 24.21+ or 26 (none was found)"
   how "Node.js: $node_how"
 else
   version=$(node -p 'process.versions.node')
   major=${version%%.*}
   rest=${version#*.}
   minor=${rest%%.*}
+  # Its bundled SQLite must have the WAL-reset fix (3.51.3, or 3.50.7 / 3.44.6): Toolroll's engine shares the database
+  # with its Node processes and refuses one without it (src/engine-sqlite-floor.ts). A distribution's own nodejs often
+  # links the system's SQLite instead, so the version Node reports is the one that counts.
+  sqlite=$(node -p 'process.versions.sqlite' 2>/dev/null)
+  smajor=${sqlite%%.*}
+  srest=${sqlite#*.}
+  sminor=${srest%%.*}
+  spatch=${srest#*.}
+  spatch=${spatch%%.*}
+  sqlite_ok=no
+  case "$smajor.$sminor.$spatch" in
+    *[!0-9.]*|.*|*..*|*.) ;;
+    *) if [ "$smajor" -gt 3 ] || { [ "$smajor" -eq 3 ] && { [ "$sminor" -gt 51 ] || { [ "$sminor" -eq 51 ] && [ "$spatch" -ge 3 ]; } \
+         || { [ "$sminor" -eq 50 ] && [ "$spatch" -ge 7 ]; } || { [ "$sminor" -eq 44 ] && [ "$spatch" -ge 6 ]; }; }; }; then sqlite_ok=yes; fi ;;
+  esac
   if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 20 ]; }; then
-    need "Node.js 22.20 or newer (this computer has $version)"
+    need "Node.js 22.23+, 24.21+ or 26 (this computer has $version)"
+    how "Node.js: $node_how"
+  elif [ "$sqlite_ok" != "yes" ]; then
+    need "Node.js 22.23+, 24.21+ or 26 (this computer has $version, whose SQLite ${sqlite:-of an unknown version} has the WAL-reset bug)"
     how "Node.js: $node_how"
   elif ! command -v npm >/dev/null 2>&1; then
     need "npm, which comes with Node.js"

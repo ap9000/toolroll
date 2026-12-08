@@ -77,6 +77,8 @@ try {
   const listed = run("tar", ["-tzvf", tarball]);
   const entry = listed.stdout.split("\n").find(line => line.endsWith(` package/dist/tui/${key}/toolroll-tui`)) ?? "";
   check(`the tarball holds dist/tui/${key}/toolroll-tui, executable`, entry.startsWith("-rwxr-xr-x"), entry.trim() || "missing");
+  const engineEntry = listed.stdout.split("\n").find(line => line.endsWith(` package/dist/engine/${key}/toolroll-engine`)) ?? "";
+  check(`the tarball holds dist/engine/${key}/toolroll-engine, executable`, engineEntry.startsWith("-rwxr-xr-x"), engineEntry.trim() || "missing");
 
   const installed = run("npm", ["install", "--global", "--ignore-scripts", "--no-audit", "--no-fund", tarball]);
   check("npm i -g <tarball> into the throwaway prefix", installed.code === 0, installed.code === 0 ? prefix : tail(installed.stderr || installed.stdout));
@@ -84,6 +86,10 @@ try {
   const bin = join(pkg, "dist", "bin.js");
   const shipped = join(pkg, "dist", "tui", key, "toolroll-tui");
   check("the install carries the binary", existsSync(shipped) && (statSync(shipped).mode & 0o777) === 0o755, `${shipped} mode ${existsSync(shipped) ? (statSync(shipped).mode & 0o777).toString(8) : "missing"}`);
+  const shippedEngine = join(pkg, "dist", "engine", key, "toolroll-engine");
+  check("the install carries toolroll-engine", existsSync(shippedEngine) && (statSync(shippedEngine).mode & 0o777) === 0o755, `${shippedEngine} mode ${existsSync(shippedEngine) ? (statSync(shippedEngine).mode & 0o777).toString(8) : "missing"}`);
+  const engineCheck = run(shippedEngine, ["--version"]);
+  check("the installed toolroll-engine passes self-check", engineCheck.code === 0 && /^toolroll-engine \S+ schema \d+ shape [0-9a-f]{64} sqlite \d+\.\d+\.\d+$/.test(engineCheck.stdout.trim()), engineCheck.stdout.trim() || tail(engineCheck.stderr));
 
   // Bare `toolroll` from the install: the bundled workbench (no --tui-binary), then the unavailable notice without it.
   const journey = (expect) => {

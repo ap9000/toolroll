@@ -32,7 +32,7 @@ type HousekeepingAfter = { ok: true } | { ok: false; stopped: boolean; busy: boo
 type HousekeepingPass = { gate: Promise<HousekeepingGate>; after: Promise<HousekeepingAfter>; stop: () => void };
 
 type HousekeepingRequest = { repo: string; loop: string; flags: [string, string | true][]; json: boolean };
-export type HousekeeperSetup = { databaseFile: string; evidenceRoot: string; telegramTokenFile: string; service: boolean };
+export type HousekeeperSetup = { databaseFile: string; evidenceRoot: string; telegramTokenFile: string; service: boolean; engineActive?: boolean };
 /** What the thread starts with: the setup and the control loop's owned-children counts (exec.ts ownedCountsBuffer). */
 export type HousekeeperStart = HousekeeperSetup & { owned: SharedArrayBuffer };
 

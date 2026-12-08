@@ -23,8 +23,9 @@ beforeEach(() => {
   record = join(base, "started.txt");
   mkdirSync(stubs);
   const stub = (name: string, body: string) => { writeFileSync(join(stubs, name), `#!/bin/sh\n${body}\n`); chmodSync(join(stubs, name), 0o755); };
-  // node: its version (NODE_STUB_VERSION), the floor by default.
-  stub("node", `echo "\${NODE_STUB_VERSION:-22.20.0}"`);
+  // node: its version (NODE_STUB_VERSION, the store's floor by default) and its SQLite (NODE_STUB_SQLITE, a patched one
+  // by default: the engine's floor, src/engine-sqlite-floor.ts).
+  stub("node", `[ "$2" = process.versions.sqlite ] && { echo "\${NODE_STUB_SQLITE-3.53.4}"; exit 0; }\necho "\${NODE_STUB_VERSION:-22.20.0}"`);
   // The Linux sandbox tools, there by default (a test that wants one missing removes it), so a Linux host's own
   // programs never decide what these tests see.
   for (const name of ["bwrap", "socat", "rg", "bash", "which"]) stub(name, "exit 0");
@@ -176,13 +177,27 @@ describe("install.sh starts Toolroll on the terminal, or says how", () => {
     for (const version of ["22.13.0", "22.15.1", "22.19.0", "20.18.0"]) {
       const old = await run("sh", [INSTALL], { SO_NO_START: "1", NODE_STUB_VERSION: version });
       expect(old.code, version).toBe(1);
-      expect(old.out).toContain(`  - Node.js 22.20 or newer (this computer has ${version})`);
+      expect(old.out).toContain(`  - Node.js 22.23+, 24.21+ or 26 (this computer has ${version})`);
       expect(old.out).toContain("  Node.js: install it from https://nodejs.org/en/download");
       expect(existsSync(join(base, "npm-installed"))).toBe(false);
     }
     for (const version of ["22.20.0", "22.23.5", "24.22.3", "26.13.1"]) {
       const ok = await run("sh", [INSTALL], { SO_NO_START: "1", NODE_STUB_VERSION: version });
       expect(ok.code, `${version}: ${ok.out}`).toBe(0);
+    }
+  });
+
+  test("a Node whose SQLite has the WAL-reset bug stops before anything is installed, and says which it found", async () => {
+    // Node 22.22's bundled SQLite, and a distribution's nodejs that links the system SQLite (Alpine 3.23: 3.49.2).
+    for (const [version, sqlite] of [["22.22.0", "3.50.4"], ["22.21.1", "3.49.2"], ["24.11.0", "3.50.1"], ["22.22.0", ""]] as const) {
+      const old = await run("sh", [INSTALL], { SO_NO_START: "1", NODE_STUB_VERSION: version, NODE_STUB_SQLITE: sqlite });
+      expect(old.code, `${version} ${sqlite}`).toBe(1);
+      expect(old.out).toContain(`  - Node.js 22.23+, 24.21+ or 26 (this computer has ${version}, whose SQLite ${sqlite || "of an unknown version"} has the WAL-reset bug)`);
+      expect(existsSync(join(base, "npm-installed"))).toBe(false);
+    }
+    for (const sqlite of ["3.51.3", "3.53.4", "3.54.1", "3.50.7", "3.44.6", "4.0.0"]) {
+      const ok = await run("sh", [INSTALL], { SO_NO_START: "1", NODE_STUB_VERSION: "24.21.0", NODE_STUB_SQLITE: sqlite });
+      expect(ok.code, `${sqlite}: ${ok.out}`).toBe(0);
     }
   });
 
@@ -357,7 +372,7 @@ describe("install.sh on Linux", () => {
     expect(result.code, result.out).toBe(1);
     expect(result.out).toContain([
       "Toolroll needs these first:",
-      "  - Node.js 22.20 or newer (this computer has 18.19.1)",
+      "  - Node.js 22.23+, 24.21+ or 26 (this computer has 18.19.1)",
       "  - git 2.41 or newer (none was found)",
       "  - the sandbox tools agents run in: bubblewrap socat ripgrep which",
       "",
@@ -423,12 +438,12 @@ describe("install.sh on Linux", () => {
     rmSync(join(stubs, "node"));
     const none = await linux({});
     expect(none.code).toBe(1);
-    expect(none.out).toContain("  - Node.js 22.20 or newer (none was found)\n\nInstall it:\n  Node.js: install it from https://nodejs.org/en/download (choose nvm: `nvm install 22`), or from NodeSource");
+    expect(none.out).toContain("  - Node.js 22.23+, 24.21+ or 26 (none was found)\n\nInstall it:\n  Node.js: install it from https://nodejs.org/en/download (choose nvm: `nvm install 22`), or from NodeSource");
     writeFileSync(join(stubs, "node"), "#!/bin/sh\necho 18.19.1\n");
     chmodSync(join(stubs, "node"), 0o755);
     const old = await linux({});
     expect(old.code).toBe(1);
-    expect(old.out).toContain("  - Node.js 22.20 or newer (this computer has 18.19.1)\n\nInstall it:\n  Node.js: install it from https://nodejs.org/en/download (choose nvm: `nvm install 22`), or from NodeSource");
+    expect(old.out).toContain("  - Node.js 22.23+, 24.21+ or 26 (this computer has 18.19.1)\n\nInstall it:\n  Node.js: install it from https://nodejs.org/en/download (choose nvm: `nvm install 22`), or from NodeSource");
     for (const out of [none.out, old.out]) expect(out).not.toContain("brew");
     // On a Mac, brew is one of the ways.
     writeFileSync(join(stubs, "uname"), "#!/bin/sh\necho Darwin\n");

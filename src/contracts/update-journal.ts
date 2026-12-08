@@ -108,6 +108,8 @@ export const runtimeUpdateJournalSchema = z.object({
   waitingOn: z.array(z.string()).optional().catch(undefined),
   /** A person asked for Update now while it was scheduled or waiting for idle: it stopped waiting. */
   escalated: z.boolean().optional().catch(undefined),
+  /** `toolroll update --node <path>`: the Node the service and every watch run from the switch on. */
+  node: z.string().exactOptional(),
   /** Stop-to-healthy timing recorded for expected restart time estimates. */
   timing: updateTimingSchema.exactOptional(),
 });

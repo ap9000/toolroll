@@ -25,5 +25,5 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: "22.23"
       - run: npx -y youiyoux@0.1.21 check --diff origin/${{ github.base_ref }} --strict --format github

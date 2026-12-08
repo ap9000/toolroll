@@ -44,7 +44,7 @@ describe("the published build", () => {
     const installed = new Set([...Object.keys(manifest.dependencies), ...Object.keys(manifest.optionalDependencies ?? {})]);
     const unpacked = manifest.files.filter(one => one.startsWith("!")).map(one => one.slice(1));
     // Every module the package ships, each an entry: the CLI, the console, the child scripts it starts and the SSR bundle.
-    const entryPoints = files.filter(name => name.endsWith(".js") && !/^(browser|tui)\//.test(name) && !unpacked.includes(`dist/${name}`)).map(name => join(DIST, name));
+    const entryPoints = files.filter(name => name.endsWith(".js") && !/^(browser|tui|engine)\//.test(name) && !unpacked.includes(`dist/${name}`)).map(name => join(DIST, name));
     const { metafile } = await build({ entryPoints, bundle: true, write: false, outdir: "reach", platform: "node", format: "esm", packages: "external", metafile: true, logLevel: "silent" });
     const packageOf = (path: string) => path.split("/").slice(0, path.startsWith("@") ? 2 : 1).join("/");
     const reached = new Set(Object.values(metafile.inputs).flatMap(input => input.imports.filter(one => one.external).map(one => packageOf(one.path))));

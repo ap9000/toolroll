@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { acquire } from "./claim.js";
+import { acquire, acquireIfReady } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { run, type ExecResult } from "./exec.js";
@@ -654,6 +654,27 @@ describe("the housekeeping thread runs beside the builds: teardown is serialized
     expect(tried).toMatchObject({ ok: false, reason: "held" });
     expect(store.currentLiveLease(work.ref, NOW)).toBeNull();
     expect(branch("toolroll/raced")).toBeNull();
+  });
+
+  test("a dispatch claim (acquireIfReady) racing the deletion's git step is refused as held, awaits included", async () => {
+    const work = await built("dispatched", { "src/dispatched.ts": "dispatched\n" });
+    merge("toolroll/dispatched");
+    const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
+    expect(recordLandedIntent(store, candidate, NOW, root).ok).toBe(true);
+    await finishLanded(store, pool, git, () => NOW, { limit: 1 });
+    // The dispatch worker takes its claims with acquireIfReady on the thread that deletes: a claim tried while the
+    // deletion is awaiting git (after its last lease look) must be refused as held, not admitted.
+    let tried: ReturnType<typeof acquireIfReady> | null = null;
+    const racing: Git = async (cwd, args) => {
+      if (tried === null && args.includes("update-ref") && args.includes("-d") && args.includes("refs/heads/toolroll/dispatched")) {
+        tried = acquireIfReady(store, work.ref, "builder-1", { now: NOW, token: "tok-builder-1" });
+      }
+      return git(cwd, args);
+    };
+    await finishLanded(store, pool, racing, () => NOW);
+    expect(tried).toMatchObject({ ok: false, reason: "held" });
+    expect(store.currentLiveLease(work.ref, NOW)).toBeNull();
+    expect(branch("toolroll/dispatched")).toBeNull();
   });
 
   test("a claim that lands before the deletion's last looks keeps the branch, which stays pending", async () => {

@@ -4,11 +4,31 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
-## Unreleased
+## 0.9.152 — 2026-12-08
+
+A new Rust engine runs dispatch, so the worker no longer freezes.
+
+### New
+- The worker's dispatch runs in a Rust engine (`toolroll-engine`, bundled): a task's readiness is kept current as
+  it changes and the next one is picked from an index, instead of re-checking the whole queue on every pass. On a
+  copy of a busy real install the worker went from ~55 s of every minute blocked to 0.
+- `toolroll update --node <path>` moves the background service onto another installed Node in the same verified
+  switch (it must run, match the service's architecture and have a patched SQLite).
 
 ### Changed
 - In Fast mode, changing a project's fallback agents needs no password; turning on paid fallback still does
   (Settings → Project → Fallback agents, or `toolroll project fallback` from your own shell).
+
+### Fixed
+- A git write whose repository can't be verified afterwards is told as a git incident ("couldn't verify"), not
+  passed over silently; nothing unverified is carried back.
+- On a Node that's too old, `up` and `watch` refuse before touching the database; right after an update switched
+  them in, they put the previous release back by themselves and say why.
+
+### Action needed
+- Toolroll now needs Node 22.23+, 24.21+ or 26: an older Node's SQLite has the WAL-reset bug that can corrupt the
+  database. `toolroll update` checks the service's Node first, lists the Node paths it finds, and says the one
+  command (`toolroll update --node <path> --yes`); nothing is switched until it passes.
 
 ## 0.9.151 — 2026-12-08
 

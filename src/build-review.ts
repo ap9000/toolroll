@@ -694,8 +694,8 @@ export type ReviewSlots = {
   inFlight: () => number;
   /** Reviews whose settlement failed and is retried at the start of the next beat. */
   owed: () => number;
-  /** Wait for every currently in-flight review to finish settling. */
-  drain: () => Promise<void>;
+  /** Wait for every currently in-flight review (or those matching `repos`) to finish settling. */
+  drain: (repos?: readonly string[]) => Promise<void>;
 };
 
 /**
@@ -712,7 +712,7 @@ export function startReviewSlots(store: Store, args: {
 } = {}): ReviewSlots {
   const limit = args.slots ?? REVIEW_SLOTS;
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("review slots must be a positive integer");
-  const active = new Map<number, Promise<void>>();
+  const active = new Map<number, { repo: string | null; work: Promise<void> }>();
   // Reviews whose outcome couldn't be written even by the fallback (e.g. sustained database contention): owed a
   // settlement, retried at the start of every beat until it lands, so none is stranded with a consumed request.
   const owed = new Map<number, { request: OpenReviewRequest; error: unknown }>();
@@ -755,14 +755,20 @@ export function startReviewSlots(store: Store, args: {
             active.delete(request.id);
             try { args.onSlotFree?.(); } catch { /* Callback cannot reject a drained slot. */ }
           });
-        active.set(request.id, work);
+        active.set(request.id, { repo: request.repo, work });
       }
       return started;
     },
     inFlight: () => active.size,
     owed: () => owed.size,
-    drain: async () => {
-      while (active.size > 0) await Promise.allSettled([...active.values()]);
+    drain: async repos => {
+      for (;;) {
+        const pending = [...active.values()]
+          .filter(entry => repos === undefined || (entry.repo !== null && repos.includes(entry.repo)))
+          .map(entry => entry.work);
+        if (pending.length === 0) return;
+        await Promise.allSettled(pending);
+      }
     },
   };
 }

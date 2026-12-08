@@ -43,6 +43,23 @@ import { SEATBELT_PROBE, sandboxRuntimeProblem, srtSpawn, type SrtTerms } from "
 import { seccompHelperPath } from "./sandbox-tools.js";
 import { protectedStorageDenies, protectedStorageNames, type ProtectedStorage } from "./protected-storage.js";
 import { ensureSecretsDir, legacyLoginFileOf, SECRETS_DIR, secretsDirOf } from "./login-secrets.js";
+
+export const ENGINE_IPC_DIR = "engine-ipc";
+export const engineIpcDirOf = (stateDir: string): string => join(stateDir, ENGINE_IPC_DIR);
+export const engineCliSocketOf = (stateDir: string): string => join(engineIpcDirOf(stateDir), "cli.sock");
+
+function ensureEngineIpcDir(stateDir: string): string {
+  const base = realpathSync(stateDir);
+  const folder = join(base, ENGINE_IPC_DIR);
+  try { mkdirSync(folder, { mode: 0o700 }); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const stat = lstatSync(folder);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`${folder} is not a real directory`);
+  return folder;
+}
+
+const SECRETS_AND_ENGINE_IPC = new Set([RUNNER_PROCESS_DIR, "backups", SECRETS_DIR, ENGINE_IPC_DIR]);
 import { getDefaultWritePaths } from "@anthropic-ai/sandbox-runtime";
 
 /** Beside the database: detached run hosts' folder (run-host.ts RUN_HOSTS_DIR), the update's staged runtimes and its
@@ -247,6 +264,12 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
     try { ensureSecretsDir(state); } catch { /* name and target remain denied */ }
     fence.add(secrets);
     fence.add(real(secrets));
+    // Rust engine CLI IPC socket folder (<stateDir>/engine-ipc/cli.sock): made owner-only before any launch and
+    // denied whole (file read/write + Unix socket connect), unconditionally in dedicated and shared state folders.
+    const engineIpc = engineIpcDirOf(state);
+    try { ensureEngineIpcDir(state); } catch { /* name and target remain denied */ }
+    fence.add(engineIpc);
+    fence.add(real(engineIpc));
     // An older version's login beside the database: listed below when it is there; by name, there or not, where the
     // sandbox denies a missing path without making it (Seatbelt; Codex's profile gets the same list). On Linux a
     // missing path would be stubbed into being for the launch, and nothing writes that name any more.
@@ -319,7 +342,7 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
   }
   // Secret, state, database, explicit-extra and home-config denies are never exemptible.
   for (const path of options.boundary?.protectedShell ?? []) fence.add(real(path));
-  const protectedPaths = new Set([...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || pinned.has(path) || [RUNNER_PROCESS_DIR, "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]));
+  const protectedPaths = new Set([...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || pinned.has(path) || SECRETS_AND_ENGINE_IPC.has(basename(path)) ? [path, real(path)] : [real(path)]));
   // Protected storage (chat apps, browser profiles, password managers): every launch, every policy, never exemptible,
   // kept by the name it was resolved under as well as where it leads.
   const storage = options.protectedStorage ?? protectedStorageDenies(home);
@@ -327,7 +350,7 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
   for (const path of options.boundary?.shell ?? []) fence.add(path);
   const binding = options.binding;
   const needed = binding === undefined || binding === null ? [] : [binding.gitdir, real(join(binding.main, ".git"))];
-  return [...new Set([...[...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || pinned.has(path) || [RUNNER_PROCESS_DIR, "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]), ...storage.flatMap(path => [path, real(path)])])].filter(path => {
+  return [...new Set([...[...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || pinned.has(path) || SECRETS_AND_ENGINE_IPC.has(basename(path)) ? [path, real(path)] : [real(path)]), ...storage.flatMap(path => [path, real(path)])])].filter(path => {
     if (protectedPaths.has(path) || !needed.some(target => target === path || inside(target, path))) return true;
     console.warn(`Dropped build fence entry covering this checkout's own Git data: ${path}`);
     return false;

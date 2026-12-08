@@ -1,0 +1,17 @@
+{
+  "plain": [
+    "url",
+    "pushurl",
+    "fetchinclude",
+    "fetchexclude",
+    "locksverify",
+    "repositoryformatversion",
+    "setlockablereadonly",
+    "skipdownloaderrors",
+    "concurrenttransfers"
+  ],
+  "subsection": [
+    "access",
+    "locksverify"
+  ]
+}

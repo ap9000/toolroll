@@ -22,8 +22,9 @@ export type GitIncident = {
   /** Folders of the repository found swapped, and where each now leads (null: its pointers changed instead). */
   swapped: { path: string; leadsTo: string | null }[];
   /** What changed: a folder swapped for a link, the checkout's pointers naming another git directory, or a folder on the
-   * way to its own moved. Absent on older records. */
-  cause?: "swapped" | "rebound" | "moved";
+   * way to its own moved, or its repository couldn't be verified after a write (told, never assumed safe). Absent on
+   * older records. */
+  cause?: "swapped" | "rebound" | "moved" | "unverified";
   /** What the plane was doing, in a person's words ("tidying an old checkout"). Absent on older records. */
   doing?: string;
 };
@@ -90,7 +91,9 @@ export function noticeGitIncidents(outbox: IncidentOutbox, now: () => Date = () 
     outbox.enqueueNotification({
       dedupeKey: `git-incident:${day}:${checkout}:${incident.cause ?? "changed"}:${slot}`, kind: "git-incident", pushClass: "attention",
       source: known === null ? { installation: true } : { project: known.path },
-      subject: `Git incident in ${known === null ? "a project" : known.name}: a folder of its repository changed while Toolroll was ${doing}`,
+      subject: incident.cause === "unverified"
+        ? `Git incident in ${known === null ? "a project" : known.name}: Toolroll couldn't verify its repository after ${doing}`
+        : `Git incident in ${known === null ? "a project" : known.name}: a folder of its repository changed while Toolroll was ${doing}`,
       body: "Toolroll stopped trusting that git command and changed nothing more. Nothing was rolled back: check the repository by hand. The checkout and the folders that changed are in ~/.toolroll/git-incidents.jsonl. Toolroll leaves that checkout alone for a day.",
     }, at);
   });

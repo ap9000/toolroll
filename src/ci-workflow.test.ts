@@ -117,6 +117,8 @@ const reported = (event: Event) => workflows.filter(one => triggered(one, event)
 const names = (event: Event) => reported(event).map(one => one.name).sort();
 const executed = (event: Event) => reported(event).filter(one => one.runs).map(one => one.name).sort();
 const pr = (paths: string[], branch = "toolroll/some-change"): Event => ({ kind: "pull_request", paths, branch });
+const ENGINE_24 = ["engine · linux-x64", "engine · darwin-arm64"] as const;
+const ENGINE_22 = ["node 22 · engine · linux-x64", "node 22 · engine · darwin-arm64"] as const;
 const AREA = ["linux native containment · delegated cgroup v2", "linux fence · sandbox-runtime", "Windows Job Object containment", "git 2.41 · debian trixie", "git 2.47 · debian trixie"];
 const SCOPE = "area lanes · scope";
 /** native-lanes.yml: the root lanes' own run. Never required names; ci.yml's jobs of those purposes wait for them. */
@@ -252,31 +254,31 @@ describe("the CI workflows", () => {
     // Node 22's joins still report (skipped) on every pull request under their written-out names; no release waits for them.
     const node22Joins = ["node 22 · ubuntu-latest", "node 22 · macos-latest"];
     expect(REQUIRED_PR_CHECKS.filter(name => name.startsWith("node 22"))).toEqual([]);
-    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...shardNames("22"), ...node22Joins, LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort();
+    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...ENGINE_24, ...shardNames("22"), ...ENGINE_22, ...node22Joins, LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort();
     const change = pr(["src/release.ts"]);
     // Skipped, Node 22's shards report once each, unexpanded (GitHub skips a matrix job before expanding it); the
     // required names are written out, so they report exactly.
     const skippedShards = ["node 22 · shard ${{ matrix.shard }}/8", "node 22 · macos shard ${{ matrix.shard }}/5"];
     expect(names(change)).toEqual([...all.filter(name => !shardNames("22").includes(name)), ...skippedShards].sort());
     // An ordinary pull request: Node 22 reports skipped (main's protection reads that as passing a merge; a release never).
-    expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort());
+    expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), ...ENGINE_24, LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort());
     // The newest Node's SQLite checks run on every pull request, on the newest patch release, and are never required.
     expect((REQUIRED_PR_CHECKS as readonly string[]).includes(LATEST)).toBe(false);
     expect(workflow("ci.yml").jobs["node-latest"]?.steps?.find(step => step.uses?.startsWith("actions/setup-node@"))?.with).toMatchObject({ "node-version": "26", "check-latest": true });
     // A release candidate's pull request runs everything but Node 22 (nightly), and its package.json change runs the install
     // smoke and the workbench bundle, but not their advisory macOS legs or the package build (RELEASE_PR_SKIPS): those
-    // report skipped, each one a release leaves out, so the 5 macOS test shards are the only macOS jobs it runs.
+    // report skipped, each one a release leaves out, so the 5 macOS test shards and their engine build are the only macOS jobs it runs.
     const candidate = release(["package.json", "CHANGELOG.md"]);
     expect(executed(candidate)).toEqual([...all.filter(name => !name.startsWith("node 22")), ...INSTALL_SMOKE, ...TUI_BUNDLE].filter(name => !RELEASE_PR_SKIPS.includes(name)).sort());
     expect(reported(candidate).filter(one => !one.runs && !one.name.startsWith("node 22")).map(one => one.name).sort()).toEqual(["install smoke · macos-latest", SKIPPED_BUILD, "workbench bundle · macos-latest"].sort());
     for (const one of reported(candidate).filter(one => !one.runs && !one.name.startsWith("node 22"))) expect(ADVISORY_PR_CHECKS[one.name], one.name).toBe(one.workflow);
     const withWorkbench = release(["package.json", "CHANGELOG.md", "tui/crates/toolroll-tui/src/app.rs"]);
-    expect(reported(withWorkbench).filter(one => one.runs && /macos/.test(one.runner)).map(one => one.name).sort()).toEqual(shardNames("24").filter(name => name.includes("macos shard")).sort());
+    expect(reported(withWorkbench).filter(one => one.runs && /macos/.test(one.runner)).map(one => one.name).sort()).toEqual(["engine · darwin-arm64", ...shardNames("24").filter(name => name.includes("macos shard"))].sort());
     // Every required check and every test shard still runs on it, as on any pull request.
     expect([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24")].filter(name => !executed(withWorkbench).includes(name))).toEqual([]);
     // The macOS suite runs on the candidate before it merges, sharded; its joins run on Linux.
     const macos = reported(change).filter(one => /macos/.test(one.runner));
-    expect(macos.map(one => one.name).sort()).toEqual([...shardNames("24").filter(name => name.includes("macos shard")), skippedShards[1]!].sort());
+    expect(macos.map(one => one.name).sort()).toEqual(["engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...shardNames("24").filter(name => name.includes("macos shard")), skippedShards[1]!].sort());
     expect(reported(change).filter(one => /^node \d+ · macos-latest$/.test(one.name)).map(one => one.runner)).toEqual(["ubuntu-24.04", "ubuntu-24.04"]);
     expect(reported(change).find(one => one.name === "native · windows job object")?.runner).toBe("windows-latest");
     expect(reported(change).find(one => one.name === "native · linux cgroup")?.runner).toBe("ubuntu-latest");
@@ -289,8 +291,9 @@ describe("the CI workflows", () => {
       .filter(step => step.uses?.startsWith("actions/setup-node@") && step.with?.["cache"] === "npm").map(step => ({ where: `${one.file} ${id}`, step }))));
     expect(steps.length).toBeGreaterThan(10);
     // The one exception, by name: the upgrade test rolls back to old releases, and every release up to 0.9.105 refuses
-    // the Tasks list on SQLite 3.54+. It runs an exact Node 22 at or above the engines floor whose SQLite is older.
-    const PINNED: Record<string, string> = { "upgrade-path.yml upgrade": "22.22.0" };
+    // the Tasks list on SQLite 3.54+, while the candidate refuses one below 3.51.3 (the WAL-reset fix). It runs an exact
+    // Node whose SQLite is between the two (24.21.0: SQLite 3.53.4).
+    const PINNED: Record<string, string> = { "upgrade-path.yml upgrade": "24.21.0" };
     for (const { where, step } of steps) {
       if (where in PINNED) { expect(step.with?.["node-version"], where).toBe(PINNED[where]); expect(step.with?.["check-latest"], where).toBeUndefined(); continue; }
       expect(step.with?.["check-latest"], where).toBe(true);
@@ -378,7 +381,7 @@ describe("the CI workflows", () => {
   test("test-matrix: a documentation-only pull request skips the area lanes and nothing else; anything more runs them", () => {
     const docs = pr(["docs/plans/test-matrix.md", "CHANGELOG.md", "README.md"]);
     expect(names(docs)).toEqual(names(pr(["src/release.ts"])));
-    expect(executed(docs)).toEqual([...shardNames("24"), "node 24 · ubuntu-latest", "node 24 · macos-latest", LATEST, SCOPE, NATIVE_SCOPE, ...ADVISORY.filter(name => name !== "upgrade path")].sort());
+    expect(executed(docs)).toEqual([...shardNames("24"), ...ENGINE_24, "node 24 · ubuntu-latest", "node 24 · macos-latest", LATEST, SCOPE, NATIVE_SCOPE, ...ADVISORY.filter(name => name !== "upgrade path")].sort());
     // One file beyond documentation, or a release branch, runs every lane.
     for (const event of [pr(["docs/a.md", "src/x.ts"]), pr(["docs/a.md"], "release-0.9.80"), pr(["docs/a.json"]), pr(["test/attacks/a.test.ts"])]) {
       expect(executed(event).filter(name => AREA.includes(name)).sort(), JSON.stringify(event)).toEqual([...AREA].sort());
@@ -387,7 +390,8 @@ describe("the CI workflows", () => {
     // ci.yml runs them when reuse == 'true' so each required check verifies reuse and concludes success).
     const ci = workflow("ci.yml");
     for (const id of ["linux-native-containment", "linux-fence", "native-windows", "git-floor", "git-247"]) {
-      expect(ci.jobs[id]?.needs, id).toBe("scope");
+      const expectedNeeds = id === "git-floor" || id === "git-247" ? ["scope", "engine-linux"] : "scope";
+      expect(ci.jobs[id]?.needs, id).toEqual(expectedNeeds);
       expect(ci.jobs[id]?.if, id).toBe(LANE_CI);
     }
     // The root lanes skip by the same decision in their own run, so a skipped waiter never hides a lane that ran.
@@ -438,6 +442,7 @@ describe("the CI workflows", () => {
       "ci.yml: macos ${{ always() }}", `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
       `main-push.yml: full ${UNPROVEN}`, `main-push.yml: native-lanes ${UNPROVEN}`,
       `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
+      `release-candidate.yml: engine-linux \${{ ${NOT_PR} }}`, `release-candidate.yml: engine-macos \${{ ${NOT_PR} }}`,
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
       `upgrade-path.yml: upgrade ${UPGRADE}`,
@@ -565,7 +570,9 @@ describe("the CI workflows", () => {
     expect(pkg.needs).toBeUndefined();
     expect(binary.strategy?.["fail-fast"]).toBe(false);
     expect(runsOf(binary)).toContain(`node scripts/tui-build.mjs --bundle "$RUNNER_TEMP/workbench/bin" --reports "$RUNNER_TEMP/workbench/reports" --targets "$PLATFORM"`);
+    expect(runsOf(binary)).toContain(`node scripts/engine-build.mjs --bundle "$RUNNER_TEMP/engine/bin" --reports "$RUNNER_TEMP/engine/reports" --targets "$PLATFORM"`);
     expect(binary.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: "workbench-${{ matrix.platform }}", path: "${{ runner.temp }}/workbench", "if-no-files-found": "error" });
+    expect(binary.steps?.some(step => step.uses?.startsWith("actions/upload-artifact@") && step.with?.["name"] === "engine-${{ matrix.platform }}" && step.with?.["path"] === "${{ runner.temp }}/engine" && step.with?.["if-no-files-found"] === "error")).toBe(true);
     expect(readFileSync(join(folder, "package-build.yml"), "utf8")).not.toMatch(/secrets\.|github\.token|id-token/);
     // Rust is the exact toolchain tui/rust-toolchain.toml pins, installed by name.
     expect(readFileSync(join(import.meta.dirname, "..", "tui", "rust-toolchain.toml"), "utf8")).toMatch(/^channel = "\d+\.\d+\.\d+"$/m);
@@ -574,13 +581,17 @@ describe("the CI workflows", () => {
     const steps = assemble.steps!;
     const at = (find: (step: Step) => boolean) => steps.findIndex(find);
     const download = at(step => step.uses?.startsWith("actions/download-artifact@") === true);
+    const downloadEngine = at(step => step.uses?.startsWith("actions/download-artifact@") === true && step.with?.["pattern"] === "engine-*");
     const adopted = at(step => step.run === `node scripts/tui-build.mjs --adopt "$RUNNER_TEMP/workbench/bin" --reports "$RUNNER_TEMP/workbench/reports"`);
+    const adoptedEngine = at(step => step.run === `node scripts/engine-build.mjs --adopt "$RUNNER_TEMP/engine/bin" --reports "$RUNNER_TEMP/engine/reports"`);
     const built = at(step => step.run === "npm run prepublishOnly");
     const verified = at(step => step.run === `node scripts/tui-build.mjs --verify --reports "$RUNNER_TEMP/workbench/reports"`);
+    const verifiedEngine = at(step => step.run === `node scripts/engine-build.mjs --verify --reports "$RUNNER_TEMP/engine/reports"`);
     const packed = at(step => step.id === "pack");
     const uploaded = at(step => step.uses?.startsWith("actions/upload-artifact@") === true && step.with?.["name"] === "package");
     expect(steps[download]?.with).toMatchObject({ pattern: "workbench-*", path: "${{ runner.temp }}/workbench", "merge-multiple": true });
-    expect([download, adopted, built, verified, packed, uploaded].every((one, i, all) => one >= 0 && (i === 0 || all[i - 1]! < one))).toBe(true);
+    expect(steps[downloadEngine]?.with).toMatchObject({ pattern: "engine-*", path: "${{ runner.temp }}/engine", "merge-multiple": true });
+    expect([download, downloadEngine, adopted, adoptedEngine, built, verified, verifiedEngine, packed, uploaded].every((one, i, all) => one >= 0 && (i === 0 || all[i - 1]! < one))).toBe(true);
     expect(steps[packed]?.run).toContain(`npm pack --ignore-scripts --pack-destination "$out"`);
     expect(assemble.outputs).toEqual({ tarball: "${{ steps.pack.outputs.tarball }}", sha256: "${{ steps.pack.outputs.sha256 }}" });
     // publish: no build, no install, nothing of the package runs; the tarball's sha256 must be assemble's.
@@ -636,7 +647,7 @@ describe("the CI workflows", () => {
     expect(ran.filter(one => !one.startsWith("nightly"))).toEqual([...INSTALL_SMOKE, ...RUST, ...TUI_BUNDLE].sort());
     for (const file of ["install-smoke.yml", "rust.yml", "tui-bundle.yml"]) expect(workflow(file).on["schedule"], file).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     expect(reported({ kind: "schedule" }).filter(one => one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name.replace(/^.* \/ /, "")).sort())
-      .toEqual([...shardNames("24"), ...shardNames("22")].filter(name => name.includes("macos shard")).sort());
+      .toEqual(["engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...shardNames("24"), ...shardNames("22")].filter(name => name.includes("macos shard") || name.includes("darwin-arm64")).sort());
     expect(reported({ kind: "schedule" }).filter(one => !one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name).sort())
       .toEqual(RELEASE_PR_SKIPS.filter(name => !/linux|assemble/.test(name)).sort());
     expect(workflows.map(one => one.file)).not.toContain("macos.yml");

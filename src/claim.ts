@@ -441,6 +441,9 @@ export function acquireIfReady(
   },
 ): AcquireResult | NotReady {
   const role = options.dispatchRole ?? "builder";
+  // A landed branch of this task is being deleted on this thread right now (landing-holds.ts): the deletion holds the
+  // task from before its last looks until git has removed the branch, awaits included, so no dispatch claim lands between.
+  if (landingHeld(taskRef)) return { ok: false, reason: "held", by: "landed-work cleanup", until: options.now.toISOString() };
   return inTransaction(store, () => {
     const why = taskReadinessBlocker(store, taskRef, options.now);
     if (why !== null) return { ok: false as const, reason: "not-ready" as const, message: why.message };

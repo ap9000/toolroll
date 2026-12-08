@@ -10,7 +10,7 @@
  * any of them the command never runs. The refusal is a failed git result, so every caller's existing doubt applies and
  * nothing is removed.
  */
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
@@ -21,6 +21,38 @@ import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { ENV, ENV_ALLOWLIST } from "./remote-main.js";
 import { WORKTREE_TIMEOUT_MS, type Runner } from "./worktree.js";
 import { FOLDER_DIDNT_ANSWER, folderAnswers } from "./folder-gate.js";
+import { ENGINE_CHECK_ENV, resolveEngineBinary, type EngineChannel } from "./engine-launch.js";
+
+let activeGitEngineClient: EngineChannel | null = null;
+let cachedEngineBinary: string | null | undefined = undefined;
+
+/** Attach the process's live `toolroll-engine` role client so async git guards run over its FD blocking pool. */
+export function setActiveGitEngineClient(client: EngineChannel | null): void {
+  activeGitEngineClient = client;
+}
+
+function engineBinary(): string {
+  const override = process.env["TOOLROLL_ENGINE_BIN"];
+  if (typeof override === "string" && override !== "") return override;
+  if (cachedEngineBinary === undefined) cachedEngineBinary = resolveEngineBinary();
+  if (cachedEngineBinary === null) throw new Error("toolroll-engine binary is unavailable");
+  return cachedEngineBinary;
+}
+
+function execEngineGitCheck(args: readonly string[], timeoutMs: number): Promise<{ ok: true; stdout: string } | { ok: false; timedOut: boolean }> {
+  let bin: string;
+  try { bin = engineBinary(); } catch { return Promise.resolve({ ok: false, timedOut: false }); }
+  return new Promise(resolveCall => {
+    execFile(bin, ["git-check", ...args], { cwd: "/", env: ENGINE_CHECK_ENV, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+      if (err !== null) {
+        const timedOut = Boolean((err as { killed?: boolean; code?: string }).killed || (err as NodeJS.ErrnoException).code === "ETIMEDOUT");
+        resolveCall({ ok: false, timedOut });
+        return;
+      }
+      resolveCall({ ok: true, stdout });
+    });
+  });
+}
 
 export type Git = (cwd: string, args: readonly string[]) => Promise<ExecResult>;
 
@@ -94,9 +126,14 @@ function keyParts(key: string): { section: string; subsection: string | null; va
 }
 
 /** git-lfs settings that name no program (where it fetches, what, whether it checks locks, how it signs in); any other
- * `lfs.*` key in a checkout's own config could (extensions, custom and standalone transfer agents), so it's refused. */
-const INERT_LFS_PLAIN = new Set(["url", "pushurl", "fetchinclude", "fetchexclude", "locksverify", "repositoryformatversion", "setlockablereadonly", "skipdownloaderrors", "concurrenttransfers"]);
-const INERT_LFS_SUBSECTION = new Set(["access", "locksverify"]);
+ * `lfs.*` key in a checkout's own config could (extensions, custom and standalone transfer agents), so it's refused.
+ * Shared single source of truth with Rust `git_guard.rs` (`src/lfs-allowlist.json`). */
+const LFS_ALLOWLIST = JSON.parse(readFileSync(join(import.meta.dirname, "lfs-allowlist.json"), "utf8")) as {
+  plain: readonly string[];
+  subsection: readonly string[];
+};
+const INERT_LFS_PLAIN = new Set<string>(LFS_ALLOWLIST.plain);
+const INERT_LFS_SUBSECTION = new Set<string>(LFS_ALLOWLIST.subsection);
 const lfsCommand = (key: string): boolean => {
   const { section, subsection, variable } = keyParts(key);
   if (section !== "lfs") return false;
@@ -180,19 +217,19 @@ export function refusal(result: ExecResult): string | null {
 
 const refused = (why: string): ExecResult => ({ code: REFUSED_CODE, stdout: "", stderr: `${REFUSED_PREFIX}${why}\n`, timedOut: false, notFound: false });
 
-/** Refuse nested repositories without asking Git to enter them or evaluate their config.
- * Includes ignored/untracked repositories and bare repositories; never follows symlinks. A checkout can hold thousands
- * of folders: the walk hands the event loop a turn whenever it has run a slice (loop-yield.ts), the same walk. */
+/** Refuse nested repositories via Rust `git_guard::has_nested_repo` (engine FD blocking pool or `git-check nested`). */
 async function nestedRepository(path: string): Promise<boolean> {
-  const pending = [path];
-  while (pending.length > 0) {
-    const dir = pending.pop()!;
-    const entries = readdirSync(dir, { withFileTypes: true });
-    if (dir !== path && (entries.some(entry => entry.name === ".git") ||
-      ["HEAD", "objects", "config"].every(name => entries.some(entry => entry.name === name)))) return true;
-    for (const entry of entries) if (entry.isDirectory() && entry.name !== ".git") pending.push(join(dir, entry.name));
+  if (activeGitEngineClient !== null) {
+    try {
+      const res = await activeGitEngineClient.request<{ nested?: boolean }>("POST", "/v1/git/nested", { path }, 15_000);
+      if (res.status === 200 && typeof res.body?.nested === "boolean") return res.body.nested;
+    } catch { /* fall through to standalone hardened CLI check */ }
   }
-  return false;
+  const ran = await execEngineGitCheck(["nested", "--path", path], 15_000);
+  if (!ran.ok) throw new Error("nested repository check failed");
+  const parsed = JSON.parse(ran.stdout) as { nested?: unknown };
+  if (typeof parsed.nested !== "boolean") throw new Error("nested repository check returned invalid response");
+  return parsed.nested;
 }
 
 /**
@@ -238,7 +275,7 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
   const options = (cwd: string, env: Record<string, string>) => ({ cwd, envAllowlist: ENV_ALLOWLIST, env: { ...ENV, ...env }, timeoutMs: WORKTREE_TIMEOUT_MS, maxBuffer: 512 * 1024 * 1024 });
   const configProblem = async (cwd: string, env: Record<string, string>): Promise<ExecResult | null> => {
     // git-lfs's own filters may stand only beside a .lfsconfig that names no extension (commandSetting's lfsChecked).
-    if (lfsExtensionIn(env["GIT_WORK_TREE"] ?? cwd, gitFile)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
+    if (await lfsExtensionInAsync(env["GIT_WORK_TREE"] ?? cwd)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
     const config = await runner(gitCmd(), ["--no-optional-locks", "config", "--list", "--no-includes", "--show-scope", "-z"], options(cwd, env));
     if (config.code !== 0) return refused("its config couldn't be read");
     const key = commandSetting(config.stdout, { lfsChecked: true });
@@ -318,6 +355,17 @@ export function checkoutIncludes(checkout: string, gitFile = "git", limit?: Limi
   return checkoutIncludeReason(checkout, gitFile, limit) !== null;
 }
 
+async function checkoutIncludeReasonAsync(checkout: string): Promise<string | null> {
+  const dirs = gitDirsOf(checkout);
+  if (dirs === null) return "its .git isn't one repository's own folder";
+  for (const path of [join(dirs.common, "config"), join(dirs.gitdir, "config.worktree")]) {
+    if (!existsSync(path) && path.endsWith("config.worktree")) continue;
+    const found = await includeInAsync(path);
+    if (found !== null) return `${basename(path)}: ${found}`;
+  }
+  return null;
+}
+
 /** Why a checkout's git config can't be trusted as read (an include it names, a file that isn't a plain readable one,
  * an expired deadline, or a `.git` that isn't one repository's own), or null when it can. */
 function checkoutIncludeReason(checkout: string, gitFile = "git", limit?: Limit): string | null {
@@ -332,8 +380,8 @@ function checkoutIncludeReason(checkout: string, gitFile = "git", limit?: Limit)
   return null;
 }
 
-/** One config file, read only as the regular file it is (bounded), or null. */
-function regularFile(path: string): string | null {
+/** One config file, read only as the regular file it is (bounded), preserving raw bytes, or null. */
+function regularFileBytes(path: string): Buffer | null {
   // Opened without following a link and without blocking, then judged by what was opened: a FIFO swapped in after a
   // look never hangs the read (eval-harness review 1, finding 7).
   let fd: number | null = null;
@@ -341,8 +389,13 @@ function regularFile(path: string): string | null {
     fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     const held = fstatSync(fd);
     if (!held.isFile() || held.size > 1024 * 1024) return null;
-    return readFileSync(fd, "utf8");
+    return readFileSync(fd);
   } catch { return null; } finally { if (fd !== null) closeSync(fd); }
+}
+
+/** One config file, read only as the regular file it is (bounded) as UTF-8, or null. */
+function regularFile(path: string): string | null {
+  return regularFileBytes(path)?.toString("utf8") ?? null;
 }
 
 /** A checkout's git directory and common directory, as git finds them from its `.git` (a folder, or a one-line
@@ -379,22 +432,42 @@ const INCLUDE_PARSE_TIMED_OUT = "Git didn't finish reading it in time";
  * a refusal that names a slow machine an "unreadable file" sent two releases chasing a config that was fine. */
 const INCLUDE_PARSE_MS = 15_000;
 
-/** The include key one config file sets (lowercased, as git names it), "include" when only a plain reading finds one,
- * "an unreadable file" when it can't be read as a plain file or parsed, or INCLUDE_PARSE_TIMED_OUT when the caller's
- * deadline or the parse's own limit ran out first; null when it includes nothing. Every non-null answer refuses.
- * Git itself parses (no second parser to disagree with it); on macOS the /usr/bin/git shim is unwrapped first
- * (resolveGitExecutable), since a cold xcrun with no HOME can take longer than the whole limit. */
-function includeIn(path: string, gitFile = "git", limit?: Limit): string | null {
-  const text = regularFile(path);
-  if (text === null) return "an unreadable file";
+function parseIncludeOutput(stdout: string): string | null {
+  try {
+    const out = JSON.parse(stdout) as { found?: unknown };
+    return out.found === null ? null : typeof out.found === "string" ? out.found : "an unreadable file";
+  } catch { return "an unreadable file"; }
+}
+
+/** The include key one config file sets via Rust `git_guard::check_config_include` (synchronous callers). */
+function includeIn(path: string, _gitFile = "git", limit?: Limit): string | null {
   if (limit !== undefined && limit() <= 0) return INCLUDE_PARSE_TIMED_OUT;
-  const parsed = spawnSync(resolveGitExecutable(gitFile), ["config", "--file", path, "--no-includes", "--name-only", "--list", "-z"],
-    { cwd: "/", encoding: "utf8", timeout: limit === undefined ? INCLUDE_PARSE_MS : Math.max(1, Math.min(INCLUDE_PARSE_MS, limit())), killSignal: "SIGKILL", env: { PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", HOME: "/nonexistent" } });
+  let bin: string;
+  try { bin = engineBinary(); } catch { return "an unreadable file"; }
+  const parsed = spawnSync(bin, ["git-check", "config-include", "--file", path], {
+    cwd: "/",
+    env: ENGINE_CHECK_ENV,
+    encoding: "utf8",
+    timeout: limit === undefined ? INCLUDE_PARSE_MS : Math.max(1, Math.min(INCLUDE_PARSE_MS, limit())),
+    killSignal: "SIGKILL",
+  });
   if (parsed.status === null && (parsed.signal === "SIGKILL" || (parsed.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")) return INCLUDE_PARSE_TIMED_OUT;
-  if (parsed.status !== 0) return "an unreadable file";
-  const named = parsed.stdout.split("\0").find(name => /^(include\.path|includeif\..*\.path)$/i.test(name));
-  if (named !== undefined) return named.toLowerCase();
-  return /^\s*\[\s*include(if)?\b/im.test(text) ? "include" : null;
+  return parsed.status === 0 ? parseIncludeOutput(parsed.stdout) : "an unreadable file";
+}
+
+/** Async include check via active engine FD blocking pool (or `toolroll-engine git-check config-include`). */
+async function includeInAsync(path: string): Promise<string | null> {
+  if (activeGitEngineClient !== null) {
+    try {
+      const res = await activeGitEngineClient.request<{ found?: unknown }>("POST", "/v1/git/config-include", { file: path }, INCLUDE_PARSE_MS);
+      if (res.status === 200 && (res.body?.found === null || typeof res.body?.found === "string")) {
+        return res.body.found;
+      }
+    } catch { /* fall through to standalone hardened CLI check on engine outage */ }
+  }
+  const ran = await execEngineGitCheck(["config-include", "--file", path], INCLUDE_PARSE_MS);
+  if (!ran.ok) return ran.timedOut ? INCLUDE_PARSE_TIMED_OUT : "an unreadable file";
+  return parseIncludeOutput(ran.stdout);
 }
 
 /**
@@ -516,7 +589,7 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
   const initial = new Map<string, string | null>();
   const priorWorktrees = new Set<string>();
   try {
-    let config = regularFile(join(dirs.common, "config"));
+    let config = regularFileBytes(join(dirs.common, "config"));
     if (config === null) throw new Error("the checkout's git config couldn't be read as a plain file");
     const configPath = join(view, "config");
     writeFileSync(configPath, config, { mode: 0o600 });
@@ -526,24 +599,26 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
       if (limit !== undefined && limit() <= 0) throw new Error("the read's deadline passed");
       return { ...base, timeout: setupTimeout(limit) };
     };
-    if (/worktreeconfig/i.test(config)) {
+    if (/worktreeconfig/i.test(config.toString("latin1"))) {
       const resolvedGit = resolveGitExecutable(gitFile);
       const flag = spawnSync(resolvedGit, ["config", "--file", configPath, "--no-includes", "--type=bool", "--get", "extensions.worktreeConfig"], plainNow());
       if (flag.status !== 0 && flag.status !== 1) throw new Error("the checkout's git config couldn't be read");
       if (flag.stdout.trim() === "true") {
         // Git would also read the worktree's config.worktree, which the agent can still change: folded in as it is now.
         const worktree = join(dirs.gitdir, "config.worktree");
-        const own = existsSync(worktree) ? regularFile(worktree) : "";
+        const own = existsSync(worktree) ? regularFileBytes(worktree) : Buffer.alloc(0);
         if (own === null) throw new Error("the checkout's config.worktree couldn't be read as a plain file");
-        config = `${config}\n${own}`;
+        config = Buffer.concat([config, Buffer.from("\n"), own]);
         writeFileSync(configPath, config, { mode: 0o600 });
       }
       const unset = spawnSync(resolvedGit, ["config", "--file", configPath, "--unset-all", "extensions.worktreeConfig"], plainNow());
       if (unset.status !== 0 && unset.status !== 5) throw new Error("the checkout's git config couldn't be read");
     }
-    const include = includeIn(configPath, gitFile, limit);
-    if (include === INCLUDE_PARSE_TIMED_OUT) throw new Error(`the checkout's git config couldn't be checked: ${INCLUDE_PARSE_TIMED_OUT}; try again`);
-    if (include !== null) throw new Error(`the checkout's git config includes another file (${include})`);
+    if (pin === "now") {
+      const include = includeIn(configPath, gitFile, limit);
+      if (include === INCLUDE_PARSE_TIMED_OUT) throw new Error(`the checkout's git config couldn't be checked: ${INCLUDE_PARSE_TIMED_OUT}; try again`);
+      if (include !== null) throw new Error(`the checkout's git config includes another file (${include})`);
+    }
     mkdirSync(join(view, "info"));
     // A main checkout's sparse-checkout patterns are in its own (common) info folder; a linked one's in its admin's.
     for (const name of kind === "write" ? ["exclude", "attributes", "sparse-checkout"] : ["exclude", "sparse-checkout"]) {
@@ -607,7 +682,11 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
     // A main checkout's own info (its sparse-checkout) is the view's frozen one; a linked one's is its own.
     symlinkSync(dirs.linked ? join(dirs.gitdir, "info") : join(view, "info"), join(admin, "info"));
     // "caller": gitViewAsync walks the repository itself, handing the loop turns, before any git runs.
-    if (pin === "now" && !pinned(dirs).ok) throw new Error(PINNED_REFUSAL);
+    if (pin === "now") {
+      const proof = pinned(dirs);
+      if (proof.status === "swapped") throw new Error(PINNED_REFUSAL);
+      if (proof.status === "unavailable") throw new Error(`the checkout's repository couldn't be verified (${proof.detail})`);
+    }
   } catch (error) { dispose(); throw error; }
   // The folders down to the worktree's own, as they are now: carry-back writes only while each is still the same one.
   let anchor: Anchor;
@@ -626,11 +705,27 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
     // The same proof as before git ran, of the same folders: re-read past the console's folder gate only where they are
     // the very ones this view was made from (vouched), so a gate whose answer went stale mid-run is never read as a swap.
     try { const again = boundDirs(checkout, binding, new Set(dirs.spelled)); bound = again.gitdir === dirs.gitdir && again.common === dirs.common; } catch { bound = false; }
-    if (!now.ok || !bound) {
+    if (!bound) {
+      if (kind === "write") {
+        gitIncident({ checkout: dirs.checkout, repository: dirs.common, swapped: [{ path: join(dirs.checkout, ".git"), leadsTo: null }],
+          cause: "rebound", ...(doing === undefined ? {} : { doing }), record: gitIncidentRecord() });
+      }
+      return "the checkout's repository changed while git ran";
+    }
+    if (now.status === "unavailable") {
+      // Not read as a swap (Codex HIGH d) and nothing unverified is carried back; a write is still recorded and told as
+      // unverified, since a swap that also stopped the check would otherwise go unseen.
+      if (kind === "write") {
+        gitIncident({ checkout: dirs.checkout, repository: dirs.common, swapped: [{ path: join(dirs.checkout, ".git"), leadsTo: null }],
+          cause: "unverified", ...(doing === undefined ? {} : { doing }), record: gitIncidentRecord() });
+      }
+      return `the checkout's repository couldn't be verified after git ran (${now.detail})`;
+    }
+    if (now.status === "swapped") {
       // Too late to prevent: recorded and told (git-incident.ts), never rolled back where the swap leads.
       if (kind === "write") {
         gitIncident({ checkout: dirs.checkout, repository: dirs.common, swapped: now.swapped.length > 0 ? now.swapped.map(({ path, leadsTo }) => ({ path, leadsTo })) : [{ path: join(dirs.checkout, ".git"), leadsTo: null }],
-          cause: now.swapped.length > 0 ? "swapped" : "rebound", ...(doing === undefined ? {} : { doing }), record: gitIncidentRecord() });
+          cause: "swapped", ...(doing === undefined ? {} : { doing }), record: gitIncidentRecord() });
       }
       return "the checkout's repository changed while git ran";
     }
@@ -660,8 +755,14 @@ const PINNED_REFUSAL = "the checkout's repository has a folder that is a link";
 async function gitViewAsync(checkout: string, kind: "read" | "write", binding: GitBinding = {}, gitFile = "git", limit?: Limit, doing?: string): Promise<GitView> {
   const view = gitView(checkout, kind, binding, gitFile, limit, doing, "caller");
   let proof: Pinned;
-  try { proof = await pinnedAsync(view.dirs); } catch (error) { view.dispose(); throw error; }
-  if (!proof.ok) { view.dispose(); throw new Error(PINNED_REFUSAL); }
+  try {
+    const include = await includeInAsync(join(view.env["GIT_COMMON_DIR"]!, "config"));
+    if (include === INCLUDE_PARSE_TIMED_OUT) throw new Error(`the checkout's git config couldn't be checked: ${INCLUDE_PARSE_TIMED_OUT}; try again`);
+    if (include !== null) throw new Error(`the checkout's git config includes another file (${include})`);
+    proof = await pinnedAsync(view.dirs);
+  } catch (error) { view.dispose(); throw error; }
+  if (proof.status === "swapped") { view.dispose(); throw new Error(PINNED_REFUSAL); }
+  if (proof.status === "unavailable") { view.dispose(); throw new Error(`the checkout's repository couldn't be verified (${proof.detail})`); }
   return view;
 }
 
@@ -688,130 +789,84 @@ const WORKTREE_STATE_DIRS = ["sequencer", "rebase-merge", "rebase-apply"];
  * can still swap one of these for a link and have git write through it mid-command. That window is an accepted
  * residual: git takes paths, not handles. Seen after the run, it is an incident (git-incident.ts).
  */
-type Pinned = { ok: boolean; swapped: GitIncident["swapped"] };
-function pinned(dirs: BoundDirs): Pinned {
-  const walk = pinnedWalk(dirs);
-  for (;;) { const step = walk.next(); if (step.done === true) return step.value; }
-}
+type Pinned =
+  | { status: "ok" }
+  | { status: "swapped"; swapped: GitIncident["swapped"] }
+  | { status: "unavailable"; detail: string };
 
-/** pinned, handing the event loop a turn whenever the walk has run a slice (loop-yield.ts): a repository with hundreds
- * of checkouts has thousands of entries to look at, and every project the worker watches shares its loop. The same
- * walk, entry for entry; only the plane's own async callers (inView, checkoutGit) use it, under their checkout lock. */
-async function pinnedAsync(dirs: BoundDirs): Promise<Pinned> {
-  // The proof runs to the end without a turn: a turn between looking at a folder and listing it would let it become a
-  // link in between (a stale lstat). The loop gets its turns between git commands instead (their callers' slicers).
-  return pinned(dirs);
-}
-
-/** pinned's walk, one entry a step (it yields after each look), so the sync and async drivers above share it exactly. */
-function* pinnedWalk(dirs: BoundDirs): Generator<void, Pinned, void> {
+function parsePinnedResponse(value: unknown): Pinned {
+  if (typeof value !== "object" || value === null) return { status: "unavailable", detail: "invalid pinned-check response" };
+  const obj = value as { ok?: unknown; swapped?: unknown };
+  if (typeof obj.ok !== "boolean" || !Array.isArray(obj.swapped)) {
+    return { status: "unavailable", detail: "malformed pinned-check response" };
+  }
   const swapped: GitIncident["swapped"] = [];
-  const seen = new Set<string>();
-  let budget = 400_000;
-  const stores = objectStores(dirs.common);
-  const siblings = siblingIndexes(dirs);
-  /** `deep`: every entry all the way down, each file held to one hard link. `shallow`: the folder's own entries
-   * checked for links only. `store`: an object store (objects/: its fan-out folders shallow, `info` and `pack` deep
-   * without the hard-link test). A link, or a folder that can't be listed, is swapped. */
-  function* check(path: string, mode: "deep" | "shallow" | "store" | "deep-unlinked"): Generator<void, void, void> {
-    if (seen.has(path)) return;
-    if (budget-- <= 0) return;
-    seen.add(path);
-    let held: import("node:fs").Stats;
-    try { held = lstatSync(path); } catch { return; }
-    yield;
-    if (held.isSymbolicLink()) {
-      let real: string | null = null;
-      try { real = realpathSync(path); } catch { real = null; }
-      swapped.push({ path, leadsTo: real });
-      return;
+  for (const item of obj.swapped) {
+    if (typeof item === "object" && item !== null && typeof (item as { path?: unknown }).path === "string") {
+      const lt = (item as { leadsTo?: unknown }).leadsTo;
+      swapped.push({ path: (item as { path: string }).path, leadsTo: typeof lt === "string" ? lt : null });
     }
-    // Another checkout's own index, by exact place (siblingIndexes): held to being no link, but a second name is not
-    // counted. A tool in that checkout may hard-link it for a moment (Claude Code's security-guidance plugin does, to
-    // diff against a copy), and git never writes another checkout's index, nor any index in place.
-    if (held.isFile() && mode === "deep" && held.nlink > 1 && !siblings.has(path)) { swapped.push({ path, leadsTo: null }); return; }
-    if (!held.isDirectory()) return;
-    let entries: string[];
-    // A folder that can't be listed hides what's in it: it counts as swapped (fail closed).
-    try { entries = readdirSync(path); } catch { swapped.push({ path, leadsTo: null }); return; }
-    for (const name of entries) {
-      const child = join(path, name);
-      if (mode === "shallow") {
-        let link = false;
-        try { link = lstatSync(child).isSymbolicLink(); } catch { /* gone */ }
-        if (link) yield* check(child, "shallow");
-        continue;
+  }
+  return obj.ok && swapped.length === 0 ? { status: "ok" } : { status: "swapped", swapped };
+}
+
+/** Synchronous pinned proof via Rust `toolroll-engine git-check pinned` (used by `viewedGitSync`/`checkoutGitSync`). */
+function pinned(dirs: BoundDirs): Pinned {
+  let bin: string;
+  try { bin = engineBinary(); } catch (err) { return { status: "unavailable", detail: err instanceof Error ? err.message : "engine binary unavailable" }; }
+  const args = ["git-check", "pinned", "--common", dirs.common, "--gitdir", dirs.gitdir, ...(dirs.linked ? ["--linked"] : [])];
+  let lastDetail = "pinned check failed";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ran = spawnSync(bin, args, { cwd: "/", env: ENGINE_CHECK_ENV, encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 });
+    if (ran.status === 0) {
+      try {
+        const parsed = parsePinnedResponse(JSON.parse(ran.stdout));
+        if (parsed.status !== "unavailable") return parsed;
+        lastDetail = parsed.detail;
+      } catch { lastDetail = "invalid JSON from pinned check"; }
+    } else {
+      lastDetail = ran.signal ? `pinned check killed (${ran.signal})` : `pinned check exited ${ran.status ?? "error"}`;
+    }
+  }
+  return { status: "unavailable", detail: lastDetail };
+}
+
+/** Async pinned proof via Rust `git_guard::pinned_walk` on the engine blocking pool, retrying via standalone
+ * `toolroll-engine git-check pinned` on any engine outage/timeout before reporting unavailability (Codex HIGH d). */
+async function pinnedAsync(dirs: BoundDirs): Promise<Pinned> {
+  let lastDetail = "engine unavailable";
+  if (activeGitEngineClient !== null) {
+    try {
+      const res = await activeGitEngineClient.request("POST", "/v1/git/pinned", {
+        common: dirs.common,
+        gitdir: dirs.gitdir,
+        linked: dirs.linked,
+      }, 15_000);
+      if (res.status === 200) {
+        const parsed = parsePinnedResponse(res.body);
+        if (parsed.status !== "unavailable") return parsed;
+        lastDetail = parsed.detail;
+      } else {
+        lastDetail = `engine returned HTTP ${res.status}`;
       }
-      if (mode === "store") { yield* check(child, name === "info" || name === "pack" ? "deep-unlinked" : "shallow"); continue; }
-      // The object store exemption by exact place, never by name (stores, enumerated before the walk).
-      yield* check(child, stores.has(child) ? "store" : mode);
+    } catch (err) {
+      lastDetail = err instanceof Error ? err.message : "engine request failed";
     }
   }
-  // The common folder's every name git may write, all the way down (refs, logs, reftable, packed-refs, worktrees with
-  // each worktree's own folder, rr-cache, modules, the rest of COMMON_NAMES), and the worktree's own state.
-  for (const name of COMMON_NAMES) if (name !== "objects") yield* check(join(dirs.common, name), "deep");
-  for (const name of ["HEAD", "index"]) yield* check(join(dirs.common, name), "deep");
-  for (const name of [...WORKTREE_STATE, ...WORKTREE_STATE_DIRS, "index", "refs", "logs", "reftable"]) yield* check(join(dirs.gitdir, name), "deep");
-  let shared: string[] | null = null;
-  try { shared = readdirSync(dirs.gitdir).filter(name => name.startsWith("sharedindex.")); } catch { swapped.push({ path: dirs.gitdir, leadsTo: null }); }
-  for (const name of shared ?? []) yield* check(join(dirs.gitdir, name), "deep");
-  // The object store: the folder and its fan-out folders for links (not each loose object: a big repository has very
-  // many, and `clone --local` hard-links them legitimately; git writes a new object to a fresh temporary file linked
-  // into place, never through an existing one), `info` and `pack` all the way down.
-  for (const store of stores) yield* check(store, "store");
-  if (budget <= 0) swapped.push({ path: dirs.common, leadsTo: null });
-  // A path that is no longer its own real path (a folder on the way swapped) counts too.
-  for (const path of [dirs.common, dirs.gitdir]) { try { if (realpathSync(path) !== path) swapped.push({ path, leadsTo: realpathSync(path) }); } catch { swapped.push({ path, leadsTo: null }); } }
-  return { ok: swapped.length === 0, swapped };
-}
-
-/**
- * The object stores the walk exempts from its full check, enumerated before it, never decided by a name met on the
- * way: the common `objects`, and `<gitdir>/objects` for each submodule git directory under modules/ — a folder with
- * its own config, HEAD, refs/ and objects/, reached through no component named refs, logs, reftable, objects, info,
- * worktrees or hooks (so `modules/x/refs/objects` with a planted HEAD is no store).
- */
-function objectStores(common: string): Set<string> {
-  const stores = new Set([join(common, "objects")]);
-  const NOT_A_PATH = new Set(["refs", "logs", "reftable", "objects", "info", "worktrees", "hooks"]);
-  const visit = (dir: string, depth: number): void => {
-    if (depth > 8) return;
-    let entries: import("node:fs").Dirent[] = [];
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || NOT_A_PATH.has(entry.name)) continue;
-      const at = join(dir, entry.name);
-      const own = (name: string, folder: boolean) => { try { const held = lstatSync(join(at, name)); return folder ? held.isDirectory() : held.isFile(); } catch { return false; } };
-      if (own("config", false) && own("HEAD", false) && own("refs", true) && own("objects", true)) {
-        stores.add(join(at, "objects"));
-        visit(join(at, "modules"), depth + 1);
-      } else visit(at, depth + 1);
+  const args = ["pinned", "--common", dirs.common, "--gitdir", dirs.gitdir, ...(dirs.linked ? ["--linked"] : [])];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ran = await execEngineGitCheck(args, 15_000);
+    if (ran.ok) {
+      try {
+        const parsed = parsePinnedResponse(JSON.parse(ran.stdout));
+        if (parsed.status !== "unavailable") return parsed;
+        lastDetail = parsed.detail;
+      } catch { lastDetail = "invalid JSON from pinned check"; }
+    } else {
+      lastDetail = ran.timedOut ? "pinned check timed out" : "pinned check process unavailable";
     }
-  };
-  visit(join(common, "modules"), 0);
-  return stores;
-}
-
-/**
- * The index files of the repository's other checkouts, by exact place, enumerated before the walk: `index` directly in
- * each worktree folder of the common `worktrees` that isn't this checkout's own git directory, and, for a linked
- * checkout, the main checkout's `index` in the common folder. The walk still refuses any of them that is a link; it
- * only doesn't count a second hard link to one (pinned). The view links only this checkout's own index, and git writes
- * an index only by renaming a new file over it, so a hard link at another checkout's can't take a write of the plane's
- * anywhere. Measured (Nov 2026): Claude Code's security-guidance plugin hard-links the index of the checkout a session
- * runs in to a temporary copy for up to seconds at a time, and a release gate that ran meanwhile in another checkout of
- * the repository was stopped as an incident naming that checkout's index.
- */
-function siblingIndexes(dirs: BoundDirs): Set<string> {
-  const indexes = new Set<string>();
-  if (dirs.linked) indexes.add(join(dirs.common, "index"));
-  let ids: string[] = [];
-  try { ids = readdirSync(join(dirs.common, "worktrees")); } catch { /* none (an unlistable folder is the walk's to refuse) */ }
-  for (const id of ids) {
-    const folder = join(dirs.common, "worktrees", id);
-    if (folder !== dirs.gitdir) indexes.add(join(folder, "index"));
   }
-  return indexes;
+  return { status: "unavailable", detail: lastDetail };
 }
 
 /** Every folder from the root down to `path`, with its device and inode as they are now (none may be a link). */
@@ -929,16 +984,41 @@ const NOT_A_REPOSITORY: ExecResult = { code: 128, stdout: "", stderr: "fatal: no
  * written in the plane's GIT_DIR). */
 export const WRITE_VIEW_FLAGS: readonly string[] = ["-c", "worktree.useRelativePaths=false", "-c", "protocol.allow=never", "-c", "core.splitIndex=false"];
 
-/** Whether the checkout's .lfsconfig (read as git parses it, that file only) sets any git-lfs key that could name a
- * program (anything but INERT_LFS). A file that
- * isn't a plain one, or doesn't parse, counts as naming one. */
-function lfsExtensionIn(checkout: string, gitFile = "git", limit?: Limit): boolean {
+function parseLfsOutput(stdout: string): boolean {
+  try {
+    const out = JSON.parse(stdout) as { unsafe?: unknown };
+    return out.unsafe !== false;
+  } catch { return true; }
+}
+
+/** Whether the checkout's `.lfsconfig` sets any command-capable git-lfs key, via Rust `git_guard::check_lfs_config`. */
+function lfsExtensionIn(checkout: string, _gitFile = "git", limit?: Limit): boolean {
   const path = join(checkout, ".lfsconfig");
   try { if (!lstatSync(path).isFile()) return true; } catch { return false; }
   if (limit !== undefined && limit() <= 0) return true;
-  const parsed = spawnSync(resolveGitExecutable(gitFile), ["config", "--file", path, "--no-includes", "--name-only", "--list", "-z"],
-    { cwd: "/", encoding: "utf8", timeout: setupTimeout(limit), killSignal: "SIGKILL", env: { PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", HOME: "/nonexistent" } });
-  return parsed.status !== 0 || parsed.stdout.split("\0").filter(Boolean).some(name => lfsCommand(name) || ["include", "includeif"].includes(keyParts(name).section));
+  let bin: string;
+  try { bin = engineBinary(); } catch { return true; }
+  const parsed = spawnSync(bin, ["git-check", "lfs-config", "--checkout", checkout], {
+    cwd: "/",
+    env: ENGINE_CHECK_ENV,
+    encoding: "utf8",
+    timeout: setupTimeout(limit),
+    killSignal: "SIGKILL",
+  });
+  return parsed.status === 0 ? parseLfsOutput(parsed.stdout) : true;
+}
+
+async function lfsExtensionInAsync(checkout: string): Promise<boolean> {
+  const path = join(checkout, ".lfsconfig");
+  try { if (!lstatSync(path).isFile()) return true; } catch { return false; }
+  if (activeGitEngineClient !== null) {
+    try {
+      const res = await activeGitEngineClient.request<{ unsafe?: unknown }>("POST", "/v1/git/lfs-config", { checkout }, 5_000);
+      if (res.status === 200 && typeof res.body?.unsafe === "boolean") return res.body.unsafe;
+    } catch { /* fall through to standalone hardened CLI check on engine outage */ }
+  }
+  const ran = await execEngineGitCheck(["lfs-config", "--checkout", checkout], 5_000);
+  return ran.ok ? parseLfsOutput(ran.stdout) : true;
 }
 
 /** The hardened runners' own reads before the caller's command (the checkout's config listing): their own bounds, never
@@ -977,15 +1057,18 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
     // In the console, a checkout whose folder hasn't answered a look lately is not read on its thread (folder-gate.ts).
     if (cwd !== undefined && !folderAnswers(cwd)) return refused(FOLDER_DIDNT_ANSWER);
     if (cwd === undefined) return refused("the checkout's git config includes another file, or couldn't be read as a plain file (no checkout was named)");
-    const untrusted = checkoutIncludeReason(cwd);
-    if (untrusted !== null) return refused(`the checkout's git config includes another file, or couldn't be read as a plain file (${untrusted})`);
     const pathEnv = options?.omitEnv?.includes("PATH")
       ? undefined
       : (options?.env?.["PATH"] ?? (options?.envAllowlist === undefined || options.envAllowlist.includes("PATH") ? process.env["PATH"] : undefined));
     const resolvedGit = resolveGitExecutable("git", pathEnv);
-    // git-lfs also reads .lfsconfig from the checkout: one that names an extension (a command it would run) is refused.
-    if (lfsExtensionIn(cwd, resolvedGit)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
+    // Every await of a write happens under its checkout lock, the include and .lfsconfig checks too: the lock is taken
+    // in call order, so concurrent writes on one checkout run in the order they were asked for (a check that answered
+    // sooner for a later call must not let it overtake an earlier one), and the checks are made at the moment of use.
     const once = async (): Promise<ExecResult> => {
+    const untrusted = await checkoutIncludeReasonAsync(cwd);
+    if (untrusted !== null) return refused(`the checkout's git config includes another file, or couldn't be read as a plain file (${untrusted})`);
+    // git-lfs also reads .lfsconfig from the checkout: one that names an extension (a command it would run) is refused.
+    if (await lfsExtensionInAsync(cwd)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
     const gitCmd = inner === run ? resolvedGit : "git";
     let view: GitView;
     try { view = await gitViewAsync(cwd, mode === "read" ? "read" : "write", binding, resolvedGit, undefined, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
