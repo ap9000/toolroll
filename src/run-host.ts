@@ -94,6 +94,8 @@ export type RunHostSpec = {
   stdin?: string;
   /** Initial brief for Claude live-input mode (`runClaudeStreamJsonl` with `LiveInput`). */
   liveBrief?: string;
+  /** Session turn ceiling for Claude live-input mode (arms both the wrap-up warning and the hard turn cutoff). */
+  liveMaxTurns?: number;
   timeoutMs?: number;
   idleTimeoutMs?: number;
   maxBuffer?: number;
@@ -1119,7 +1121,10 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
     }
 
     if (spec.transport === "claude-stream-jsonl" && spec.liveBrief !== undefined) {
-      liveInput = new LiveInput({});
+      liveInput = new LiveInput({
+        ...(spec.liveMaxTurns === undefined ? {} : { maxTurns: spec.liveMaxTurns }),
+        ...(spec.timeoutMs === undefined ? {} : { hardDeadlineMs: spec.timeoutMs }),
+      });
       liveInput.begin(spec.liveBrief);
       const inbox = runHostLiveInputPath(spec.hostDir);
       liveInputTimer = setInterval(() => {

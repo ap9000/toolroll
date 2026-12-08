@@ -1,4 +1,5 @@
 import { TEXT_LIMITS } from "./text-limits.js";
+import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 /**
  * One automatic review for a finished build. When a build's approved check
  * passes (or it finishes with checks Off) in a project whose review switch is on, the project's review phase
@@ -323,8 +324,10 @@ function reviewBrief(
   cut: boolean,
   skipped: readonly string[],
   standingDirections = "",
+  limits: AgentBudgetLimits | null = null,
 ): string {
   const quote = (text: string, cap: number) => inert(text, cap).split("\n").map(line => `| ${line}`).join("\n");
+  const limitsBlock = limits === null ? "" : formatAgentLimits(limits);
   return [
     ...(standingDirections.trim() === "" ? [] : [standingDirections.trim(), ""]),
     "You are the automatic REVIEWER of one finished build. You read; you change nothing.",
@@ -339,6 +342,7 @@ function reviewBrief(
     "Reply with ONLY this JSON, nothing else:",
     '{"version":1,"findings":[{"severity":"HIGH","file":"path/in/repo.ts","line":12,"scenario":"One sentence: the concrete input or state, and the wrong result."}]}',
     "Every finding names a file, a line (the closest one), and a one-sentence failure scenario. An empty list means nothing worth raising. At most 40.",
+    ...(limitsBlock === "" ? [] : ["", limitsBlock]),
     "",
     "Task:",
     quote(title, 300),
@@ -376,7 +380,12 @@ async function runReviewer(store: Store, options: {
   const repo = store.lookupRef(options.taskId)?.repo ?? undefined;
   const standingDirections = renderStandingDirectionsPrompt(store, repo === undefined ? {} : { project: repo });
   const prepared = prepareReviewDiff(read.content.toString("utf8"), INLINE_DIFF_BYTES);
-  const brief = reviewBrief(title, scope, prepared.diff, prepared.cut, prepared.skipped, standingDirections);
+  const brief = reviewBrief(title, scope, prepared.diff, prepared.cut, prepared.skipped, standingDirections, {
+    idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    ...(options.provider === "claude" ? { maxTurns: options.maxTurns ?? CLAUDE_LIMITS.maxTurns } : {}),
+    pacing: "concise",
+  });
   const scratch = mkdtempSync(join(tmpdir(), "toolroll-review-"));
   let handedOff = false;
   // Keep the worker visibly alive while its reviewer runs.

@@ -359,7 +359,7 @@ Where Toolroll **still heavily hobbles frontier models** is in its **unattended 
 - [x] **4. Wire native `effort` / `model_reasoning_effort` / `--thinking` into sealed builds, plans, scouts & reviews** (remove dead `model === null` gate in `inheritedFrom`)
   - *Targets:* `src/provider.ts`, `src/scope.ts`, `src/pi-build.ts`, `src/converse.ts`
   - *Fixes:* #9 Boosters / uncalibrated effort · *Impact:* High (dial depth per phase/size natively instead of via prose rules) · *Effort:* S · *Safety:* Seal `effort` into `ExecutionProfile` like `model`
-- [ ] **5. Expose real time, step & budget signals to running agents** (brief limits, per-step Lead `[step/max · Ns left]`, `LiveInput` wrap-up warning before cutoff)
+- [x] **5. Expose real time, step & budget signals to running agents** (brief limits, per-step Lead `[step/max · Ns left]`, `LiveInput` wrap-up warning before cutoff)
   - *Targets:* `src/builder.ts`, `src/planner.ts`, `src/scout.ts`, `src/lead.ts`, `src/live-input.ts`
   - *Fixes:* #8 No sense of time, #7 Hidden limits · *Impact:* High (eliminates blind ceiling crashes; improves pacing & clean handoffs) · *Effort:* S · *Safety:* Keep hard watchdogs & spend caps as backstops
 - [ ] **6. Trim & modularize `AGENTS.md` (22.4 KB → ≤8 KB) & `LEAD_CONTRACT` (16.8 KB → ≤6 KB); delete builder/planner re-read rituals**

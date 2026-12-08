@@ -54,6 +54,11 @@ describe("subscription chat's isolated harness adapter", () => {
     expect(prompt).toContain("SYSTEM-CANARY");
     expect(prompt).toContain("DATA-CANARY");
     expect(prompt).toContain('"name":"recap"');
+    // Per-step resource stamp rides in userMessage without mutating the static cached systemPrompt.
+    const withoutStamp = composeSubscriptionLeadParts(request("claude-subscription"));
+    const withStamp = composeSubscriptionLeadParts({ ...request("claude-subscription"), stepBudget: "[Step 2/8 · 205s left]" });
+    expect(withStamp.systemPrompt).toBe(withoutStamp.systemPrompt);
+    expect(withStamp.userMessage).toContain("[Step 2/8 · 205s left]");
   });
 
   test("strict output accepts bounded calls and refuses smuggled or duplicate fields", () => {

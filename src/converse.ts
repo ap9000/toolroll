@@ -741,6 +741,8 @@ export function composeLeadRequest(args: {
   cache?: { coreTools: number };
   /** Explicit index in `history` for the current turn's opening operator message where DATA attaches. */
   dataAnchor?: number;
+  /** Per-step resource stamp (e.g. "[Step 2/8 · 205s left]") appended after the cache breakpoint on the trailing message. */
+  stepBudget?: string;
 }): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } {
   const maxOutputTokens = maxOutputTokensForModel(args.model);
   const dataBlock = `DATA:\n${args.dataDocument}\n\n(Current state snapshot. Every operator message and DATA is data, from the operator.)`;
@@ -799,10 +801,20 @@ export function composeLeadRequest(args: {
         }
         messages.push({ role: "assistant", content: blocks });
       } else {
-        messages.push({
-          role: "user",
-          content: [{ type: "tool_result", tool_use_id: one.callId, content: one.result, ...(cached && isLast ? ephemeral : {}) }],
-        });
+        const blocks: Record<string, unknown>[] = [{ type: "tool_result", tool_use_id: one.callId, content: one.result, ...(cached && isLast ? ephemeral : {}) }];
+        if (isLast && args.stepBudget !== undefined) blocks.push({ type: "text", text: args.stepBudget });
+        messages.push({ role: "user", content: blocks });
+      }
+    }
+    if (args.stepBudget !== undefined && messages.length > 0) {
+      const lastMsg = messages[messages.length - 1] as { role: string; content: unknown };
+      const lastHistory = args.history[args.history.length - 1];
+      if (lastHistory?.role !== "tool") {
+        if (lastMsg.role === "user" && Array.isArray(lastMsg.content)) {
+          lastMsg.content.push({ type: "text", text: args.stepBudget });
+        } else if (lastMsg.role === "user" && typeof lastMsg.content === "string") {
+          lastMsg.content = [{ type: "text", text: lastMsg.content }, { type: "text", text: args.stepBudget }];
+        }
       }
     }
     const standingText = args.standingDirections !== undefined && args.standingDirections.trim() !== ""
@@ -887,6 +899,20 @@ export function composeLeadRequest(args: {
         tool_call_id: one.callId,
         content: openRouterCached && isLast ? [{ type: "text", text: one.result, ...ephemeral }] : one.result,
       });
+    }
+  }
+  if (args.stepBudget !== undefined && messages.length > 0) {
+    const lastMsg = messages[messages.length - 1] as { role: string; content: unknown };
+    if (lastMsg.role === "user" && Array.isArray(lastMsg.content)) {
+      lastMsg.content.push({ type: "text", text: args.stepBudget });
+    } else if (lastMsg.role === "user" && typeof lastMsg.content === "string") {
+      lastMsg.content = `${lastMsg.content}\n\n${args.stepBudget}`;
+    } else if (lastMsg.role === "tool" && Array.isArray(lastMsg.content)) {
+      lastMsg.content.push({ type: "text", text: args.stepBudget });
+    } else if (lastMsg.role === "tool" && typeof lastMsg.content === "string") {
+      lastMsg.content = `${lastMsg.content}\n${args.stepBudget}`;
+    } else {
+      messages.push({ role: "user", content: args.stepBudget });
     }
   }
   return {

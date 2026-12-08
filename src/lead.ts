@@ -286,6 +286,14 @@ function settleBy<T>(work: Promise<T>, ms: number): Promise<T | typeof LATE> {
 
 const READ_TOOLS = new Set(["get_brief", "get_project_context", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates"]);
 
+/** One-line per-step budget stamp placed after the cache breakpoint so Lead knows its step & clock headroom. */
+function leadStepBudget(step: number, maxSteps: number, remainingMs: number): string {
+  const secondsLeft = Math.max(0, Math.ceil(remainingMs / 1000));
+  const reduced = maxSteps < LEAD_MAX_STEPS ? " (budget-reduced)" : "";
+  const finalNote = step >= maxSteps ? " · final step: reply now without calling tools" : "";
+  return `[Step ${step}/${maxSteps}${reduced} · ${secondsLeft}s left${finalNote}]`;
+}
+
 /** The last messages of the thread as provider-neutral history, newest kept first until the byte cap. */
 export function historyFor(store: Store, thread: number, queuedMessageId?: number, named = queuedMessageId !== undefined): LeadHistoryMessage[] {
   // Admitted messages only (v128): a queued message — this one, a teammate's, or one removed while waiting — never
@@ -425,19 +433,20 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   // right after the static system prefix so P2 prompt caching stays high.
   const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
   const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && config.model.startsWith("anthropic/"));
-  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } => {
+  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } => {
     if (!direct) throw new Error("not a direct chat provider");
     // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint, system the second,
     // history before DATA the third, and the growing tail the fourth (docs/plans/token-efficiency.md #2).
     const cache = anthropicCached ? { coreTools: tools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length } : undefined;
-    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, dataAnchor, ...(cache === undefined ? {} : { cache }) });
+    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, dataAnchor, ...(cache === undefined ? {} : { cache }), ...(stepBudget === undefined ? {} : { stepBudget }) });
   };
-  const composeSubscription = (tools: readonly LeadToolSchema[], coreToolsCount?: number): string =>
-    composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history, tools, ...(coreToolsCount === undefined ? {} : { coreToolsCount }) });
-  // The reservation-only base: the FULL registry, serialized as a request would be, so any tool found later in this
-  // reply is already covered by the worst case. What is sent each round is smaller (the advertised set) and is scanned
-  // whole before every dispatch. Only direct API traffic needs a dollar reservation; subscription traffic records zero.
-  const base = direct ? composeDirect("", LEAD_TOOL_SCHEMAS, false).body : composeSubscription(LEAD_TOOL_SCHEMAS);
+  const composeSubscription = (tools: readonly LeadToolSchema[], coreToolsCount?: number, stepBudget?: string): string =>
+    composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history, tools, ...(coreToolsCount === undefined ? {} : { coreToolsCount }), ...(stepBudget === undefined ? {} : { stepBudget }) });
+  // The reservation-only base: the FULL registry + worst-case step budget line, serialized as a request would be, so
+  // any tool found later and the per-step stamp are already covered by the worst case. What is sent each round is
+  // smaller (the advertised set) and is scanned whole before every dispatch.
+  const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS);
+  const base = direct ? composeDirect("", LEAD_TOOL_SCHEMAS, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
   if (scanForSecrets(base).length > 0) return refuse("secret-in-context");
   // Fit the bounded tool loop to the already-authorized remaining allowance.
   // Context/history growth must not demand a larger budget for a simple reply.
@@ -610,9 +619,10 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     const advertised = quick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
     const coreToolsCount = quick ? advertised.length : advertised.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
     const advertisedNames = new Set(advertised.map(one => one.name));
-    const request = direct ? composeDirect(input.key as string, advertised) : composeSubscription(advertised, coreToolsCount);
+    const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs);
+    const request = direct ? composeDirect(input.key as string, advertised, true, stepBudget) : composeSubscription(advertised, coreToolsCount, stepBudget);
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
-    const outboundForScan = direct ? composeDirect(input.key as string, advertised, false).body : (request as string);
+    const outboundForScan = direct ? composeDirect(input.key as string, advertised, false, stepBudget).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
     if (scanForSecrets(outboundForScan).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
@@ -657,6 +667,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
           tools: advertised,
           coreToolsCount,
           effort: input.effort ?? (quick ? "low" : "medium"),
+          stepBudget,
           timeoutMs: remainingMs,
           signal: controller.signal,
           ...(turnImages === undefined ? {} : { images: turnImages }),

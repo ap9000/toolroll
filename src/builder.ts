@@ -1,4 +1,5 @@
 import { endedInterrupted } from "./run-ending.js";
+import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { builderRevisionContext } from "./builder-revision.js";
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
 import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
@@ -1716,6 +1717,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       const handoffFiles = [done, mailbox, proposal];
       liveSession = new LiveInput({
         maxTurns: effective.maxTurns ?? maxTurns,
+        ...(!idleClock(effective.profile) ? { hardDeadlineMs: effective.timeoutMs } : {}),
         finished: () => handoffFiles.some(name => existsSync(join(worktree, name))),
         // A paused build can wait as long as the idle limit allows (live-input.ts idleLimit); a wall-clock profile has none.
         onOpen: () => store.markLiveInputOpened(request.runId, clock(), idleClock(effective.profile) ? effective.timeoutMs : null),
@@ -1797,6 +1799,12 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     scope === null ? [] : flowGoalCuts(store, scope.taskId, scope.goal),
     steerBox === null ? null : { folder: steerFolder, key: steerBox.key, live: liveSession !== null },
     briefCheck,
+    {
+      ...watchdogsOf(effective.profile, effective.timeoutMs),
+      ...(effective.profile.provider === "claude" ? { maxTurns: effective.maxTurns ?? maxTurns } : {}),
+      ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+      pacing: "finish",
+    },
   ) + repairFallbackText + `\nCanonical signed rubric: ${rubric}. Its statement fields are exact; evidence requirements are separate fields. Do not edit this input. The lead or user reads these criteria directly; no restatement is needed.\n` + sharedDepsBrief(store, worktree)
     + (statusPath === null || statusName === null ? "" : statusBrief(statusName, steerBox === null ? null : steerFolder))
     + ((scope?.candidate ?? null) !== null ? "" : followThroughBrief(store, root, { taskId: request.taskId, taskRef, runId: request.runId, newSession: resumeSession === null, steer: steerBox === null ? null : { folder: steerFolder, key: steerBox.key }, now: clock() }));
@@ -4271,7 +4279,9 @@ function brief(
    * the brief then never mentions it. */
   steer: { folder: string; key: string; live?: boolean } | null = null,
   check: (ReturnType<typeof checkCommandFor> & { taskBase?: string }) | null = null,
+  limits: AgentBudgetLimits | null = null,
 ): string {
+  const limitsBlock = limits === null ? "" : formatAgentLimits(limits);
   return [
     "You are building one task, unattended, in an isolated git worktree.",
     "",
@@ -4637,6 +4647,7 @@ function brief(
     "  requirement: name the exact requirement and the exact rule in your",
     "  handoff (or park, if the operator must choose), and finish everything",
     "  else.",
+    ...(limitsBlock === "" ? [] : ["", limitsBlock]),
   ].join("\n");
 }
 

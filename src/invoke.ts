@@ -1220,7 +1220,10 @@ export async function invokeAgent(
         // Already resolved above: the host adds nothing of its own environment to the agent's.
         envAllowlist: [],
         ...(stdin === undefined ? {} : { stdin }),
-        ...(liveInput === null ? {} : { liveBrief: invocation.brief }),
+        ...(liveInput === null ? {} : {
+          liveBrief: invocation.brief,
+          ...(Number.isFinite(liveInput.maxTurns) ? { liveMaxTurns: liveInput.maxTurns } : {}),
+        }),
         ...(launchOptions.timeoutMs === undefined ? {} : { timeoutMs: launchOptions.timeoutMs }),
         ...(launchOptions.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: launchOptions.idleTimeoutMs }),
         processGroup: true,

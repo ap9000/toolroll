@@ -323,7 +323,7 @@ describe("scout tasks, against real git", () => {
     expect(reported).toBe(EXIT.ok);
     expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "flaky", outcome: "reported" }));
     // The brief carried the goal as data and named the report protocol file.
-    expect(prompts.some(one => one.includes("You are a SCOUT") && one.includes("Find out why the login test flakes"))).toBe(true);
+    expect(prompts.some(one => one.includes("You are a SCOUT") && one.includes("Find out why the login test flakes") && one.includes("Run limits:"))).toBe(true);
 
     const store = openStore(db);
     const ref = store.refFor("built-in", "flaky");

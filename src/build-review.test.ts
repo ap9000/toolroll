@@ -290,6 +290,7 @@ describe("one review per finished build (c1)", () => {
     expect(brief).toContain("Reject payouts above the limit");
     expect(brief).toContain("c1: Oversized payouts are rejected");
     expect(brief).toContain("+export const limit = 100;");
+    expect(brief).toContain("Run limits: time limit 30m wall clock · idle limit 10m without progress · turn limit 1,000 turns.");
 
     expect(reviewers("work")).toHaveLength(1);
     expect(reviewers("work")[0]).toMatchObject({ outcome: "no-change", parentRun: run, provider: "claude", model: "opus" });

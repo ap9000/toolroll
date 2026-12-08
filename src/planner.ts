@@ -1,4 +1,5 @@
 import { buildsOnly, ownSignInOf } from "./acp-agents.js";
+import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { skillsContext } from "./project-skills.js";
 import type { LaunchSkills } from "./skills-manifest.js";
@@ -177,7 +178,9 @@ function plannerBrief(
   answers: readonly { question: string; choice: string; note: string | null }[],
   source: PlannerSource,
   structured: boolean,
+  limits: AgentBudgetLimits | null = null,
 ): string {
+  const limitsBlock = limits === null ? "" : formatAgentLimits(limits);
   const answeredBlock =
     answers.length === 0
       ? ""
@@ -267,6 +270,7 @@ function plannerBrief(
     "other before/after comparison: the machine gate runs only the candidate,",
     "so such a criterion cannot read verified and only sends the finished",
     "work back for evidence nobody can produce.",
+    ...(limitsBlock === "" ? [] : ["", limitsBlock]),
   ].join("\n");
 }
 
@@ -966,7 +970,12 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         brief: (() => {
           const planRepo = store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? undefined;
           const standingText = renderStandingDirectionsPrompt(store, planRepo === undefined ? {} : { project: planRepo });
-          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, request.answers ?? [], request.source, structured);
+          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, request.answers ?? [], request.source, structured, {
+            idleTimeoutMs: timeoutMs,
+            ...(provider === "claude" ? { maxTurns } : {}),
+            ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+            pacing: "finish",
+          });
         })(),
         maxTurns,
         // Claude's built-in `plan` permission mode diverts writes into its

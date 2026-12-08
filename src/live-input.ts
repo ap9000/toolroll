@@ -27,6 +27,7 @@
  * touches the store; the builder's dispatcher records what happened.
  */
 import { randomUUID } from "node:crypto";
+import { formatDurationCompact } from "./agent-limits.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 
 /** The child's stdin, as the transport hands it over. */
@@ -39,9 +40,20 @@ export type LiveCloseReason = "finished" | "settled" | "turn-budget" | "paused-i
 /** What Resume sends a paused session: only a nudge to go on, never a note. */
 export const CONTINUE_TEXT = "continue";
 
+/** Why a pre-cutoff wrap-up warning was sent to the running session. */
+type LiveWrapUpReason = "turn-budget" | "time-limit";
+
+const WRAP_UP_RATIO = 0.85;
+const MIN_AUTO_WRAP_UP_TURNS = 5;
+
 export type LiveInputOptions = {
   /** Toolroll's total for the whole session: distinct assistant turns across every message. Absent: no total. */
   maxTurns?: number | undefined;
+  /** Turn count at which to send a one-time wrap-up warning before hitting maxTurns.
+   * Defaults to floor(maxTurns * 0.85) when maxTurns >= 5; pass null to disable. */
+  wrapUpAtTurn?: number | null | undefined;
+  /** Hard wall-clock deadline in ms (when one applies): sends a one-time wrap-up warning at 85% before hard cutoff. */
+  hardDeadlineMs?: number | undefined;
   /** The agent wrote its handoff (done, park or a plan revision): a turn that ends now closes stdin. */
   finished?: () => boolean;
   /** stdin is attached and the brief was written. */
@@ -49,6 +61,8 @@ export type LiveInputOptions = {
   onClose?: (why: LiveCloseReason) => void;
   /** The current turn stopped for a Pause (the harness confirmed the interrupt, or the turn's result arrived). */
   onPaused?: () => void;
+  /** A wrap-up warning frame was delivered before a hard cutoff. */
+  onWrapUp?: (reason: LiveWrapUpReason) => void;
 };
 
 /** A stdin user frame, in the shape the harness reads. */
@@ -74,12 +88,29 @@ export class LiveInput {
   #interrupts = new Set<string>();
   #turns = new Set<string>();
   #closeReason: LiveCloseReason | null = null;
+  #wrapUpAtTurn: number | null;
+  #hardDeadlineMs: number | null;
+  #turnWrapUpSent = false;
+  #timeWrapUpSent = false;
+  #deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   /** The brief's frame uuid, once begun. */
   briefUuid: string | null = null;
 
   constructor(options: LiveInputOptions) {
     this.#options = options;
     this.maxTurns = options.maxTurns === undefined ? Number.POSITIVE_INFINITY : Math.max(1, Math.floor(options.maxTurns));
+    if (options.wrapUpAtTurn === null) {
+      this.#wrapUpAtTurn = null;
+    } else if (options.wrapUpAtTurn !== undefined) {
+      this.#wrapUpAtTurn = Math.max(1, Math.floor(options.wrapUpAtTurn));
+    } else if (Number.isFinite(this.maxTurns) && this.maxTurns >= MIN_AUTO_WRAP_UP_TURNS) {
+      this.#wrapUpAtTurn = Math.max(1, Math.min(this.maxTurns, Math.floor(this.maxTurns * WRAP_UP_RATIO)));
+    } else {
+      this.#wrapUpAtTurn = null;
+    }
+    this.#hardDeadlineMs = options.hardDeadlineMs !== undefined && Number.isFinite(options.hardDeadlineMs) && options.hardDeadlineMs > 0
+      ? Math.floor(options.hardDeadlineMs)
+      : null;
   }
 
   /** Queue the brief as the first frame. Once, before the process is attached. */
@@ -98,6 +129,21 @@ export class LiveInput {
     const pending = this.#pending;
     this.#pending = [];
     for (const line of pending) if (!this.#raw(line)) return;
+    if (this.#hardDeadlineMs !== null && !this.#closed) {
+      const warnAfterMs = Math.max(1, Math.floor(this.#hardDeadlineMs * WRAP_UP_RATIO));
+      const remainingMs = Math.max(1_000, this.#hardDeadlineMs - warnAfterMs);
+      this.#deadlineTimer = setTimeout(() => {
+        this.#deadlineTimer = null;
+        if (!this.#timeWrapUpSent && this.open && !this.#paused && !this.#isFinished()) {
+          this.#timeWrapUpSent = true;
+          const text = `Time limit warning: roughly ${formatDurationCompact(remainingMs)} left before the hard cutoff. Stop starting new work and wrap up now — finish what is in progress and write your handoff or park file.`;
+          if (this.#write(userFrame(text, `wrapup-time-${randomUUID()}`))) {
+            try { this.#options.onWrapUp?.("time-limit"); } catch { /* observer never breaks session */ }
+          }
+        }
+      }, warnAfterMs);
+      this.#deadlineTimer.unref?.();
+    }
     try { this.#options.onOpen?.(); } catch { /* display state never touches the session */ }
   }
 
@@ -182,6 +228,21 @@ export class LiveInput {
         // cancel_queued: a note already queued must not start a turn past the budget after stdin closes.
         this.#write(interruptFrame(`budget-${randomUUID()}`, true));
         this.close("turn-budget");
+      } else if (
+        this.#wrapUpAtTurn !== null
+        && !this.#turnWrapUpSent
+        && this.#turns.size >= this.#wrapUpAtTurn
+        && this.#turns.size <= this.maxTurns
+        && this.open
+        && !this.#paused
+        && !this.#isFinished()
+      ) {
+        this.#turnWrapUpSent = true;
+        const left = this.maxTurns - this.#turns.size;
+        const text = `Turn budget warning: used ${this.#turns.size} of ${this.maxTurns} turns (${left} left before the hard cutoff). Stop starting new work and wrap up now — finish what is in progress and write your handoff or park file.`;
+        if (this.#write(userFrame(text, `wrapup-turns-${randomUUID()}`))) {
+          try { this.#options.onWrapUp?.("turn-budget"); } catch { /* observer never breaks session */ }
+        }
       }
     } else if (type === "control_response") {
       const response = event["response"] as Record<string, unknown> | undefined;
@@ -212,6 +273,7 @@ export class LiveInput {
     this.#closed = true;
     this.#closeReason = why;
     this.#paused = false;
+    this.#clearDeadlineTimer();
     if (this.#io !== null) {
       try { this.#io.end(); } catch { /* already gone */ }
     }
@@ -225,8 +287,20 @@ export class LiveInput {
     if (!closedAlready) this.#closeReason = why;
     this.#paused = false;
     this.#io = null;
+    this.#clearDeadlineTimer();
     if (!closedAlready) {
       try { this.#options.onClose?.(why); } catch { /* display state never touches the session */ }
+    }
+  }
+
+  #isFinished(): boolean {
+    try { return this.#options.finished?.() === true; } catch { return false; }
+  }
+
+  #clearDeadlineTimer(): void {
+    if (this.#deadlineTimer !== null) {
+      clearTimeout(this.#deadlineTimer);
+      this.#deadlineTimer = null;
     }
   }
 
