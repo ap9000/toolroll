@@ -1,4 +1,5 @@
 import { isRecord } from "./is-record.js";
+import type { EffortLevel } from "./contracts/provider.js";
 /**
  * The Agent Client Protocol, from the plane's side (docs/plans/acp-adapter.md).
  *
@@ -67,7 +68,7 @@ type AcpTerminal =
   | { stopReason: AcpStopReason }
   | { error: { code: number | null; message: string } };
 
-type AcpPhase = "initialize" | "authenticate" | "session" | "model" | "prompt" | "ended" | "failed";
+type AcpPhase = "initialize" | "authenticate" | "session" | "model" | "effort" | "prompt" | "ended" | "failed";
 
 export type AcpConversationOptions = {
   /** The working directory the session is opened in (the worktree). */
@@ -76,6 +77,8 @@ export type AcpConversationOptions = {
   prompt: string;
   /** The sealed model: must be offered and become current. */
   model: string;
+  /** Optional sealed native reasoning/thinking effort (applied via ACP effort configOption or offered model-effort variant). */
+  effort?: EffortLevel | null;
   /** The agent the attestation names; null only for the conformance probe's first look. */
   expect: { name: string; version: string } | null;
   /** Optional ACP `authenticate` methodId to run after `initialize` and before `session/new` (e.g. `"oauth-personal"`). */
@@ -130,7 +133,7 @@ export type AcpConversation = {
   retained(): string;
 };
 
-type Pending = "initialize" | "authenticate" | "session/new" | "session/load" | "model" | "prompt" | "close";
+type Pending = "initialize" | "authenticate" | "session/new" | "session/load" | "model" | "effort" | "prompt" | "close";
 
 function bounded(text: string, cap: number): string {
   return text.length <= cap ? text : text.slice(0, cap);
@@ -159,6 +162,44 @@ function modelOffer(result: Record<string, unknown>): { mechanism: AcpModelMecha
     return { mechanism: "set-model", offered, current: typeof models["currentModelId"] === "string" ? models["currentModelId"] : null };
   }
   return null;
+}
+
+const EFFORT_OPTION_IDS = new Set(["effort", "reasoning_effort", "thought_level", "thinking_effort"]);
+const EFFORT_OPTION_CATEGORIES = new Set(["thought_level", "reasoning", "effort"]);
+const MODEL_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
+
+/** An ACP select configOption carrying reasoning/thinking effort, if advertised. */
+function effortOffer(result: Record<string, unknown>): { id: string; offered: string[]; current: string | null } | null {
+  const options = result["configOptions"];
+  if (!Array.isArray(options)) return null;
+  const opt = options.find(one =>
+    isRecord(one)
+    && one["type"] === "select"
+    && typeof one["id"] === "string"
+    && (EFFORT_OPTION_IDS.has(one["id"]) || (typeof one["category"] === "string" && EFFORT_OPTION_CATEGORIES.has(one["category"]))),
+  );
+  if (!isRecord(opt) || typeof opt["id"] !== "string" || !Array.isArray(opt["options"])) return null;
+  const raw = opt["options"];
+  const choices = raw.every(configChoice) ? raw : raw.every(configGroup) ? raw.flatMap(one => (one as Record<string, unknown>)["options"] as unknown[]) : [];
+  const offered = choices.flatMap(one => isRecord(one) && typeof one["value"] === "string" ? [one["value"]] : []);
+  return { id: opt["id"], offered, current: typeof opt["currentValue"] === "string" ? opt["currentValue"] : null };
+}
+
+function pickEffortChoice(effort: EffortLevel, offered: readonly string[]): string | null {
+  if (offered.includes(effort)) return effort;
+  if (effort === "max" && offered.includes("xhigh")) return "xhigh";
+  return null;
+}
+
+/** For agents like Antigravity (`agy acp`) that expose effort as offered model variants (`gemini-4-neon-high`),
+ * pick the exact offered `<model>-<effort>` variant when no separate effort configOption is advertised. */
+function resolveAcpTargetModel(requested: string, effort: EffortLevel | null | undefined, offeredModels: readonly string[], hasEffortOption: boolean): string {
+  if (effort == null || hasEffortOption || MODEL_EFFORT_SUFFIX.test(requested)) return requested;
+  const candidates = effort === "max" ? [`${requested}-max`, `${requested}-xhigh`] : [`${requested}-${effort}`];
+  for (const candidate of candidates) {
+    if (offeredModels.includes(candidate)) return candidate;
+  }
+  return requested;
 }
 
 const OPTION_KINDS = new Set(["allow_once", "allow_always", "reject_once", "reject_always"]);
@@ -415,6 +456,8 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
   let closeDone = false;
   let mechanism: AcpModelMechanism | null = null;
   let offered: string[] = [];
+  let targetModel: string = options.model;
+  let targetEffort: { id: string; value: string } | null = null;
   let nextId = 0;
   /** Set once the plane asked the prompt to stop: from then on every permission request is answered "cancelled". */
   let cancelled = false;
@@ -499,7 +542,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       if (purpose === "session/load") replaying = false;
       if (errorCode === AUTH_REQUIRED || purpose === "authenticate") return fail("auth-required", errorText);
       if (purpose === "session/load") return fail("session-load-failed", `session/load: ${errorText}`);
-      return fail(purpose === "model" ? "model-unavailable" : "protocol", `${purpose}: ${errorText}`);
+      return fail(purpose === "model" || purpose === "effort" ? "model-unavailable" : "protocol", `${purpose}: ${errorText}`);
     }
     if (purpose === "authenticate") {
       if (result !== null && (!isRecord(result) || !meta(result))) return fail("protocol", "authenticate: the answer was not an object");
@@ -517,16 +560,19 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       }
       keep({ type: "acp.session", sessionId: resumeId, loaded: true });
       const offer = result !== null && isRecord(result) ? modelOffer(result) : null;
+      const effOpt = result !== null && isRecord(result) && options.effort ? effortOffer(result) : null;
+      targetModel = options.model;
       if (offer !== null) {
         mechanism = offer.mechanism;
+        targetModel = resolveAcpTargetModel(options.model, options.effort, offer.offered, effOpt !== null);
         offered = offer.offered.filter(one => one.length <= 200).slice(0, ACP_OFFERED_CAP);
-        if (offer.offered.includes(options.model) && !offered.includes(options.model)) offered.push(options.model);
+        if (offer.offered.includes(targetModel) && !offered.includes(targetModel)) offered.push(targetModel);
         keep({ type: "acp.offered", models: offered });
         if (offer.mechanism !== "config-option") return fail("model-unavailable", "the agent can't confirm which model it uses (it offers only session/set_model)");
-        if (!offer.offered.includes(options.model)) return fail("model-unavailable", `the agent doesn't offer ${options.model}`);
+        if (!offer.offered.includes(targetModel)) return fail("model-unavailable", `the agent doesn't offer ${options.model}`);
       }
       phase = "model";
-      return { send: [request("session/set_config_option", { sessionId: resumeId, configId: "model", value: options.model }, "model")], live: [] };
+      return { send: [request("session/set_config_option", { sessionId: resumeId, configId: "model", value: targetModel }, "model")], live: [] };
     }
     if (!isRecord(result)) return fail("protocol", `${purpose}: the answer was not an object`);
     if (purpose === "initialize") {
@@ -568,22 +614,46 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       const offer = modelOffer(result);
       if (offer === null) return fail("model-unavailable", "the agent offers no way to choose a model");
       mechanism = offer.mechanism;
+      const effOpt = options.effort ? effortOffer(result) : null;
+      targetModel = resolveAcpTargetModel(options.model, options.effort, offer.offered, effOpt !== null);
       // An agent can offer many hundreds (OpenCode lists every model of every provider it knows): kept bounded, and
       // the model asked for is always among them when offered.
       offered = offer.offered.filter(one => one.length <= 200).slice(0, ACP_OFFERED_CAP);
-      if (offer.offered.includes(options.model) && !offered.includes(options.model)) offered.push(options.model);
+      if (offer.offered.includes(targetModel) && !offered.includes(targetModel)) offered.push(targetModel);
       keep({ type: "acp.offered", models: offered });
       if (offer.mechanism !== "config-option") return fail("model-unavailable", "the agent can't confirm which model it uses (it offers only session/set_model)");
-      if (!offer.offered.includes(options.model)) return fail("model-unavailable", `the agent doesn't offer ${options.model}`);
+      if (!offer.offered.includes(targetModel)) return fail("model-unavailable", `the agent doesn't offer ${options.model}`);
       phase = "model";
-      return { send: [request("session/set_config_option", { sessionId: id, configId: "model", value: options.model }, "model")], live: [] };
+      return { send: [request("session/set_config_option", { sessionId: id, configId: "model", value: targetModel }, "model")], live: [] };
+    }
+    if (purpose === "effort") {
+      if (!meta(result) || !wellFormedConfigOptions(result["configOptions"])) return fail("model-unavailable", "the effort choice was answered with malformed config options");
+      const updated = effortOffer(result);
+      if (updated === null || targetEffort === null || updated.id !== targetEffort.id || updated.current !== targetEffort.value) {
+        return fail("model-unavailable", `the agent did not make effort ${targetEffort?.value ?? ""} current`);
+      }
+      keep({ type: "acp.effort", configId: targetEffort.id, effort: targetEffort.value });
+      return { send: [promptLine()], live: [] };
     }
     // purpose === "model": the answer must be a well-formed set of config options, showing the model current.
     if (!meta(result) || !wellFormedConfigOptions(result["configOptions"])) return fail("model-unavailable", "the model choice was answered with malformed config options");
     const chosen = modelOffer(result);
-    if (chosen === null || chosen.mechanism !== "config-option" || chosen.current !== options.model) return fail("model-unavailable", `the agent did not make ${options.model} current`);
+    if (chosen === null || chosen.mechanism !== "config-option" || chosen.current !== targetModel) return fail("model-unavailable", `the agent did not make ${targetModel} current`);
     if (mechanism === null) mechanism = chosen.mechanism;
-    keep({ type: "acp.model", model: options.model, mechanism });
+    keep({ type: "acp.model", model: targetModel, mechanism });
+    if (options.effort) {
+      const effOpt = effortOffer(result);
+      const picked = effOpt === null ? null : pickEffortChoice(options.effort, effOpt.offered);
+      if (effOpt !== null && picked !== null) {
+        if (effOpt.current === picked) {
+          keep({ type: "acp.effort", configId: effOpt.id, effort: picked });
+        } else {
+          targetEffort = { id: effOpt.id, value: picked };
+          phase = "effort";
+          return { send: [request("session/set_config_option", { sessionId, configId: effOpt.id, value: picked }, "effort")], live: [] };
+        }
+      }
+    }
     return { send: [promptLine()], live: [] };
   };
 

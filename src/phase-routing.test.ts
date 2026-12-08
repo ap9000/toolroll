@@ -83,11 +83,16 @@ describe("tiers by size", () => {
   test("medium keeps the everyday agents; large and risky plan and build on the strong tier", () => {
     const medium = recommendRoute(input({ size: sized("medium") }));
     expect(["plan", "build"].map(phase => legOf(medium, phase as "plan").tier)).toEqual(["routine", "routine"]);
+    expect(legOf(medium, "build").effort).toBe("medium");
+    expect(legOf(medium, "plan").effort).toBe("medium");
+    expect(legOf(medium, "repair").effort).toBe("low");
+    expect(legOf(medium, "review").effort).toBe("low");
     expect(projectRoute(medium, NO_READINESS).sizeWords).toBe("Medium change: everyday agents");
     for (const one of [sized("large"), sized("medium", true), sized("small", true)]) {
       const route = recommendRoute(input({ size: one }));
-      expect(legOf(route, "plan")).toMatchObject({ model: "opus", tier: "strong" });
-      expect(legOf(route, "build")).toMatchObject({ model: "opus", tier: "strong" });
+      expect(legOf(route, "plan")).toMatchObject({ model: "opus", tier: "strong", effort: "high" });
+      expect(legOf(route, "build")).toMatchObject({ model: "opus", tier: "strong", effort: "high" });
+      expect(legOf(route, "repair").effort).toBe("low");
       expect(route.posture).toBe("strong");
     }
     expect(projectRoute(recommendRoute(input({ size: sized("large") })), NO_READINESS).sizeWords).toBe("Large change: strongest agents plan and build");

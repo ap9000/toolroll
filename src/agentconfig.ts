@@ -24,7 +24,7 @@ import { PROJECT_NETWORK_DEFAULT, repositoryEcosystems, resolveNetwork } from ".
 import { WRITES_DEFAULT } from "./writes-mode.js";
 import { checkAccessHere, type CheckAccess } from "./check-access.js";
 import { PROJECT_SANDBOX_DEFAULT } from "./project-sandbox.js";
-import { isProviderId, validateSpec, type AgentSpec, type Phase, type ProviderId } from "./provider.js";
+import { defaultEffortFor, isProviderId, providerEffort, validateSpec, type AgentSpec, type EffortLevel, type Phase, type ProviderId } from "./provider.js";
 import type { Store, TaskRef } from "./store.js";
 import { ACP_LIMITS, CLAUDE_LIMITS, CODEX_SHAPED_LIMITS, GEMINI_LIMITS, PI_LIMITS, type ExecutionProfile, type UnattendedPermissionMode } from "./scope.js";
 import { buildsOnly, isAcpProvider, ownSignInOf } from "./acp-agents.js";
@@ -143,7 +143,7 @@ export function resolveScopeProfile(
   store: Store,
   repo: string | null,
   ref: Pick<TaskRef, "agentProvider" | "agentModel"> | undefined,
-  flags: PhaseFlags & { repairModel?: string | undefined; permissionMode?: UnattendedPermissionMode | undefined },
+  flags: PhaseFlags & { repairModel?: string | undefined; permissionMode?: UnattendedPermissionMode | undefined; effort?: EffortLevel | undefined; repairEffort?: EffortLevel | undefined; alwaysThinking?: boolean | undefined },
   platform: NodeJS.Platform = process.platform,
   /** `walk: false` names no registries from the checkout (no folder walk): for a reading of the project's usual
    * settings (approval-summary.ts), never for a profile that is sealed. */
@@ -266,7 +266,15 @@ export function resolveScopeProfile(
   // The fence policy (sandbox parity, docs/plans/sandbox-parity.md §1.5): every new scope is v2; and the project's
   // sandbox settings (project-sandbox.ts), sealed when it lists any.
   const sandbox = repo === null ? PROJECT_SANDBOX_DEFAULT : store.projectSandbox(repo);
-  return { ok: true, profile: { ...profile, network, writes, ...(checkAccess === "sandboxed" ? {} : { checkAccess }), fencePolicy: 2,
+  // Sealed native reasoning/thinking effort: reproducible across replays and bound into the profile digest.
+  const sealedEffort = providerEffort(flags.effort ?? defaultEffortFor("build", "routine"), provider);
+  const sealedRepairEffort = providerEffort(flags.repairEffort ?? defaultEffortFor("repair", "routine"), provider);
+  const withEffort = {
+    ...(sealedEffort === null ? {} : { effort: sealedEffort }),
+    ...(sealedRepairEffort === null ? {} : { repairEffort: sealedRepairEffort }),
+    ...(provider === "claude" && flags.alwaysThinking !== undefined ? { alwaysThinking: flags.alwaysThinking } : {}),
+  };
+  return { ok: true, profile: { ...profile, ...withEffort, network, writes, ...(checkAccess === "sandboxed" ? {} : { checkAccess }), fencePolicy: 2,
     ...(sandbox.readDeny.length === 0 ? {} : { readDeny: [...sandbox.readDeny] }), ...(sandbox.machLookup.length === 0 ? {} : { machLookup: [...sandbox.machLookup] }) }, provenance: { resolvedFrom: build.source, repairFrom } };
 }
 
@@ -602,7 +610,13 @@ export function resolveAgentAuthority(store: Store, repo: string, acceptance: re
   // "the build's own model" — an inheriting repair stays the stable
   // literal "inherit" (= the exact build model), as saveScope files it.
   const inheriting = candidates.candidates.repair.routine === null && repair.chosen === "recommended" && repair.tier === "routine" && repair.model === build.model;
-  const resolved = resolveScopeProfile(store, repo, undefined, { provider: build.provider, model: build.model, ...(inheriting ? {} : { repairModel: repair.model }) });
+  const resolved = resolveScopeProfile(store, repo, undefined, {
+    provider: build.provider,
+    model: build.model,
+    ...(inheriting ? {} : { repairModel: repair.model }),
+    ...(build.effort === undefined ? {} : { effort: build.effort }),
+    ...(repair.effort === undefined ? {} : { repairEffort: repair.effort }),
+  });
   if (!resolved.ok) return { ok: false, problem: resolved.problem };
   const repairModel = resolved.profile.repairModel === "inherit" ? resolved.profile.model : resolved.profile.repairModel;
   if (!sameSpec(resolved.profile, build) || repairModel !== repair.model) {

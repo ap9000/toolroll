@@ -29,6 +29,7 @@ import { handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, type Run,
 import type { Runner } from "./builder.js";
 import { resolvePhaseAgent } from "./agentconfig.js";
 import { legOf } from "./phase-routing.js";
+import { defaultEffortFor, type EffortLevel } from "./provider.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
@@ -361,7 +362,7 @@ function reviewBrief(
 type ReviewOutcome = { ok: true; findings: BuildFinding[] } | { ok: false; outcome: "failed" | "refused"; reason: string; words: string };
 
 async function runReviewer(store: Store, options: {
-  reviewerRunId: number; sourceRunId: number; requestId: number; taskId: string; provider: string; model: string | null; root: string;
+  reviewerRunId: number; sourceRunId: number; requestId: number; taskId: string; provider: string; model: string | null; effort?: EffortLevel; root: string;
   runner: string; token: string; clock: () => Date; agent?: Runner; idleTimeoutMs?: number; timeoutMs?: number; maxTurns?: number;
   shouldHandoff?: () => boolean; hostProbe?: ProcessProbe;
   adoptRunHost?: { record: RunHostRecord; context: RunAdoptionContext | null };
@@ -387,6 +388,7 @@ async function runReviewer(store: Store, options: {
     const invoked = await invokeAgent(store, options.reviewerRunId, { provider: options.provider as never, model: options.model }, {
       phase: "review", brief, maxTurns: options.maxTurns ?? CLAUDE_LIMITS.maxTurns,
       permissionMode: "plan", skipPermissions: false, resumeSession: null,
+      ...(options.effort === undefined ? {} : { effort: options.effort }),
     }, {
       cwd: scratch, idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       ...(options.provider === "claude" ? { env: { ...CLAUDE_ONE_SHOT_CACHE_ENV } } : {}),
@@ -474,7 +476,7 @@ function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => 
 type AdmittedReview =
   | { kind: "stop" }
   | { kind: "done"; report: BuildReviewReport | null }
-  | { kind: "admitted"; reviewerRunId: number; repo: string; spec: { provider: string; model: string | null } };
+  | { kind: "admitted"; reviewerRunId: number; repo: string; spec: { provider: string; model: string | null }; effort: EffortLevel };
 
 function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, options: BuildReviewOptions): AdmittedReview {
   const { clock } = options;
@@ -498,14 +500,17 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
   // unsealed build may step down before sealing.
   const sealed = store.sealedRouteOf(request.taskId);
   let spec: { provider: string; model: string | null };
+  let effort: EffortLevel;
   if (sealed.ok) {
     const leg = legOf(sealed.route, "review");
     if (leg.problem !== null) return notReviewed(`no reviewer could run (${leg.problem})`);
     spec = { provider: leg.provider, model: leg.model };
+    effort = leg.effort ?? defaultEffortFor("review", leg.tier);
   } else {
     const resolved = resolvePhaseAgent(store, "review", repo, {});
     if (!resolved.ok) return notReviewed(`no reviewer could run (${resolved.problem})`);
     spec = resolved.spec;
+    effort = defaultEffortFor("review", "routine");
   }
   const admitted = store.transact(() => {
     const outcome = store.admitReview(request.id, {
@@ -521,7 +526,7 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
     if (admitted.reason === "gone" || admitted.reason === "unauthenticated" || admitted.reason === "watch-custody") return { kind: "done", report: null };
     return notReviewed(`the review could not start (${admitted.detail ?? admitted.rail ?? admitted.reason})`);
   }
-  return { kind: "admitted", reviewerRunId: admitted.reviewerRunId, repo, spec };
+  return { kind: "admitted", reviewerRunId: admitted.reviewerRunId, repo, spec, effort };
 }
 
 function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: () => Date, error: unknown): BuildReviewReport {
@@ -548,7 +553,7 @@ async function runAdmittedReview(
   try {
     const reviewed = await runReviewer(store, {
       reviewerRunId: admitted.reviewerRunId, sourceRunId: request.run, requestId: request.id, taskId: request.taskId,
-      provider: admitted.spec.provider, model: admitted.spec.model,
+      provider: admitted.spec.provider, model: admitted.spec.model, effort: admitted.effort,
       root: options.root, runner: options.runner, token: options.token, clock,
       ...(options.agent === undefined ? {} : { agent: options.agent }),
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),

@@ -3205,7 +3205,7 @@ export class Store {
           const inheriting = candidatesResolved.ok && candidatesResolved.candidates.repair.routine === null && repairLeg.chosen === "recommended" && repairLeg.tier === "routine" && repairLeg.model === buildLeg.model;
           const resolved = resolveScopeProfile(
                              this, ref?.repo ?? null, ref === null ? undefined : { agentProvider: ref.agentProvider, agentModel: ref.agentModel },
-                             { permissionMode, provider: buildLeg.provider, model: buildLeg.model, ...(inheriting ? {} : { repairModel: repairLeg.model }) }
+                             { permissionMode, provider: buildLeg.provider, model: buildLeg.model, ...(inheriting ? {} : { repairModel: repairLeg.model }), ...(buildLeg.effort === undefined ? {} : { effort: buildLeg.effort }), ...(repairLeg.effort === undefined ? {} : { repairEffort: repairLeg.effort }) }
                            );
           if (resolved.ok) {
             profile = resolved.profile;

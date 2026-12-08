@@ -22,7 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, isAbsolute } from "node:path";
 import { run } from "./exec.js";
 import { checkoutGit } from "./teardown-git.js";
-import { auditOf } from "./provider.js";
+import { auditOf, defaultEffortFor, type EffortLevel } from "./provider.js";
 import type { Store } from "./store.js";
 import { isDatabaseBusy } from "./store.js";
 import { currentClaim, heartbeat } from "./claim.js";
@@ -132,6 +132,8 @@ export type ScoutRequest = {
   model?: string;
   provider?: ProviderId;
   maxTurns?: number;
+  /** Sealed or caller-specified native effort for this scout session. */
+  effort?: EffortLevel;
   timeoutMs?: number;
   pulseMs?: number;
   onProviderSpawn?: (pid: number) => void;
@@ -496,6 +498,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
         ...(research.withheld === undefined ? {} : { researchWithheld: research.withheld }),
         skipPermissions: false,
         resumeSession: null,
+        effort: request.effort ?? defaultEffortFor("plan", "routine"),
         ...(structured ? { jsonSchema: SCOUT_OUTPUT_JSON_SCHEMA } : {}),
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
         ...(auditOf(request.provider ?? "claude").sessionIdentity === "minted" ? { startSessionId: randomUUID() } : {}),
@@ -698,6 +701,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
           allowedTools: [],
           skipPermissions: false,
           resumeSession: session,
+          effort: "low",
           ...(structured ? { jsonSchema: SCOUT_OUTPUT_JSON_SCHEMA } : {}),
         },
         { cwd: worktree, timeoutMs: SHORTEN_TIMEOUT_MS, omitEnv: AGENT_ENV_DENYLIST, skills: projectSkills, evidenceRoot: root, ...(agent === undefined ? {} : { runner: agent }), clock },

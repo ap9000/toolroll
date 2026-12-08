@@ -356,7 +356,7 @@ Where Toolroll **still heavily hobbles frontier models** is in its **unattended 
 - [x] **3. Remove `memoryUnsearched` & `capabilitiesUnread` multi-step pre-call gates in Lead** (put compact capabilities summary in `DATA`; decisions are already in `DATA`)
   - *Targets:* `src/lead-tools.ts`, `src/lead-context.ts`, `src/lead-contract.ts`
   - *Fixes:* #1 Verification rituals, #4 Fixed process guidance · *Impact:* High (cuts 1–2 LLM round-trips per proposal; fewer `LEAD_MAX_STEPS` hits) · *Effort:* S · *Safety:* Keep `get_decision` before `propose_answer` and confirmation cards
-- [ ] **4. Wire native `effort` / `model_reasoning_effort` / `--thinking` into sealed builds, plans, scouts & reviews** (remove dead `model === null` gate in `inheritedFrom`)
+- [x] **4. Wire native `effort` / `model_reasoning_effort` / `--thinking` into sealed builds, plans, scouts & reviews** (remove dead `model === null` gate in `inheritedFrom`)
   - *Targets:* `src/provider.ts`, `src/scope.ts`, `src/pi-build.ts`, `src/converse.ts`
   - *Fixes:* #9 Boosters / uncalibrated effort · *Impact:* High (dial depth per phase/size natively instead of via prose rules) · *Effort:* S · *Safety:* Seal `effort` into `ExecutionProfile` like `model`
 - [ ] **5. Expose real time, step & budget signals to running agents** (brief limits, per-step Lead `[step/max · Ns left]`, `LiveInput` wrap-up warning before cutoff)

@@ -493,6 +493,17 @@ describe("exact-key, safe-integer, timer-safe rehydration (v48 integrity)", () =
     expect(profileFromJson(wrap({ ...codex, permissionArgv: "auto" }))).toBeNull();
     expect(profileFromJson(wrap({ ...gemini, sandboxMode: "workspace-write" }))).toBeNull();
     expect(profileFromJson(JSON.stringify({ digestVersion: 2, profile: [claude] }))).toBeNull();
+
+    // Sealed effort, repairEffort, and Claude alwaysThinking rehydrate cleanly, change the digest, and refuse bad values.
+    const withEffort = { ...claude, effort: "high" as const, repairEffort: "low" as const, alwaysThinking: true };
+    expect(profileFromJson(canonicalProfileJson(withEffort))).toEqual(withEffort);
+    expect(profileDigestOf(withEffort)).not.toBe(profileDigestOf(claude));
+    expect(profileDigestOf({ ...withEffort, effort: "medium" })).not.toBe(profileDigestOf(withEffort));
+    expect(profileFromJson(wrap({ ...codex, effort: "xhigh", repairEffort: "low" }))).toEqual({ ...codex, effort: "xhigh", repairEffort: "low" });
+    expect(profileFromJson(wrap({ ...claude, effort: "turbo" }))).toBeNull();
+    expect(profileFromJson(wrap({ ...claude, repairEffort: "" }))).toBeNull();
+    expect(profileFromJson(wrap({ ...claude, alwaysThinking: "yes" }))).toBeNull();
+    expect(profileFromJson(wrap({ ...codex, alwaysThinking: true }))).toBeNull();
   });
 
   test("numbers are safe integers and clocks fit a timer: past MAX_SAFE_INTEGER or past 2^31−1 ms rehydrates as nothing", () => {

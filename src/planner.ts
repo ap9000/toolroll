@@ -26,7 +26,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { run } from "./exec.js";
 import { checkoutGit } from "./teardown-git.js";
-import { auditOf, isProviderId } from "./provider.js";
+import { auditOf, defaultEffortFor, isProviderId, type EffortLevel } from "./provider.js";
 import type { Store } from "./store.js";
 import { isDatabaseBusy } from "./store.js";
 import { currentClaim, heartbeat } from "./claim.js";
@@ -99,6 +99,8 @@ export type PlanRequest = {
   model?: string;
   /** The harness this planning session runs on. */
   provider?: ProviderId;
+  /** Sealed or caller-specified native effort for this planning session. */
+  effort?: EffortLevel;
   maxTurns?: number;
   timeoutMs?: number;
   pulseMs?: number;
@@ -972,6 +974,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         permissionMode: request.permissionMode ?? "acceptEdits",
         skipPermissions: false,
         resumeSession: null,
+        effort: request.effort ?? defaultEffortFor("plan", "routine"),
         ...(auditOf(provider).sessionIdentity === "minted" ? { startSessionId: randomUUID() } : {}),
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
         ...(structured ? { jsonSchema: PLAN_MODEL_SCHEMA } : {}),
@@ -1178,6 +1181,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
             permissionMode: request.permissionMode ?? "acceptEdits",
             skipPermissions: false,
             resumeSession: sessionId,
+            effort: "low",
             ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
             // A plan's correction is held to the same schema; a question's is not.
             ...(structured && expectedKind === "plan" ? { jsonSchema: PLAN_MODEL_SCHEMA } : {}),

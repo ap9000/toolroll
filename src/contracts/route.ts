@@ -14,7 +14,7 @@
 import { z } from "zod";
 import { EVIDENCE_KINDS } from "./acceptance-terms.js";
 import { limited, parseContract, versioned, type ContractIssue, type ContractResult } from "./contract.js";
-import { PROVIDER_ID_VALUES } from "./provider.js";
+import { effortLevelSchema, PROVIDER_ID_VALUES } from "./provider.js";
 import { selectionSchema, type Selection } from "./route-results.js";
 
 /** The phases a route has a leg for, in the order its legs run. */
@@ -70,8 +70,8 @@ function legSchema<const T extends readonly [string, ...string[]]>(tiers: T) {
   });
 }
 
-/** One leg of a version 2 route: the light tier exists. */
-const routeLegSchema = legSchema(["light", "routine", "strong"]);
+/** One leg of a version 2 route: the light tier exists, and optional sealed native effort. */
+const routeLegSchema = legSchema(["light", "routine", "strong"]).extend({ effort: effortLevelSchema.optional() });
 /** One leg of a version 3 route: a version 2 leg, and the build leg may say how it was selected. */
 const routeLegV3Schema = routeLegSchema.extend({ selection: selectionSchema.optional() });
 

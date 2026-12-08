@@ -20,7 +20,7 @@
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, withoutLeadTokenEnv } from "./names.js";
 import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
-import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
+import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, resolvedEffort, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
@@ -804,8 +804,11 @@ export async function invokeAgent(
   if (fence.length > 0 && (spec.provider === "antigravity" || (fastMode && invocation.phase !== "review")) && process.platform === "darwin") {
     grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
-  const inherited = spec.model === null && invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
+  // Operator home defaults on non-review phases: model applies only when spec.model is null, while effort and
+  // alwaysThinking apply even on sealed models whenever not already sealed on the invocation.
+  const inherited = invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
   const buildInvocation = { ...resolvedInvocation, ...(tools === null ? {} : { toolArgv: tools.argv, fence, fenceGrants: grants, fileToolFence: fenceOf.fileTools, fileToolReadFiles: (options.skills?.attachments?.files ?? []).map(one => one.path) }), ...(workspace === null ? {} : { workspace }), ...(inherited === undefined ? {} : { inherited }) };
+  const acpEffort = isAcpProvider(spec.provider) ? resolvedEffort(buildInvocation, spec.provider) : null;
   const fenced = fenceLaunch(spec.provider, fence);
   // A Claude fence too long for the command line (spawn E2BIG) rides a launch-private settings file holding the same
   // JSON, write-denied to the agent (launch-settings.ts). Removed with the launch folder, and by name after the run.
@@ -1002,8 +1005,8 @@ export async function invokeAgent(
     },
     ...(stdin === undefined ? {} : { stdin }),
     ...(liveInput === null ? {} : { liveInput }),
-    // One ACP conversation: the brief, the sealed model, its auth method (when needed), optional resume session, and who the check says the agent is.
-    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(runOptions.acp?.shutdownMs === undefined ? {} : { shutdownMs: runOptions.acp.shutdownMs }), ...(runOptions.acp?.pipesAfterExitMs === undefined ? {} : { pipesAfterExitMs: runOptions.acp.pipesAfterExitMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
+    // One ACP conversation: the brief, the sealed model (and effort), its auth method (when needed), optional resume session, and who the check says the agent is.
+    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, ...(acpEffort === null ? {} : { effort: acpEffort }), expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(runOptions.acp?.shutdownMs === undefined ? {} : { shutdownMs: runOptions.acp.shutdownMs }), ...(runOptions.acp?.pipesAfterExitMs === undefined ? {} : { pipesAfterExitMs: runOptions.acp.pipesAfterExitMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
     ...(hardTimeoutMs === undefined ? {} : { timeoutMs: hardTimeoutMs }),
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     ...(defaultTimeoutMs === undefined ? {} : { timeoutMs: defaultTimeoutMs }),
@@ -1229,6 +1232,7 @@ export async function invokeAgent(
           acp: {
             prompt: launchOptions.acp.prompt,
             model: launchOptions.acp.model,
+            ...(launchOptions.acp.effort == null ? {} : { effort: launchOptions.acp.effort }),
             expect: launchOptions.acp.expect,
             authMethod: launchOptions.acp.authMethod ?? null,
             ...(launchOptions.acp.resumeSession == null ? {} : { resumeSession: launchOptions.acp.resumeSession }),

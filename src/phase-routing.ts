@@ -69,6 +69,7 @@ import {
   type RouteVersion,
   type TaskSizing,
 } from "./contracts/route.js";
+import { defaultEffortFor, providerEffort } from "./contracts/provider.js";
 import type { Phase, ProviderId } from "./provider.js";
 import type { QualityMode } from "./quality.js";
 import { canonicalJson } from "./canonical-json.js";
@@ -603,6 +604,11 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
     }
   }
 
+  const stampedLegs: RouteLeg[] = legs.map(leg => {
+    const effort = providerEffort(defaultEffortFor(leg.phase, leg.tier, input.size), leg.provider);
+    return effort === null ? leg : { ...leg, effort };
+  });
+
   return {
     // Version 3 only for a build leg that carries a selection: every other route's bytes stay version 2's.
     version: build.selection !== undefined ? ROUTE_VERSION : PLAIN_ROUTE_VERSION,
@@ -613,9 +619,9 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
     // The posture is what RUNS, not what was wanted: only a leg that
     // actually draws from a configured strong agent makes the route strong
     // — an overridden or pinned leg runs the person's choice, not a tier.
-    posture: drawsStrong(legs) ? "strong" : "economy",
+    posture: drawsStrong(stampedLegs) ? "strong" : "economy",
     demands,
-    legs,
+    legs: stampedLegs,
     overrides,
     size: input.size ?? null,
   };
@@ -868,6 +874,8 @@ export function canonicalRouteJson(route: PhaseRoute): string {
       recommended: leg.recommended,
       reasons: leg.reasons,
       problem: leg.problem,
+      // Optional sealed effort on v2/v3 legs: omitted when absent so pre-existing sealed route bytes stay identical.
+      ...(route.version !== 1 && leg.effort !== undefined ? { effort: leg.effort } : {}),
       // v3 (results routing): the build leg's selection is in the bytes, so in the digest; v1 and v2 bytes never change.
       ...(route.version === 3 && leg.selection !== undefined ? { selection: leg.selection } : {}),
     })),

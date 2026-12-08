@@ -1885,6 +1885,8 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
             : permissionMode,
         skipPermissions: effective.skipPermissions,
         resumeSession: resumeArg,
+        ...(effective.profile.effort === undefined ? {} : { effort: effective.profile.effort }),
+        ...(effective.profile.provider === "claude" && effective.profile.alwaysThinking !== undefined ? { alwaysThinking: effective.profile.alwaysThinking } : {}),
         // Minted identity (Phase 3 A5/D5): the plane chooses the session id
         // before spawn where the harness supports it; the gateway stamps it
         // and proves the echo.
@@ -3545,6 +3547,8 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
             : (request.permissionMode ?? "auto"),
         skipPermissions: effective.skipPermissions,
         resumeSession: sessionId,
+        effort: effective.profile.repairEffort ?? "low",
+        ...(effective.profile.provider === "claude" && effective.profile.alwaysThinking !== undefined ? { alwaysThinking: effective.profile.alwaysThinking } : {}),
         // The build's own spend cap holds for the turn that finishes it.
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
       },
@@ -3946,6 +3950,8 @@ async function ingestPark(args: {
         skipPermissions:
           args.profile !== undefined ? profileWantsSkip(args.profile) : (request.skipPermissions ?? false),
         resumeSession: resumeTurn ? (sessionId ?? null) : null,
+        effort: args.profile?.repairEffort ?? "low",
+        ...(args.profile?.provider === "claude" && args.profile.alwaysThinking !== undefined ? { alwaysThinking: args.profile.alwaysThinking } : {}),
         // Mint a start id ONLY when NOT resuming (Codex gemini verify,
         // finding 3): now that gemini resume is native, a repair that
         // resumes would otherwise carry BOTH — geminiArgv silently picks

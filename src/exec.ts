@@ -8,6 +8,7 @@
  */
 
 import { ACP_LINE_CAP, createAcpConversation, type AcpMcpOffer } from "./acp-client.js";
+import type { EffortLevel } from "./contracts/provider.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { withoutProtectedEnv } from "./protected-storage.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
@@ -1700,6 +1701,8 @@ export type AcpRun = {
   startGate?: boolean;
   prompt: string;
   model: string;
+  /** Optional sealed native reasoning/thinking effort. */
+  effort?: EffortLevel | null;
   /** The agent's name and version as its attestation recorded them; the handshake must say the same. */
   expect: { name: string; version: string } | null;
   /** Optional ACP `authenticate` methodId to run after `initialize` (e.g. `"oauth-personal"` for Antigravity). */
@@ -1872,7 +1875,7 @@ export function runAcpSession(
     const { child, container, attach } = started;
     if (acp.startGate === true) child.stdin?.write("start\n");
 
-    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }) });
+    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, ...(acp.effort == null ? {} : { effort: acp.effort }), expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
     const launched = [file, ...args.slice(0, 2)].filter(one => one.startsWith("/"));
     // A wrapper script that execs the real program (Homebrew's cask wrappers: agy execs `antigravity`) shows in a

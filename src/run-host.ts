@@ -20,6 +20,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
+import type { EffortLevel } from "./contracts/provider.js";
 import type { FenceGrants } from "./agent-fence.js";
 import { startEgressProxy, proxyEnv, type EgressProxy, type LoopbackMode, type RunNetworkRecord } from "./egress.js";
 import {
@@ -56,6 +57,7 @@ export type RunHostNetworkSpec =
 export type RunHostAcpSpec = {
   prompt: string;
   model: string;
+  effort?: EffortLevel;
   expect: { name: string; version: string } | null;
   authMethod: string | null;
   resumeSession?: string;
@@ -1172,6 +1174,7 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
         acp: {
           prompt: spec.acp.prompt,
           model: spec.acp.model,
+          ...(spec.acp.effort === undefined ? {} : { effort: spec.acp.effort }),
           expect: spec.acp.expect,
           authMethod: spec.acp.authMethod,
           ...(spec.acp.resumeSession === undefined ? {} : { resumeSession: spec.acp.resumeSession }),

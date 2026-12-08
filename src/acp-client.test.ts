@@ -461,6 +461,62 @@ describe("ACP authenticate handshake (Antigravity oauth-personal)", () => {
     });
   });
 
+  test("applies sealed effort via ACP thought_level config option when advertised", () => {
+    const conversation = createAcpConversation({
+      cwd: "<work>", prompt: "fix it", model: "gemini-4-neon", effort: "high",
+      expect: { name: "Antigravity ACP Server", version: "1.5.12" },
+      authMethod: "oauth-personal",
+    });
+    const [init] = sent(conversation.start());
+    const [auth] = sent(conversation.receive(answer(init!.id, AGY_INIT)).send);
+    const [open] = sent(conversation.receive(answer(auth!.id, {})).send);
+
+    const modelOption = { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }] };
+    const effortOption = (current: string) => ({
+      id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: current,
+      options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }, { value: "xhigh", name: "XHigh" }],
+    });
+    const [pickModel] = sent(conversation.receive(answer(open!.id, { sessionId: "s-agy-2", configOptions: [modelOption, effortOption("medium")] })).send);
+    expect(pickModel).toMatchObject({ method: "session/set_config_option", params: { sessionId: "s-agy-2", configId: "model", value: "gemini-4-neon" } });
+
+    const [pickEffort] = sent(conversation.receive(answer(pickModel!.id, { configOptions: [modelOption, effortOption("medium")] })).send);
+    expect(pickEffort).toMatchObject({ method: "session/set_config_option", params: { sessionId: "s-agy-2", configId: "thought_level", value: "high" } });
+
+    const [prompt] = sent(conversation.receive(answer(pickEffort!.id, { configOptions: [modelOption, effortOption("high")] })).send);
+    expect(prompt).toMatchObject({ method: "session/prompt", params: { sessionId: "s-agy-2" } });
+    conversation.receive(answer(prompt!.id, { stopReason: "end_turn" }));
+    expect(conversation.phase()).toBe("ended");
+    expect(conversation.retained()).toContain('"type":"acp.effort"');
+    expect(conversation.retained()).toContain('"effort":"high"');
+  });
+
+  test("selects offered agy model-effort variant when no separate effort config option is advertised", () => {
+    const conversation = createAcpConversation({
+      cwd: "<work>", prompt: "fix it", model: "gemini-4-neon", effort: "xhigh",
+      expect: { name: "Antigravity ACP Server", version: "1.5.12" },
+      authMethod: "oauth-personal",
+    });
+    const [init] = sent(conversation.start());
+    const [auth] = sent(conversation.receive(answer(init!.id, AGY_INIT)).send);
+    const [open] = sent(conversation.receive(answer(auth!.id, {})).send);
+
+    const modelOption = (current: string) => ({
+      id: "model", name: "Model", category: "model", type: "select", currentValue: current,
+      options: [
+        { value: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
+        { value: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+        { value: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)" },
+      ],
+    });
+    const [pickModel] = sent(conversation.receive(answer(open!.id, { sessionId: "s-agy-3", configOptions: [modelOption("gemini-4-neon-high")] })).send);
+    expect(pickModel).toMatchObject({ method: "session/set_config_option", params: { sessionId: "s-agy-3", configId: "model", value: "gemini-4-neon-xhigh" } });
+
+    const [prompt] = sent(conversation.receive(answer(pickModel!.id, { configOptions: [modelOption("gemini-4-neon-xhigh")] })).send);
+    expect(prompt).toMatchObject({ method: "session/prompt", params: { sessionId: "s-agy-3" } });
+    conversation.receive(answer(prompt!.id, { stopReason: "end_turn" }));
+    expect(conversation.phase()).toBe("ended");
+  });
+
   test("authenticate failure or missing advertised method fails cleanly with auth-required", () => {
     const failed = createAcpConversation({ cwd: "<work>", prompt: "x", model: "gemini-4-neon", expect: null, authMethod: "oauth-personal" });
     const [init1] = sent(failed.start());

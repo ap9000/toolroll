@@ -19,6 +19,7 @@
  *   says how the turn ended (`error` and `aborted` are failures); every assistant message's usage is added up once.
  */
 import { randomBytes } from "node:crypto";
+import { providerEffort, type EffortLevel } from "./contracts/provider.js";
 import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -275,11 +276,13 @@ export const PI_BUILD_ISOLATION_ARGV: readonly string[] = ["--no-extensions", "-
 /** A Pi build's argv. The brief goes last, after `-p`; Pi reads an argument starting with `-` or `@` as a flag or a
  * file to attach, so such a brief is led by a space. A model that isn't `provider/model` is never rendered: the gateway
  * refuses that launch before anything starts (invoke.ts), and Pi's own default never stands in for it. */
-export function piBuildArgv(input: { brief: string; model: string | null; resumeSession?: string | null; toolArgv?: readonly string[] }): string[] {
+export function piBuildArgv(input: { brief: string; model: string | null; effort?: EffortLevel | undefined; resumeSession?: string | null; toolArgv?: readonly string[] }): string[] {
+  const thinking = providerEffort(input.effort, "pi");
   return [
     "--mode", "json",
     ...PI_BUILD_ISOLATION_ARGV,
     ...(piModelProblem(input.model) === null ? ["--model", input.model!] : []),
+    ...(thinking === null ? [] : ["--thinking", thinking]),
     ...(input.resumeSession ? ["--session", input.resumeSession] : []),
     ...(input.toolArgv ?? []),
     "-p", /^[-@]/.test(input.brief) ? ` ${input.brief}` : input.brief,

@@ -386,12 +386,13 @@ describe("argv dialects", () => {
     }
   });
 
-  test("a build routed with no model keeps the operator's own model, Claude's always-on thinking and Codex's effort; an explicit model or a review never does", () => {
+  test("a build with a sealed model still applies native effort and always-on thinking, while sealed effort beats inherited and reviews stay isolated from home defaults", () => {
     const inherited = { model: "opus", alwaysThinking: true, effort: "high" };
     const settingsOf = (argv: string[]) => JSON.parse(argv[argv.lastIndexOf("--settings") + 1]!) as Record<string, unknown>;
     for (const resumeSession of [null, "session-1"]) {
       const claude = adapterFor("claude").argv({ ...ASK, resumeSession, inherited });
       expect(claude[claude.indexOf("--model") + 1]).toBe("opus");
+      expect(claude.slice(claude.indexOf("--effort"), claude.indexOf("--effort") + 2)).toEqual(["--effort", "high"]);
       expect(settingsOf(claude)).toMatchObject({ autoMemoryEnabled: false, alwaysThinkingEnabled: true });
       // Still no settings file, plugin, hook or repository MCP server: only the choices themselves ride along.
       expect(claude[claude.indexOf("--setting-sources") + 1]).toBe("");
@@ -403,19 +404,51 @@ describe("argv dialects", () => {
     }
     // Thinking switched off is kept off.
     expect(settingsOf(adapterFor("claude").argv({ ...ASK, inherited: { alwaysThinking: false } }))).toMatchObject({ alwaysThinkingEnabled: false });
-    // An explicit route model wins, and nothing else of the operator's setup is carried.
+    // An explicit/sealed route model still wins over inherited.model, while effort and alwaysThinking still apply!
     const pinned = adapterFor("claude").argv({ ...ASK, model: "sonnet", inherited });
     expect(pinned[pinned.indexOf("--model") + 1]).toBe("sonnet");
-    expect(settingsOf(pinned)).not.toHaveProperty("alwaysThinkingEnabled");
+    expect(pinned.slice(pinned.indexOf("--effort"), pinned.indexOf("--effort") + 2)).toEqual(["--effort", "high"]);
+    expect(settingsOf(pinned)).toMatchObject({ alwaysThinkingEnabled: true });
     const pinnedCodex = adapterFor("codex").argv({ ...ASK, model: "gpt-5-codex", inherited });
-    expect(pinnedCodex.join(" ")).not.toContain("model_reasoning_effort");
     expect(pinnedCodex[pinnedCodex.indexOf("-m") + 1]).toBe("gpt-5-codex");
-    // A review keeps its own isolation: none of it.
+    expect(pinnedCodex.join(" ")).toContain('model_reasoning_effort="high"');
+    // A review keeps its own isolation from home defaults: inherited never leaks into review.
     expect(adapterFor("claude").argv({ ...ASK, phase: "review", inherited })).not.toContain("--model");
+    expect(adapterFor("claude").argv({ ...ASK, phase: "review", inherited })).not.toContain("--effort");
     expect(adapterFor("codex").argv({ ...ASK, phase: "review", inherited }).join(" ")).not.toMatch(/model_reasoning_effort|-m /);
     // Nothing inherited: the CLI's own default, as before.
     expect(adapterFor("claude").argv({ ...ASK })).not.toContain("--model");
     expect(adapterFor("codex").argv({ ...ASK })).not.toContain("-m");
+  });
+
+  test("sealed native effort and alwaysThinking pass natively to Claude, Codex, and Pi across builds, plans, repairs, and reviews, and override home defaults", () => {
+    const inherited = { model: "opus", alwaysThinking: true, effort: "low" };
+    const settingsOf = (argv: string[]) => JSON.parse(argv[argv.lastIndexOf("--settings") + 1]!) as Record<string, unknown>;
+
+    // Sealed Claude build: explicit effort & alwaysThinking beat inherited and apply alongside sealed model.
+    const claudeBuild = adapterFor("claude").argv({ ...ASK, phase: "build", model: "claude-sonnet-5", effort: "high", alwaysThinking: false, inherited });
+    expect(claudeBuild[claudeBuild.indexOf("--model") + 1]).toBe("claude-sonnet-5");
+    expect(claudeBuild.slice(claudeBuild.indexOf("--effort"), claudeBuild.indexOf("--effort") + 2)).toEqual(["--effort", "high"]);
+    expect(settingsOf(claudeBuild)).toMatchObject({ autoMemoryEnabled: false, alwaysThinkingEnabled: false });
+
+    // Sealed Claude plan & review: effort applies natively (even on review, where inherited stays excluded).
+    const claudePlan = adapterFor("claude").argv({ ...ASK, phase: "plan", model: "claude-opus-5", effort: "xhigh" });
+    expect(claudePlan.slice(claudePlan.indexOf("--effort"), claudePlan.indexOf("--effort") + 2)).toEqual(["--effort", "xhigh"]);
+    const claudeReview = adapterFor("claude").argv({ ...ASK, phase: "review", model: "claude-sonnet-5", effort: "low", inherited });
+    expect(claudeReview[claudeReview.indexOf("--model") + 1]).toBe("claude-sonnet-5");
+    expect(claudeReview.slice(claudeReview.indexOf("--effort"), claudeReview.indexOf("--effort") + 2)).toEqual(["--effort", "low"]);
+
+    // Sealed Codex build & review pass -c model_reasoning_effort; OpenRouter omits it.
+    const codexBuild = adapterFor("codex").argv({ ...ASK, phase: "build", model: "gpt-5-codex", effort: "xhigh", inherited });
+    expect(codexBuild.join(" ")).toContain('-m gpt-5-codex -c model_reasoning_effort="xhigh"');
+    const codexReview = adapterFor("codex").argv({ ...ASK, phase: "review", model: "gpt-5-codex", effort: "low", inherited });
+    expect(codexReview.join(" ")).toContain('-m gpt-5-codex -c model_reasoning_effort="low"');
+    const openrouterBuild = adapterFor("openrouter").argv({ ...ASK, phase: "build", model: "anthropic/claude-sonnet-5", effort: "high" });
+    expect(openrouterBuild.join(" ")).not.toContain("model_reasoning_effort");
+
+    // Sealed Pi build maps max -> xhigh and passes --thinking.
+    const piBuild = adapterFor("pi").argv({ ...ASK, phase: "build", model: "anthropic/claude-sonnet-5", effort: "max" });
+    expect(piBuild.slice(piBuild.indexOf("--thinking"), piBuild.indexOf("--thinking") + 2)).toEqual(["--thinking", "xhigh"]);
   });
 
   test("codex review phase gets a read-only sandbox, refusing approvals, and ignores the user's own config — never workspace-write", () => {
