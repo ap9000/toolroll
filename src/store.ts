@@ -156,7 +156,7 @@ import { usageOf } from "./run-efficiency.js";
 import { endedInterrupted, wasInterrupted } from "./run-ending.js";
 import { YOUIYOUX_FILED_VIA } from "./contracts/youiyoux-request.js";
 import { cardShowsScope, cardTermsDigest, shownTermsDigest } from "./chat-terms.js";
-import { markedRunningSql, moveTask } from "./task-moves.js";
+import { CLEAR_LAUNCH_HOLD_SQL, markedRunningSql, moveTask } from "./task-moves.js";
 
 // PR #263 follow-up: the built-ins the Store money seal uses, captured as this module is evaluated, so code that later
 // replaces `Object.defineProperty` and the like can't fool the seal or the lock (lockStoreMoneyMethods refuses when
@@ -2194,6 +2194,8 @@ export class Store {
     const prior = this.getOne("SELECT state FROM task WHERE id = ?", taskId);
     const { changes } = this.runSql(`UPDATE task SET state = 'cancelled', updated_at = ? WHERE id = ?${filter}`, now.toISOString(), taskId, ...(admittedFrom ?? []));
     if (Number(changes) === 0) return { changed: false };
+    // Nothing left to launch: the launch hold goes with the cancellation (task-moves.ts does the same for done/failed).
+    this.runSql(CLEAR_LAUNCH_HOLD_SQL, taskId);
     // Replaced: the successor is part of the cancellation, so every surface says "Replaced by <id>".
     if (ref !== undefined && replacedBy !== undefined) {
       this.runSql(`INSERT INTO task_replacement (task_ref, successor, by, at) VALUES (?, ?, ?, ?) ON CONFLICT (task_ref) DO UPDATE SET successor = excluded.successor, by = excluded.by, at = excluded.at`, Number(ref["id"]), replacedBy, currentActor() === null ? null : actorLabel(currentActor()!), now.toISOString());
@@ -2785,6 +2787,14 @@ export class Store {
 
   /** One owner's hold row, in force or not (a Toolroll backoff keeps its row after its time passes: launch-failures.ts). */
   ownedHold(ownerKind: HoldOwner, ownerId: string): Hold | null { return this.mapOne("SELECT * FROM hold WHERE owner_kind = ? AND owner_id = ?", readHold, ownerKind, ownerId); }
+
+  /** Delete exactly this hold row, as it was read, only once its time has passed: one statement, so a hold rewritten
+   * in between (a new reason, a later time, or no end at all) is never the one deleted. */
+  releaseLapsedHold(hold: Hold, now: Date): boolean {
+    const { changes } = this.runSql("DELETE FROM hold WHERE id = ? AND owner_kind = ? AND owner_id = ? AND reason = ? AND held_at = ? AND until IS NOT NULL AND until = ? AND until <= ?",
+      hold.id, hold.ownerKind, hold.ownerId, hold.reason, hold.heldAt, hold.until, now.toISOString());
+    return Number(changes) > 0;
+  }
 
   /** Lift exactly one owner's hold, whoever else may still be holding. */
   releaseOwnedHold(ownerKind: HoldOwner, ownerId: string): boolean { const { changes } = this.runSql("DELETE FROM hold WHERE owner_kind = ? AND owner_id = ?", ownerKind, ownerId); return Number(changes) > 0; }

@@ -5,58 +5,60 @@
  * process holds the checkout) used to go back to the queue and be tried again on the very next pass: the live 0.9.152
  * worker logged one task's `failed (git)` six thousand times, the task's page said "Building", and nobody was told.
  *
- * Now each failed launch is noted against its task, with its own words. The same failure again backs the task off
- * (30 s, doubling, at most 15 minutes) under a Toolroll-owned hold, and after a few identical failures the task stops
- * retrying and waits on a person, once, with the reason and the one way on (Try again). Contention that usually clears
- * (another lane holds the checkout this instant, the builder lost the task to a race) is retried at once a few times
- * before it backs off too, and only a long run of it asks a person. A launch that gets as far as the agent ends the
- * streak.
+ * Now each failed launch is noted against its task, with its own words, in the same transaction that hands the task
+ * back (failLaunch): no other builder can take the task between the two. Failures of any persistent kind in a row
+ * back the task off (30 s, doubling, at most 15 minutes) under a Toolroll-owned hold, and the fourth stops the
+ * retries: the task waits on a person, who is told once, with the reason and the one way on (Try again). Contention
+ * that usually clears (another lane holds the checkout this instant, the builder lost the task to a race) is counted
+ * on its own: retried at once a few times, then backed off, and ten in a row ask a person too. Neither count resets
+ * the other. A launch that gets as far as its agent ends both; a task that finishes or is cancelled drops its hold.
  *
  * The streak lives on the hold row itself (one per task, owner `launch:<task_ref>`): a hold whose time has passed no
- * longer holds the task, but its row still says how many times in a row, and why, so the count survives a restart.
+ * longer holds the task, but its row still says how many times in a row, and why, so the counts survive a restart.
+ * Only a person (Try again, store.unhold) lifts a hold with no end; Toolroll only ever deletes the exact lapsed row it
+ * read (store.releaseLapsedHold).
  */
 import type { Hold, Store } from "./store.js";
 
 /** The hold owner, one per task. */
 export const launchHoldOwner = (taskRef: number): string => `launch:${taskRef}`;
-/** What a launch hold's reason starts with: `launch — <reason> ×<count>: <sentence>` (dispatch.ts and work-index.ts
+/** What a launch hold's reason starts with: `launch — <reason> p<n> c<n>: <sentence>` (dispatch.ts and work-index.ts
  * read the sentence back). */
 export const LAUNCH_HOLD_PREFIX = "launch — ";
-const REASON_SHAPE = /^launch — (\S+) ×(\d+): ([\s\S]*)$/;
+const REASON_SHAPE = /^launch — (\S+) p(\d+) c(\d+): ([\s\S]*)$/;
 
 /** Failures that usually clear by themselves: someone else holds the checkout or the task this instant. */
-const TRANSIENT = new Set(["in-use", "no-claim", "not-yours", "held", "runner-custody"]);
-type LaunchFailureKind = "transient" | "persistent";
-const launchFailureKind = (reason: string): LaunchFailureKind => TRANSIENT.has(reason) ? "transient" : "persistent";
+const CONTENTION = new Set(["in-use", "no-claim", "not-yours", "held", "runner-custody"]);
+const isContention = (reason: string): boolean => CONTENTION.has(reason);
 
 /** The first wait after a failure that backs off, doubling each time. */
 export const LAUNCH_BACKOFF_BASE_MS = 30_000;
 /** The longest wait between two tries. */
 export const LAUNCH_BACKOFF_CAP_MS = 15 * 60_000;
-/** The same persistent failure this many times in a row stops the retries and asks a person. */
+/** This many persistent failures in a row (of any kind) stop the retries and ask a person. */
 export const PERSISTENT_SURFACE_AT = 4;
-/** Transient contention is retried at once this many times before it backs off. */
-export const TRANSIENT_FREE_TRIES = 3;
-/** The same transient failure this many times in a row is not contention any more: it asks a person. */
-export const TRANSIENT_SURFACE_AT = 10;
+/** Contention is retried at once this many times in a row before it backs off. */
+export const CONTENTION_FREE_TRIES = 3;
+/** This much contention in a row is not contention any more: it asks a person. */
+export const CONTENTION_SURFACE_AT = 10;
 
 export function launchBackoffMs(backedOff: number): number {
   return Math.min(LAUNCH_BACKOFF_CAP_MS, LAUNCH_BACKOFF_BASE_MS * 2 ** Math.max(0, backedOff - 1));
 }
 
-export type LaunchStreak = { reason: string; count: number; sentence: string; until: string | null };
+/** `persistent` and `contention`: failures of each kind in a row; `reason` and `sentence`: what the person reads. */
+type LaunchStreak = { reason: string; persistent: number; contention: number; sentence: string; hold: Hold };
 
-/** The streak a hold row records, or null for none (or a row this module didn't write). */
-function parseLaunchHold(hold: Pick<Hold, "reason" | "until"> | null): LaunchStreak | null {
+function parseLaunchHold(hold: Hold | null): LaunchStreak | null {
   if (hold === null) return null;
   const match = REASON_SHAPE.exec(hold.reason);
   if (match === null) return null;
-  return { reason: match[1] as string, count: Number(match[2]), sentence: match[3] as string, until: hold.until };
+  return { reason: match[1] as string, persistent: Number(match[2]), contention: Number(match[3]), sentence: match[4] as string, hold };
 }
 
 /** The person's words for a hold's reason, without the streak bookkeeping. */
 export function launchHoldSentence(reason: string): string {
-  return REASON_SHAPE.exec(reason)?.[3] ?? reason;
+  return REASON_SHAPE.exec(reason)?.[4] ?? reason;
 }
 
 export function launchStreakOf(store: Store, taskRef: number): LaunchStreak | null {
@@ -64,12 +66,14 @@ export function launchStreakOf(store: Store, taskRef: number): LaunchStreak | nu
 }
 
 /** What a failure is, in plain words: what went wrong and, where it helps, git's or the check's own reason. */
-function sentenceFor(reason: string, message: string, setAside: string | null): string {
+function sentenceFor(reason: string, message: string): string {
   const said = message.trim().replace(/\s+/g, " ").slice(0, 400);
-  const aside = setAside === null ? "" : ` Toolroll already moved the old copy to ${setAside} (nothing in it was deleted) and made a fresh one, and that didn't start either.`;
   switch (reason) {
-    case "git": return `Toolroll couldn't open the task's working copy: ${said}.${aside} Try again makes a fresh copy from the task's branch.`;
+    case "git": return /has a nested repository at /.test(said)
+      ? `The task's working copy can't be used: ${said}. Remove that folder (or the whole working copy, if nothing in it is needed), then try again.`
+      : `Toolroll couldn't open the task's working copy: ${said}. Fix or remove it, then try again.`;
     case "dirty": return `The task's working copy has changes Toolroll didn't make: ${said}. Look at them, then try again.`;
+    case "reservation": return `Toolroll can't mark the task's working copy as in use: ${said}. Fix the folder's permissions or free some disk space, then try again.`;
     case "in-use": return "Another program is using the task's working copy, so it can't start. Close it, then try again.";
     case "held": return "Another builder is using the task's working copy, so it can't start here. Try again once it's done.";
     case "no-claim": case "not-yours": case "runner-custody":
@@ -80,9 +84,9 @@ function sentenceFor(reason: string, message: string, setAside: string | null): 
 }
 
 export type LaunchVerdict =
-  /** Not counted: transient contention while a persistent failure's streak runs (it neither adds nor resets). */
+  /** Nothing written: the task is no longer this builder's to say anything about (finished, or someone else has it). */
   | { kind: "ignored" }
-  /** Retried at once (transient, still within its free tries). */
+  /** Retried at once (contention, still within its free tries). */
   | { kind: "retry"; count: number }
   /** Backed off: the task waits until `until`. */
   | { kind: "backoff"; count: number; until: Date }
@@ -99,25 +103,45 @@ export function launchVerdictWords(verdict: LaunchVerdict, now: Date): string {
   }
 }
 
+type LaunchFailure = { taskRef: number; taskId: string; reason: string; message: string };
+
 /**
- * Note one failed launch of a task. Writes (or rewrites) the task's launch hold: a hold whose `until` has already
- * passed for a retry at once, a timed hold for a backoff, and an open hold (no `until`) once it needs a person, with
- * one notification the first time. A person's Try again (store.unhold) deletes the row, and the streak starts over.
+ * Note one failed launch and hand the task back, in one transaction: the hold is written before the claim is
+ * released, so no other builder can take the task in between. `lease` is the claim this builder held (null: none).
+ * Nothing is written when the task is no longer this builder's to speak for: it finished or was cancelled, or another
+ * builder holds it now (its own launch decides).
  */
-export function noteLaunchFailure(store: Store, args: { taskRef: number; taskId: string; reason: string; message: string; setAside?: string | null }, now: Date): LaunchVerdict {
-  const kind = launchFailureKind(args.reason);
+export function failLaunch(store: Store, args: LaunchFailure & { lease: string | null }, release: () => void, now: Date): LaunchVerdict {
+  return store.transact(() => {
+    const state = store.getTask(args.taskId)?.state;
+    const live = store.currentLiveLease(args.taskRef, now);
+    const ours = (state === "queued" || state === "running") && (live === null || live === args.lease);
+    const verdict = ours ? noteLaunchFailure(store, args, now) : { kind: "ignored" } as const;
+    release();
+    return verdict;
+  });
+}
+
+/**
+ * Write (or rewrite) the task's launch hold for one more failure: a row whose `until` has already passed for a retry
+ * at once, a timed hold for a backoff, and a hold with no end once it needs a person, with one notification then.
+ * Call it through failLaunch, which proves the task is still this builder's first.
+ */
+export function noteLaunchFailure(store: Store, args: LaunchFailure, now: Date): LaunchVerdict {
   return store.transact(() => {
     const prior = launchStreakOf(store, args.taskRef);
-    // Contention while a real failure's streak runs is a side effect of that failure (another lane racing for the
-    // same checkout): it neither counts nor resets the streak.
-    if (prior !== null && prior.reason !== args.reason && kind === "transient" && launchFailureKind(prior.reason) === "persistent") return { kind: "ignored" } as const;
-    // Already waiting on a person for this: nothing new to say.
-    if (prior !== null && prior.reason === args.reason && prior.until === null) return { kind: "needs-you", count: prior.count, paged: false } as const;
-    const count = prior !== null && prior.reason === args.reason ? prior.count + 1 : 1;
-    const sentence = sentenceFor(args.reason, args.message, args.setAside ?? null);
-    const write = (until: Date | null) => store.holdOwned({ taskRef: args.taskRef, ownerKind: "backoff", ownerId: launchHoldOwner(args.taskRef), reason: `${LAUNCH_HOLD_PREFIX}${args.reason} ×${count}: ${sentence}`, until }, now);
-    const surfaceAt = kind === "transient" ? TRANSIENT_SURFACE_AT : PERSISTENT_SURFACE_AT;
-    if (count >= surfaceAt) {
+    // Already waiting on a person: only a person lifts that, and nothing new is said.
+    if (prior !== null && prior.hold.until === null) return { kind: "needs-you", count: Math.max(prior.persistent, prior.contention), paged: false } as const;
+    const contention = isContention(args.reason);
+    const persistent = (prior?.persistent ?? 0) + (contention ? 0 : 1);
+    const raced = (prior?.contention ?? 0) + (contention ? 1 : 0);
+    // The person reads the real failure: contention never replaces a persistent failure's words while that streak runs.
+    const keep = contention && prior !== null && prior.persistent > 0;
+    const reason = keep ? prior.reason : args.reason;
+    const sentence = keep ? prior.sentence : sentenceFor(args.reason, args.message);
+    const count = contention ? raced : persistent;
+    const write = (until: Date | null) => store.holdOwned({ taskRef: args.taskRef, ownerKind: "backoff", ownerId: launchHoldOwner(args.taskRef), reason: `${LAUNCH_HOLD_PREFIX}${reason} p${persistent} c${raced}: ${sentence}`, until }, now);
+    if (persistent >= PERSISTENT_SURFACE_AT || raced >= CONTENTION_SURFACE_AT) {
       write(null);
       store.enqueueNotification(
         {
@@ -127,28 +151,26 @@ export function noteLaunchFailure(store: Store, args: { taskRef: number; taskId:
           pushClass: "attention",
           link: `/t/${encodeURIComponent(args.taskId)}`,
           subject: `${args.taskId} can't start`,
-          body: `${sentence}\nIt failed the same way ${count} times in a row, so Toolroll stopped retrying it.`,
+          body: `${sentence}\nIt couldn't start ${Math.max(persistent, raced)} times in a row, so Toolroll stopped retrying it.`,
         },
         now,
       );
-      return { kind: "needs-you", count, paged: true } as const;
+      return { kind: "needs-you", count: Math.max(persistent, raced), paged: true } as const;
     }
-    const backedOff = kind === "transient" ? count - TRANSIENT_FREE_TRIES : count;
-    if (backedOff <= 0) {
-      // Retried at once: the row only keeps the count (its time has already passed, so it holds nothing).
-      write(now);
-      return { kind: "retry", count } as const;
-    }
-    const until = new Date(now.getTime() + launchBackoffMs(backedOff));
+    // Each kind waits by its own count; contention a few times in a row is retried at once.
+    const wait = contention ? (raced > CONTENTION_FREE_TRIES ? launchBackoffMs(raced - CONTENTION_FREE_TRIES) : 0) : launchBackoffMs(persistent);
+    // A hold already in force for longer (another lane's failure) is never shortened.
+    const standing = prior !== null && prior.hold.until !== null && prior.hold.until > now.toISOString() ? new Date(prior.hold.until).getTime() : 0;
+    const until = new Date(Math.max(now.getTime() + wait, standing));
     write(until);
-    return { kind: "backoff", count, until } as const;
+    return until.getTime() <= now.getTime() ? { kind: "retry", count } as const : { kind: "backoff", count, until } as const;
   });
 }
 
-/** A launch that got as far as its agent ends the streak. A hold still in force (a person's needs-you, or a backoff
- * another pass placed) is left alone; only a row whose time has passed is cleared. */
+/** A launch that got as far as its agent ends the streak: the exact row read is deleted, and only once its time has
+ * passed (store.releaseLapsedHold), so a hold written since (no end, a later time) stays. */
 export function clearLaunchFailures(store: Store, taskRef: number, now: Date): void {
   const streak = launchStreakOf(store, taskRef);
-  if (streak === null || streak.until === null || streak.until > now.toISOString()) return;
-  store.releaseOwnedHold("backoff", launchHoldOwner(taskRef));
+  if (streak === null) return;
+  store.releaseLapsedHold(streak.hold, now);
 }
