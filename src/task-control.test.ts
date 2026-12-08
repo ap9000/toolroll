@@ -350,6 +350,16 @@ describe("safe task stop and resume (v52)", () => {
     // Try again: the hold goes, and the task is free to start.
     expect(store.unhold(a.taskRef, {}, later(3_000))).toBe(true);
     expect(store.activeHolds(a.taskRef, later(3_000))).toEqual([]);
+
+    // Launch failures never loop: refused again right away, it waits twice as long and says nothing new (it used to
+    // retry every ten minutes for good and message once an hour).
+    release(store, a.leaseId, later(3_500));
+    const again = acquire(store, a.taskRef, "runner-a", { token: tok("runner-a"), now: later(4_000), newLeaseId: () => "lease-storage-again" });
+    if (!again.ok) throw new Error(`claim refused: ${again.reason}`);
+    const second = store.startRun({ taskRef: a.taskRef, leaseId: "lease-storage-again", runner: "runner-a", branch: "standing-orders/t-storage", worktree: a.worktree, now: later(4_000), ...presented(store, a.taskRef, "builder") });
+    disposeBuildOutcome(disposeContext(store, { ...a, leaseId: "lease-storage-again", runId: second }, "t-storage", later(5_000)), { ok: false, reason: "protected-storage", message: words });
+    expect(store.activeHolds(a.taskRef, later(5_000))).toMatchObject([{ ownerId: `storage:${a.taskRef}`, until: later(5_000 + 20 * 60_000).toISOString() }]);
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM notification WHERE kind = 'protected-storage'").get()?.["n"]).toBe(1);
   });
 
   test("c1: a finished attempt refuses a stop and its earlier completion is never rewritten; a superseded lease is not the live attempt", () => {

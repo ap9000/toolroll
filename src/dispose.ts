@@ -476,8 +476,20 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
   return { kind: "invariant", reason: result.reason };
 }
 
-/** How long a task waits after the storage check couldn't finish before it tries again on its own. */
+/** How long a task waits after the storage check couldn't finish before it tries again on its own: doubled for each
+ * time in a row it couldn't, up to STORAGE_RETRY_CAP_MS. */
 const STORAGE_RETRY_MS = 10 * 60_000;
+const STORAGE_RETRY_CAP_MS = 2 * 60 * 60_000;
+
+/** How many of the task's latest attempts in a row the storage check stopped (the one just refused included). */
+export function storageStreak(store: Store, taskRef: number): number {
+  let count = 0;
+  for (const one of store.runsFor(taskRef)) {
+    if (one.outcome === "refused" && one.reason === "protected-storage") count++;
+    else if (one.finishedAt !== null) break;
+  }
+  return count;
+}
 
 /**
  * The storage HOLD: the check couldn't finish, so no launch can be fenced
@@ -486,16 +498,21 @@ const STORAGE_RETRY_MS = 10 * 60_000;
  * (unhold) lifts it at once. One message per task an hour, with the words.
  */
 function holdForStorage(store: Store, args: { taskRef: number; taskId: string; message: string }, now: Date): void {
-  store.holdOwned({ taskRef: args.taskRef, ownerKind: "backoff", ownerId: `storage:${args.taskRef}`, reason: `${STORAGE_HOLD_PREFIX}${args.message}`, until: new Date(now.getTime() + STORAGE_RETRY_MS) }, now);
+  // Launch failures never loop (launch-failures.ts): each refusal in a row waits twice as long, and the person is
+  // told once per run of them, not once an hour for as long as it lasts.
+  const streak = Math.max(1, storageStreak(store, args.taskRef));
+  const wait = Math.min(STORAGE_RETRY_CAP_MS, STORAGE_RETRY_MS * 2 ** (streak - 1));
+  store.holdOwned({ taskRef: args.taskRef, ownerKind: "backoff", ownerId: `storage:${args.taskRef}`, reason: `${STORAGE_HOLD_PREFIX}${args.message}`, until: new Date(now.getTime() + wait) }, now);
+  if (streak > 1) return;
   store.enqueueNotification(
     {
       source: { taskRef: args.taskRef },
-      dedupeKey: `protected-storage:${args.taskRef}:${now.toISOString().slice(0, 13)}`,
+      dedupeKey: `protected-storage:${args.taskRef}:${now.toISOString()}`,
       kind: "protected-storage",
       pushClass: "attention",
       link: `/t/${encodeURIComponent(args.taskId)}`,
       subject: `${args.taskId}: waiting for macOS permission`,
-      body: `${args.message}\nIt tries again on its own in ${STORAGE_RETRY_MS / 60_000} minutes.`,
+      body: `${args.message}\nIt tries again on its own in ${wait / 60_000} minutes, then less often.`,
     },
     now,
   );
