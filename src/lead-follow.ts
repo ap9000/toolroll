@@ -36,6 +36,7 @@ const WAKE_DONE = "lead wake done:";
 const SKIPPED_DISPATCH_CODES = new Set([
   'needs-project', 'needs-scope', 'needs-agent-profile', 'missing-requirement',
   'agent-not-installed', 'signed-out', 'no-worker-registered', 'terminal-dependency', 'storage-blocked',
+  'launch-blocked',
 ]);
 const STALLED_DISPATCH_CODES = new Set([
   'no-worker-online', 'watch-stalled', 'provider-quota', 'plan-stopped',

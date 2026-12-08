@@ -8,6 +8,7 @@
  */
 
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
+import { LAUNCH_HOLD_PREFIX, launchHoldSentence } from "./launch-failures.js";
 import { authorityStandsSql } from "./approval-authority.js";
 import { leadPlanSealStillStands } from "./lead-plan-approval.js";
 import { isAlive, type Runner } from "./runner.js";
@@ -83,6 +84,8 @@ type DispatchDiagnosisCode =
   | "planning-stopped"
   | "held"
   | "storage-blocked"
+  /** A launch that failed the same way again and again (launch-failures.ts): its own words, and Try again. */
+  | "launch-blocked"
   /** v52: an operator stopped one exact attempt; only resuming it lifts the pause. */
   | "stopped"
   | "waiting-dependency"
@@ -432,6 +435,13 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     if (local.ownerKind === "backoff" && local.message.startsWith(`held: ${STORAGE_HOLD_PREFIX}`)) {
       const when = local.until === null ? "" : ` It tries again on its own ${retryWhenWords(local.until, now)}.`;
       return answer("storage-blocked", "waiting", "Needs macOS permission", `${local.message.slice(`held: ${STORAGE_HOLD_PREFIX}`.length)}${when}`, { action: "unhold", nextAt: local.until });
+    }
+    // A launch that kept failing (launch-failures.ts, owner launch:<ref>): what went wrong, and when it tries again or
+    // that it waits on a person's Try again.
+    if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith("launch:") && local.message.startsWith(`held: ${LAUNCH_HOLD_PREFIX}`)) {
+      const said = launchHoldSentence(local.message.slice("held: ".length));
+      if (local.until === null) return answer("launch-blocked", "waiting", "Can't start", said, { action: "unhold" });
+      return answer("retry-scheduled", "retrying", "Retry scheduled", `${said.replace(/ Try again[^.]*\.$/, "")} It tries again ${retryWhenWords(local.until, now)}.`, { nextAt: local.until });
     }
     // A planner's own backoff (claim.ts sealPlanFailure, owner plan:<ref>): the plan is tried again, never a build.
     if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith("plan:")) {

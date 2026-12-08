@@ -33,7 +33,13 @@ breaking automation that branches on the code.
    the durable wake sequence so the worker loop reconsiders it immediately.
 4. **Automatic waits are bounded and visible.** Backoff and quota waits carry
    `nextAt` when the system knows it. Unknown reset times become operator work,
-   not silent polling.
+   not silent polling. A task whose launch fails (its checkout can't be read,
+   the builder loses it before the agent starts) backs off under a `launch:`
+   hold, 30 s doubling to 15 minutes, with the failure's own words; after four
+   identical failures (ten for contention that usually clears) it becomes
+   `launch-blocked` and the person is told once, with Try again. A checkout git
+   refuses is set aside whole (never deleted) and made fresh once per run of
+   failures before that (src/launch-failures.ts).
 5. **Environment recovery is explicit and bounded.** `verify set --self-heal`
    first previews the exact approved setup and its digest. Confirmation must
    echo it with `--setup-digest <shown> --yes`. Only when the project check
