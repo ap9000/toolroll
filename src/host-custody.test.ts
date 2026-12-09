@@ -108,6 +108,7 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
     assert.equal(reap(peer, now).length, 1);
     assert.equal(reap(store, now).length, 0);
     assert.equal(rebindAdoptedRunClaim(peer, id, "w", "third", now), false);
+    assert.throws(() => handBackRunForSwitch(peer, id, "late rollback", now), /no longer owns/);
   } finally {
     peer.close();
     store.close();

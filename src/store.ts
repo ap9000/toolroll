@@ -17893,6 +17893,8 @@ export function retireCrashedRunHost(
       };
     }
 
+    if (!recoveryOwnerStands(store, run)) return { action: "noop", crashRecoveries: prior, taskId, message: "Claim or workspace ownership changed" };
+
     if (prior >= MAX_CRASH_RECOVERIES) {
       const plain = `The agent host crashed after ${MAX_CRASH_RECOVERIES} crash recoveries (${reason}). Check the run log and retry.`;
       db.prepare("UPDATE run SET crash_recoveries = ?, outcome = 'failed', reason = 'crash-recovery-limit', finished_at = ? WHERE id = ? AND outcome IS NULL")
@@ -17964,6 +17966,7 @@ export function handBackRunForSwitch(
     if (run === null || run.outcome !== null) return false;
     const db = store.handle;
     if (hostedLeaseHeld(store, run.leaseId, now)) throw Error(`Run #${runId} has unresolved host custody`);
+    if (!recoveryOwnerStands(store, run)) throw Error(`Run #${runId} no longer owns its claim or workspace`);
     const stamp = now.toISOString();
     const ref = db.prepare("SELECT backend, external_id, repo FROM task_ref WHERE id = ?").get(run.taskRef) as Record<string, unknown> | undefined;
     const taskId = ref === undefined ? null : String(ref["external_id"]);
@@ -17992,6 +17995,16 @@ export function handBackRunForSwitch(
     store.bumpWake();
     return true;
   });
+}
+
+/** Recovery runs under the SQLite writer lock. An earlier run cannot change a successor's task or workspace. */
+function recoveryOwnerStands(store: Store, run: Run): boolean {
+  const claim = store.handle.prepare(`SELECT 1 FROM claim c WHERE c.lease_id=? AND c.task_ref=?
+    AND c.released_at IS NULL AND NOT EXISTS (SELECT 1 FROM claim newer
+    WHERE newer.task_ref=c.task_ref AND newer.lease_generation>c.lease_generation)`).get(run.leaseId, run.taskRef);
+  if (!claim) return false;
+  const workspace = run.worktree === null ? null : store.getWorktree(run.worktree);
+  return !workspace || workspace.releasedAt !== null || (workspace.taskRef === run.taskRef && workspace.runner === run.runner);
 }
 
 /** Transfer an adopted open run's claim and watch incarnation to the newly started worker so heartbeats and finalize succeed. */
