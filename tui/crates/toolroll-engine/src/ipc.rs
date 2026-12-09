@@ -637,7 +637,7 @@ mod tests {
     #[tokio::test]
     async fn cli_socket_has_strict_permissions_and_serves_health_only() {
         let short = &uuid::Uuid::new_v4().simple().to_string()[..8];
-        let dir = std::path::PathBuf::from(format!("/tmp/tr-eng-{short}"));
+        let dir = std::env::temp_dir().join(format!("tr-eng-{short}"));
         let ipc_dir = dir.join(ENGINE_IPC_DIR);
         let sock_path = ipc_dir.join(CLI_SOCKET_NAME);
         std::fs::create_dir_all(&dir).expect("mkdir");

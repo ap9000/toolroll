@@ -73,6 +73,7 @@ pub struct EngineMetrics {
     projection_drift_repaired_total: AtomicU64,
     engine_dirty_lag_rows: AtomicU64,
     git_pinned_ms: Mutex<RollingSamples>,
+    run_host_event_lag_ms: Mutex<RollingSamples>,
 }
 
 #[derive(Debug, Serialize)]
@@ -100,6 +101,7 @@ pub struct MetricsSnapshot {
     pub projection_drift_repaired_total: u64,
     pub engine_dirty_lag_rows: u64,
     pub git_pinned_ms: Quantiles,
+    pub run_host_event_lag_ms: Quantiles,
 }
 
 impl EngineMetrics {
@@ -205,6 +207,12 @@ impl EngineMetrics {
         }
     }
 
+    pub fn record_run_host_event_lag_ms(&self, ms: u64) {
+        if let Ok(mut g) = self.run_host_event_lag_ms.lock() {
+            g.record(ms);
+        }
+    }
+
     pub fn snapshot(&self) -> MetricsSnapshot {
         let sum = |m: &Mutex<RollingSamples>| m.lock().map(|g| g.summary()).unwrap_or_default();
         MetricsSnapshot {
@@ -237,6 +245,7 @@ impl EngineMetrics {
                 .load(Ordering::Relaxed),
             engine_dirty_lag_rows: self.engine_dirty_lag_rows.load(Ordering::Relaxed),
             git_pinned_ms: sum(&self.git_pinned_ms),
+            run_host_event_lag_ms: sum(&self.run_host_event_lag_ms),
         }
     }
 }

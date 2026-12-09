@@ -24,7 +24,6 @@ import { FOLDER_DIDNT_ANSWER, folderAnswers } from "./folder-gate.js";
 import { ENGINE_CHECK_ENV, resolveEngineBinary, type EngineChannel } from "./engine-launch.js";
 
 let activeGitEngineClient: EngineChannel | null = null;
-let cachedEngineBinary: string | null | undefined = undefined;
 
 /** Attach the process's live `toolroll-engine` role client so async git guards run over its FD blocking pool. */
 export function setActiveGitEngineClient(client: EngineChannel | null): void {
@@ -32,11 +31,9 @@ export function setActiveGitEngineClient(client: EngineChannel | null): void {
 }
 
 function engineBinary(): string {
-  const override = process.env["TOOLROLL_ENGINE_BIN"];
-  if (typeof override === "string" && override !== "") return override;
-  if (cachedEngineBinary === undefined) cachedEngineBinary = resolveEngineBinary();
-  if (cachedEngineBinary === null) throw new Error("toolroll-engine binary is unavailable");
-  return cachedEngineBinary;
+  const bin = resolveEngineBinary();
+  if (bin === null) throw new Error("toolroll-engine binary is unavailable");
+  return bin;
 }
 
 function execEngineGitCheck(args: readonly string[], timeoutMs: number): Promise<{ ok: true; stdout: string } | { ok: false; timedOut: boolean }> {

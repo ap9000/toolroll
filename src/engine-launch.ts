@@ -12,12 +12,13 @@
  *   coexistence check warns once per start on unpatched Node SQLite (< 3.51.3 / < 3.50.7).
  */
 import { randomBytes } from "node:crypto";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
+import type { MessagePort } from "node:worker_threads";
 import { isPatchedNodeSqlite, warnUnpatchedNodeSqliteOnce } from "./engine-sqlite-floor.js";
 import { BASELINE_SCHEMA_VERSION, BASELINE_SHAPE_SHA256 } from "./store-baseline.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -37,10 +38,19 @@ export type EngineSelfCheckResult = {
   reason: string;
 };
 
+let testEngineBinaryOverride: string | null = null;
+
+/** Explicit in-process test seam for engine binary injection (never read from process.env). */
+export function setEngineBinaryForTests(binary: string | null): void {
+  testEngineBinaryOverride = binary;
+  cachedLivenessBin = undefined;
+}
+
 /** Locate the native `toolroll-engine` binary: bundled dist/engine/<platform>-<arch>/ first, then local dev build. */
-export function resolveEngineBinary(env: NodeJS.ProcessEnv = process.env): string | null {
-  const override = env["TOOLROLL_ENGINE_BIN"];
-  if (typeof override === "string" && override !== "" && existsSync(override)) return realpathSync(override);
+export function resolveEngineBinary(): string | null {
+  if (testEngineBinaryOverride !== null) {
+    return existsSync(testEngineBinaryOverride) ? realpathSync(testEngineBinaryOverride) : testEngineBinaryOverride;
+  }
   const here = dirname(fileURLToPath(import.meta.url));
   const pkgRoot = resolve(here, "..");
   const target = `${process.platform}-${process.arch}`;
@@ -263,7 +273,8 @@ function safeLog(onLog: ((line: string) => void) | undefined, line: string): voi
  * Spawn `toolroll-engine serve` with dump-protection FD 4 handshake, FD 3 JSON bootstrap,
  * and anonymous `socketpair` FDs (5 = console, 6 = executor).
  */
-export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedEngine> {
+export async function spawnEngine(options: SpawnEngineOptions, startupSignal?: AbortSignal): Promise<SpawnedEngine> {
+  startupSignal?.throwIfAborted();
   if (options.skipSqliteFloorCheck !== true) {
     warnUnpatchedNodeSqliteOnce({
       ...(options.onLog === undefined ? {} : { write: line => safeLog(options.onLog, line) }),
@@ -341,6 +352,7 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
         clearTimeout(timer);
         child.off("exit", onExit);
         child.off("error", onChildError);
+        startupSignal?.removeEventListener("abort", onAbort);
         readyStream.off("data", onReadyData);
         readyStream.off("error", onReadyError);
         readyStream.off("close", onReadyClose);
@@ -351,6 +363,9 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
         settle(new Error(`toolroll-engine did not report ready within 5s: ${stderrLines.join(" | ")}`));
       }, 5_000);
       timer.unref?.();
+      const onAbort = () => {
+        settle(new Error("Aborted or timed out starting the supervision engine"));
+      };
       const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
         settle(new Error(`toolroll-engine exited before ready (code=${code}, signal=${signal}): ${stderrLines.join(" | ")}`));
       };
@@ -372,6 +387,11 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
       };
       child.once("exit", onExit);
       child.once("error", onChildError);
+      startupSignal?.addEventListener("abort", onAbort, { once: true });
+      if (startupSignal?.aborted) {
+        onAbort();
+        return;
+      }
       readyStream.setEncoding("utf8");
       readyStream.on("data", onReadyData);
       readyStream.once("error", onReadyError);
@@ -427,8 +447,234 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
   return { child, binary, consoleStream, consoleToken, executorStream, executorToken, stop };
 }
 
-/** What dispatch and the git guards need from an engine: requests and its pushed events. */
+/** What dispatch, git guards, supervision, and liveness need from an engine: requests and pushed events. */
 export type EngineChannel = Pick<EngineRoleClient, "request" | "onEvent">;
+
+let currentEngineClient: EngineChannel | null = null;
+let cachedLivenessBin: string | null | undefined = undefined;
+
+/** Attach this thread's live `toolroll-engine` channel (main worker thread or bridged `worker_thread`). */
+export function setActiveEngineClient(client: EngineChannel | null): void {
+  currentEngineClient = client;
+}
+
+/** Return this thread's live `toolroll-engine` channel, or null when running offline / without a daemon. */
+export function activeEngineClient(): EngineChannel | null {
+  return currentEngineClient;
+}
+
+function resolvedLivenessBinary(): string | null {
+  if (testEngineBinaryOverride !== null) return testEngineBinaryOverride;
+  if (cachedLivenessBin === undefined) cachedLivenessBin = resolveEngineBinary();
+  return cachedLivenessBin;
+}
+
+/** Run a one-shot `toolroll-engine liveness <args>` check with minimal env; returns parsed JSON or null. */
+export function execEngineLivenessSync<T>(args: readonly string[], timeoutMs = 5_000): T | null {
+  const bin = resolvedLivenessBinary();
+  if (bin === null) return null;
+  const ran = spawnSync(bin, ["liveness", ...args], {
+    cwd: "/",
+    env: ENGINE_CHECK_ENV,
+    encoding: "utf8",
+    timeout: timeoutMs,
+    killSignal: "SIGKILL",
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (ran.status !== 0 || typeof ran.stdout !== "string") return null;
+  try {
+    return JSON.parse(ran.stdout.trim()) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Non-blocking one-shot `toolroll-engine liveness <args>` for startup adoption (never blocks the worker event loop). */
+export function execEngineLivenessAsync<T>(args: readonly string[], timeoutMs = 5_000): Promise<T | null> {
+  const bin = resolvedLivenessBinary();
+  if (bin === null) return Promise.resolve(null);
+  return new Promise(resolveCall => {
+    execFile(bin, ["liveness", ...args], {
+      cwd: "/",
+      env: ENGINE_CHECK_ENV,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer: 8 * 1024 * 1024,
+    }, (err, stdout) => {
+      if (err !== null || typeof stdout !== "string") {
+        resolveCall(null);
+        return;
+      }
+      try {
+        resolveCall(JSON.parse(stdout.trim()) as T);
+      } catch {
+        resolveCall(null);
+      }
+    });
+  });
+}
+
+type PortEngineReqMsg = { type: "engine-req"; id: number; method: "GET" | "POST" | "DELETE"; path: string; body: unknown; timeoutMs: number };
+type PortEngineResMsg =
+  | { type: "engine-res"; id: number; ok: true; status: number; body: unknown }
+  | { type: "engine-res"; id: number; ok: false; error: string }
+  | { type: "engine-event"; event: RolePushEvent };
+
+/** Bridge a parent thread's `EngineChannel` over a `MessagePort` into a `worker_thread`. */
+export function bridgeEngineToPort(engine: EngineChannel, port: MessagePort): () => void {
+  const onMsg = (msg: PortEngineReqMsg) => {
+    if (msg?.type !== "engine-req") return;
+    void engine.request(msg.method, msg.path, msg.body, msg.timeoutMs).then(
+      res => { try { port.postMessage({ type: "engine-res", id: msg.id, ok: true, status: res.status, body: res.body } satisfies PortEngineResMsg); } catch { /* port closed */ } },
+      err => { try { port.postMessage({ type: "engine-res", id: msg.id, ok: false, error: err instanceof Error ? err.message : String(err) } satisfies PortEngineResMsg); } catch { /* port closed */ } },
+    );
+  };
+  port.on("message", onMsg);
+  const offEvent = engine.onEvent(event => {
+    try { port.postMessage({ type: "engine-event", event } satisfies PortEngineResMsg); } catch { /* port closed */ }
+  });
+  return () => {
+    offEvent();
+    port.off("message", onMsg);
+    try { port.close(); } catch { /* closed */ }
+  };
+}
+
+/** Worker-thread side of `bridgeEngineToPort`, implementing `EngineChannel` over the transferred `MessagePort`. */
+export class PortEngineChannel implements EngineChannel {
+  private readonly port: MessagePort;
+  private nextId = 1;
+  private closed = false;
+  private readonly pending = new Map<number, { resolve: (res: { status: number; body: unknown }) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly handlers: ((event: RolePushEvent) => void)[] = [];
+
+  constructor(port: MessagePort) {
+    this.port = port;
+    port.on("message", (msg: PortEngineResMsg) => {
+      if (msg?.type === "engine-event") {
+        for (const handler of [...this.handlers]) {
+          try { handler(msg.event); } catch { /* isolate listener failure */ }
+        }
+        return;
+      }
+      if (msg?.type === "engine-res") {
+        const entry = this.pending.get(msg.id);
+        if (entry === undefined) return;
+        clearTimeout(entry.timer);
+        this.pending.delete(msg.id);
+        if (msg.ok) entry.resolve({ status: msg.status, body: msg.body });
+        else entry.reject(new Error(msg.error));
+      }
+    });
+    port.on("close", () => this.failAll(new Error("engine port closed")));
+  }
+
+  request<T = unknown>(method: "GET" | "POST" | "DELETE", path: string, body: unknown = null, timeoutMs = 10_000): Promise<{ status: number; body: T }> {
+    if (this.closed) return Promise.reject(new Error("engine port closed"));
+    const id = this.nextId++;
+    return new Promise((resolveReq, rejectReq) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectReq(new Error(`engine port request ${method} ${path} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      this.pending.set(id, {
+        resolve: res => resolveReq(res as { status: number; body: T }),
+        reject: rejectReq,
+        timer,
+      });
+      try {
+        this.port.postMessage({ type: "engine-req", id, method, path, body, timeoutMs } satisfies PortEngineReqMsg);
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        rejectReq(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  onEvent(handler: (event: RolePushEvent) => void): () => void {
+    this.handlers.push(handler);
+    return () => {
+      const idx = this.handlers.indexOf(handler);
+      if (idx >= 0) this.handlers.splice(idx, 1);
+    };
+  }
+
+  close(): void {
+    this.failAll(new Error("engine port closed"));
+    try { this.port.close(); } catch { /* ignore */ }
+  }
+
+  private failAll(err: Error): void {
+    this.closed = true;
+    for (const [id, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(err);
+    }
+  }
+}
+
+export type DurableLaunchRegistration =
+  | { phase: "before-host-spawn" }
+  | { phase: "host-launch-started"; hostDirName: string; specDigest: string; pid: number; started: string };
+
+/** Register an engine-owned durable launch record (`run_launch:<runId>`) via Executor IPC. */
+export async function registerRunHostLaunch(
+  engine: EngineChannel,
+  runId: number,
+  registration: DurableLaunchRegistration,
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  const res = await engine.request<{ ok?: boolean; error?: string }>(
+    "POST",
+    `/v1/supervise/runs/${runId}/launch`,
+    registration,
+    10_000,
+  );
+  if (res.status === 200) return { ok: true, status: 200 };
+  return { ok: false, status: res.status, error: res.body?.error ?? `status ${res.status}` };
+}
+
+export type EngineAbsenceProof =
+  | { outcome: "proven-absent"; runId: number; mode: string; witnessesChecked: number; hostState: string }
+  | { outcome: "not-proven"; blockers: { code: string; [key: string]: unknown }[] };
+
+/** Request a fail-closed 5-condition proof-of-absence from the live engine (ID-only route). */
+export async function proveRunAbsentViaEngine(
+  engine: EngineChannel,
+  runId: number,
+  mode: "processless-claim" | "recovery-before-redispatch",
+): Promise<EngineAbsenceProof> {
+  const res = await engine.request<EngineAbsenceProof>(
+    "POST",
+    "/v1/liveness/prove-absence",
+    { runId, mode },
+    10_000,
+  );
+  if (res.status !== 200 || res.body === null || typeof res.body !== "object") {
+    return { outcome: "not-proven", blockers: [{ code: "engine-state-unavailable" }] };
+  }
+  return res.body;
+}
+
+/** Request an HMAC + TOCTOU runner-holder exit proof from the live engine (ID-only route). */
+export async function proveRunnerHolderGoneViaEngine(
+  engine: EngineChannel,
+  runner: string,
+): Promise<{ gone: true; detail: string } | { gone: false; why: string }> {
+  const res = await engine.request<{ gone?: string; detail?: string; why?: string }>(
+    "POST",
+    "/v1/liveness/prove-holder-gone",
+    { runner },
+    10_000,
+  );
+  if (res.status === 200 && res.body?.gone === "gone" && typeof res.body.detail === "string") {
+    return { gone: true, detail: res.body.detail };
+  }
+  return { gone: false, why: typeof res.body?.why === "string" ? res.body.why : `engine status ${res.status}` };
+}
 
 /** Default backoff delays between consecutive engine restart attempts (1s -> 60s cap). */
 export const ENGINE_RESTART_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000] as const;
@@ -506,14 +752,14 @@ export class OwnEngine implements EngineChannel {
   }
 
   /** Start the first engine and verify it opened the database; its failure is the caller's to say. */
-  static async start(options: OwnEngineOptions): Promise<OwnEngine> {
+  static async start(options: OwnEngineOptions, startupSignal?: AbortSignal): Promise<OwnEngine> {
     const { restartBackoffMs, healthTimeoutMs: rawHealthTimeoutMs, ...spawnBase } = options;
     const full: SpawnEngineOptions = { ...spawnBase, withExecutor: true, ephemeral: true };
     const backoffMs = restartBackoffMs !== undefined && restartBackoffMs.length > 0
       ? [...restartBackoffMs]
       : ENGINE_RESTART_BACKOFF_MS;
     const healthTimeoutMs = rawHealthTimeoutMs ?? HEALTH_PROBE_TIMEOUT_MS;
-    const { engine, client } = await OwnEngine.launchAndVerify(full, healthTimeoutMs);
+    const { engine, client } = await OwnEngine.launchAndVerify(full, healthTimeoutMs, undefined, startupSignal);
     return new OwnEngine(full, backoffMs, healthTimeoutMs, engine, client);
   }
 
@@ -529,6 +775,7 @@ export class OwnEngine implements EngineChannel {
       isStopped: () => boolean;
       setStarting: (client: EngineRoleClient | null) => void;
     },
+    startupSignal?: AbortSignal,
   ): Promise<{ engine: SpawnedEngine; client: EngineRoleClient }> {
     const startupLogs: string[] = [];
     let verified = false;
@@ -542,10 +789,10 @@ export class OwnEngine implements EngineChannel {
         safeLog(options.onLog, line);
       },
     };
-    const engine = await spawnEngine(spawnOpts);
-    if (track?.isStopped()) {
+    const engine = await spawnEngine(spawnOpts, startupSignal);
+    if (track?.isStopped() || startupSignal?.aborted) {
       await engine.stop(2_000).catch(() => {});
-      throw new Error("engine stopped during startup");
+      throw new Error(startupSignal?.aborted ? "Aborted or timed out starting the supervision engine" : "engine stopped during startup");
     }
     let client: EngineRoleClient;
     try {
@@ -555,7 +802,10 @@ export class OwnEngine implements EngineChannel {
       throw err;
     }
     track?.setStarting(client);
+    const onAbort = () => { client.close(); };
+    startupSignal?.addEventListener("abort", onAbort, { once: true });
     try {
+      if (startupSignal?.aborted) throw new Error("Aborted or timed out starting the supervision engine");
       // `GET /v1/health` is served only after `EngineDb::open` and role-stream setup succeed.
       const health = await client.request<{ ok?: boolean }>("GET", "/v1/health", null, healthTimeoutMs);
       if (health.status !== 200 || health.body?.ok !== true) {
@@ -563,6 +813,9 @@ export class OwnEngine implements EngineChannel {
       }
       if (track?.isStopped()) {
         throw new Error("engine stopped during startup");
+      }
+      if (startupSignal?.aborted) {
+        throw new Error("Aborted or timed out starting the supervision engine");
       }
       if (client.disconnected || engine.child.exitCode !== null || engine.child.signalCode !== null) {
         throw new Error("toolroll-engine exited immediately after health check");
@@ -573,15 +826,19 @@ export class OwnEngine implements EngineChannel {
     } catch (err) {
       const wasDisconnected = client.disconnected;
       client.close();
-      if (!track?.isStopped() && (wasDisconnected || engine.child.exitCode !== null || engine.child.signalCode !== null)) {
+      if (!track?.isStopped() && !startupSignal?.aborted && (wasDisconnected || engine.child.exitCode !== null || engine.child.signalCode !== null)) {
         await drainStartupStderr(engine);
       }
       await engine.stop(2_000).catch(() => {});
+      if (startupSignal?.aborted) {
+        throw new Error("Aborted or timed out starting the supervision engine");
+      }
       const detail = startupLogs.length > 0
         ? startupLogs.join(" | ")
         : (err instanceof Error ? err.message : String(err));
       throw new Error(detail);
     } finally {
+      startupSignal?.removeEventListener("abort", onAbort);
       track?.setStarting(null);
     }
   }

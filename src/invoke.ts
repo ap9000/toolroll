@@ -35,15 +35,17 @@ import { resolveChildEnv, run as runCommand, runAcpSession, runClaudeStreamJsonl
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { currentContainment } from "./containment.js";
-import { recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
+import { isDatabaseBusy, recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
+import { heartbeat } from "./claim.js";
 import type { RunOptions } from "./exec.js";
-import { launchWitnessedRunHost, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
+import { confirmLegacyHandoff, launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
-  createRunHostDir, hostExitToExecResult, isCredentialEnvName, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION,
-  spawnRunHost, tailRunHost, writeRunAdoptionContext, writeRunHostRecord,
+  createRunHostDir, hostExitToExecResult, isCredentialEnvName, RUN_HOST_PROTOCOL_VERSION,
+  discardAbortedHostPointer, spawnRunHost, superviseRunHost, tailLegacyRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
+import { activeEngineClient, OwnEngine, registerRunHostLaunch } from "./engine-launch.js";
 import { processStart, type ProcessProbe } from "./runner-process.js";
 import { underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
@@ -52,7 +54,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
 import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
 import { checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
@@ -67,7 +69,7 @@ import { deliveredFile } from "./code-map-admission.js";
 import { skillsGrant, type LaunchSkills } from "./skills-manifest.js";
 import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
 import type { BrokerOptions } from "./tool-broker.js";
-import { updateActivationGated } from "./update-primitives.js";
+import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
@@ -220,6 +222,62 @@ function currentRuntimeDist(): string {
   return dirname(fileURLToPath(import.meta.url));
 }
 
+/**
+ * When a detached run host crashes while its agent or another witnessed/owned process still survives,
+ * keep the invocation held (renewing the claim lease and preserving `run-<id>.json`) until custody proves
+ * every process of the run gone — or throw `RunHostHandedOff` if the worker stops or hands off so the claim,
+ * worktree, and pointer stay intact for the next worker.
+ */
+async function waitForHostCustody(
+  store: Store,
+  runId: number,
+  hostDir: string,
+  clock: () => Date,
+  options: { shouldHandoff?: () => boolean; shouldStop?: () => boolean; stopGraceMs?: number },
+): Promise<void> {
+  let lastBeatWall = 0;
+  let lastBeatClock = Number.NEGATIVE_INFINITY;
+  let stopSeenAt: number | null = null;
+  const stopGraceMs = options.stopGraceMs ?? 0;
+  for (;;) {
+    const now = clock();
+    let surviving = true;
+    try {
+      const run = store.getRun(runId);
+      surviving = (run !== null && hostedLeaseHeld(store, run.leaseId, now)) || runOccupancyProblem(store, runId, now) !== null;
+    } catch (error) {
+      if (!isDatabaseBusy(error)) throw error;
+      surviving = true;
+    }
+    if (!surviving) return;
+    if (options.shouldHandoff?.() === true) {
+      throw new RunHostHandedOff(runId, hostDir);
+    }
+    if (options.shouldStop?.() === true) {
+      if (stopSeenAt === null) stopSeenAt = Date.now();
+      if (Date.now() - stopSeenAt >= stopGraceMs) {
+        throw new RunHostHandedOff(runId, hostDir);
+      }
+    }
+    if (Date.now() - lastBeatWall >= 60_000 || now.getTime() - lastBeatClock >= 60_000) {
+      try {
+        const cur = store.getRun(runId);
+        if (cur !== null && cur.outcome === null && cur.leaseId !== "") {
+          heartbeat(store, cur.leaseId, now);
+        }
+        lastBeatWall = Date.now();
+        lastBeatClock = now.getTime();
+      } catch (error) {
+        if (!isDatabaseBusy(error)) {
+          lastBeatWall = Date.now();
+          lastBeatClock = now.getTime();
+        }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
+
 export async function invokeAgent(
   store: Store,
   runId: number,
@@ -236,6 +294,8 @@ export async function invokeAgent(
     networkStillHolds?: () => string | null;
     /** When true, stop tailing the detached run host without killing it so the restarted worker adopts it. */
     shouldHandoff?: () => boolean;
+    /** When true, the worker itself is stopping; used to preserve held crashed-host custody on shutdown. */
+    shouldStop?: () => boolean;
     /** Optional process probe seam for detached run-host identity (tests). */
     hostProbe?: ProcessProbe;
     /** Optional caller metadata persisted beside the host so a restarted worker can complete settlement. */
@@ -322,38 +382,52 @@ export async function invokeAgent(
     let adoptTransportSessionId: string | null = null;
     let adoptTransportConflict = false;
     const stateDir = store.databaseFile() !== null ? dirname(store.databaseFile()!) : dirname(dirname(adoptRecord.hostDir));
-    const tailed = await tailRunHost(adoptRecord, {
-      ...runHostCustodyCallbacks(store, runId, clock),
-      ...(options.hostProbe === undefined ? {} : { probe: options.hostProbe }),
-      ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
-      shouldStopRun: () => {
-        const stop = store.applicableStopFor(runId);
-        return stop === null ? null : `stopped by ${stop.requestedBy}`;
-      },
-      onSessionId: id => {
-        const normalized = transportSessionId(id);
-        if (normalized === null) return;
-        if (adoptTransportSessionId === null) adoptTransportSessionId = normalized;
-        else if (adoptTransportSessionId !== normalized) adoptTransportConflict = true;
-        store.stampRun(runId, { sessionId: normalized });
-      },
-      onStreamEvent: event => {
-        observeClaudeBilling(adoptBillingSeen, event);
-        options.onStreamEvent?.(event);
-      },
-      onSeq: seq => {
-        try { writeRunHostRecord(stateDir, { ...adoptRecord, lastSeq: seq }); } catch { /* best effort */ }
-      },
-    }, adoptRecord.lastSeq);
+    const onAdoptSessionId = (id: string) => {
+      const normalized = transportSessionId(id);
+      if (normalized === null) return;
+      if (adoptTransportSessionId === null) adoptTransportSessionId = normalized;
+      else if (adoptTransportSessionId !== normalized) adoptTransportConflict = true;
+      store.stampRun(runId, { sessionId: normalized });
+    };
+    const onAdoptStreamEvent = (event: Record<string, unknown>) => {
+      observeClaudeBilling(adoptBillingSeen, event);
+      options.onStreamEvent?.(event);
+    };
+    const shouldStopAdoptRun = () => {
+      const stop = store.applicableStopFor(runId);
+      return stop === null ? null : `stopped by ${stop.requestedBy}`;
+    };
+    const engineOwned = isEngineOwnedHost(store, runId);
+    const tailed = engineOwned
+      ? await superviseRunHost(stateDir, adoptRecord, {
+        ...runHostCustodyCallbacks(store, runId, clock, adoptRecord),
+        ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
+        alreadyRegistered: true,
+        resumeFromCursor: true,
+        ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+        shouldStopRun: shouldStopAdoptRun,
+        onSessionId: onAdoptSessionId,
+        onStreamEvent: onAdoptStreamEvent,
+      }, adoptRecord.lastSeq)
+      : await tailLegacyRunHost(stateDir, adoptRecord, {
+        ...legacyRunHostCustodyCallbacks(store, runId, clock, adoptRecord, adoptRecord.lastSeq),
+        ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+        confirmHandoff: info => confirmLegacyHandoff(store, stateDir, adoptRecord, info.lastSeq, clock()),
+        shouldStopRun: shouldStopAdoptRun,
+        ...(options.hostProbe === undefined ? {} : { probe: options.hostProbe }),
+        onSessionId: onAdoptSessionId,
+        onStreamEvent: onAdoptStreamEvent,
+      });
     if (tailed.kind === "handed-off") {
-      try { writeRunHostRecord(stateDir, { ...adoptRecord, lastSeq: tailed.lastSeq }); } catch { /* best effort */ }
       throw new RunHostHandedOff(runId, adoptRecord.hostDir);
     }
-    store.recordRunProcessExits(runId, clock());
-    // Behind an update's activation gate the record stays until the update commits: if it rolls back, the restored
-    // database still has this run open and the old worker closes it out from the same exit record.
-    if (!updateActivationGated(stateDir)) removeRunHostRecord(stateDir, runId);
     if (tailed.kind === "crashed") {
+      // Never return a failed result that would let builder/planner/dispose release the lease while
+      // a detached agent or witnessed subprocess still survives the crashed host.
+      await waitForHostCustody(store, runId, adoptRecord.hostDir, clock, {
+        ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+        ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
+      });
       return {
         kind: "ran",
         outcome: {
@@ -370,6 +444,13 @@ export async function invokeAgent(
         },
       };
     }
+    await waitForHostCustody(store, runId, adoptRecord.hostDir, clock, {
+      ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+      ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
+      stopGraceMs: 2_000,
+    });
+    // Behind an update's activation gate the record stays until the update commits: if it rolls back, the restored
+    // database still has this run open and the old worker closes it out from the same exit record.
     const adoptExit = tailed.exit;
     if (invocation.phase !== "review" && adoptInv?.networkMode !== null && adoptInv?.networkMode !== undefined) {
       store.recordRunNetwork(runId, {
@@ -602,6 +683,7 @@ export async function invokeAgent(
     writes: launchWrites,
     sandbox: launchSandbox,
     shouldHandoff: launchShouldHandoff,
+    shouldStop: launchShouldStop,
     hostProbe: launchHostProbe,
     adoptionContext: launchAdoptionContext,
     adoptHost: _adoptHost,
@@ -1033,6 +1115,8 @@ export async function invokeAgent(
   let result: ExecResult;
   let spawnedAt: number;
   let handedOff = false;
+  // Once the detached host's start gate opens, it owns its launch resources until proven exited or crashed.
+  let hostMayRun = false;
   // A detached run host was given this launch's Codex and Pi folders and keeps their sessions itself.
   let hostOwnsFolders = false;
   let hostEgressCounts: NonNullable<import("./egress.js").RunNetworkRecord["counts"]> | null = null;
@@ -1291,74 +1375,148 @@ export async function invokeAgent(
         });
       }
       let hostRecord!: RunHostRecord;
-      launchWitnessedRunHost(
-        store,
-        runId,
-        clock,
-        () => spawnRunHost(hostSpec, {
-          secrets: hostSecrets,
-          ...(launchHostProbe === undefined ? {} : { probe: launchHostProbe }),
-        }),
-        spawned => {
-          hostRecord = {
-            v: RUN_HOST_PROTOCOL_VERSION,
-            runId,
-            hostDir,
-            specPath: spawned.specPath,
-            specDigest: spawned.specDigest,
-            runtimeDist: hostSpec.runtimeDist,
-            pid: spawned.pid,
-            started: spawned.started,
-            role: run.role,
-            provider: spec.provider,
-            model: spec.model,
-            taskRef: run.taskRef,
-            taskId: ref?.externalId ?? String(run.taskRef),
-            leaseId: run.leaseId,
-            branch: run.branch,
-            worktree: run.worktree,
-            phase: invocation.phase,
-            lastSeq: 0,
-            createdAt: clock().toISOString(),
-          };
-          writeRunHostRecord(stateDir, hostRecord);
-          runOptions.onSpawn?.(spawned.pid);
-        },
-      );
-      const tailed = await tailRunHost(hostRecord, {
-        ...runHostCustodyCallbacks(store, runId, clock),
-        ...(launchHostProbe === undefined ? {} : { probe: launchHostProbe }),
-        ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
-        shouldStopRun: () => {
-          const stop = store.applicableStopFor(runId);
-          return stop === null ? null : `stopped by ${stop.requestedBy}`;
-        },
-        onSessionId: id => {
-          const normalized = transportSessionId(id);
-          if (normalized === null) return;
-          if (transportAnnouncedSessionId === null) transportAnnouncedSessionId = normalized;
-          else if (transportAnnouncedSessionId !== normalized) transportSessionConflict = true;
-          store.stampRun(runId, { sessionId: normalized });
-        },
-        onStreamEvent: event => {
-          observeClaudeBilling(billingSeen, event);
-          runOptions.onStreamEvent?.(event);
-        },
-        onSeq: seq => {
-          try { writeRunHostRecord(stateDir, { ...hostRecord, lastSeq: seq }); } catch { /* best effort */ }
-        },
-      });
+      let ownedEngine: OwnEngine | null = null;
+      let runEngine = activeEngineClient();
+      if (runEngine === null) {
+        ownedEngine = await OwnEngine.start({
+          dbPath: databaseFileForHost,
+          stateDir,
+          disableCheckpointer: true,
+        });
+        runEngine = ownedEngine;
+      }
+      let tailed: Awaited<ReturnType<typeof superviseRunHost>>;
+      try {
+        await launchWitnessedRunHost(
+          store,
+          runId,
+          clock,
+          () => spawnRunHost(hostSpec, {
+            secrets: hostSecrets,
+            ...(launchHostProbe === undefined ? {} : { probe: launchHostProbe }),
+          }),
+          async spawned => {
+            hostRecord = {
+              v: RUN_HOST_PROTOCOL_VERSION,
+              runId,
+              hostDir,
+              specPath: spawned.specPath,
+              specDigest: spawned.specDigest,
+              runtimeDist: hostSpec.runtimeDist,
+              pid: spawned.pid,
+              started: spawned.started,
+              role: run.role,
+              provider: spec.provider,
+              model: spec.model,
+              taskRef: run.taskRef,
+              taskId: ref?.externalId ?? String(run.taskRef),
+              leaseId: run.leaseId,
+              branch: run.branch,
+              worktree: run.worktree,
+              phase: invocation.phase,
+              lastSeq: 0,
+              createdAt: clock().toISOString(),
+            };
+            // Register the durable launch binding in SQLite BEFORE writing run-<id>.json so the
+            // kqueue watcher never observes the pointer file ahead of `run_launch:<id>`, then
+            // reconcile so engine supervision watches are armed BEFORE opening the host gate.
+            const registered = await registerRunHostLaunch(runEngine, runId, {
+              phase: "host-launch-started",
+              hostDirName: basename(hostDir),
+              specDigest: spawned.specDigest,
+              pid: spawned.pid,
+              started: spawned.started,
+            });
+            if (!registered.ok) {
+              throw Error(`Could not record durable launch for run #${runId}: ${registered.error ?? `status ${registered.status}`}`);
+            }
+            store.transact(() => writeRunHostRecord(stateDir, hostRecord));
+            {
+              const armed = await runEngine.request<{ runs?: unknown }>("POST", "/v1/supervise/reconcile", null, 10_000);
+              if (armed.status !== 200) {
+                throw Error(`Could not arm supervision for run #${runId}: status ${armed.status}`);
+              }
+              const runs = Array.isArray(armed.body?.runs) ? armed.body.runs : null;
+              const supervised = runs?.find((entry): entry is Record<string, unknown> =>
+                entry !== null && typeof entry === "object" && (entry as Record<string, unknown>)["runId"] === runId,
+              );
+              const startedOk = typeof supervised?.["started"] === "string" && supervised["started"] === spawned.started;
+              const digestOk = typeof supervised?.["specDigest"] === "string" && supervised["specDigest"] === spawned.specDigest;
+              if (
+                supervised === undefined
+                || supervised["status"] !== "alive"
+                || supervised["pid"] !== spawned.pid
+                || !startedOk
+                || !digestOk
+              ) {
+                const detail = supervised === undefined
+                  ? "run absent from supervised set"
+                  : `status=${String(supervised["status"])}, pid=${String(supervised["pid"])}`;
+                throw Error(`Could not confirm supervision for run #${runId} (pid ${spawned.pid}): ${detail}`);
+              }
+            }
+            runOptions.onSpawn?.(spawned.pid);
+          },
+          () => { if (hostRecord) discardAbortedHostPointer(stateDir, store, hostRecord); },
+        );
+        // Gate is now open: the detached host owns its private launch resources until proven exited or crashed.
+        hostMayRun = true;
+        tailed = await superviseRunHost(stateDir, hostRecord, {
+          ...runHostCustodyCallbacks(store, runId, clock, hostRecord),
+          engine: runEngine,
+          databaseFile: databaseFileForHost,
+          alreadyRegistered: true,
+          ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
+          shouldStopRun: () => {
+            const stop = store.applicableStopFor(runId);
+            return stop === null ? null : `stopped by ${stop.requestedBy}`;
+          },
+          onSessionId: id => {
+            const normalized = transportSessionId(id);
+            if (normalized === null) return;
+            if (transportAnnouncedSessionId === null) transportAnnouncedSessionId = normalized;
+            else if (transportAnnouncedSessionId !== normalized) transportSessionConflict = true;
+            store.stampRun(runId, { sessionId: normalized });
+          },
+          onStreamEvent: event => {
+            observeClaudeBilling(billingSeen, event);
+            runOptions.onStreamEvent?.(event);
+          },
+        });
+      } finally {
+        if (ownedEngine !== null) {
+          await ownedEngine.stop();
+        }
+      }
       if (tailed.kind === "handed-off") {
         handedOff = true;
-        try { writeRunHostRecord(stateDir, { ...hostRecord, lastSeq: tailed.lastSeq }); } catch { /* best effort */ }
         throw new RunHostHandedOff(runId, hostDir);
       }
-      store.recordRunProcessExits(runId, clock());
-      // Kept until an update behind its activation gate commits (see the adopted path above).
-      if (!updateActivationGated(stateDir)) removeRunHostRecord(stateDir, runId);
       if (tailed.kind === "crashed") {
+        try {
+          await waitForHostCustody(store, runId, hostDir, clock, {
+            ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
+            ...(launchShouldStop === undefined ? {} : { shouldStop: launchShouldStop }),
+          });
+        } catch (err) {
+          if (err instanceof RunHostHandedOff) handedOff = true;
+          throw err;
+        }
+        hostMayRun = false;
         result = { code: 1, stdout: "", stderr: tailed.reason, timedOut: false, notFound: false };
       } else {
+        try {
+          await waitForHostCustody(store, runId, hostDir, clock, {
+            ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
+            ...(launchShouldStop === undefined ? {} : { shouldStop: launchShouldStop }),
+            stopGraceMs: 2_000,
+          });
+        } catch (err) {
+          if (err instanceof RunHostHandedOff) handedOff = true;
+          throw err;
+        }
+        hostMayRun = false;
+        // Kept until an update behind its activation gate commits (see the adopted path above).
         hostEgressCounts = tailed.exit.egressCounts;
         result = hostExitToExecResult(tailed.exit);
       }
@@ -1375,7 +1533,7 @@ export async function invokeAgent(
         : spawn(attested !== null ? attested.executable : adapter.binary, launchArgv, launchOptions));
     }
   } finally {
-    if (!handedOff) {
+    if (!handedOff && !hostMayRun) {
       removeAgentDatabase(isolatedDb.dir);
       // A run host handed over owns the launch folder (ownedPaths) and removes the settings file with it.
       removeLaunchSettings(settingsFile);

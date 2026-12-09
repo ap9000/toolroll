@@ -456,7 +456,7 @@ type ReviewOutcome = { ok: true; findings: BuildFinding[] } | { ok: false; outco
 async function runReviewer(store: Store, options: {
   reviewerRunId: number; sourceRunId: number; requestId: number; taskId: string; provider: string; model: string | null; effort?: EffortLevel; root: string;
   runner: string; token: string; clock: () => Date; agent?: Runner; idleTimeoutMs?: number; timeoutMs?: number; maxTurns?: number;
-  shouldHandoff?: () => boolean; hostProbe?: ProcessProbe;
+  shouldHandoff?: () => boolean; shouldStop?: () => boolean; hostProbe?: ProcessProbe;
   adoptRunHost?: { record: RunHostRecord; context: RunAdoptionContext | null };
 }): Promise<ReviewOutcome> {
   const fail = (reason: string, words: string, outcome: "failed" | "refused" = "failed"): ReviewOutcome => ({ ok: false, outcome, reason, words });
@@ -491,6 +491,7 @@ async function runReviewer(store: Store, options: {
       ...(options.provider === "claude" ? { env: { ...CLAUDE_ONE_SHOT_CACHE_ENV } } : {}),
       omitEnv: [...TELEGRAM_TOKEN_ENVS], clock: options.clock, ...(options.agent === undefined ? {} : { runner: options.agent }),
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+      ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
       ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),
       ...(options.adoptRunHost === undefined ? {} : { adoptHost: options.adoptRunHost }),
       adoptionContext: {
@@ -704,6 +705,7 @@ async function runAdmittedReview(
       root: options.root, runner: options.runner, token: options.token, clock,
       ...(options.agent === undefined ? {} : { agent: options.agent }),
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+      ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
       ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),
       ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
@@ -780,6 +782,7 @@ export async function adoptReviewHost(
       clock,
       ...(options.agent === undefined ? {} : { agent: options.agent }),
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+      ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
       ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),
       adoptRunHost: adopt,
     });

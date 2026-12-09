@@ -175,7 +175,7 @@ export type RunOptions = ProcessTreeObserver & {
    * gone, including detached helpers). Never fires on a transport exit
    * alone; a spawn whose object could not be proven empty reports
    * onUnknown instead and its custody stays unproven. */
-  onContainerEmpty?: () => void;
+  onContainerEmpty?: (info?: { backend: ContainmentBackendId; id: string; identity?: string }) => void;
   /**
    * Every parsed stream event, as it arrives (claude's streaming transport
    * only). Purely observational: exceptions are caught and counted, and
@@ -407,7 +407,11 @@ function spawnContained(
     });
   } catch (error) {
     // The OS spawn itself threw: this invocation made no target process.
-    try { if (container !== null) bag.onContainerEmpty?.(); } catch {}
+    try {
+      if (container !== null) {
+        bag.onContainerEmpty?.({ backend: container.backend, id: container.id, ...(container.identity ? { identity: container.identity } : {}) });
+      }
+    } catch {}
     container?.release();
     neverStarted();
     throw error;
@@ -448,18 +452,18 @@ function spawnContained(
  * unproven and every stop/resume fence closed.
  */
 const containerSettlements = new WeakMap<Container, Promise<boolean>>();
-function settleContainer(container: Container, bag: { onContainerEmpty?: (() => void) | undefined; onUnknown?: (() => void) | undefined }, timeoutMs = 5_000): Promise<boolean> {
+function settleContainer(container: Container, bag: { onContainerEmpty?: RunOptions["onContainerEmpty"]; onUnknown?: (() => void) | undefined }, timeoutMs = 5_000): Promise<boolean> {
   const existing = containerSettlements.get(container);
   if (existing !== undefined) return existing;
   const settling = finishContainer(container, bag, timeoutMs);
   containerSettlements.set(container, settling);
   return settling;
 }
-async function finishContainer(container: Container, bag: { onContainerEmpty?: (() => void) | undefined; onUnknown?: (() => void) | undefined }, timeoutMs: number): Promise<boolean> {
+async function finishContainer(container: Container, bag: { onContainerEmpty?: RunOptions["onContainerEmpty"]; onUnknown?: (() => void) | undefined }, timeoutMs: number): Promise<boolean> {
   let empty = container.populated() === false;
   try { if (!empty) empty = await container.kill(timeoutMs); } catch { empty = false; }
   try {
-    if (empty) bag.onContainerEmpty?.();
+    if (empty) bag.onContainerEmpty?.({ backend: container.backend, id: container.id, ...(container.identity ? { identity: container.identity } : {}) });
     else bag.onUnknown?.();
   } catch {
     // Custody that cannot be written stays unproven; the fences hold.

@@ -15,12 +15,12 @@
  *    see every provider child spawned inside this thread accurately, and `hardStop()` terminates them all.
  */
 import { randomUUID } from "node:crypto";
-import { Worker } from "node:worker_threads";
+import { MessageChannel, Worker, type MessagePort } from "node:worker_threads";
 import { liveProvidersBuffer, ownedCountsBuffer } from "./exec.js";
 import type { BranchDeletionResult } from "./housekeeper.js";
 import { branchTasks, type LandedBranchDeletion } from "./landed-cleanup.js";
 import { withoutLeadTokenEnv } from "./names.js";
-import type { EngineChannel } from "./engine-launch.js";
+import { bridgeEngineToPort, type EngineChannel } from "./engine-launch.js";
 import type { Store } from "./store.js";
 
 export type DispatchWorkerSetup = {
@@ -28,13 +28,16 @@ export type DispatchWorkerSetup = {
   evidenceRoot: string;
   telegramTokenFile: string;
   engineActive: boolean;
+  engine?: EngineChannel;
 };
 
-export type DispatchWorkerStart = DispatchWorkerSetup & {
+export type DispatchWorkerStart = Omit<DispatchWorkerSetup, "engine"> & {
   owned: SharedArrayBuffer;
   liveProviders: SharedArrayBuffer;
   /** Slot 0 = global stop-all flag (0/1); slots 1..1023 = live per-dispatch pause flag (0/1). */
   admissionState: SharedArrayBuffer;
+  /** Bridged `EngineChannel` port sharing the parent worker's `OwnEngine` socketpair FD. */
+  enginePort?: MessagePort;
 };
 
 export type ToDispatchWorker =
@@ -102,8 +105,9 @@ export function startDispatchWorker(
   const freePauseSlots: number[] = [];
   for (let i = ADMISSION_SLOTS - 1; i >= 1; i--) freePauseSlots.push(i);
 
-  const workerData = {
-    ...setup,
+  const { engine: parentEngine, ...cloneableSetup } = setup;
+  const baseWorkerData = {
+    ...cloneableSetup,
     owned: ownedCountsBuffer(),
     liveProviders: liveProvidersBuffer(),
     admissionState,
@@ -120,8 +124,15 @@ export function startDispatchWorker(
   // big database and must never hold a dispatch behind them.
   type Lane = "dispatch" | "review";
   const workers: Record<Lane, Worker | null> = { dispatch: null, review: null };
+  const engineBridges: Record<Lane, (() => void) | null> = { dispatch: null, review: null };
   let closing = false;
   let closed = false;
+
+  const closeBridge = (lane: Lane): void => {
+    const close = engineBridges[lane];
+    engineBridges[lane] = null;
+    close?.();
+  };
 
   const failPending = (why: string, lane: Lane | null = null): void => {
     if (lane !== "review") {
@@ -138,13 +149,23 @@ export function startDispatchWorker(
   const ensureWorker = (lane: Lane): Worker => {
     const existing = workers[lane];
     if (existing !== null) return existing;
+    closeBridge(lane);
+    let workerData: DispatchWorkerStart = baseWorkerData;
+    const transferList: MessagePort[] = [];
+    if (parentEngine !== undefined) {
+      const { port1, port2 } = new MessageChannel();
+      engineBridges[lane] = bridgeEngineToPort(parentEngine, port1);
+      workerData = { ...baseWorkerData, enginePort: port2 };
+      transferList.push(port2);
+    }
     const spawned = import.meta.url.endsWith(".ts")
       ? new Worker(
           `import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./dispatch-worker-thread.ts", import.meta.url).href)}); });`,
-          { workerData, env: withoutLeadTokenEnv(process.env), eval: true },
+          { workerData, transferList, env: withoutLeadTokenEnv(process.env), eval: true },
         )
       : new Worker(new URL("./dispatch-worker-thread.js", import.meta.url), {
           workerData,
+          transferList,
           env: withoutLeadTokenEnv(process.env),
         });
     workers[lane] = spawned;
@@ -168,12 +189,14 @@ export function startDispatchWorker(
     spawned.on("error", err => {
       if (workers[lane] === spawned) {
         workers[lane] = null;
+        closeBridge(lane);
         failPending(`${lane} thread error: ${err instanceof Error ? err.message : String(err)}`, lane);
       }
     });
     spawned.on("exit", code => {
       if (workers[lane] === spawned) {
         workers[lane] = null;
+        closeBridge(lane);
         if (!closed) failPending(`${lane} thread exited (${code})`, lane);
         else if (lane === "review") {
           for (const [id, done] of reviewDrains) { done(); reviewDrains.delete(id); }
@@ -286,6 +309,8 @@ export function startDispatchWorker(
       }
       closed = true;
       failPending("dispatch worker stopped");
+      closeBridge("dispatch");
+      closeBridge("review");
       const running = Object.values(workers).filter((one): one is Worker => one !== null);
       workers.dispatch = null;
       workers.review = null;

@@ -222,6 +222,8 @@ export function engineSummary(snapshots, blockSeconds) {
     writerP0P99Ms: worst("writer_queue_age_p0_ms"), writerP1P99Ms: worst("writer_queue_age_p1_ms"),
     writeTxnP99Ms: worst("write_txn_ms"), popP99Us: worst("dispatch_pop_us"), popMaxUs: most("dispatch_pop_us"),
     projectionRecomputeMaxUs: most("projection_recompute_us"), gitPinnedP99Ms: worst("git_pinned_ms"),
+    runHostEventLagP99Ms: worst("run_host_event_lag_ms"), runHostEventLagMaxMs: most("run_host_event_lag_ms"),
+    runHostEventLagCount: last.run_host_event_lag_ms?.count ?? 0,
     walMaxBytes: snapshots.reduce((m, one) => Math.max(m, one?.wal_size_bytes ?? 0), 0),
     oldestReadyCreatedAgeMs: last.oldest_eligible_task_age_ms ?? 0, engineDirtyLagRows: last.engine_dirty_lag_rows ?? 0,
   };
@@ -892,6 +894,7 @@ const lastMetrics = engineLines.length === 0 ? null : JSON.parse(engineLines.at(
 const ok = phase === "running" && code === 0 && Object.values(latencies).every(ms => ms !== null && ms < budgetMs);
 console.log(JSON.stringify({ ok, phase, code, latencies, budgetMs, elapsedMs: Date.now() - watchStart,
   engineLagMaxMs: lastMetrics?.engine_runtime_lag_ms?.max ?? null, popP99Us: lastMetrics?.dispatch_pop_us?.p99 ?? null,
+  runHostEventLagMs: lastMetrics?.run_host_event_lag_ms ?? null,
   tail: ok ? [] : log.slice(-40) }));
 process.exit(ok ? 0 : 1);
 `;
@@ -909,7 +912,9 @@ process.exit(ok ? 0 : 1);
   if (!options.keep) rmSync(root, { recursive: true, force: true });
   const values = Object.values(result.latencies);
   say(`PASS in ${result.elapsedMs} ms: approved build, dependency unblock, hold expiry, each built end to end through standalone \`toolroll watch\``);
-  say(`dispatch latency (eligible → run started): ${Object.entries(result.latencies).map(([id, ms]) => `${id} ${ms} ms`).join(", ")}; oldest eligible task waited ${Math.max(...values)} ms (budget ${budgetMs} ms); engine lag max ${result.engineLagMaxMs} ms, pop p99 ${result.popP99Us} µs`);
+  const rhLag = result.runHostEventLagMs;
+  const rhText = rhLag ? `, run-host lag n=${rhLag.count} p50=${rhLag.p50} ms p99=${rhLag.p99} ms max=${rhLag.max} ms` : "";
+  say(`dispatch latency (eligible → run started): ${Object.entries(result.latencies).map(([id, ms]) => `${id} ${ms} ms`).join(", ")}; oldest eligible task waited ${Math.max(...values)} ms (budget ${budgetMs} ms); engine lag max ${result.engineLagMaxMs} ms, pop p99 ${result.popP99Us} µs${rhText}`);
   return result;
 }
 

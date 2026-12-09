@@ -37,6 +37,8 @@ export const RUNTIME_WHEN_MODES = ["now", "when-idle", "at"] as const;
 const runtimeRefSchema = z.object({ version: z.string(), dist: z.string() });
 const unitSchema = z.object({ unit: z.string(), pids: z.array(z.number()) });
 const savedFileSchema = z.object({ path: z.string(), saved: z.string() });
+/** A detached run host seen during a non-adopting switch/rollback whose exit must stay proven across refusals and resume. */
+const switchRunHostSchema = z.object({ runId: z.number(), pid: z.number(), started: z.string() });
 const carriedRunsSchema = z.object({
   adopted: z.number(),
   closedOut: z.number(),
@@ -115,6 +117,14 @@ export const runtimeUpdateJournalSchema = z.object({
   node: z.string().exactOptional(),
   /** Stop-to-healthy timing recorded for expected restart time estimates. */
   timing: updateTimingSchema.exactOptional(),
+  /** Run hosts seen during a switch/rollback to a non-adopting runtime: kept across refusals and `update --resume`
+   * so a vanishing or replaced pointer never bypasses proof that every original host identity has exited. */
+  switchRunHosts: z.array(switchRunHostSchema).exactOptional(),
+  custody: z.array(z.object({
+    runId: z.number().int().positive(), lease: z.string(), generation: z.number().int().nonnegative(),
+    launch: z.string(), workspace: z.string(), databaseGeneration: z.string(), applied: z.number().int().nonnegative(),
+    legacy: z.boolean().exactOptional(),
+  })).exactOptional(),
 });
 
 export type RuntimeUpdateJournalRecord = z.infer<typeof runtimeUpdateJournalSchema>;

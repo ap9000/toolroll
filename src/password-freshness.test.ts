@@ -714,7 +714,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/operate.ts#upCommand@1": 1,
     "src/operate.ts#upCommand@1>roleSpawned@1": 1,
     "src/runner-process.ts#credentialDigest@1": 2,
-    "src/runner-process.ts#holderProvedGone@1": 3,
+    "src/runner-process.ts#holderProvedGone@1": 1,
     // Easy-start D: a runner's process record is checked against its stored credential hash (an HMAC key, never a
     // password): the background handoff and `toolroll stop` find the controller by it, the Linux update proves exit by it.
     "src/runner-process.ts#recordStandsFor@1": 3,
@@ -743,7 +743,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // `toolroll password reset`: the new hash for an account that already signs in with a password (eight pw).
     "src/store.ts#resetAccountPassword@1": 1,
     "src/store.ts#resetAccountPassword@1>store.transact(_)@1": 1,
-    "src/toolroll-update.ts#systemdLaptopService@1>recorded@1": 1,
   },
   "credential_hash": {
     "src/export.ts#<module>": 2,
@@ -764,8 +763,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/store.ts#passwordResetRefusal@1": 2,
     "src/store.ts#resetAccountPassword@1>store.transact(_)@1": 1,
     "src/server/login-help.ts#anyPasswordSet@1": 1,
-    // Easy-start D: the Linux update reads a runner's stored hash to authenticate its process record (never a password).
-    "src/toolroll-update.ts#systemdLaptopService@1>recorded@1": 2,
   },
   "fresh": {
     "src/acp-check.ts#settleChecks@1": 4,

@@ -1,5 +1,6 @@
 /** Shared fixtures for the Toolroll update tests (src/toolroll-update*.test.ts): signed provenance, a scripted machine,
  * scripted launchctl and npm, and a failing health check. */
+import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,7 +72,7 @@ export function provenance(options: { version?: string; bytes?: Uint8Array; cert
     } },
   ] };
 }
-export function fixture(options: { coding?: boolean; oldAdopt?: boolean; newAdopt?: boolean } = {}) {
+export function fixture(options: { coding?: boolean; oldAdopt?: boolean; newAdopt?: boolean; newReceipts?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-update-"))), stateDir = join(root, "state");
   mkdirSync(stateDir);
   const databaseFile = join(stateDir, "orders.db");
@@ -114,7 +115,11 @@ export function fixture(options: { coding?: boolean; oldAdopt?: boolean; newAdop
     install: async (runtime: string) => {
       const dist = join(runtime, "node_modules", "toolroll", "dist");
       mkdirSync(dist, { recursive: true }); writeFileSync(join(dist, "bin.js"), "// 0.7.0");
-      if (options.newAdopt !== false) writeFileSync(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
+      if (options.newAdopt !== false) {
+        writeFileSync(join(dist, "capabilities.json"), JSON.stringify({
+          v: 1, adoptRunHost: true, ...(options.newReceipts === false ? {} : { custodyReceipts: true }), runHostProtocol: [1],
+        }));
+      }
       writeFileSync(join(runtime, "node_modules", "toolroll", "CHANGELOG.md"), "# Changelog\n\n## 0.7.0 — 2026-10-01\n\n- **Updates from the console.** Details.\n\n- **Faster chat.** More.\n\n## 0.6.0\n\n- **Old.**\n");
       calls.push("install"); return dist;
     },
@@ -181,7 +186,7 @@ export function scriptedNpm(options: { integrity?: string; audit?: { status: num
     calls.push({ args, spec: (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { dependencies: Record<string, string> }).dependencies });
     if (args[0] === "install") {
       const dist = join(cwd, "node_modules", "toolroll", "dist"); mkdirSync(dist, { recursive: true }); writeFileSync(join(dist, "bin.js"), "// 0.7.0");
-      writeFileSync(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
+      writeFileSync(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true, runHostProtocol: [1] }));
       writeFileSync(join(cwd, "package-lock.json"), JSON.stringify({ packages: { "node_modules/toolroll": { version: "0.7.0", resolved: `${REGISTRY}/toolroll/-/toolroll-0.7.0.tgz`, integrity: options.integrity ?? `sha512-${sha512(TARBALL).toString("base64")}` } } }));
       return { status: 0, stdout: "", stderr: "" };
     }
@@ -206,11 +211,12 @@ export const failingHealth = (f: ReturnType<typeof fixture>, unreadable = false)
   };
 };
 
-/** Real OS process probe, falling back to a per-pid synthetic start ONLY when the build sandbox blocks `/bin/ps`. */
+/** Real OS process probe, falling back to a unique per-observation synthetic start ONLY when the build sandbox blocks `/bin/ps`.
+ * Synthetic identities must NEVER be used to authorize sending signals (`process.kill`). */
 export function sandboxAwareProbe(): ProcessProbe {
   if (realProcessProbe.start(process.pid) !== null) return realProcessProbe;
   const starts = new Map<number, string>();
-  const fallbackIso = "2026-12-06T00:00:00.000Z";
+  let seq = 0;
   return {
     exists: realProcessProbe.exists,
     start: pid => {
@@ -222,7 +228,8 @@ export function sandboxAwareProbe(): ProcessProbe {
       if (real !== null) return real;
       let cached = starts.get(pid);
       if (cached === undefined) {
-        cached = fallbackIso;
+        seq += 1;
+        cached = `synthetic:${pid}:${seq}`;
         starts.set(pid, cached);
       }
       return cached;
@@ -273,8 +280,9 @@ export function createRunHostTracker(defaultProbe: ProcessProbe = sandboxAwarePr
 
   const matchesIdentity = (entry: { pid: number; started: string; probe: ProcessProbe }): boolean => {
     if (entry.pid <= 1) return false;
-    if (entry.probe.exists(entry.pid) === "absent") return false;
-    const current = entry.probe.start(entry.pid);
+    if (realProcessProbe.exists(entry.pid) === "absent") return false;
+    // Only a genuine OS start identity may authorize signaling a process group (never a synthetic fallback).
+    const current = realProcessProbe.start(entry.pid);
     return current !== null && current === entry.started;
   };
 
@@ -284,24 +292,40 @@ export function createRunHostTracker(defaultProbe: ProcessProbe = sandboxAwarePr
     }
   };
 
-  const spawnedAgentPids = (hostDir?: string): number[] => {
-    if (!hostDir) return [];
-    try {
-      const text = readFileSync(join(hostDir, "events.jsonl"), "utf8");
-      const pids = new Set<number>();
-      for (const line of text.split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
-          if ((ev.kind === "agent-spawned" || ev.kind === "descendant") && typeof ev.pid === "number" && ev.pid > 1) {
-            pids.add(ev.pid);
-          }
-        } catch { /* partial line */ }
-      }
-      return [...pids];
-    } catch {
-      return [];
+  const snapshotVerifiedDescendants = (
+    entry: { pid: number; started: string; probe: ProcessProbe },
+  ): { pid: number; started: string }[] => {
+    if (!matchesIdentity(entry)) return [];
+    const ran = spawnSync("/bin/ps", ["-eo", "pid=,ppid="], { encoding: "utf8", timeout: 2_000 });
+    if (ran.status !== 0 || typeof ran.stdout !== "string") return [];
+    // Re-verify parent host identity after the snapshot so a recycled parent pid never claims foreign children.
+    if (!matchesIdentity(entry)) return [];
+    const childrenByParent = new Map<number, number[]>();
+    for (const line of ran.stdout.split("\n")) {
+      const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (!m) continue;
+      const pid = Number(m[1]), ppid = Number(m[2]);
+      if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid) || pid <= 1 || ppid <= 1) continue;
+      const list = childrenByParent.get(ppid);
+      if (list) list.push(pid);
+      else childrenByParent.set(ppid, [pid]);
     }
+    const found: { pid: number; started: string }[] = [];
+    const seen = new Set<number>([entry.pid]);
+    const queue = [...(childrenByParent.get(entry.pid) ?? [])];
+    while (queue.length > 0 && found.length < 64) {
+      const pid = queue.shift()!;
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      const started = realProcessProbe.start(pid);
+      if (started !== null && matchesIdentity(entry)) {
+        found.push({ pid, started });
+        for (const child of childrenByParent.get(pid) ?? []) {
+          if (!seen.has(child)) queue.push(child);
+        }
+      }
+    }
+    return found;
   };
 
   return {
@@ -314,8 +338,13 @@ export function createRunHostTracker(defaultProbe: ProcessProbe = sandboxAwarePr
       const batch = tracked.splice(0);
       if (batch.length === 0) return;
 
+      // Capture exact OS start identities of live descendants BEFORE signaling each verified host.
+      const verifiedDescendants = new Map<typeof batch[number], { pid: number; started: string }[]>();
       for (const entry of batch) {
-        if (matchesIdentity(entry)) signalGroup(entry.pid, "SIGTERM");
+        if (matchesIdentity(entry)) {
+          verifiedDescendants.set(entry, snapshotVerifiedDescendants(entry));
+          signalGroup(entry.pid, "SIGTERM");
+        }
       }
 
       const graceDeadline = Date.now() + graceMs;
@@ -338,19 +367,13 @@ export function createRunHostTracker(defaultProbe: ProcessProbe = sandboxAwarePr
         await new Promise<void>(r => setTimeout(r, 20));
       }
 
-      // Only sweep recorded agent/descendant pids if the host had to be force-killed or never wrote exit.json,
-      // and verify liveness + start time so we never signal a reused pid.
+      // Sweep ONLY previously verified descendants whose live OS start identity still matches the exact recorded token.
       for (const entry of batch) {
         if (!forceKilled.has(entry) && (!entry.hostDir || existsSync(join(entry.hostDir, "exit.json")))) continue;
-        const hostStartMs = Date.parse(entry.started);
-        for (const agentPid of spawnedAgentPids(entry.hostDir)) {
-          if (entry.probe.exists(agentPid) === "absent") continue;
-          const agentStart = realProcessProbe.start(agentPid);
-          if (agentStart !== null && Number.isFinite(hostStartMs)) {
-            const agentStartMs = Date.parse(agentStart);
-            if (Number.isFinite(agentStartMs) && agentStartMs + 2_000 < hostStartMs) continue;
-          }
-          signalGroup(agentPid, "SIGKILL");
+        for (const desc of verifiedDescendants.get(entry) ?? []) {
+          if (realProcessProbe.exists(desc.pid) === "absent") continue;
+          if (realProcessProbe.start(desc.pid) !== desc.started) continue;
+          signalGroup(desc.pid, "SIGKILL");
         }
       }
     },

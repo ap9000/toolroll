@@ -1919,6 +1919,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         evidenceRoot: root,
         ...(agent === undefined ? {} : { runner: agent }),
         ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+        ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
         ...(request.hostProbe === undefined ? {} : { hostProbe: request.hostProbe }),
         ...(request.adoptRunHost === undefined ? {} : { adoptHost: request.adoptRunHost }),
         adoptionContext: {
