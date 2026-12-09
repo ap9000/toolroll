@@ -9,7 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MAX_CRASH_RECOVERIES, openStore, rebindAdoptedRunClaim, retireCrashedRunHost, settleProcesslessClaims, taskCrashRecoveryCount } from "./store.js";
 import { readRuntimeUpdateJournal } from "./contracts/update-journal.js";
-import { createRunHostDir, inspectRunHost, liveRunHostRuntimes, readRunHostRecord, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION, spawnRunHost, tailRunHost, writeRunHostRecord } from "./run-host.js";
+import { createRunHostDir, inspectRunHost, liveRunHostRuntimes, readRunHostRecord, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION, spawnRunHost, superviseRunHost, writeRunHostRecord } from "./run-host.js";
 import { abandonRuntimeUpdate, checkProvenance, countOpenAgents, descendantsOf, estimateRestartSeconds, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseStalledUpdate, requestRuntimeUpdateCancel, requestRuntimeUpdateNow, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
@@ -978,7 +978,7 @@ const wait = setInterval(() => {
       rebindAdoptedRunClaim(store, runId, "new-worker", "inc-2", new Date("2026-09-29T20:01:00.000Z"));
       expect(store.raw().prepare("SELECT runner FROM claim WHERE lease_id='lease-adopt'").get()!["runner"]).toBe("new-worker");
       writeFileSync(sentinel, "go");
-      const tailed = await tailRunHost(inspected.record, { probe, deadlineMs: 12_000 });
+      const tailed = await superviseRunHost(f.stateDir, inspected.record, { databaseFile: f.databaseFile, deadlineMs: 12_000 });
       expect(tailed.kind).toBe("exited");
       if (tailed.kind !== "exited") throw new Error("expected exited");
       expect(tailed.exit.code).toBe(0);

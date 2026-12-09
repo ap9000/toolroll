@@ -187,7 +187,8 @@ function bundleTargets({ dir, reports, targets, profile }) {
       extraEnv.CFLAGS = `${process.env.CFLAGS ?? ""} -DSQLITE_ENABLE_FTS5 -DSQLITE_OMIT_LOAD_EXTENSION`.trim();
     }
     execFileSync("cargo", cargoArgs, { cwd: tui, stdio: "inherit", env: cargoEnv(extraEnv) });
-    const built = join(tui, "target", spec.target, profile, ENGINE_BINARY);
+    const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(tui, "target");
+    const built = join(targetDir, spec.target, profile, ENGINE_BINARY);
     const outPath = bundledEngine(dir, name);
     place(name, built, outPath, { mustSign: true });
     const bytes = readFileSync(outPath);
@@ -226,7 +227,8 @@ function bundleHost({ dir, profile }) {
   const expected = expectedContract();
   const cargoArgs = ["build", "--locked", "-p", ENGINE_BINARY, "--profile", profile];
   execFileSync("cargo", cargoArgs, { cwd: tui, stdio: "inherit", env: cargoEnv() });
-  const built = join(tui, "target", profile, ENGINE_BINARY);
+  const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(tui, "target");
+  const built = join(targetDir, profile, ENGINE_BINARY);
   const outPath = bundledEngine(dir, host);
   place(host, built, outPath, { mustSign: true });
   const selfCheck = runSelfCheck(outPath);

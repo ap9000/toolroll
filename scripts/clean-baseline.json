@@ -12,7 +12,7 @@
     "typescript(no-duplicate-type-constituents)": 1,
     "typescript(no-empty-object-type)": 2,
     "typescript(no-explicit-any)": 60,
-    "typescript(no-floating-promises)": 9,
+    "typescript(no-floating-promises)": 8,
     "typescript(no-implied-eval)": 4,
     "typescript(no-meaningless-void-operator)": 1,
     "typescript(no-misused-promises)": 20,
@@ -30,7 +30,7 @@
     "unicorn(no-useless-fallback-in-spread)": 1,
     "unicorn(prefer-array-flat-map)": 4,
     "unicorn(prefer-array-some)": 5,
-    "unicorn(prefer-includes)": 9,
+    "unicorn(prefer-includes)": 8,
     "unicorn(prefer-regexp-test)": 2,
     "unicorn(prefer-string-starts-ends-with)": 10
   },

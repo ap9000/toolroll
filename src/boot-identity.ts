@@ -20,10 +20,8 @@
  *   win32   no unprivileged per-boot UUID this build trusts → unknown
  */
 
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execEngineLivenessSync } from "./engine-launch.js";
 import { isThisMachine } from "./machine-identity.js";
-import { withoutLeadTokenEnv } from "./names.js";
 
 /** RFC 4122 shape, any case; the kernel tokens are exactly this. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -47,21 +45,38 @@ export function normalizeBootId(raw: string): string | null {
 }
 
 /** Read the running kernel's boot token — never cached here, so a test can
- * construct each answer; production reads it once through bootIdentity(). */
+ * construct each answer; production reads it once through bootIdentity() via Rust `toolroll-engine`. */
 export function readBootIdentity(readers: BootIdentityReaders = {}): BootIdentity {
   const platform = readers.platform ?? process.platform;
-  const readFile = readers.readFile ?? ((path: string) => readFileSync(path, "utf8"));
-  const sysctl =
-    readers.sysctl ?? ((name: string) => execFileSync("/usr/sbin/sysctl", ["-n", name], { encoding: "utf8", timeout: 2000, env: withoutLeadTokenEnv(process.env) }));
+  if (readers.readFile === undefined && readers.sysctl === undefined && platform === process.platform) {
+    if (platform !== "linux" && platform !== "darwin") {
+      return { ok: false, reason: "unsupported-platform", detail: `${platform} exposes no per-boot identity this build trusts` };
+    }
+    const res = execEngineLivenessSync<{ bootId: string | null; source: string | null }>(["boot-id"]);
+    if (res === null) {
+      return { ok: false, reason: "unreadable", detail: "the boot identity could not be read from toolroll-engine" };
+    }
+    if (res.source !== "linux-boot-id" && res.source !== "darwin-bootsessionuuid") {
+      return { ok: false, reason: "unsupported-platform", detail: `${platform} exposes no per-boot identity this build trusts` };
+    }
+    if (res.bootId === null) {
+      return { ok: false, reason: "unreadable", detail: "the boot identity could not be read" };
+    }
+    const id = normalizeBootId(res.bootId);
+    if (id === null) return { ok: false, reason: "malformed", detail: `the boot identity was not a UUID (${res.bootId.trim().slice(0, 64)})` };
+    return { ok: true, id, source: res.source };
+  }
   let raw: string;
   let source: "linux-boot-id" | "darwin-bootsessionuuid";
   try {
     if (platform === "linux") {
+      if (readers.readFile === undefined) return { ok: false, reason: "unreadable", detail: "no boot-id reader supplied" };
       source = "linux-boot-id";
-      raw = readFile("/proc/sys/kernel/random/boot_id");
+      raw = readers.readFile("/proc/sys/kernel/random/boot_id");
     } else if (platform === "darwin") {
+      if (readers.sysctl === undefined) return { ok: false, reason: "unreadable", detail: "no sysctl reader supplied" };
       source = "darwin-bootsessionuuid";
-      raw = sysctl("kern.bootsessionuuid");
+      raw = readers.sysctl("kern.bootsessionuuid");
     } else {
       return { ok: false, reason: "unsupported-platform", detail: `${platform} exposes no per-boot identity this build trusts` };
     }

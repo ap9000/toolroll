@@ -1,15 +1,15 @@
 /** Toolroll update: provenance, restore and rollback recovery, watch daemons and the cancel lock. Fixtures: test/toolroll-update-kit.ts. */
 import { listenLocal } from "../test/test-world.js";
 import { afterEach, test, expect } from "vitest";
-import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "./store.js";
-import { createRunHostDir, inspectRunHost, RUN_HOST_PROTOCOL_VERSION, runHostEventsPath, spawnRunHost, writeRunHostRecord } from "./run-host.js";
-import type { ProcessProbe } from "./runner-process.js";
+import { createRunHostDir, inspectRunHost, RUN_HOST_PROTOCOL_VERSION, runHostEventsPath, runHostPointerPath, spawnRunHost, writeRunHostRecord } from "./run-host.js";
+import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, releaseStalledUpdate, startRuntimeRollback, startRuntimeUpdate, waitingUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATER_START_MS } from "./toolroll-update.js";
 import { REGISTRY } from "./releases.js";
 import { updateActivationGated } from "./update-primitives.js";
@@ -663,7 +663,7 @@ test("u1: a job launched or a resume starting on an in-progress update is never 
   }
 }, 30_000);
 
-function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string, cwd: string, probe: ProcessProbe) {
+function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string, cwd: string, probe: ProcessProbe, leaseId = "lease-rb") {
   const hostDir = createRunHostDir(stateDir, runId);
   const launched = spawnRunHost({
     v: RUN_HOST_PROTOCOL_VERSION,
@@ -696,7 +696,7 @@ function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string,
     model: null,
     taskRef: 1,
     taskId: "T-1",
-    leaseId: "lease-rb",
+    leaseId,
     branch: "toolroll/T-1",
     worktree: cwd,
     phase: "build",
@@ -716,9 +716,9 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
     try {
       const wt = join(f.root, "wt-1"); mkdirSync(wt, { recursive: true });
       const runId = f.startRun();
-      const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe);
+      const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe, "lease");
       const outcome = await f.start({ hostProbe: probe, healthy: async j => j.phase === "rolling-back" }, "now");
-      expect(outcome.phase).toBe("restored");
+      expect(outcome.phase, outcome.message).toBe("restored");
       const inspected = inspectRunHost(f.stateDir, runId, probe);
       expect(inspected.status).toBe("alive");
       if (inspected.status === "alive") expect(inspected.record.pid).toBe(launched.pid);
@@ -748,7 +748,7 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
       // `waitForHostExit` verifies the stop rather than racing against tsx startup under load.
       await pollUntil(() => existsSync(runHostEventsPath(launched.hostDir)), { timeoutMs: 15_000, label: "run-host startup" });
       const outcome = await f.start({ hostProbe: probe, healthy: async j => j.phase === "rolling-back" }, "now");
-      expect(outcome.phase).toBe("restored");
+      expect(outcome.phase, outcome.message).toBe("restored");
       // The run host was stopped and removed before switching back to the non-adoptable old dist.
       expect(inspectRunHost(f.stateDir, runId, probe).status).toBe("no-host");
       expect(await waitForHostExit(launched, probe, 5_000)).toBe(true);
@@ -791,28 +791,29 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
 /** Two open builds with real detached hosts; build A's agent exits once `sentinel` exists, build B's keeps running. */
 function twoGatedBuilds(f: ReturnType<typeof fixture>, probe: ProcessProbe) {
   const d = f.db();
-  const ids: number[] = [];
+  const ids: { runId: number; ref: number; label: string }[] = [];
   try {
     for (const label of ["A", "B"]) {
       d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES(?,?,'running','x','x')").run(`T-${label}`, label);
       d.prepare("INSERT INTO task_ref(backend,external_id) VALUES('built-in',?)").run(`T-${label}`);
       const ref = Number(d.prepare("SELECT id FROM task_ref WHERE external_id=?").get(`T-${label}`)!["id"]);
       d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES(?,?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(`lease-${label}`, ref);
-      ids.push(Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,?,'worker','builder','claude',?,?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref, `lease-${label}`, `toolroll/T-${label}`, join(f.root, `wt-${label}`)).lastInsertRowid));
+      const runId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,?,'worker','builder','claude',?,?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref, `lease-${label}`, `toolroll/T-${label}`, join(f.root, `wt-${label}`)).lastInsertRowid);
+      ids.push({ runId, ref, label });
     }
   } finally { d.close(); }
   const sentinel = join(f.root, "a.go");
-  const spawnOne = (runId: number, code: string) => {
-    const hostDir = createRunHostDir(f.stateDir, runId);
-    const launched = spawnRunHost({ v: RUN_HOST_PROTOCOL_VERSION, runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", code], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
+  const spawnOne = (one: { runId: number; ref: number; label: string }, code: string) => {
+    const hostDir = createRunHostDir(f.stateDir, one.runId);
+    const launched = spawnRunHost({ v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", code], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
     hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
-    writeRunHostRecord(f.stateDir, { v: RUN_HOST_PROTOCOL_VERSION, runId, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: f.oldDist, pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: 1, taskId: `T-${runId}`, leaseId: "lease", branch: null, worktree: null, phase: "build", lastSeq: 0, createdAt: "2026-09-29T19:59:00.000Z" });
+    writeRunHostRecord(f.stateDir, { v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: f.oldDist, pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: one.ref, taskId: `T-${one.label}`, leaseId: `lease-${one.label}`, branch: null, worktree: null, phase: "build", lastSeq: 0, createdAt: "2026-09-29T19:59:00.000Z" });
     launched.releaseGate();
     return launched;
   };
   const a = spawnOne(ids[0]!, `const fs=require("fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(sentinel)})){clearInterval(t);process.stdout.write("A finished\\n");process.exit(0);}},25);setTimeout(()=>process.exit(124),20000);`);
   const b = spawnOne(ids[1]!, "setTimeout(() => process.exit(0), 20_000)");
-  return { runA: ids[0]!, runB: ids[1]!, a, b, sentinel };
+  return { runA: ids[0]!.runId, runB: ids[1]!.runId, a, b, sentinel };
 }
 
 test("c7-rollback: a run that finished behind the activation gate keeps its record, so the restored version closes it out from its exit record", async () => {
@@ -890,3 +891,632 @@ test("c7-rollback: on commit, records kept behind the gate go once their runs ar
     f.close();
   }
 }, 40_000);
+
+/** Spawn a live detached process that ignores stop.json (never exits on its own) and bind a valid v1 run-host record to it. */
+function launchStubbornLiveHost(stateDir: string, runId: number, runtimeDist: string, cwd: string, probe: ProcessProbe, leaseId = "lease-rb-live") {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000);"], { detached: true, stdio: "ignore" });
+  expect(child.pid).toBeDefined();
+  const pid = child.pid!;
+  const started = probe.start(pid)!;
+  expect(started).not.toBeNull();
+  const hostDir = createRunHostDir(stateDir, runId);
+  hosts.track({ pid, started, hostDir }, probe);
+  const specPath = join(hostDir, "spec.json");
+  const specRaw = JSON.stringify({
+    v: RUN_HOST_PROTOCOL_VERSION,
+    runId,
+    runtimeDist,
+    hostDir,
+    transport: "plain",
+    file: process.execPath,
+    args: ["-e", "setTimeout(() => {}, 30_000);"],
+    cwd,
+    env: {},
+    secretEnv: [],
+    owner: `stubborn-${runId}`,
+  });
+  writeFileSync(specPath, specRaw, { mode: 0o600 });
+  const specDigest = createHash("sha256").update(specRaw).digest("hex");
+  writeRunHostRecord(stateDir, {
+    v: RUN_HOST_PROTOCOL_VERSION,
+    runId,
+    hostDir,
+    specPath,
+    specDigest,
+    runtimeDist,
+    pid,
+    started,
+    role: "builder",
+    provider: "claude",
+    model: null,
+    taskRef: 1,
+    taskId: "T-1",
+    leaseId,
+    branch: "toolroll/T-1",
+    worktree: cwd,
+    phase: "build",
+    lastSeq: 0,
+    createdAt: "2026-09-29T19:59:00.000Z",
+  });
+  return { pid, started, hostDir, specPath, specDigest };
+}
+
+test("Round-3 Blocker 3: switch/rollback to non-adopting runtime aborts and preserves claim & pointer when live or storage-error host outlives stop deadline", async () => {
+  const probe = sandboxAwareProbe();
+
+  const seedOpenRun = (f: ReturnType<typeof fixture>, wt: string): number => {
+    const d = f.db();
+    try {
+      d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+      const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-rb-live',?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(ref1);
+      return Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-rb-live','worker','builder','claude','toolroll/T-1',?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref1, wt).lastInsertRowid);
+    } finally { d.close(); }
+  };
+
+  // 1. Pre-switch target without adoption (`newAdopt: false`): stubborn live host outlives stop deadline -> refused, claim & pointer preserved.
+  {
+    const f = fixture({ oldAdopt: true, newAdopt: false });
+    try {
+      const wt = join(f.root, "wt-b3-pre"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => { clock += 2_000; },
+      }, "now");
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("refused");
+      const inspected = inspectRunHost(f.stateDir, runId, probe, f.databaseFile);
+      expect(inspected.status).toBe("alive");
+      if (inspected.status === "alive") expect(inspected.record.pid).toBe(stubborn.pid);
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+        expect(d.prepare("SELECT state FROM task WHERE id='T-1'").get()!["state"]).toBe("running");
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+
+  // 2. Auto-rollback (`restore()` with `oldAdopt: false`): live host outlives stop deadline -> needs-attention, claim & pointer preserved.
+  {
+    const f = fixture({ oldAdopt: false, newAdopt: true });
+    try {
+      const wt = join(f.root, "wt-b3-restore-alive"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => { clock += 2_000; },
+        healthy: async j => j.phase === "rolling-back",
+      }, "now");
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("needs-attention");
+      const inspected = inspectRunHost(f.stateDir, runId, probe, f.databaseFile);
+      expect(inspected.status).toBe("alive");
+      if (inspected.status === "alive") expect(inspected.record.pid).toBe(stubborn.pid);
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+
+  // 3. Auto-rollback (`restore()` with `oldAdopt: false`): host turns `storage-error` during stop wait -> needs-attention, claim & pointer preserved.
+  {
+    const f = fixture({ oldAdopt: false, newAdopt: true });
+    try {
+      const wt = join(f.root, "wt-b3-restore-err"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      let corrupted = false;
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => {
+          clock += 2_000;
+          if (!corrupted && existsSync(join(stubborn.hostDir, "stop.json"))) {
+            corrupted = true;
+            writeFileSync(stubborn.specPath, "{corrupt", { mode: 0o600 });
+          }
+        },
+        healthy: async j => j.phase === "rolling-back",
+      }, "now");
+      expect(corrupted).toBe(true);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("needs-attention");
+      expect(inspectRunHost(f.stateDir, runId, probe, f.databaseFile).status).toBe("storage-error");
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+
+  // 4. Auto-rollback (`restore()` with `oldAdopt: false`): host crashes without exit.json during stop wait -> needs-attention, claim & pointer preserved.
+  {
+    const f = fixture({ oldAdopt: false, newAdopt: true });
+    try {
+      const wt = join(f.root, "wt-b3-restore-crash"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      let killed = false;
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => {
+          clock += 2_000;
+          if (!killed && existsSync(join(stubborn.hostDir, "stop.json"))) {
+            killed = true;
+            try { process.kill(-stubborn.pid, "SIGKILL"); } catch { /* ignore */ }
+            await waitForHostExit({ pid: stubborn.pid, started: stubborn.started }, probe, 5_000);
+          }
+        },
+        healthy: async j => j.phase === "rolling-back",
+      }, "now");
+      expect(killed).toBe(true);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("needs-attention");
+      expect(inspectRunHost(f.stateDir, runId, probe, f.databaseFile).status).toBe("crashed");
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+}, 30_000);
+
+test("Round-4 Blocker 3: disappearing pointer during switch/rollback wait blocks hand-back until original host PID death is proven", async () => {
+  const probe = sandboxAwareProbe();
+
+  const seedOpenRun = (f: ReturnType<typeof fixture>, wt: string): number => {
+    const d = f.db();
+    try {
+      d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+      const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-rb-live',?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(ref1);
+      return Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-rb-live','worker','builder','claude','toolroll/T-1',?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref1, wt).lastInsertRowid);
+    } finally { d.close(); }
+  };
+
+  // 1. Auto-rollback (`restore()` with `oldAdopt: false`): pointer vanishes while live host PID survives -> must stay blocked (zero hand-back).
+  {
+    const f = fixture({ oldAdopt: false, newAdopt: true });
+    try {
+      const wt = join(f.root, "wt-r4-b3-restore"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      let unlinked = false;
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => {
+          clock += 2_000;
+          if (!unlinked && existsSync(join(stubborn.hostDir, "stop.json"))) {
+            unlinked = true;
+            rmSync(runHostPointerPath(f.stateDir, runId), { force: true });
+          }
+        },
+        healthy: async j => j.phase === "rolling-back",
+      }, "now");
+      expect(unlinked).toBe(true);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("needs-attention");
+      expect(inspectRunHost(f.stateDir, runId, probe, f.databaseFile).status).toBe("no-host");
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+        expect(d.prepare("SELECT state FROM task WHERE id='T-1'").get()!["state"]).toBe("running");
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+
+  // 2. Pre-switch (`newAdopt: false`): pointer vanishes while live host PID survives -> refused, claim preserved.
+  {
+    const f = fixture({ oldAdopt: true, newAdopt: false });
+    try {
+      const wt = join(f.root, "wt-r4-b3-pre"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      let unlinked = false;
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => {
+          clock += 2_000;
+          if (!unlinked && existsSync(join(stubborn.hostDir, "stop.json"))) {
+            unlinked = true;
+            rmSync(runHostPointerPath(f.stateDir, runId), { force: true });
+          }
+        },
+      }, "now");
+      expect(unlinked).toBe(true);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("refused");
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+        expect(d.prepare("SELECT state FROM task WHERE id='T-1'").get()!["state"]).toBe("running");
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+
+  // 3. Pre-switch (`newAdopt: false`): pointer vanishes while live host survives on tick 1, wait stays blocked,
+  //    then host PID dies on tick 2 -> switch proceeds and hands back only after death is proven.
+  {
+    const f = fixture({ oldAdopt: true, newAdopt: false });
+    try {
+      const wt = join(f.root, "wt-r4-b3-proven-dead"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      let ticksAfterStop = 0;
+      let killedAfterUnlink = false;
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => {
+          clock += 2_000;
+          if (existsSync(join(stubborn.hostDir, "stop.json"))) {
+            ticksAfterStop += 1;
+            if (ticksAfterStop === 1) {
+              rmSync(runHostPointerPath(f.stateDir, runId), { force: true });
+            } else if (ticksAfterStop === 2 && !killedAfterUnlink) {
+              killedAfterUnlink = true;
+              try { process.kill(-stubborn.pid, "SIGKILL"); } catch { /* ignore */ }
+              await waitForHostExit({ pid: stubborn.pid, started: stubborn.started }, probe, 5_000);
+            }
+          }
+        },
+      }, "now");
+      expect(ticksAfterStop).toBeGreaterThanOrEqual(2);
+      expect(killedAfterUnlink).toBe(true);
+      expect(outcome.ok).toBe(true);
+      expect(outcome.phase).toBe("complete");
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome, reason FROM run WHERE id=?").get(runId)).toEqual({ outcome: "failed", reason: "interrupted" });
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).not.toBeNull();
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+}, 30_000);
+
+test("Round-5 Blocker 2: vanishing pointer during rollback persists host identity in update journal and stays blocked across update --resume until death is proven", async () => {
+  const probe = sandboxAwareProbe();
+
+  const seedOpenRun = (f: ReturnType<typeof fixture>, wt: string): number => {
+    const d = f.db();
+    try {
+      d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+      const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-rb-live',?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(ref1);
+      return Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-rb-live','worker','builder','claude','toolroll/T-1',?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref1, wt).lastInsertRowid);
+    } finally { d.close(); }
+  };
+
+  const f = fixture({ oldAdopt: false, newAdopt: true });
+  try {
+    const wt = join(f.root, "wt-r5-b2-resume"); mkdirSync(wt, { recursive: true });
+    const runId = seedOpenRun(f, wt);
+    const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+    let clock = Date.parse("2026-09-29T20:00:00Z");
+    let unlinked = false;
+    const overrides = {
+      hostProbe: probe,
+      now: () => new Date(clock),
+      sleep: async () => {
+        clock += 2_000;
+        if (!unlinked && existsSync(join(stubborn.hostDir, "stop.json"))) {
+          unlinked = true;
+          rmSync(runHostPointerPath(f.stateDir, runId), { force: true });
+        }
+      },
+      healthy: async (j: { phase: string }) => j.phase === "rolling-back",
+    };
+
+    // Attempt 1: pointer vanishes while live host survives -> blocked in needs-attention, host identity persisted in journal.
+    const first = await f.start(overrides, "now");
+    expect(unlinked).toBe(true);
+    expect(first.ok).toBe(false);
+    expect(first.phase).toBe("needs-attention");
+    expect(inspectRunHost(f.stateDir, runId, probe, f.databaseFile).status).toBe("no-host");
+    expect(readRuntimeUpdate(f.stateDir)?.switchRunHosts).toContainEqual({ runId, pid: stubborn.pid, started: stubborn.started });
+
+    // Attempt 2 (`update --resume`): pointer is STILL missing and stubborn host PID is STILL alive -> MUST STAY BLOCKED!
+    const resumedWhileAlive = await resumeRuntimeUpdate(f.stateDir, { ...f.system, ...overrides });
+    expect(resumedWhileAlive.ok).toBe(false);
+    expect(resumedWhileAlive.phase).toBe("needs-attention");
+    expect(resumedWhileAlive.message).toMatch(new RegExp(`pid ${stubborn.pid}`));
+    expect(readRuntimeUpdate(f.stateDir)?.switchRunHosts).toContainEqual({ runId, pid: stubborn.pid, started: stubborn.started });
+    expect(readlinkSync(f.links[0]!)).toContain("0.7.0");
+    {
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+        expect(d.prepare("SELECT state FROM task WHERE id='T-1'").get()!["state"]).toBe("running");
+      } finally { d.close(); }
+    }
+
+    // Attempt 3: kill the original host PID, confirm exit, then `update --resume` succeeds even with pointer still absent.
+    try { process.kill(-stubborn.pid, "SIGKILL"); } catch { /* ignore */ }
+    expect(await waitForHostExit({ pid: stubborn.pid, started: stubborn.started }, probe, 5_000)).toBe(true);
+    const resumedAfterDeath = await resumeRuntimeUpdate(f.stateDir, { ...f.system, ...overrides });
+    expect(resumedAfterDeath.phase).toBe("restored");
+    expect(readRuntimeUpdate(f.stateDir)?.switchRunHosts).toBeUndefined();
+    expect(readlinkSync(f.links[0]!)).toBe(join(f.oldDist, "bin.js"));
+  } finally {
+    await hosts.cleanup();
+    f.close();
+  }
+}, 30_000);
+
+test("Round-5 Additional Rollback Blocker: dead unsupported-version pointer replacement never accepts replacement death for original live host", async () => {
+  const probe = sandboxAwareProbe();
+  const f = fixture({ oldAdopt: false, newAdopt: true });
+  try {
+    const wt = join(f.root, "wt-r5-b2-swap"); mkdirSync(wt, { recursive: true });
+    let runId: number;
+    {
+      const d = f.db();
+      try {
+        d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+        d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+        const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+        d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-rb-live',?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(ref1);
+        runId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-rb-live','worker','builder','claude','toolroll/T-1',?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref1, wt).lastInsertRowid);
+      } finally { d.close(); }
+    }
+    const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+
+    // Spawn and kill a separate dummy process so we have a real already-dead (pid, started) identity.
+    const dummy = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000);"], { detached: true, stdio: "ignore" });
+    expect(dummy.pid).toBeDefined();
+    const deadPid = dummy.pid!;
+    const deadStarted = probe.start(deadPid)!;
+    expect(deadStarted).not.toBeNull();
+    try { process.kill(-deadPid, "SIGKILL"); } catch { /* ignore */ }
+    expect(await waitForHostExit({ pid: deadPid, started: deadStarted }, probe, 5_000)).toBe(true);
+
+    let clock = Date.parse("2026-09-29T20:00:00Z");
+    let swapped = false;
+    const overrides = {
+      hostProbe: probe,
+      now: () => new Date(clock),
+      sleep: async () => {
+        clock += 2_000;
+        if (!swapped && existsSync(join(stubborn.hostDir, "stop.json"))) {
+          swapped = true;
+          const replacementDir = createRunHostDir(f.stateDir, runId);
+          const replacementSpecPath = join(replacementDir, "spec.json");
+          const replacementSpecRaw = JSON.stringify({ v: RUN_HOST_PROTOCOL_VERSION + 99 });
+          writeFileSync(replacementSpecPath, replacementSpecRaw, { mode: 0o600 });
+          const replacementSpecDigest = createHash("sha256").update(replacementSpecRaw).digest("hex");
+          writeRunHostRecord(f.stateDir, {
+            v: RUN_HOST_PROTOCOL_VERSION,
+            runId,
+            hostDir: replacementDir,
+            specPath: replacementSpecPath,
+            specDigest: replacementSpecDigest,
+            runtimeDist: f.oldDist,
+            pid: deadPid,
+            started: deadStarted,
+            role: "builder",
+            provider: "claude",
+            model: null,
+            taskRef: 1,
+            taskId: "T-1",
+            leaseId: "lease-rb-live",
+            branch: "toolroll/T-1",
+            worktree: wt,
+            phase: "build",
+            lastSeq: 0,
+            createdAt: "2026-09-29T19:59:00.000Z",
+          });
+        }
+      },
+      healthy: async (j: { phase: string }) => j.phase === "rolling-back",
+    };
+
+    const first = await f.start(overrides, "now");
+    expect(swapped).toBe(true);
+    const inspectedNow = inspectRunHost(f.stateDir, runId, probe, f.databaseFile);
+    expect(inspectedNow.status).toBe("unsupported-version");
+    if (inspectedNow.status === "unsupported-version") {
+      expect(inspectedNow.hostGone).toBe(true);
+      expect(inspectedNow.record.pid).toBe(deadPid);
+    }
+
+    // Original live host MUST still block rollback (zero hand-back, runtime not switched).
+    expect(first.ok).toBe(false);
+    expect(first.phase).toBe("needs-attention");
+    expect(readlinkSync(f.links[0]!)).toContain("0.7.0");
+    {
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+        expect(d.prepare("SELECT state FROM task WHERE id='T-1'").get()!["state"]).toBe("running");
+      } finally { d.close(); }
+    }
+
+    // `update --resume` while original host is STILL alive MUST also stay blocked!
+    const resumedWhileAlive = await resumeRuntimeUpdate(f.stateDir, { ...f.system, ...overrides });
+    expect(resumedWhileAlive.ok).toBe(false);
+    expect(resumedWhileAlive.phase).toBe("needs-attention");
+    expect(readlinkSync(f.links[0]!)).toContain("0.7.0");
+
+    // Only once original host PID death is proven may `update --resume` complete rollback.
+    try { process.kill(-stubborn.pid, "SIGKILL"); } catch { /* ignore */ }
+    expect(await waitForHostExit({ pid: stubborn.pid, started: stubborn.started }, probe, 5_000)).toBe(true);
+    const resumedAfterDeath = await resumeRuntimeUpdate(f.stateDir, { ...f.system, ...overrides });
+    expect(resumedAfterDeath.phase).toBe("restored");
+    expect(readlinkSync(f.links[0]!)).toBe(join(f.oldDist, "bin.js"));
+  } finally {
+    await hosts.cleanup();
+    f.close();
+  }
+}, 30_000);
+
+test("Blockers 6B & 16B + Simplification: engine-only rollback stops engine hosts while preserving legacy hosts, refuses exited host with live PID, and journals final-inspection replacement host", async () => {
+  const probe = sandboxAwareProbe();
+  // 1) Rollback to a 0.9.155-like target (`oldAdopt: true`, no `custodyReceipts`) stops engine-owned hosts while leaving legacy hosts untouched.
+  const f = fixture({ oldAdopt: true, newAdopt: true });
+  try {
+    const wtEng = join(f.root, "wt-eng"); mkdirSync(wtEng, { recursive: true });
+    const wtLeg = join(f.root, "wt-leg"); mkdirSync(wtLeg, { recursive: true });
+    let engRunId: number;
+    let legRunId: number;
+    {
+      const d = f.db();
+      try {
+        d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+        d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES('T-2','Legacy run','running','2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run();
+        d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+        d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-2')");
+        const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+        const ref2 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-2'").get()!["id"]);
+        d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-eng',?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(ref1);
+        d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-leg',?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(ref2);
+        engRunId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-eng','worker','builder','claude','toolroll/T-1',?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref1, wtEng).lastInsertRowid);
+        legRunId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-leg','worker','builder','claude','toolroll/T-2',?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref2, wtLeg).lastInsertRowid);
+      } finally { d.close(); }
+    }
+    const engHost = launchStubbornLiveHost(f.stateDir, engRunId, f.oldDist, wtEng, probe, "lease-eng");
+    const legHost = launchStubbornLiveHost(f.stateDir, legRunId, f.oldDist, wtLeg, probe, "lease-leg");
+    // Mark engRunId as engine-owned via run_launch:<id> (legRunId stays legacy/unbound).
+    {
+      const d = f.db();
+      try {
+        d.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)").run(
+          `run_launch:${engRunId}`,
+          JSON.stringify({ phase: "host-launch-started", hostDirName: basename(engHost.hostDir), specDigest: engHost.specDigest, pid: engHost.pid, started: engHost.started }),
+          "2026-09-29T19:59:00Z",
+        );
+      } finally { d.close(); }
+    }
+    // Blocker 16B: even if exit.json is already written while engHost's PID is STILL ALIVE, rollback MUST NOT accept or unlink it!
+    writeFileSync(join(engHost.hostDir, "exit.json"), JSON.stringify({
+      v: 1, runId: engRunId, hostPid: engHost.pid, hostStarted: engHost.started, specDigest: engHost.specDigest,
+      code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false,
+      stdout: "", stderr: "", sessionId: null, lastSeq: 1, egressCounts: null, finishedAt: "2026-09-29T20:00:00Z", error: null,
+    }) + "\n", { mode: 0o600 });
+
+    let clock = Date.parse("2026-09-29T20:00:00Z");
+    const origInstall = f.system.install;
+    const overrides = {
+      hostProbe: probe,
+      now: () => new Date(clock),
+      sleep: async () => { clock += 5_000; },
+      install: async (...args: Parameters<typeof origInstall>) => {
+        const dist = await origInstall(...args);
+        writeFileSync(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true, runHostProtocol: [1] }));
+        return dist;
+      },
+      healthy: async (j: { phase: string }) => j.phase === "rolling-back",
+    };
+    const blocked = await f.start(overrides, "now");
+    expect(blocked.ok).toBe(false);
+    expect(blocked.phase).toBe("needs-attention");
+    // Engine host pointer MUST still exist (not unlinked while PID alive!) and legacy host MUST NOT have received stop.json.
+    expect(existsSync(runHostPointerPath(f.stateDir, engRunId))).toBe(true);
+    expect(existsSync(join(legHost.hostDir, "stop.json"))).toBe(false);
+    expect(readRuntimeUpdate(f.stateDir)?.switchRunHosts).toContainEqual({ runId: engRunId, pid: engHost.pid, started: engHost.started });
+  } finally {
+    await hosts.cleanup();
+    f.close();
+  }
+
+  // 2) Blocker 6B: a replacement host first observed during the final inspection in stopLiveRunHostsForSwitch
+  //    is journaled into j.switchRunHosts BEFORE refusal.
+  const f2 = fixture({ oldAdopt: false, newAdopt: true });
+  try {
+    const wt = join(f2.root, "wt-b6b"); mkdirSync(wt, { recursive: true });
+    let runId: number;
+    {
+      const d = f2.db();
+      try {
+        d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+        d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+        const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+        d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-rb-live',?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(ref1);
+        runId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-rb-live','worker','builder','claude','toolroll/T-1',?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref1, wt).lastInsertRowid);
+      } finally { d.close(); }
+    }
+    const orig = launchStubbornLiveHost(f2.stateDir, runId, f2.oldDist, wt, probe, "lease-rb-live");
+    let replacement: ReturnType<typeof launchStubbornLiveHost> | null = null;
+    let swapped = false;
+    let clock = Date.parse("2026-09-29T20:00:00Z");
+    const outcome = await f2.start({
+      hostProbe: probe,
+      now: () => new Date(clock),
+      sleep: async () => {
+        clock += 5_000;
+        if (!swapped && existsSync(join(orig.hostDir, "stop.json"))) {
+          swapped = true;
+          // Kill orig, wait until gone, then immediately swap a brand-new live replacement right before final inspection.
+          const realOrig = realProcessProbe.start(orig.pid);
+          if (realOrig !== null && realOrig === orig.started) {
+            try { process.kill(-orig.pid, "SIGKILL"); } catch { /* ignore */ }
+          }
+          await waitForHostExit({ pid: orig.pid, started: orig.started }, probe, 5_000);
+          // Advance clock past the wait deadline so the loop exits immediately into final inspection with replacement on disk!
+          clock += 30_000;
+          replacement = launchStubbornLiveHost(f2.stateDir, runId, f2.oldDist, wt, probe, "lease-rb-live");
+        }
+      },
+      healthy: async (j: { phase: string }) => j.phase === "rolling-back",
+    }, "now");
+    expect(swapped).toBe(true);
+    expect(replacement).not.toBeNull();
+    expect(outcome.ok, outcome.message).toBe(false);
+    expect(outcome.phase, outcome.message).toBe("needs-attention");
+    expect(readRuntimeUpdate(f2.stateDir)?.switchRunHosts, outcome.message).toContainEqual({
+      runId,
+      pid: replacement!.pid,
+      started: replacement!.started,
+    });
+  } finally {
+    await hosts.cleanup();
+    f2.close();
+  }
+}, 30_000);

@@ -819,7 +819,7 @@ function runnerMayBeAlive(pid: number, started: string | null): boolean {
   if (provider === null) return true;
   const now = processIdentity(pid, provider);
   if (now === null) return true;
-  if (provider === "proc") return now === started;
+  if (provider === "proc" || provider === "darwin") return now === started;
   // ps: within two seconds is the same process (records from before the tag hold ps's raw words, in UTC): a system that
   // derives the start from its boot time can shift it by a second, and a pid can't be reused while its process lives.
   const was = startMs(started), is = startMs(now);

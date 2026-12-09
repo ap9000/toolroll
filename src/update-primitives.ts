@@ -192,17 +192,21 @@ const TERMINAL_PHASES = new Set(["complete", "restored", "refused", "cancelled"]
 
 /** Read the active (non-terminal) update journal in `stateDir`, or null if none exists, is invalid, or is terminal. */
 export function readActiveUpdateJournal(stateDir: string): RuntimeUpdateJournalRecord | null {
+  try { return checkedActiveJournal(stateDir); } catch { return null; }
+}
+
+function checkedActiveJournal(stateDir: string): RuntimeUpdateJournalRecord | null {
   const file = join(stateDir, "toolroll-update.json");
-  if (!existsSync(file)) return null;
-  try {
-    privateFile(file);
-    const read = readRuntimeUpdateJournal(JSON.parse(readFileSync(file, "utf8")));
-    if (!read.ok) return null;
-    if (TERMINAL_PHASES.has(read.value.phase)) return null;
-    return read.value;
-  } catch {
-    return null;
+  try { privateFile(file); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
+  const raw = readFileSync(file, "utf8");
+  // An empty owner-only regular file is the placeholder agent-fence.ts creates before any launch, not an active journal.
+  if (raw.length === 0) return null;
+  const read = readRuntimeUpdateJournal(JSON.parse(raw));
+  if (!read.ok) throw Error("Invalid active update journal");
+  return TERMINAL_PHASES.has(read.value.phase) ? null : read.value;
 }
 
 /**
@@ -212,7 +216,8 @@ export function readActiveUpdateJournal(stateDir: string): RuntimeUpdateJournalR
  * ignored when no update is in progress.
  */
 export function updateActivationGated(stateDir: string): boolean {
-  const active = readActiveUpdateJournal(stateDir);
+  let active;
+  try { active = checkedActiveJournal(stateDir); } catch { return true; }
   return active !== null && (active.activation === true || (active.phase === "rolling-back" && active.restoredDatabase !== true));
 }
 

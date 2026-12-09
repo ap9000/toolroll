@@ -9,6 +9,7 @@ const lane = process.env["TOOLROLL_TEST_LANE"];
 
 export default defineConfig({
   test: {
+    provide: { custodySeed: process.env["TOOLROLL_CUSTODY_SEED"] ?? "" },
     // Review snapshots under output/ are artifacts, never runnable suites. The attack suite (test/attacks) runs with
     // everything else, and on its own through its config there.
     include: lane === undefined || lane === "" || lane === "all" ? ["src/**/*.test.ts", "test/attacks/**/*.test.ts"] : laneFiles(import.meta.dirname, lane),

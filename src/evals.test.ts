@@ -19,6 +19,7 @@ import {
   runEvalCampaign, startEvalAttempt, type AttemptDeps, type EvalCase,
 } from "./evals.js";
 import { runOperate } from "./operate.js";
+import { processIdentity } from "./process-identity.js";
 import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { performSubscriptionLeadRequest } from "./subscription-chat.js";
@@ -328,7 +329,7 @@ describe("a campaign", () => {
 
   test("a runner's pid held by a process that started at another time isn't the runner (PR #263 review)", () => {
     const started = processStartOf(process.pid);
-    expect(started).toMatch(/^(?:proc:[0-9a-f-]{36}:\d+|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z)$/);
+    expect(started).toMatch(/^(?:proc:[0-9a-f-]{36}:\d+|darwin:[0-9a-f-]{36}:\d+:\d{1,6}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z)$/);
     // This test's own process stands in for a later process that reuses the runner's pid: same number, another start.
     const reused = admit({ canonical: true, runner: { host: "this-mac", pid: process.pid, started: "Thu Jan 1 00:00:00 2015" } });
     if (!reused.ok) throw new Error(reused.message);
@@ -338,8 +339,9 @@ describe("a campaign", () => {
     if (!live.ok) throw new Error(live.message);
     expect(recoverEvalCampaigns(store, NOW, { host: "this-mac" })).toEqual([{ id: live.id, recovered: false, why: "its runner is still running" }]);
     // A record from before identities were tagged (ps's raw words, UTC) still matches its live process.
-    if (!started!.startsWith("proc:")) {
-      const legacy = new Date(started!).toUTCString().replace(/^(\w{3}), (\d{2}) (\w{3}) (\d{4}) ([\d:]{8}) GMT$/, (_all, day: string, date: string, month: string, year: string, time: string) => `${day} ${month} ${Number(date)} ${time} ${year}`);
+    const psStarted = processIdentity(process.pid, "ps");
+    if (psStarted !== null) {
+      const legacy = new Date(psStarted).toUTCString().replace(/^(\w{3}), (\d{2}) (\w{3}) (\d{4}) ([\d:]{8}) GMT$/, (_all, day: string, date: string, month: string, year: string, time: string) => `${day} ${month} ${Number(date)} ${time} ${year}`);
       store.handle.prepare("UPDATE eval_campaign SET runner_started = ? WHERE id = ?").run(legacy, live.id);
       expect(recoverEvalCampaigns(store, NOW, { host: "this-mac" })).toEqual([{ id: live.id, recovered: false, why: "its runner is still running" }]);
     }
