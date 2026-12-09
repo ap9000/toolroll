@@ -1038,9 +1038,11 @@ export class WorktreePool {
    * made after that). Only the working copy goes: its branch, and so every commit,
    * stays, and a later lease of the same branch makes a new one. At most `max` go per pass. Every git command goes
    * through `git` when given: landed cleanup passes its hardened teardown git (teardown-git.ts). `proof` is asked last,
-   * inside the reservation, for what `inspect` doesn't cover (idle cleanup: `proveRecreatable`).
+   * inside the reservation, for what `inspect` doesn't cover (idle cleanup: `proveRecreatable`). `finalCheck`, when
+   * provided, runs synchronously AFTER all awaited proofs and Git inspections, immediately before protocol-file cleanup
+   * and `git worktree remove`, under the SAME reservation; returning `false` aborts removal cleanly.
    */
-  async prune(rows: readonly WorktreeRow[], wanted: (row: WorktreeRow, fresh: boolean) => boolean | Promise<boolean>, max = Infinity, git: Git = this.teardown, proof?: (row: WorktreeRow) => Promise<"clean" | KeptWhy>): Promise<{ removed: WorktreeRow[]; kept: { path: string; why: KeptWhy }[] }> {
+  async prune(rows: readonly WorktreeRow[], wanted: (row: WorktreeRow, fresh: boolean) => boolean | Promise<boolean>, max = Infinity, git: Git = this.teardown, proof?: (row: WorktreeRow) => Promise<"clean" | KeptWhy>, finalCheck?: (row: WorktreeRow) => boolean): Promise<{ removed: WorktreeRow[]; kept: { path: string; why: KeptWhy }[] }> {
     const removed: WorktreeRow[] = [];
     const kept: { path: string; why: KeptWhy }[] = [];
     const idle = (row: WorktreeRow | null, releasedAt: string) =>
@@ -1069,7 +1071,15 @@ export class WorktreePool {
         if (!(typeof allowed === "boolean" ? allowed : await allowed)) continue;
         const proven = proof === undefined ? "clean" : await proof(now as WorktreeRow);
         if (proven !== "clean") { kept.push({ path: row.path, why: proven }); continue; }
-        const gone = await this.removeCleanCopy(row, git);
+        const releasedAt = row.releasedAt;
+        const stillAllowed = (): boolean => {
+          const latest = this.store.getWorktree(row.path);
+          if (!idle(latest, releasedAt)) return false;
+          return finalCheck === undefined ? true : finalCheck(latest as WorktreeRow);
+        };
+        if (!stillAllowed()) continue;
+        const gone = await this.removeCleanCopy(row, git, stillAllowed);
+        if (gone === "aborted") continue;
         if (gone !== "removed") { kept.push({ path: row.path, why: gone }); continue; }
         removed.push(row);
       } finally { await release(); busy.delete(row.path); }
@@ -1158,11 +1168,13 @@ export class WorktreePool {
    * removed without --force, so git itself refuses an edit made since. Only Toolroll's own files go first, because
    * git's check would count them.
    */
-  private async removeCleanCopy(row: WorktreeRow, git: Git): Promise<"removed" | KeptWhy> {
+  private async removeCleanCopy(row: WorktreeRow, git: Git, beforeRemove?: () => boolean): Promise<"removed" | "aborted" | KeptWhy> {
     const found = await this.inspect(row.path, git);
     if (found !== "clean") return found;
     const status = await git(row.path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
     if (status.code !== 0) return "unreadable";
+    // Final synchronous guard after all awaited proofs and Git inspections, immediately before touching any files or removing.
+    if (beforeRemove !== undefined && !beforeRemove()) return "aborted";
     for (const line of status.stdout.split("\n")) {
       const name = line.startsWith("?? ") ? line.slice(3).trim() : "";
       if (name === MARKER || (name !== "" && looksLikeProtocolFile(name))) rmSync(join(row.path, name), { recursive: true, force: true });

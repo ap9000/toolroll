@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { deterministicJson } from "./canonical-json.js";
 import type { LeadToolSchema } from "./converse.js";
 import type { LeadReplyPath } from "./lead-route.js";
-import type { Store } from "./store.js";
+import { briefly, isDatabaseBusy, type Store } from "./store.js";
 
 export type LeadCacheTtl = "5m" | "1h";
 
@@ -147,6 +147,31 @@ export function recordLeadStep(store: Store, input: LeadStepInput): number {
     ms,
   );
   return Number(info.lastInsertRowid);
+}
+
+/**
+ * Best-effort, non-blocking insert into `lead_step` after step/reply settlement.
+ * Uses `busy_timeout = 0` so a locked SQLite database fails immediately with zero busy wait,
+ * and swallows+logs any failure so cache telemetry can never lose or delay a response.
+ */
+export function recordLeadStepBestEffort(
+  store: Store,
+  input: LeadStepInput,
+  logError: (message: string) => void = message => console.warn(message),
+): { ok: true; id: number } | { ok: false; busy: boolean } {
+  try {
+    const id = briefly(store, () => recordLeadStep(store, input), 0);
+    return { ok: true, id };
+  } catch (error) {
+    const busy = isDatabaseBusy(error);
+    const detail = error instanceof Error ? error.message : String(error);
+    try {
+      logError(`lead-cache: skipped lead_step telemetry (reply ${input.replyId}, step ${input.step}): ${detail}`);
+    } catch {
+      /* logging never throws */
+    }
+    return { ok: false, busy };
+  }
 }
 
 /** Read recorded `lead_step` rows (optionally filtered to one reply id), ordered chronologically. */

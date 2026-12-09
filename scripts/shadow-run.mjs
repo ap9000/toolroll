@@ -727,7 +727,8 @@ async function dispatchProof(options) {
   mkdirSync(gitDir, { mode: 0o700 });
   const realGit = spawnSync("/usr/bin/xcrun", ["-f", "git"], { encoding: "utf8" });
   if (realGit.status === 0 && existsSync(realGit.stdout.trim())) symlinkSync(realGit.stdout.trim(), join(gitDir, "git"));
-  // A stand-in `claude`: Claude's stream-json shape; it writes one file and the brief's done handoff, then ends.
+  // A stand-in `claude`: Claude's stream-json shape; for builds it writes one file and the brief's done handoff,
+  // and for automatic build reviews it replies with valid empty-findings JSON without writing into the review scratch dir.
   const stub = join(binDir, "stand-in-agent.mjs");
   writeFileSync(stub, `import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
@@ -737,16 +738,19 @@ let finished = false;
 const finish = text => {
   if (finished) return;
   finished = true;
-  writeFileSync("proof.txt", "built " + new Date().toISOString() + "\\n");
   const done = DONE.exec(text);
-  if (done !== null) writeFileSync(done[0], JSON.stringify({ version: 1, status: "completed", conclusion: "Wrote proof.txt." }));
-  say({ type: "assistant", message: { id: "msg-1", role: "assistant", content: [{ type: "text", text: "Wrote proof.txt." }] }, parent_tool_use_id: null, session_id: "proof-session" });
-  say({ type: "result", subtype: "success", is_error: false, session_id: "proof-session", result: "Wrote proof.txt.", num_turns: 1, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
+  const reply = done !== null ? "Wrote proof.txt." : JSON.stringify({ version: 1, findings: [] });
+  if (done !== null) {
+    writeFileSync("proof.txt", "built " + new Date().toISOString() + "\\n");
+    writeFileSync(done[0], JSON.stringify({ version: 1, status: "completed", conclusion: "Wrote proof.txt." }));
+  }
+  say({ type: "assistant", message: { id: "msg-1", role: "assistant", content: [{ type: "text", text: reply }] }, parent_tool_use_id: null, session_id: "proof-session" });
+  say({ type: "result", subtype: "success", is_error: false, session_id: "proof-session", result: reply, num_turns: 1, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
   setTimeout(() => process.exit(0), 300);
 };
 say({ type: "system", subtype: "init", session_id: "proof-session", model: "sonnet" });
 const argv = process.argv.slice(2).join(" ");
-if (DONE.test(argv)) finish(argv);
+if (!process.argv.includes("--input-format") || DONE.test(argv)) finish(argv);
 createInterface({ input: process.stdin }).on("line", line => finish(line)).on("close", () => finish(argv));
 `, { mode: 0o644 });
   writeFileSync(join(binDir, "claude"), `#!/bin/sh

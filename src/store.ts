@@ -12312,10 +12312,10 @@ export class Store {
     args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number; dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
       /** The personal queue claim this turn runs (lead-queue.ts): the only admission the backlog lets through. */
       queueClaim?: { message: number; runner: string; generation: number };
-      /** A finished quick reply in the same session/thread handing off this operator message to the main model as a new reply. */
-      escalatedFromTurn?: number },
+      /** A running quick reply in the same session/thread atomically handing off this operator message to main as a new reply. */
+      escalatedFrom?: { turn: number; generation: number; settledMicrousd: number; tokensIn: number; tokensOut: number } },
     now: Date,
-  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" } {
+  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" | "superseded" } {
     return this.transact(() => {
       // The binding (slice-1 review, finding 2): the session and the thread
       // are THIS approver's, under THIS credential, under one ceiling, and
@@ -12336,14 +12336,26 @@ export class Store {
       }
       const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
       if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
+      let handoffTurnId: number | null = null;
+      let handoffReservedInWindow = 0;
+      let handoffInWindow = false;
+      if (args.escalatedFrom !== undefined) {
+        const quickRow = this.getOne(
+          "SELECT id, reserved_microusd AS reserved, credential_key AS cred, created_at AS created FROM mate_turn WHERE id = ? AND generation = ? AND approver = ? AND session = ? AND thread = ? AND state = 'running' AND route = 'fast'",
+          args.escalatedFrom.turn, args.escalatedFrom.generation, args.approver, args.session, args.thread,
+        );
+        if (quickRow === undefined) return { ok: false as const, reason: "superseded" as const };
+        handoffTurnId = Number(quickRow["id"]);
+        const since7 = new Date(now.getTime() - 7 * 24 * 3_600_000).toISOString();
+        handoffInWindow = String(quickRow["cred"]) === args.credentialKey && String(quickRow["created"]) >= since7;
+        handoffReservedInWindow = handoffInWindow ? Number(quickRow["reserved"]) : 0;
+      }
+      const validHandoff = handoffTurnId !== null;
       const live = teamBinding
-        ? this.getOne("SELECT 1 FROM mate_turn WHERE thread=? AND state IN ('queued','running') LIMIT 1", args.thread)
-        : this.getOne("SELECT 1 FROM mate_turn WHERE approver=? AND state IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread) LIMIT 1", args.approver);
+        ? this.getOne("SELECT 1 FROM mate_turn WHERE thread=? AND state IN ('queued','running') AND (? IS NULL OR id != ?) LIMIT 1", args.thread, handoffTurnId, handoffTurnId)
+        : this.getOne("SELECT 1 FROM mate_turn WHERE approver=? AND state IN ('queued','running') AND (? IS NULL OR id != ?) AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread) LIMIT 1", args.approver, handoffTurnId, handoffTurnId);
       const liveChat = this.getOne("SELECT 1 FROM chat_turn WHERE approver=? AND state IN ('queued','running') AND mate_turn IS NULL LIMIT 1", args.approver);
       if (live !== undefined || liveChat !== undefined) return { ok: false as const, reason: "concurrent" as const };
-      const validHandoff = args.escalatedFromTurn !== undefined
-        && this.exists("SELECT 1 FROM mate_turn WHERE id = ? AND approver = ? AND session = ? AND thread = ? AND state = 'answered' AND route = 'fast'",
-          args.escalatedFromTurn, args.approver, args.session, args.thread);
       // v128: while something of this person's waits in the personal queue (or is claimed but not yet bound), the only
       // personal turn admitted is the one carrying the exact claim of the backlog's oldest message — a follow pass, a
       // channel turn or another send waits behind it. Team turns are counted per thread and are not held.
@@ -12357,8 +12369,25 @@ export class Store {
       }
       if (!validHandoff && chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
-      if (session.spentMicrousd + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
-      if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      const handoffSettled = args.escalatedFrom?.settledMicrousd ?? 0;
+      if (session.spentMicrousd + handoffSettled + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
+      const effectiveWeekly = this.chatWeeklySpendMicrousd(args.credentialKey, now) - handoffReservedInWindow + (handoffInWindow ? handoffSettled : 0);
+      if (effectiveWeekly + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      // Atomic handoff: finalize the quick reply as answered ONLY inside the same transaction that admits main.
+      if (args.escalatedFrom !== undefined) {
+        const finalizedQuick = this.finalizeLeadTurn(
+          args.escalatedFrom.turn,
+          args.escalatedFrom.generation,
+          {
+            state: "answered",
+            settledMicrousd: args.escalatedFrom.settledMicrousd,
+            tokensIn: args.escalatedFrom.tokensIn,
+            tokensOut: args.escalatedFrom.tokensOut,
+          },
+          now,
+        );
+        if (!finalizedQuick) return { ok: false as const, reason: "superseded" as const };
+      }
       const inserted = this.runSql(`INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.session, args.thread, args.credentialKey, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
     });

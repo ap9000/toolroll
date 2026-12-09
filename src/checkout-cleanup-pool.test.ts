@@ -436,4 +436,110 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
     expect(slowPlan.scanning).toBe(true);
     expect(existsSync(planItem.path)).toBe(true);
   });
+
+  test("(f) reclaim re-checks family state and OS occupancy under the same reservation AFTER awaited proofs and git inspections, immediately before removal", async () => {
+    setCheckoutIdle(store, "never", "alex", T0);
+    store.setCheckoutCleanup("finished", "alex", T0);
+
+    // Case 1: A sibling task in the same family opens a run DURING awaited `proveRecreatable`.
+    const planA = await makeCheckout("race-plan-a", { branch: "toolroll-plan/race-plan-a", role: "planner", planRecorded: true, state: "cancelled", when: T0 });
+    store.createTask({ id: "race-plan-a-rev", title: "sibling revision" }, T0);
+    const sibRefA = store.refFor("built-in", "race-plan-a-rev").id;
+    store.placeTask(sibRefA, repo);
+    store.handle.prepare("UPDATE task_ref SET revision_of = ? WHERE id = ?").run("race-plan-a", sibRefA);
+    store.setTaskState("race-plan-a-rev", "done", T0);
+
+    const origProve = pool.proveRecreatable.bind(pool);
+    let openedDuringProof = false;
+    pool.proveRecreatable = async (row, heads) => {
+      const result = await origProve(row, heads);
+      if (row.path === planA.path && !openedDuringProof) {
+        openedDuringProof = true;
+        // Simulate a sibling opening a run while proveRecreatable awaited git.
+        store.startRun({ taskRef: sibRefA, leaseId: "l-race-sib-a", runner: "builder-1", role: "builder", branch: "toolroll/race-plan-a-rev", worktree: join(poolRoot, "race-sib-a"), route: ROUTE, now: at(1) });
+      }
+      return result;
+    };
+    try {
+      const resA = await cleanCheckouts(store, pool, () => at(1), { manual: false, actor: "worker", only: new Set([planA.path]), idle: { occupied: () => false } });
+      expect(openedDuringProof).toBe(true);
+      expect(resA.removed).toEqual([]);
+      expect(existsSync(planA.path)).toBe(true);
+    } finally {
+      pool.proveRecreatable = origProve;
+    }
+
+    // Case 2: An external process enters the checkout (OS occupancy flips true) AFTER `proveRecreatable`,
+    // during `removeCleanCopy`'s awaited `git status --porcelain`, immediately before `git worktree remove`.
+    let proveFinished = false;
+    let occupiedNow = false;
+    let flippedDuringRemove = false;
+    const racePool = new WorktreePool(store, {
+      root: poolRoot,
+      runner: async (file, args, opts) => {
+        const res = await exec(file, args, opts);
+        if (proveFinished && !flippedDuringRemove && args.includes("status") && args.includes("--porcelain")) {
+          flippedDuringRemove = true;
+          occupiedNow = true;
+        }
+        return res;
+      },
+    });
+    const planB = await makeCheckout("race-plan-b", { branch: "toolroll-plan/race-plan-b", role: "planner", planRecorded: true, state: "cancelled", when: T0 });
+    const origProveB = racePool.proveRecreatable.bind(racePool);
+    racePool.proveRecreatable = async (row, heads) => {
+      const result = await origProveB(row, heads);
+      if (row.path === planB.path) proveFinished = true;
+      return result;
+    };
+    const resB = await cleanCheckouts(store, racePool, () => at(1), {
+      manual: false,
+      actor: "worker",
+      only: new Set([planB.path]),
+      idle: { occupied: () => occupiedNow },
+    });
+    expect(proveFinished).toBe(true);
+    expect(flippedDuringRemove).toBe(true);
+    expect(resB.removed).toEqual([]);
+    expect(existsSync(planB.path)).toBe(true);
+
+    // Case 3: A sibling becomes queued / takes a live claim AFTER `proveRecreatable`, during `removeCleanCopy`'s `git status`.
+    let proveFinishedC = false;
+    let claimedDuringRemove = false;
+    const planC = await makeCheckout("race-plan-c", { branch: "toolroll-plan/race-plan-c", role: "planner", planRecorded: true, state: "cancelled", when: T0 });
+    store.createTask({ id: "race-plan-c-rev", title: "sibling claim" }, T0);
+    const sibRefC = store.refFor("built-in", "race-plan-c-rev").id;
+    store.placeTask(sibRefC, repo);
+    store.handle.prepare("UPDATE task_ref SET revision_of = ? WHERE id = ?").run("race-plan-c", sibRefC);
+    store.setTaskState("race-plan-c-rev", "done", T0);
+
+    const racePoolC = new WorktreePool(store, {
+      root: poolRoot,
+      runner: async (file, args, opts) => {
+        const res = await exec(file, args, opts);
+        if (proveFinishedC && !claimedDuringRemove && args.includes("status") && args.includes("--porcelain")) {
+          claimedDuringRemove = true;
+          store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
+            .run("lease-race-c", sibRefC, at(1).toISOString(), at(2).toISOString(), at(1).toISOString());
+        }
+        return res;
+      },
+    });
+    const origProveC = racePoolC.proveRecreatable.bind(racePoolC);
+    racePoolC.proveRecreatable = async (row, heads) => {
+      const result = await origProveC(row, heads);
+      if (row.path === planC.path) proveFinishedC = true;
+      return result;
+    };
+    const resC = await cleanCheckouts(store, racePoolC, () => at(1), {
+      manual: false,
+      actor: "worker",
+      only: new Set([planC.path]),
+      idle: { occupied: () => false },
+    });
+    expect(proveFinishedC).toBe(true);
+    expect(claimedDuringRemove).toBe(true);
+    expect(resC.removed).toEqual([]);
+    expect(existsSync(planC.path)).toBe(true);
+  });
 });

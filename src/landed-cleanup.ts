@@ -662,9 +662,12 @@ async function removeCheckout(store: Store, pool: WorktreePool, git: Git, remote
       && current.releasedAt === fresh.releasedAt && allowedBranch(store, item, current.branch)
       && checkoutKeepWhy(pool, current, taskStatuses(store, now()), now()) === null;
   };
+  const finalCheck = (current: WorktreeRow): boolean =>
+    current.repo === item.repo && current.branch === row.branch && current.releasedAt === row.releasedAt
+    && allowedBranch(store, item, current.branch) && checkoutKeepWhy(pool, current, taskStatuses(store, now()), now()) === null;
   const first = checkoutKeepWhy(pool, row, taskStatuses(store, now()), now());
   if (first !== null) return { outcome: "waits", why: whyWords({ why: first }) };
-  const pruned = await pool.prune([row], wanted, 1, git);
+  const pruned = await pool.prune([row], wanted, 1, git, undefined, finalCheck);
   if (pruned.removed.length === 1) return { outcome: "removed", why: null };
   const kept = pruned.kept[0];
   return { outcome: "waits", why: landingHold ?? (kept === undefined ? "in use" : whyWords({ why: kept.why })) };

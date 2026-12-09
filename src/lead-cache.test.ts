@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -448,5 +449,165 @@ describe("leadCacheReport — 7-day hit rate, cold-later-steps, honest nulls, an
 
     const badLines: string[] = [];
     expect(await runOperate("lead", ["cache", "--days", "0"], line => badLines.push(line), { databaseFile: dbFile, now: BASE_NOW })).toBe(2);
+  });
+});
+
+describe("lead_step ledger isolation (never touches or delays a reply)", () => {
+  const directConfig: ChatConfig = {
+    provider: "anthropic-api",
+    model: "claude-opus-5",
+    priceInMicrousd: 15,
+    priceOutMicrousd: 75,
+    dailyTurns: 50,
+    weeklyCeilingMicrousd: 200_000_000,
+    updatedAt: BASE_NOW.toISOString(),
+    updatedBy: "alex",
+  };
+  const directKey = "sk-ant-test-key-0123456789abcdef";
+
+  test("records lead_step only AFTER step and reply settlement have committed", async () => {
+    const who = setupPrincipal();
+    const session = openSession(who, credentialKeyOf("anthropic-api", directKey), 200_000_000, BASE_NOW);
+    const thread = store.openLeadThread(who.name, who.ceilingDigest, BASE_NOW).thread;
+
+    // Enforce at the SQLite layer that both chat_turn (step) and mate_turn (reply) are settled before lead_step inserts.
+    store.handle.exec(`
+      CREATE TRIGGER assert_settled_before_lead_step
+      BEFORE INSERT ON lead_step
+      BEGIN
+        SELECT CASE
+          WHEN (SELECT state FROM mate_turn WHERE id = NEW.reply_id) NOT IN ('answered', 'failed')
+          THEN RAISE(ABORT, 'mate_turn not settled before lead_step insert')
+        END;
+        SELECT CASE
+          WHEN EXISTS (SELECT 1 FROM chat_turn WHERE mate_turn = NEW.reply_id AND state NOT IN ('answered', 'failed'))
+          THEN RAISE(ABORT, 'chat_turn not settled before lead_step insert')
+        END;
+      END;
+    `);
+
+    const fetcher = (async () => directAnswer([{ type: "text", text: "All clear." }], {
+      input_tokens: 100,
+      cache_creation_input_tokens: 500,
+      cache_read_input_tokens: 0,
+      output_tokens: 20,
+    })) as unknown as typeof fetch;
+
+    const out = await runLeadTurn({
+      store,
+      who,
+      session,
+      thread,
+      config: directConfig,
+      key: directKey,
+      message: "status?",
+      fetcher,
+      clock: () => BASE_NOW,
+    });
+    expect(out).toMatchObject({ ok: true, reply: "All clear." });
+    if (!out.ok || out.replayed) throw new Error("expected answered turn");
+    // The trigger allowed the insert ONLY because settlement committed first.
+    expect(listLeadSteps(store, out.turn)).toHaveLength(1);
+  });
+
+  test("a failing lead_step write is swallowed and logged without losing the reply or leaving settlement unfinished", async () => {
+    const who = setupPrincipal();
+    const session = openSession(who, credentialKeyOf("anthropic-api", directKey), 200_000_000, BASE_NOW);
+    const thread = store.openLeadThread(who.name, who.ceilingDigest, BASE_NOW).thread;
+
+    store.handle.exec(`
+      CREATE TRIGGER fail_lead_step_insert
+      BEFORE INSERT ON lead_step
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated disk full on lead_step');
+      END;
+    `);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fetcher = (async () => directAnswer([{ type: "text", text: "Saved despite telemetry failure." }], {
+        input_tokens: 100,
+        cache_creation_input_tokens: 200,
+        cache_read_input_tokens: 0,
+        output_tokens: 15,
+      })) as unknown as typeof fetch;
+
+      const out = await runLeadTurn({
+        store,
+        who,
+        session,
+        thread,
+        config: directConfig,
+        key: directKey,
+        message: "status?",
+        fetcher,
+        clock: () => BASE_NOW,
+      });
+      expect(out).toMatchObject({ ok: true, reply: "Saved despite telemetry failure." });
+      if (!out.ok || out.replayed) throw new Error("expected answered turn");
+      expect(store.getLeadTurn(out.turn)?.state).toBe("answered");
+      const stepRow = store.handle.prepare("SELECT state FROM chat_turn WHERE mate_turn = ?").get(out.turn) as { state: string } | undefined;
+      expect(stepRow?.state).toBe("answered");
+      expect(store.listLeadMessages(thread.id, 10).some(m => m.role === "assistant" && m.text === "Saved despite telemetry failure.")).toBe(true);
+      expect(listLeadSteps(store, out.turn)).toHaveLength(0);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a write-locked SQLite database during lead_step flush does not busy-wait or delay the reply", async () => {
+    const dbFile = join(dir, "orders.db");
+    const who = setupPrincipal();
+    const session = openSession(who, credentialKeyOf("anthropic-api", directKey), 200_000_000, BASE_NOW);
+    const thread = store.openLeadThread(who.name, who.ceilingDigest, BASE_NOW).thread;
+
+    const locker = new DatabaseSync(dbFile);
+    let locked = false;
+    const origFinalize = store.finalizeLeadTurn.bind(store);
+    const spy = vi.spyOn(store, "finalizeLeadTurn").mockImplementation((...args) => {
+      const result = origFinalize(...args);
+      if (result && !locked) {
+        // Hold a real SQLite write lock right after reply settlement commits, before best-effort lead_step flush.
+        locker.exec("BEGIN IMMEDIATE");
+        locked = true;
+      }
+      return result;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fetcher = (async () => directAnswer([{ type: "text", text: "Fast reply under lock." }], {
+        input_tokens: 100,
+        cache_creation_input_tokens: 200,
+        cache_read_input_tokens: 0,
+        output_tokens: 15,
+      })) as unknown as typeof fetch;
+
+      const started = Date.now();
+      const out = await runLeadTurn({
+        store,
+        who,
+        session,
+        thread,
+        config: directConfig,
+        key: directKey,
+        message: "status?",
+        fetcher,
+        clock: () => BASE_NOW,
+      });
+      const elapsedMs = Date.now() - started;
+      expect(out).toMatchObject({ ok: true, reply: "Fast reply under lock." });
+      // Must return immediately without hitting the 15s busy_timeout wait.
+      expect(elapsedMs).toBeLessThan(1_000);
+      expect(locked).toBe(true);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      warn.mockRestore();
+      if (locked) {
+        try { locker.exec("ROLLBACK"); } catch { /* already closed */ }
+      }
+      locker.close();
+    }
   });
 });

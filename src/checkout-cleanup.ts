@@ -913,8 +913,13 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
     return go;
   };
   const proof = async (row: WorktreeRow) => (idle.has(row.path) || reclaim.has(row.path)) ? pool.proveRecreatable(row, recordedHeads(store, row)) : "clean" as const;
+  // Final synchronous re-check AFTER all awaited proofs and Git inspections, immediately before removal, under the same reservation.
+  const finalCheck = (latest: WorktreeRow): boolean => {
+    refresh();
+    return mayGo(latest) && !((idle.has(latest.path) || reclaim.has(latest.path)) && occupied?.(latest.path) === true);
+  };
   const max = options.manual || options.uncapped === true ? Infinity : AUTO_MAX;
-  const pruned = await pool.prune(rows, wanted, max, undefined, proof);
+  const pruned = await pool.prune(rows, wanted, max, undefined, proof, finalCheck);
   const removed: CheckoutItem[] = [];
   for (const row of pruned.removed) {
     const taskId = row.taskRef === null ? null : store.externalIdFor(row.taskRef);

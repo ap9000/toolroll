@@ -81,7 +81,7 @@ export type SubscriptionLeadRunner = (
 
 const RESPONSE_CAP_BYTES = 65_536;
 
-function outputSchema(tools: readonly LeadToolSchema[]): Record<string, unknown> {
+export function subscriptionLeadOutputSchema(tools: readonly LeadToolSchema[]): Record<string, unknown> {
   return {
     type: "object",
     properties: {
@@ -373,7 +373,7 @@ export async function performSubscriptionLeadRequest(
     const images = request.images ?? [];
     const hasImages = images.length > 0;
     const streaming = request.provider === "claude-subscription" && (request.onText !== undefined || hasImages);
-    const schema = request.outputSchema ?? outputSchema(request.tools);
+    const schema = request.outputSchema ?? subscriptionLeadOutputSchema(request.tools);
     let command: string;
     let args: string[];
     let cwd: string;

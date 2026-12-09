@@ -81,4 +81,48 @@ describe("lead fixed-context budget (+5% hard CI line)", () => {
     const okCheck = checkLeadFixedContextBudget(smallBump, LEAD_TOOL_SCHEMAS, LEAD_CORE_TOOLS);
     expect(okCheck.ok).toBe(true);
   });
+
+  test("measures the real composed prefixes from composeLeadRequest and subscription composers (including directions and envelopes)", () => {
+    expect(checked.measured.directAnthropicCorePrefixBytes).toBeGreaterThan(checked.measured.fixedPrefixBytes);
+    expect(checked.measured.directAnthropicCorePrefixBytes).toBeLessThanOrEqual(checked.ceilings.directAnthropicCorePrefixBytes);
+    expect(checked.measured.directAnthropicDeferredPrefixBytes).toBeGreaterThan(checked.measured.fullRegistryBytes);
+    expect(checked.measured.directAnthropicDeferredPrefixBytes).toBeLessThanOrEqual(checked.ceilings.directAnthropicDeferredPrefixBytes);
+    expect(checked.measured.openRouterCorePrefixBytes).toBeGreaterThan(checked.measured.fixedPrefixBytes);
+    expect(checked.measured.openRouterCorePrefixBytes).toBeLessThanOrEqual(checked.ceilings.openRouterCorePrefixBytes);
+    expect(checked.measured.subscriptionPrefixBytes).toBeGreaterThan(checked.measured.fixedPrefixBytes);
+    expect(checked.measured.subscriptionPrefixBytes).toBeLessThanOrEqual(checked.ceilings.subscriptionPrefixBytes);
+    expect(checked.measured.subscriptionOutputSchemaBytes).toBeGreaterThan(0);
+    expect(checked.measured.subscriptionOutputSchemaBytes).toBeLessThanOrEqual(checked.ceilings.subscriptionOutputSchemaBytes);
+
+    // Growing standing directions over +5% of the composed prefix MUST fail both direct and subscription composed gates.
+    const bloatedDirections = `STANDING DIRECTIONS:\n${"d".repeat(Math.ceil(LEAD_BUDGET_BASELINES.directAnthropicCorePrefixBytes * 0.06))}`;
+    const withDirections = checkLeadFixedContextBudget(
+      LEAD_CONTRACT,
+      LEAD_TOOL_SCHEMAS,
+      LEAD_CORE_TOOLS,
+      LEAD_BUDGET_MULTIPLIER,
+      { standingDirections: bloatedDirections },
+    );
+    expect(withDirections.ok).toBe(false);
+    expect(withDirections.violations.some(v => v.includes("Direct Anthropic composed core prefix"))).toBe(true);
+    expect(withDirections.violations.some(v => v.includes("OpenRouter composed core prefix"))).toBe(true);
+    expect(withDirections.violations.some(v => v.includes("Subscription composed prefix"))).toBe(true);
+
+    // Growing deferred-only tools over +5% MUST fail directAnthropicDeferredPrefixBytes even when core prefix is unchanged.
+    const extraDeferred = {
+      name: "zz_deferred_probe",
+      description: "Probe deferred tool.",
+      inputSchema: {
+        type: "object",
+        properties: { payload: { type: "string", description: "z".repeat(Math.ceil(LEAD_BUDGET_BASELINES.directAnthropicDeferredPrefixBytes * 0.06)) } },
+      },
+    };
+    const deferredCheck = checkLeadFixedContextBudget(
+      LEAD_CONTRACT,
+      [...LEAD_TOOL_SCHEMAS, extraDeferred],
+      LEAD_CORE_TOOLS,
+    );
+    expect(deferredCheck.ok).toBe(false);
+    expect(deferredCheck.violations.some(v => v.includes("Direct Anthropic composed deferred prefix"))).toBe(true);
+  });
 });
