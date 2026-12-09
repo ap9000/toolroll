@@ -164,9 +164,12 @@ const tableCols = (db: Database, table: string): Set<string> => {
 export function reviewLoopV1ShapeProblem(db: Database): string | null {
   if (!tableCols(db, "review_request").has("pass_kind")) return "the review_request table is missing pass_kind";
   if (!tableCols(db, "run").has("pass_kind")) return "the run table is missing pass_kind";
-  const findingCols = tableCols(db, "finding");
-  for (const name of V211_FINDING_COLUMN_NAMES) {
-    if (!findingCols.has(name)) return `the finding table is missing ${name}`;
+  const hasFinding = tableSql(db, "finding") !== null;
+  if (hasFinding) {
+    const findingCols = tableCols(db, "finding");
+    for (const name of V211_FINDING_COLUMN_NAMES) {
+      if (!findingCols.has(name)) return `the finding table is missing ${name}`;
+    }
   }
   for (const [name, ddl] of V211_REVIEW_INDEXES) {
     const sql = indexSql(db, name);
@@ -177,6 +180,7 @@ export function reviewLoopV1ShapeProblem(db: Database): string | null {
     if (sql === null || canonical(sql) !== canonical(ddl)) return `the ${name} table has an unknown shape`;
   }
   for (const [name, ddl] of ADDED_INDEXES) {
+    if (name === "idx_finding_family_tier" && !hasFinding) continue;
     const sql = indexSql(db, name);
     if (sql === null || canonical(sql) !== canonical(ddl)) return `the ${name} index has an unknown shape`;
   }
