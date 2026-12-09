@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { canonicalJson } from "./canonical-json.js";
+import { hostIdentityKey, reserveHostedLaunch } from "./host-custody.js";
+import type { RunHostEvent } from "./run-host.js";
 import type { ObservedProcess, ProcessObservationFailure } from "./process-tree.js";
 import type { Store } from "./store.js";
 import type { ExecResult, RunOptions } from "./exec.js";
@@ -115,7 +118,7 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   spawnHost: () => T,
   beforeRelease: (spawned: T) => void | Promise<void>,
 ): Promise<HostWitnessLaunch<T>> {
-  const witness = store.reserveRunProcess(runId, clock(), true);
+  const witness = reserveHostedLaunch(store, runId, clock());
   let spawned: T | null = null;
   try {
     spawned = spawnHost();
@@ -141,10 +144,7 @@ export type CustodyLaunchIdentity = {
 
 /** Stable per-launch cursor key for custody replay deduplication in `service_cursor`. */
 function runHostCustodyLaunchKey(launch: CustodyLaunchIdentity): string {
-  const digest = createHash("sha256")
-    .update(`${launch.runId}:${launch.pid}:${launch.started}:${launch.specDigest}`)
-    .digest("hex")
-    .slice(0, 24);
+  const digest = hostIdentityKey(launch);
   return `run-host-custody:${launch.runId}:${digest}`;
 }
 
@@ -160,7 +160,41 @@ export function runHostCustodyCallbacks(
     launchKey !== undefined && typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 1
       ? { launchKey, eventSeq: seq }
       : undefined;
+  const prefixKey = launch === undefined ? null : `host-prefix:${runId}:${hostIdentityKey(launch)}`;
+  const verifyBinding = () => {
+    const row = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(`run_launch:${runId}`);
+    const bound = JSON.parse(String(row?.value ?? null));
+    if (!launch || bound?.phase !== "host-launch-started" || bound.pid !== launch.pid
+        || bound.started !== launch.started || bound.specDigest !== launch.specDigest)
+      throw Error("Custody launch binding changed");
+  };
   return {
+    appliedThrough: () => prefixKey === null ? 0 : store.serviceCursor(prefixKey),
+    applyEvent: (event: RunHostEvent, apply: () => void) => store.transact(() => {
+      if (prefixKey === null) throw Error("Missing custody launch identity");
+      verifyBinding();
+      const prefix = store.serviceCursor(prefixKey);
+      const key = `${prefixKey}:${event.seq}`;
+      const digest = createHash("sha256").update(canonicalJson(event)).digest("hex");
+      if (event.seq <= prefix) {
+        if (store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(key)?.value !== digest)
+          throw Error("Conflicting custody event");
+        return;
+      }
+      if (event.seq !== prefix + 1) throw Error("Incomplete custody prefix");
+      apply();
+      store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)").run(key, digest, clock().toISOString());
+      store.setServiceCursor(prefixKey, event.seq, clock());
+    }),
+    sealExit: (last: number) => store.transact(() => {
+      if (!launch || !prefixKey || last < 1 || store.serviceCursor(prefixKey) !== last) throw Error("Incomplete custody prefix");
+      verifyBinding();
+      const digest = hostIdentityKey(launch);
+      const cursor = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_host_cursor:${runId}:${digest}`);
+      const seal = JSON.parse(String(cursor?.value ?? null));
+      if (!seal?.terminal || seal.hostSeq !== last || !store.handle.prepare("SELECT 1 FROM engine_event WHERE seq = ? AND run_id = ? AND kind = 'run_host.exited'").get(seal.engineEventSeq ?? -1, runId) || seal.eventGap != null) throw Error("Host exit has no complete terminal seal");
+      store.setServiceCursor(`host-sealed:${runId}:${digest}`, last, clock());
+    }),
     onAgentSpawn: (pid: number, group: boolean, seq?: number) => {
       store.recordRunProcessIfAbsent(runId, pid, clock(), group, replayOf(seq));
     },

@@ -1,3 +1,4 @@
+import { hostedLeaseHeld, runOccupancyProblem } from "./host-custody.js";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { verifyResultImage } from "./chat-evidence.js";
 import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
@@ -2054,7 +2055,9 @@ export class Store {
     return file === "" ? null : file;
   }
 
-  close(): void { this.db.close(); }
+  private closed = false;
+  get isClosed(): boolean { return this.closed; }
+  close(): void { this.db.close(); this.closed = true; }
 
   /** The digest of the sealing key Toolroll made for its tool secrets; null before it made one (or in an older database). */
   toolSecretKeyDigest(): string | null { if (!tableExists(this.db, "tool_secret_key")) return null; return this.mapOne("SELECT digest FROM tool_secret_key WHERE id = 1", (row) => String(row["digest"])); }
@@ -5023,6 +5026,7 @@ export class Store {
 
   saveWorktree(worktree: WorktreeRow, mutation: Mutation = {}): void {
     this.once(mutation, "saveWorktree", () => {
+      this.requireWorkspaceReleased(worktree.path);
       this.runSql(`INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, leased_at, released_at, verified, lease_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET repo
                     = excluded.repo, branch = excluded.branch, runner = excluded.runner, task_ref = excluded.task_ref, leased_at = excluded.leased_at, released_at = excluded.released_at, verified =
                     excluded.verified, lease_epoch = excluded.lease_epoch`, worktree.path, worktree.repo, worktree.branch, worktree.runner, worktree.taskRef, worktree.createdAt, worktree.leasedAt, worktree.releasedAt, worktree.verified ? 1 : 0, worktree.leaseEpoch ?? null);
@@ -5043,8 +5047,22 @@ export class Store {
 
   getWorktree(path: string): WorktreeRow | null { return this.mapOne("SELECT * FROM worktree WHERE path = ?", readWorktree, path); }
 
-  /** Drop a row whose directory is gone; a lease over nothing only refuses work. */
-  forgetWorktree(path: string): void { this.runSql("DELETE FROM worktree WHERE path = ?", path); }
+  private requireWorkspaceReleased(path: string): void {
+    const owners = this.db.prepare(`SELECT DISTINCT r.lease_id FROM run r
+      LEFT JOIN service_cursor h ON h.key='host-reserved:'||r.id
+      WHERE r.worktree=? AND (r.outcome IS NULL OR h.value=1)`).all(path);
+    for (const owner of owners) {
+      if (hostedLeaseHeld(this, String(owner.lease_id), new Date())) throw Error("The run still holds this workspace");
+    }
+  }
+
+  /** Drop the row only when its previous owner has relinquished custody. */
+  forgetWorktree(path: string): void {
+    this.transact(() => {
+      this.requireWorkspaceReleased(path);
+      this.runSql("DELETE FROM worktree WHERE path = ?", path);
+    });
+  }
 
   // ---- worktree setup (M5.7) ---------------------------------------------
 
@@ -17519,7 +17537,7 @@ export function settleProcesslessClaims(
     for (const id of ids) {
       const r = store.getRun(id);
       if (r === null) return false;
-      if (r.providerStartedAt !== null) return false;
+      if (r.providerStartedAt !== null || hostedLeaseHeld(store, r.leaseId, now)) return false;
       if (ownedProcessCount(runOwnerTag(store, id)) > 0) return false;
       const procCount = Number((db.prepare("SELECT COUNT(*) AS n FROM run_process WHERE run = ?").get(id) as { n: number }).n);
       if (procCount > 0) return false;
@@ -17815,17 +17833,16 @@ export function adoptableRunsOfRunner(
   const worktrees = new Set<string>();
   const taskRefs = new Set<number>();
   const dbFile = store.databaseFile();
-  if (dbFile === null) return { runIds, leases, worktrees, taskRefs };
-  const stateDir = dirname(dbFile);
+  const stateDir = dbFile === null ? null : dirname(dbFile);
   const open = store.handle.prepare("SELECT id, lease_id, worktree, task_ref FROM run WHERE runner = ? AND outcome IS NULL").all(runner) as {
     id: number; lease_id: string; worktree: string | null; task_ref: number;
   }[];
   for (const row of open) {
-    const inspected = inspectRunHost(stateDir, Number(row.id), probe, dbFile);
+    const inspected = stateDir && dbFile ? inspectRunHost(stateDir, Number(row.id), probe, dbFile) : null;
     // Preserve every open run that still has a host record (including crashed hosts whose custody events
     // have not been replayed yet and unsupported-version hosts whose exit is not yet confirmed) so recovery
     // never releases a claim or worktree ahead of startup adoption.
-    if (inspected.status !== "no-host") {
+    if ((inspected !== null && inspected.status !== "no-host") || hostedLeaseHeld(store, row.lease_id, new Date())) {
       runIds.add(Number(row.id));
       leases.add(String(row.lease_id));
       taskRefs.add(Number(row.task_ref));
@@ -17863,26 +17880,11 @@ export function retireCrashedRunHost(
 
     // Account for surviving processes (e.g. a detached agent spawned before the host crashed) in the same
     // transaction before releasing the claim, releasing the worktree, or requeuing the task.
-    const openProcesses = store.openRunProcessCount(runId, now);
-    const ownedCount = ownedProcessCount(runOwnerTag(store, runId));
-    let worktreeHeldBy: number | null = null;
-    let worktreeUnreadable = false;
-    if (run.worktree !== null) {
-      try {
-        const occ = worktreeProcessOccupancy(run.worktree);
-        if (occ.held) worktreeHeldBy = occ.by;
-      } catch {
-        worktreeUnreadable = true;
-      }
+    if (hostedLeaseHeld(store, run.leaseId, now)) {
+      return { action: "held" as const, crashRecoveries: prior, taskId, message: `Run #${runId} is waiting for its custody evidence.` };
     }
-    if (openProcesses > 0 || ownedCount > 0 || worktreeHeldBy !== null || worktreeUnreadable) {
-      const detail = openProcesses > 0
-        ? `${openProcesses} witnessed process${openProcesses === 1 ? "" : "es"} still unsettled`
-        : ownedCount > 0
-          ? `${ownedCount} owned subprocess${ownedCount === 1 ? "" : "es"} still active`
-          : worktreeUnreadable
-            ? "workspace occupancy could not be verified"
-            : `workspace still held by process ${worktreeHeldBy}`;
+    const detail = runOccupancyProblem(store, runId, now);
+    if (detail !== null) {
       return {
         action: "held" as const,
         crashRecoveries: prior,
@@ -17961,6 +17963,7 @@ export function handBackRunForSwitch(
     const run = store.getRun(runId);
     if (run === null || run.outcome !== null) return false;
     const db = store.handle;
+    if (hostedLeaseHeld(store, run.leaseId, now)) throw Error(`Run #${runId} has unresolved host custody`);
     const stamp = now.toISOString();
     const ref = db.prepare("SELECT backend, external_id, repo FROM task_ref WHERE id = ?").get(run.taskRef) as Record<string, unknown> | undefined;
     const taskId = ref === undefined ? null : String(ref["external_id"]);
@@ -17999,14 +18002,18 @@ export function rebindAdoptedRunClaim(
   incarnation: string,
   now: Date,
   leaseMs = 5 * 60_000,
+  expectedIncarnation?: string | null,
 ): boolean {
   return store.transact(() => {
     const run = store.getRun(runId);
     if (run === null || run.outcome !== null) return false;
     const db = store.handle;
     const expires = new Date(now.getTime() + leaseMs).toISOString();
-    db.prepare("UPDATE claim SET runner = ?, incarnation = ?, expires_at = ?, heartbeat_at = ? WHERE lease_id = ? AND released_at IS NULL")
-      .run(runner, incarnation, expires, now.toISOString(), run.leaseId);
+    const changed = db.prepare(`UPDATE claim SET runner = ?, incarnation = ?, expires_at = ?, heartbeat_at = ?
+      WHERE lease_id = ? AND released_at IS NULL AND (? = 0 OR incarnation IS ?) AND NOT EXISTS
+      (SELECT 1 FROM claim successor WHERE successor.task_ref = claim.task_ref AND successor.lease_generation > claim.lease_generation)`)
+      .run(runner, incarnation, expires, now.toISOString(), run.leaseId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null);
+    if (Number(changed.changes) !== 1) return false;
     if (run.role === "reviewer") {
       db.prepare("UPDATE run SET runner = ?, watch_incarnation = ? WHERE id = ? AND outcome IS NULL")
         .run(runner, incarnation, runId);

@@ -28,6 +28,7 @@
  * rather than probable.
  */
 
+import { hostedLeaseHeld } from "./host-custody.js";
 import { STRUCTURED_REPAIR_ATTEMPTS } from "./structured-output.js";
 import { randomUUID } from "node:crypto";
 import { INFRASTRUCTURE_TERMINALS } from "./route-store.js";
@@ -298,7 +299,7 @@ function acquireLocked(
       }
       const existing = latest(db, taskRef);
 
-      if (existing !== undefined && isLive(existing, stamp)) {
+      if (existing !== undefined && (isLive(existing, stamp) || hostedLeaseHeld(store, String(existing["lease_id"]), now))) {
         return {
           ok: false as const,
           reason: "held" as const,
@@ -620,6 +621,7 @@ type ReleasedAs = "completed" | "parked" | "released" | "interrupted";
 
 /** The release every ending makes: a compare-and-swap that only the live lease nobody superseded wins. */
 function releaseAs(store: Store, leaseId: string, as: ReleasedAs, now: Date): boolean {
+  if (hostedLeaseHeld(store, leaseId, now)) throw Error("Run custody is unresolved; its claim remains held");
   const { changes } = store.handle
     .prepare(`UPDATE claim SET released_at = ?, released_by = ? WHERE lease_id = ? AND released_at IS NULL AND ${NOT_SUPERSEDED}`)
     .run(now.toISOString(), as, leaseId);
@@ -2093,12 +2095,9 @@ export function reap(store: Store, now: Date): Claim[] {
   return inTransaction(store, () => {
     const expired = db
       .prepare("SELECT * FROM claim WHERE released_at IS NULL AND expires_at <= ?")
-      .all(stamp);
-    if (expired.length === 0) return [];
-
-    db.prepare(
-      "UPDATE claim SET released_at = ?, released_by = 'reaped' WHERE released_at IS NULL AND expires_at <= ?",
-    ).run(stamp, stamp);
+      .all(stamp).filter(row => !hostedLeaseHeld(store, String(row["lease_id"]), now));
+    const releaseExpired = db.prepare("UPDATE claim SET released_at = ?, released_by = 'reaped' WHERE lease_id = ?");
+    for (const row of expired) releaseExpired.run(stamp, row["lease_id"]!);
     return expired.map(readClaim);
   });
 }

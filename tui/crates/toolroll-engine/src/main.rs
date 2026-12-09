@@ -15,7 +15,7 @@ use toolroll_engine::ipc::{
     spawn_lag_monitor, Role, RoleEvent, RoleRouter, CLI_SOCKET_NAME, ENGINE_IPC_DIR,
 };
 use toolroll_engine::liveness::{
-    check_worktree_occupancy, compat_process_identity, darwin_proven_reused,
+    compat_process_identity, darwin_proven_reused, inspect_worktree_occupancy,
     machine_context_from_os, native_boot_source, native_process_group_rss_bytes,
     process_may_be_alive_native, verify_process_liveness, GoneReason, IdentityProvider,
     MachineContext, NativeProcessProbe, ProcessExistence, ProcessInfo, ProcessLiveness,
@@ -332,7 +332,7 @@ fn load_all_launch_bindings_from_db(
 ) -> Result<HashMap<i64, Result<LaunchBinding, String>>, String> {
     let conn = open_readonly_db(db_path)?;
     let mut stmt = conn
-        .prepare("SELECT key, value FROM housekeeping_cursor WHERE key GLOB 'run_launch:*'")
+        .prepare("SELECT h.key, h.value FROM run r JOIN housekeeping_cursor h ON h.key = 'run_launch:' || r.id WHERE r.outcome IS NULL")
         .map_err(|e| format!("prepare run_launch scan: {e}"))?;
     let rows = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -510,7 +510,7 @@ fn run_liveness(args: &[String]) -> ! {
                     "--machine-id",
                     "--hosts",
                 ],
-                &["--boot-unknown"],
+                &["--boot-unknown", "--allow-uncreated"],
             );
             let wt = require_path(&values, "--worktree", usage);
             let extra_hosts: Vec<String> = values
@@ -550,14 +550,29 @@ fn run_liveness(args: &[String]) -> ! {
             }
             let occ = if bools.contains("--boot-unknown") {
                 let probe = BootOverrideProbe { boot_id: None };
-                check_worktree_occupancy(&wt, &machine, &probe)
+                inspect_worktree_occupancy(
+                    &wt,
+                    &machine,
+                    &probe,
+                    bools.contains("--allow-uncreated"),
+                )
             } else if let Some(b) = values.get("--boot-id") {
                 let probe = BootOverrideProbe {
                     boot_id: Some((*b).to_string()),
                 };
-                check_worktree_occupancy(&wt, &machine, &probe)
+                inspect_worktree_occupancy(
+                    &wt,
+                    &machine,
+                    &probe,
+                    bools.contains("--allow-uncreated"),
+                )
             } else {
-                check_worktree_occupancy(&wt, &machine, &NativeProcessProbe)
+                inspect_worktree_occupancy(
+                    &wt,
+                    &machine,
+                    &NativeProcessProbe,
+                    bools.contains("--allow-uncreated"),
+                )
             };
             let out = match occ {
                 WorktreeOccupancy::Unheld => json!({ "held": false }),

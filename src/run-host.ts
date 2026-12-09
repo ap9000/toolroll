@@ -11,6 +11,8 @@
  * hosts by pid + start identity + matching spec digest + supported protocol version, closes out hosts that wrote
  * `exit.json`, or retires hosts that vanished without an exit record.
  */
+import type { Store } from "./store.js";
+import { hostedLeaseHeld, hostIdentityKey } from "./host-custody.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -41,7 +43,6 @@ export const RUN_HOSTS_DIR = "run-hosts";
 const MAX_SPEC_BYTES = 2 * 1024 * 1024;
 const MAX_RECORD_BYTES = 512 * 1024;
 const STOP_POLL_MS = 100;
-const HOST_STOP_GRACE_MS = 5_000;
 
 export type RunHostTransport =
   | "claude-stream-jsonl"
@@ -431,16 +432,26 @@ export function removeRunHostRecord(stateDir: string, runId: number): void {
   try { rmSync(runHostPointerPath(stateDir, runId), { force: true }); } catch { /* ignore */ }
 }
 
-/** Remove the record of every run `isOpen` says is closed (or unknown): what an update kept behind its activation gate
- * once it committed. Refuses to prune when the host census is unknown. Returns how many went. */
-export function pruneClosedRunHostRecords(stateDir: string, isOpen: (runId: number) => boolean, databaseFile?: string): number {
-  const census = scanRunHosts(stateDir, databaseFile === undefined ? {} : { databaseFile });
+/** Delete only the exact launch whose role and custody both committed settlement.
+ * Production pointer publication uses the same SQLite write boundary. */
+export function pruneClosedRunHostRecords(stateDir: string, store: Store, now: Date): number {
+  const census = scanRunHosts(stateDir, { ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}) });
   if (census.status !== "ok") return 0;
   let removed = 0;
   for (const rec of census.records) {
-    if (isOpen(rec.runId)) continue;
-    removeRunHostRecord(stateDir, rec.runId);
-    removed++;
+    store.transact(() => {
+      const run = store.getRun(rec.runId);
+      if (!run || run.outcome === null || run.leaseId !== rec.leaseId) return;
+      const key = hostIdentityKey(rec);
+      if (!store.serviceCursor(`host-sealed:${rec.runId}:${key}`) || hostedLeaseHeld(store, rec.leaseId, now)) return;
+      const path = runHostPointerPath(stateDir, rec.runId);
+      const bytes = readPrivateFileStrict(path, MAX_RECORD_BYTES);
+      if (!bytes) return;
+      const current = JSON.parse(bytes.toString("utf8")) as RunHostRecord;
+      if (current.hostDir !== rec.hostDir || current.leaseId !== rec.leaseId || hostIdentityKey(current) !== key) return;
+      rmSync(path);
+      removed++;
+    });
   }
   return removed;
 }
@@ -739,7 +750,6 @@ export function spawnRunHost(
   const started = probe.start(pid);
   if (started === null) {
     try { child.stdin?.end(); } catch { /* ignore */ }
-    try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ }
     throw Error(`Could not read process identity for run host ${pid} (run #${spec.runId}).`);
   }
   child.stdin?.on("error", () => {});
@@ -747,7 +757,7 @@ export function spawnRunHost(
   const releaseGate = () => {
     if (gateClosed) return;
     gateClosed = true;
-    try { child.stdin?.end("start\n"); } catch { /* ignore */ }
+    try { child.stdin?.end(JSON.stringify({ start: started }) + "\n"); } catch { /* ignore */ }
     try { (child.stdin as unknown as { unref?: () => void } | null)?.unref?.(); } catch { /* ignore */ }
     child.unref();
   };
@@ -755,7 +765,6 @@ export function spawnRunHost(
     if (gateClosed) return;
     gateClosed = true;
     try { child.stdin?.destroy(); } catch { /* ignore */ }
-    try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ }
     child.unref();
   };
   return { pid, started, specPath, specDigest: digest, releaseGate, abortGate };
@@ -764,6 +773,9 @@ export function spawnRunHost(
 // ---- engine-backed run-host supervision (zero 80 ms /bin/ps or fsync polling) ---
 
 export type SuperviseRunHostCallbacks = {
+  appliedThrough?: () => number;
+  applyEvent?: (event: RunHostEvent, apply: () => void) => void;
+  sealExit?: (lastSeq: number) => void;
   onEvent?: (event: RunHostEvent) => void;
   onSessionId?: (sessionId: string) => void;
   onStreamEvent?: (event: Record<string, unknown>) => void;
@@ -876,7 +888,32 @@ function exitMatchesHostRecord(exit: unknown, record: RunHostRecord): exit is Ru
     && exit["lastSeq"] >= 0;
 }
 
+const HOST_EVENT_KINDS = new Set<RunHostEvent["kind"]>(["host-started", "agent-spawned", "descendant", "descendant-exit", "session", "stream-event", "stdout", "stderr", "container", "container-empty", "unknown-process", "stop-received", "exited"]);
+
 function dispatchHostEvent(ev: RunHostEvent, callbacks: SuperviseRunHostCallbacks): void {
+  if (!HOST_EVENT_KINDS.has(ev.kind)) throw Error("Unrecognized host event kind");
+  const positivePid = (v: number) => Number.isSafeInteger(v) && v > 1;
+  if (typeof ev.at !== "string" || !Number.isFinite(Date.parse(ev.at))) throw Error("Invalid host event time");
+  switch (ev.kind) {
+    case "agent-spawned": case "descendant": case "descendant-exit":
+      if (!positivePid(ev.pid) || typeof ev.group !== "boolean") throw Error("Invalid process witness");
+      break;
+    case "container": case "container-empty":
+      if (typeof ev.backend !== "string" || !ev.backend || typeof ev.id !== "string" || !ev.id
+          || (ev.identity !== null && typeof ev.identity !== "string")) throw Error("Invalid container identity");
+      break;
+    case "host-started":
+      if (!positivePid(ev.hostPid) || typeof ev.hostStarted !== "string" || !ev.hostStarted) throw Error("Invalid host start identity");
+      break;
+    case "stdout": case "stderr": if (typeof ev.data !== "string") throw Error("Invalid host output"); break;
+    case "stream-event": if (!isObj(ev.event)) throw Error("Invalid stream event"); break;
+    case "session": if (typeof ev.sessionId !== "string" || !ev.sessionId) throw Error("Invalid session identifier"); break;
+    case "stop-received": if (typeof ev.reason !== "string") throw Error("Invalid stop reason"); break;
+    case "exited":
+      if (!Number.isSafeInteger(ev.code) || [ev.timedOut, ev.notFound, ev.stopped, ev.stoppedByPlane].some(flag => typeof flag !== "boolean"))
+        throw Error("Invalid host exit event");
+      break;
+  }
   callbacks.onEvent?.(ev);
   if (ev.kind === "agent-spawned") callbacks.onAgentSpawn?.(ev.pid, ev.group, ev.seq);
   else if (ev.kind === "descendant") callbacks.onDescendant?.(ev.pid, ev.group, ev.seq);
@@ -930,7 +967,7 @@ export async function superviseRunHost(
   }
 
   const runId = record.runId;
-  let lastSeq = initialAfterSeq;
+  let lastSeq = callbacks.appliedThrough?.() ?? (callbacks.resumeFromCursor ? 0 : initialAfterSeq);
   let failedSeq: number | null = null;
   let observedEventGap: EngineEventGap | null = null;
   let stopSent = false;
@@ -940,15 +977,15 @@ export async function superviseRunHost(
   let settled = false;
   let ready = false;
   let launchRegistered = callbacks.alreadyRegistered === true;
-  let cursorResumed = callbacks.resumeFromCursor !== true;
-  let ackedSeq = initialAfterSeq;
-  let pendingAckSeq = initialAfterSeq;
+  let cursorResumed = callbacks.appliedThrough !== undefined || callbacks.resumeFromCursor !== true;
+  let ackedSeq = lastSeq;
+  let pendingAckSeq = lastSeq;
   let ackInFlight = false;
   let syncRunning = false;
   let syncQueued = false;
   let retryFailures = 0;
   let lastSyncedAt = 0;
-  const buffered: RolePushEvent[] = [];
+
   const pollMs = Math.max(25, callbacks.controlPollMs ?? 250);
   const retryBaseMs = Math.max(20, callbacks.retryMs ?? Math.min(pollMs, 100));
 
@@ -987,6 +1024,7 @@ export async function superviseRunHost(
       const onAbort = () => {
         fail(Error(`Aborted supervising run host #${runId} (pid ${record.pid}) at seq ${lastSeq}.`));
       };
+      if (signal?.aborted) { onAbort(); return; }
       if (signal !== undefined) signal.addEventListener("abort", onAbort, { once: true });
 
       if (callbacks.deadlineMs !== undefined && Number.isFinite(callbacks.deadlineMs)) {
@@ -1066,7 +1104,10 @@ export async function superviseRunHost(
           return { kind: "gap", expected, got: seq };
         }
         try {
-          dispatchHostEvent(raw as unknown as RunHostEvent, callbacks);
+          const event = raw as unknown as RunHostEvent;
+          const apply = () => dispatchHostEvent(event, callbacks);
+          if (callbacks.applyEvent) callbacks.applyEvent(event, apply);
+          else apply();
         } catch (err) {
           failedSeq = failedSeq === null ? seq : Math.min(failedSeq, seq);
           scheduleRetry();
@@ -1084,7 +1125,7 @@ export async function superviseRunHost(
           finish({ kind: "handed-off", lastSeq });
           return;
         }
-        if (!stopSent && !stopInFlight && Date.now() >= nextStopAttemptAt) {
+        if (ready && !stopSent && !stopInFlight && Date.now() >= nextStopAttemptAt) {
           const stopReason = callbacks.shouldStopRun?.() ?? null;
           if (stopReason !== null) {
             stopInFlight = true;
@@ -1116,7 +1157,7 @@ export async function superviseRunHost(
       };
 
       const replayUpTo = async (targetSeq: number): Promise<{ kind: "ok" } | { kind: "retry" } | { kind: "gap"; reason: string }> => {
-        if (lastSeq >= targetSeq && failedSeq === null) return { kind: "ok" };
+        if (!observedEventGap && lastSeq >= targetSeq && failedSeq === null) return { kind: "ok" };
         let evRes: { status: number; body: EngineEventsResponse };
         try {
           evRes = await engine.request<EngineEventsResponse>(
@@ -1148,7 +1189,7 @@ export async function superviseRunHost(
             };
           }
         }
-        if (lastSeq >= targetSeq && failedSeq === null) return { kind: "ok" };
+        if (!observedEventGap && lastSeq >= targetSeq && failedSeq === null) return { kind: "ok" };
         if (observedEventGap !== null && failedSeq === null && lastSeq >= observedEventGap.committedSeq) {
           const extra = observedEventGap.reason ? `: ${observedEventGap.reason}` : "";
           return {
@@ -1189,6 +1230,11 @@ export async function superviseRunHost(
         }
         if (caughtUp.kind !== "ok") return "retry";
         await flushAck();
+        if (lastSeq !== exRes.body.lastSeq) {
+          fail(Error("Applied event sequence exceeds the bound exit sequence"));
+          return "done";
+        }
+        try { callbacks.sealExit?.(lastSeq); } catch { return "retry"; }
         finish({ kind: "exited", exit: exRes.body, lastSeq });
         return "done";
       };
@@ -1229,6 +1275,7 @@ export async function superviseRunHost(
         if (!ev.event.startsWith("run_host.") || !isObj(ev.payload)) return;
         if (ev.payload["runId"] !== runId) return;
         if (ev.event === "run_host.event") {
+          if (callbacks.applyEvent && ev.payload["launchKey"] !== `run_host_cursor:${runId}:${hostIdentityKey(record)}`) { triggerSync(); return; }
           try {
             const delivered = deliverRawEvent(ev.payload["event"]);
             if (delivered === "applied") checkControls();
@@ -1353,7 +1400,7 @@ export async function superviseRunHost(
         lastSyncedAt = Date.now();
         if (!ready) {
           ready = true;
-          for (const ev of buffered.splice(0)) handlePush(ev);
+
           if (settled) return;
         }
         const summary = evRes.body.summary;
@@ -1411,7 +1458,10 @@ export async function superviseRunHost(
           handlePush(ev);
           return;
         }
-        if (!ready) { buffered.push(ev); return; }
+        if (!ready) {
+          if (ev.event.startsWith("run_host.") && isObj(ev.payload) && ev.payload["runId"] === runId) syncQueued = true;
+          return;
+        }
         handlePush(ev);
       });
 
@@ -1447,25 +1497,24 @@ export function hostExitToExecResult(exit: RunHostExitRecord): ExecResult {
 
 // ---- the detached host process itself (`toolroll internal run-host`) -------
 
-function waitForStartGate(): Promise<boolean> {
-  return new Promise<boolean>(done => {
+function waitForStartGate(): Promise<string | null> {
+  return new Promise(done => {
     let data = "";
-    let settled = false;
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
+    const finish = () => {
       process.stdin.removeAllListeners();
-      try { process.stdin.pause(); } catch { /* ignore */ }
-      done(ok);
+      process.stdin.pause();
+      try {
+        const gate: unknown = JSON.parse(data);
+        done(isObj(gate) && typeof gate.start === "string" && gate.start ? gate.start : null);
+      } catch { done(null); }
     };
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (chunk: string) => {
       data += chunk;
-      const nl = data.indexOf("\n");
-      if (nl >= 0) finish(data.slice(0, nl).trim() === "start");
+      if (data.includes("\n") || data.length > 1024) finish();
     });
-    process.stdin.on("end", () => finish(data.trim() === "start"));
-    process.stdin.on("error", () => finish(false));
+    process.stdin.on("end", finish);
+    process.stdin.on("error", () => done(null));
     process.stdin.resume();
   });
 }
@@ -1486,10 +1535,8 @@ function selectTransport(transport: RunHostTransport): (file: string, args: read
  * Writes seq-numbered `events.jsonl` and atomically renames `exit.json`.
  */
 export async function runHostProcess(specPath: string, options: { gated?: boolean } = {}): Promise<number> {
-  if (options.gated === true) {
-    const opened = await waitForStartGate();
-    if (!opened) return 125;
-  }
+  const hostStarted = options.gated ? await waitForStartGate() : processStart(process.pid);
+  if (options.gated && !hostStarted) return 125;
 
   const read = readRunHostSpec(specPath);
   if (!read.ok) {
@@ -1517,15 +1564,15 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
 
   const eventsPath = runHostEventsPath(spec.hostDir);
   const stopPath = runHostStopPath(spec.hostDir);
-  const hostStarted = processStart(process.pid);
   let seq = 0;
 
   const emit = (body: RunHostEventBody): void => {
-    seq += 1;
-    const event = { v: RUN_HOST_PROTOCOL_VERSION, seq, at: new Date().toISOString(), ...body };
+    const event = { v: RUN_HOST_PROTOCOL_VERSION, seq: seq + 1, at: new Date().toISOString(), ...body };
     const fd = openSync(eventsPath, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, 0o600);
     try {
-      writeSync(fd, `${JSON.stringify(event)}\n`);
+      writeFileSync(fd, `${JSON.stringify(event)}\n`);
+      fsyncSync(fd);
+      seq = event.seq;
     } finally {
       closeSync(fd);
     }
@@ -1547,21 +1594,18 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
     stopped = true;
     emit({ kind: "stop-received", reason });
     terminateOwnedProcesses(spec.owner);
-    if (agentPid !== null) {
-      try { process.kill(-agentPid, "SIGTERM"); } catch { /* ignore */ }
-      const pidToKill = agentPid;
-      setTimeout(() => { try { process.kill(-pidToKill, "SIGKILL"); } catch { /* ignore */ } }, HOST_STOP_GRACE_MS).unref();
-    }
+
   };
 
   const checkStopFile = () => {
     if (stopped || !existsSync(stopPath)) return;
-    let reason = "stop file requested";
+    const bytes = readPrivateFileStrict(stopPath, MAX_SPEC_BYTES);
+    if (!bytes) return;
     try {
-      const parsed = JSON.parse(readFileSync(stopPath, "utf8")) as { reason?: unknown };
-      if (typeof parsed.reason === "string" && parsed.reason !== "") reason = parsed.reason;
-    } catch { /* ignore */ }
-    triggerStop(reason);
+      const stop: unknown = JSON.parse(bytes.toString("utf8"));
+      if (isObj(stop) && stop.v === 1 && (stop.mode === "safe-point" || stop.mode === "hard")
+          && typeof stop.reason === "string" && stop.reason) triggerStop(stop.reason);
+    } catch { /* A partial or invalid request carries no stop authority. */ }
   };
 
   // Watch for the stop file (safe-point stop from operator or non-adoptable rollback).
@@ -1584,7 +1628,8 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
     // the person's file: only once the agent's whole process group is proven gone, so nothing of it can still rewrite
     // the folder while it is copied out (as invoke.ts does for a run without a host). Works across a worker handoff:
     // the host, not the worker, owns these folders.
-    if (agentGroupGone(agentPid)) {
+    if (!agentGroupGone(agentPid)) return counts;
+    {
       if (spec.codexSessions != null) keepHostSessions(spec.codexSessions);
       if (spec.piRenewal != null) {
         if (piCopied !== null) {
@@ -1656,7 +1701,7 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
       liveInputTimer.unref?.();
     }
 
-    let lastContainer: { backend: string; id: string; identity: string | null } | null = null;
+
     const transportFn = selectTransport(spec.transport);
     const runOpts: RunOptions = {
       ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }),
@@ -1690,8 +1735,7 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
         emit({ kind: "agent-spawned", pid, group: spec.processGroup ?? true });
         if (stopped) {
           terminateOwnedProcesses(spec.owner);
-          try { process.kill(-pid, "SIGTERM"); } catch { /* ignore */ }
-          setTimeout(() => { try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ } }, HOST_STOP_GRACE_MS).unref();
+
         }
       },
       onDescendant: (pid, group) => {
@@ -1708,18 +1752,11 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
         emit({ kind: "stream-event", event });
       },
       onContainer: info => {
-        lastContainer = { backend: info.backend, id: info.id, identity: info.identity ?? null };
         emit({ kind: "container", backend: info.backend, id: info.id, identity: info.identity ?? null });
       },
       onContainerEmpty: info => {
-        const target = info !== undefined
-          ? { backend: info.backend, id: info.id, identity: info.identity ?? null }
-          : lastContainer;
-        if (target !== null) {
-          emit({ kind: "container-empty", backend: target.backend, id: target.id, identity: target.identity });
-        } else {
-          emit({ kind: "container-empty" });
-        }
+        if (info) emit({ kind: "container-empty", backend: info.backend, id: info.id, identity: info.identity ?? null });
+        else emit({ kind: "container-empty" });
       },
       onUnknown: () => {
         emit({ kind: "unknown-process" });

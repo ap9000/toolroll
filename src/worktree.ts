@@ -279,11 +279,12 @@ export function recordWorktreeProcess(store: Store, path: string, runner: string
 }
 
 /** Read-only occupancy witness shared with stop settlement (routed through Rust `toolroll-engine liveness`). */
-export function worktreeProcessOccupancy(path: string): { held: true; by: number } | { held: false } {
+export function worktreeProcessOccupancy(path: string, requireExisting = false): { held: true; by: number } | { held: false } {
   const machine = thisMachine();
   const bootId = currentBootId();
   const args = [
     "worktree-occupancy",
+    ...(requireExisting ? [] : ["--allow-uncreated"]),
     "--worktree", path,
     "--self-pid", String(process.pid),
     ...(bootId === null ? ["--boot-unknown"] : ["--boot-id", bootId]),
@@ -712,15 +713,6 @@ export class WorktreePool {
     }
 
     const dirty = await this.isDirty(path);
-    // The note goes before the row is written: a crash between the two should
-    // leave a checkout that looks free rather than one held by a pid that has
-    // gone, which is the direction that needs no human to unstick it.
-    try {
-      rmSync(join(path, MARKER), { force: true });
-    } catch {
-      // Nothing to do about it, and the pid check handles a note left behind.
-    }
-
     const row: WorktreeRow = {
       ...existing,
       runner: null,
@@ -732,7 +724,11 @@ export class WorktreePool {
       // against the tenancy that just ended can only discard (finding 28).
       leaseEpoch: randomBytes(12).toString("hex"),
     };
-    this.store.saveWorktree(row);
+    this.store.transact(() => {
+      if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) throw Error("Workspace owner changed during release");
+      this.store.saveWorktree(row);
+      rmSync(join(path, MARKER), { force: true });
+    });
 
     if (dirty === null) {
       return { ok: false, reason: "git", message: `${path} could not be inspected on release` };

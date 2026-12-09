@@ -366,6 +366,7 @@ impl PrivateDir {
             Ok(p) => p,
             Err(StorageError::NotFound) => {
                 return Ok(EventsRead {
+                    complete_tail: false,
                     events: Vec::new(),
                     next_byte_offset: byte_offset,
                     last_seq: after_seq,
@@ -378,6 +379,7 @@ impl PrivateDir {
         let mut pos = if byte_offset > len { 0 } else { byte_offset };
         if len <= pos {
             return Ok(EventsRead {
+                complete_tail: true,
                 events: Vec::new(),
                 next_byte_offset: pos,
                 last_seq: after_seq,
@@ -387,15 +389,23 @@ impl PrivateDir {
             .map_err(|e| StorageError::Io(format!("seek {name}: {e}")))?;
         let mut reader = BufReader::new(file);
         let (mut events, mut last_seq, mut line) = (Vec::new(), after_seq, Vec::new());
+        let mut previous = None;
         loop {
             line.clear();
-            let n = reader
+            let n = (&mut reader)
+                .take(64 * 1024 * 1024 + 1)
                 .read_until(b'\n', &mut line)
                 .map_err(|e| StorageError::Io(format!("read {name}: {e}")))?;
+            if n > 64 * 1024 * 1024 {
+                return Err(StorageError::Invalid(
+                    "host event exceeds size limit".into(),
+                ));
+            }
             if n == 0 || !line.ends_with(b"\n") {
                 break;
             }
-            let text = String::from_utf8_lossy(&line);
+            let text = std::str::from_utf8(&line)
+                .map_err(|_| StorageError::Invalid("invalid UTF-8 in host log".into()))?;
             let trimmed = text.trim();
             let v: Value = serde_json::from_str(trimmed).map_err(|e| {
                 StorageError::Invalid(format!("malformed JSON line in {name}: {e}"))
@@ -415,15 +425,36 @@ impl PrivateDir {
                     "missing or invalid event sequence in {name}"
                 )));
             };
-            let Some(kind) = o
-                .get("kind")
-                .and_then(Value::as_str)
-                .filter(|k| !k.is_empty())
-            else {
+            let Some(kind) = o.get("kind").and_then(Value::as_str).filter(|k| {
+                matches!(
+                    *k,
+                    "host-started"
+                        | "agent-spawned"
+                        | "descendant"
+                        | "descendant-exit"
+                        | "session"
+                        | "stream-event"
+                        | "stdout"
+                        | "stderr"
+                        | "container"
+                        | "container-empty"
+                        | "unknown-process"
+                        | "stop-received"
+                        | "exited"
+                )
+            }) else {
                 return Err(StorageError::Invalid(format!(
                     "missing or invalid event kind in {name}"
                 )));
             };
+            if let Some((prior, raw)) = &previous {
+                if seq < *prior || (seq == *prior && raw != &v) {
+                    return Err(StorageError::Invalid(format!(
+                        "conflicting event at sequence {seq}"
+                    )));
+                }
+            }
+            previous = Some((seq, v.clone()));
             if seq <= after_seq || seq <= last_seq {
                 pos += n as u64;
                 continue;
@@ -449,6 +480,7 @@ impl PrivateDir {
             last_seq = seq;
         }
         Ok(EventsRead {
+            complete_tail: pos == len,
             events,
             next_byte_offset: pos,
             last_seq,
@@ -567,6 +599,7 @@ pub struct RunHostEventLine {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventsRead {
+    pub complete_tail: bool,
     pub events: Vec<RunHostEventLine>,
     pub next_byte_offset: u64,
     pub last_seq: u64,
@@ -840,7 +873,8 @@ fn inspect_run_host_with_dir(
         return (res, Some(host_dir));
     }
     let state = match liveness {
-        ProcessLiveness::Alive | ProcessLiveness::Unknown { .. } => InspectedRunHost::Alive {
+        ProcessLiveness::Unknown { reason } => InspectedRunHost::StorageError { reason },
+        ProcessLiveness::Alive => InspectedRunHost::Alive {
             record: Box::new(record),
             host_dir_name,
         },
@@ -1050,7 +1084,10 @@ fn inspect_private_run_host_in_json(
         Ok(None) => {}
     }
     match liveness {
-        ProcessLiveness::Alive | ProcessLiveness::Unknown { .. } => serde_json::json!({
+        ProcessLiveness::Unknown { reason } => {
+            serde_json::json!({"status":"storage-error", "reason":reason})
+        }
+        ProcessLiveness::Alive => serde_json::json!({
             "status": "alive",
             "record": raw_record,
             "spec": raw_spec,
@@ -1087,8 +1124,7 @@ pub fn list_private_run_hosts_json(
 }
 
 /// One native scan of `<stateDir>/run-hosts/` returning all valid records + live runtimes/pids/count.
-/// Opens and scans `<stateDir>/run-hosts/` before loading durable DB bindings so an absent/empty
-/// `run-hosts/` directory does not fail database-rollback recovery when the live DB is unreadable.
+/// Census both the durable bindings and the private pointer directory, including when either is empty.
 /// When at least one host pointer exists, any DB load failure, binding error, unreadable/untrusted
 /// storage, or live unsupported-version host returns `status: "unknown"` (fail-closed: never zero).
 pub fn list_private_run_hosts_json_lazy<F>(
@@ -1099,9 +1135,18 @@ pub fn list_private_run_hosts_json_lazy<F>(
 where
     F: FnOnce() -> Result<HashMap<i64, Result<LaunchBinding, String>>, String>,
 {
+    let bindings = match load_bindings() {
+        Ok(b) => b,
+        Err(reason) => {
+            return serde_json::json!({
+                "status": "unknown",
+                "reason": reason,
+            })
+        }
+    };
     let root_dir = match PrivateDir::open_root(state_dir, RUN_HOSTS_DIR) {
         Ok(d) => d,
-        Err(StorageError::NotFound) => {
+        Err(StorageError::NotFound) if bindings.is_empty() => {
             return serde_json::json!({
                 "status": "ok",
                 "records": [],
@@ -1126,24 +1171,9 @@ where
             })
         }
     };
-    if ids.is_empty() {
-        return serde_json::json!({
-            "status": "ok",
-            "records": [],
-            "liveRuntimes": [],
-            "livePids": [],
-            "liveCount": 0,
-        });
+    if let Some(missing) = bindings.keys().find(|id| !ids.contains(id)) {
+        return serde_json::json!({"status":"unknown","reason":format!("run #{missing} is missing its host pointer")});
     }
-    let bindings = match load_bindings() {
-        Ok(b) => b,
-        Err(reason) => {
-            return serde_json::json!({
-                "status": "unknown",
-                "reason": reason,
-            })
-        }
-    };
     let mut records = Vec::new();
     let mut live_runtimes: Vec<String> = Vec::new();
     let mut live_pids: Vec<u32> = Vec::new();
@@ -1156,7 +1186,6 @@ where
         }
         let bytes = match root_dir.read_file(&format!("run-{id}.json"), MAX_RECORD_BYTES) {
             Ok(b) => b,
-            Err(StorageError::NotFound) => continue,
             Err(err) => {
                 return serde_json::json!({
                     "status": "unknown",
@@ -1184,8 +1213,16 @@ where
         }
         let binding = bindings.get(&id).and_then(|r| r.as_ref().ok());
         let inspected = inspect_private_run_host_in_json(&root_dir, id, binding, probe);
+        if inspected
+            .get("record")
+            .is_some_and(|record| record != &raw_rec)
+        {
+            return serde_json::json!({"status":"unknown","reason":"Pointer changed during census"});
+        }
         match inspected.get("status").and_then(Value::as_str) {
-            Some("no-host") => continue,
+            Some("no-host") => {
+                return serde_json::json!({"status":"unknown","reason":"Pointer disappeared during census"})
+            }
             Some("storage-error") => {
                 let reason = inspected
                     .get("reason")
@@ -1353,7 +1390,7 @@ fn read_runner_process_in(
                 && match parse_identity_provider(&p.started) {
                     Some(IdentityProvider::Proc) => p.started.starts_with("proc:"),
                     Some(IdentityProvider::DarwinLibproc) => p.started.starts_with("darwin:"),
-                    Some(IdentityProvider::PsIso) => parse_iso_timestamp_ms(&p.started).is_some(),
+                    Some(IdentityProvider::PsIso) => true,
                     None => false,
                 }
         });
@@ -2421,7 +2458,7 @@ mod tests {
     fn storage_errors_never_classify_as_crashed_or_no_pointer() {
         let state_dir = scratch_private_dir("high1-storage");
         let probe = FakeProbe::new(Some(BOOT_A));
-        let started = "2026-12-08T00:00:00.000Z";
+        let started = "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796721000:42";
         let dummy = LaunchBinding {
             host_dir_name: "run-55-11112222".to_string(),
             spec_digest: "a".repeat(64),
@@ -2434,7 +2471,7 @@ mod tests {
             InspectedRunHost::StorageError { ref reason } if reason.contains("missing")
         ));
 
-        probe.set_alive(4500, IdentityProvider::PsIso, started);
+        probe.set_alive(4500, IdentityProvider::DarwinLibproc, started);
         let (host, binding) = setup_valid_host(&state_dir, 55, 4500, started, 1);
         assert!(matches!(
             inspect_run_host(&state_dir, 55, &binding, &probe),
@@ -2506,7 +2543,7 @@ mod tests {
         ));
 
         let (host56, binding56) = setup_valid_host(&state_dir, 56, 4501, started, 99);
-        probe.set_alive(4501, IdentityProvider::PsIso, started);
+        probe.set_alive(4501, IdentityProvider::DarwinLibproc, started);
         assert!(matches!(
             inspect_run_host(&state_dir, 56, &binding56, &probe),
             InspectedRunHost::UnsupportedVersion { .. }
@@ -2527,7 +2564,7 @@ mod tests {
         // Tampering spec.json to an unsupported version that disagrees with durable launch MUST
         // fail on digest BEFORE any version branch and NEVER write stop.json.
         let (host57, binding57) = setup_valid_host(&state_dir, 57, 4502, started, 1);
-        probe.set_alive(4502, IdentityProvider::PsIso, started);
+        probe.set_alive(4502, IdentityProvider::DarwinLibproc, started);
         host57
             .write_atomic(
                 "spec.json",
@@ -2563,8 +2600,8 @@ mod tests {
     fn private_dir_pins_descriptor_and_binds_pointer_host_dir_spec_and_stop_target() {
         let state_dir = scratch_private_dir("high3-bind");
         let probe = FakeProbe::new(Some(BOOT_A));
-        let started = "2026-12-08T00:00:00.000Z";
-        probe.set_alive(4600, IdentityProvider::PsIso, started);
+        let started = "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796721000:42";
+        probe.set_alive(4600, IdentityProvider::DarwinLibproc, started);
 
         let dir_a = state_dir.join("pinned");
         mkdir_700(&dir_a);
@@ -3143,13 +3180,16 @@ mod tests {
         );
         assert_eq!(census_db_err["status"], "unknown");
 
-        // When no run-hosts directory exists at all, DB loader is not required (allows DB rollback).
+        // With no pointer root an unavailable database still leaves the inventory unknown.
         let empty_dir = scratch_private_dir("s2wire-f7-empty");
         let census_empty = list_private_run_hosts_json_lazy(
             &empty_dir,
             || Err("file is not a database".to_string()),
             &probe,
         );
+        assert_eq!(census_empty["status"], "unknown");
+        assert!(census_empty.get("liveCount").is_none());
+        let census_empty = list_private_run_hosts_json(&empty_dir, &HashMap::new(), &probe);
         assert_eq!(census_empty["status"], "ok");
         assert_eq!(census_empty["liveCount"], 0);
         let _ = std::fs::remove_dir_all(&empty_dir);

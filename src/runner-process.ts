@@ -111,7 +111,10 @@ export function processGone(entry: RunnerProcess, probe: ProcessProbe = realProc
   if (provider === null) return false;
   const started = probe.start(entry.pid, provider);
   if (started === null) return probe.exists(entry.pid) === "absent";
-  return started !== entry.started;
+  if (identityProvider(started) !== provider) return false;
+  const normalize = (value: string) => provider === "ps" ? (lstartToIso(value) ?? value)
+    : value.split(":").map((part, index) => index < 2 ? part : BigInt(part).toString()).join(":");
+  return normalize(started) !== normalize(entry.started);
 }
 
 /** A record read strictly via Rust `toolroll-engine` (`PrivateDir::open_root` + `O_NOFOLLOW` + schema validation), or null. */
@@ -128,6 +131,10 @@ export function writeRunnerProcessRecord(file: string, record: RunnerProcessReco
     const fd = openSync(temp, "wx", 0o600);
     try { writeFileSync(fd, JSON.stringify(record)); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(temp, file);
+    if (process.platform !== "win32") {
+      const directory = openSync(dirname(file), "r");
+      try { fsyncSync(directory); } finally { closeSync(directory); }
+    }
   } finally { rmSync(temp, { force: true }); }
 }
 

@@ -262,7 +262,17 @@ fn normalize_recorded_identity(recorded: &str) -> Option<(IdentityProvider, Stri
         IdentityProvider::PsIso if iso_second_to_unix_secs(recorded).is_none() => {
             lstart_to_iso(recorded)?
         }
-        _ => recorded.to_string(),
+        IdentityProvider::Proc | IdentityProvider::DarwinLibproc => {
+            let mut parts = recorded.split(':');
+            let kind = parts.next()?;
+            let boot = parts.next()?;
+            let mut identity = format!("{kind}:{boot}");
+            for part in parts {
+                identity.push_str(&format!(":{}", part.parse::<u64>().ok()?));
+            }
+            identity
+        }
+        IdentityProvider::PsIso => recorded.to_string(),
     };
     Some((provider, norm))
 }
@@ -330,7 +340,21 @@ pub fn verify_process_liveness(
             }
         };
     };
-    if observed == expected {
+    let Some((observed_provider, observed)) = normalize_recorded_identity(&observed) else {
+        return ProcessLiveness::Unknown {
+            reason: "invalid observed birth identity".into(),
+        };
+    };
+    if observed_provider != provider {
+        return ProcessLiveness::Unknown {
+            reason: "incompatible birth identity".into(),
+        };
+    }
+    if observed == expected && provider == IdentityProvider::PsIso {
+        ProcessLiveness::Unknown {
+            reason: "second-resolution identity is ambiguous".into(),
+        }
+    } else if observed == expected {
         ProcessLiveness::Alive
     } else {
         ProcessLiveness::ProvenGone {
@@ -819,7 +843,7 @@ pub fn darwin_proven_reused(
     group: bool,
     observed_at: Option<&str>,
     finished_at: Option<&str>,
-    exited_at: Option<&str>,
+    _exited_at: Option<&str>,
     probe: &dyn ProcessProbe,
 ) -> bool {
     if !cfg!(target_os = "macos") {
@@ -829,20 +853,8 @@ pub fn darwin_proven_reused(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    if proven_newer_birth_at(pid, observed_at, finished_at, now_ms, probe) {
-        return true;
-    }
-    if !group {
-        return false;
-    }
-    let Some(pids) = native_os::group_pids(pid) else {
-        return false;
-    };
-    let births: Vec<Option<u64>> = pids
-        .iter()
-        .map(|&p| probe.inspect(p).and_then(|i| i.start_sec))
-        .collect();
-    group_taken_since_exit_from_births(observed_at, finished_at, exited_at, now_ms, &births)
+    // Newer current members cannot prove the original group was ever empty.
+    !group && proven_newer_birth_at(pid, observed_at, finished_at, now_ms, probe)
 }
 
 pub fn process_may_be_alive_native(
@@ -939,7 +951,12 @@ struct WorktreeReservation {
     machine_id: Option<String>,
 }
 
-fn read_regular_at(dir: &Path, name: &str, max_bytes: usize) -> Result<Option<String>, String> {
+fn read_regular_at(
+    dir: &Path,
+    name: &str,
+    max_bytes: usize,
+    missing_allowed: bool,
+) -> Result<Option<String>, String> {
     let c_dir = CString::new(dir.as_os_str().as_bytes()).map_err(|_| "NUL in dir".to_string())?;
     let dir_fd = unsafe {
         libc::open(
@@ -949,9 +966,10 @@ fn read_regular_at(dir: &Path, name: &str, max_bytes: usize) -> Result<Option<St
     };
     if dir_fd < 0 {
         let e = std::io::Error::last_os_error();
-        return (e.kind() == std::io::ErrorKind::NotFound)
-            .then_some(None)
-            .ok_or_else(|| format!("open dir: {e}"));
+        if missing_allowed && e.kind() == std::io::ErrorKind::NotFound {
+            return Ok(None);
+        }
+        return Err(format!("open dir: {e}"));
     }
     let _dir = unsafe { std::fs::File::from_raw_fd(dir_fd) };
     let c_name = CString::new(name.as_bytes()).map_err(|_| "NUL in name".to_string())?;
@@ -991,6 +1009,15 @@ pub fn check_worktree_occupancy(
     machine: &MachineContext,
     probe: &dyn ProcessProbe,
 ) -> WorktreeOccupancy {
+    inspect_worktree_occupancy(worktree, machine, probe, false)
+}
+
+pub fn inspect_worktree_occupancy(
+    worktree: &Path,
+    machine: &MachineContext,
+    probe: &dyn ProcessProbe,
+    missing_allowed: bool,
+) -> WorktreeOccupancy {
     let (Some(parent), Some(base)) = (
         worktree.parent(),
         worktree.file_name().and_then(|n| n.to_str()),
@@ -1000,7 +1027,12 @@ pub fn check_worktree_occupancy(
         };
     };
     let cur_boot = probe.boot_id();
-    match read_regular_at(parent, &format!("{base}.occupancy"), 16 * 1024) {
+    match read_regular_at(
+        parent,
+        &format!("{base}.occupancy"),
+        16 * 1024,
+        missing_allowed,
+    ) {
         Ok(Some(raw)) => {
             let Ok(r) = serde_json::from_str::<WorktreeReservation>(&raw) else {
                 return WorktreeOccupancy::Unreadable {
@@ -1037,7 +1069,7 @@ pub fn check_worktree_occupancy(
         Ok(None) => {}
         Err(reason) => return WorktreeOccupancy::Unreadable { reason },
     }
-    let raw = match read_regular_at(worktree, WORKTREE_LEASE_MARKER, 4 * 1024) {
+    let raw = match read_regular_at(worktree, WORKTREE_LEASE_MARKER, 4 * 1024, missing_allowed) {
         Ok(Some(r)) => r,
         Ok(None) => return WorktreeOccupancy::Unheld,
         Err(reason) => return WorktreeOccupancy::Unreadable { reason },
@@ -1052,7 +1084,15 @@ pub fn check_worktree_occupancy(
             reason: "invalid lease marker pid".to_string(),
         };
     };
-    let is_group = parts.get(2).copied() == Some("group");
+    let is_group = match parts.get(2).copied() {
+        Some("group") => true,
+        None | Some("process") => false,
+        _ => {
+            return WorktreeOccupancy::Unreadable {
+                reason: "unrecognized lease marker process kind".into(),
+            }
+        }
+    };
     if let Some(host) = parts.get(4).copied() {
         let mid = parts.get(5).copied().filter(|&m| m != "unknown");
         if !machine.is_this_machine(host, mid) {

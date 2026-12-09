@@ -354,7 +354,10 @@ pub fn filter_role_event(role: Role, seq: i64, kind: &str, payload: &Value) -> O
     for k in [
         "runId", "taskRef", "taskId", "role", "provider", "lastSeq", "mode",
     ] {
-        if let Some(v) = payload.get(k) {
+        if let Some(v) = payload.get(k).filter(|v| match k {
+            "runId" | "taskRef" | "lastSeq" => v.is_u64(),
+            _ => v.is_string(),
+        }) {
             out.insert(k.to_string(), v.clone());
         }
     }
@@ -951,184 +954,119 @@ impl SupervisionHandle {
         after_seq: u64,
     ) -> Result<(Vec<Value>, Option<TrackedRunSummary>, u64, u64), String> {
         let local_summary = self.get_run_summary(run_id);
-        let (events, durable_term, durable_host_seq, durable_applied_seq, durable_gap, max_ev_seq) =
-            self.ctx
-                .db
-                .read(Duration::from_secs(5), false, move |conn| {
-                    // Only true run-terminal events are merged from SQLite. `run_host.handed_off`
-                    // and `run_host.unsupported_version` are observing-engine-local (never
-                    // run-terminal), so an earlier engine's handoff or version refusal must never
-                    // override a compatible engine's current durable/live supervision state.
-                    let mut stmt = conn
-                        .prepare(
-                            "SELECT seq, kind, payload_json FROM engine_event
-                             WHERE run_id = ?1
-                               AND kind IN (
-                                 'run_host.event','run_host.exited','run_host.crashed'
-                               )
-                             ORDER BY seq ASC",
-                        )
-                        .map_err(|e| e.to_string())?;
-                    let rows = stmt
-                        .query_map([run_id], |r| {
-                            Ok((
-                                r.get::<_, i64>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                            ))
-                        })
-                        .map_err(|e| e.to_string())?;
-                    let mut out = Vec::new();
-                    let mut max_ev_seq = 0u64;
-                    let mut durable_term: Option<(String, Value)> = None;
-                    for row in rows {
-                        let (eng_seq, kind, raw) = row.map_err(|e| e.to_string())?;
-                        let Ok(mut payload) = serde_json::from_str::<Value>(&raw) else {
-                            continue;
-                        };
-                        if kind == "run_host.event" {
-                            let host_seq = payload.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                            max_ev_seq = max_ev_seq.max(host_seq);
-                            if host_seq <= after_seq {
-                                continue;
-                            }
-                            if let Some(obj) = payload.as_object_mut() {
-                                obj.entry("engineEventSeq")
-                                    .or_insert_with(|| json!(eng_seq));
-                            }
-                            out.push(payload);
-                        } else {
-                            if let Some(ls) = payload.get("lastSeq").and_then(Value::as_u64) {
-                                max_ev_seq = max_ev_seq.max(ls);
-                            }
-                            durable_term = Some((kind, payload));
-                        }
+        let (events, durable_term, ingested_seq, applied_seq, durable_gap) = self.ctx.db
+            .read(Duration::from_secs(5), false, move |conn| {
+                let binding = read_cursor_json::<DurableLaunchRecord>(conn, &format!("run_launch:{run_id}"))?
+                    .ok_or("Missing durable launch")?.require_binding()?;
+                let key = launch_cursor_key_from_binding(run_id, &binding);
+                let Some(cursor) = read_cursor_json::<PersistedCursor>(conn, &key)? else {
+                    return Ok((Vec::new(), None, 0, 0, None));
+                };
+                let mut events = Vec::new();
+                let mut lookup = conn.prepare_cached("SELECT h.value,e.payload_json FROM housekeeping_cursor h
+                    JOIN engine_event e ON e.seq = CAST(h.value AS INTEGER)
+                    WHERE h.key = ? AND e.run_id = ? AND e.kind = 'run_host.event'").map_err(|e|e.to_string())?;
+                for seq in after_seq.saturating_add(1)..=cursor.host_seq.min(after_seq.saturating_add(REPLAY_BATCH_LIMIT as u64)) {
+                    let (engine_seq, raw): (String,String) = lookup.query_row(
+                        rusqlite::params![format!("{key}:event:{seq}"),run_id], |r| Ok((r.get(0)?,r.get(1)?)))
+                        .map_err(|e|format!("Missing launch event {seq}: {e}"))?;
+                    let mut payload: Value = serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+                    if payload["seq"].as_u64() != Some(seq) || payload["launchKey"] != key {
+                        return Err(format!("Conflicting launch event {seq}"));
                     }
-                    let cursor = match read_cursor_json::<DurableLaunchRecord>(
-                        conn,
-                        &format!("run_launch:{run_id}"),
-                    )?
-                    .and_then(|r| r.require_binding().ok())
-                    {
-                        Some(b) => read_cursor_json::<PersistedCursor>(
-                            conn,
-                            &launch_cursor_key_from_binding(run_id, &b),
-                        )?,
-                        None => {
-                            let raw_cur: Option<String> = conn
-                                .query_row(
-                                    "SELECT value FROM housekeeping_cursor WHERE key GLOB ?1 ORDER BY updated_at DESC LIMIT 1",
-                                    [format!("run_host_cursor:{run_id}:*")],
-                                    |r| r.get(0),
-                                )
-                                .optional()
-                                .map_err(|e| e.to_string())?;
-                            raw_cur
-                                .and_then(|s| serde_json::from_str::<PersistedCursor>(&s).ok())
-                        }
-                    };
-                    let (d_host, d_applied, d_gap) = cursor
-                        .map(|c| (c.host_seq, c.applied_seq, c.event_gap))
-                        .unwrap_or((0, 0, None));
-                    Ok((out, durable_term, d_host, d_applied, d_gap, max_ev_seq))
-                })
-                .await?;
-
-        let ingested_seq = durable_host_seq
-            .max(max_ev_seq)
-            .max(local_summary.as_ref().map(|s| s.last_seq).unwrap_or(0));
-        let applied_seq =
-            durable_applied_seq.max(local_summary.as_ref().map(|s| s.applied_seq).unwrap_or(0));
+                    payload["engineEventSeq"] = json!(engine_seq.parse::<i64>().map_err(|e| e.to_string())?);
+                    events.push(payload);
+                }
+                let terminal = if cursor.terminal {
+                    let (kind,raw): (String,String) = conn.query_row(
+                        "SELECT kind,payload_json FROM engine_event WHERE seq=? AND run_id=? AND kind IN ('run_host.exited','run_host.crashed')",
+                        rusqlite::params![cursor.engine_event_seq,run_id],|r| Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?;
+                    Some((kind,serde_json::from_str::<Value>(&raw).map_err(|e|e.to_string())?))
+                } else {None};
+                Ok((events,terminal,cursor.host_seq,cursor.applied_seq,cursor.event_gap))
+            }).await?;
         let mut summary = local_summary;
         if let Some((term_kind, term_payload)) = durable_term {
             let payload_gap: Option<EventGap> = term_payload
                 .get("eventGap")
                 .and_then(|v| serde_json::from_value::<EventGap>(v.clone()).ok());
             let effective_gap = payload_gap.or_else(|| durable_gap.clone());
-            let needs_terminal = summary.as_ref().is_none_or(|s| !s.status.is_terminal());
-            if needs_terminal {
-                let resolved = match term_kind.as_str() {
-                    "run_host.exited" => {
-                        let ex = term_payload.get("exit").map(|e| ExitSummary {
-                            code: e.get("code").and_then(Value::as_i64).unwrap_or(0) as i32,
-                            timed_out: e.get("timedOut").and_then(Value::as_bool).unwrap_or(false),
-                            not_found: e.get("notFound").and_then(Value::as_bool).unwrap_or(false),
-                            stopped: e.get("stopped").and_then(Value::as_bool).unwrap_or(false),
-                            stopped_by_plane: e
-                                .get("stoppedByPlane")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false),
-                            last_seq: e
-                                .get("lastSeq")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(ingested_seq),
-                            finished_at: e
-                                .get("finishedAt")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string(),
-                            has_error: e.get("error").is_some_and(|v| !v.is_null()),
-                        });
-                        Some((SupervisedStatus::Exited, ex, effective_gap, None))
-                    }
-                    "run_host.crashed" => Some((
-                        SupervisedStatus::Crashed,
-                        None,
-                        None,
-                        term_payload
-                            .get("reason")
+            let resolved = match term_kind.as_str() {
+                "run_host.exited" => {
+                    let ex = term_payload.get("exit").map(|e| ExitSummary {
+                        code: e.get("code").and_then(Value::as_i64).unwrap_or(0) as i32,
+                        timed_out: e.get("timedOut").and_then(Value::as_bool).unwrap_or(false),
+                        not_found: e.get("notFound").and_then(Value::as_bool).unwrap_or(false),
+                        stopped: e.get("stopped").and_then(Value::as_bool).unwrap_or(false),
+                        stopped_by_plane: e
+                            .get("stoppedByPlane")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        last_seq: e
+                            .get("lastSeq")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(ingested_seq),
+                        finished_at: e
+                            .get("finishedAt")
                             .and_then(Value::as_str)
-                            .map(str::to_string),
-                    )),
-                    _ => None,
-                };
-                if let Some((status, exit, event_gap, detail)) = resolved {
-                    if let Some(ref mut s) = summary {
-                        s.status = status;
-                        s.exit = exit;
-                        s.event_gap = event_gap;
-                        s.host_gone = None;
-                        s.detail = detail;
-                        s.last_seq = s.last_seq.max(ingested_seq);
-                        s.applied_seq = s.applied_seq.max(applied_seq);
-                    } else {
-                        summary = Some(TrackedRunSummary {
-                            run_id,
-                            task_ref: term_payload
-                                .get("taskRef")
-                                .and_then(Value::as_i64)
-                                .unwrap_or(0),
-                            task_id: term_payload
-                                .get("taskId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string(),
-                            role: String::new(),
-                            provider: String::new(),
-                            pid: term_payload.get("pid").and_then(Value::as_u64).unwrap_or(0)
-                                as u32,
-                            started: String::new(),
-                            spec_digest: String::new(),
-                            last_seq: ingested_seq,
-                            applied_seq,
-                            status,
-                            stop_requested: false,
-                            exit,
-                            event_gap,
-                            host_gone: None,
-                            detail,
-                        });
-                    }
+                            .unwrap_or("")
+                            .to_string(),
+                        has_error: e.get("error").is_some_and(|v| !v.is_null()),
+                    });
+                    Some((SupervisedStatus::Exited, ex, effective_gap, None))
                 }
-            } else if let Some(ref mut s) = summary {
-                if s.event_gap.is_none() && effective_gap.is_some() {
-                    s.event_gap = effective_gap;
+                "run_host.crashed" => Some((
+                    SupervisedStatus::Crashed,
+                    None,
+                    None,
+                    term_payload
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                )),
+                _ => None,
+            };
+            if let Some((status, exit, event_gap, detail)) = resolved {
+                if let Some(ref mut s) = summary {
+                    s.status = status;
+                    s.exit = exit;
+                    s.event_gap = event_gap;
+                    s.host_gone = None;
+                    s.detail = detail;
+                    s.last_seq = s.last_seq.max(ingested_seq);
+                    s.applied_seq = applied_seq;
+                } else {
+                    summary = Some(TrackedRunSummary {
+                        run_id,
+                        task_ref: term_payload
+                            .get("taskRef")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        task_id: term_payload
+                            .get("taskId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        role: String::new(),
+                        provider: String::new(),
+                        pid: term_payload.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32,
+                        started: String::new(),
+                        spec_digest: String::new(),
+                        last_seq: ingested_seq,
+                        applied_seq,
+                        status,
+                        stop_requested: false,
+                        exit,
+                        event_gap,
+                        host_gone: None,
+                        detail,
+                    });
                 }
             }
         }
         if let Some(ref mut s) = summary {
             s.last_seq = s.last_seq.max(ingested_seq);
-            s.applied_seq = s.applied_seq.max(applied_seq);
+            s.applied_seq = applied_seq;
             if s.event_gap.is_none() && durable_gap.is_some() {
                 s.event_gap = durable_gap;
             }
@@ -1160,6 +1098,9 @@ impl SupervisionHandle {
                         terminal: false,
                         event_gap: None,
                     });
+                if seq > cur.host_seq {
+                    return Err("Acknowledgement exceeds the ingested prefix".to_string());
+                }
                 cur.applied_seq = cur.applied_seq.max(seq);
                 upsert_cursor_json(txn, &key, &cur, &now)?;
                 Ok(cur.applied_seq)
@@ -1206,8 +1147,7 @@ impl SupervisionHandle {
                 s.stop_requested = true;
             }
         }
-        let _ = self
-            .ctx
+        self.ctx
             .emit_event(
                 "run_host.stop_requested",
                 Some(record.task_ref),
@@ -1217,7 +1157,7 @@ impl SupervisionHandle {
                     "reason": reason, "mode": mode,
                 }),
             )
-            .await;
+            .await?;
         Ok(())
     }
 
@@ -1442,10 +1382,26 @@ fn read_absence_db_snapshot(conn: &Connection, run_id: i64) -> Result<AbsenceDbS
         .map_err(|e| e.to_string())?;
     let mut launches = Vec::with_capacity(runs.len());
     for r in &runs {
-        launches.push((
-            r.id,
-            read_cursor_json(conn, &format!("run_launch:{}", r.id))?,
-        ));
+        let launch =
+            read_cursor_json::<DurableLaunchRecord>(conn, &format!("run_launch:{}", r.id))?;
+        if let Some(bound) = launch
+            .as_ref()
+            .filter(|l| l.phase == DurableLaunchPhase::HostLaunchStarted)
+        {
+            let key = launch_cursor_key_from_binding(r.id, &bound.require_binding()?);
+            let seal = key.replacen("run_host_cursor:", "host-sealed:", 1);
+            let sealed: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_cursor WHERE key=? AND value>0)",
+                    [seal],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !sealed {
+                return Err(format!("run #{} has no applied terminal seal", r.id));
+            }
+        }
+        launches.push((r.id, launch));
     }
     Ok(AbsenceDbSnapshot {
         runs,
@@ -2189,7 +2145,7 @@ impl RunHostSupervisor {
                     ev.seq,
                     json!({
                         "runId": record.run_id, "taskRef": record.task_ref, "taskId": record.task_id,
-                        "seq": ev.seq, "at": ev.at, "eventKind": ev.kind, "event": ev.raw,
+                        "launchKey": launch_key, "seq": ev.seq, "at": ev.at, "eventKind": ev.kind, "event": ev.raw,
                     }),
                 )
             })
@@ -2203,28 +2159,39 @@ impl RunHostSupervisor {
         self.ctx
             .db
             .write_immediate(WritePriority::P1, move |txn| {
+                let binding = read_cursor_json::<DurableLaunchRecord>(txn,&format!("run_launch:{}",rec.run_id))?.ok_or("missing launch")?.require_binding()?;
+                if key != launch_cursor_key_from_binding(rec.run_id,&binding) {return Err("launch changed".into());}
                 let existing: Option<PersistedCursor> = read_cursor_json(txn, &key)?;
                 let was_term = existing.as_ref().is_some_and(|c| c.terminal);
                 let mut host_seq = existing.as_ref().map(|c| c.host_seq).unwrap_or(0);
                 let applied_seq = existing.as_ref().map(|c| c.applied_seq).unwrap_or(0);
                 let existing_gap = existing.as_ref().and_then(|c| c.event_gap.clone());
-                if term.is_some() && was_term {
+                if was_term {
                     return Ok((host_seq, Vec::new()));
                 }
                 let mut last_eng = existing.as_ref().and_then(|c| c.engine_event_seq);
                 let is_term = term.is_some();
                 let mut new_gap = existing_gap;
-                let mut items: Vec<(Option<u64>, String, Value)> = prepared
-                    .into_iter()
-                    .filter(|(seq, _)| *seq > host_seq)
-                    .map(|(seq, p)| (Some(seq), "run_host.event".to_string(), p))
-                    .collect();
+                let mut items = Vec::new();
+                for (seq, payload) in prepared {
+                    if seq <= host_seq {
+                        let raw: String = txn.query_row("SELECT e.payload_json FROM housekeeping_cursor h JOIN engine_event e ON e.seq = CAST(h.value AS INTEGER) WHERE h.key = ?",
+                            [format!("{key}:event:{seq}")], |row| row.get(0)).map_err(|e|e.to_string())?;
+                        let stored:Value = serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+                        if stored != payload { return Err(format!("Conflicting launch event {seq}")); }
+                    } else {
+                        items.push((Some(seq), "run_host.event".to_string(),payload));
+                    }
+                }
                 if let Some((kind, payload, gap)) = term {
                     new_gap = gap;
                     items.push((None, kind, payload));
                 }
                 let mut out = Vec::with_capacity(items.len());
                 for (seq_opt, kind, payload) in items {
+                    if seq_opt.is_none() && new_gap.is_none() && payload["lastSeq"].as_u64() != Some(host_seq) {
+                        return Err("terminal frontier changed".to_owned());
+                    }
                     let eng = insert_engine_event_tx(
                         txn,
                         &kind,
@@ -2234,6 +2201,8 @@ impl RunHostSupervisor {
                         &now,
                     )?;
                     if let Some(s) = seq_opt {
+                        if s != host_seq + 1 { return Err("Noncontiguous custody batch".into()); }
+                        upsert_cursor_json(txn,&format!("{key}:event:{s}"), &eng, &now)?;
                         host_seq = s;
                     }
                     last_eng = Some(eng);
@@ -2300,11 +2269,17 @@ impl RunHostSupervisor {
         // Gap recovery: re-read events.jsonl from offset 0 starting at committed DB cursor.
         let (recovered_events, mut final_seq, next_offset, invalid_reason) = match root_dir
             .open_subdir(&host_dir_name)
-            .and_then(|d| d.read_events("events.jsonl", committed_before, 0))
+            .and_then(|d| d.read_events("events.jsonl", 0, 0))
         {
             Ok(r) => {
-                let ls = r.last_seq.max(committed_before);
-                (r.events, ls, r.next_byte_offset, None)
+                let damage = if !r.complete_tail {
+                    Some("missing or partial terminal log".to_owned())
+                } else if r.last_seq < committed_before {
+                    Some("terminal log lost previously committed events".to_owned())
+                } else {
+                    None
+                };
+                (r.events, r.last_seq, r.next_byte_offset, damage)
             }
             Err(StorageError::Invalid(msg)) if exit.is_some() => {
                 let first_seen = {
@@ -2331,7 +2306,7 @@ impl RunHostSupervisor {
         let mut terminal_gap: Option<EventGap> = None;
         let batch_events = recovered_events;
         if let Some(ref e) = exit {
-            if invalid_reason.is_some() || e.last_seq > final_seq {
+            if invalid_reason.is_some() || e.last_seq != final_seq {
                 if invalid_reason.is_none() && e.last_seq > final_seq {
                     let first_seen = {
                         let t = self.runs.get_mut(&run_id).unwrap();
@@ -2586,6 +2561,25 @@ fn ok_json<T: Serialize>(val: &T) -> (u16, Value) {
     (200, serde_json::to_value(val).unwrap_or_else(|_| json!({})))
 }
 
+fn summary_for_role(role: Role, summary: &TrackedRunSummary) -> Value {
+    if role == Role::Executor {
+        return json!(summary);
+    }
+    let mut public = json!({
+        "runId": summary.run_id, "taskRef": summary.task_ref, "taskId": summary.task_id,
+        "role": summary.role, "provider": summary.provider, "lastSeq": summary.last_seq,
+        "status": summary.status, "stopRequested": summary.stop_requested,
+    });
+    if let Some(exit) = &summary.exit {
+        public["exit"] = json!(exit);
+    }
+    if let Some(gap) = &summary.event_gap {
+        public["eventGap"] =
+            json!({"committedSeq": gap.committed_seq, "exitLastSeq": gap.exit_last_seq});
+    }
+    public
+}
+
 pub async fn handle_supervision_route(
     role: Role,
     method: &str,
@@ -2598,7 +2592,10 @@ pub async fn handle_supervision_route(
         None => (path, None),
     };
     match (method, clean_path) {
-        ("GET", "/v1/supervise/runs") => Some((200, json!({ "runs": handle.list_runs() }))),
+        ("GET", "/v1/supervise/runs") => Some((
+            200,
+            json!({ "runs": handle.list_runs().iter().map(|s| summary_for_role(role,s)).collect::<Vec<_>>() }),
+        )),
         ("POST", "/v1/supervise/reconcile") if role == Role::Executor => {
             Some(match handle.reconcile().await {
                 Ok(runs) => (200, json!({ "runs": runs })),
@@ -2638,7 +2635,7 @@ pub async fn handle_supervision_route(
                 };
                 return Some(handle.get_run_summary(run_id).map_or_else(
                     || (404, json!({ "error": "run not found" })),
-                    |s| ok_json(&s),
+                    |s| (200, summary_for_role(role, &s)),
                 ));
             }
             if method == "GET" && role == Role::Executor {
@@ -2831,6 +2828,7 @@ mod tests {
                     task_ref INTEGER, run_id INTEGER, payload_json TEXT NOT NULL, created_at TEXT NOT NULL
                 );
                 CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE service_cursor (key TEXT PRIMARY KEY, value INTEGER NOT NULL, updated_at TEXT NOT NULL);
                 CREATE TABLE run (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, lease_id TEXT NOT NULL,
                     runner TEXT NOT NULL, parent_run INTEGER, worktree TEXT, outcome TEXT,
@@ -3865,6 +3863,31 @@ mod tests {
         );
 
         probe.remove(4900);
+        assert!(!handle
+            .prove_absence(501, RunAbsenceMode::RecoveryBeforeRedispatch)
+            .await
+            .is_proven_absent());
+        // With the launch-scoped reducer seal present, the same process proof authorizes recovery.
+        let seal = launch_cursor_key_from_binding(
+            501,
+            &LaunchBinding {
+                pid: 4900,
+                started: started.clone(),
+                spec_digest: digest.clone(),
+                host_dir_name: host_name.clone(),
+            },
+        )
+        .replacen("run_host_cursor:", "host-sealed:", 1);
+        db.write_immediate(WritePriority::P0, move |txn| {
+            txn.execute(
+                "INSERT INTO service_cursor VALUES (?,1,'2026-12-08T00:00:01Z')",
+                [seal],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .unwrap();
         assert!(handle
             .prove_absence(501, RunAbsenceMode::RecoveryBeforeRedispatch)
             .await
@@ -4512,10 +4535,17 @@ mod tests {
             "v": 1, "runId": 951, "hostPid": 9501, "hostStarted": started,
             "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
             "stopped": false, "stoppedByPlane": false,
-            "stdout": "ok", "stderr": "", "sessionId": null, "lastSeq": 0,
+            "stdout": "ok", "stderr": "", "sessionId": null, "lastSeq": 3,
             "egressCounts": null, "finishedAt": "2026-12-08T00:00:05.000Z", "error": null,
         });
         let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let history = (1..=3)
+            .map(|seq| format!("{}\n", json!({"v":1,"seq":seq,"kind":"stdout","data":"ok"})))
+            .collect::<String>();
+        root.open_subdir(&host_name)
+            .unwrap()
+            .write_atomic("events.jsonl", history.as_bytes())
+            .unwrap();
         root.open_subdir(&host_name)
             .unwrap()
             .write_atomic("exit.json", &serde_json::to_vec(&exit_rec).unwrap())
@@ -4555,6 +4585,7 @@ mod tests {
         );
 
         // Engine B's GET /events also reflects durable terminal summary & appliedSeq straight from SQLite.
+        assert!(handle_a.ack_applied_seq(951, 4).await.is_err());
         let (st_ack, ack_body) = handle_supervision_route(
             Role::Executor,
             "POST",

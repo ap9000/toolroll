@@ -2033,7 +2033,10 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
       const exitWait = Date.now() + 5_000;
       while (Date.now() < exitWait) {
-        try { process.kill(-survivingAgentPid!, 0); } catch { break; }
+        try { process.kill(-survivingAgentPid!, 0); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") { survivingAgentPid = null; break; }
+          throw error;
+        }
         await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval while waiting for surviving agent group ESRCH
       }
       await Promise.race([
