@@ -39,7 +39,8 @@ import { utcMinute } from "./when.js";
 import { parseProtectedPaths, rulesSummary } from "./approval-policy.js";
 import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, type LedgerExport } from "./evidence-pack.js";
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
-import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport, storageSizes } from "./storage.js";
+import { CLEANUP_CHOICES, StorageSizes, bytesWords, cleanupWords, diskBytes, diskBytesAsync, diskBytesCached, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReportCached, storageSizes, storageSizesFile } from "./storage.js";
+import { acquireDeploymentLock } from "./deploy-lock.js";
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
 import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
@@ -171,8 +172,8 @@ import { LIVE_FILE_BOUND, LIVE_RETAIN_MS, sweepLiveLogs } from "./live.js";
 import { addRepos, removeRepos, updateRepos, loadRepos, loadProjectRegistry, updateProjectRegistry, registryRemovals } from "./repos.js";
 import { deleteProject, holdingsWords, projectHoldings, projectRunning, PROJECT_RECOVERY_DELETE_MESSAGE } from "./project-delete.js";
 import { pushPass } from "./push.js";
-import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeSync, writeFileSync } from "node:fs";
-import { BRANCH_PREFIX, envValue, existingOrFirst, taskBranches } from "./names.js";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, writeFileSync } from "node:fs";
+import { BRANCH_PREFIX, envValue, existingOrFirst, taskBranches, withoutLeadTokenEnv } from "./names.js";
 import { claimActor, currentActor, withActor, type Actor } from "./actor.js";
 import { parseLeadToken } from "./api-tokens.js";
 import { MAX_NETWORK_HOSTS, normalizeHost, type ProjectNetwork } from "./egress.js";
@@ -189,7 +190,7 @@ import { ledgerSpent, NO_SAFE_OPENER, openSignInLink, platformOpener } from "./s
 import { admissionRecorded, admitProject, commandLineActor } from "./project-admission.js";
 import { leadClaim, leadSay, noteLeadWork } from "./lead-voice.js";
 import { createConnection as createNetConnection, createServer as createNetServer } from "node:net";
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { superviseController } from "./controller-supervisor.js";
 import { buildIdentity, memoryChannel, RoleGenerations, roleMessage, type ParentToRole, type RolePort, type RoleToParent, type UpConsoleConfig, type UpRoleName, type UpRoleStart, type UpStartAuthority, type UpWorkerConfig, type WorkerLoopHealth } from "./up-processes.js";
@@ -3487,6 +3488,21 @@ async function tickCommand(
         });
         if (sealed.ok) {
           store.clearQuota(runner, spec.provider, spec.model ?? "");
+          // Plans never need a kept checkout folder: release & remove when clean (branch kept).
+          const removedPlan = await worktrees.removeClean(planLeased.worktree.path);
+          if (removedPlan === "removed") {
+            store.recordAction({
+              at: clock().toISOString(),
+              actor: runner,
+              repo,
+              taskId: id,
+              runId: planRunId,
+              action: "checkout removed",
+              outcome: "removed",
+              source: "work",
+              detail: `${basename(planLeased.worktree.path)} (plan recorded); branch ${planLeased.worktree.branch} kept`,
+            });
+          }
           dispatched.push({ id, outcome: "planned", ...(sealed.changes === 0 ? {} : { detail: `${sealed.changes} contract change${sealed.changes === 1 ? "" : "s"} proposed${sealed.amendment === null ? "" : " with an amendment"}` }) });
         } else if (sealed.reason === "stale-source" || sealed.reason === "source-invalid") {
           // The newer source stands; the draft is not ingested and the
@@ -13571,18 +13587,43 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
     : `One-time clean-up of finished task folders: started ${once.previewAt.slice(0, 10)}, ${once.go.length} to remove; the next sweep finishes it. The list: ${onceFile}`,
   ];
 
+  if (action === "scan") {
+    if (rest.length > 0) return fail(context.write, context.json, command, "usage", "Use storage scan.", EXIT.usage);
+    const scanned = await scanStorageSizesNow(store, context.databaseFile, depsRoot);
+    return succeed(context.write, context.json, command, scanned, () => [
+      scanned.busy ? "A storage scan is already running." : `Updated cached storage sizes for ${scanned.measured} path${scanned.measured === 1 ? "" : "s"}.`,
+    ]);
+  }
   if (action === undefined) {
-    const plan = await checkoutPlan(store, pool, context.clock(), { manual: true });
+    const cacheFile = context.databaseFile === ":memory:" ? null : storageSizesFile(context.databaseFile);
+    const cache = new StorageSizes();
+    if (cacheFile !== null) cache.loadFrom(cacheFile);
+    const plan = await checkoutPlan(store, pool, context.clock(), { manual: true, sizes: cache, budgetMs: 2_500 });
     const once = readOnceInventory(onceFile, context.databaseFile);
-    const report = storageReport(store, context.databaseFile, plan.go.length === 0 ? "nothing to clean up" : `about ${bytesWords(plan.freeBytes)} to clean up`);
+    const report = storageReportCached(store, context.databaseFile, {
+      checkoutNote: plan.go.length === 0 ? "nothing to clean up" : `about ${bytesWords(plan.freeBytes)} to clean up`,
+      cache,
+      checkoutTotalBytes: plan.totalBytes,
+      budgetMs: 1_000,
+    });
     const { staleBytes: _, ...temp } = leftovers(false);
-    const shared = sharedFacts(sharedUse(depsRoot, checkoutRows()));
+    const sharedCopiesList = sharedUse(depsRoot, checkoutRows());
+    const sharedMeasured = await diskBytesCached(sharedCopiesList.map(one => one.dir), { cache, budgetMs: 500 });
+    const shared = sharedCopiesList.map(one => ({ key: one.key, repo: one.repo, path: one.dir, bytes: sharedMeasured.sizes.get(one.dir) ?? 0, checkouts: one.checkouts.length, usedBy: one.checkouts, retired: one.retired, node: one.node, createdAt: one.createdAt, usedAt: one.usedAt }));
+    const scanning = plan.scanning === true || report.scanning || sharedMeasured.scanning;
+    if (cacheFile !== null) {
+      try { cache.saveTo(cacheFile); } catch { /* best-effort cache save */ }
+    }
+    if (scanning && cacheFile !== null && process.env["VITEST"] === undefined) {
+      triggerBackgroundStorageScan(context.databaseFile);
+    }
     const sweep = sweepFacts();
-    return succeed(context.write, context.json, "storage", { ...report, checkouts: checkoutSummary(plan), testTemp: temp, shared, sweep, finishedOnce: once === null ? null : { file: onceFile, previewAt: once.previewAt, doneAt: once.doneAt ?? null, skipped: once.skipped ?? null, toRemove: once.go.length, removed: once.removed?.length ?? null, kept: once.kept?.length ?? null } }, () => [
+    return succeed(context.write, context.json, "storage", { ...report, ...(scanning ? { scanning: true } : {}), checkouts: checkoutSummary(plan), testTemp: temp, shared, sweep, finishedOnce: once === null ? null : { file: onceFile, previewAt: once.previewAt, doneAt: once.doneAt ?? null, skipped: once.skipped ?? null, toRemove: once.go.length, removed: once.removed?.length ?? null, kept: once.kept?.length ?? null } }, () => [
       `${report.folder}: ${bytesWords(report.total)}`,
       ...report.lines.map(one => `  ${one.what.padEnd(19)} ${bytesWords(one.bytes).padStart(8)}${one.count === undefined ? "" : `  (${one.count})`}${one.note === undefined ? "" : `  ${one.note}`}`),
       ...(shared.length === 0 ? [] : ["Shared dependencies:", ...shared.map(sharedLine)]),
       ...summary(plan),
+      ...(scanning ? ["Sizes are updating in the background; run `toolroll storage` again in a moment for exact totals."] : []),
       leftoverLine({ ...temp, staleBytes: 0 }),
       ...sweepLines(sweep),
       ...onceLine(once),
@@ -18278,7 +18319,16 @@ async function attachTaskCommand(
   if (task === null || ref === null) return fail(write, json, "task attach", "unknown-task", `no task \`${id}\``, EXIT.refused);
   const runs = store.runsFor(ref.id);
   const run = runs.find(r => r.outcome === null) ?? runs[0] ?? null;
-  const worktree = store.listWorktrees().find(w => w.taskRef === ref.id)?.path ?? run?.worktree ?? null;
+  let worktree = store.listWorktrees().find(w => w.taskRef === ref.id)?.path ?? run?.worktree ?? null;
+  let recreated = false;
+  if (activeRemote() === null && ref.repo !== null && run?.branch != null && (worktree === null || !existsSync(worktree))) {
+    const pool = new WorktreePool(store, { root: join(dirname(context.databaseFile), "worktrees"), ...(context.gitRunner === undefined ? {} : { runner: context.gitRunner }) });
+    const ensured = await pool.ensureCheckout({ repo: ref.repo, branch: run.branch, taskRef: ref.id, now: context.clock() });
+    if (ensured.ok) {
+      worktree = ensured.path;
+      recreated = ensured.recreated;
+    }
+  }
   const maxLinesRaw = text(flags, "lines");
   const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
   const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
@@ -18296,12 +18346,13 @@ async function attachTaskCommand(
       live,
       branch: run?.branch ?? null,
       worktree,
+      ...(recreated ? { recreated: true } : {}),
       lines: snap.lines,
     }, () => [
       `${id} (${task.state}) · ${task.title}`,
       ...(run !== null ? [`  run      #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
       ...(run?.branch ? [`  branch   ${run.branch}`] : []),
-      ...(worktree ? [`  worktree ${worktree}`] : []),
+      ...(worktree ? [`  worktree ${worktree}${recreated ? " (recreated from branch)" : ""}`] : []),
       ...(snap.lines.length > 0 ? ["", ...snap.lines] : []),
     ]);
   }
@@ -18628,11 +18679,27 @@ async function adoptStartupRunsForRepo(
             });
           } else if (outcome.ok) {
             const sourceArtifact = store.artifactsFor(runId).find(a => a.kind === "plan-contract")?.id;
-            finalize(store, row.lease_id, {
+            const sealedPlan = finalize(store, row.lease_id, {
               kind: "plan", runId, taskId: row.task_id, plan: outcome.drafted.plan, artifact: outcome.drafted.artifact,
               repairRunId: outcome.drafted.repairRunId, ...(sourced.ok ? { source: sourced.source } : {}),
               ...(sourceArtifact === undefined ? {} : { sourceArtifact }), evidenceRoot: args.evidenceRoot, now: args.clock(),
             });
+            if (sealedPlan.ok) {
+              const removedPlan = await worktrees.removeClean(row.worktree);
+              if (removedPlan === "removed") {
+                store.recordAction({
+                  at: args.clock().toISOString(),
+                  actor: args.runner,
+                  repo: row.repo ?? args.repo,
+                  taskId: row.task_id,
+                  runId,
+                  action: "checkout removed",
+                  outcome: "removed",
+                  source: "work",
+                  detail: `${basename(row.worktree)} (plan recorded); branch ${row.branch} kept`,
+                });
+              }
+            }
           } else {
             finalize(store, row.lease_id, {
               kind: "plan-failure", runId, taskId: row.task_id,
@@ -18895,6 +18962,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
     };
   }
   // Refresh checkout sizes in the background (single-flight, at most every 5 min); never awaited here or at launch.
+  if (context.databaseFile !== ":memory:") storageSizes.setPersistFile(storageSizesFile(context.databaseFile));
   storageSizes.want(store.listWorktrees().map(one => one.path));
   void storageSizes.refresh();
 
@@ -19321,4 +19389,68 @@ export async function probeSavedReposBounded<T>(
     }
   }));
   return results;
+}
+
+/**
+ * Full storage size refresh for `toolroll storage scan` (single-flight via a non-blocking SQLite lock).
+ * Appended at EOF to preserve password-freshness.test.ts function ordinals.
+ */
+async function scanStorageSizesNow(
+  store: Store,
+  databaseFile: string,
+  depsRoot: string,
+): Promise<{ busy: boolean; measured: number; file: string | null }> {
+  if (databaseFile === ":memory:") return { busy: false, measured: 0, file: null };
+  const folder = dirname(databaseFile);
+  const lockFile = join(folder, "storage-scan.lock.sqlite");
+  let lock: { release(): void };
+  try {
+    lock = acquireDeploymentLock(lockFile, 0);
+  } catch (error) {
+    const code = (error as { cause?: { errcode?: unknown } })?.cause?.errcode;
+    if (typeof code === "number" && ((code & 0xff) === 5 || (code & 0xff) === 6)) {
+      return { busy: true, measured: 0, file: storageSizesFile(databaseFile) };
+    }
+    throw error;
+  }
+  try {
+    const cacheFile = storageSizesFile(databaseFile);
+    const cache = new StorageSizes();
+    cache.loadFrom(cacheFile);
+    const targets = new Set<string>();
+    try {
+      for (const name of readdirSync(folder)) {
+        if (name === "worktrees") continue;
+        const full = join(folder, name);
+        try { if (statSync(full).isDirectory()) targets.add(full); } catch { /* gone */ }
+      }
+    } catch { /* unreadable stateDir */ }
+    for (const row of store.listWorktrees()) {
+      if (existsSync(row.path)) targets.add(row.path);
+    }
+    for (const copy of sharedUse(depsRoot, store.listWorktrees().map(row => ({ path: row.path, repo: row.repo })))) {
+      if (existsSync(copy.dir)) targets.add(copy.dir);
+    }
+    const list = [...targets];
+    const measured = await diskBytesAsync(list);
+    for (const [path, bytes] of measured) cache.record(path, bytes);
+    cache.saveTo(cacheFile);
+    return { busy: false, measured: measured.size, file: cacheFile };
+  } finally {
+    lock.release();
+  }
+}
+
+/** Spawn a detached, single-flight `toolroll storage scan` to refresh cached sizes without blocking `toolroll storage`. */
+function triggerBackgroundStorageScan(databaseFile: string): void {
+  try {
+    const entry = join(dirname(fileURLToPath(import.meta.url)), "cli.js");
+    if (!existsSync(entry)) return;
+    const child = spawn(process.execPath, [entry, "storage", "scan", "--db", databaseFile], {
+      detached: true,
+      stdio: "ignore",
+      env: withoutLeadTokenEnv(process.env),
+    });
+    child.unref();
+  } catch { /* background scan is best-effort */ }
 }

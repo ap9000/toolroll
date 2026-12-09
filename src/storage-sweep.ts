@@ -27,6 +27,7 @@ import { realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { pruneCheckResults } from "./check-facts.js";
 import { cleanCheckouts, cleanFinishedOnce, finishedOnceDone, onceFileFor } from "./checkout-cleanup.js";
+import { storageSizes, storageSizesFile } from "./storage.js";
 import { pruneCiObservations } from "./flaky-ci.js";
 import { pruneObservations } from "./flaky.js";
 import { durationWords, locateProcesses, sweepOrphans, ownerRunning, type Located } from "./orphan-sweep.js";
@@ -244,6 +245,11 @@ export async function executeSweep(store: Store, deps: SweepDeps, now: () => Dat
   }
 
   const stateDir = dirname(deps.databaseFile);
+  if (deps.pool !== null) {
+    storageSizes.setPersistFile(storageSizesFile(deps.databaseFile));
+    storageSizes.want(store.listWorktrees().map(one => one.path));
+    try { await storageSizes.refresh(); } catch { /* best-effort cache refresh */ }
+  }
   await part("runtimes", async () => {
     const inUse = deps.inUse ?? (() => runtimesInUse([], undefined, undefined, stateDir));
     const plan = stagePlan(stateDir, inUse(), now());
