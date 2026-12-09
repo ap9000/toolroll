@@ -1,4 +1,5 @@
 /** Fixed, reproducible pilot assignments. Verification files are outside the allowed change set. */
+import { CHROME_NO_KEYCHAIN_ARGS } from '../chrome-launch.mjs';
 export const scenarioIds = ['pagination', 'dedupe', 'catalog', 'endpoint', 'dependency-format', 'dependency-sort', 'revision-csv', 'revision-config', 'ui-filter', 'ui-form'];
 const prelude = `import assert from 'node:assert/strict';\n`;
 const success = `\nconsole.log('PASS: every specified behavior and edge case was checked');\n`;
@@ -76,7 +77,7 @@ export function scenario(id, playwright) {
     if(!playwright) throw new Error('UI pilot needs --playwright pointing to an installed playwright/index.mjs');
     spec.check=`import {chromium} from ${JSON.stringify(playwright)}; import {mkdir,readFile} from 'node:fs/promises'; import {createServer} from 'node:http';
 const server=createServer(async (_req,res)=>{res.setHeader('Content-Type','text/html');res.end(await readFile('index.html'));}); await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=await chromium.launch({headless:true}); try { const page=await browser.newPage(); const expectText=async expected=>assert.deepEqual((await page.getByRole('listitem').allTextContents()).map(x=>x.trim()),expected); await mkdir('output/playwright',{recursive:true});
+const browser=await chromium.launch({headless:true,args:${JSON.stringify(CHROME_NO_KEYCHAIN_ARGS)}}); try { const page=await browser.newPage(); const expectText=async expected=>assert.deepEqual((await page.getByRole('listitem').allTextContents()).map(x=>x.trim()),expected); await mkdir('output/playwright',{recursive:true});
 for(const [name,width,height] of [['desktop',1280,800],['mobile',390,844]]) { await page.setViewportSize({width,height}); await page.goto('http://127.0.0.1:'+server.address().port); ${spec.interaction} assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true); await page.screenshot({path:'output/playwright/'+name+'.png',fullPage:true}); console.log('PASS '+name+' interaction and '+width+'x'+height+' viewport; screenshot output/playwright/'+name+'.png'); }
 } finally {await browser.close(); await new Promise(r=>server.close(r));}`;
   }

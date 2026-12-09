@@ -33,6 +33,7 @@ import { basename, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { FIXTURE_KINDS, OWNER, ROOT, VIEWER, isolateEnvironment, startFixture } from "./settings-journey/fixture.mjs";
 import * as probes from "./settings-journey/probes.mjs";
+import { chromiumLaunchOptions } from "./chrome-launch.mjs";
 
 const STEPS_DIR = join(ROOT, "scripts", "settings-journey");
 const ALLOWLIST_FILE = join(STEPS_DIR, "allowlist.json");
@@ -246,7 +247,7 @@ if (isMain) {
   // Playwright and its browser load from the real home (npm cache, browser cache) before the fixture swaps HOME.
   const { loadPlaywright } = await import("./e2e-kit.mjs");
   const { chromium } = await loadPlaywright();
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(chromiumLaunchOptions());
   const { root, liveDb, restore } = isolateEnvironment();
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const out = resolve(option("--out") ?? join(ROOT, "evidence", "settings-journey", stamp));

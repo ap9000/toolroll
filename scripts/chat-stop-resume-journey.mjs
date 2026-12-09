@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startFixture } from './ui-polish-fixture.mjs';
+import { chromiumLaunchOptions } from './chrome-launch.mjs';
 import { finalize } from '../dist/claim.js';
 import { taskControlOf } from '../dist/task-control.js';
 
@@ -29,7 +30,7 @@ async function playwright() {
 const report = { synthetic: true, modelCalls: 0, viewports: [], checks: [], screenshots: [] };
 const check = (label, value) => { assert(value, label); report.checks.push(label); console.log('PASS '+label); };
 const { chromium } = await playwright();
-const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' });
+const browser = await chromium.launch(chromiumLaunchOptions({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' }));
 async function stable(page) {
   await page.waitForFunction(() => { try { return !document.documentElement.matches(':active-view-transition'); } catch { return true; } });
 }
