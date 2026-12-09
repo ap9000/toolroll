@@ -44,7 +44,7 @@ const DAY_MS = 86_400_000;
 /** A release candidate's checkout holds the build a deploy installs: the newest complete one waits at most a week for it. */
 const CANDIDATE_KEEP_MS = 7 * DAY_MS;
 /** A result waiting for review keeps its branch and drops its clean folder after 7 days (recreated on demand). */
-export const REVIEW_KEEP_MS = 7 * DAY_MS;
+const REVIEW_KEEP_MS = 7 * DAY_MS;
 /** The worker's pass removes at most this many; a clean-up by hand has no cap. */
 const AUTO_MAX = 20;
 /** Git inspections at once. */

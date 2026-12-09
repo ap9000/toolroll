@@ -526,7 +526,7 @@ export function resolveRouteCandidates(
 }
 
 /** Parse `<provider>:<model>` on the first colon (preserving `:free` suffixes on OpenRouter models). */
-export function parseTaskAgentSpec(raw: string, flag: "--builder" | "--reviewer"): { ok: true; spec: ExactSpec } | { ok: false; problem: string } {
+function parseTaskAgentSpec(raw: string, flag: "--builder" | "--reviewer"): { ok: true; spec: ExactSpec } | { ok: false; problem: string } {
   const trimmed = raw.trim();
   const sep = trimmed.indexOf(":");
   const provider = sep > 0 ? trimmed.slice(0, sep).trim() : "";

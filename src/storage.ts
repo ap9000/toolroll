@@ -140,11 +140,6 @@ function fileAllocatedBytes(path: string): { isDir: boolean; mtimeMs: number; by
   }
 }
 
-export function storageReport(store: Store, databaseFile: string, checkoutNote?: string): { folder: string; total: number; lines: StorageLine[] } {
-  const { folder, total, lines } = storageReportCached(store, databaseFile, { ...(checkoutNote === undefined ? {} : { checkoutNote }) });
-  return { folder, total, lines };
-}
-
 /**
  * Storage summary backed by `cache` and an optional wall-clock `budgetMs` so `toolroll storage` answers quickly even
  * on tens of GB of checkouts. Regular files (including the SQLite database) are measured with instant `lstatSync`;

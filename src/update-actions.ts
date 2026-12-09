@@ -83,7 +83,7 @@ export async function requestUpdate(deps: UpdateActDeps, request: UpdateRequest)
   if (waiting) {
     if (active.phase === "needs-attention" && isNewer(version, active.to.version) && (active.kind !== "rollback" || isNewer(version, active.from.version))) {
       const cleared = requestRuntimeUpdateCancel(deps.stateDir, deps.now, { supersededBy: version, actor: deps.actor });
-      if (!/^Cleared /.test(cleared)) return refused("busy", cleared);
+      if (!cleared.startsWith("Cleared ")) return refused("busy", cleared);
     } else if (active.phase === "needs-attention") {
       return refused("busy", `An earlier ${active.kind === "rollback" ? "rollback" : "update"} to ${active.to.version} needs attention. Run toolroll update --resume to retry it, cancel it first, or update to a release newer than ${active.to.version}.`);
     } else {
