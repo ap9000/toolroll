@@ -759,3 +759,21 @@ details.result-request-open.result-request-form>summary::-webkit-details-marker 
   .so-task-page [data-decision-card] .so-decide-confirm { display: grid; gap: var(--so-phone-row); padding: 10px var(--so-phone-card); }
   .so-decide-confirm > .k-btn { width: 100%; }
 }
+
+.so-findings { display: grid; gap: var(--so-space-md); }
+.finding-row { display: grid; gap: var(--so-space-xs); padding-bottom: var(--so-space-md); border-bottom: 1px solid var(--so-line); min-width: 0; }
+.finding-row:last-of-type { padding-bottom: 0; border-bottom: 0; }
+.finding-line { margin: 0; overflow-wrap: anywhere; }
+.finding-row .meta { margin: 0; overflow-wrap: anywhere; }
+.finding-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--so-space-sm); margin-top: var(--so-space-xs); }
+.finding-close-form { display: flex; flex: 1 1 18rem; align-items: flex-end; gap: var(--so-space-sm); margin: 0; min-width: 0; }
+.finding-close-form .k-field { flex: 1 1 auto; min-width: 0; }
+.finding-resend-form { margin: 0; flex: none; }
+.finding-actions .k-btn { flex: none; white-space: nowrap; }
+.finding-send-form { display: grid; gap: var(--so-space-sm); margin-top: var(--so-space-sm); }
+@media (max-width: 760px) {
+  .finding-actions { flex-direction: column; align-items: stretch; }
+  .finding-close-form { flex-direction: column; align-items: stretch; flex: 1 1 auto; }
+  .finding-resend-form { width: 100%; }
+  .finding-actions .k-btn, .finding-send-form .k-btn { width: 100%; min-height: 44px; }
+}
