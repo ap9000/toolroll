@@ -26,6 +26,8 @@ function taskVitalsOf(details: readonly BrowserTaskDetailGroup[] | undefined): {
   const vitals: { label: string; fact: BrowserTaskFact }[] = [];
   const agent = find("Work", "Agent");
   if (agent !== undefined) vitals.push({ label: "Agent", fact: agent });
+  const reviewer = find("Work", "Reviewer");
+  if (reviewer !== undefined) vitals.push({ label: "Reviewer", fact: reviewer });
   const base = find("Work", "Base");
   if (base !== undefined) vitals.push({ label: "Base", fact: base });
   const pr = find("Links", "Pull request");

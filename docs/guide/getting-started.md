@@ -691,6 +691,7 @@ which only ever proposes.
 
 ```sh
 toolroll task add "Give outbound webhooks a bounded retry policy" --id retries --repo .
+toolroll task add "Refactor parser" --repo . --builder antigravity:gemini-4-neon-xhigh --reviewer codex:gpt-6.2-astra
 toolroll task scope retries --goal "Exponential backoff, dead-letter after 24h, no payload changes" \
   --acceptance "A failing webhook retries with exponential backoff and dead-letters after 24h.|check"
 toolroll task show retries --json          # the scope's digest and approvalTerms are what you sign

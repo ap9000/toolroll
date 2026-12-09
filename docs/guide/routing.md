@@ -9,7 +9,11 @@ planning and review always use Opus. **Opus for everything** is one click
 away. Every change shows its exact before → after first, needs your password,
 and is logged; approved work keeps the models it was approved with. **Switch
 to it** appears when a newer model ships. The same rows can be set from the
-terminal with `config set` (below).
+terminal with `config set` (below). For a single task, `toolroll task add` also
+accepts `--builder <provider:model>` and `--reviewer <provider:model>` (for
+example, `--builder antigravity:gemini-4-neon-xhigh --reviewer codex:gpt-6.2-astra`);
+routing prefers those choices for that task's build/repair and review phases
+under the same policy, ceiling, fence and billing rules as project settings.
 
 ## Spend
 

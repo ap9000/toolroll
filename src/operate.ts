@@ -369,7 +369,7 @@ import { fileTaskProposal, validateTaskText, type TaskProposalInput } from "./pr
 import { TEMPLATES, templateByName } from "./templates.js";
 import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODELS } from "./converse.js";
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
-import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
+import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
 import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
 import { routeWorkerModel } from "./model-routing.js";
@@ -561,6 +561,8 @@ export const TASK_ADD_HELP = `toolroll task add "<title>" [options]
   --plan              request a plan before coding
   --just-code         skip planning
   --repo <folder>     the task's repository
+  --builder <p:m>     prefer this provider:model for build and repair
+  --reviewer <p:m>    prefer this provider:model for automatic review
   --id <id>           choose the task id
   --replaces <id>     replace an earlier task
   --checks quick|full|off
@@ -578,8 +580,8 @@ export const TASK_HELP = `toolroll task: create, inspect, hand off, and ship tas
 
   toolroll task new "<change>" --repo .     at a terminal: shows the exact terms, then Build now? approves it
                                             (--from <issue or pull request link> files one of this project's)
-  toolroll task add "<change>" --repo .     queue a task (--plan to review the plan first; --checks quick|full|off;
-                                            every option: task add --help)
+  toolroll task add "<change>" --repo .     queue a task (--plan to review the plan first; --builder/--reviewer <p:m>;
+                                            --checks quick|full|off; every option: task add --help)
   toolroll task list [--view <v>] [--repo <p>] [--limit <n>] [--cursor <c>]
                                             list tasks (all, needs-you, running, queued, completed, archived)
   toolroll task show <id>                   current state, diff summary, checks, and next action
@@ -1136,6 +1138,8 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "release",
   // task accept --despite "<reason>": acceptance with a reason, never a completion.
   "despite",
+  // task add --builder <provider:model> --reviewer <provider:model>: per-task agent choices.
+  "builder", "reviewer",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "plan", "just-code",
@@ -10677,7 +10681,7 @@ async function addTask(
 ): Promise<number> {
   const { store, write, json, now } = context;
   if (!fromNew) {
-    const allowed = new Set(["goal", "body", "plan", "just-code", "repo", "id", "replaces", "checks", "report", "backend", "json", "db", "key", "as", "token"]);
+    const allowed = new Set(["goal", "body", "plan", "just-code", "repo", "id", "replaces", "checks", "report", "backend", "builder", "reviewer", "json", "db", "key", "as", "token"]);
     for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task add", "usage", `--${name} is not a task add option.`, EXIT.usage);
   }
   const title = positional.join(" ").trim();
@@ -10699,6 +10703,24 @@ async function addTask(
 
   const backendName = text(flags, "backend") ?? BUILT_IN;
   if (proposal !== undefined && backendName !== BUILT_IN) return fail(write, json, "task add", "usage", "--goal, --body, --plan and --just-code require the built-in backend", EXIT.usage);
+  const builderRaw = text(flags, "builder");
+  const reviewerRaw = text(flags, "reviewer");
+  if ((builderRaw !== undefined || reviewerRaw !== undefined) && backendName !== BUILT_IN) {
+    return fail(write, json, "task add", "usage", "--builder and --reviewer require the built-in backend", EXIT.usage);
+  }
+  const validationRepo = text(flags, "repo") === undefined ? null : (canonicalProject(text(flags, "repo")!) ?? resolve(text(flags, "repo")!));
+  let builderAgent: { provider: string; model: string } | undefined;
+  let reviewerAgent: { provider: string; model: string } | undefined;
+  if (builderRaw !== undefined) {
+    const checked = validateTaskAgentChoice(store, validationRepo, "builder", builderRaw);
+    if (!checked.ok) return fail(write, json, "task add", checked.reason, checked.problem, checked.reason === "usage" ? EXIT.usage : EXIT.refused);
+    builderAgent = checked.spec;
+  }
+  if (reviewerRaw !== undefined) {
+    const checked = validateTaskAgentChoice(store, validationRepo, "reviewer", reviewerRaw);
+    if (!checked.ok) return fail(write, json, "task add", checked.reason, checked.problem, checked.reason === "usage" ? EXIT.usage : EXIT.refused);
+    reviewerAgent = checked.spec;
+  }
   // A scout task lives in the built-in backend (v4 review, finding 2):
   // the deliverable is a column on OUR task_ref, stamped in the same
   // transaction as the filing — a tracker's item has no such promise.
@@ -10772,10 +10794,34 @@ async function addTask(
       // The deliverable rides the SAME transaction as the filing (v4
       // review, finding 2): a crash can never leave a scout ask as a
       // branch task.
-      if (replaces !== undefined) return createBuiltinReplacement(store, { id, title, report: flags.has("report"), repo: text(flags, "repo") ?? null, replaces, now, ...(proposal === undefined ? {} : { proposal }) });
+      if (replaces !== undefined) {
+        return createBuiltinReplacement(store, {
+          id, title, report: flags.has("report"), repo: text(flags, "repo") ?? null, replaces, now,
+          ...(proposal === undefined ? {} : { proposal }),
+          ...(builderAgent === undefined ? {} : { builderAgent }),
+          ...(reviewerAgent === undefined ? {} : { reviewerAgent }),
+        });
+      }
       if (proposal !== undefined) {
-        const filed = fileTaskProposal(store, { id, title, ...proposal, ...(text(flags, "repo") === undefined ? {} : { repo: text(flags, "repo")! }), ...(flags.has("report") ? { deliverable: "report" as const } : {}), filedVia: "cli" }, now);
+        const filed = fileTaskProposal(store, {
+          id, title, ...proposal,
+          ...(text(flags, "repo") === undefined ? {} : { repo: text(flags, "repo")! }),
+          ...(flags.has("report") ? { deliverable: "report" as const } : {}),
+          ...(builderAgent === undefined ? {} : { builderAgent }),
+          ...(reviewerAgent === undefined ? {} : { reviewerAgent }),
+          filedVia: "cli",
+        }, now);
         return filed.ok ? { ok: true as const, task: store.getTask(filed.id)! } : filed;
+      }
+      if (builderAgent !== undefined || reviewerAgent !== undefined) {
+        return store.transact(() => {
+          const task = store.createTask({ id, title, ...(flags.has("report") ? { deliverable: "report" as const } : {}) }, now);
+          store.setTaskAgents(store.refFor(BUILT_IN, task.id, "ours").id, {
+            ...(builderAgent === undefined ? {} : { builder: builderAgent }),
+            ...(reviewerAgent === undefined ? {} : { reviewer: reviewerAgent }),
+          });
+          return { ok: true as const, task };
+        });
       }
       return { ok: true as const, task: store.createTask({ id, title, ...(flags.has("report") ? { deliverable: "report" as const } : {}) }, now) };
     },
@@ -10838,11 +10884,18 @@ async function addTask(
       ...(replaces === undefined ? {} : { replaces }),
       repo: placedIn === undefined ? null : resolve(placedIn),
       ...(checks === undefined ? {} : { checks }),
+      ...(builderAgent === undefined ? {} : { builder: builderAgent }),
+      ...(reviewerAgent === undefined ? {} : { reviewer: reviewerAgent }),
       ...(link === null ? {} : { links: { task: link } }),
       ...(noAgent === null ? {} : { waiting: noAgent }),
       ...(next === null ? {} : { next }),
     },
-    () => [`Queued ${outcome.task.id} — ${outcome.task.title}${flags.has("report") ? " (a scout task: it delivers a report)" : ""}${checks === undefined ? "" : ` · checks: ${CHECK_LEVEL_WORDS[checks]}`}`, ...(replaces === undefined ? [] : [`  It replaces ${replaces}.`]), ...(noAgent === null ? [] : [`  ${noAgent}`]),
+    () => [
+      `Queued ${outcome.task.id} — ${outcome.task.title}${flags.has("report") ? " (a scout task: it delivers a report)" : ""}${checks === undefined ? "" : ` · checks: ${CHECK_LEVEL_WORDS[checks]}`}`,
+      ...(builderAgent === undefined ? [] : [`  builder: ${builderAgent.provider} · ${builderAgent.model}`]),
+      ...(reviewerAgent === undefined ? [] : [`  reviewer: ${reviewerAgent.provider} · ${reviewerAgent.model}`]),
+      ...(replaces === undefined ? [] : [`  It replaces ${replaces}.`]),
+      ...(noAgent === null ? [] : [`  ${noAgent}`]),
       // No project named: it can't be planned until it has one (placement is never guessed from the folder).
       ...(placedIn === undefined && remote === null ? ["  It has no project yet: choose one on its page in Toolroll, or file it with `--repo <folder>`."] : []),
       ...(next === null ? [] : [`  ${next}`]),
@@ -11202,7 +11255,16 @@ function showTask(positional: readonly string[], context: Context): number {
     approval: approvalOf(scope),
     // Whether a person gave that approval, with their proof (approval policy): what the release gate reads.
     personApproval: personApprovalOf(store, id),
+    // The route (v47) and any per-task CLI agent choices (`--builder` / `--reviewer`).
     route: taskRouteView(routed, readiness),
+    ...((ref.builderProvider != null && ref.builderModel != null) || (ref.reviewerProvider != null && ref.reviewerModel != null)
+      ? {
+          chosenAgents: {
+            builder: ref.builderProvider != null && ref.builderModel != null ? { provider: ref.builderProvider, model: ref.builderModel } : null,
+            reviewer: ref.reviewerProvider != null && ref.reviewerModel != null ? { provider: ref.reviewerProvider, model: ref.reviewerModel } : null,
+          },
+        }
+      : {}),
     // Fresh base: the commit this task's work starts from, and how far current main has moved past it.
     base,
     // Its landing history when its work is on the branch ("Landed on main (abc1234)"); null otherwise.
@@ -11249,6 +11311,8 @@ function showTask(positional: readonly string[], context: Context): number {
     `  ${task.title}`,
     // Where its work landed comes first, right under the title (the task page leads with it too).
     ...(landedNow === null ? [] : [`  landing: ${landedNow}`]),
+    ...(ref.builderProvider != null && ref.builderModel != null ? [`  builder: ${ref.builderProvider} · ${ref.builderModel}`] : []),
+    ...(ref.reviewerProvider != null && ref.reviewerModel != null ? [`  reviewer: ${ref.reviewerProvider} · ${ref.reviewerModel}`] : []),
     ...(detail.work === null ? [] : [
       `  status: ${shared?.headline ?? detail.work.status.label}${shared === null ? "" : `${shared.headline === "On hold" ? " · " : " — "}${shared.sentence}`}`,
       // Accepted work has no "open the result" step left (stranger 13): the next line says only what is still to do.
@@ -17476,16 +17540,29 @@ export function shipOutcomeWord(ship: string | null): string {
 
 // Replacement helpers stay at EOF: existing password-proof function ordinals must not move.
 class BuiltinReplacementRefused extends Error { constructor(readonly reason: string) { super(reason); } }
-function createBuiltinReplacement(store: Store, input: { id: string; title: string; report: boolean; repo: string | null; replaces: string; now: Date; proposal?: Pick<TaskProposalInput, "goal" | "acceptance" | "planning"> }):
+function createBuiltinReplacement(store: Store, input: { id: string; title: string; report: boolean; repo: string | null; replaces: string; now: Date; proposal?: Pick<TaskProposalInput, "goal" | "acceptance" | "planning">; builderAgent?: { provider: string; model: string }; reviewerAgent?: { provider: string; model: string } }):
   { ok: true; task: ReturnType<Store["createTask"]> } | { ok: false; reason: string } {
   try {
     return store.transact(() => store.savepoint(() => {
       if (store.getTask(input.replaces) === null) return { ok: false as const, reason: "unknown-task" };
-      const filed = input.proposal === undefined ? null : fileTaskProposal(store, { id: input.id, title: input.title, ...input.proposal, ...(input.repo === null ? {} : { repo: input.repo }), ...(input.report ? { deliverable: "report" as const } : {}), filedVia: "cli" }, input.now);
+      const filed = input.proposal === undefined ? null : fileTaskProposal(store, {
+        id: input.id, title: input.title, ...input.proposal,
+        ...(input.repo === null ? {} : { repo: input.repo }),
+        ...(input.report ? { deliverable: "report" as const } : {}),
+        ...(input.builderAgent === undefined ? {} : { builderAgent: input.builderAgent }),
+        ...(input.reviewerAgent === undefined ? {} : { reviewerAgent: input.reviewerAgent }),
+        filedVia: "cli",
+      }, input.now);
       if (filed !== null && !filed.ok) return filed;
       const task = filed === null ? store.createTask({ id: input.id, title: input.title, ...(input.report ? { deliverable: "report" as const } : {}) }, input.now) : store.getTask(input.id)!;
       const ref = store.refFor(BUILT_IN, task.id).id;
       store.stampFiledVia(ref, "cli");
+      if (filed === null && (input.builderAgent !== undefined || input.reviewerAgent !== undefined)) {
+        store.setTaskAgents(ref, {
+          ...(input.builderAgent === undefined ? {} : { builder: input.builderAgent }),
+          ...(input.reviewerAgent === undefined ? {} : { reviewer: input.reviewerAgent }),
+        });
+      }
       if (input.repo !== null && filed === null) {
         const placed = store.placeTask(ref, canonicalProject(input.repo) ?? resolve(input.repo));
         if (typeof placed === "object" && !placed.ok) throw new BuiltinReplacementRefused("scoped");

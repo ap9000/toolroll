@@ -73,8 +73,11 @@ operator skill.
 
 ```sh
 toolroll task add "Give outbound webhooks a bounded retry policy" \
-  --id retries --repo . --key add-retries --json
+  --id retries --repo . --key add-retries \
+  --builder antigravity:gemini-4-neon-xhigh --reviewer codex:gpt-6.2-astra --json
 ```
+
+`--builder <provider:model>` and `--reviewer <provider:model>` are optional: when set, routing prefers them for that task's build/repair and automatic review phases under the same organisation policy, permission ceiling, fence and billing rules as project settings.
 
 ```json
 {
