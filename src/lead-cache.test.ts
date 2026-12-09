@@ -9,6 +9,7 @@ import { runLeadTurn } from "./lead.js";
 import { credentialKeyOf, parseLeadProviderWrapper, subscriptionCredentialKey } from "./converse.js";
 import { performSubscriptionLeadRequest } from "./subscription-chat.js";
 import { formatLeadCacheLines, leadCacheReport, leadPrefixSha, listLeadSteps, recordLeadStep } from "./lead-cache.js";
+import { runOperate } from "./operate.js";
 import { LEAD_CONTRACT } from "./lead-contract.js";
 import { LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 import { SONNET } from "./model-choices.js";
@@ -398,5 +399,54 @@ describe("leadCacheReport — 7-day hit rate, cold-later-steps, honest nulls, an
     const lines = formatLeadCacheLines(report);
     expect(lines[0]).toMatch(/Alert: direct prompt-cache hit rate dropped/);
     expect(lines.some(l => l.includes("grok-subscription") && l.includes("unreported"))).toBe(true);
+  });
+
+  test("toolroll lead cache CLI prints 7-day hit rate, cold later steps, and baseline drop alert in plain and --json modes", async () => {
+    const dbFile = join(dir, "orders.db");
+    const who = setupPrincipal();
+    const sha = leadPrefixSha({ contract: LEAD_CONTRACT, tools: LEAD_TOOL_SCHEMAS, directions: "" });
+    const tBase = seedTurn(who, "anthropic-api", new Date("2026-11-25T10:00:00.000Z"));
+    recordLeadStep(store, {
+      replyId: tBase, step: 1, path: "direct", provider: "anthropic-api", model: "claude-opus-5", effort: null,
+      cacheRead: 900, cacheWrite: 50, uncachedIn: 50, output: 40, ttl: "5m", prefixSha: sha, startedAt: new Date("2026-11-25T10:00:00.000Z"), ms: 300,
+    });
+    const tToday = seedTurn(who, "anthropic-api", BASE_NOW);
+    recordLeadStep(store, {
+      replyId: tToday, step: 1, path: "direct", provider: "anthropic-api", model: "claude-opus-5", effort: null,
+      cacheRead: 500, cacheWrite: 400, uncachedIn: 100, output: 40, ttl: "5m", prefixSha: sha, startedAt: BASE_NOW, ms: 320,
+    });
+    recordLeadStep(store, {
+      replyId: tToday, step: 2, path: "direct", provider: "anthropic-api", model: "claude-opus-5", effort: null,
+      cacheRead: 0, cacheWrite: 900, uncachedIn: 100, output: 30, ttl: "5m", prefixSha: sha, startedAt: BASE_NOW, ms: 350,
+    });
+
+    const plainLines: string[] = [];
+    const plainCode = await runOperate("lead", ["cache"], line => plainLines.push(line), { databaseFile: dbFile, now: BASE_NOW });
+    expect(plainCode).toBe(0);
+    const plain = plainLines.join("\n");
+    expect(plain).toContain("Alert: direct prompt-cache hit rate dropped");
+    expect(plain).toContain("direct · anthropic-api · claude-opus-5");
+    expect(plain).toContain("1/1 cold later steps");
+
+    const jsonLines: string[] = [];
+    const jsonCode = await runOperate("lead", ["cache", "--json"], line => jsonLines.push(line), { databaseFile: dbFile, now: BASE_NOW });
+    expect(jsonCode).toBe(0);
+    const parsed = JSON.parse(jsonLines.join("\n")) as {
+      ok: boolean;
+      command: string;
+      totalSteps: number;
+      coldLaterSteps: number;
+      rows: unknown[];
+      alerts: { path: string; dropPoints: number }[];
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.command).toBe("lead cache");
+    expect(parsed.totalSteps).toBe(2);
+    expect(parsed.coldLaterSteps).toBe(1);
+    expect(parsed.alerts).toHaveLength(1);
+    expect(parsed.alerts[0]!.path).toBe("direct");
+
+    const badLines: string[] = [];
+    expect(await runOperate("lead", ["cache", "--days", "0"], line => badLines.push(line), { databaseFile: dbFile, now: BASE_NOW })).toBe(2);
   });
 });

@@ -48,6 +48,7 @@ import {
 authenticateAccount
 } from "../scope.js";
 import { budgetLabel,monthOf } from "../spend.js";
+import { leadCacheReport } from "../lead-cache.js";
 import { limitNeedsYou } from "../settings-shared.js";
 import { PACKAGE_VERSION } from "../version.js";
 import type {
@@ -295,6 +296,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       // Direct Chat charges whose cost wasn't seen: each holds its key until a person accepts it (chat-spend.ts).
       chatCharges: heldDirectChatCharges(store).map(one => ({ turn: one.turnId, person: one.person, amount: spendUsd(one.reservedMicrousd),
         source: one.source === "openrouter" ? "OpenRouter key" : `${one.ledgerProvider.charAt(0).toUpperCase()}${one.ledgerProvider.slice(1)} API key`, endedAt: one.endedAt })),
+      leadCache: leadCacheReport(store, now, 7),
     };
     return sendScreen(response, 200, settingsViewScreen("Spend", {
       kind: "settings-spend",
