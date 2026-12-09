@@ -8,7 +8,8 @@ declare module "vitest" { interface ProvidedContext { custodySeed: string } }
 import { briefly, openStore, rebindAdoptedRunClaim, handBackRunForSwitch } from "./store.js";
 import { hostedLeaseHeld, hostIdentityKey } from "./host-custody.js";
 import { runHostCustodyCallbacks } from "./process-custody.js";
-import { reap, release } from "./claim.js";
+import { register } from "./runner.js";
+import { acquire, reap, release } from "./claim.js";
 
 test("expired hosted claims and ordered receipts survive interleaved recovery writers", () => {
   const dir = mkdtempSync(join(tmpdir(), "custody-"));
@@ -19,6 +20,8 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
   const at = now.toISOString();
   try {
     const task = store.refFor("built-in", "custody").id;
+    store.placeTask(task, "/repo/custody");
+    register(store, {name: "successor", host: "here", repos: ["/repo/custody"], now, newToken: () => "runner-token"});
     store.handle.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,heartbeat_at,expires_at) VALUES('l',?,1,'w',?,?,?)").run(task, at, at, at);
     const id = Number(store.handle.prepare("INSERT INTO run(task_ref,role,lease_id,runner,provider,started_at) VALUES(?,'reviewer','l','w','codex',?)").run(task, at).lastInsertRowid);
     const launch = { runId: id, pid: 73, started: "proc:00000000-0000-0000-0000-000000000000:13", specDigest: "a".repeat(64) };
@@ -30,7 +33,7 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
     const adopter = runHostCustodyCallbacks(peer, id, () => now, launch);
     const count = peer.handle.prepare("SELECT COUNT(*) AS n FROM run_note WHERE run = ?");
     const generation = peer.handle.prepare("SELECT lease_generation,released_at FROM claim WHERE lease_id = 'l'");
-    const actions = ["reap", "release", "rollback", "apply", "lost-reply", "failed-write", "adopt", "early-seal", "busy"] as const;
+    const actions = ["reap", "release", "rollback", "apply", "lost-reply", "failed-write", "adopt", "early-seal", "busy", "take"] as const;
     const requested = inject("custodySeed") || undefined;
     if (requested !== undefined) assert.match(requested, /^\d{1,10}$/);
     peer.handle.exec("PRAGMA busy_timeout=0");
@@ -57,6 +60,11 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
               try { peer.handle.exec("PRAGMA busy_timeout=0"); assert.throws(() => peer.handle.exec("BEGIN IMMEDIATE"), /locked|busy/i); }
               finally { store.handle.exec("ROLLBACK"); }
               break;
+            case "take": {
+              const take = acquire(peer, task, "successor", { now, token: "runner-token" });
+              assert.ok(!take.ok && take.reason === "held", JSON.stringify(take));
+              break;
+            }
             case "reap": assert.deepEqual(reap(peer, now), []); break;
             case "release": assert.throws(() => release(peer, "l", now), /custody/); break;
             case "rollback": assert.throws(() => handBackRunForSwitch(peer, id, "switch", now), /custody/); break;
@@ -87,9 +95,10 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
       });
     }
     original.applyEvent(event, () => {});
+    original.applyEvent({ v: 1, seq: 2, kind: "exited", at, code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false }, () => {});
     const terminal = store.handle.prepare("INSERT INTO engine_event(kind,run_id,payload_json,created_at) VALUES('run_host.exited',?,'{}',?)").run(id, at);
-    writeCursor.run(cursor, JSON.stringify({ terminal: true, hostSeq: 1, engineEventSeq: Number(terminal.lastInsertRowid) }), at);
-    original.sealExit(1);
+    writeCursor.run(cursor, JSON.stringify({ terminal: true, hostSeq: 2, engineEventSeq: Number(terminal.lastInsertRowid) }), at);
+    original.sealExit(2);
     assert.equal(reap(peer, now).length, 1);
     assert.equal(reap(store, now).length, 0);
     assert.equal(rebindAdoptedRunClaim(peer, id, "w", "third", now), false);

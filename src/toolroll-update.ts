@@ -790,7 +790,7 @@ function switchable(j: RuntimeUpdateJournal, system: UpdateSystem): { unit: stri
  * bound here or still visibly awaiting publication. */
 function captureCustody(j: RuntimeUpdateJournal, now: Date): void {
   const census = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
-  if (census.status !== "ok") throw new Refusal(`Cannot inventory run hosts: ${census.reason}`);
+  if (census.status !== "ok") throw new Refusal(`Cannot inventory live running agents: ${census.reason}`);
   const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
   try {
     db.exec("BEGIN");

@@ -42,7 +42,7 @@ import { launchWitnessedRunHost, runHostCustodyCallbacks, witnessedRunner } from
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
   createRunHostDir, hostExitToExecResult, isCredentialEnvName, RUN_HOST_PROTOCOL_VERSION,
-  spawnRunHost, superviseRunHost, writeRunAdoptionContext, writeRunHostRecord,
+  discardAbortedHostPointer, spawnRunHost, superviseRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
 import { activeEngineClient, OwnEngine, registerRunHostLaunch } from "./engine-launch.js";
@@ -1406,6 +1406,7 @@ export async function invokeAgent(
             }
             runOptions.onSpawn?.(spawned.pid);
           },
+          () => { if (hostRecord) discardAbortedHostPointer(stateDir, store, hostRecord); },
         );
         // Gate is now open: the detached host owns its private launch resources until proven exited or crashed.
         hostMayRun = true;

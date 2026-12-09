@@ -100,7 +100,7 @@ export function witnessedRunner(store: Store, runId: number, clock: () => Date, 
   };
 }
 
-export type HostWitnessLaunch<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void }> = {
+export type HostWitnessLaunch<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void | Promise<boolean> }> = {
   witness: number;
   spawned: T;
 };
@@ -111,12 +111,13 @@ export type HostWitnessLaunch<T extends { pid: number; started: string; releaseG
  * identity is recorded before any token or work starts, and any failure before release aborts the gate and settles
  * the unspawned witness.
  */
-export async function launchWitnessedRunHost<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void }>(
+export async function launchWitnessedRunHost<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void | Promise<boolean> }>(
   store: Store,
   runId: number,
   clock: () => Date,
   spawnHost: () => T,
   beforeRelease: (spawned: T) => void | Promise<void>,
+  afterAbortedExit?: () => void,
 ): Promise<HostWitnessLaunch<T>> {
   const witness = reserveHostedLaunch(store, runId, clock());
   let spawned: T | null = null;
@@ -128,7 +129,13 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
     return { witness, spawned };
   } catch (error) {
     if (spawned !== null) {
-      try { spawned.abortGate(); } catch { /* ignore */ }
+      if (await spawned.abortGate() === true) {
+        store.transact(() => {
+          afterAbortedExit?.();
+          store.setServiceCursor(`host-reserved:${runId}`, 0, clock());
+          store.recordRunProcessExits(runId, clock());
+        });
+      }
     }
     try { store.finishUnspawnedProcess(witness, clock()); } catch { /* ignore */ }
     throw error;
@@ -182,12 +189,15 @@ export function runHostCustodyCallbacks(
         return;
       }
       if (event.seq !== prefix + 1) throw Error("Incomplete custody prefix");
+      if (store.serviceCursor(`${prefixKey}:exit`)) throw Error("Event follows the host exit");
+      if (event.kind === "exited") store.setServiceCursor(`${prefixKey}:exit`, event.seq, clock());
       apply();
       store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)").run(key, digest, clock().toISOString());
       store.setServiceCursor(prefixKey, event.seq, clock());
     }),
     sealExit: (last: number) => store.transact(() => {
-      if (!launch || !prefixKey || last < 1 || store.serviceCursor(prefixKey) !== last) throw Error("Incomplete custody prefix");
+      if (!launch || !prefixKey || last < 1 || store.serviceCursor(prefixKey) !== last
+          || store.serviceCursor(`${prefixKey}:exit`) !== last) throw Error("Incomplete custody prefix or missing exit event");
       verifyBinding();
       const digest = hostIdentityKey(launch);
       const cursor = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_host_cursor:${runId}:${digest}`);

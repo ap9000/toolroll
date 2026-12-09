@@ -432,6 +432,29 @@ export function removeRunHostRecord(stateDir: string, runId: number): void {
   try { rmSync(runHostPointerPath(stateDir, runId), { force: true }); } catch { /* ignore */ }
 }
 
+/** Called under the writer lock after the gated child exited without receiving start permission. */
+export function discardAbortedHostPointer(stateDir: string, store: Store, rec: RunHostRecord): void {
+  const db = store.handle;
+  if (store.getRun(rec.runId)?.leaseId !== rec.leaseId) throw Error("Aborted launch lease changed");
+  const key = `run_launch:${rec.runId}`;
+  const row = db.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(key);
+  if (row) {
+    const bound = JSON.parse(String(row.value));
+    if (bound.phase === "host-launch-started" && hostIdentityKey({...bound, runId: rec.runId}) !== hostIdentityKey(rec))
+      throw Error("Aborted launch identity changed");
+  }
+  const path = runHostPointerPath(stateDir, rec.runId);
+  if (existsSync(path)) {
+    const raw = readPrivateFileStrict(path, MAX_RECORD_BYTES);
+    if (!raw) throw Error("Cannot verify the aborted host pointer");
+    const saved = JSON.parse(raw.toString("utf8")) as RunHostRecord;
+    if (saved.hostDir !== rec.hostDir || saved.leaseId !== rec.leaseId || hostIdentityKey(saved) !== hostIdentityKey(rec))
+      throw Error("Aborted host pointer changed");
+    rmSync(path);
+  }
+  db.prepare("DELETE FROM housekeeping_cursor WHERE key=?").run(key);
+}
+
 /** Delete only the exact launch whose role and custody both committed settlement.
  * Production pointer publication uses the same SQLite write boundary. */
 export function pruneClosedRunHostRecords(stateDir: string, store: Store, now: Date): number {
@@ -715,7 +738,7 @@ export type SpawnRunHostResult = {
   /** Opens the host's start gate after the worker has durably recorded the host's witness. */
   releaseGate: () => void;
   /** Closes the gate without starting the agent if recording custody failed. */
-  abortGate: () => void;
+  abortGate: () => Promise<boolean>;
 };
 
 /**
@@ -761,11 +784,17 @@ export function spawnRunHost(
     try { (child.stdin as unknown as { unref?: () => void } | null)?.unref?.(); } catch { /* ignore */ }
     child.unref();
   };
-  const abortGate = () => {
-    if (gateClosed) return;
+  const abortGate = async () => {
+    if (gateClosed) return false;
     gateClosed = true;
-    try { child.stdin?.destroy(); } catch { /* ignore */ }
-    child.unref();
+    const exited = new Promise<boolean>(resolve => {
+      if (child.exitCode !== null || child.signalCode !== null) { resolve(true); return; }
+      const onExit = () => { clearTimeout(timer); resolve(true); };
+      const timer = setTimeout(() => { child.off("exit", onExit); resolve(false); }, 5000);
+      child.once("exit", onExit);
+    });
+    child.stdin?.destroy();
+    return exited;
   };
   return { pid, started, specPath, specDigest: digest, releaseGate, abortGate };
 }
@@ -950,6 +979,11 @@ export async function superviseRunHost(
   initialAfterSeq = record.lastSeq,
 ): Promise<SuperviseRunHostOutcome> {
   const signal = callbacks.signal;
+  const startedAt = performance.now();
+  const deadline = callbacks.deadlineMs;
+  const timeout = deadline !== undefined && Number.isFinite(deadline)
+    ? AbortSignal.timeout(Math.min(2_147_483_647, Math.max(0, Math.floor(deadline)))) : undefined;
+  const startupSignal = timeout && signal ? AbortSignal.any([timeout, signal]) : timeout ?? signal;
   if (signal?.aborted) {
     throw Error(`Aborted supervising run host #${record.runId} (pid ${record.pid}) at seq ${initialAfterSeq}.`);
   }
@@ -962,7 +996,7 @@ export async function superviseRunHost(
       dbPath,
       stateDir,
       disableCheckpointer: true,
-    });
+    }, startupSignal);
     engine = ownedEngine;
   }
 
@@ -1030,7 +1064,7 @@ export async function superviseRunHost(
       if (callbacks.deadlineMs !== undefined && Number.isFinite(callbacks.deadlineMs)) {
         deadlineTimer = setTimeout(() => {
           fail(Error(`Timed out supervising run host #${runId} (pid ${record.pid}) after ${callbacks.deadlineMs}ms at seq ${lastSeq}.`));
-        }, Math.max(0, callbacks.deadlineMs));
+        }, Math.max(0, callbacks.deadlineMs - (performance.now() - startedAt)));
         deadlineTimer.unref?.();
       }
 

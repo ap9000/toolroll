@@ -620,7 +620,7 @@ impl TrackedRun {
 
 enum SupervisorCmd {
     Reconcile(oneshot::Sender<Result<Vec<TrackedRunSummary>, String>>),
-    Handoff(oneshot::Sender<Vec<i64>>),
+    Handoff(oneshot::Sender<Result<Vec<i64>, String>>),
 }
 
 #[derive(Clone)]
@@ -852,7 +852,7 @@ impl SupervisionHandle {
     }
 
     pub async fn handoff(&self) -> Result<Vec<i64>, String> {
-        self.send_cmd(SupervisorCmd::Handoff).await
+        self.send_cmd(SupervisorCmd::Handoff).await?
     }
 
     /// Record engine-owned durable launch binding in `housekeeping_cursor` (`run_launch:<run_id>`)
@@ -2453,17 +2453,52 @@ impl RunHostSupervisor {
         }
     }
 
-    async fn handoff_inner(&mut self) -> Vec<i64> {
+    async fn handoff_inner(&mut self) -> Result<Vec<i64>, String> {
+        let mut pending = self.runs.values().filter(|t| t.summary.status == SupervisedStatus::Alive)
+            .map(|t| (t.record.run_id, t.record.task_ref, t.launch_key.clone(), json!({
+                "runId": t.record.run_id, "taskRef": t.record.task_ref, "taskId": t.record.task_id,
+                "pid": t.record.pid, "lastSeq": t.summary.last_seq, "engineInstance": self.ctx.instance_id,
+            }))).collect::<Vec<_>>();
+        pending.sort_by_key(|r| r.0);
+        let events = self
+            .ctx
+            .db
+            .write_immediate(WritePriority::P0, move |txn| {
+                let mut events = Vec::new();
+                for (id, task, key, payload) in pending {
+                    let binding =
+                        read_cursor_json::<DurableLaunchRecord>(txn, &format!("run_launch:{id}"))?
+                            .ok_or("missing handoff launch")?
+                            .require_binding()?;
+                    if key != launch_cursor_key_from_binding(id, &binding) {
+                        return Err("handoff launch changed".into());
+                    }
+                    let seq = insert_engine_event_tx(
+                        txn,
+                        "run_host.handed_off",
+                        Some(task),
+                        Some(id),
+                        &payload,
+                        &now_iso_utc(),
+                    )?;
+                    events.push((
+                        id,
+                        SupervisionEvent {
+                            seq,
+                            kind: "run_host.handed_off".into(),
+                            run_id: Some(id),
+                            payload,
+                        },
+                    ));
+                }
+                Ok(events)
+            })
+            .await?;
         self.handed_off = true;
-        let mut active: Vec<i64> = self
-            .runs
-            .iter()
-            .filter(|(_, t)| t.summary.status == SupervisedStatus::Alive)
-            .map(|(&id, _)| id)
-            .collect();
-        active.sort_unstable();
-        for &run_id in &active {
-            if let Some(t) = self.runs.get_mut(&run_id) {
+        let mut ids = Vec::new();
+        for (id, event) in events {
+            ids.push(id);
+            if let Some(t) = self.runs.get_mut(&id) {
                 t.transition(
                     &self.watcher,
                     &self.ctx,
@@ -2471,19 +2506,10 @@ impl RunHostSupervisor {
                     None,
                     None,
                 );
-                let payload = json!({
-                    "runId": run_id, "taskRef": t.record.task_ref, "taskId": t.record.task_id,
-                    "pid": t.record.pid, "lastSeq": t.summary.last_seq,
-                    "engineInstance": self.ctx.instance_id,
-                });
-                let task_ref = t.record.task_ref;
-                let _ = self
-                    .ctx
-                    .emit_event("run_host.handed_off", Some(task_ref), Some(run_id), payload)
-                    .await;
             }
+            let _ = self.ctx.event_tx.send(event);
         }
-        active
+        Ok(ids)
     }
 
     fn unwatch_all(&mut self) {

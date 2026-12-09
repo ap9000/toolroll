@@ -5025,13 +5025,13 @@ export class Store {
   // ---- worktrees ----------------------------------------------------------
 
   saveWorktree(worktree: WorktreeRow, mutation: Mutation = {}): void {
-    this.once(mutation, "saveWorktree", () => {
+    this.transact(() => this.once(mutation, "saveWorktree", () => {
       this.requireWorkspaceReleased(worktree.path);
       this.runSql(`INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, leased_at, released_at, verified, lease_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET repo
                     = excluded.repo, branch = excluded.branch, runner = excluded.runner, task_ref = excluded.task_ref, leased_at = excluded.leased_at, released_at = excluded.released_at, verified =
                     excluded.verified, lease_epoch = excluded.lease_epoch`, worktree.path, worktree.repo, worktree.branch, worktree.runner, worktree.taskRef, worktree.createdAt, worktree.leasedAt, worktree.releasedAt, worktree.verified ? 1 : 0, worktree.leaseEpoch ?? null);
       return null;
-    });
+    }));
   }
 
   /** The last run that lived in this checkout — whose evidence a reclaimed leftover joins. */

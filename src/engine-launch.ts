@@ -219,7 +219,8 @@ function mintRoleToken(generation = 1): string {
  * Spawn `toolroll-engine serve` with dump-protection FD 4 handshake, FD 3 JSON bootstrap,
  * and anonymous `socketpair` FDs (5 = console, 6 = executor).
  */
-export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedEngine> {
+export async function spawnEngine(options: SpawnEngineOptions, startupSignal?: AbortSignal): Promise<SpawnedEngine> {
+  startupSignal?.throwIfAborted();
   if (options.skipSqliteFloorCheck !== true) {
     assertPatchedNodeSqliteForCoexistence();
   }
@@ -264,22 +265,32 @@ export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedE
   // Wait for FD 4 dump-protection ready line before sending capability tokens on FD 3.
   await new Promise<void>((resolveReady, rejectReady) => {
     let seen = "";
-    const timer = setTimeout(() => {
-      rejectReady(new Error(`toolroll-engine did not report ready within 5s: ${stderrLines.join(" | ")}`));
-    }, 5_000);
-    timer.unref?.();
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    const cleanup = () => {
       clearTimeout(timer);
-      rejectReady(new Error(`toolroll-engine exited before ready (code=${code}, signal=${signal}): ${stderrLines.join(" | ")}`));
+      child.off("exit", onExit);
+      child.off("error", fail);
+      startupSignal?.removeEventListener("abort", onAbort);
+      readyStream.destroy();
     };
+    const fail = (error: Error) => {
+      cleanup();
+      child.kill();
+      rejectReady(error);
+    };
+    const onAbort = () => fail(Error("Aborted or timed out starting the supervision engine"));
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) =>
+      fail(Error(`toolroll-engine exited before ready (code=${code}, signal=${signal}): ${stderrLines.join(" | ")}`));
+    const timer = setTimeout(() => fail(Error(`toolroll-engine did not report ready within 5s: ${stderrLines.join(" | ")}`)), 5_000);
+    timer.unref?.();
     child.once("exit", onExit);
+    child.once("error", fail);
+    startupSignal?.addEventListener("abort", onAbort, {once:true});
+    if (startupSignal?.aborted) { onAbort(); return; }
     readyStream.setEncoding("utf8");
     readyStream.on("data", (chunk: string) => {
       seen += chunk;
       if (seen.includes(READY_LINE)) {
-        clearTimeout(timer);
-        child.off("exit", onExit);
-        readyStream.destroy();
+        cleanup();
         resolveReady();
       }
     });
@@ -548,10 +559,11 @@ export class OwnEngine implements EngineChannel {
   /** Start the first engine; its failure (a missing binary, a Node SQLite below the floor) is the caller's to say. */
   static async start(
     options: Omit<SpawnEngineOptions, "withConsole" | "withExecutor" | "ephemeral"> & { restartBackoffMs?: readonly number[] },
+    startupSignal?: AbortSignal,
   ): Promise<OwnEngine> {
     const { restartBackoffMs, ...rest } = options;
     const full: SpawnEngineOptions = { ...rest, withExecutor: true, ephemeral: true };
-    return new OwnEngine(full, await spawnEngine(full), restartBackoffMs ?? RESTART_BACKOFF_MS);
+    return new OwnEngine(full, await spawnEngine(full, startupSignal), restartBackoffMs ?? RESTART_BACKOFF_MS);
   }
 
   private static clientOf(engine: SpawnedEngine): EngineRoleClient {

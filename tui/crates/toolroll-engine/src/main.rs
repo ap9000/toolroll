@@ -604,7 +604,15 @@ fn run_liveness(args: &[String]) -> ! {
                 let db_parent = dir.parent()?;
                 // Ensure the caller's path did not traverse a symlinked runner-processes folder
                 // or a non-canonical parent path mismatching PrivateDir::open_root.
-                read_runner_process_file_in(db_parent, fname).ok()
+                read_runner_process_file_in(db_parent, fname)
+                    .ok()
+                    .filter(|record| {
+                        record.processes.iter().all(|p| {
+                            p.started.starts_with("darwin:")
+                                || p.started.starts_with("proc:")
+                                || p.started.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        })
+                    })
             })();
             // Serialize directly via typed struct so RunnerProcessRecord preserves canonical field order.
             println!(
