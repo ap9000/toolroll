@@ -32,7 +32,9 @@ import {
   type RolePushEvent,
   type SpawnedEngine,
 } from "./engine-launch.js";
-import { acquire } from "./claim.js";
+import { acquire, reap } from "./claim.js";
+import { addApprover, approve, propose } from "./scope.js";
+import type { Runner } from "./worktree.js";
 import { storeEvidence } from "./evidence.js";
 import { invokeAgent } from "./invoke.js";
 import { saveProviderKey } from "./keys.js";
@@ -72,6 +74,7 @@ import { adoptableRunsOfRunner, openStore } from "./store.js";
 import { pruneRuntimes, startRuntimeUpdate } from "./toolroll-update.js";
 import { createRunHostTracker, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 import { bareLegacy } from "../test/route-fixture.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 
 const dirs: string[] = [];
 const engines: { engine: SpawnedEngine; clients: EngineRoleClient[] }[] = [];
@@ -2331,4 +2334,638 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       store.close();
     }
   }, 15_000);
+
+  test("Round-4 Blocker 1: crash custody replay timeout renews claim against reap and schedules background retry until custody replays and retires", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    const wtDir = join(stateDir, "wt-r4-b1");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    mkdirSync(wtDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const t0 = new Date("2026-12-08T14:00:00.000Z");
+    const now = new Date("2026-12-08T14:05:00.000Z");
+    const probe = sandboxAwareProbe();
+    let stopFlag = false;
+    let survivingAgentPid: number | null = null;
+    try {
+      register(store, { name: "w-r4-b1", host: hostname(), capacity: 4, repos: [repoDir], now: t0, newToken: () => "tok-r4-b1" });
+      store.createTask({ id: "T-R4-B1", title: "Round 4 Blocker 1" }, t0);
+      const taskRef = store.refFor("built-in", "T-R4-B1").id;
+      store.placeTask(taskRef, repoDir);
+      // Acquire a lease that is ALREADY expired by `now` (t0 + 5m) so any failure to renew lets reap() release it immediately.
+      const took = acquire(store, taskRef, "w-r4-b1", { now: t0, token: "tok-r4-b1", newLeaseId: () => "lease-r4-b1", ttlMs: 1_000 });
+      expect(took.ok).toBe(true);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id = 'T-R4-B1'").run();
+      store.saveWorktree({
+        path: wtDir,
+        repo: repoDir,
+        branch: "task/r4-b1",
+        runner: "w-r4-b1",
+        taskRef,
+        createdAt: t0.toISOString(),
+        leasedAt: t0.toISOString(),
+        releasedAt: null,
+        verified: false,
+      });
+      const runId = store.startRun({
+        taskRef,
+        leaseId: "lease-r4-b1",
+        runner: "w-r4-b1",
+        branch: "task/r4-b1",
+        worktree: wtDir,
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        ...bareLegacy("build", "claude", "claude-sonnet-4-6"),
+        now: t0,
+      });
+      const hostDir = createRunHostDir(stateDir, runId);
+      const launched = spawnRunHost({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        runtimeDist: join(stateDir, "dist"),
+        hostDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", "setTimeout(() => process.exit(0), 30_000);"],
+        cwd: wtDir,
+        env: { PATH: process.env["PATH"] ?? "" },
+        secretEnv: [],
+        owner: `r4-b1-${runId}`,
+        processGroup: true,
+        timeoutMs: 35_000,
+      }, { probe });
+      hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
+      store.recordRunProcess(runId, launched.pid, t0, true);
+      const record: RunHostRecord = {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        hostDir,
+        specPath: launched.specPath,
+        specDigest: launched.specDigest,
+        runtimeDist: join(stateDir, "dist"),
+        pid: launched.pid,
+        started: launched.started,
+        role: "builder",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        taskRef,
+        taskId: "T-R4-B1",
+        leaseId: "lease-r4-b1",
+        branch: "task/r4-b1",
+        worktree: wtDir,
+        phase: "build",
+        lastSeq: 0,
+        createdAt: t0.toISOString(),
+      };
+      writeRunHostRecord(stateDir, record);
+      launched.releaseGate();
+
+      const eventsPath = join(hostDir, "events.jsonl");
+      const waitDeadline = Date.now() + 8_000;
+      while (Date.now() < waitDeadline) {
+        if (existsSync(eventsPath)) {
+          for (const line of readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0)) {
+            try {
+              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
+              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
+                survivingAgentPid = ev.pid;
+                break;
+              }
+            } catch { /* partial line */ }
+          }
+          if (survivingAgentPid !== null) break;
+        }
+        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for agent-spawned in events.jsonl
+      }
+      expect(survivingAgentPid).not.toBeNull();
+
+      // Kill ONLY the detached host process so exit.json is never written while the agent survives.
+      process.kill(launched.pid, "SIGKILL");
+      expect(await waitForHostExit({ pid: launched.pid, started: launched.started }, probe, 5_000)).toBe(true);
+      expect(existsSync(runHostExitPath(hostDir))).toBe(false);
+      expect(() => process.kill(-survivingAgentPid!, 0)).not.toThrow();
+
+      // Inject a replay timeout on the first supervision attempt (10s default deadline), then serve the real events on retry.
+      let allowReplay = false;
+      const parsedEvents = readFileSync(eventsPath, "utf8")
+        .split("\n")
+        .filter(l => l.trim().length > 0)
+        .map(line => JSON.parse(line) as { seq: number });
+      const maxSeq = parsedEvents.reduce((m, e) => Math.max(m, e.seq), 0);
+      const mockEngine: EngineChannel = {
+        async request<T = unknown>(method: string, path: string): Promise<{ status: number; body: T }> {
+          if (method === "POST" && path.endsWith("/launch")) return { status: 200, body: { ok: true } as T };
+          if (method === "GET" && path.includes("/events")) {
+            if (!allowReplay) {
+              return await new Promise<{ status: number; body: T }>(() => { /* intentionally stalls past the 10s replay deadline */ });
+            }
+            return {
+              status: 200,
+              body: {
+                runId,
+                appliedSeq: 0,
+                ingestedSeq: maxSeq,
+                summary: {
+                  runId,
+                  pid: launched.pid,
+                  started: launched.started,
+                  specDigest: launched.specDigest,
+                  lastSeq: maxSeq,
+                  appliedSeq: 0,
+                  status: "crashed",
+                  detail: `Run host ${launched.pid} exited without exit.json.`,
+                },
+                events: parsedEvents.map(ev => ({ seq: ev.seq, event: ev })),
+              } as T,
+            };
+          }
+          return { status: 200, body: { ok: true } as T };
+        },
+        onEvent() { return () => {}; },
+      };
+
+      setActiveEngineClient(mockEngine);
+      try {
+        const adoption = await adoptStartupRunsForRepo(store, {
+          stateDir,
+          repo: repoDir,
+          runner: "w-r4-b1",
+          token: "tok-r4-b1",
+          incarnation: "inc-r4-b1-2",
+          pool: join(stateDir, "pool"),
+          evidenceRoot: join(stateDir, "evidence"),
+          clock: () => now,
+          shouldStop: () => stopFlag,
+          shouldHandoff: () => false,
+          hostProbe: probe,
+          progress: () => {},
+        });
+
+        // After replay timeout, startup MUST have scheduled a recovery task AND renewed the claim so reap() cannot release it.
+        expect(adoption.tasks.length).toBeGreaterThan(0);
+        const claimAfterTimeout = store.raw().prepare(
+          "SELECT released_at, expires_at, heartbeat_at, incarnation FROM claim WHERE lease_id = 'lease-r4-b1'",
+        ).get() as { released_at: string | null; expires_at: string; heartbeat_at: string; incarnation: string | null };
+        expect(claimAfterTimeout.released_at).toBeNull();
+        expect(claimAfterTimeout.expires_at > now.toISOString()).toBe(true);
+        expect(claimAfterTimeout.heartbeat_at).toBe(now.toISOString());
+        expect(claimAfterTimeout.incarnation).toBe("inc-r4-b1-2");
+        expect(reap(store, now)).toEqual([]);
+        expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
+
+        // Once the engine becomes reachable, the scheduled retry replays agent-spawned, holds while the agent lives, and retires after exit.
+        allowReplay = true;
+        const replayWait = Date.now() + 8_000;
+        let agentRecorded = false;
+        while (Date.now() < replayWait) {
+          const rows = store.raw().prepare("SELECT pid, exited_at FROM run_process WHERE run = ?").all(runId) as { pid: number | null; exited_at: string | null }[];
+          if (rows.some(r => r.pid === survivingAgentPid && r.exited_at === null)) {
+            agentRecorded = true;
+            break;
+          }
+          await new Promise(r => setTimeout(r, 50)); // guard: bound poll interval waiting for scheduled crash replay retry
+        }
+        expect(agentRecorded).toBe(true);
+        expect(store.getRun(runId)?.outcome).toBeNull();
+        expect((store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-r4-b1'").get() as { released_at: string | null }).released_at).toBeNull();
+        expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
+
+        // Kill the surviving agent group; the held watcher retires the crashed run and removes the pointer.
+        try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
+        const exitWait = Date.now() + 5_000;
+        while (Date.now() < exitWait) {
+          try { process.kill(-survivingAgentPid!, 0); } catch { break; }
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for surviving agent group ESRCH
+        }
+        await Promise.race([
+          Promise.all(adoption.tasks),
+          new Promise<never>((_, rej) => setTimeout(() => rej(Error("timed out waiting for crash replay retry task to finish")), 8_000)), // guard: bound ceiling for crash replay retry task
+        ]);
+        expect(store.getRun(runId)?.outcome).toBe("failed");
+        expect(store.getRun(runId)?.reason).toBe("interrupted");
+        expect((store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-r4-b1'").get() as { released_at: string | null }).released_at).not.toBeNull();
+        expect(store.getTask("T-R4-B1")?.state).toBe("queued");
+        expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(false);
+      } finally {
+        setActiveEngineClient(null);
+      }
+    } finally {
+      stopFlag = true;
+      if (survivingAgentPid !== null) {
+        try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
+      }
+      store.close();
+    }
+  }, 35_000);
+
+  test("Round-4 Additional Blocker: adopted host crashing while its agent survives keeps claim, worktree, and pointer held until custody proves agent gone", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    const wtDir = join(stateDir, "wt-r4-new");
+    const evidenceDir = join(stateDir, "evidence");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    mkdirSync(wtDir, { recursive: true, mode: 0o700 });
+    mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
+    const store = allowWhereUnfenced(openStore(dbPath));
+    let now = new Date("2026-12-08T14:20:00.000Z");
+    const probe = sandboxAwareProbe();
+    let stopFlag = false;
+    let survivingAgentPid: number | null = null;
+    try {
+      store.setPhaseConfig("installation", "build", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
+      store.setPhaseConfig("installation", "plan", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
+      store.setPhaseConfig("installation", "review", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
+      const added = addApprover(store, "alex", now);
+      if (!added.ok) throw Error("bootstrap approver failed");
+      register(store, { name: "w-r4-new", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-r4-new" });
+      store.createTask({ id: "T-R4-NEW", title: "Round 4 Additional Blocker" }, now);
+      const taskRef = store.refFor("built-in", "T-R4-NEW").id;
+      store.placeTask(taskRef, repoDir);
+      propose(store, { taskId: "T-R4-NEW", goal: "hold claim when adopted host crashes with surviving agent", now });
+      approve(store, "T-R4-NEW", "alex", now, store.getScope("T-R4-NEW")!.digest, added.token);
+      const took = acquire(store, taskRef, "w-r4-new", { now, token: "tok-r4-new", newLeaseId: () => "lease-r4-new", ttlMs: 300_000 });
+      expect(took.ok).toBe(true);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id = 'T-R4-NEW'").run();
+      store.saveWorktree({
+        path: wtDir,
+        repo: repoDir,
+        branch: "task/r4-new",
+        runner: "w-r4-new",
+        taskRef,
+        createdAt: now.toISOString(),
+        leasedAt: now.toISOString(),
+        releasedAt: null,
+        verified: true,
+      });
+      const auth = store.routeAuthorityFor(taskRef, "builder", { provider: "claude", model: "claude-sonnet-4-6" });
+      if (auth === null || !auth.ok) throw Error("missing route authority");
+      const runId = store.startRun({
+        taskRef,
+        leaseId: "lease-r4-new",
+        runner: "w-r4-new",
+        branch: "task/r4-new",
+        worktree: wtDir,
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        route: auth.stamp,
+        now,
+      });
+
+      const hostDir = createRunHostDir(stateDir, runId);
+      const launched = spawnRunHost({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        runtimeDist: join(stateDir, "dist"),
+        hostDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", "setTimeout(() => process.exit(0), 30_000);"],
+        cwd: wtDir,
+        env: { PATH: process.env["PATH"] ?? "" },
+        secretEnv: [],
+        owner: `r4-new-${runId}`,
+        processGroup: true,
+        timeoutMs: 35_000,
+      }, { probe });
+      hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
+      store.recordRunProcess(runId, launched.pid, now, true);
+      const record: RunHostRecord = {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        hostDir,
+        specPath: launched.specPath,
+        specDigest: launched.specDigest,
+        runtimeDist: join(stateDir, "dist"),
+        pid: launched.pid,
+        started: launched.started,
+        role: "builder",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        taskRef,
+        taskId: "T-R4-NEW",
+        leaseId: "lease-r4-new",
+        branch: "task/r4-new",
+        worktree: wtDir,
+        phase: "build",
+        lastSeq: 0,
+        createdAt: now.toISOString(),
+      };
+      writeRunHostRecord(stateDir, record);
+      launched.releaseGate();
+
+      // Wait until the live host spawns its detached agent and emits `agent-spawned` (host is STILL ALIVE at adoption!).
+      const eventsPath = join(hostDir, "events.jsonl");
+      const spawnDeadline = Date.now() + 8_000;
+      while (Date.now() < spawnDeadline) {
+        if (existsSync(eventsPath)) {
+          for (const line of readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0)) {
+            try {
+              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
+              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
+                survivingAgentPid = ev.pid;
+                break;
+              }
+            } catch { /* partial line */ }
+          }
+          if (survivingAgentPid !== null) break;
+        }
+        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for live host agent-spawned
+      }
+      expect(survivingAgentPid).not.toBeNull();
+
+      // Stub git so build() passes checkout/branch checks without needing an external git repo.
+      const gitStub: Runner = async (_file, args) => {
+        if (args.includes("rev-parse") && args.includes("--abbrev-ref")) return { code: 0, stdout: "task/r4-new\n", stderr: "", timedOut: false, notFound: false };
+        if (args.includes("rev-parse") && args.includes("HEAD")) return { code: 0, stdout: "0123456789abcdef0123456789abcdef01234567\n", stderr: "", timedOut: false, notFound: false };
+        if (args.includes("symbolic-ref")) {
+          return args.includes("refs/remotes/origin/HEAD")
+            ? { code: 1, stdout: "", stderr: "", timedOut: false, notFound: false }
+            : { code: 0, stdout: "main\n", stderr: "", timedOut: false, notFound: false };
+        }
+        return { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
+      };
+
+      const engine = await OwnEngine.start({ dbPath, stateDir, disableCheckpointer: true });
+      setActiveEngineClient(engine);
+      try {
+        // Adopt the LIVE host through the real adopted-builder path (`adoptStartupRunsForRepo` -> `build` -> `invokeAgent`).
+        const adoption = await adoptStartupRunsForRepo(store, {
+          stateDir,
+          repo: repoDir,
+          runner: "w-r4-new",
+          token: "tok-r4-new",
+          incarnation: "inc-r4-new-2",
+          pool: join(stateDir, "pool"),
+          evidenceRoot: evidenceDir,
+          clock: () => now,
+          shouldStop: () => stopFlag,
+          shouldHandoff: () => false,
+          gitRunner: gitStub,
+          hostProbe: probe,
+          progress: () => {},
+        });
+        expect(adoption.carried.adopted).toBe(1);
+        expect(adoption.tasks.length).toBe(1);
+
+        // Wait until the adopted supervision has recorded the agent witness into run_process (proving invokeAgent is actively tailing).
+        const adoptWait = Date.now() + 8_000;
+        let adoptedWitnessed = false;
+        while (Date.now() < adoptWait) {
+          const rows = store.raw().prepare("SELECT pid, exited_at FROM run_process WHERE run = ?").all(runId) as { pid: number | null; exited_at: string | null }[];
+          if (rows.some(r => r.pid === survivingAgentPid && r.exited_at === null)) {
+            adoptedWitnessed = true;
+            break;
+          }
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for adopted supervision to ingest agent-spawned
+        }
+        expect(adoptedWitnessed).toBe(true);
+
+        // Now crash ONLY the adopted host process while its agent survives!
+        process.kill(launched.pid, "SIGKILL");
+        expect(await waitForHostExit({ pid: launched.pid, started: launched.started }, probe, 5_000)).toBe(true);
+        expect(existsSync(runHostExitPath(hostDir))).toBe(false);
+        expect(() => process.kill(-survivingAgentPid!, 0)).not.toThrow();
+
+        // Wait until the host's own witness is recorded exited (proving supervision noticed the host crash),
+        // and verify settleTask STILL does not finish or release the claim while the surviving agent runs.
+        let settledEarly = false;
+        const settleTask = Promise.all(adoption.tasks).then(() => { settledEarly = true; });
+        const crashObserveDeadline = Date.now() + 8_000;
+        while (Date.now() < crashObserveDeadline) {
+          const hostRow = store.raw().prepare("SELECT exited_at FROM run_process WHERE run = ? AND pid = ?").get(runId, launched.pid) as { exited_at: string | null } | undefined;
+          if (hostRow?.exited_at !== null) break;
+          if (settledEarly) break;
+          await new Promise(r => setTimeout(r, 50)); // guard: bound poll interval waiting for host exit witness observation
+        }
+        // Advance clock past initial lease TTL to also verify lease renewal keeps reap() from releasing it.
+        await new Promise(r => setTimeout(r, 600)); // guard: bound settle window to detect premature failure/claim release while agent survives
+        expect(settledEarly).toBe(false);
+        const claimWhileAlive = store.raw().prepare("SELECT released_at, expires_at FROM claim WHERE lease_id = 'lease-r4-new'").get() as { released_at: string | null; expires_at: string };
+        expect(claimWhileAlive.released_at).toBeNull();
+        expect(store.getRun(runId)?.outcome).toBeNull();
+        expect(store.getWorktree(wtDir)?.releasedAt).toBeNull();
+        expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
+
+        // Advance logical clock past the initial 5m lease and verify the crash-custody wait renews the claim against reap().
+        now = new Date(now.getTime() + 6 * 60_000);
+        const renewWait = Date.now() + 2_000;
+        while (Date.now() < renewWait) {
+          const c = store.raw().prepare("SELECT expires_at FROM claim WHERE lease_id = 'lease-r4-new'").get() as { expires_at: string };
+          if (c.expires_at > now.toISOString()) break;
+          await new Promise(r => setTimeout(r, 50)); // guard: bound poll interval waiting for lease renewal during post-adoption crash wait
+        }
+        expect(reap(store, now)).toEqual([]);
+        expect((store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-r4-new'").get() as { released_at: string | null }).released_at).toBeNull();
+
+        // Once the surviving agent actually exits, custody proves it gone and the adopted builder settles and removes the pointer.
+        try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
+        const agentExitWait = Date.now() + 5_000;
+        while (Date.now() < agentExitWait) {
+          try { process.kill(-survivingAgentPid!, 0); } catch { break; }
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for surviving agent ESRCH
+        }
+        await Promise.race([
+          settleTask,
+          new Promise<never>((_, rej) => setTimeout(() => rej(Error("timed out waiting for adopted build to settle after surviving agent exited")), 8_000)), // guard: bound ceiling for adopted build settlement
+        ]);
+        expect(settledEarly).toBe(true);
+        expect(store.getRun(runId)?.outcome).toBe("failed");
+        expect((store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-r4-new'").get() as { released_at: string | null }).released_at).not.toBeNull();
+        expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(false);
+      } finally {
+        setActiveEngineClient(null);
+        await engine.stop();
+      }
+    } finally {
+      stopFlag = true;
+      if (survivingAgentPid !== null) {
+        try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
+      }
+      store.close();
+    }
+  }, 35_000);
+
+  test("Round-4 Additional Blocker (shutdown): worker stop while holding a post-adoption crashed host preserves claim, worktree, and pointer", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    const wtDir = join(stateDir, "wt-r4-new-stop");
+    const evidenceDir = join(stateDir, "evidence");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    mkdirSync(wtDir, { recursive: true, mode: 0o700 });
+    mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
+    const store = allowWhereUnfenced(openStore(dbPath));
+    const now = new Date("2026-12-08T14:25:00.000Z");
+    const probe = sandboxAwareProbe();
+    let stopFlag = false;
+    let survivingAgentPid: number | null = null;
+    try {
+      store.setPhaseConfig("installation", "build", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
+      store.setPhaseConfig("installation", "plan", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
+      store.setPhaseConfig("installation", "review", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
+      const added = addApprover(store, "alex", now);
+      if (!added.ok) throw Error("bootstrap approver failed");
+      register(store, { name: "w-r4-stop", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-r4-stop" });
+      store.createTask({ id: "T-R4-STOP", title: "Round 4 Additional Blocker Shutdown" }, now);
+      const taskRef = store.refFor("built-in", "T-R4-STOP").id;
+      store.placeTask(taskRef, repoDir);
+      propose(store, { taskId: "T-R4-STOP", goal: "preserve claim on stop while surviving agent runs", now });
+      approve(store, "T-R4-STOP", "alex", now, store.getScope("T-R4-STOP")!.digest, added.token);
+      const took = acquire(store, taskRef, "w-r4-stop", { now, token: "tok-r4-stop", newLeaseId: () => "lease-r4-stop", ttlMs: 300_000 });
+      expect(took.ok).toBe(true);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id = 'T-R4-STOP'").run();
+      store.saveWorktree({
+        path: wtDir,
+        repo: repoDir,
+        branch: "task/r4-stop",
+        runner: "w-r4-stop",
+        taskRef,
+        createdAt: now.toISOString(),
+        leasedAt: now.toISOString(),
+        releasedAt: null,
+        verified: true,
+      });
+      const auth = store.routeAuthorityFor(taskRef, "builder", { provider: "claude", model: "claude-sonnet-4-6" });
+      if (auth === null || !auth.ok) throw Error("missing route authority");
+      const runId = store.startRun({
+        taskRef,
+        leaseId: "lease-r4-stop",
+        runner: "w-r4-stop",
+        branch: "task/r4-stop",
+        worktree: wtDir,
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        route: auth.stamp,
+        now,
+      });
+
+      const hostDir = createRunHostDir(stateDir, runId);
+      const launched = spawnRunHost({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        runtimeDist: join(stateDir, "dist"),
+        hostDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", "setTimeout(() => process.exit(0), 30_000);"],
+        cwd: wtDir,
+        env: { PATH: process.env["PATH"] ?? "" },
+        secretEnv: [],
+        owner: `r4-stop-${runId}`,
+        processGroup: true,
+        timeoutMs: 35_000,
+      }, { probe });
+      hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
+      store.recordRunProcess(runId, launched.pid, now, true);
+      writeRunHostRecord(stateDir, {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        hostDir,
+        specPath: launched.specPath,
+        specDigest: launched.specDigest,
+        runtimeDist: join(stateDir, "dist"),
+        pid: launched.pid,
+        started: launched.started,
+        role: "builder",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        taskRef,
+        taskId: "T-R4-STOP",
+        leaseId: "lease-r4-stop",
+        branch: "task/r4-stop",
+        worktree: wtDir,
+        phase: "build",
+        lastSeq: 0,
+        createdAt: now.toISOString(),
+      });
+      launched.releaseGate();
+
+      const eventsPath = join(hostDir, "events.jsonl");
+      const spawnDeadline = Date.now() + 8_000;
+      while (Date.now() < spawnDeadline) {
+        if (existsSync(eventsPath)) {
+          for (const line of readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0)) {
+            try {
+              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
+              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
+                survivingAgentPid = ev.pid;
+                break;
+              }
+            } catch { /* partial line */ }
+          }
+          if (survivingAgentPid !== null) break;
+        }
+        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for agent-spawned
+      }
+      expect(survivingAgentPid).not.toBeNull();
+
+      const gitStub: Runner = async (_file, args) => {
+        if (args.includes("rev-parse") && args.includes("--abbrev-ref")) return { code: 0, stdout: "task/r4-stop\n", stderr: "", timedOut: false, notFound: false };
+        if (args.includes("rev-parse") && args.includes("HEAD")) return { code: 0, stdout: "0123456789abcdef0123456789abcdef01234567\n", stderr: "", timedOut: false, notFound: false };
+        if (args.includes("symbolic-ref")) {
+          return args.includes("refs/remotes/origin/HEAD")
+            ? { code: 1, stdout: "", stderr: "", timedOut: false, notFound: false }
+            : { code: 0, stdout: "main\n", stderr: "", timedOut: false, notFound: false };
+        }
+        return { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
+      };
+
+      const engine = await OwnEngine.start({ dbPath, stateDir, disableCheckpointer: true });
+      setActiveEngineClient(engine);
+      try {
+        const adoption = await adoptStartupRunsForRepo(store, {
+          stateDir,
+          repo: repoDir,
+          runner: "w-r4-stop",
+          token: "tok-r4-stop",
+          incarnation: "inc-r4-stop-2",
+          pool: join(stateDir, "pool"),
+          evidenceRoot: evidenceDir,
+          clock: () => now,
+          shouldStop: () => stopFlag,
+          shouldHandoff: () => false,
+          gitRunner: gitStub,
+          hostProbe: probe,
+          progress: () => {},
+        });
+        const adoptWait = Date.now() + 8_000;
+        while (Date.now() < adoptWait) {
+          const rows = store.raw().prepare("SELECT pid, exited_at FROM run_process WHERE run = ?").all(runId) as { pid: number | null; exited_at: string | null }[];
+          if (rows.some(r => r.pid === survivingAgentPid && r.exited_at === null)) break;
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for adopted agent witness
+        }
+        process.kill(launched.pid, "SIGKILL");
+        expect(await waitForHostExit({ pid: launched.pid, started: launched.started }, probe, 5_000)).toBe(true);
+        const crashObs = Date.now() + 8_000;
+        while (Date.now() < crashObs) {
+          const hostRow = store.raw().prepare("SELECT exited_at FROM run_process WHERE run = ? AND pid = ?").get(runId, launched.pid) as { exited_at: string | null } | undefined;
+          if (hostRow?.exited_at !== null) break;
+          await new Promise(r => setTimeout(r, 50)); // guard: bound poll interval waiting for host exit witness
+        }
+
+        // Request worker stop while the agent STILL survives: task must exit cleanly via RunHostHandedOff
+        // WITHOUT releasing the claim, worktree, run, or pointer.
+        stopFlag = true;
+        await Promise.race([
+          Promise.all(adoption.tasks),
+          new Promise<never>((_, rej) => setTimeout(() => rej(Error("timed out waiting for shutdown exit during crashed-host hold")), 5_000)), // guard: bound ceiling for shutdown exit
+        ]);
+        expect((store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-r4-stop'").get() as { released_at: string | null }).released_at).toBeNull();
+        expect(store.getRun(runId)?.outcome).toBeNull();
+        expect(store.getWorktree(wtDir)?.releasedAt).toBeNull();
+        expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
+      } finally {
+        setActiveEngineClient(null);
+        await engine.stop();
+      }
+    } finally {
+      stopFlag = true;
+      if (survivingAgentPid !== null) {
+        try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
+      }
+      store.close();
+    }
+  }, 25_000);
 });

@@ -31,11 +31,12 @@ import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallba
 import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
-import { resolveChildEnv, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
+import { ownedProcessCount, resolveChildEnv, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { currentContainment } from "./containment.js";
-import { recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
+import { isDatabaseBusy, recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
+import { heartbeat } from "./claim.js";
 import type { RunOptions } from "./exec.js";
 import { launchWitnessedRunHost, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
 import { runPiStreamJsonl } from "./pi-build.js";
@@ -54,7 +55,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
-import { poolRootOf } from "./worktree.js";
+import { poolRootOf, worktreeProcessOccupancy } from "./worktree.js";
 import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
 import { checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
 import { localModeOn } from "./local-owner.js";
@@ -220,6 +221,67 @@ function currentRuntimeDist(): string {
   return dirname(fileURLToPath(import.meta.url));
 }
 
+function runHasSurvivingProcesses(store: Store, runId: number, now: Date): boolean {
+  if (store.openRunProcessCount(runId, now) > 0) return true;
+  if (ownedProcessCount(runOwnerTag(store, runId)) > 0) return true;
+  const run = store.getRun(runId);
+  if (run?.worktree !== null && run?.worktree !== undefined) {
+    try {
+      if (worktreeProcessOccupancy(run.worktree).held) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * When a detached run host crashes while its agent or another witnessed/owned process still survives,
+ * keep the invocation held (renewing the claim lease and preserving `run-<id>.json`) until custody proves
+ * every process of the run gone — or throw `RunHostHandedOff` if the worker stops or hands off so the claim,
+ * worktree, and pointer stay intact for the next worker.
+ */
+async function waitForCrashedHostCustody(
+  store: Store,
+  runId: number,
+  hostDir: string,
+  clock: () => Date,
+  options: { shouldHandoff?: () => boolean; shouldStop?: () => boolean },
+): Promise<void> {
+  let lastBeatWall = 0;
+  let lastBeatClock = Number.NEGATIVE_INFINITY;
+  for (;;) {
+    const now = clock();
+    let surviving = true;
+    try {
+      surviving = runHasSurvivingProcesses(store, runId, now);
+    } catch (error) {
+      if (!isDatabaseBusy(error)) throw error;
+      surviving = true;
+    }
+    if (!surviving) return;
+    if (options.shouldHandoff?.() === true || options.shouldStop?.() === true) {
+      throw new RunHostHandedOff(runId, hostDir);
+    }
+    if (Date.now() - lastBeatWall >= 60_000 || now.getTime() - lastBeatClock >= 60_000) {
+      try {
+        const cur = store.getRun(runId);
+        if (cur !== null && cur.outcome === null && cur.leaseId !== "") {
+          heartbeat(store, cur.leaseId, now);
+        }
+        lastBeatWall = Date.now();
+        lastBeatClock = now.getTime();
+      } catch (error) {
+        if (!isDatabaseBusy(error)) {
+          lastBeatWall = Date.now();
+          lastBeatClock = now.getTime();
+        }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
+
 export async function invokeAgent(
   store: Store,
   runId: number,
@@ -236,6 +298,8 @@ export async function invokeAgent(
     networkStillHolds?: () => string | null;
     /** When true, stop tailing the detached run host without killing it so the restarted worker adopts it. */
     shouldHandoff?: () => boolean;
+    /** When true, the worker itself is stopping; used to preserve held crashed-host custody on shutdown. */
+    shouldStop?: () => boolean;
     /** Optional process probe seam for detached run-host identity (tests). */
     hostProbe?: ProcessProbe;
     /** Optional caller metadata persisted beside the host so a restarted worker can complete settlement. */
@@ -347,14 +411,16 @@ export async function invokeAgent(
       try { writeRunHostRecord(stateDir, { ...adoptRecord, lastSeq: tailed.lastSeq }); } catch { /* best effort */ }
       throw new RunHostHandedOff(runId, adoptRecord.hostDir);
     }
-    store.recordRunProcessExits(runId, clock());
-    // Behind an update's activation gate the record stays until the update commits: if it rolls back, the restored
-    // database still has this run open and the old worker closes it out from the same exit record.
-    // On a crash, also preserve the pointer while any witnessed subprocess remains unsettled.
-    if (!updateActivationGated(stateDir) && (tailed.kind === "exited" || store.openRunProcessCount(runId, clock()) === 0)) {
-      removeRunHostRecord(stateDir, runId);
-    }
     if (tailed.kind === "crashed") {
+      // Never return a failed result that would let builder/planner/dispose release the lease while
+      // a detached agent or witnessed subprocess still survives the crashed host.
+      await waitForCrashedHostCustody(store, runId, adoptRecord.hostDir, clock, {
+        ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+        ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
+      });
+      if (!updateActivationGated(stateDir) && store.openRunProcessCount(runId, clock()) === 0) {
+        removeRunHostRecord(stateDir, runId);
+      }
       return {
         kind: "ran",
         outcome: {
@@ -370,6 +436,12 @@ export async function invokeAgent(
           initFailed: false,
         },
       };
+    }
+    store.recordRunProcessExits(runId, clock());
+    // Behind an update's activation gate the record stays until the update commits: if it rolls back, the restored
+    // database still has this run open and the old worker closes it out from the same exit record.
+    if (!updateActivationGated(stateDir)) {
+      removeRunHostRecord(stateDir, runId);
     }
     const adoptExit = tailed.exit;
     if (invocation.phase !== "review" && adoptInv?.networkMode !== null && adoptInv?.networkMode !== undefined) {
@@ -601,6 +673,7 @@ export async function invokeAgent(
     writes: launchWrites,
     sandbox: launchSandbox,
     shouldHandoff: launchShouldHandoff,
+    shouldStop: launchShouldStop,
     hostProbe: launchHostProbe,
     adoptionContext: launchAdoptionContext,
     adoptHost: _adoptHost,
@@ -1390,15 +1463,28 @@ export async function invokeAgent(
         try { writeRunHostRecord(stateDir, { ...hostRecord, lastSeq: tailed.lastSeq }); } catch { /* best effort */ }
         throw new RunHostHandedOff(runId, hostDir);
       }
-      hostMayRun = false;
-      store.recordRunProcessExits(runId, clock());
-      // Kept until an update behind its activation gate commits (see the adopted path above) or surviving processes exit.
-      if (!updateActivationGated(stateDir) && (tailed.kind === "exited" || store.openRunProcessCount(runId, clock()) === 0)) {
-        removeRunHostRecord(stateDir, runId);
-      }
       if (tailed.kind === "crashed") {
+        try {
+          await waitForCrashedHostCustody(store, runId, hostDir, clock, {
+            ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
+            ...(launchShouldStop === undefined ? {} : { shouldStop: launchShouldStop }),
+          });
+        } catch (err) {
+          if (err instanceof RunHostHandedOff) handedOff = true;
+          throw err;
+        }
+        hostMayRun = false;
+        if (!updateActivationGated(stateDir) && store.openRunProcessCount(runId, clock()) === 0) {
+          removeRunHostRecord(stateDir, runId);
+        }
         result = { code: 1, stdout: "", stderr: tailed.reason, timedOut: false, notFound: false };
       } else {
+        hostMayRun = false;
+        store.recordRunProcessExits(runId, clock());
+        // Kept until an update behind its activation gate commits (see the adopted path above).
+        if (!updateActivationGated(stateDir)) {
+          removeRunHostRecord(stateDir, runId);
+        }
         hostEgressCounts = tailed.exit.egressCounts;
         result = hostExitToExecResult(tailed.exit);
       }

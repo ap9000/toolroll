@@ -34,7 +34,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import { adoptionCoversRepos, durableJson, isSqliteBusy, readWorkerAdoptionMarker, retrySqliteBusy, retrySqliteBusyAsync, settleLeftoverRecords, settleProcesslessUpdateClaims, sqliteLock, lockHeld, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
 import { activeUpdateWork } from "./update-gate.js";
-import { distSupportsAdopt, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, removeRunHostRecord, scanRunHosts, writeRunHostStop } from "./run-host.js";
+import { distSupportsAdopt, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, removeRunHostRecord, scanRunHosts, writeRunHostStop, type RunHostRecord } from "./run-host.js";
+import { ownedProcessCount, runOwnerTag } from "./exec.js";
+import { worktreeProcessOccupancy } from "./worktree.js";
 import { handBackRunForSwitch, Store, updateSafeSchema } from "./store.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
@@ -1729,6 +1731,12 @@ export function retireUpdateJob(id: string, home = homedir()): void {
   try { if (readFileSync(unit, "utf8").includes(`<string>${id}</string>`)) rmSync(unit, { force: true }); } catch { /* none */ }
 }
 
+/** Verify a previously seen run host's PID and start identity from the census are proven gone (never infer from a missing pointer). */
+function hostProcessProvenGone(rec: Pick<RunHostRecord, "pid" | "started">, probe: ProcessProbe): boolean {
+  if (!Number.isSafeInteger(rec.pid) || rec.pid <= 1 || rec.started.trim() === "") return false;
+  return processGone({ pid: rec.pid, role: "worker", started: rec.started }, probe);
+}
+
 /** Stop live detached run hosts at a safe point and hand back their runs with work kept & no strike before switching
  * to a runtime that does not support live-host adoption (Milestone 8 / c7-rollback). */
 async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: UpdateSystem, reason: string): Promise<void> {
@@ -1739,7 +1747,7 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
   }
   const records = census.records;
   if (records.length === 0) return;
-  // Inspect every host BEFORE requesting any stop so an unreadable, unsupported, or crashed host
+  // Inspect every host BEFORE requesting any stop so an unreadable, unsupported, crashed, or vanished-while-live host
   // aborts without touching healthy live hosts.
   const live: typeof records = [];
   for (const rec of records) {
@@ -1753,6 +1761,9 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
     if (inspected.status === "crashed") {
       throw new Refusal(`Running agent #${rec.runId} crashed without an exit record (${inspected.reason}); let the adopting worker replay and retire it before switching.`);
     }
+    if (inspected.status === "no-host" && !hostProcessProvenGone(rec, probe)) {
+      throw new Refusal(`Running agent #${rec.runId} pointer disappeared while host pid ${rec.pid} is not proven stopped. Nothing was stopped or changed.`);
+    }
     if (inspected.status === "alive") {
       live.push(rec);
     }
@@ -1764,6 +1775,10 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
   while (live.length > 0 && system.now().getTime() < deadline) {
     const remaining = live.filter(rec => {
       const inspected = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile);
+      if (inspected.status === "no-host") {
+        // A disappearing pointer is never proof of exit: keep waiting until original PID + start identity are proven gone.
+        return !hostProcessProvenGone(rec, probe);
+      }
       return inspected.status === "alive"
         || inspected.status === "storage-error"
         || (inspected.status === "unsupported-version" && inspected.hostGone !== true);
@@ -1772,17 +1787,24 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
     await system.sleep(100);
   }
   // Confirm every host actually stopped before handing back any claim or removing any pointer.
-  // If any host is still alive, unreadable (storage-error), crashed without exit.json, or an active
-  // unsupported version, abort the switch and keep every claim and pointer intact.
+  // If any host is still alive, unreadable (storage-error), crashed without exit.json, an active
+  // unsupported version, or had its pointer disappear without proven host death, abort the switch.
   const finalCensus = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
   if (finalCensus.status !== "ok") {
     throw new Refusal(`Could not confirm running agents stopped before switch (${finalCensus.reason}). Preserving live runs and stopping the switch.`);
   }
   const allByRunId = new Map<number, (typeof records)[number]>();
-  for (const rec of records) allByRunId.set(rec.runId, rec);
-  for (const rec of finalCensus.records) allByRunId.set(rec.runId, rec);
+  const seenIdentities = new Map<string, (typeof records)[number]>();
+  for (const rec of records) {
+    allByRunId.set(rec.runId, rec);
+    seenIdentities.set(`${rec.runId}:${rec.pid}:${rec.started}`, rec);
+  }
+  for (const rec of finalCensus.records) {
+    allByRunId.set(rec.runId, rec);
+    seenIdentities.set(`${rec.runId}:${rec.pid}:${rec.started}`, rec);
+  }
   const blockers: string[] = [];
-  for (const rec of allByRunId.values()) {
+  for (const rec of seenIdentities.values()) {
     const finalInspected = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile);
     if (finalInspected.status === "alive") {
       blockers.push(`run #${rec.runId} (pid ${rec.pid} still alive)`);
@@ -1792,6 +1814,16 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
       blockers.push(`run #${rec.runId} (crashed without exit.json: ${finalInspected.reason})`);
     } else if (finalInspected.status === "unsupported-version" && finalInspected.hostGone !== true) {
       blockers.push(`run #${rec.runId} (unsupported protocol still active: ${finalInspected.message})`);
+    } else if (finalInspected.status === "no-host") {
+      if (!hostProcessProvenGone(rec, probe)) {
+        blockers.push(`run #${rec.runId} (pointer disappeared while host pid ${rec.pid} is not proven stopped)`);
+      }
+    } else if (
+      finalInspected.status === "exited"
+      && (finalInspected.record.pid !== rec.pid || finalInspected.record.started !== rec.started)
+      && !hostProcessProvenGone(rec, probe)
+    ) {
+      blockers.push(`run #${rec.runId} (original host pid ${rec.pid} is not proven stopped)`);
     }
   }
   if (blockers.length > 0) {
@@ -1807,6 +1839,17 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
       for (const rec of allByRunId.values()) {
         const openProcs = store.openRunProcessCount(rec.runId, system.now());
         if (openProcs > 0) unsettled.push(`run #${rec.runId} (${openProcs} witnessed process${openProcs === 1 ? "" : "es"} still unsettled)`);
+        const owned = ownedProcessCount(runOwnerTag(store, rec.runId));
+        if (owned > 0) unsettled.push(`run #${rec.runId} (${owned} owned subprocess${owned === 1 ? "" : "es"} still active)`);
+        const run = store.getRun(rec.runId);
+        if (run?.worktree !== null && run?.worktree !== undefined) {
+          try {
+            const occ = worktreeProcessOccupancy(run.worktree);
+            if (occ.held) unsettled.push(`run #${rec.runId} (workspace still held by process ${occ.by})`);
+          } catch {
+            unsettled.push(`run #${rec.runId} (workspace occupancy could not be verified)`);
+          }
+        }
       }
       if (unsettled.length > 0) {
         throw new Refusal(`Stopped run host(s) still have active witnessed processes: ${unsettled.join("; ")}. Preserving their claims and pointers; retry once they exit.`);
