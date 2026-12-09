@@ -157,21 +157,29 @@ describe("the lead knows you and the people you work with", () => {
     expect(domain.execute(actor, { operation: "member", args: { conversationId, expectedRevision: 1, account: "sam.k", role: "contributor" } }, t0)).toMatchObject({ ok: true });
 
     const data = bundle(at(1), { redact: text => text.replace(/sam\.k|\bjo\b|alex\.pelletier/gi, "[approver]") });
-    expect(Object.keys(data).slice(2, 7)).toEqual(["me", "you", "aboutYou", "people", "channel"]);
+    expect(Object.keys(data)).toEqual([...Object.keys(data)].sort());
+    expect(Object.keys(data)).toEqual(expect.arrayContaining(["me", "you", "aboutYou", "people", "channel"]));
     expect(data.aboutYou).toEqual(["Keep copy terse."]);
-    // Only people who share a project; their first names are shown on purpose, projects by the ids the bundle names.
+    // Only people who share a project; their first names are shown on purpose, projects by the ids the bundle names, id-sorted.
+    expect(data.people.people).toEqual([...data.people.people].sort());
     expect(data.people).toEqual({
-      people: [expect.stringMatching(/^p[0-9a-f]{8} Jo: approves work; r2$/), expect.stringMatching(/^p[0-9a-f]{8} Sam: approves work; r1, r2$/)],
+      people: expect.arrayContaining([
+        expect.stringMatching(/^p[0-9a-f]{8} Jo: approves work; r2$/),
+        expect.stringMatching(/^p[0-9a-f]{8} Sam: approves work; r1, r2$/),
+      ]),
       subagents: [expect.stringMatching(/^t\d+ Maya: Support \(r1\)$/)],
       teams: [expect.stringMatching(/^c[0-9a-f]{8} Spring launch: you, Sam; Get the spring launch out the door\.$/)],
     });
+    expect(data.people.people).toHaveLength(2);
     // Ids come from the account or team chat, not the list position: someone new ahead in the list moves no one.
     const idOf = (one: string) => one.split(" ")[0];
     store.saveApprover("abe", "h".repeat(64), t0);
     const later = bundle(at(2)).people;
     expect(later.people.map(idOf)).toHaveLength(3);
-    expect(later.people.find((one: string) => one.includes(" Jo:"))).toBe(data.people.people[0]);
-    expect(later.people.find((one: string) => one.includes(" Sam:"))).toBe(data.people.people[1]);
+    const joEntry = data.people.people.find((one: string) => one.includes(" Jo:"));
+    const samEntry = data.people.people.find((one: string) => one.includes(" Sam:"));
+    expect(later.people.find((one: string) => one.includes(" Jo:"))).toBe(joEntry);
+    expect(later.people.find((one: string) => one.includes(" Sam:"))).toBe(samEntry);
     expect(later.teams).toEqual(data.people.teams);
     expect(new Set(later.people.map(idOf)).size).toBe(3);
 
@@ -180,9 +188,9 @@ describe("the lead knows you and the people you work with", () => {
     const roomThread = Number(store.handle.prepare("SELECT thread FROM team_conversation WHERE id = ?").get(conversationId)!["thread"]);
     const room = bundle(at(3), { leadName: "Launch lead", thread: roomThread });
     expect(room.aboutYou).toEqual([]);
-    expect(room.people).toEqual({ people: [data.people.people[1]], subagents: [], teams: data.people.teams });
+    expect(room.people).toEqual({ people: [samEntry], subagents: [], teams: data.people.teams });
     // Even without the room's lead name, the room's own thread is enough.
-    expect(bundle(at(3), { thread: roomThread }).people.people).toEqual([data.people.people[1]]);
+    expect(bundle(at(3), { thread: roomThread }).people.people).toEqual([samEntry]);
     // get_person in the room looks up the same people.
     expect(personEntry(store, who.name, who.repos, { name: "Jo" }, conversationId)).toBeNull();
     expect(personEntry(store, who.name, who.repos, { name: "Maya" }, conversationId)).toBeNull();
