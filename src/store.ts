@@ -115,7 +115,7 @@ import { nightlyDebtHold } from "./nightly-github.js";
 import { releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
 import { APPROVAL_BASES, approvalOf, machineActing, personProof, proofDetailOf, quarantinedAuthor, sealOriginOf, type ScopeAuthor, digestOf, canonicalProfileJson, chainFromJson, liveChainFromJson, CHAIN_DIGEST_VERSION, LIVE_CHAIN_VERSION, type ChainEntry, profileDigestOf, profileFromJson, scopeAuthorityOf, routeParityProblem, parseAcceptanceCriteria, exactAcceptance, exactStringList, exactSafeIntegerOrNull, type ExecutionProfile, type UnattendedPermissionMode, type AcceptanceCriterion } from "./scope.js";
 import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor, taskAgentChoicesOf } from "./agentconfig.js";
-import { bindRunToWalk, chainForFiling, chainJsonOf, chainSealProblem, fallbackStampProblem } from "./fallback.js";
+import { bindRunToWalk, chainForFiling, chainJsonOf, chainSealProblem, fallbackStampProblem, taskBuilderFallbackProblem } from "./fallback.js";
 import {
   canonicalOverridesJson, canonicalRouteJson, isRiskLevel, isTaskSize, headroomFrom, makesNoPlan, legEffort, legOf, overridesFromJson, phaseOfRole, recommendRoute, routeDigestOf, routeFromJson, routeProblems, routeStampProblem, ROUTE_ERA, type ExactSpec, type ProviderRoom, type CandidateTier, PROVIDER_ID_LIST, type TaskSize, type TaskSizing, type PhaseRoute, type PublicationAuthority, type RouteStamp, type ReadinessLookup, type ReadinessObservation, type ReadinessState, type RouteEvidenceKind, type RouteOverride,
 } from "./phase-routing.js";
@@ -2105,7 +2105,18 @@ export class Store {
    * `TaskRef` cannot be claimed, held, or scheduled — it would be work the
    * control plane can see and never act on.
    */
-  createTask(spec: { id: string; title: string; deliverable?: "branch" | "report"; filedBy?: Filer }, now: Date, mutation: Mutation = {}): Task {
+  createTask(
+    spec: {
+      id: string;
+      title: string;
+      deliverable?: "branch" | "report";
+      filedBy?: Filer;
+      builderAgent?: { provider: string; model: string } | null;
+      reviewerAgent?: { provider: string; model: string } | null;
+    },
+    now: Date,
+    mutation: Mutation = {},
+  ): Task {
     return this.once(mutation, "createTask", () =>
       // Both rows or neither, and the comment above is why: this used to be
       // two unwrapped statements, and the first real database caught it. A
@@ -2135,6 +2146,13 @@ export class Store {
       // The deliverable (v34) lands in the SAME transaction as the filing,
       // and there is no API to change it afterwards.
       if (spec.deliverable === "report") this.runSql("UPDATE task_ref SET deliverable = 'report' WHERE id = ?", ref.id);
+      // Per-task CLI agent choices (v209) land once in the filing transaction; nothing overwrites or clears them later.
+      if (spec.builderAgent != null) {
+        this.runSql("UPDATE task_ref SET builder_provider = ?, builder_model = ? WHERE id = ? AND builder_provider IS NULL", spec.builderAgent.provider, spec.builderAgent.model, ref.id);
+      }
+      if (spec.reviewerAgent != null) {
+        this.runSql("UPDATE task_ref SET reviewer_provider = ?, reviewer_model = ? WHERE id = ? AND reviewer_provider IS NULL", spec.reviewerAgent.provider, spec.reviewerAgent.model, ref.id);
+      }
       this.bumpWake();
       return { id: spec.id, title: spec.title, state: "queued" as TaskState, createdAt: stamp, updatedAt: stamp, priority: 0 };
       }),
@@ -3145,7 +3163,7 @@ export class Store {
       const candidatesResolved: ReturnType<typeof resolveRouteCandidates> =
         options.route !== undefined
           ? { ok: false, phase: "build", problem: "a frozen route never consults today's configuration" }
-          : resolveRouteCandidates(this, ref?.repo ?? null, { plan: planPin.ok ? planPin.pin : null, build: buildPin.ok ? buildPin.pin : null }, taskChoices.ok ? taskChoices.choices : {});
+          : resolveRouteCandidates(this, ref?.repo ?? null, { plan: planPin.ok ? planPin.pin : null, build: buildPin.ok ? buildPin.pin : null });
       if (options.route !== undefined) {
         // The frozen road (v48): an approved standing order files the route its
         // approval sealed, byte for byte. Nothing here re-reads
@@ -3281,6 +3299,14 @@ export class Store {
       // THE FALLBACK CHAIN (fallback.ts): the project's agents, snapshotted here so the yes covers them. Only the road
       // that resolved its own agents: an explicit profile (a frozen flow, a pinned filing) and a deploy keep exactly those.
       let chain: ChainEntry[] | null = null;
+      if (profile !== null && options.profile === undefined && ref !== null && ref.builderProvider != null && ref.builderModel != null
+        && profile.provider === ref.builderProvider && profile.model === ref.builderModel) {
+        const fbProblem = taskBuilderFallbackProblem(this, ref, { provider: profile.provider, model: profile.model });
+        if (fbProblem !== null) {
+          profile = null;
+          unresolvedReason = fbProblem;
+        }
+      }
       if (profile !== null && options.profile === undefined && releaseTerms === null && releaseCheck === null && !scope.candidate && (ref?.deliverable ?? "branch") !== "report") {
         const baseAuth = readAuthModeStrict(profile.provider);
         const filing = baseAuth.ok ? chainForFiling(this, ref?.repo ?? null, profile, baseAuth.mode, lowered) : { ok: true as const, chain: null };
@@ -7102,7 +7128,14 @@ export class Store {
         }
       } else if (this.exists("SELECT 1 AS hit FROM task WHERE id = ?", id)) return { ok: false as const, reason: "duplicate" as const };
 
-      this.createTask({ id, title: spec.title.trim(), ...(spec.deliverable === undefined ? {} : { deliverable: spec.deliverable }), ...(spec.filedBy === undefined ? {} : { filedBy: spec.filedBy }) }, now);
+      this.createTask({
+        id,
+        title: spec.title.trim(),
+        ...(spec.deliverable === undefined ? {} : { deliverable: spec.deliverable }),
+        ...(spec.filedBy === undefined ? {} : { filedBy: spec.filedBy }),
+        ...(spec.builderAgent === undefined ? {} : { builderAgent: spec.builderAgent }),
+        ...(spec.reviewerAgent === undefined ? {} : { reviewerAgent: spec.reviewerAgent }),
+      }, now);
       const ref = this.refFor(BUILT_IN, id, "ours");
       if (spec.filedVia !== undefined) this.runSql("UPDATE task_ref SET filed_via = ? WHERE id = ? AND filed_via IS NULL", spec.filedVia, ref.id);
       // Placement happens BEFORE the scope exists, so the immutability guard
@@ -7117,12 +7150,6 @@ export class Store {
       if (spec.agentPin !== undefined && spec.agentPin !== null) this.pinTaskAgent(ref.id, spec.agentPin.provider, spec.agentPin.model);
       if (spec.planPin !== undefined && spec.planPin !== null) {
         this.runSql("UPDATE task_ref SET plan_provider = ?, plan_model = ? WHERE id = ?", spec.planPin.provider, spec.planPin.model, ref.id);
-      }
-      if (spec.builderAgent !== undefined || spec.reviewerAgent !== undefined) {
-        this.setTaskAgents(ref.id, {
-          ...(spec.builderAgent === undefined ? {} : { builder: spec.builderAgent }),
-          ...(spec.reviewerAgent === undefined ? {} : { reviewer: spec.reviewerAgent }),
-        });
       }
       if (spec.goal !== undefined) {
         const draft = { goal: spec.goal, outOfScope: spec.outOfScope ?? null, touches: spec.touches ?? ([] as string[]), acceptance: acceptanceParse?.criteria ?? ([] as AcceptanceCriterion[]) };
@@ -7845,18 +7872,6 @@ export class Store {
 
   /** Pin a task's agent — the fire transaction's stamp; flags never override it. */
   pinTaskAgent(taskRef: number, provider: string, model: string | null): void { this.runSql("UPDATE task_ref SET agent_provider = ?, agent_model = ? WHERE id = ?", provider, model, taskRef); }
-
-  setTaskAgents(
-    taskRef: number,
-    agents: { builder?: { provider: string; model: string } | null; reviewer?: { provider: string; model: string } | null },
-  ): void {
-    if (agents.builder !== undefined) {
-      this.runSql("UPDATE task_ref SET builder_provider = ?, builder_model = ? WHERE id = ?", agents.builder?.provider ?? null, agents.builder?.model ?? null, taskRef);
-    }
-    if (agents.reviewer !== undefined) {
-      this.runSql("UPDATE task_ref SET reviewer_provider = ?, reviewer_model = ? WHERE id = ?", agents.reviewer?.provider ?? null, agents.reviewer?.model ?? null, taskRef);
-    }
-  }
 
   /**
    * Set-once installation markers (v12). INSERT OR IGNORE is the whole

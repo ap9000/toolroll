@@ -815,9 +815,13 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   // Outcome first (one-workspace plan S1): a result waiting on this person's review, or a finished task, leads with its
   // status, its one sentence, its caveats and its one act, then the result itself; the steps that got it there fold
   // under "Plan and steps" (opened by a link to anything in them). Never while an approval waits here.
+  // Once a result is mounted on this page (`hasResult`), keep its layout slot pinned just like `loadedResult` so a live
+  // check/status refresh never unmounts ResultPanel and detaches `resultWork` listeners under the person's hands.
   const readyRow = rows?.find(row => row.key === "ready") ?? null;
-  const outcomeFirst = rows !== null && approve === null && view.status !== null && readyRow !== null
+  const computedOutcomeFirst = rows !== null && approve === null && view.status !== null && readyRow !== null
     && (readyRow.state === "current" || readyRow.state === "stuck" || rows.every(row => row.state === "done" || row.state === "skipped"));
+  const pinnedOutcomeFirst = useRef(computedOutcomeFirst);
+  const outcomeFirst = hasResult ? pinnedOutcomeFirst.current : computedOutcomeFirst;
   const [stepsOpen, setStepsOpen] = useState(() => { const asked = rowOfTab(view.tab); return asked !== null && asked !== "ready"; });
   // The work panel: ?tab=activity opens it; otherwise as this viewer last left it.
   const [activity, setActivityState] = useBrowserState(() => view.tab === "activity", () => view.tab === "activity" || savedWorkOpen());

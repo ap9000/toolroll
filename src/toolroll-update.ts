@@ -35,7 +35,7 @@ import { createRequire } from "node:module";
 import { adoptionCoversRepos, durableJson, isSqliteBusy, readWorkerAdoptionMarker, retrySqliteBusy, retrySqliteBusyAsync, settleLeftoverRecords, settleProcesslessUpdateClaims, sqliteLock, lockHeld, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
 import { activeUpdateWork } from "./update-gate.js";
 import { distSupportsAdopt, inspectRunHost, listRunHostRecords, liveRunHostPids, liveRunHostRuntimes, pruneClosedRunHostRecords, removeRunHostRecord, writeRunHostStop } from "./run-host.js";
-import { handBackRunForSwitch, readRunnerDeferredRepos, Store, updateSafeSchema } from "./store.js";
+import { handBackRunForSwitch, readRunnerDeferredRepos, readSchemaVersion, Store, updateSafeSchema } from "./store.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
 import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
@@ -48,7 +48,8 @@ import { NAME, withoutLeadTokenEnv } from "./names.js";
 import { isNewer, REGISTRY } from "./releases.js";
 import { markNeverIndex } from "./never-index.js";
 import { protectTree } from "./trust-repair.js";
-import { readRuntimeUpdateJournal, RUNTIME_PHASES, RUNTIME_TERMINAL_PHASES, RUNTIME_UPDATE_STEPS, stagedStartedAt, updaterStartingOf, type RuntimeUpdateJournalRecord } from "./contracts/update-journal.js";
+import { readRuntimeUpdateJournal, RUNTIME_PHASES, RUNTIME_UPDATE_STEPS, stagedStartedAt, updaterStartingOf, type RuntimeUpdateJournalRecord } from "./contracts/update-journal.js";
+import { stageHasProtectedBackup } from "./staged-runtimes.js";
 import { sleep } from "./sleep.js";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
@@ -143,7 +144,7 @@ export type UpdateSystem = {
 
 export type UpdateOutcome = { ok: boolean; phase: RuntimeUpdateJournal["phase"]; message: string; journal: RuntimeUpdateJournal | null; warning?: string };
 
-const TERMINAL: readonly RuntimePhase[] = RUNTIME_TERMINAL_PHASES;
+const TERMINAL: readonly RuntimePhase[] = ["complete", "restored", "refused", "cancelled"];
 export const runtimeUpdateTerminal = (phase: string) => TERMINAL.some(known => known === phase);
 const journalFile = (stateDir: string) => join(stateDir, "toolroll-update.json");
 /** The last completed update, kept apart from the journal: what `--rollback` returns from. */
@@ -960,16 +961,10 @@ export function prepareRuntimeUpdate(o: StartOptions, now: Date): RuntimeUpdateJ
   if (!o.allowDowngrade && !isNewer(o.version, o.current.version) && !(o.realign === true && o.version === o.current.version)) return { refused: `Toolroll ${o.version} is not newer than ${o.current.version}. To go back to an older release, run toolroll update --version ${o.version} --allow-downgrade.` };
   // Nothing set up here: refused before anything is staged, and no database is made to update.
   if (!existsSync(o.databaseFile)) return { refused: `Toolroll isn't set up on this computer yet (there's no database at ${o.databaseFile}), so there's nothing to update. Nothing was changed. To get the newest command, run npm install -g toolroll@latest.` };
-  try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
-  const at = o.when === "at" ? nextAt(o.at ?? "03:00", now).toISOString() : null;
-  // `from` is what the service runs, never merely the command that asked: the command may already be the new release.
-  const from = o.service ?? o.current;
-  const j = newJournal("update", { stateDir: o.stateDir, databaseFile: o.databaseFile, from, to: { version: o.version, dist: "" }, when: o.when, at, actor: o.actor }, now);
-  if (realOr(from.dist) !== realOr(o.current.dist)) j.command = o.current;
-  if (o.node !== undefined) j.node = o.node;
-  save(j, "scheduled", at ? `Scheduled for ${at}.` : o.when === "when-idle" ? "Waiting for running work to finish before starting. New work stays open." : "Starting update. Running agents will carry over.", now);
-  if (at) ledger(j.databaseFile, now, j.actor, "toolroll update scheduled", "scheduled", `${j.from.version} → ${j.to.version} at ${at}`);
-  return j;
+  const stateLock = sqliteLock(updateStateLock(o.stateDir), 1000);
+  if (!stateLock) return { refused: "Another update operation is in progress. Try again." };
+  try { return prepareRuntimeUpdateLocked(o, now); }
+  finally { stateLock.close(); }
 }
 
 /** Start an update: stage, verify, then run the journaled steps. */
@@ -978,27 +973,9 @@ export async function startRuntimeUpdate(o: StartOptions, system: UpdateSystem):
   let existing: RuntimeUpdateJournal | null = null;
   try { existing = readRuntimeUpdate(o.stateDir); } catch { existing = null; }
   if (existing !== null && existing.phase === "needs-attention") {
-    if (!/^\d+\.\d+\.\d+$/.test(o.version)) return { ok: false, phase: "refused", message: `${o.version} is not a release version (x.y.z).`, journal: null };
-    if (!o.allowDowngrade && !isNewer(o.version, o.current.version) && !(o.realign === true && o.version === o.current.version)) {
-      return { ok: false, phase: "refused", message: `Toolroll ${o.version} is not newer than ${o.current.version}. To go back to an older release, run toolroll update --version ${o.version} --allow-downgrade.`, journal: null };
-    }
-    if (!existsSync(o.databaseFile)) {
-      return { ok: false, phase: "refused", message: `Toolroll isn't set up on this computer yet (there's no database at ${o.databaseFile}), so there's nothing to update. Nothing was changed. To get the newest command, run npm install -g toolroll@latest.`, journal: null };
-    }
-    const targetIsNewer = isNewer(o.version, existing.to.version) && (existing.kind !== "rollback" || isNewer(o.version, existing.from.version));
-    if (!targetIsNewer) {
-      const noun = existing.kind === "rollback" ? "rollback" : "update";
-      return {
-        ok: false, phase: "refused", journal: existing,
-        message: `An earlier ${noun} to ${existing.to.version} needs attention (${existing.detail}). Run toolroll update --resume to retry it, toolroll update --cancel to clear it, or update to a release newer than ${existing.to.version}.`,
-      };
-    }
-    const closed = await closeNeedsAttentionJournal(o.stateDir, system, {
-      actor: o.actor,
-      current: o.service ?? o.current,
-      supersededBy: o.version,
-    });
-    if (!closed.ok) return { ok: false, phase: "refused", message: closed.message, journal: existing };
+    const prepared = await supersedeAndPrepareUpdate(o, system, existing);
+    if (!prepared.ok) return prepared.outcome;
+    return driveRuntimeUpdate(prepared.journal, system);
   }
   const j = prepareRuntimeUpdate({ ...o, ...(o.service === undefined ? serviceRuntimeOf(system, o) : {}) }, system.now());
   if ("refused" in j) return { ok: false, phase: "refused", message: j.refused, journal: null };
@@ -1023,22 +1000,27 @@ export async function startRuntimeRollback(o: { stateDir: string; databaseFile: 
 
 /** Record a rollback without running it (the console's job resumes exactly this journal id, as for an update). */
 export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When; command?: RuntimeRef }, now: Date): RuntimeUpdateJournal | { refused: string } {
-  let last: RuntimeUpdateJournal | null, saved: RuntimeUpdateJournal | null;
-  try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); last = lastCompletedUpdate(o.stateDir); saved = readRuntimeUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
-  if (!last || !last.backupPath || !last.backupHash) return { refused: "There is no completed update to roll back." };
-  const back = replacedRuntime(last);
-  if (!existsSync(join(back.dist, "bin.js")) || !existsSync(last.backupPath) || (last.codingBackupPath && !existsSync(last.codingBackupPath))) return { refused: `The previous runtime (${back.version}) or its backup is no longer on this machine. Nothing was changed.` };
-  // What runs now, never what a later attempt only tried: the newest completed update's runtime (`last` itself, or a
-  // later one that kept the release, `--node` alone), or what a cancelled, refused or restored attempt left in place
-  // (its `from`, and its command's). The switch reads the service definition again before it changes anything.
-  const leftInPlace = saved !== null && saved.kind === "update" && saved.id !== last.id && ["cancelled", "refused", "restored", "superseded"].includes(saved.phase) ? saved : null;
-  const running = saved?.kind === "update" && saved.phase === "complete" ? saved.to : leftInPlace !== null ? leftInPlace.from : last.to;
-  const j = newJournal("rollback", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: running, to: back, when: o.when, at: null, actor: o.actor }, now);
-  const command = o.command ?? leftInPlace?.command;
-  if (command !== undefined && realOr(command.dist) !== realOr(running.dist)) j.command = command;
-  j.restoreFrom = { path: last.backupPath, hash: last.backupHash, updateId: last.id, ...(last.codingBackupPath && last.codingBackupHash ? { codingPath: last.codingBackupPath, codingHash: last.codingBackupHash } : {}) };
-  save(j, "scheduled", `Rolling back to ${j.to.version}.`, now);
-  return j;
+  if (!existsSync(o.stateDir)) return { refused: "There is no completed update to roll back." };
+  const stateLock = sqliteLock(updateStateLock(o.stateDir), 1000);
+  if (!stateLock) return { refused: "Another update operation is in progress. Try again." };
+  try {
+    let last: RuntimeUpdateJournal | null, saved: RuntimeUpdateJournal | null;
+    try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); last = lastCompletedUpdate(o.stateDir); saved = readRuntimeUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
+    if (!last || !last.backupPath || !last.backupHash) return { refused: "There is no completed update to roll back." };
+    const back = replacedRuntime(last);
+    if (!existsSync(join(back.dist, "bin.js")) || !existsSync(last.backupPath) || (last.codingBackupPath && !existsSync(last.codingBackupPath))) return { refused: `The previous runtime (${back.version}) or its backup is no longer on this machine. Nothing was changed.` };
+    // What runs now, never what a later attempt only tried: the newest completed update's runtime (`last` itself, or a
+    // later one that kept the release, `--node` alone), or what a cancelled, refused or restored attempt left in place
+    // (its `from`, and its command's). The switch reads the service definition again before it changes anything.
+    const leftInPlace = saved !== null && saved.kind === "update" && saved.id !== last.id && ["cancelled", "refused", "restored"].includes(saved.phase) ? saved : null;
+    const running = saved?.kind === "update" && saved.phase === "complete" ? saved.to : leftInPlace !== null ? leftInPlace.from : last.to;
+    const j = newJournal("rollback", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: running, to: back, when: o.when, at: null, actor: o.actor }, now);
+    const command = o.command ?? leftInPlace?.command;
+    if (command !== undefined && realOr(command.dist) !== realOr(running.dist)) j.command = command;
+    j.restoreFrom = { path: last.backupPath, hash: last.backupHash, updateId: last.id, ...(last.codingBackupPath && last.codingBackupHash ? { codingPath: last.codingBackupPath, codingHash: last.codingBackupHash } : {}) };
+    save(j, "scheduled", `Rolling back to ${j.to.version}.`, now);
+    return j;
+  } finally { stateLock.close(); }
 }
 
 /** Continue a saved update after a crash, where it left off. With `id` (the console's job), only that update:
@@ -1063,30 +1045,10 @@ export function abandonRuntimeUpdate(stateDir: string, id: string, why: string, 
 
 const CANCELLABLE: readonly RuntimePhase[] = ["scheduled", "verifying", "waiting-for-idle"];
 /** `locked`: a test's seam, called once the updater's lock is held and before the journal is read again. */
-export function requestRuntimeUpdateCancel(stateDir: string, now = new Date(), seams: { locked?: () => void; supersededBy?: string; actor?: string } = {}): string {
+export function requestRuntimeUpdateCancel(stateDir: string, now = new Date(), seams: { locked?: () => void } = {}): string {
   const j = readRuntimeUpdate(stateDir);
   if (!j || runtimeUpdateTerminal(j.phase)) return "No update is in progress.";
   const tooLate = (at: RuntimeUpdateJournal) => `The update to ${at.to.version} is past the point it can be cancelled (${at.phase}); it will finish or restore on its own.`;
-  if (j.phase === "needs-attention") {
-    if (!existsSync(j.databaseFile)) {
-      const noun = j.kind === "rollback" ? "rollback" : "update";
-      return `The live database at ${j.databaseFile} is missing, so the stuck ${noun} to ${j.to.version} was left open. Run toolroll update --resume to restore it.${savedBackupNote(j)}`;
-    }
-    const lock = sqliteLock(join(j.stageDir, "worker.sqlite"));
-    if (!lock) return `An updater is currently working on ${j.to.version}. Wait for it to finish, then try again.`;
-    try {
-      seams.locked?.();
-      const held = readRuntimeUpdate(stateDir);
-      if (!held || runtimeUpdateTerminal(held.phase)) return "No update is in progress.";
-      if (held.id !== j.id) return "A different update was saved while cancelling. Nothing was cancelled.";
-      if (held.phase !== "needs-attention") return tooLate(held);
-      if (!existsSync(held.databaseFile)) {
-        const noun = held.kind === "rollback" ? "rollback" : "update";
-        return `The live database at ${held.databaseFile} is missing, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to restore it.${savedBackupNote(held)}`;
-      }
-      return supersedeHeldJournal(held, now, { actor: seams.actor ?? held.actor, ...(seams.supersededBy === undefined ? {} : { supersededBy: seams.supersededBy }) });
-    } finally { lock.close(); }
-  }
   if (!CANCELLABLE.some(phase => phase === j.phase)) return tooLate(j);
   const lock = sqliteLock(join(j.stageDir, "worker.sqlite"));
   if (!lock) {
@@ -1129,15 +1091,9 @@ export function requestRuntimeUpdateNow(stateDir: string, now = new Date()): { o
 }
 
 async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<UpdateOutcome> {
-  const lock = sqliteLock(join(j.stageDir, "worker.sqlite"), 1000);
-  if (!lock) return { ok: false, phase: j.phase, message: `An updater is already working on the update to ${j.to.version}.`, journal: j };
-  // What was read before the lock may be out of date: a stalled update released, or a cancel, in between.
-  let saved: RuntimeUpdateJournal | null = null;
-  try { saved = readRuntimeUpdate(j.stateDir); } catch { saved = null; }
-  if (saved?.id === j.id) {
-    if (runtimeUpdateTerminal(saved.phase)) { lock.close(); return { ok: saved.phase === "complete" || saved.phase === "cancelled" || saved.phase === "superseded", phase: saved.phase, message: saved.detail, journal: saved }; }
-    Object.assign(j, saved);
-  }
+  const acquired = acquireDriveStageLock(j);
+  if (!acquired.ok) return acquired.outcome;
+  const lock = acquired.lock;
   // The lock now says an updater is here; the starting mark has done its job.
   rmSync(startingFile(j), { force: true });
   const at = (phase: string) => UPDATE_STEPS.findIndex(step => step === phase);
@@ -1478,17 +1434,9 @@ export function pruneRuntimes(stateDir: string, keep: readonly string[], probe?:
     .map(entry => join(root, entry.name)).sort((a, b) => started(b).localeCompare(started(a)));
   const kept = new Set(releases.filter(dir => allKeep.some(dist => dist !== "" && dist.startsWith(dir + sep))));
   for (const dir of releases) if (kept.size < KEEP_RUNTIMES) kept.add(dir);
-  // A database a failed update kept aside is the only copy of what was written then: never pruned.
-  // A superseded needs-attention update's backup/kept files are preserved too so nothing from that attempt is lost.
-  const holdsKeptAside = (dir: string) => { try { return readdirSync(dir).some(name => /^orders\.(?:kept|unreadable)\./.test(name)); } catch { return true; } };
-  const holdsSupersededBackup = (dir: string) => {
-    try {
-      const read = readRuntimeUpdateJournal(JSON.parse(readFileSync(join(dir, "update.json"), "utf8")));
-      if (!read.ok || read.value.phase !== "superseded") return false;
-      return readdirSync(dir).some(name => /^(?:orders|coding)\.(?:backup|kept|unreadable)\./.test(name));
-    } catch { return false; }
-  };
-  const removed = releases.filter(dir => !kept.has(dir) && !holdsKeptAside(dir) && !holdsSupersededBackup(dir));
+  // A database a failed update kept aside, or a backup held by a needs-attention / superseded stage (or an unreadable
+  // stage journal), is preserved until a person removes it: shared fail-closed rule with staged-runtimes.ts.
+  const removed = releases.filter(dir => !kept.has(dir) && !stageHasProtectedBackup(dir));
   for (const dir of removed) rmSync(dir, { recursive: true, force: true });
   return removed;
 }
@@ -2156,118 +2104,358 @@ function pruneGatedRunHostRecords(j: RuntimeUpdateJournal): number {
   } finally { db.close(); }
 }
 
-/** Backup/kept-aside path note appended to superseded and refusal messages. */
+/** Matches DEFAULT_LIVENESS_MS in runner.ts (four 15s heartbeats). */
+const LIVE_WORKER_HEARTBEAT_MS = 60_000;
+
+/** State-directory-wide lock serializing journal identity transitions (prepare, supersede, cancel, and drive claim).
+ * Lock ordering invariant: always acquire `updateStateLock(stateDir)` BEFORE any stage `worker.sqlite` lock. */
+function updateStateLock(stateDir: string): string {
+  return join(resolve(stateDir), "toolroll-update.lock.sqlite");
+}
+
+function prepareRuntimeUpdateLocked(o: StartOptions, now: Date): RuntimeUpdateJournal | { refused: string } {
+  try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
+  const at = o.when === "at" ? nextAt(o.at ?? "03:00", now).toISOString() : null;
+  // `from` is what the service runs, never merely the command that asked: the command may already be the new release.
+  const from = o.service ?? o.current;
+  const j = newJournal("update", { stateDir: o.stateDir, databaseFile: o.databaseFile, from, to: { version: o.version, dist: "" }, when: o.when, at, actor: o.actor }, now);
+  if (realOr(from.dist) !== realOr(o.current.dist)) j.command = o.current;
+  if (o.node !== undefined) j.node = o.node;
+  save(j, "scheduled", at ? `Scheduled for ${at}.` : o.when === "when-idle" ? "Waiting for running work to finish before starting. New work stays open." : "Starting update. Running agents will carry over.", now);
+  if (at) ledger(j.databaseFile, now, j.actor, "toolroll update scheduled", "scheduled", `${j.from.version} → ${j.to.version} at ${at}`);
+  return j;
+}
+
+/** Claim the stage lock for `j` while verifying under `updateStateLock` that `j.id` is still the active global journal.
+ * Refuses stale resumes immediately so an older updater can never overwrite or restore over a replacement journal. */
+function acquireDriveStageLock(j: RuntimeUpdateJournal): { ok: true; lock: DatabaseSync } | { ok: false; outcome: UpdateOutcome } {
+  const stateLock = sqliteLock(updateStateLock(j.stateDir), 1000);
+  if (!stateLock) {
+    return { ok: false, outcome: { ok: false, phase: j.phase, message: "Another update operation is in progress. Try again.", journal: j } };
+  }
+  try {
+    let saved: RuntimeUpdateJournal | null = null;
+    try { saved = readRuntimeUpdate(j.stateDir); } catch { saved = null; }
+    if (saved === null || saved.id !== j.id) {
+      return { ok: false, outcome: { ok: false, phase: saved?.phase ?? j.phase, message: "A different update is now recorded. Nothing was changed.", journal: saved } };
+    }
+    if (runtimeUpdateTerminal(saved.phase)) {
+      return { ok: false, outcome: { ok: saved.phase === "complete" || saved.phase === "cancelled", phase: saved.phase, message: saved.detail, journal: saved } };
+    }
+    const lock = sqliteLock(join(saved.stageDir, "worker.sqlite"), 1000);
+    if (!lock) {
+      return { ok: false, outcome: { ok: false, phase: saved.phase, message: `An updater is already working on the update to ${saved.to.version}.`, journal: saved } };
+    }
+    Object.assign(j, saved);
+    return { ok: true, lock };
+  } finally {
+    stateLock.close();
+  }
+}
+
+function sameExpectedJournal(
+  held: RuntimeUpdateJournal | null,
+  expected: { id: string; from: RuntimeRef; to: RuntimeRef },
+): held is RuntimeUpdateJournal {
+  return held !== null
+    && held.id === expected.id
+    && held.phase === "needs-attention"
+    && held.from.version === expected.from.version
+    && held.to.version === expected.to.version;
+}
+
+/** Backup/kept-aside path note appended to supersede and refusal messages. */
 function savedBackupNote(j: RuntimeUpdateJournal): string {
   const paths = [...new Set([j.backupPath, j.keptAside].filter((one): one is string => Boolean(one)))];
   if (paths.length === 0) return "";
   return paths.length === 1 ? ` Backup kept at ${paths[0]}.` : ` Backups kept at ${paths.join(" and ")}.`;
 }
 
-/** Close a locked `needs-attention` journal as `superseded`, keeping all backup/kept files intact and lifting gates. */
+/** Close a locked `needs-attention` journal using the existing 0.9.155-compatible terminal phase `"cancelled"`,
+ * updating `from` to the proven running runtime, preserving `needs-attention` in `steps` (so both pruners keep its
+ * backups until a person removes them), and lifting activation/handoff gates. */
 function supersedeHeldJournal(
   held: RuntimeUpdateJournal,
+  running: RuntimeRef,
   now: Date,
   options: { actor: string; supersededBy?: string },
 ): string {
+  if (!held.steps.some(step => step.phase === "needs-attention")) {
+    held.steps.push({ phase: "needs-attention", at: held.updatedAt });
+  }
+  held.from = running;
   delete held.activation;
   delete held.handoff;
   const noun = held.kind === "rollback" ? "rollback" : "update";
   const backups = savedBackupNote(held);
   const detail = options.supersededBy !== undefined
-    ? `Superseded by update to ${options.supersededBy}.${backups}`
-    : `Cleared the stuck ${noun} to ${held.to.version} (marked superseded).${backups}`;
-  save(held, "superseded", detail, now);
+    ? `Cleared stuck ${noun} to ${held.to.version} before updating to ${options.supersededBy} (running ${running.version}).${backups}`
+    : `Cleared the stuck ${noun} to ${held.to.version} (still on ${running.version}).${backups}`;
+  save(held, "cancelled", detail, now);
   const ledgerDetail = options.supersededBy !== undefined
-    ? `${held.from.version} → ${held.to.version}: superseded by ${options.supersededBy}`
-    : `${held.from.version} → ${held.to.version}: cleared by cancel`;
-  try { ledger(held.databaseFile, now, options.actor, `toolroll ${noun} superseded`, "superseded", ledgerDetail); } catch { /* the journal still says what happened */ }
+    ? `${running.version} → ${held.to.version}: superseded by ${options.supersededBy}`
+    : `${running.version} → ${held.to.version}: cleared by cancel`;
+  try { ledger(held.databaseFile, now, options.actor, `toolroll ${noun} cancelled`, "cancelled", ledgerDetail); } catch { /* the journal still says what happened */ }
   return options.supersededBy !== undefined
     ? `Cleared the stuck ${noun} to ${held.to.version} (superseded by ${options.supersededBy}).${backups}`
-    : `Cleared the stuck ${noun} to ${held.to.version} (marked superseded).${backups} Nothing was switched.`;
+    : `Cleared the stuck ${noun} to ${held.to.version}.${backups} Nothing was switched.`;
 }
 
-/** Close a `needs-attention` journal as `superseded` only after proving the live database is in place, no updater holds
- * its lock, and the currently running Toolroll service passes its health check. Backup and kept-aside files are kept. */
+/** Prove that the live database is readable, a real service unit exists and runs an identified Toolroll version
+ * (strictly older than `supersededBy` when superseding for a new update), the worker's heartbeat and startup adoption
+ * marker are fresh (when a worker runner is registered), and the full update health check passes with no shortcuts. */
+async function verifyLiveServiceForSupersede(
+  held: RuntimeUpdateJournal,
+  system: UpdateSystem,
+  options: { current?: RuntimeRef; supersededBy?: string } = {},
+): Promise<{ ok: true; running: RuntimeRef } | { ok: false; message: string }> {
+  const noun = held.kind === "rollback" ? "rollback" : "update";
+  if (!existsSync(held.databaseFile) || lstatSync(held.databaseFile).isSymbolicLink()) {
+    return {
+      ok: false,
+      message: `The live database at ${held.databaseFile} is missing, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to restore it.${savedBackupNote(held)}`,
+    };
+  }
+  let runners: { name: string; heartbeat_at: string }[] = [];
+  try {
+    const db = new (sqlite().DatabaseSync)(held.databaseFile, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout=1000");
+      const schema = readSchemaVersion(db);
+      if (!schema.ok || schema.version === null) {
+        return {
+          ok: false,
+          message: `The live database at ${held.databaseFile} could not be verified, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to restore it.${savedBackupNote(held)}`,
+        };
+      }
+      runners = db.prepare("SELECT name, heartbeat_at FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string }[];
+    } finally { db.close(); }
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      message: `The live database at ${held.databaseFile} could not be read (${why}), so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to restore it.${savedBackupNote(held)}`,
+    };
+  }
+
+  const base = options.current ?? held.from;
+  let matched: RuntimeRef = base;
+  let unit: string | null = null;
+  try { unit = system.serviceUnit(base, held.databaseFile); } catch { unit = null; }
+  if (unit === null && realOr(held.from.dist) !== realOr(base.dist)) {
+    try { unit = system.serviceUnit(held.from, held.databaseFile); } catch { unit = null; }
+    if (unit !== null) matched = held.from;
+  }
+  if (unit === null) {
+    return {
+      ok: false,
+      message: `No Toolroll background service was found for this installation, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
+    };
+  }
+  let unitText: string;
+  try { unitText = readFileSync(unit, "utf8"); } catch {
+    return {
+      ok: false,
+      message: `The background service definition at ${unit} could not be read, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
+    };
+  }
+  const drift = serviceDrift(unit, matched);
+  let running: RuntimeRef;
+  if (drift !== null) {
+    if (drift.service.version === null) {
+      return {
+        ok: false,
+        message: `The background service at ${unit} runs an unidentified Toolroll build (${drift.service.dist}), so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
+      };
+    }
+    running = { version: drift.service.version, dist: drift.service.dist };
+  } else {
+    if (!textNamesRuntime(unitText, matched.dist)) {
+      return {
+        ok: false,
+        message: `The background service at ${unit} does not match ${matched.version}, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
+      };
+    }
+    running = { version: runtimeVersionAt(matched.dist) ?? matched.version, dist: matched.dist };
+  }
+
+  if (options.supersededBy !== undefined) {
+    if (!isNewer(options.supersededBy, running.version)) {
+      return {
+        ok: false,
+        message: `The running Toolroll service (${running.version}) is not older than ${options.supersededBy}, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume or toolroll update --cancel.${savedBackupNote(held)}`,
+      };
+    }
+    if (!isNewer(options.supersededBy, held.to.version) || (held.kind === "rollback" && !isNewer(options.supersededBy, held.from.version))) {
+      return {
+        ok: false,
+        message: `An earlier ${noun} to ${held.to.version} needs attention (${held.detail}). Run toolroll update --resume to retry it, toolroll update --cancel to clear it, or update to a release newer than ${held.to.version}.`,
+      };
+    }
+  }
+
+  const since = held.timing?.restoreStoppedAt ?? held.timing?.stoppedAt ?? held.timing?.stopStartedAt ?? held.startedAt;
+  const sinceMs = Date.parse(since);
+  if (!Number.isFinite(sinceMs)) {
+    return {
+      ok: false,
+      message: `The stuck ${noun} record has no valid timestamp to verify worker health, so it was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
+    };
+  }
+
+  const backTo = realOr(join(running.dist, "bin.js"));
+  const links = held.switched !== undefined
+    ? held.switched.links.filter(link => realOr(resolve(dirname(link.path), link.previous)) === backTo)
+    : system.commands(running).filter(path => realOr(path) === backTo).map(path => ({ path, previous: join(running.dist, "bin.js") }));
+  const view: RuntimeUpdateJournal = {
+    ...held,
+    from: held.to,
+    to: running,
+    startedAt: held.startedAt,
+    timing: { ...held.timing, stoppedAt: since },
+    switched: {
+      links,
+      unit: { path: unit, saved: held.switched?.unit?.saved ?? "" },
+      watches: held.switched?.watches ?? [],
+      databaseRestored: held.switched?.databaseRestored ?? false,
+    },
+  };
+
+  if (distSupportsAdopt(running.dist) && runners.length > 0) {
+    const heartbeatCutoff = Math.max(sinceMs, system.now().getTime() - LIVE_WORKER_HEARTBEAT_MS);
+    const recentHeartbeat = runners.some(r => {
+      const hb = Date.parse(String(r.heartbeat_at));
+      return Number.isFinite(hb) && hb > sinceMs && hb >= heartbeatCutoff;
+    });
+    if (!recentHeartbeat) {
+      return {
+        ok: false,
+        message: `The running Toolroll service (${running.version}) is not healthy (worker heartbeat is stale), so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
+      };
+    }
+    const adoption = workerAdoptionCheck(view);
+    if (!adoption.ok) {
+      return {
+        ok: false,
+        message: `The running Toolroll service (${running.version}) is not healthy (${adoption.why}), so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
+      };
+    }
+  }
+
+  let serviceOk = false;
+  let checkError: string | null = null;
+  try {
+    serviceOk = await system.healthy(view);
+    if (!serviceOk) checkError = system.lastHealthFailure?.(view) ?? null;
+  } catch (error) {
+    serviceOk = false;
+    checkError = error instanceof Error ? error.message : String(error);
+  }
+  if (!serviceOk) {
+    const why = checkError ? ` (${checkError})` : "";
+    return {
+      ok: false,
+      message: `The running Toolroll service (${running.version}) is not healthy${why}, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
+    };
+  }
+  return { ok: true, running };
+}
+
+/** Atomically supersede `expected` (`needs-attention`) and save the replacement update journal under both
+ * `updateStateLock(stateDir)` and the old stage's `worker.sqlite` lock so no stale resume or concurrent update can race. */
+async function supersedeAndPrepareUpdate(
+  o: StartOptions,
+  system: UpdateSystem,
+  expected: RuntimeUpdateJournal,
+): Promise<{ ok: true; journal: RuntimeUpdateJournal } | { ok: false; outcome: UpdateOutcome }> {
+  if (!/^\d+\.\d+\.\d+$/.test(o.version)) {
+    return { ok: false, outcome: { ok: false, phase: "refused", message: `${o.version} is not a release version (x.y.z).`, journal: null } };
+  }
+  if (!o.allowDowngrade && !isNewer(o.version, o.current.version) && !(o.realign === true && o.version === o.current.version)) {
+    return { ok: false, outcome: { ok: false, phase: "refused", message: `Toolroll ${o.version} is not newer than ${o.current.version}. To go back to an older release, run toolroll update --version ${o.version} --allow-downgrade.`, journal: null } };
+  }
+  if (!existsSync(o.databaseFile)) {
+    return { ok: false, outcome: { ok: false, phase: "refused", message: `Toolroll isn't set up on this computer yet (there's no database at ${o.databaseFile}), so there's nothing to update. Nothing was changed. To get the newest command, run npm install -g toolroll@latest.`, journal: null } };
+  }
+  const stateLock = sqliteLock(updateStateLock(o.stateDir), 1000);
+  if (!stateLock) {
+    return { ok: false, outcome: { ok: false, phase: "refused", message: "Another update operation is in progress. Try again.", journal: expected } };
+  }
+  let stageLock: DatabaseSync | null = null;
+  try {
+    const held = readRuntimeUpdate(o.stateDir);
+    if (!sameExpectedJournal(held, expected)) {
+      return { ok: false, outcome: { ok: false, phase: "refused", message: "The saved update changed before it could be superseded. Nothing was changed.", journal: held } };
+    }
+    stageLock = sqliteLock(join(held.stageDir, "worker.sqlite"));
+    if (!stageLock) {
+      return { ok: false, outcome: { ok: false, phase: "refused", message: `An updater is currently working on ${held.to.version}. Wait for it to finish, then try again.`, journal: held } };
+    }
+    const verified = await verifyLiveServiceForSupersede(held, system, {
+      current: o.service ?? o.current,
+      supersededBy: o.version,
+    });
+    if (!verified.ok) {
+      return { ok: false, outcome: { ok: false, phase: "refused", message: verified.message, journal: held } };
+    }
+    const rechecked = readRuntimeUpdate(o.stateDir);
+    if (!sameExpectedJournal(rechecked, expected)) {
+      return { ok: false, outcome: { ok: false, phase: "refused", message: "The saved update changed while checking service health. Nothing was changed.", journal: rechecked } };
+    }
+    const now = system.now();
+    supersedeHeldJournal(rechecked, verified.running, now, { actor: o.actor, supersededBy: o.version });
+    const next = prepareRuntimeUpdateLocked({ ...o, service: o.service ?? verified.running }, now);
+    if ("refused" in next) {
+      return { ok: false, outcome: { ok: false, phase: "refused", message: next.refused, journal: null } };
+    }
+    return { ok: true, journal: next };
+  } finally {
+    stageLock?.close();
+    stateLock.close();
+  }
+}
+
+/** Close a `needs-attention` journal via CLI `--cancel` under `updateStateLock` + stage lock after proving full health. */
 async function closeNeedsAttentionJournal(
   stateDir: string,
   system: UpdateSystem,
-  options: { actor?: string; current?: RuntimeRef; supersededBy?: string } = {},
+  expected: RuntimeUpdateJournal,
+  options: { actor?: string; current?: RuntimeRef } = {},
 ): Promise<{ ok: boolean; message: string }> {
-  const j = readRuntimeUpdate(stateDir);
-  if (!j || runtimeUpdateTerminal(j.phase)) return { ok: true, message: "No update is in progress." };
-  if (j.phase !== "needs-attention") {
-    return { ok: false, message: `The update to ${j.to.version} is in phase ${j.phase}, not needs-attention.` };
+  const stateLock = sqliteLock(updateStateLock(stateDir), 1000);
+  if (!stateLock) {
+    return { ok: false, message: "Another update operation is in progress. Try again." };
   }
-  const lock = sqliteLock(join(j.stageDir, "worker.sqlite"));
-  if (!lock) return { ok: false, message: `An updater is currently working on ${j.to.version}. Wait for it to finish, then try again.` };
+  let stageLock: DatabaseSync | null = null;
   try {
     const held = readRuntimeUpdate(stateDir);
     if (!held || runtimeUpdateTerminal(held.phase)) return { ok: true, message: "No update is in progress." };
-    if (held.id !== j.id) return { ok: false, message: "A different update was saved while checking. Nothing was changed." };
-    if (held.phase !== "needs-attention") {
-      return { ok: false, message: `The update to ${held.to.version} moved to ${held.phase}. Nothing was changed.` };
+    if (!sameExpectedJournal(held, expected)) {
+      return { ok: false, message: "The saved update changed while checking. Nothing was changed." };
     }
-    const noun = held.kind === "rollback" ? "rollback" : "update";
-    if (!existsSync(held.databaseFile)) {
-      return {
-        ok: false,
-        message: `The live database at ${held.databaseFile} is missing, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to restore it.${savedBackupNote(held)}`,
-      };
+    stageLock = sqliteLock(join(held.stageDir, "worker.sqlite"));
+    if (!stageLock) {
+      return { ok: false, message: `An updater is currently working on ${held.to.version}. Wait for it to finish, then try again.` };
     }
-    const base = options.current ?? held.from;
-    let unit: string | null = null;
-    try { unit = system.serviceUnit(base, held.databaseFile); } catch { unit = null; }
-    if (unit === null) {
-      const fallback = held.switched?.unit?.path ?? held.service?.unit ?? null;
-      if (fallback !== null && existsSync(fallback)) unit = fallback;
-    }
-    const drift = serviceDrift(unit, base);
-    const running: RuntimeRef = drift !== null && drift.service.version !== null
-      ? { version: drift.service.version, dist: drift.service.dist }
-      : base;
-    const view: RuntimeUpdateJournal = {
-      ...held,
-      to: running,
-      startedAt: "",
-      timing: {},
-      switched: {
-        links: [],
-        unit: unit === null ? null : { path: unit, saved: "" },
-        watches: [],
-        databaseRestored: false,
-      },
-    };
-    let serviceOk = false;
-    let checkError: string | null = null;
-    try {
-      serviceOk = await system.healthy(view);
-      if (!serviceOk) checkError = system.lastHealthFailure?.(view) ?? null;
-    } catch (error) {
-      serviceOk = false;
-      checkError = error instanceof Error ? error.message : String(error);
-    }
-    if (!serviceOk) {
-      const why = checkError ? ` (${checkError})` : "";
-      return {
-        ok: false,
-        message: `The running Toolroll service (${running.version}) is not healthy${why}, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
-      };
-    }
+    const verified = await verifyLiveServiceForSupersede(held, system, {
+      ...(options.current === undefined ? {} : { current: options.current }),
+    });
+    if (!verified.ok) return { ok: false, message: verified.message };
     const rechecked = readRuntimeUpdate(stateDir);
-    if (!rechecked || rechecked.id !== held.id || rechecked.phase !== "needs-attention") {
+    if (!sameExpectedJournal(rechecked, expected)) {
       return { ok: false, message: "The saved update changed while checking service health. Nothing was changed." };
     }
-    const message = supersedeHeldJournal(rechecked, system.now(), {
+    const message = supersedeHeldJournal(rechecked, verified.running, system.now(), {
       actor: options.actor ?? rechecked.actor,
-      ...(options.supersededBy === undefined ? {} : { supersededBy: options.supersededBy }),
     });
     return { ok: true, message };
   } finally {
-    lock.close();
+    stageLock?.close();
+    stateLock.close();
   }
 }
 
-/** CLI `--cancel`: clears a `needs-attention` journal as `superseded` once the running service is proved healthy,
+/** CLI `--cancel`: clears a `needs-attention` journal as `cancelled` once the running service is proved healthy,
  * or delegates to `requestRuntimeUpdateCancel` for pre-switch phases. */
 export async function cancelRuntimeUpdate(
   stateDir: string,
@@ -2276,7 +2464,7 @@ export async function cancelRuntimeUpdate(
 ): Promise<{ ok: boolean; message: string }> {
   const j = readRuntimeUpdate(stateDir);
   if (j !== null && j.phase === "needs-attention") {
-    return closeNeedsAttentionJournal(stateDir, system, options);
+    return closeNeedsAttentionJournal(stateDir, system, j, options);
   }
   return { ok: true, message: requestRuntimeUpdateCancel(stateDir, system.now()) };
 }

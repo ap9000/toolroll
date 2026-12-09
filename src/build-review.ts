@@ -519,8 +519,9 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
     spec = { provider: leg.provider, model: leg.model };
     effort = leg.effort ?? defaultEffortFor("review", leg.tier);
   } else {
-    const ref = store.lookupRef(request.taskId) ?? undefined;
-    const resolved = resolvePhaseAgent(store, "review", repo, {}, ref);
+    const ref = store.lookupRef(request.taskId);
+    const reviewRef = ref === null ? undefined : { agentProvider: null, agentModel: null, reviewerProvider: ref.reviewerProvider ?? null, reviewerModel: ref.reviewerModel ?? null };
+    const resolved = resolvePhaseAgent(store, "review", repo, {}, reviewRef);
     if (!resolved.ok) return notReviewed(`no reviewer could run (${resolved.problem})`);
     spec = resolved.spec;
     effort = defaultEffortFor("review", "routine");

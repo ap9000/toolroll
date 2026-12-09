@@ -1,8 +1,9 @@
 /**
  * Per-task CLI agent selection (`task add --builder <provider:model> --reviewer <provider:model>`):
- * additive v209 schema, validation under the same policy/ceiling/phaseBar/auth rules as phase_config,
- * routing preference for build/repair/review without cross-provider repair conflicts, revision inheritance,
- * `task show`, and task page projection.
+ * additive v209 schema, restriction to project-allowed phase/tier/alternate/fallback candidates,
+ * paid fallback grant and personal-approval rules, "Your pick" approval summary (`chosen: "override"`),
+ * normal repair routing, write-once immutability, stale sign-in pause clearing after reroute,
+ * idempotent replay receipts, legacy unsealed review precedence, revision inheritance, and UI display.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -22,6 +23,11 @@ import { sealVerificationReceipt } from "./verification-evidence.js";
 import { createDecisionServer } from "./serve.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
+import { approvalSummaryFor } from "./approval-summary.js";
+import { chainCustodyProblem, chainSealProblem, setFallbackChain, setPaidGrant } from "./fallback.js";
+import { authWaitOf, pauseForAuth, signInGate } from "./provider-auth.js";
+import { diagnoseTaskDispatch } from "./dispatch.js";
+import { setAuthMode } from "./keys.js";
 
 const NOW = new Date("2026-12-09T12:00:00.000Z");
 
@@ -55,8 +61,10 @@ describe("per-task --builder and --reviewer", () => {
     approverToken = alex.token;
     store.setPhaseConfig("installation", "plan", "claude", "claude-opus-4-6", "alex", NOW);
     store.setPhaseConfig("installation", "build", "claude", "claude-sonnet-4-6", "alex", NOW);
-    store.setPhaseConfig("installation", "repair", "claude", "claude-opus-4-6", "alex", NOW);
+    store.setPhaseTierConfig("installation", "build", "strong", "claude", "claude-opus-4-6", "alex", NOW);
+    store.setPhaseTierAlternate(repo, "build", "routine", "antigravity", "gemini-4-neon-xhigh", "alex", NOW);
     store.setPhaseConfig("installation", "review", "claude", "claude-opus-4-6", "alex", NOW);
+    store.setPhaseTierConfig(repo, "review", "strong", "codex", "gpt-6.2-astra", "alex", NOW);
   });
 
   afterEach(() => {
@@ -64,7 +72,10 @@ describe("per-task --builder and --reviewer", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("task add stores --builder and --reviewer, routing prefers them for build/repair/review, and task show prints them", async () => {
+  test("task add stores allowed --builder and --reviewer as explicit picks shown under Your pick, and task show prints them", async () => {
+    // Write-once: Store exposes no setter that overwrites or clears task agent preferences after filing.
+    expect("setTaskAgents" in store).toBe(false);
+
     const added = await cli([
       "task", "add", "Add checkout retry", "--id", "t-1", "--repo", repo,
       "--builder", "antigravity:gemini-4-neon-xhigh",
@@ -80,14 +91,23 @@ describe("per-task --builder and --reviewer", () => {
     expect(ref.reviewerProvider).toBe("codex");
     expect(ref.reviewerModel).toBe("gpt-6.2-astra");
 
-    // Live route (before scope) prefers task choices without cross-provider repair conflict.
+    // Live route records explicit picks as chosen: "override" while keeping the project's true recommendation.
     const live = routeOfTask(store, "t-1", ref, NOW);
     expect(live?.kind).toBe("route");
     if (live?.kind === "route") {
       expect(legOf(live.route, "plan")).toMatchObject({ provider: "claude", model: "claude-opus-4-6", problem: null });
-      expect(legOf(live.route, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon-xhigh", problem: null });
+      expect(legOf(live.route, "build")).toMatchObject({
+        provider: "antigravity", model: "gemini-4-neon-xhigh", chosen: "override",
+        recommended: { provider: "claude", model: "claude-sonnet-4-6", tier: "routine" },
+        problem: null,
+      });
+      // Repair row is unset -> inherits builder normally.
       expect(legOf(live.route, "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon-xhigh", problem: null });
-      expect(legOf(live.route, "review")).toMatchObject({ provider: "codex", model: "gpt-6.2-astra", problem: null });
+      expect(legOf(live.route, "review")).toMatchObject({
+        provider: "codex", model: "gpt-6.2-astra", chosen: "override",
+        recommended: { provider: "claude", model: "claude-opus-4-6", tier: "routine" },
+        problem: null,
+      });
     }
 
     // `task show` surfaces chosen agents even before a scope exists.
@@ -104,7 +124,7 @@ describe("per-task --builder and --reviewer", () => {
     expect(shownText.out).toContain("codex");
     expect(shownText.out).toContain("gpt-6.2-astra");
 
-    // Filing a scope seals the task's chosen builder/repair/review and keeps project fencePolicy: 2.
+    // Filing a scope seals the task's chosen builder/review, keeps fencePolicy: 2, and surfaces them under "Your pick".
     store.setProjectWrites(repo, "workspace", "alex", NOW);
     const scoped = await cli([
       "task", "scope", "t-1", "--goal", "Retry transient checkout errors",
@@ -120,20 +140,111 @@ describe("per-task --builder and --reviewer", () => {
       fencePolicy: 2,
       writes: "workspace",
     });
-    const repairModel = scope.profile!.repairModel === "inherit" ? scope.profile!.model : scope.profile!.repairModel;
-    expect(repairModel).toBe("gemini-4-neon-xhigh");
-    const proposedRoute = routeOfTask(store, "t-1", store.lookupRef("t-1"), NOW);
-    expect(proposedRoute?.kind).toBe("route");
-    if (proposedRoute?.kind === "route") {
-      expect(legOf(proposedRoute.route, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon-xhigh", problem: null });
-      expect(legOf(proposedRoute.route, "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon-xhigh", problem: null });
-      expect(legOf(proposedRoute.route, "review")).toMatchObject({ provider: "codex", model: "gpt-6.2-astra", problem: null });
-    }
+    const summary = approvalSummaryFor(store, "t-1", NOW)!;
+    const yourPick = summary.differs.find(row => row.label === "Your pick");
+    expect(yourPick).toBeDefined();
+    expect(yourPick?.words).toContain("builder");
+    expect(yourPick?.words).toContain("reviewer");
 
     // Changing global build phase_config does not mark a task with explicit --builder for build re-routing.
     store.setPhaseConfig("installation", "build", "codex", "gpt-5.4", "alex", NOW);
     const eligible = eligibleModelChangeTasks(store, "installation", NOW, { changedSlots: [{ phase: "build", tier: "routine" }] });
     expect(eligible.find(one => one.taskId === "t-1")).toBeUndefined();
+  });
+
+  test("repair follows the project's normal repair choice rather than forcing routine tier or hiding cross-provider mismatch", async () => {
+    store.setPhaseConfig("installation", "repair", "claude", "claude-sonnet-4-6", "alex", NOW);
+    store.setPhaseTierConfig("installation", "repair", "strong", "claude", "claude-opus-4-6", "alex", NOW);
+
+    // Same-provider strong --builder with strict quality demands strong repair tier (not forced routine).
+    const sameProvider = await cli([
+      "task", "add", "Strict claude task", "--id", "t-strong-rep", "--repo", repo,
+      "--builder", "claude:claude-opus-4-6", "--json",
+    ]);
+    expect(sameProvider.code, sameProvider.out).toBe(0);
+    store.saveScope(
+      {
+        taskId: "t-strong-rep", goal: "Strict fix", outOfScope: null, touches: [], budgetMicrousd: null,
+        acceptance: [{ id: "c1", statement: "Looks right", how: null, evidence: ["manual-review"] }],
+        proposedAt: NOW.toISOString(), digest: "d", approvedAt: null, approvedBy: null, approvedDigest: null,
+      },
+      {},
+      { qualityMode: "strict" },
+    );
+    const strongRoute = routeOfTask(store, "t-strong-rep", store.lookupRef("t-strong-rep"), NOW);
+    expect(strongRoute?.kind).toBe("route");
+    if (strongRoute?.kind === "route") {
+      expect(legOf(strongRoute.route, "repair")).toMatchObject({
+        provider: "claude", model: "claude-opus-4-6", tier: "strong", problem: null,
+      });
+    }
+
+    // Cross-provider --builder against an explicit claude repair row flags the normal cross-provider mismatch.
+    const crossProvider = await cli([
+      "task", "add", "Cross provider build", "--id", "t-cross-rep", "--repo", repo,
+      "--builder", "antigravity:gemini-4-neon-xhigh", "--json",
+    ]);
+    expect(crossProvider.code, crossProvider.out).toBe(0);
+    const crossRoute = routeOfTask(store, "t-cross-rep", store.lookupRef("t-cross-rep"), NOW);
+    expect(crossRoute?.kind).toBe("route");
+    if (crossRoute?.kind === "route") {
+      expect(legOf(crossRoute.route, "repair").problem).toMatch(/cross-provider repair does not exist/);
+    }
+  });
+
+  test("rejects unconfigured agents and enforces paid fallback grant + personal approval + live custody", async () => {
+    // Unconfigured builder and reviewer are refused at filing with a plain message.
+    const uncfgBuild = await cli(["task", "add", "uncfg-b", "--repo", repo, "--builder", "codex:gpt-5.4", "--json"]);
+    expect(uncfgBuild.code).not.toBe(0);
+    expect(uncfgBuild.out).toMatch(/not in this project's configured build agents/);
+    const uncfgReview = await cli(["task", "add", "uncfg-r", "--repo", repo, "--reviewer", "claude:claude-sonnet-4-6", "--json"]);
+    expect(uncfgReview.code).not.toBe(0);
+    expect(uncfgReview.out).toMatch(/not in this project's configured review agents/);
+
+    // Paid fallback entry (OpenRouter) is refused at filing until paid fallback is allowed.
+    expect(setFallbackChain(store, repo, [{ provider: "openrouter", model: "qwen/qwen3-coder:free", authMode: "api-key" }], "alex", NOW).ok).toBe(true);
+    const deniedPaid = await cli(["task", "add", "paid-denied", "--id", "t-paid-no", "--repo", repo, "--builder", "openrouter:qwen/qwen3-coder:free", "--json"]);
+    expect(deniedPaid.code).not.toBe(0);
+    expect(deniedPaid.out).toMatch(/--allow-paid/);
+
+    // Once paid fallback is allowed, filing succeeds (also verifying `:free` model id parsing on first colon).
+    expect(setPaidGrant(store, repo, true, "alex", NOW).ok).toBe(true);
+    const allowedPaid = await cli(["task", "add", "paid-allowed", "--id", "t-or", "--repo", repo, "--builder", "openrouter:qwen/qwen3-coder:free", "--goal", "Use openrouter", "--json"]);
+    expect(allowedPaid.code, allowedPaid.out).toBe(0);
+    expect(store.lookupRef("t-or")).toMatchObject({ builderProvider: "openrouter", builderModel: "qwen/qwen3-coder:free" });
+
+    // Even when chain is null (sole fallback entry deduplicated out of chainForFiling), paid fallback requires personal approval.
+    const scope = store.getScope("t-or")!;
+    expect(scope.proposedChainJson ?? null).toBeNull();
+    expect(chainSealProblem(store, scope, { kind: "mode" })).toMatch(/person's own yes/);
+    expect(chainSealProblem(store, scope, undefined)).toBeNull();
+
+    // Approve with a person's password, start a run, then revoke paid grant -> chainCustodyProblem refuses spawn!
+    expect(approve(store, "t-or", "alex", NOW, scope.digest, approverToken).ok).toBe(true);
+    const ref = store.lookupRef("t-or")!;
+    const auth = store.routeAuthorityFor(ref.id, "builder");
+    if (!auth?.ok) throw new Error("expected route authority");
+    register(store, { name: "builder-1", host: "test", now: NOW });
+    const runId = store.startRun({ taskRef: ref.id, leaseId: "l-or", runner: "builder-1", branch: "toolroll/t-or", worktree: repo, route: auth.stamp, now: NOW });
+    expect(chainCustodyProblem(store, runId)).toBeNull();
+
+    expect(setPaidGrant(store, repo, false, "alex", NOW).ok).toBe(true);
+    expect(chainCustodyProblem(store, runId)).toMatch(/paid fallback/);
+
+    // Filing a new scope after revoking paid grant files unresolved.
+    propose(store, { taskId: "t-or", goal: "Refile after revoke", now: NOW });
+    expect(store.getScope("t-or")?.profileState).toBe("unresolved");
+    expect(store.getScope("t-or")?.unresolvedReason).toMatch(/paid fallback/);
+
+    // Plan-only fallback entry cannot spend when live auth mode is api-key.
+    expect(setFallbackChain(store, repo, [{ provider: "codex", model: "gpt-5.4", authMode: "subscription" }], "alex", NOW).ok).toBe(true);
+    setAuthMode("codex", "api-key");
+    const planMismatch = await cli(["task", "add", "plan-mismatch", "--repo", repo, "--builder", "codex:gpt-5.4", "--json"]);
+    expect(planMismatch.code).not.toBe(0);
+    expect(planMismatch.out).toMatch(/plan fallback/);
+    setAuthMode("codex", "subscription");
+    const planOk = await cli(["task", "add", "plan-ok", "--id", "t-plan-fb", "--repo", repo, "--builder", "codex:gpt-5.4", "--json"]);
+    expect(planOk.code, planOk.out).toBe(0);
   });
 
   test("enforces phaseBar, spec validation, organisation policy and permission ceiling at filing time", async () => {
@@ -149,17 +260,12 @@ describe("per-task --builder and --reviewer", () => {
     // Non-built-in backend refuses --builder / --reviewer.
     expect((await cli(["task", "add", "bad6", "--backend", "beads", "--builder", "claude:claude-sonnet-4-6", "--json"])).code).not.toBe(0);
 
-    // OpenRouter model containing a colon (`:free`) parses on the first colon.
-    const freeOr = await cli(["task", "add", "openrouter free", "--id", "t-or", "--repo", repo, "--builder", "openrouter:qwen/qwen3-coder:free", "--json"]);
-    expect(freeOr.code, freeOr.out).toBe(0);
-    expect(store.lookupRef("t-or")).toMatchObject({ builderProvider: "openrouter", builderModel: "qwen/qwen3-coder:free" });
-
-    // Org policy provider allowlist stops disallowed provider.
+    // Org policy provider allowlist stops disallowed provider even when configured.
     store.setOrgPolicy({ providers: ["claude"], models: null, tools: null, ceiling: "escalated" }, "alex", NOW);
-    expect((await cli(["task", "add", "blocked-provider", "--repo", repo, "--builder", "codex:gpt-6.2-astra", "--json"])).code).not.toBe(0);
+    expect((await cli(["task", "add", "blocked-provider", "--repo", repo, "--builder", "antigravity:gemini-4-neon-xhigh", "--json"])).code).not.toBe(0);
     expect((await cli(["task", "add", "blocked-reviewer", "--repo", repo, "--reviewer", "codex:gpt-6.2-astra", "--json"])).code).not.toBe(0);
 
-    // Org policy model allowlist stops disallowed model.
+    // Org policy model allowlist stops disallowed model even when configured.
     store.setOrgPolicy({ providers: null, models: ["claude-sonnet-*"], tools: null, ceiling: "escalated" }, "alex", NOW);
     expect((await cli(["task", "add", "blocked-model", "--repo", repo, "--builder", "claude:claude-opus-4-6", "--json"])).code).not.toBe(0);
     expect((await cli(["task", "add", "allowed-model", "--id", "t-ok", "--repo", repo, "--builder", "claude:claude-sonnet-4-6", "--json"])).code).toBe(0);
@@ -171,8 +277,64 @@ describe("per-task --builder and --reviewer", () => {
     expect((await cli(["task", "add", "blocked-codex-reviewer", "--repo", repo, "--reviewer", "codex:gpt-6.2-astra", "--json"])).code).not.toBe(0);
   });
 
-  test("automatic review uses task --reviewer even when no global review row exists, unless project review is explicitly off", async () => {
+  test("stale sign-in pause clears after an approved reroute away from the task's original --builder provider", async () => {
+    store.setPhaseTierAlternate(repo, "build", "routine", "codex", "gpt-5.4", "alex", NOW);
+    // Keep review on claude so no active leg uses codex after the build is rerouted to claude.
+    store.setPhaseTierConfig(repo, "review", "strong", "claude", "claude-opus-4-6", "alex", NOW);
+    const added = await cli([
+      "task", "add", "Reroute past sign-in pause", "--id", "t-reroute", "--repo", repo,
+      "--builder", "codex:gpt-5.4", "--goal", "Build something", "--json",
+    ]);
+    expect(added.code, added.out).toBe(0);
+    const ref = store.lookupRef("t-reroute")!;
+
+    // Open a sign-in pause on codex and bind the task's auth_wait_pause to it.
+    pauseForAuth(store, { provider: "codex", authMode: "subscription", taskRef: ref.id, runId: 1, now: NOW });
+    signInGate(store, ["codex"], NOW, ref.id);
+    expect(authWaitOf(store, ref.id)?.provider).toBe("codex");
+
+    // Approver overrides build to claude, refiles, and approves -> codex pause must not stick to this task!
+    const edited = store.editTaskRoute(ref.id, {
+      by: "alex",
+      authenticate: () => ({ ok: true }),
+      override: { phase: "build", provider: "claude", model: "claude-sonnet-4-6" },
+    }, NOW);
+    expect(edited.ok).toBe(true);
+    expect(approve(store, "t-reroute", "alex", NOW, store.getScope("t-reroute")!.digest, approverToken).ok).toBe(true);
+    register(store, { name: "builder-1", host: "test", repos: [repo], now: NOW });
+
+    expect(authWaitOf(store, ref.id)).toBeNull();
+    const diag = diagnoseTaskDispatch(store, "t-reroute", NOW);
+    expect(diag?.code).not.toBe("signed-out");
+  });
+
+  test("idempotent task add replay receipt reports stored agent choices, and legacy review ignores build pin", async () => {
+    // Idempotent replay with different flags still reports the stored choices from the original filing.
+    const first = await cli([
+      "task", "add", "Idempotent filing", "--id", "t-idem", "--repo", repo, "--key", "idem-key-1",
+      "--builder", "antigravity:gemini-4-neon-xhigh", "--reviewer", "codex:gpt-6.2-astra", "--json",
+    ]);
+    expect(first.code, first.out).toBe(0);
+    expect(first.json()["builder"]).toEqual({ provider: "antigravity", model: "gemini-4-neon-xhigh" });
+    expect(first.json()["reviewer"]).toEqual({ provider: "codex", model: "gpt-6.2-astra" });
+
+    const replay = await cli([
+      "task", "add", "Idempotent filing", "--id", "t-idem", "--repo", repo, "--key", "idem-key-1",
+      "--builder", "claude:claude-sonnet-4-6", "--json",
+    ]);
+    expect(replay.code, replay.out).toBe(0);
+    expect(replay.json()["builder"]).toEqual({ provider: "antigravity", model: "gemini-4-neon-xhigh" });
+    expect(replay.json()["reviewer"]).toEqual({ provider: "codex", model: "gpt-6.2-astra" });
+
+    // Legacy unsealed review: a build pin on task_ref must not shadow the task's --reviewer choice.
+    const ref = store.lookupRef("t-idem")!;
+    store.pinTaskAgent(ref.id, "claude", "claude-sonnet-4-6");
+    expect(reviewAgentName(store, "t-idem", repo)).toBe("Codex");
+  });
+
+  test("automatic review uses task --reviewer when configured via inherited plan or review tier, unless project review is off", async () => {
     store.clearPhaseConfig("installation", "review");
+    store.setPhaseTierConfig(repo, "review", "strong", "codex", "gpt-6.2-astra", "alex", NOW);
     const added = await cli(["task", "add", "Reviewed task", "--id", "t-rev", "--repo", repo, "--reviewer", "codex:gpt-6.2-astra", "--json"]);
     expect(added.code, added.out).toBe(0);
     const ref = store.lookupRef("t-rev")!;
@@ -266,7 +428,7 @@ describe("per-task --builder and --reviewer", () => {
     if (!sealed.ok) throw new Error("expected sealed route");
     register(store, { name: "builder-1", host: "test", now: NOW });
     const runId = store.startRun({ taskRef: ref.id, leaseId: "l-orig", runner: "builder-1", branch: "toolroll/t-orig", worktree: repo,
-      route: { routeDigest: routeDigestOf(sealed.route), phase: "build", provider: "antigravity", model: "gemini-4-neon-xhigh", chosen: "recommended" }, now: NOW });
+      route: { routeDigest: routeDigestOf(sealed.route), phase: "build", provider: "antigravity", model: "gemini-4-neon-xhigh", chosen: "override" }, now: NOW });
     store.stampRun(runId, { scopeDigest: scope.digest, baseRevision: "b".repeat(40) });
     storeEvidence(store, evidenceRoot, runId, "terminal-diff", "terminal-diff.patch", Buffer.from("diff --git a/a.ts b/a.ts\n+1\n"), "git diff", NOW, { captureStatus: "ok" });
     store.recordOutcomeFacts(runId, { headRevision: "e".repeat(40) });

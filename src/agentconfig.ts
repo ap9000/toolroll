@@ -32,6 +32,7 @@ import { exactModelId, legEffort, legOf, phaseBar, PHASES, recommendRoute, route
 import { readAuthModeStrict } from "./keys.js";
 import { sessionCeilingRefusal, underCeiling } from "./policy.js";
 import { providerName } from "./provider-auth.js";
+import { fallbackBuilderEligibility } from "./fallback.js";
 import type { AcceptanceCriterion } from "./scope.js";
 
 export const INSTALLATION_SCOPE = "installation";
@@ -93,8 +94,8 @@ export function resolvePhaseAgent(
     return valid.ok ? { ok: true, spec, source: "flag" } : { ok: false, problem: valid.problem };
   }
 
-  const taskProvider = phase === "review" ? (ref?.reviewerProvider ?? null) : phase === "build" || phase === "repair" ? (ref?.builderProvider ?? null) : null;
-  const taskModel = phase === "review" ? (ref?.reviewerModel ?? null) : phase === "build" || phase === "repair" ? (ref?.builderModel ?? null) : null;
+  const taskProvider = phase === "review" ? (ref?.reviewerProvider ?? null) : phase === "build" ? (ref?.builderProvider ?? null) : null;
+  const taskModel = phase === "review" ? (ref?.reviewerModel ?? null) : phase === "build" ? (ref?.builderModel ?? null) : null;
   if (taskProvider !== null) {
     if (!isProviderId(taskProvider)) {
       return { ok: false, problem: `the task's ${phase} choice names unknown provider \`${taskProvider}\`` };
@@ -183,9 +184,6 @@ export function resolveScopeProfile(
   if (flags.repairModel !== undefined && flags.repairModel !== "") {
     repairModel = flags.repairModel;
     repairFrom = "flag";
-  } else if (build.source === "task") {
-    repairModel = "inherit";
-    repairFrom = "task";
   } else {
     const repairRow = (repo === null ? null : store.phaseConfig(repo, "repair")) ?? store.phaseConfig(INSTALLATION_SCOPE, "repair");
     if (repairRow !== null) {
@@ -332,7 +330,6 @@ export function resolveRouteCandidates(
   store: Store,
   repo: string | null,
   pins: { plan?: ExactSpec | null; build?: ExactSpec | null } = {},
-  taskChoices: { build?: ExactSpec | null; review?: ExactSpec | null } = {},
 ): CandidatesResolution {
   // The LIGHT tier (v2): the operator's named fast builder, project over
   // installation, never inherited and never inferred. Only the build phase
@@ -401,8 +398,6 @@ export function resolveRouteCandidates(
       // configured, so a firing never depends on today's config.
       const pin = phase === "plan" ? pins.plan ?? null : phase === "build" ? pins.build ?? null : null;
       if (pin !== null) return { ok: true, routine: { provider: pin.provider, model: pin.model, source: "the pinned agent" } };
-      const taskChoice = phase === "build" ? taskChoices.build ?? null : phase === "review" ? taskChoices.review ?? null : null;
-      if (taskChoice !== null) return { ok: true, routine: { provider: taskChoice.provider, model: taskChoice.model, source: "the task choice" } };
       return {
         ok: false,
         problem: `approvals bind exact routing — the ${PHASE_NOUN[phase]} (${routine.spec.provider}) has no exact model: set one once with \`config set ${phase} --provider ${routine.spec.provider} --model <model>\``,
@@ -458,8 +453,7 @@ export function resolveRouteCandidates(
     // Same tier first, then stronger, then lighter: the order a missing routine is replaced in.
     const others: (RouteCandidate | null)[] = [...alternatesFor("routine"), strong, ...alternatesFor("strong"), light, ...alternatesFor("light")];
     const ownRoutine = routineRead.ok ? routineRead.routine : barred;
-    const taskReviewFallback = phase === "review" && taskChoices.review != null ? { provider: taskChoices.review.provider, model: taskChoices.review.model, source: "the task choice" } : null;
-    const eligible = may(ownRoutine) || may(taskReviewFallback) || others.some(may);
+    const eligible = may(ownRoutine) || others.some(may);
 
     if (phase === "review" && !eligible) {
       // (b): the planner's candidates, kept only where they may review, by tier.
@@ -484,7 +478,7 @@ export function resolveRouteCandidates(
     // (c)
     if (!eligible) return { ok: false, phase, problem: problems[0] ?? `no ${PHASE_NOUN[phase]} is configured` };
     // (d)
-    const routine = ownRoutine ?? (may(taskReviewFallback) ? taskReviewFallback : others.find(may)!);
+    const routine = ownRoutine ?? others.find(may)!;
 
     // A tier's candidates on other providers (`--also`), one per provider.
     const alternates: Partial<Record<CandidateTier, RouteCandidate[]>> = {};
@@ -545,8 +539,55 @@ function parseTaskAgentSpec(raw: string, flag: "--builder" | "--reviewer"): { ok
   return { ok: true, spec: { provider, model } };
 }
 
-/** Validate a per-task `--builder` or `--reviewer` choice against the same phaseBar, organisation policy,
- * permission ceiling and auth-mode rules that govern phase_config. */
+/** Exact agent specs the project's (or installation's) configuration allows for `phase`
+ * (routine `phase_config`, `phase_tier_config` light/strong, and `--also` alternates; for `review`,
+ * matching `resolveRouteCandidates`'s inheritance from `plan`). */
+export function configuredSpecsForPhase(store: Store, repo: string | null, phase: "build" | "review"): ExactSpec[] {
+  const pushValid = (found: ExactSpec[], provider: string | null | undefined, model: string | null | undefined, filterPhase: "build" | "review") => {
+    if (provider == null || model == null || model === "" || !isProviderId(provider) || !exactModelId(model)) return;
+    if (phaseBar(filterPhase, provider) !== null) return;
+    if (!validateSpec({ provider, model }).ok) return;
+    const spec: ExactSpec = { provider, model };
+    if (!found.some(one => sameSpec(one, spec))) found.push(spec);
+  };
+  const collect = (target: "plan" | "build" | "review", filterPhase: "build" | "review"): ExactSpec[] => {
+    const found: ExactSpec[] = [];
+    const directProject = repo === null ? null : store.phaseConfig(repo, target);
+    const directInstallation = store.phaseConfig(INSTALLATION_SCOPE, target);
+    const routineRow = directProject ?? directInstallation;
+    if (routineRow !== null) pushValid(found, routineRow.provider, routineRow.model, filterPhase);
+    const tiers: CandidateTier[] = target === "build" ? ["light", "routine", "strong"] : ["routine", "strong"];
+    for (const tier of tiers) {
+      if (tier !== "routine") {
+        const tierRow = (repo === null ? null : store.phaseTierConfig(repo, target, tier)) ?? store.phaseTierConfig(INSTALLATION_SCOPE, target, tier);
+        if (tierRow !== null) pushValid(found, tierRow.provider, tierRow.model, filterPhase);
+      }
+      const projAlts = repo === null ? [] : store.phaseTierAlternates(repo, target, tier);
+      const alts = projAlts.length > 0 ? projAlts : store.phaseTierAlternates(INSTALLATION_SCOPE, target, tier);
+      for (const alt of alts) pushValid(found, alt.provider, alt.model, filterPhase);
+    }
+    return found;
+  };
+  const direct = collect(phase, phase);
+  if (phase === "review") {
+    const directRoutine = (repo === null ? null : store.phaseConfig(repo, "review")) ?? store.phaseConfig(INSTALLATION_SCOPE, "review");
+    if (directRoutine === null) {
+      const inheritedRoutine = (repo === null ? null : store.phaseConfig(repo, "plan")) ?? store.phaseConfig(INSTALLATION_SCOPE, "plan");
+      if (inheritedRoutine !== null) pushValid(direct, inheritedRoutine.provider, inheritedRoutine.model, "review");
+    }
+    const directStrong = (repo === null ? null : store.phaseTierConfig(repo, "review", "strong")) ?? store.phaseTierConfig(INSTALLATION_SCOPE, "review", "strong");
+    if (directStrong === null) {
+      const inheritedStrong = (repo === null ? null : store.phaseTierConfig(repo, "plan", "strong")) ?? store.phaseTierConfig(INSTALLATION_SCOPE, "plan", "strong");
+      if (inheritedStrong !== null) pushValid(direct, inheritedStrong.provider, inheritedStrong.model, "review");
+    }
+    if (direct.length === 0) return collect("plan", "review");
+  }
+  return direct;
+}
+
+/** Validate a per-task `--builder` or `--reviewer` choice against the project's allowed candidates
+ * (`phase_config`, tiers, alternates, and for builders `fallback_setting` under the same paid grant rules),
+ * plus phaseBar, organisation policy, permission ceiling and auth-mode rules. */
 export function validateTaskAgentChoice(
   store: Store,
   repo: string | null,
@@ -557,7 +598,7 @@ export function validateTaskAgentChoice(
   const parsed = parseTaskAgentSpec(raw, flag);
   if (!parsed.ok) return { ok: false, reason: "usage", problem: parsed.problem };
   const { spec } = parsed;
-  const phase: Phase = role === "builder" ? "build" : "review";
+  const phase: "build" | "review" = role === "builder" ? "build" : "review";
   const ineligible = reviewEligible(phase, spec);
   if (ineligible !== null) return { ok: false, reason: "refused", problem: ineligible };
   const policyRefused = store.agentPolicyRefusal(spec.provider, spec.model);
@@ -574,6 +615,20 @@ export function validateTaskAgentChoice(
   }
   const authMode = readAuthModeStrict(spec.provider);
   if (!authMode.ok) return { ok: false, reason: "refused", problem: authMode.problem };
+  const configured = configuredSpecsForPhase(store, repo, phase);
+  if (!configured.some(one => sameSpec(one, spec))) {
+    if (role === "builder") {
+      const fb = fallbackBuilderEligibility(store, repo, spec, authMode.mode);
+      if (fb.ok) return { ok: true, spec };
+      if (fb.reason !== "not-in-fallback") return { ok: false, reason: "refused", problem: fb.problem };
+    }
+    const where = repo === null ? "this installation's" : "this project's";
+    return {
+      ok: false,
+      reason: "refused",
+      problem: `${flag}: \`${spec.provider}:${spec.model}\` is not in ${where} configured ${phase} agents${role === "builder" ? " or fallback agents" : ""} — choose an allowed agent or configure it with \`toolroll config set ${phase}\``,
+    };
+  }
   return { ok: true, spec };
 }
 
@@ -663,7 +718,7 @@ export function routeOfTask(store: Store, taskId: string, ref: TaskRef | null, n
   if (!buildPin.ok) return { kind: "unreadable", problem: buildPin.problem };
   const taskChoices = taskAgentChoicesOf(ref);
   if (!taskChoices.ok) return { kind: "unreadable", problem: taskChoices.problem };
-  const candidates = resolveRouteCandidates(store, repo, { plan: planPin.pin, build: buildPin.pin }, taskChoices.choices);
+  const candidates = resolveRouteCandidates(store, repo, { plan: planPin.pin, build: buildPin.pin });
   if (!candidates.ok) return { kind: "unreadable", problem: candidates.problem };
   const route = recommendRoute({
     qualityMode: ref?.qualityMode ?? store.qualityDefault().mode,
@@ -810,8 +865,9 @@ export function reviewAgentName(store: Store, taskId: string, repo: string | nul
       const leg = legOf(sealed.route, "review");
       if (leg.problem === null) return providerName(leg.provider);
     }
-    const ref = store.lookupRef(taskId) ?? undefined;
-    const resolved = resolvePhaseAgent(store, "review", repo, {}, ref);
+    const ref = store.lookupRef(taskId);
+    const reviewRef = ref === null ? undefined : { agentProvider: null, agentModel: null, reviewerProvider: ref.reviewerProvider ?? null, reviewerModel: ref.reviewerModel ?? null };
+    const resolved = resolvePhaseAgent(store, "review", repo, {}, reviewRef);
     return resolved.ok ? providerName(resolved.spec.provider) : null;
   } catch {
     return null;

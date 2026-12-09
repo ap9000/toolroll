@@ -57,7 +57,7 @@ export type UpdateStatus = {
 /** How long a finished update (failed, cancelled, rolled back, done and not dismissed) is still said before the
  * status returns to available or idle. Needs attention is said until it is resolved. */
 const FINISHED_SHOWN_MS = 24 * 60 * 60 * 1000;
-const CANCELLABLE = new Set(["scheduled", "verifying", "waiting-for-idle", "needs-attention"]);
+const CANCELLABLE = new Set(["scheduled", "verifying", "waiting-for-idle"]);
 const RESTARTING = new Set(["backing-up", "rehearsing", "switching", "restarting", "health", "rolling-back"]);
 const RELEASES_PAGE = "https://github.com/ap9000/toolroll/releases/tag/";
 
@@ -95,8 +95,7 @@ function stateOf(j: RuntimeUpdateJournal, now: Date): UpdateState | null {
     case "complete": return stale || j.seen === true ? null : "done";
     case "refused": return stale ? null : "failed";
     case "restored": return stale ? null : "rolled-back";
-    case "cancelled":
-    case "superseded": return stale ? null : "cancelled";
+    case "cancelled": return stale ? null : "cancelled";
     default: return RESTARTING.has(j.phase) ? "restarting" : null;
   }
 }

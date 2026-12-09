@@ -46,38 +46,31 @@ const archive = (id: string, when: Date) => {
   if (!done.ok) throw new Error(done.message);
 };
 
-test("superseded earlier versions of a revised task drop their own clean folders at once; the current version stays until complete", () => {
+test("every earlier version of a revised task goes once the current version is complete, and its shared branch with them", () => {
   task("shop", "ready", at(0));
   task("shop-r2", "failed", at(1), "shop");
   const latest = task("shop-r3", "ready", at(2), "shop-r2");
-  // Earlier superseded versions drop their own clean folders right away; only the current version waits for review.
-  expect([keepOf("shop"), keepOf("shop-r2"), keepOf("shop-r3")]).toEqual([null, null, "waiting for review"]);
+  // Before: the failed middle version reads unfinished, and holds the root (and their shared branch) with it.
+  expect([keepOf("shop"), keepOf("shop-r2"), keepOf("shop-r3")]).toEqual(["task not finished", "task not finished", "waiting for review"]);
 
   complete("shop", latest, at(3));
   expect([keepOf("shop"), keepOf("shop-r2"), keepOf("shop-r3")]).toEqual([null, null, null]);
   expect(branchKeep("toolroll/shop")).toBeNull();
+  expect(taskStatuses(store, at(60), null).byRef.get(store.refFor("built-in", "shop-r2").id)?.finishedAt).toBe(at(3).toISOString());
 });
 
-test("a revision under way drops its superseded parent's own ref, while a branch shared by the revision stays protected", () => {
+test("a revision still under way or waiting for review keeps every version before it", () => {
   const first = task("cart", "ready", at(0));
   complete("cart", first, at(1));
-  // `task(...)` puts cart-r2's run on `toolroll/cart`, so the shared branch stays protected while cart-r2 is unfinished.
   task("cart-r2", "queued", at(2), "cart");
-  expect([keepOf("cart"), keepOf("cart-r2")]).toEqual([null, "task not finished"]);
+  expect([keepOf("cart"), keepOf("cart-r2")]).toEqual(["task not finished", "task not finished"]);
   expect(branchKeep("toolroll/cart")).toBe("task not finished");
-  expect(branchKeep("toolroll/cart-r2")).toBe("task not finished");
 
-  // Once cart-r2 runs on its own branch, a superseded parent on its own branch drops immediately.
-  task("solo", "ready", at(0));
-  store.createTask({ id: "solo-r2", title: "solo-r2" }, at(2));
-  const soloChildRef = store.refFor("built-in", "solo-r2").id;
-  store.placeTask(soloChildRef, repo);
-  store.handle.prepare("UPDATE task_ref SET revision_of = 'solo' WHERE id = ?").run(soloChildRef);
-  expect([keepOf("solo"), keepOf("solo-r2")]).toEqual([null, "task not finished"]);
-  expect(branchKeep("toolroll/solo")).toBeNull();
+  store.setTaskState("cart-r2", "done", at(3));
+  expect([keepOf("cart"), keepOf("cart-r2")]).toEqual(["waiting for review", "waiting for review"]);
 });
 
-test("a put-away task's checkout goes whatever state it was left in, even if a later revision exists on its own branch", () => {
+test("a put-away task's checkout goes whatever state it was left in, unless a revision after it is under way", () => {
   task("ready-shelved", "ready", at(0));
   task("failed-shelved", "failed", at(0));
   task("queued-shelved", "queued", at(0));
@@ -86,12 +79,11 @@ test("a put-away task's checkout goes whatever state it was left in, even if a l
   expect([keepOf("ready-shelved"), keepOf("failed-shelved"), keepOf("queued-shelved"), keepOf("still-ready")]).toEqual([null, null, null, "waiting for review"]);
   expect(taskStatuses(store, at(60), null).byRef.get(store.refFor("built-in", "failed-shelved").id)?.finishedAt).toBe(at(5).toISOString());
 
-  // Restored and revised: the superseded version's own folder goes; the new revision keeps its own branch.
+  // Restored and revised: the new version is under way, so what it builds on stays.
   store.handle.prepare("DELETE FROM task_archive WHERE task_ref = ?").run(store.refFor("built-in", "failed-shelved").id);
   archive("failed-shelved", at(6));
   task("failed-shelved-r2", "queued", at(7), "failed-shelved");
-  expect(keepOf("failed-shelved")).toBeNull();
-  expect(keepOf("failed-shelved-r2")).toBe("task not finished");
+  expect(keepOf("failed-shelved")).toBe("task not finished");
 });
 
 /** The run's pull request, opened at `headSha` (its run's head unless given). */

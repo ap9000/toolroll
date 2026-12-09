@@ -216,7 +216,8 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
     if (downgrade) write("If that release can't carry agents over, running agents will stop at a safe point with work kept and resume after restart.");
     let stuck = null;
     try { stuck = readRuntimeUpdate(stateDir); } catch { stuck = null; }
-    if (stuck !== null && stuck.phase === "needs-attention" && isNewer(version, stuck.to.version) && (stuck.kind !== "rollback" || isNewer(version, stuck.from.version))) {
+    const runningVersion = drift?.service.version ?? current.version;
+    if (stuck !== null && stuck.phase === "needs-attention" && isNewer(version, runningVersion) && isNewer(version, stuck.to.version) && (stuck.kind !== "rollback" || isNewer(version, stuck.from.version))) {
       write(`Clears the stuck ${stuck.to.version} update record (keeping its backup) once the running service checks out.`);
     }
     write(`Verifies the package came from ap9000/toolroll's publish workflow, backs up and rehearses the database, and keeps ${current.version} for toolroll update --rollback.`);

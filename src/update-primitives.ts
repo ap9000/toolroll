@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import { MIN_COMPAT_SCHEMA_VERSION, readSchemaVersion, SCHEMA_VERSION, settleProcesslessClaims, Store } from "./store.js";
 import { isSqliteBusy, removeUpdateGate, retrySqliteBusy, retrySqliteBusyAsync } from "./update-gate.js";
-import { readRuntimeUpdateJournal, RUNTIME_TERMINAL_PHASES, type RuntimeUpdateJournalRecord } from "./contracts/update-journal.js";
+import { readRuntimeUpdateJournal, type RuntimeUpdateJournalRecord } from "./contracts/update-journal.js";
 import { join } from "node:path";
 export { isSqliteBusy, retrySqliteBusy, retrySqliteBusyAsync };
 
@@ -188,7 +188,7 @@ export async function verifiedDatabaseBackup(databaseFile: string, backupPath: s
   } finally { db.close(); }
 }
 
-const TERMINAL_PHASES = new Set<string>(RUNTIME_TERMINAL_PHASES);
+const TERMINAL_PHASES = new Set(["complete", "restored", "refused", "cancelled"]);
 
 /** Read the active (non-terminal) update journal in `stateDir`, or null if none exists, is invalid, or is terminal. */
 export function readActiveUpdateJournal(stateDir: string): RuntimeUpdateJournalRecord | null {

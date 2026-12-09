@@ -322,7 +322,7 @@ export function eligibleModelChangeTasks(
     const planPin = exactPinOf(ref.planProvider ?? null, ref.planModel ?? null, "plan");
     const taskChoices = taskAgentChoicesOf(ref);
     if (!buildPin.ok || !planPin.ok || !taskChoices.ok) continue;
-    const candidates = resolveRouteCandidates(store, repo, { plan: planPin.pin, build: buildPin.pin }, taskChoices.choices);
+    const candidates = resolveRouteCandidates(store, repo, { plan: planPin.pin, build: buildPin.pin });
     if (!candidates.ok) continue;
     const rules = repo === null ? [] : liveEarnedRules(store, repo);
     const protectedWork = repo !== null && isProtectedWork(store.approvalRules(repo), taskScope.touches);

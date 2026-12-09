@@ -112,12 +112,11 @@ async function existingInstall() {
   const unsaved = await build("unsaved", "u.txt", t(11));
   complete("unsaved", unsaved.runId, t(12));
   writeFileSync(join(unsaved.path, "half-done.md"), "a person's unsaved work\n");
-  const recent = (n: number) => new Date(NOW.getTime() - 2 * DAY + n * 1000);
-  const reviewing = await build("reviewing", "r.txt", recent(13));
-  // Its result merged, then it was built again recently: the new result waits for review (< 7 days).
+  const reviewing = await build("reviewing", "r.txt", t(13));
+  // Its result merged, then it was built again: the new result waits for review.
   const first = await build("rebuilt", "one.txt", t(14));
   merged("rebuilt", first.runId, first.head, t(15));
-  const rebuilt = await build("rebuilt", "two.txt", recent(16));
+  const rebuilt = await build("rebuilt", "two.txt", t(16));
   expect(rebuilt.path).toBe(first.path);
   // In use right now: a run is open in it.
   const inUse = await build("in-use", "i.txt", at(-1000), true);

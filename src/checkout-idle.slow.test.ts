@@ -100,36 +100,31 @@ describe("what goes and what stays", () => {
     const review = await task("review", "ready");
     const unfinished = await task("unfinished", "queued");
 
-    // Recent (< 7d): both stay.
-    expect((await sweep(6)).removed).toEqual([]);
-    expect(await stayWhy(6, review.path)).toBe("waiting for review");
+    expect((await sweep(13)).removed).toEqual([]);
+    expect(await stayWhy(13, review.path)).toBe("waiting for review");
 
-    // Past 7d: the result waiting for review drops its clean folder (branch kept); the unfinished task waits for the 14d idle limit.
-    expect(await stayWhy(13, unfinished.path)).toBe("task not finished");
-    const day8 = await sweep(8);
-    expect(day8.removed.map(one => one.path)).toEqual([review.path]);
+    const plan = await checkoutPlan(store, pool, at(15), { manual: true });
+    expect(plan).toMatchObject({ idle: "14d", idleCount: 2 });
+    expect(plan.go).toEqual([]);
+    expect(plan.stay.map(one => one.why)).toEqual(["idle", "idle"]);
+
+    const done = await sweep(15);
+    expect(done.removed.map(one => one.path).sort()).toEqual([review.path, unfinished.path].sort());
     expect(existsSync(review.path)).toBe(false);
     expect(store.getWorktree(review.path)).toBeNull();
     expect((await git(["rev-parse", "toolroll/review"])).stdout.trim()).toBe(review.head);
-
-    const plan = await checkoutPlan(store, pool, at(15), { manual: true });
-    expect(plan).toMatchObject({ idle: "14d", idleCount: 1 });
-    expect(plan.go).toEqual([]);
-    expect(plan.stay.map(one => one.why)).toEqual(["idle"]);
-
-    const done = await sweep(15);
-    expect(done.removed.map(one => one.path)).toEqual([unfinished.path]);
-    expect(existsSync(unfinished.path)).toBe(false);
     const ledger = store.actionLedger({ repos: null }).filter(one => one.action === "checkout removed");
     expect(ledger.map(one => one.taskId).sort()).toEqual(["review", "unfinished"]);
+    // The store stamps its records on the real clock, a moment after T0: near midnight (UTC) the two can be different days.
     const days = new Set([T0.toISOString().slice(0, 10), new Date().toISOString().slice(0, 10)]);
-    expect([...days].some(day => ledger.find(one => one.taskId === "unfinished")!.detail!.includes(`idle since ${day}`))).toBe(true);
+    expect([...days].some(day => ledger[0]!.detail!.includes(`idle since ${day}`)), String(ledger[0]!.detail)).toBe(true);
   });
 
   test("anyone acting on the task, or on any version of it, starts the clock again; Toolroll's own bookkeeping doesn't", async () => {
-    const noted = await task("noted", "queued");
-    const child = await task("child", "queued");
-    const watched = await task("watched", "queued");
+    const noted = await task("noted", "ready");
+    const parent = await task("parent", "ready");
+    const child = await task("child", "ready", { revisionOf: "parent" });
+    const watched = await task("watched", "ready");
 
     store.addRunNote(noted.run, "alex", "Look at this later", at(10));
     store.recordAction({ at: at(10).toISOString(), actor: "alex", repo, taskId: "child", runId: null, action: "lead steer", outcome: "ok", source: "work" });
@@ -137,8 +132,8 @@ describe("what goes and what stays", () => {
 
     const first = await sweep(15);
     expect(first.removed.map(one => one.path)).toEqual([watched.path]);
-    for (const one of [noted, child]) expect(existsSync(one.path)).toBe(true);
-    expect((await sweep(25)).removed.map(one => one.path).sort()).toEqual([noted.path, child.path].sort());
+    for (const one of [noted, parent, child]) expect(existsSync(one.path)).toBe(true);
+    expect((await sweep(25)).removed.map(one => one.path).sort()).toEqual([noted.path, parent.path, child.path].sort());
   });
 
   test("uncommitted work never goes: the folder stays and is listed for a person", async () => {
@@ -234,23 +229,23 @@ describe("what goes and what stays", () => {
   });
 
   test("the service's own pass never takes an idle folder: only the sweep's child does", async () => {
-    const one = await task("one", "queued");
+    const one = await task("one", "ready");
     expect((await cleanCheckouts(store, pool, () => at(40), { manual: false, actor: "worker", repo })).removed).toEqual([]);
     expect(existsSync(one.path)).toBe(true);
   });
 
   test("the setting: never, automatic cleanup off and a clean-up by hand all leave it; 7 and 30 move the limit", async () => {
-    const one = await task("one", "queued");
+    const one = await task("one", "ready");
     expect(checkoutIdle(store)).toBe("14d");
 
     setCheckoutIdle(store, "never", "alex", at(1));
-    expect(await stayWhy(40, one.path)).toBe("task not finished");
+    expect(await stayWhy(40, one.path)).toBe("waiting for review");
     expect((await sweep(40)).removed).toEqual([]);
     expect(store.actionLedger({ repos: null }).find(row => row.action === "idle cleanup changed")).toMatchObject({ actor: "alex", source: "policy", detail: "after 14 days idle → never for being idle" });
 
     setCheckoutIdle(store, "14d", "alex", at(1));
     store.setCheckoutCleanup("never", "alex", at(1));
-    expect(await stayWhy(40, one.path)).toBe("task not finished");
+    expect(await stayWhy(40, one.path)).toBe("waiting for review");
     expect((await sweep(40)).removed).toEqual([]);
     store.setCheckoutCleanup("finished", "alex", at(1));
 
@@ -500,7 +495,7 @@ describe("after an idle folder is removed, every act still works", () => {
   });
 
   test("toolroll storage says what idle cleanup would free, lists uncommitted work, and the setting takes an operator", async () => {
-    const { approver } = await approvedAndTicked(broken);
+    const { approver } = await approvedAndTicked(building);
     const folder = folderOf("t-1");
     await run(["storage", "--json"], day(15));
     expect(payload().checkouts).toMatchObject({ idle: "14d", idleCount: 1 });

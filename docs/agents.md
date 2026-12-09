@@ -77,7 +77,7 @@ toolroll task add "Give outbound webhooks a bounded retry policy" \
   --builder antigravity:gemini-4-neon-xhigh --reviewer codex:gpt-6.2-astra --json
 ```
 
-`--builder <provider:model>` and `--reviewer <provider:model>` are optional: when set, routing prefers them for that task's build/repair and automatic review phases under the same organisation policy, permission ceiling, fence and billing rules as project settings.
+`--builder <provider:model>` and `--reviewer <provider:model>` are optional: each must be one of the project's configured agents for that phase (or, for `--builder`, a project fallback agent obeying the same `--allow-paid` grant and personal approval rules). Choices are written once at filing, shown under **Your pick** at approval, and repair continues to follow the project's normal repair configuration.
 
 ```json
 {

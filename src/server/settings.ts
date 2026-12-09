@@ -5446,7 +5446,7 @@ function buildUpdateJournalView(j: RuntimeUpdateJournal, expectedRestartSeconds:
 } {
   const finished = runtimeUpdateTerminal(j.phase);
   const failed = ["restored", "refused", "needs-attention", "rolling-back"].includes(j.phase);
-  const cancellable = ["scheduled", "verifying", "waiting-for-idle", "needs-attention"].includes(j.phase);
+  const cancellable = ["scheduled", "verifying"].includes(j.phase);
   const last = UPDATE_STEPS.indexOf([...j.steps].reverse().find(s => (UPDATE_STEPS as readonly string[]).includes(s.phase))?.phase as UpdateStep);
   const steps = UPDATE_STEPS.map((step: UpdateStep, i) => {
     const state: "done" | "now" | "failed" | "waiting" =

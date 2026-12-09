@@ -31,8 +31,7 @@ const releasedCodingOwnerSchema = z.object({ pid: z.number(), nativePid: z.numbe
 
 export const RUNTIME_UPDATE_STEPS = ["verifying", "backing-up", "rehearsing", "switching", "restarting", "health"] as const;
 /** `waiting-for-idle`: --when-idle, verified and waiting for live work to reach 0; new work is never paused. Not a step. */
-export const RUNTIME_PHASES = ["scheduled", ...RUNTIME_UPDATE_STEPS, "waiting-for-idle", "complete", "rolling-back", "restored", "refused", "cancelled", "superseded", "needs-attention"] as const;
-export const RUNTIME_TERMINAL_PHASES = ["complete", "restored", "refused", "cancelled", "superseded"] as const;
+export const RUNTIME_PHASES = ["scheduled", ...RUNTIME_UPDATE_STEPS, "waiting-for-idle", "complete", "rolling-back", "restored", "refused", "cancelled", "needs-attention"] as const;
 export const RUNTIME_WHEN_MODES = ["now", "when-idle", "at"] as const;
 
 const runtimeRefSchema = z.object({ version: z.string(), dist: z.string() });

@@ -537,16 +537,10 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
     let tier: CandidateTier;
     let reasons: string[];
     let problem: string | null = null;
-    // A build moved to another provider for headroom, or chosen for this task
-    // with --builder, takes its repairs with it: repair rows on another
-    // provider cannot resume its session.
+    // A build moved to another provider for headroom takes its repairs
+    // with it: repair rows on the provider it left cannot resume its session.
     const usedRow = demanded.tier === "strong" && candidates.strong !== null ? candidates.strong : candidates.routine;
-    const taskBuilder = input.taskChoices?.build ?? null;
-    if (taskBuilder !== null && build.provider === taskBuilder.provider && build.model === taskBuilder.model) {
-      model = build.model;
-      tier = "routine";
-      reasons = [`chosen for this task with --builder — repairs resume its session with the build model (${build.model})`];
-    } else if (buildMoved && usedRow !== null && usedRow.provider !== build.provider) {
+    if (buildMoved && usedRow !== null && usedRow.provider !== build.provider) {
       model = build.model;
       tier = "routine";
       reasons = [`the build moved to ${build.provider} for plan headroom — repairs resume its session with the build model (${build.model})`];
@@ -614,7 +608,7 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
     if (override !== null) {
       legs.push({ phase: "review", provider: override.provider, model: override.model, tier: rec.tier, chosen: "override", recommended, reasons: [`overridden by ${override.by} to ${specWords(override)} (recommended ${specWords(rec.spec)})`], problem: reviewProblem(override) });
     } else if (taskReview !== null) {
-      legs.push({ phase: "review", provider: taskReview.provider, model: taskReview.model, tier: "routine", chosen: "recommended", recommended: { provider: taskReview.provider, model: taskReview.model, tier: "routine" }, reasons: ["chosen for this task with --reviewer"], problem: reviewProblem(taskReview) });
+      legs.push({ phase: "review", provider: taskReview.provider, model: taskReview.model, tier: rec.tier, chosen: "override", recommended, reasons: [`chosen for this task with --reviewer (recommended ${specWords(rec.spec)})`], problem: reviewProblem(taskReview) });
     } else {
       legs.push({ phase: "review", provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier, chosen: "recommended", recommended, reasons: rec.reasons, problem: reviewProblem(rec.spec) });
     }
@@ -702,11 +696,13 @@ export function selectBuildLeg(input: RouteInput, configured: { spec: RouteCandi
   }
   const taskBuild = input.taskChoices?.build ?? null;
   if (taskBuild !== null) {
+    const rec = withHeadroom(input, "build", configured);
+    const recommended = { provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier };
     return {
       leg: {
-        phase: "build", provider: taskBuild.provider, model: taskBuild.model, tier: "routine", chosen: "recommended",
-        recommended: { provider: taskBuild.provider, model: taskBuild.model, tier: "routine" },
-        reasons: ["chosen for this task with --builder"],
+        phase: "build", provider: taskBuild.provider, model: taskBuild.model, tier: rec.tier, chosen: "override",
+        recommended,
+        reasons: [`chosen for this task with --builder (recommended ${specWords(rec.spec)})`],
         problem: null,
       },
       moved: false,

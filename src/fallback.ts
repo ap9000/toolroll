@@ -12,17 +12,17 @@
  * that as "no chain" (`hasTables`), never an error.
  */
 import { createHash } from "node:crypto";
-import { resolveScopeProfile } from "./agentconfig.js";
+import { configuredSpecsForPhase, resolveScopeProfile } from "./agentconfig.js";
 import { buildsOnly } from "./acp-agents.js";
 import { permissionPlainWords } from "./chat-terms.js";
 import { limitRecognised } from "./exhaustion.js";
-import { SUBSCRIPTION_CAPABLE } from "./keys.js";
-import { routeDigestOf } from "./phase-routing.js";
+import { readAuthModeStrict, SUBSCRIPTION_CAPABLE, type AuthMode } from "./keys.js";
+import { legOf, routeDigestOf, routeFromJson, sameSpec, type ExactSpec } from "./phase-routing.js";
 import { isProviderId, validateSpec } from "./provider.js";
 import { providerName } from "./provider-auth.js";
 import { PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { canonicalChainJson, chainDigestOf, LIVE_CHAIN_VERSION, liveChainFromJson, machineActing, profileDigestOf, type ChainEntry, type ExecutionProfile, type Scope, type UnattendedPermissionMode } from "./scope.js";
-import type { Store } from "./store.js";
+import type { Store, TaskRef } from "./store.js";
 import { moveTask } from "./task-moves.js";
 
 const MAX_FALLBACK_ENTRIES = 3;
@@ -157,6 +157,60 @@ function paidGrantLive(store: Store, repo: string | null): boolean {
   return repo !== null && fallbackSettingOf(store, repo)?.paidGrant != null;
 }
 
+/** Whether `spec` is allowed as a per-task `--builder` via the project's fallback agents, obeying plan/API-key
+ * billing rules and the live `paidGrant`. */
+export function fallbackBuilderEligibility(
+  store: Store,
+  repo: string | null,
+  spec: ExactSpec,
+  liveAuthMode: AuthMode,
+): { ok: true; paid: boolean } | { ok: false; reason: "not-in-fallback" | "auth-mismatch" | "paid-not-allowed"; problem: string } {
+  if (repo === null) return { ok: false, reason: "not-in-fallback", problem: "no project fallback agents apply without --repo" };
+  const setting = fallbackSettingOf(store, repo);
+  if (setting === null) return { ok: false, reason: "not-in-fallback", problem: "this project has no fallback agents" };
+  const matches = setting.entries.filter(entry => entry.provider === spec.provider && entry.model === spec.model);
+  if (matches.length === 0) return { ok: false, reason: "not-in-fallback", problem: "not listed in this project's fallback agents" };
+  const planMatch = matches.find(entry => entry.authMode === "subscription" && planCapable(entry.provider) && liveAuthMode === "subscription");
+  if (planMatch !== undefined) return { ok: true, paid: false };
+  const paidMatch = matches.find(entry => entry.authMode === "api-key");
+  if (paidMatch !== undefined) {
+    if (setting.paidGrant === null) {
+      return {
+        ok: false,
+        reason: "paid-not-allowed",
+        problem: `${entryWords(paidMatch)} is a paid fallback agent and this project doesn't allow paid fallback — allow it with \`toolroll project fallback --repo ${repo} --allow-paid\` first`,
+      };
+    }
+    return { ok: true, paid: true };
+  }
+  return {
+    ok: false,
+    reason: "auth-mismatch",
+    problem: `${providerName(spec.provider)} ${spec.model} is configured as a plan fallback, but ${providerName(spec.provider)} is currently set to ${liveAuthMode === "api-key" ? "an API key" : "agent login"} — sign in to its plan or add it as a paid fallback with \`--allow-paid\``,
+  };
+}
+
+/** Why a task's `--builder` choice that relies on fallback agents cannot file, seal, or run, or null.
+ * Configured build candidates (phase_config/tier/alternates) never depend on fallback rules and return null. */
+export function taskBuilderFallbackProblem(
+  store: Store,
+  ref: Pick<TaskRef, "repo" | "builderProvider" | "builderModel"> | null | undefined,
+  spec: ExactSpec,
+  options: { atSeal?: boolean; basis?: { kind: string } | undefined } = {},
+): string | null {
+  if (ref == null || ref.builderProvider == null || ref.builderModel == null) return null;
+  if (ref.builderProvider !== spec.provider || ref.builderModel !== spec.model) return null;
+  if (configuredSpecsForPhase(store, ref.repo, "build").some(one => sameSpec(one, spec))) return null;
+  const auth = readAuthModeStrict(spec.provider);
+  if (!auth.ok) return auth.problem;
+  const eligibility = fallbackBuilderEligibility(store, ref.repo, spec, auth.mode);
+  if (!eligibility.ok) return eligibility.problem;
+  if (eligibility.paid && options.atSeal === true && (machineActing() || (options.basis !== undefined && options.basis.kind !== "chat"))) {
+    return "a paid fallback agent needs a person's own yes";
+  }
+  return null;
+}
+
 // ---- Filing and sealing.
 
 function resolveEntry(store: Store, repo: string, entry: FallbackEntry, permissionMode: UnattendedPermissionMode = "auto"): { ok: true; profile: ExecutionProfile } | { ok: false; problem: string } {
@@ -197,6 +251,17 @@ export const chainJsonOf = (chain: readonly ChainEntry[]): string => canonicalCh
  * digest, which covers the chain, and the card shows the chain in full (chainTermsLines).
  */
 export function chainSealProblem(store: Store, scope: Scope, basis: { kind: string } | undefined): string | null {
+  const ref = store.lookupRef(scope.taskId);
+  if (ref !== null && ref.builderProvider != null && ref.builderModel != null) {
+    const proposedRoute = routeFromJson(scope.proposedRouteJson ?? null);
+    const buildSpec: ExactSpec | null = proposedRoute !== null
+      ? { provider: legOf(proposedRoute, "build").provider, model: legOf(proposedRoute, "build").model }
+      : scope.profile != null ? { provider: scope.profile.provider, model: scope.profile.model } : null;
+    if (buildSpec !== null) {
+      const problem = taskBuilderFallbackProblem(store, ref, buildSpec, { atSeal: true, basis });
+      if (problem !== null) return problem;
+    }
+  }
   const chain = liveChainFromJson(scope.proposedChainJson ?? null);
   if (chain === null) return scope.proposedChainJson == null ? null : "this scope's fallback agents can't be read";
   if (!chain.slice(1).some(entry => entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode }))) return null;
@@ -395,7 +460,14 @@ export function chainCustodyProblem(store: Store, runId: number): string | null 
     const ref = store.refForId(run.taskRef);
     if (ref === null) return null;
     const sealed = sealedChain(store, ref.externalId);
-    if (sealed.kind === "none") return run.chainCycle === null ? null : "this run is bound to a chain the approval no longer names";
+    if (sealed.kind === "none") {
+      if (run.chainCycle !== null) return "this run is bound to a chain the approval no longer names";
+      if (ref.builderProvider != null && ref.builderModel != null && isProviderId(ref.builderProvider) && run.provider === ref.builderProvider) {
+        const problem = taskBuilderFallbackProblem(store, ref, { provider: ref.builderProvider, model: ref.builderModel });
+        if (problem !== null) return problem;
+      }
+      return null;
+    }
     if (sealed.kind === "problem") return sealed.problem;
     if (run.chainCycle === null || run.chainIndex === null) return "nothing spends on a chain approval outside its walk";
     const walk = walkOf(store.handle.prepare("SELECT * FROM fallback_walk WHERE id = ?").get(run.chainCycle));

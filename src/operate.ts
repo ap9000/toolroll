@@ -562,8 +562,8 @@ export const TASK_ADD_HELP = `toolroll task add "<title>" [options]
   --plan              request a plan before coding
   --just-code         skip planning
   --repo <folder>     the task's repository
-  --builder <p:m>     prefer this provider:model for build and repair
-  --reviewer <p:m>    prefer this provider:model for automatic review
+  --builder <p:m>     choose one of this project's configured or fallback builders
+  --reviewer <p:m>    choose one of this project's configured reviewers
   --id <id>           choose the task id
   --replaces <id>     replace an earlier task
   --checks quick|full|off
@@ -3488,21 +3488,6 @@ async function tickCommand(
         });
         if (sealed.ok) {
           store.clearQuota(runner, spec.provider, spec.model ?? "");
-          // Plans never need a kept checkout folder: release & remove when clean (branch kept).
-          const removedPlan = await worktrees.removeClean(planLeased.worktree.path);
-          if (removedPlan === "removed") {
-            store.recordAction({
-              at: clock().toISOString(),
-              actor: runner,
-              repo,
-              taskId: id,
-              runId: planRunId,
-              action: "checkout removed",
-              outcome: "removed",
-              source: "work",
-              detail: `${basename(planLeased.worktree.path)} (plan recorded); branch ${planLeased.worktree.branch} kept`,
-            });
-          }
           dispatched.push({ id, outcome: "planned", ...(sealed.changes === 0 ? {} : { detail: `${sealed.changes} contract change${sealed.changes === 1 ? "" : "s"} proposed${sealed.amendment === null ? "" : " with an amendment"}` }) });
         } else if (sealed.reason === "stale-source" || sealed.reason === "source-invalid") {
           // The newer source stands; the draft is not ingested and the
@@ -10829,17 +10814,16 @@ async function addTask(
         }, now);
         return filed.ok ? { ok: true as const, task: store.getTask(filed.id)! } : filed;
       }
-      if (builderAgent !== undefined || reviewerAgent !== undefined) {
-        return store.transact(() => {
-          const task = store.createTask({ id, title, ...(flags.has("report") ? { deliverable: "report" as const } : {}) }, now);
-          store.setTaskAgents(store.refFor(BUILT_IN, task.id, "ours").id, {
-            ...(builderAgent === undefined ? {} : { builder: builderAgent }),
-            ...(reviewerAgent === undefined ? {} : { reviewer: reviewerAgent }),
-          });
-          return { ok: true as const, task };
-        });
-      }
-      return { ok: true as const, task: store.createTask({ id, title, ...(flags.has("report") ? { deliverable: "report" as const } : {}) }, now) };
+      return {
+        ok: true as const,
+        task: store.createTask({
+          id,
+          title,
+          ...(flags.has("report") ? { deliverable: "report" as const } : {}),
+          ...(builderAgent === undefined ? {} : { builderAgent }),
+          ...(reviewerAgent === undefined ? {} : { reviewerAgent }),
+        }, now),
+      };
     },
     result => result.ok,
   );
@@ -10881,7 +10865,14 @@ async function addTask(
   // with the one command, so the task never just sits. Words only; a read that fails says nothing, and a remote caller
   // is never told about this computer's agents.
   let noAgent: string | null = null;
-  const filedRef = placedIn === undefined || remote !== null ? null : store.lookupRef(outcome.task.id);
+  const storedRef = store.lookupRef(outcome.task.id);
+  const storedBuilder = storedRef?.builderProvider != null && storedRef?.builderModel != null
+    ? { provider: storedRef.builderProvider, model: storedRef.builderModel }
+    : undefined;
+  const storedReviewer = storedRef?.reviewerProvider != null && storedRef?.reviewerModel != null
+    ? { provider: storedRef.reviewerProvider, model: storedRef.reviewerModel }
+    : undefined;
+  const filedRef = placedIn === undefined || remote !== null ? null : storedRef;
   if (filedRef !== null && filedRef.repo !== null) {
     try {
       const agentless = agentlessFirstRun(store, filedRef, true, buildersFor(store, filedRef.repo, now).alive.map(one => one.name));
@@ -10900,16 +10891,16 @@ async function addTask(
       ...(replaces === undefined ? {} : { replaces }),
       repo: placedIn === undefined ? null : resolve(placedIn),
       ...(checks === undefined ? {} : { checks }),
-      ...(builderAgent === undefined ? {} : { builder: builderAgent }),
-      ...(reviewerAgent === undefined ? {} : { reviewer: reviewerAgent }),
+      ...(storedBuilder === undefined ? {} : { builder: storedBuilder }),
+      ...(storedReviewer === undefined ? {} : { reviewer: storedReviewer }),
       ...(link === null ? {} : { links: { task: link } }),
       ...(noAgent === null ? {} : { waiting: noAgent }),
       ...(next === null ? {} : { next }),
     },
     () => [
       `Queued ${outcome.task.id} — ${outcome.task.title}${flags.has("report") ? " (a scout task: it delivers a report)" : ""}${checks === undefined ? "" : ` · checks: ${CHECK_LEVEL_WORDS[checks]}`}`,
-      ...(builderAgent === undefined ? [] : [`  builder: ${builderAgent.provider} · ${builderAgent.model}`]),
-      ...(reviewerAgent === undefined ? [] : [`  reviewer: ${reviewerAgent.provider} · ${reviewerAgent.model}`]),
+      ...(storedBuilder === undefined ? [] : [`  builder: ${storedBuilder.provider} · ${storedBuilder.model}`]),
+      ...(storedReviewer === undefined ? [] : [`  reviewer: ${storedReviewer.provider} · ${storedReviewer.model}`]),
       ...(replaces === undefined ? [] : [`  It replaces ${replaces}.`]),
       ...(noAgent === null ? [] : [`  ${noAgent}`]),
       // No project named: it can't be planned until it has one (placement is never guessed from the folder).
@@ -17595,15 +17586,17 @@ function createBuiltinReplacement(store: Store, input: { id: string; title: stri
         filedVia: "cli",
       }, input.now);
       if (filed !== null && !filed.ok) return filed;
-      const task = filed === null ? store.createTask({ id: input.id, title: input.title, ...(input.report ? { deliverable: "report" as const } : {}) }, input.now) : store.getTask(input.id)!;
+      const task = filed === null
+        ? store.createTask({
+            id: input.id,
+            title: input.title,
+            ...(input.report ? { deliverable: "report" as const } : {}),
+            ...(input.builderAgent === undefined ? {} : { builderAgent: input.builderAgent }),
+            ...(input.reviewerAgent === undefined ? {} : { reviewerAgent: input.reviewerAgent }),
+          }, input.now)
+        : store.getTask(input.id)!;
       const ref = store.refFor(BUILT_IN, task.id).id;
       store.stampFiledVia(ref, "cli");
-      if (filed === null && (input.builderAgent !== undefined || input.reviewerAgent !== undefined)) {
-        store.setTaskAgents(ref, {
-          ...(input.builderAgent === undefined ? {} : { builder: input.builderAgent }),
-          ...(input.reviewerAgent === undefined ? {} : { reviewer: input.reviewerAgent }),
-        });
-      }
       if (input.repo !== null && filed === null) {
         const placed = store.placeTask(ref, canonicalProject(input.repo) ?? resolve(input.repo));
         if (typeof placed === "object" && !placed.ok) throw new BuiltinReplacementRefused("scoped");
@@ -18319,16 +18312,7 @@ async function attachTaskCommand(
   if (task === null || ref === null) return fail(write, json, "task attach", "unknown-task", `no task \`${id}\``, EXIT.refused);
   const runs = store.runsFor(ref.id);
   const run = runs.find(r => r.outcome === null) ?? runs[0] ?? null;
-  let worktree = store.listWorktrees().find(w => w.taskRef === ref.id)?.path ?? run?.worktree ?? null;
-  let recreated = false;
-  if (activeRemote() === null && ref.repo !== null && run?.branch != null && (worktree === null || !existsSync(worktree))) {
-    const pool = new WorktreePool(store, { root: join(dirname(context.databaseFile), "worktrees"), ...(context.gitRunner === undefined ? {} : { runner: context.gitRunner }) });
-    const ensured = await pool.ensureCheckout({ repo: ref.repo, branch: run.branch, taskRef: ref.id, now: context.clock() });
-    if (ensured.ok) {
-      worktree = ensured.path;
-      recreated = ensured.recreated;
-    }
-  }
+  const worktree = store.listWorktrees().find(w => w.taskRef === ref.id)?.path ?? run?.worktree ?? null;
   const maxLinesRaw = text(flags, "lines");
   const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
   const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
@@ -18346,13 +18330,12 @@ async function attachTaskCommand(
       live,
       branch: run?.branch ?? null,
       worktree,
-      ...(recreated ? { recreated: true } : {}),
       lines: snap.lines,
     }, () => [
       `${id} (${task.state}) · ${task.title}`,
       ...(run !== null ? [`  run      #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
       ...(run?.branch ? [`  branch   ${run.branch}`] : []),
-      ...(worktree ? [`  worktree ${worktree}${recreated ? " (recreated from branch)" : ""}`] : []),
+      ...(worktree ? [`  worktree ${worktree}`] : []),
       ...(snap.lines.length > 0 ? ["", ...snap.lines] : []),
     ]);
   }
@@ -18679,27 +18662,11 @@ async function adoptStartupRunsForRepo(
             });
           } else if (outcome.ok) {
             const sourceArtifact = store.artifactsFor(runId).find(a => a.kind === "plan-contract")?.id;
-            const sealedPlan = finalize(store, row.lease_id, {
+            finalize(store, row.lease_id, {
               kind: "plan", runId, taskId: row.task_id, plan: outcome.drafted.plan, artifact: outcome.drafted.artifact,
               repairRunId: outcome.drafted.repairRunId, ...(sourced.ok ? { source: sourced.source } : {}),
               ...(sourceArtifact === undefined ? {} : { sourceArtifact }), evidenceRoot: args.evidenceRoot, now: args.clock(),
             });
-            if (sealedPlan.ok) {
-              const removedPlan = await worktrees.removeClean(row.worktree);
-              if (removedPlan === "removed") {
-                store.recordAction({
-                  at: args.clock().toISOString(),
-                  actor: args.runner,
-                  repo: row.repo ?? args.repo,
-                  taskId: row.task_id,
-                  runId,
-                  action: "checkout removed",
-                  outcome: "removed",
-                  source: "work",
-                  detail: `${basename(row.worktree)} (plan recorded); branch ${row.branch} kept`,
-                });
-              }
-            }
           } else {
             finalize(store, row.lease_id, {
               kind: "plan-failure", runId, taskId: row.task_id,

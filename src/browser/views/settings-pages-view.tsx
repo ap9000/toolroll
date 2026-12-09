@@ -2737,7 +2737,7 @@ export function ApprovalPageView({
   );
 }
 
-const TERMINAL_UPDATE_PHASES = new Set(["complete", "restored", "refused", "cancelled", "superseded"]);
+const TERMINAL_UPDATE_PHASES = new Set(["complete", "restored", "refused", "cancelled"]);
 const FAILED_UPDATE_PHASES = new Set(["restored", "refused", "needs-attention", "rolling-back"]);
 
 function updateStepChip(state: string): { word: string; tone: "" | "live" | "done" | "failed" } {
@@ -2830,8 +2830,6 @@ export function UpdatesPageView({
         ? `Updated to ${journal.targetVersion}`
         : journal.phase === "cancelled"
           ? `Update to ${journal.targetVersion} cancelled`
-          : journal.phase === "superseded"
-            ? `Update to ${journal.targetVersion} cleared`
           : journalFailed
             ? `Update to ${journal.targetVersion} stopped`
             : `Updating to ${journal.targetVersion}`;

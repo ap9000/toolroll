@@ -12,8 +12,10 @@ to it** appears when a newer model ships. The same rows can be set from the
 terminal with `config set` (below). For a single task, `toolroll task add` also
 accepts `--builder <provider:model>` and `--reviewer <provider:model>` (for
 example, `--builder antigravity:gemini-4-neon-xhigh --reviewer codex:gpt-6.2-astra`);
-routing prefers those choices for that task's build/repair and review phases
-under the same policy, ceiling, fence and billing rules as project settings.
+each must be one of the agents the project's own configuration already allows for
+that phase (including fallback agents for `--builder`, obeying the same paid grant
+and personal approval rules), is written once at filing, appears under **Your pick**
+at approval, and leaves repair on the project's normal repair choice.
 
 ## Spend
 

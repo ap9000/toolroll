@@ -1,19 +1,26 @@
 /**
- * Item 3: a stuck `needs-attention` update never blocks a newer one or dead-ends `--cancel`.
- * - `toolroll update --yes` to a strictly newer release closes `needs-attention` as `superseded`
- *   when the currently running service is healthy, keeping all backup/kept files intact.
- * - `toolroll update --cancel` (and console cancel/update actions) close `needs-attention` the same way.
- * - Unhealthy running service, missing live DB, same/older target version, or active updater lock all fail closed.
+ * Narrowed CLI-only stuck update recovery:
+ * - Console (`updateStatus`, `cancelUpdate`, `requestUpdate`) never supersedes or cancels `needs-attention`.
+ * - CLI `toolroll update --yes` (to a release strictly newer than both the proven running version and the stuck
+ *   target) and `toolroll update --cancel` close `needs-attention` using the 0.9.155-compatible terminal phase
+ *   `"cancelled"` (with `from` set to the proven running runtime) only after proving live DB readability, real
+ *   service unit, fresh worker heartbeat + post-stop adoption marker (when a worker is registered), and the full
+ *   update health check — all under the state-directory-wide lock with under-lock re-read of expected ID and
+ *   from/to versions.
+ * - Stale `resumeRuntimeUpdate` cannot run or overwrite a replacement journal.
+ * - Backups/kept files of a superseded `needs-attention` stage (and unreadable stage journals) are protected from
+ *   BOTH `pruneRuntimes` (updater) and `pruneStagedRuntimes` (storage sweep).
  */
 import { afterEach, expect, test } from "vitest";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fixture, provenance, sha512, TARBALL } from "../test/toolroll-update-kit.js";
-import { pruneRuntimes, readRuntimeUpdate, startRuntimeUpdate, type UpdateSystem } from "./toolroll-update.js";
+import { pruneRuntimes, readRuntimeUpdate, resumeRuntimeUpdate, startRuntimeUpdate, type UpdateSystem } from "./toolroll-update.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
-import { sqliteLock, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
+import { recordWorkerAdoptionDone, sqliteLock, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { cancelUpdate, requestUpdate } from "./update-actions.js";
 import { updateStatus, updateSummaryLine } from "./update-status.js";
+import { pruneStagedRuntimes, stagePlan } from "./staged-runtimes.js";
 
 const fixtures: ReturnType<typeof fixture>[] = [];
 afterEach(() => { for (const f of fixtures.splice(0)) f.close(); });
@@ -35,7 +42,6 @@ async function makeNeedsAttention(f: ReturnType<typeof fixture>) {
         f.calls.push("restart");
         if (++restarts === 1) f.write("T-mid-update");
       },
-      // Both the new 0.7.0 runtime and the restored 0.6.0 check fail, leaving a genuine needs-attention journal.
       healthy: async () => false,
       lastHealthFailure: () => "console did not answer in time",
     },
@@ -68,19 +74,28 @@ function multiVersionSystem(f: ReturnType<typeof fixture>, overrides: Partial<Up
   };
 }
 
-test("toolroll update --yes to a newer release supersedes needs-attention when healthy, keeps backups through prune, and installs newer version", async () => {
+/** Seed a live worker runner row in `orders.db`. */
+function seedRunner(f: ReturnType<typeof fixture>, heartbeatAt: string, name = "worker-1"): void {
+  const d = f.db();
+  try {
+    d.prepare("INSERT OR REPLACE INTO runner(name, host, credential_hash, capacity, registered_at, heartbeat_at, repos) VALUES(?, 'localhost', 'h', 1, ?, ?, '[]')")
+      .run(name, heartbeatAt, heartbeatAt);
+  } finally { d.close(); }
+}
+
+test("CLI update --yes to a newer release supersedes needs-attention using 0.9.155-compatible cancelled phase, keeps backups through BOTH pruners, and installs newer version", async () => {
   const f = scratch();
   const stuck = await makeNeedsAttention(f);
   const backupBytes = readFileSync(stuck.backupPath!);
   const keptBytes = readFileSync(stuck.keptAside!);
 
-  // Simulate an activation/handoff flag left behind on the stuck record.
+  // Simulate leftover activation/handoff gates on the stuck record.
   const journalFile = join(f.stateDir, "toolroll-update.json");
   writeFileSync(journalFile, JSON.stringify({ ...stuck, activation: true, handoff: true }), { mode: 0o600 });
   expect(updateActivationGated(f.stateDir)).toBe(true);
   expect(updateHostHandoffActive(f.stateDir)).toBe(true);
 
-  const healthSeen: string[] = [];
+  const healthViews: { to: string; startedAt: string; stoppedAt: string | null | undefined; unit: string | null; links: number }[] = [];
   const lines: string[] = [];
   const code = await runUpdateCommand(
     ["--yes", "--version", "0.8.0"],
@@ -91,7 +106,13 @@ test("toolroll update --yes to a newer release supersedes needs-attention when h
       method: { kind: "npm", updateCommand: "toolroll update --yes" },
       system: multiVersionSystem(f, {
         healthy: async j => {
-          healthSeen.push(j.to.version);
+          healthViews.push({
+            to: j.to.version,
+            startedAt: j.startedAt,
+            stoppedAt: j.timing?.stoppedAt,
+            unit: j.switched?.unit?.path ?? null,
+            links: j.switched?.links.length ?? 0,
+          });
           return true;
         },
       }),
@@ -99,9 +120,12 @@ test("toolroll update --yes to a newer release supersedes needs-attention when h
   );
 
   expect(code, lines.join("\n")).toBe(0);
-  // Checked the running 0.6.0 service before superseding, then checked 0.8.0 after switching.
-  expect(healthSeen[0]).toBe("0.6.0");
-  expect(healthSeen).toContain("0.8.0");
+  // First health check proved the running 0.6.0 service with real timestamps, service unit and links (no shortcuts).
+  expect(healthViews[0]).toMatchObject({ to: "0.6.0", unit: f.unit });
+  expect(healthViews[0]!.startedAt).toBe(stuck.startedAt);
+  expect(Number.isFinite(Date.parse(healthViews[0]!.stoppedAt ?? ""))).toBe(true);
+  expect(healthViews[0]!.links).toBeGreaterThan(0);
+  expect(healthViews.some(v => v.to === "0.8.0")).toBe(true);
 
   const current = readRuntimeUpdate(f.stateDir)!;
   expect(current.phase).toBe("complete");
@@ -109,192 +133,279 @@ test("toolroll update --yes to a newer release supersedes needs-attention when h
   expect(updateActivationGated(f.stateDir)).toBe(false);
   expect(updateHostHandoffActive(f.stateDir)).toBe(false);
 
-  // Archived 0.7.0 journal is recorded as superseded with backups intact.
-  const archived = JSON.parse(readFileSync(join(stuck.stageDir, "update.json"), "utf8")) as Record<string, unknown>;
-  expect(archived["phase"]).toBe("superseded");
-  expect(archived["activation"]).toBeUndefined();
-  expect(archived["handoff"]).toBeUndefined();
-  expect(String(archived["detail"])).toContain("0.8.0");
+  // Archived 0.7.0 journal uses 0.9.155-compatible terminal phase "cancelled" while preserving the needs-attention step and backups.
+  const archived = JSON.parse(readFileSync(join(stuck.stageDir, "update.json"), "utf8")) as { phase: string; steps: { phase: string }[]; activation?: unknown; handoff?: unknown; detail: string; from: { version: string } };
+  expect(archived.phase).toBe("cancelled");
+  expect(archived.from.version).toBe("0.6.0");
+  expect(archived.steps.some(s => s.phase === "needs-attention")).toBe(true);
+  expect(archived.activation).toBeUndefined();
+  expect(archived.handoff).toBeUndefined();
+  expect(archived.detail).toContain("0.8.0");
   expect(existsSync(stuck.backupPath!)).toBe(true);
   expect(readFileSync(stuck.backupPath!)).toEqual(backupBytes);
   expect(existsSync(stuck.keptAside!)).toBe(true);
   expect(readFileSync(stuck.keptAside!)).toEqual(keptBytes);
 
-  // Even if many newer staged folders exist, pruneRuntimes never deletes a superseded folder holding backup/kept files.
+  // Remove orders.kept.* to prove a backup-only superseded stage (only orders.backup.db) is STILL protected from BOTH pruners.
+  rmSync(stuck.keptAside!, { force: true });
+  expect(existsSync(stuck.backupPath!)).toBe(true);
+
   const stagedRoot = join(f.stateDir, "staged-upgrades");
+  const now = new Date("2026-11-01T00:00:00.000Z");
+  const newerDirs: string[] = [];
   for (let i = 1; i <= 5; i++) {
     const d = join(stagedRoot, `release-0.9.${i}-aaaa000${i}`);
-    mkdirSync(d, { recursive: true });
-    writeFileSync(join(d, "update.json"), JSON.stringify({ startedAt: `2026-10-0${i}T00:00:00.000Z` }));
+    mkdirSync(join(d, "runtime", "dist"), { recursive: true });
+    writeFileSync(join(d, "update.json"), JSON.stringify({
+      startedAt: `2026-10-1${i}T00:00:00.000Z`,
+      finishedAt: `2026-10-1${i}T00:05:00.000Z`,
+      phase: "complete",
+      steps: [{ phase: "complete", at: `2026-10-1${i}T00:05:00.000Z` }],
+    }));
+    writeFileSync(join(d, "orders.backup.db"), "completed backup");
+    newerDirs.push(d);
   }
-  const removed = pruneRuntimes(f.stateDir, []);
-  expect(removed).not.toContain(stuck.stageDir);
-  expect(existsSync(stuck.backupPath!)).toBe(true);
-  expect(existsSync(stuck.keptAside!)).toBe(true);
+  // Also create a stage with corrupt/unreadable update.json + backup (aged older than newerDirs so it isn't "newest"):
+  // both pruners must fail closed and keep it specifically for its protected backup.
+  const corruptStage = join(stagedRoot, "release-0.6.5-deadbeef");
+  mkdirSync(corruptStage, { recursive: true });
+  writeFileSync(join(corruptStage, "update.json"), "{not-json");
+  writeFileSync(join(corruptStage, "orders.backup.db"), "keep fail-closed");
+  const oldMtime = new Date("2026-10-01T00:00:00.000Z");
+  utimesSync(corruptStage, oldMtime, oldMtime);
 
-  // Action ledger records the superseding event.
-  expect(f.ledger().some(entry => entry.action === "toolroll update superseded" && entry.outcome === "superseded")).toBe(true);
+  // 1. Updater's pruneRuntimes keeps stuck.stageDir and corruptStage, while pruning old completed stages.
+  const removedByUpdater = pruneRuntimes(f.stateDir, [join(newerDirs[4]!, "runtime", "dist")]);
+  expect(removedByUpdater).not.toContain(stuck.stageDir);
+  expect(removedByUpdater).not.toContain(corruptStage);
+  expect(existsSync(stuck.backupPath!)).toBe(true);
+  expect(existsSync(join(corruptStage, "orders.backup.db"))).toBe(true);
+
+  // 2. Storage sweep's stagePlan & pruneStagedRuntimes ALSO keep stuck.stageDir and corruptStage.
+  const inUse = [join(newerDirs[4]!, "runtime", "dist", "cli.js")];
+  const plan = stagePlan(f.stateDir, inUse, now);
+  expect(plan.refused).toBeNull();
+  expect(plan.keep.find(k => k.path === stuck.stageDir)?.why).toBe("kept-aside database");
+  expect(plan.keep.find(k => k.path === corruptStage)?.why).toBe("kept-aside database");
+  expect(plan.go.map(g => g.path)).not.toContain(stuck.stageDir);
+  expect(plan.go.map(g => g.path)).not.toContain(corruptStage);
+
+  const sweepResult = pruneStagedRuntimes(f.stateDir, now, { inUse: () => inUse });
+  expect(sweepResult.refused).toBeNull();
+  expect(sweepResult.removed).not.toContain(stuck.stageDir);
+  expect(sweepResult.removed).not.toContain(corruptStage);
+  expect(existsSync(stuck.backupPath!)).toBe(true);
+  expect(existsSync(join(corruptStage, "orders.backup.db"))).toBe(true);
+
+  expect(f.ledger().some(entry => entry.action === "toolroll update cancelled" && entry.outcome === "cancelled" && entry.detail.includes("superseded by 0.8.0"))).toBe(true);
 });
 
-test("toolroll update --yes to a newer release refuses when the running service is unhealthy or live DB is missing", async () => {
+test("CLI supersede/cancel refuses missing service unit, corrupt DB, stale worker heartbeat, and pre-update adoption marker", async () => {
   const f = scratch();
   const stuck = await makeNeedsAttention(f);
-  const callsBefore = f.calls.length;
+  const sinceMs = Date.parse(stuck.timing?.restoreStoppedAt ?? stuck.timing?.stoppedAt ?? stuck.startedAt);
+  let clockMs = sinceMs + 10_000;
 
-  const lines: string[] = [];
-  const code = await runUpdateCommand(
-    ["--yes", "--version", "0.8.0"],
-    line => lines.push(line),
-    {
-      current: f.current,
-      databaseFile: f.databaseFile,
-      method: { kind: "npm", updateCommand: "toolroll update --yes" },
-      system: multiVersionSystem(f, {
-        healthy: async () => false,
-        lastHealthFailure: () => "launchd service is not running",
-      }),
-    },
-  );
-
-  expect(code).toBe(1);
-  expect(lines.join("\n")).toContain("not healthy");
-  expect(lines.join("\n")).toContain("launchd service is not running");
-  expect(lines.join("\n")).toContain("toolroll update --resume");
+  // 1. Missing service unit: refuses even if healthy() would return true.
+  const noUnitLines: string[] = [];
+  const noUnitCode = await runUpdateCommand(["--cancel"], line => noUnitLines.push(line), {
+    current: f.current,
+    databaseFile: f.databaseFile,
+    system: multiVersionSystem(f, { now: () => new Date(clockMs), serviceUnit: () => null, healthy: async () => true }),
+  });
+  expect(noUnitCode).toBe(1);
+  expect(noUnitLines.join("\n")).toContain("No Toolroll background service was found");
   expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
-  expect(f.calls.slice(callsBefore)).not.toContain("install");
+
+  // 2. Registered worker with stale heartbeat (> 60s old): refuses.
+  const staleAt = new Date(sinceMs + 1000).toISOString();
+  seedRunner(f, staleAt);
+  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "worker-1", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(sinceMs + 2000));
+  clockMs = sinceMs + 120_000;
+  const staleLines: string[] = [];
+  const staleCode = await runUpdateCommand(["--cancel"], line => staleLines.push(line), {
+    current: f.current,
+    databaseFile: f.databaseFile,
+    system: multiVersionSystem(f, { now: () => new Date(clockMs), healthy: async () => true }),
+  });
+  expect(staleCode).toBe(1);
+  expect(staleLines.join("\n")).toContain("worker heartbeat is stale");
+  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
+
+  // 3. Fresh heartbeat right now, BUT adoption marker is from BEFORE the stuck update stopped: refuses.
+  seedRunner(f, new Date(clockMs - 5_000).toISOString());
+  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "worker-1", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(sinceMs - 5_000));
+  const oldMarkerLines: string[] = [];
+  const oldMarkerCode = await runUpdateCommand(["--cancel"], line => oldMarkerLines.push(line), {
+    current: f.current,
+    databaseFile: f.databaseFile,
+    system: multiVersionSystem(f, { now: () => new Date(clockMs), healthy: async () => true }),
+  });
+  expect(oldMarkerCode).toBe(1);
+  expect(oldMarkerLines.join("\n")).toContain("adoption");
+  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
+
+  // 4. Fresh heartbeat AND post-stop adoption marker for 0.6.0: succeeds and closes as 0.9.155-compatible "cancelled".
+  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "worker-1", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(sinceMs + 5_000));
+  const okLines: string[] = [];
+  const okCode = await runUpdateCommand(["--cancel"], line => okLines.push(line), {
+    current: f.current,
+    databaseFile: f.databaseFile,
+    system: multiVersionSystem(f, { now: () => new Date(clockMs), healthy: async () => true }),
+  });
+  expect(okCode, okLines.join("\n")).toBe(0);
+  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("cancelled");
   expect(existsSync(stuck.backupPath!)).toBe(true);
 
-  // Also fails closed if the live database file is missing.
-  rmSync(f.databaseFile, { force: true });
-  lines.length = 0;
-  const missingCode = await runUpdateCommand(
-    ["--yes", "--version", "0.8.0"],
-    line => lines.push(line),
-    {
-      current: f.current,
-      databaseFile: f.databaseFile,
-      method: { kind: "npm", updateCommand: "toolroll update --yes" },
-      system: multiVersionSystem(f, { healthy: async () => true }),
-    },
-  );
-  expect(missingCode).toBe(1);
-  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
+  // 5. Corrupt live DB: refuses.
+  const f2 = scratch();
+  await makeNeedsAttention(f2);
+  writeFileSync(f2.databaseFile, "not a sqlite database");
+  const corruptLines: string[] = [];
+  const corruptCode = await runUpdateCommand(["--yes", "--version", "0.8.0"], line => corruptLines.push(line), {
+    current: f2.current,
+    databaseFile: f2.databaseFile,
+    method: { kind: "npm", updateCommand: "toolroll update --yes" },
+    system: multiVersionSystem(f2, { healthy: async () => true }),
+  });
+  expect(corruptCode).toBe(1);
+  expect(readRuntimeUpdate(f2.stateDir)?.phase).toBe("needs-attention");
 });
 
-test("toolroll update --yes to the same version does not silently supersede needs-attention", async () => {
+test("CLI supersede refuses when proven running version is not older than requested target, and refuses downgrade", async () => {
   const f = scratch();
   await makeNeedsAttention(f);
   const callsBefore = f.calls.length;
 
-  const lines: string[] = [];
-  const code = await runUpdateCommand(
-    ["--yes", "--version", "0.7.0"],
-    line => lines.push(line),
-    {
-      current: f.current,
-      databaseFile: f.databaseFile,
-      method: { kind: "npm", updateCommand: "toolroll update --yes" },
-      system: multiVersionSystem(f, { healthy: async () => true }),
-    },
-  );
-
-  expect(code).toBe(1);
-  const text = lines.join("\n");
-  expect(text).toContain("toolroll update --resume");
-  expect(text).toContain("toolroll update --cancel");
+  // Same version as stuck target (0.7.0) is refused.
+  const sameLines: string[] = [];
+  const sameCode = await runUpdateCommand(["--yes", "--version", "0.7.0"], line => sameLines.push(line), {
+    current: f.current,
+    databaseFile: f.databaseFile,
+    method: { kind: "npm", updateCommand: "toolroll update --yes" },
+    system: multiVersionSystem(f, { healthy: async () => true }),
+  });
+  expect(sameCode).toBe(1);
   expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
   expect(f.calls.slice(callsBefore)).not.toContain("install");
+
+  // Service unit actually runs 0.8.0 (drifted ahead of CLI 0.6.0): requesting 0.8.0 must refuse because running 0.8.0 is NOT older than 0.8.0.
+  const dist080 = join(f.root, "installed-080", "dist");
+  mkdirSync(dist080, { recursive: true });
+  writeFileSync(join(dist080, "bin.js"), "// 0.8.0");
+  writeFileSync(join(dirname(dist080), "package.json"), JSON.stringify({ name: "toolroll", version: "0.8.0" }));
+  writeFileSync(f.unit, f.unitText.replaceAll(f.oldDist, dist080));
+
+  const notOlderLines: string[] = [];
+  const notOlderCode = await runUpdateCommand(["--yes", "--version", "0.8.0"], line => notOlderLines.push(line), {
+    current: f.current,
+    databaseFile: f.databaseFile,
+    method: { kind: "npm", updateCommand: "toolroll update --yes" },
+    system: multiVersionSystem(f, { serviceUnit: () => f.unit, healthy: async () => true }),
+  });
+  expect(notOlderCode).toBe(1);
+  expect(notOlderLines.join("\n")).toContain("0.8.0");
+  expect(notOlderLines.join("\n")).toContain("not older");
+  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
 });
 
-test("toolroll update --cancel clears needs-attention as superseded when healthy, keeps backups, and refuses when unhealthy or locked", async () => {
+test("state-directory lock excludes concurrent operations, re-read rejects mutated journal, and stale resume refuses after supersede", async () => {
   const f = scratch();
   const stuck = await makeNeedsAttention(f);
-  const journalFile = join(f.stateDir, "toolroll-update.json");
-  writeFileSync(journalFile, JSON.stringify({ ...stuck, activation: true, handoff: true }), { mode: 0o600 });
 
-  // 1. Unhealthy running service: --cancel refuses with exit 1 and keeps needs-attention open.
-  const unhealthyLines: string[] = [];
-  const unhealthyCode = await runUpdateCommand(
-    ["--cancel"],
-    line => unhealthyLines.push(line),
-    {
-      current: f.current,
-      databaseFile: f.databaseFile,
-      system: multiVersionSystem(f, { healthy: async () => false, lastHealthFailure: () => "console offline" }),
-    },
-  );
-  expect(unhealthyCode).toBe(1);
-  expect(unhealthyLines.join("\n")).toContain("not healthy");
-  expect(unhealthyLines.join("\n")).toContain("console offline");
-  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
-
-  // 2. Active updater holding the stage lock: --cancel refuses and leaves the record alone.
-  const lock = sqliteLock(join(stuck.stageDir, "worker.sqlite"));
-  expect(lock).not.toBeNull();
+  // 1. Held state-dir lock blocks supersede cleanly.
+  const stateLock = sqliteLock(join(f.stateDir, "toolroll-update.lock.sqlite"));
+  expect(stateLock).not.toBeNull();
   try {
-    const lockedLines: string[] = [];
-    const lockedCode = await runUpdateCommand(
-      ["--cancel"],
-      line => lockedLines.push(line),
-      { current: f.current, databaseFile: f.databaseFile, system: multiVersionSystem(f, { healthy: async () => true }) },
+    const locked = await startRuntimeUpdate(
+      { stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.8.0", when: "now", at: null },
+      multiVersionSystem(f, { healthy: async () => true }),
     );
-    expect(lockedCode).toBe(1);
+    expect(locked.ok).toBe(false);
+    expect(locked.message).toContain("Another update operation is in progress");
+    expect(readRuntimeUpdate(f.stateDir)?.id).toBe(stuck.id);
     expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
   } finally {
-    lock!.close();
+    stateLock!.close();
   }
 
-  // 3. Healthy running service, no updater running: --cancel marks superseded, keeps backups, lifts gates.
-  const okLines: string[] = [];
-  const okCode = await runUpdateCommand(
-    ["--cancel"],
-    line => okLines.push(line),
-    { current: f.current, databaseFile: f.databaseFile, system: multiVersionSystem(f, { healthy: async () => true }) },
+  // 2. If journal to.version mutates during health check, under-lock re-read refuses without overwriting.
+  const mutated = await startRuntimeUpdate(
+    { stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.8.0", when: "now", at: null },
+    multiVersionSystem(f, {
+      healthy: async () => {
+        const jFile = join(f.stateDir, "toolroll-update.json");
+        const cur = JSON.parse(readFileSync(jFile, "utf8")) as Record<string, unknown>;
+        writeFileSync(jFile, JSON.stringify({ ...cur, to: { version: "0.7.5", dist: "" } }), { mode: 0o600 });
+        return true;
+      },
+    }),
   );
-  expect(okCode, okLines.join("\n")).toBe(0);
-  expect(okLines.join("\n")).toContain("superseded");
-  expect(okLines.join("\n")).toContain(stuck.backupPath!);
-  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("superseded");
-  expect(updateActivationGated(f.stateDir)).toBe(false);
-  expect(updateHostHandoffActive(f.stateDir)).toBe(false);
-  expect(existsSync(stuck.backupPath!)).toBe(true);
-  expect(existsSync(stuck.keptAside!)).toBe(true);
+  expect(mutated.ok).toBe(false);
+  expect(mutated.message).toContain("changed while checking");
+  expect(readRuntimeUpdate(f.stateDir)?.to.version).toBe("0.7.5");
 
-  const status = updateStatus({ stateDir: f.stateDir, current: "0.6.0", now: f.system.now(), release: null });
-  expect(status.state).toBe("cancelled");
-  expect(updateSummaryLine(status)).toBeNull();
+  // Restore original to.version for race test.
+  writeFileSync(join(f.stateDir, "toolroll-update.json"), JSON.stringify(stuck), { mode: 0o600 });
+
+  // 3. Stale resume racing against supersede (even without --id): if toolroll-update.json is replaced between
+  //    resumeRuntimeUpdate's initial read and driveRuntimeUpdate's lock acquisition, driveRuntimeUpdate refuses
+  //    immediately without running restore or overwriting the replacement journal.
+  let replacedDuringResume = false;
+  let replacementId = "";
+  const racingResume = await resumeRuntimeUpdate(f.stateDir, multiVersionSystem(f, {
+    now: () => {
+      if (!replacedDuringResume) {
+        replacedDuringResume = true;
+        // Simulate another process having replaced toolroll-update.json with a new update right before driveRuntimeUpdate locks.
+        const next = { ...stuck, id: "11111111-1111-4111-8111-111111111111", phase: "verifying", to: { version: "0.8.0", dist: "" } };
+        replacementId = next.id;
+        writeFileSync(join(f.stateDir, "toolroll-update.json"), JSON.stringify(next), { mode: 0o600 });
+      }
+      return f.system.now();
+    },
+    healthy: async () => true,
+  }));
+  expect(racingResume.ok).toBe(false);
+  expect(racingResume.message).toContain("different update");
+  expect(readRuntimeUpdate(f.stateDir)?.id).toBe(replacementId);
+  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("verifying");
+
+  // Restore stuck journal and run a full supersede -> 0.8.0, then verify --id resume also refuses cleanly.
+  writeFileSync(join(f.stateDir, "toolroll-update.json"), JSON.stringify(stuck), { mode: 0o600 });
+  const superseded = await startRuntimeUpdate(
+    { stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.8.0", when: "now", at: null },
+    multiVersionSystem(f, { healthy: async () => true }),
+  );
+  expect(superseded.ok, superseded.message).toBe(true);
+  const replacement = readRuntimeUpdate(f.stateDir)!;
+  expect(replacement.id).not.toBe(stuck.id);
+  expect(replacement.to.version).toBe("0.8.0");
+
+  const staleResume = await resumeRuntimeUpdate(f.stateDir, multiVersionSystem(f, { healthy: async () => true }), stuck.id);
+  expect(staleResume.message).toContain("no longer the saved one");
+  expect(readRuntimeUpdate(f.stateDir)?.id).toBe(replacement.id);
+  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("complete");
 });
 
-test("console updateStatus, cancelUpdate, and requestUpdate handle needs-attention cleanly", async () => {
+test("console updateStatus, cancelUpdate, and requestUpdate do NOT supersede or cancel needs-attention (CLI only)", async () => {
   const f = scratch();
   const stuck = await makeNeedsAttention(f);
 
   const before = updateStatus({ stateDir: f.stateDir, current: "0.6.0", now: f.system.now(), release: null });
   expect(before.state).toBe("needs-attention");
-  expect(before.cancellable).toBe(true);
+  expect(before.cancellable).toBe(false);
   expect(before.next).toContain("toolroll update --cancel");
 
-  // Same version is still refused by requestUpdate.
-  const launched: string[] = [];
-  const same = await requestUpdate(
-    {
-      stateDir: f.stateDir,
-      databaseFile: f.databaseFile,
-      current: f.current,
-      method: { kind: "npm", updateCommand: "toolroll update --yes" },
-      actor: "ada",
-      now: f.system.now(),
-      launch: async args => { launched.push(args.id); },
-      release: null,
-    },
-    { when: "now", version: "0.7.0" },
-  );
-  expect(same.ok).toBe(false);
-  expect(same.error).toBe("busy");
-  expect(launched).toHaveLength(0);
+  // Console cancelUpdate refuses needs-attention and leaves journal untouched.
+  const cancelled = cancelUpdate({ stateDir: f.stateDir, now: f.system.now() });
+  expect(cancelled.ok).toBe(false);
+  expect(cancelled.error).toBe("past-switch");
+  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
 
-  // Newer version supersedes the stuck 0.7.0 record and launches 0.8.0.
-  const newer = await requestUpdate(
+  // Console requestUpdate to a newer version refuses needs-attention (CLI-only supersede).
+  const launched: string[] = [];
+  const requested = await requestUpdate(
     {
       stateDir: f.stateDir,
       databaseFile: f.databaseFile,
@@ -307,17 +418,21 @@ test("console updateStatus, cancelUpdate, and requestUpdate handle needs-attenti
     },
     { when: "now", version: "0.8.0" },
   );
-  expect(newer.ok, newer.message).toBe(true);
-  expect(launched).toHaveLength(1);
-  expect(readRuntimeUpdate(f.stateDir)?.to.version).toBe("0.8.0");
-  expect(JSON.parse(readFileSync(join(stuck.stageDir, "update.json"), "utf8")).phase).toBe("superseded");
+  expect(requested.ok).toBe(false);
+  expect(requested.error).toBe("busy");
+  expect(launched).toHaveLength(0);
+  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
   expect(existsSync(stuck.backupPath!)).toBe(true);
 
-  // Separately verify cancelUpdate directly on a needs-attention journal.
-  const f2 = scratch();
-  const stuck2 = await makeNeedsAttention(f2);
-  const cancelled = cancelUpdate({ stateDir: f2.stateDir, now: f2.system.now() });
-  expect(cancelled.ok, cancelled.message).toBe(true);
-  expect(readRuntimeUpdate(f2.stateDir)?.phase).toBe("superseded");
-  expect(existsSync(stuck2.backupPath!)).toBe(true);
+  // After CLI --cancel clears it, status reports cancelled with the proven running version and no banner line.
+  const cliCancel = await runUpdateCommand(["--cancel"], () => {}, {
+    current: f.current,
+    databaseFile: f.databaseFile,
+    system: multiVersionSystem(f, { healthy: async () => true }),
+  });
+  expect(cliCancel).toBe(0);
+  const after = updateStatus({ stateDir: f.stateDir, current: "0.6.0", now: f.system.now(), release: null });
+  expect(after.state).toBe("cancelled");
+  expect(after.secondary).toContain("Still on 0.6.0");
+  expect(updateSummaryLine(after)).toBeNull();
 });

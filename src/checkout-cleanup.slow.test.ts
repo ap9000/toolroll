@@ -121,23 +121,23 @@ test("after 2 days, after a week, or never: the setting delays or stops the work
   expect((await cleanCheckouts(store, pool, () => at(2 * DAY + 1000), { manual: false, actor: "worker", repo })).removed.map(one => one.path)).toEqual([path]);
 });
 
-test("a checkout with commits on no branch and one in use are kept, while a superseded revision ancestor's clean folder goes", async () => {
+test("a checkout with commits on no branch, one in use, and a revision's ancestors under way are kept", async () => {
   const detached = await task("detached", "completed");
   await run("git", ["checkout", "-q", "--detach"], { cwd: detached });
   writeFileSync(join(detached, "late.txt"), "committed after detaching\n");
   await run("git", ["add", "late.txt"], { cwd: detached });
   await run("git", ["commit", "-qm", "detached work"], { cwd: detached });
   const parent = await task("parent", "completed");
-  const child = await task("child", "ready");
+  await task("child", "ready");
   store.handle.prepare("UPDATE task_ref SET revision_of = 'parent' WHERE external_id = 'child'").run();
   const busy = await task("busy", "completed");
   const leased = await pool.lease({ repo, branch: "toolroll/busy", runner: "builder-1", now: at(500) });
   expect(leased.ok).toBe(true);
 
   const plan = await checkoutPlan(store, pool, at(1000), { manual: true });
-  expect(Object.fromEntries(plan.stay.map(one => [one.path, one.why]))).toMatchObject({ [detached]: "has commits", [child]: "waiting for review", [busy]: "in use" });
-  expect(plan.go.map(one => one.path)).toEqual([parent]);
-  expect(taskStatuses(store, at(1000)).byBranch.get("toolroll/parent")?.keep).toBeNull();
+  expect(Object.fromEntries(plan.stay.map(one => [one.path, one.why]))).toMatchObject({ [detached]: "has commits", [parent]: "waiting for review", [busy]: "in use" });
+  expect(plan.go).toEqual([]);
+  expect(taskStatuses(store, at(1000)).byBranch.get("toolroll/parent")?.keep).toBe("waiting for review");
 });
 
 test("a checkout no task names waits for a clean-up by hand; one whose name an unfinished task's branch would give it stays", async () => {

@@ -1,10 +1,13 @@
 /**
- * Checkout pool self-cleanup & fast `toolroll storage`:
- * (a) plan checkouts (toolroll-plan/*, standing-orders-plan/*) removed when clean, branch kept;
- * (b) replaced (task_replacement) and revised (revision_of) superseded versions' clean folders go, branch kept;
- * (c) results waiting for review > 7 days drop their clean folder (branch kept) and recreate on demand via `task attach` / `ensureCheckout`;
- * (d) `toolroll storage` uses persisted size cache + budgeted scan and finishes well under 5 s.
- * Dirty and in-use folders are never removed under any rule.
+ * Narrowed checkout pool cleanup & fast cached `toolroll storage`:
+ * (a) recorded plan folders (`toolroll-plan/*`, `standing-orders-plan/*` once plan is drafted + scope saved)
+ *     go ONLY through the sweep's strong-proof (`proveRecreatable`) + OS occupancy (`options.idle.occupied`) path;
+ * (b) superseded versions' clean folders (`task_replacement` and settled `revision_of` ancestors) go ONLY through
+ *     that same strong-proof + OS occupancy sweep path;
+ * Both honor `checkout_cleanup = "never"` (never = never), stay untouched by worker-only passes without OS occupancy,
+ * refuse dirty/rewound/worktree-local-ref/occupied folders, and never remove while the task family has a live claim,
+ * queued attempt, or open run.
+ * (c) `toolroll storage` uses persisted size cache + budgeted scan and answers promptly.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -14,9 +17,11 @@ import { checkoutPlan, cleanCheckouts } from "./checkout-cleanup.js";
 import { run as exec } from "./exec.js";
 import { isPlanBranch } from "./names.js";
 import { runOperate } from "./operate.js";
+import { COMPLETION_ACTION } from "./result-completion.js";
 import { register } from "./runner.js";
+import { addApprover, approve, propose } from "./scope.js";
 import { StorageSizes, storageSizesFile } from "./storage.js";
-import { openStore, type Store } from "./store.js";
+import { openStore, setCheckoutIdle, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
 
 const DAY = 86_400_000;
@@ -24,11 +29,14 @@ const T0 = new Date("2026-11-01T12:00:00.000Z");
 const at = (days: number) => new Date(T0.getTime() + days * DAY);
 const ROUTE = { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } as const;
 
-describe("checkout pool self-cleanup and fast storage", () => {
+describe("narrowed checkout sweep cleanup and fast storage", () => {
   let dir: string, db: string, repo: string, poolRoot: string, store: Store, pool: WorktreePool;
+  let approverToken: string;
 
   const git = (args: string[], cwd = repo) => exec("git", args, { cwd });
   const branchExists = async (branch: string) => (await git(["branch", "--list", branch])).stdout.includes(branch);
+  const sweep = (when: Date, occupied: (path: string) => boolean = () => false) =>
+    cleanCheckouts(store, pool, () => when, { manual: false, actor: "worker", idle: { occupied } });
 
   beforeEach(async () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), "so-pool-clean-")));
@@ -37,6 +45,12 @@ describe("checkout pool self-cleanup and fast storage", () => {
     poolRoot = join(dir, "worktrees");
     mkdirSync(repo, { recursive: true });
     store = openStore(db);
+    const alex = addApprover(store, "alex", T0);
+    if (!alex.ok) throw new Error("approver");
+    approverToken = alex.token;
+    store.setPhaseConfig("installation", "plan", "claude", "claude-opus-4-6", "alex", T0);
+    store.setPhaseConfig("installation", "build", "claude", "claude-sonnet-4-6", "alex", T0);
+    store.setPhaseConfig("installation", "review", "claude", "claude-opus-4-6", "alex", T0);
     register(store, { name: "builder-1", host: "test", now: T0 });
     await git(["init", "-q", "-b", "main"]);
     await git(["config", "user.email", "test@example.com"]);
@@ -54,7 +68,17 @@ describe("checkout pool self-cleanup and fast storage", () => {
 
   async function makeCheckout(
     id: string,
-    options: { branch?: string; state?: "queued" | "done" | "running"; open?: boolean; dirty?: boolean; when?: Date; role?: "builder" | "planner"; revisionOf?: string } = {},
+    options: {
+      branch?: string;
+      state?: "queued" | "done" | "running" | "cancelled";
+      open?: boolean;
+      dirty?: boolean;
+      when?: Date;
+      role?: "builder" | "planner";
+      revisionOf?: string;
+      planRecorded?: boolean;
+      planRequested?: boolean;
+    } = {},
   ): Promise<{ path: string; branch: string; ref: number; run: number; head: string }> {
     const when = options.when ?? T0;
     const branch = options.branch ?? `toolroll/${id}`;
@@ -84,125 +108,109 @@ describe("checkout pool self-cleanup and fast storage", () => {
     store.finishRun(run, { outcome: role === "planner" ? "no-change" : "built", now: when });
     expect((await pool.release(path, when)).ok).toBe(true);
     if (options.dirty) writeFileSync(join(path, "uncommitted.txt"), "keep me\n");
-    if (options.state === "done") store.setTaskState(id, "done", when);
+    if (options.planRecorded) {
+      propose(store, { taskId: id, goal: `Plan for ${id}`, now: when });
+      store.handle.prepare("UPDATE task_ref SET plan = 'drafted' WHERE id = ?").run(ref);
+    } else if (options.planRequested) {
+      store.handle.prepare("UPDATE task_ref SET plan = 'requested' WHERE id = ?").run(ref);
+    }
+    if (options.state === "done" || options.state === "cancelled") store.setTaskState(id, options.state, when);
     return { path, branch, ref, run, head };
   }
 
-  test("(a) plan checkouts are immediately removable when clean (branch kept), never when dirty or in use", async () => {
+  test("(a) recorded plan folders go only via sweep strong-proof + occupancy, honor never, and stop on active family or unrecorded state", async () => {
     expect(isPlanBranch("toolroll-plan/abc")).toBe(true);
     expect(isPlanBranch("standing-orders-plan/abc")).toBe(true);
     expect(isPlanBranch("toolroll/abc")).toBe(false);
 
-    const cleanPlan = await makeCheckout("plan-clean", { branch: "toolroll-plan/plan-clean", role: "planner", state: "queued" });
-    const legacyPlan = await makeCheckout("plan-legacy", { branch: "standing-orders-plan/plan-legacy", role: "planner", state: "done" });
-    const dirtyPlan = await makeCheckout("plan-dirty", { branch: "toolroll-plan/plan-dirty", role: "planner", state: "queued", dirty: true });
-    const livePlan = await makeCheckout("plan-live", { branch: "toolroll-plan/plan-live", role: "planner", open: true });
+    // Disable 14d idle cleanup so only the plan-recorded sweep rule can act here.
+    setCheckoutIdle(store, "never", "alex", T0);
 
-    const plan = await checkoutPlan(store, pool, at(0), { manual: true });
-    expect(plan.go.map(one => one.path).sort()).toEqual([cleanPlan.path, legacyPlan.path].sort());
-    expect(plan.stay.find(one => one.path === dirtyPlan.path)?.why).toBe("has changes");
-    expect(plan.stay.find(one => one.path === livePlan.path)?.why).toBe("in use");
+    const recorded = await makeCheckout("plan-ok", { branch: "toolroll-plan/plan-ok", role: "planner", planRecorded: true });
+    const legacy = await makeCheckout("plan-legacy", { branch: "standing-orders-plan/plan-legacy", role: "planner", planRecorded: true });
+    const unrecorded = await makeCheckout("plan-unrecorded", { branch: "toolroll-plan/plan-unrecorded", role: "planner" });
+    const dirty = await makeCheckout("plan-dirty", { branch: "toolroll-plan/plan-dirty", role: "planner", planRecorded: true, dirty: true });
+    const ownRef = await makeCheckout("plan-ownref", { branch: "toolroll-plan/plan-ownref", role: "planner", planRecorded: true });
+    await git(["update-ref", "refs/worktree/keep", "HEAD"], ownRef.path);
+    const occupied = await makeCheckout("plan-occ", { branch: "toolroll-plan/plan-occ", role: "planner", planRecorded: true });
+    const claimed = await makeCheckout("plan-claimed", { branch: "toolroll-plan/plan-claimed", role: "planner", planRecorded: true });
+    store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES ('cl-1', ?, 1, 'builder-1', ?, ?, ?)")
+      .run(claimed.ref, T0.toISOString(), at(1).toISOString(), T0.toISOString());
+    const approvedQueued = await makeCheckout("plan-approved", { branch: "toolroll-plan/plan-approved", role: "planner", planRecorded: true });
+    expect(approve(store, "plan-approved", "alex", T0, store.getScope("plan-approved")!.digest, approverToken).ok).toBe(true);
+    const liveRun = await makeCheckout("plan-open", { branch: "toolroll-plan/plan-open", role: "planner", open: true });
 
-    // WorktreePool.removeClean removes clean plan folder and keeps branch, while refusing dirty/in-use.
-    expect(await pool.removeClean(dirtyPlan.path)).toBe("has changes");
-    expect(await pool.removeClean(livePlan.path)).toBe("in use");
-    expect(await pool.removeClean(cleanPlan.path)).toBe("removed");
-    expect(existsSync(cleanPlan.path)).toBe(false);
-    expect(await branchExists(cleanPlan.branch)).toBe(true);
+    // Worker-only pass (no OS occupancy callback) never removes plan folders.
+    expect((await cleanCheckouts(store, pool, () => at(0), { manual: false, actor: "worker", repo })).removed).toEqual([]);
 
-    // Automatic cleanCheckouts removes remaining clean plan checkout, leaves dirty & in-use.
-    const swept = await cleanCheckouts(store, pool, () => at(0), { manual: false, actor: "worker", repo });
-    expect(swept.removed.map(one => one.path)).toEqual([legacyPlan.path]);
-    expect(existsSync(legacyPlan.path)).toBe(false);
-    expect(existsSync(dirtyPlan.path)).toBe(true);
-    expect(existsSync(livePlan.path)).toBe(true);
-    expect(await branchExists(legacyPlan.branch)).toBe(true);
-  });
+    // Cleanup = "never" blocks plan folder removal even in sweep.
+    store.setCheckoutCleanup("never", "alex", T0);
+    expect((await sweep(at(0))).removed).toEqual([]);
+    store.setCheckoutCleanup("7d", "alex", T0);
 
-  test("(b) replaced and revised tasks drop superseded clean folders (branch kept), keeping dirty, in-use and shared-branch folders", async () => {
-    // Replaced task (task_replacement): superseded clean folder goes immediately while replacement is still queued.
-    const oldTask = await makeCheckout("old-task", { state: "done" });
-    const replacement = await makeCheckout("new-task", { state: "queued" });
-    store.handle.prepare("INSERT INTO task_replacement (task_ref, successor, at) VALUES (?, ?, ?)").run(oldTask.ref, "new-task", T0.toISOString());
-
-    // Replaced task with dirty folder stays.
-    const dirtyReplaced = await makeCheckout("old-dirty", { state: "done", dirty: true });
-    store.createTask({ id: "new-dirty", title: "new-dirty" }, T0);
-    store.handle.prepare("INSERT INTO task_replacement (task_ref, successor, at) VALUES (?, ?, ?)").run(dirtyReplaced.ref, "new-dirty", T0.toISOString());
-
-    // Revised task on its own child branch: superseded parent clean folder goes even while child is active/waiting.
-    const parent = await makeCheckout("rev-parent", { state: "done" });
-    const child = await makeCheckout("rev-child", { state: "queued", revisionOf: "rev-parent" });
-
-    // Legacy revision sharing parent's exact branch keeps the shared folder while active.
-    const sharedParent = await makeCheckout("shared-parent", { state: "done" });
-    store.createTask({ id: "shared-child", title: "shared-child" }, T0);
-    const sharedChildRef = store.refFor("built-in", "shared-child").id;
-    store.placeTask(sharedChildRef, repo);
-    store.handle.prepare("UPDATE task_ref SET revision_of = 'shared-parent' WHERE id = ?").run(sharedChildRef);
-    store.startRun({ taskRef: sharedChildRef, leaseId: "l-shared", runner: "builder-1", branch: sharedParent.branch, worktree: sharedParent.path, route: ROUTE, now: T0 });
-
-    const plan = await checkoutPlan(store, pool, at(0), { manual: true });
-    expect(plan.go.map(one => one.path).sort()).toEqual([oldTask.path, parent.path].sort());
-    expect(plan.stay.find(one => one.path === replacement.path)?.why).toBe("task not finished");
-    expect(plan.stay.find(one => one.path === child.path)?.why).toBe("task not finished");
-    expect(plan.stay.find(one => one.path === dirtyReplaced.path)?.why).toBe("has changes");
-    expect(plan.stay.find(one => one.path === sharedParent.path)?.why).toBe("in use");
-
-    const cleaned = await cleanCheckouts(store, pool, () => at(0), { manual: false, actor: "worker", repo });
-    expect(cleaned.removed.map(one => one.path).sort()).toEqual([oldTask.path, parent.path].sort());
-    expect(existsSync(oldTask.path)).toBe(false);
-    expect(existsSync(parent.path)).toBe(false);
-    expect(await branchExists(oldTask.branch)).toBe(true);
-    expect(await branchExists(parent.branch)).toBe(true);
-    expect(existsSync(dirtyReplaced.path)).toBe(true);
-    expect(existsSync(sharedParent.path)).toBe(true);
-  });
-
-  test("(c) result waiting for review > 7 days drops its clean folder (branch kept) and recreates on demand on task attach", async () => {
-    const waiting = await makeCheckout("wait-review", { state: "done", when: T0 });
-    const dirtyWaiting = await makeCheckout("wait-dirty", { state: "done", when: T0, dirty: true });
-
-    // At 6 days: still kept as waiting for review.
-    const day6 = await checkoutPlan(store, pool, at(6), { manual: true });
-    expect(day6.go).toEqual([]);
-    expect(day6.stay.find(one => one.path === waiting.path)?.why).toBe("waiting for review");
-
-    // At 8 days: clean folder drops, dirty stays, branch stays.
-    const day8 = await checkoutPlan(store, pool, at(8), { manual: true });
-    expect(day8.go.map(one => one.path)).toEqual([waiting.path]);
-    expect(day8.stay.find(one => one.path === dirtyWaiting.path)?.why).toBe("has changes");
-
-    const cleaned = await cleanCheckouts(store, pool, () => at(8), { manual: false, actor: "worker", repo });
-    expect(cleaned.removed.map(one => one.path)).toEqual([waiting.path]);
-    expect(existsSync(waiting.path)).toBe(false);
-    expect(existsSync(dirtyWaiting.path)).toBe(true);
-    expect(await branchExists(waiting.branch)).toBe(true);
-
-    // Opening via `toolroll task attach` recreates the folder on demand from the kept branch!
-    store.close();
-    const lines: string[] = [];
-    let code: number;
-    try {
-      code = await runOperate("task", ["attach", "wait-review", "--json"], line => { lines.push(line); }, { databaseFile: db, now: at(9) });
-    } finally {
-      store = openStore(db);
+    // Sweep removes only clean, unoccupied, strong-proof-verified recorded plan folders with no live claim / queued attempt / open run.
+    const swept = await sweep(at(0), p => p === occupied.path);
+    expect(swept.removed.map(one => one.path).sort()).toEqual([recorded.path, legacy.path].sort());
+    expect(existsSync(recorded.path)).toBe(false);
+    expect(existsSync(legacy.path)).toBe(false);
+    expect(await branchExists(recorded.branch)).toBe(true);
+    expect(await branchExists(legacy.branch)).toBe(true);
+    for (const kept of [unrecorded, dirty, ownRef, occupied, claimed, approvedQueued, liveRun]) {
+      expect(existsSync(kept.path), kept.branch).toBe(true);
     }
-    expect(code, lines.join("\n")).toBe(0);
-    const payload = JSON.parse(lines.join("\n")) as { worktree: string; recreated?: boolean; branch: string };
-    expect(payload.worktree).toBe(waiting.path);
-    expect(payload.recreated).toBe(true);
-    expect(existsSync(waiting.path)).toBe(true);
-    expect(existsSync(join(waiting.path, "wait_review.txt"))).toBe(true);
-    expect((await git(["rev-parse", "HEAD"], waiting.path)).stdout.trim()).toBe(waiting.head);
-
-    // Freshly recreated checkout is kept for another 7 days (not immediately deleted on day 9).
-    const freshPool = new WorktreePool(store, { root: poolRoot });
-    const day10 = await checkoutPlan(store, freshPool, at(10), { manual: true });
-    expect(day10.go.find(one => one.path === waiting.path)).toBeUndefined();
   });
 
-  test("(d) StorageSizes persists across runs and toolroll storage uses cached sizes and answers well under 5 s", async () => {
+  test("(b) superseded versions' clean folders go via sweep strong-proof + occupancy even under 7d cleanup, never while family has live work", async () => {
+    // Set 7d cleanup and disable 14d idle cleanup so only superseded sweep reclaim can remove at day 0.
+    store.setCheckoutCleanup("7d", "alex", T0);
+    setCheckoutIdle(store, "never", "alex", T0);
+
+    // 1. Replaced task (task_replacement) whose successor is finished (no queued/live work) -> goes via sweep.
+    const replacedReady = await makeCheckout("rep-old", { state: "cancelled" });
+    const replacementDone = await makeCheckout("rep-new", { state: "done" });
+    store.handle.prepare("INSERT INTO task_replacement (task_ref, successor, at) VALUES (?, ?, ?)").run(replacedReady.ref, "rep-new", T0.toISOString());
+
+    // 2. Replaced task whose successor is still queued -> stays!
+    const replacedBusy = await makeCheckout("rep-busy-old", { state: "cancelled" });
+    await makeCheckout("rep-busy-new", { state: "queued" });
+    store.handle.prepare("INSERT INTO task_replacement (task_ref, successor, at) VALUES (?, ?, ?)").run(replacedBusy.ref, "rep-busy-new", T0.toISOString());
+
+    // 3. Settled revision_of ancestor -> parent goes immediately under 7d cleanup while completed child waits 7d.
+    const revParent = await makeCheckout("rev-p", { state: "done" });
+    const revChild = await makeCheckout("rev-c", { state: "done", revisionOf: "rev-p" });
+    store.recordAction({ at: T0.toISOString(), actor: "alex", repo, taskId: "rev-p", runId: revChild.run, action: COMPLETION_ACTION, outcome: "completed", source: "request", detail: "accepted" });
+
+    // 4. Superseded folder with a worktree-local ref (strong proof refuses) and an occupied superseded folder -> both stay!
+    const revOwnRef = await makeCheckout("rep-ownref", { state: "cancelled" });
+    await makeCheckout("rep-ownref-new", { state: "done" });
+    store.handle.prepare("INSERT INTO task_replacement (task_ref, successor, at) VALUES (?, ?, ?)").run(revOwnRef.ref, "rep-ownref-new", T0.toISOString());
+    await git(["update-ref", "refs/worktree/kept", "HEAD"], revOwnRef.path);
+
+    const revOcc = await makeCheckout("rep-occ", { state: "cancelled" });
+    await makeCheckout("rep-occ-new", { state: "done" });
+    store.handle.prepare("INSERT INTO task_replacement (task_ref, successor, at) VALUES (?, ?, ?)").run(revOcc.ref, "rep-occ-new", T0.toISOString());
+
+    // Worker-only pass (no OS occupancy callback) respects 7d wait and removes nothing at day 0.
+    expect((await cleanCheckouts(store, pool, () => at(0), { manual: false, actor: "worker", repo })).removed).toEqual([]);
+
+    // Cleanup = "never" keeps everything.
+    store.setCheckoutCleanup("never", "alex", T0);
+    expect((await sweep(at(0))).removed).toEqual([]);
+    store.setCheckoutCleanup("7d", "alex", T0);
+
+    // Sweep reclaims only the two clean, unoccupied, strong-proof-verified superseded folders.
+    const swept = await sweep(at(0), p => p === revOcc.path);
+    expect(swept.removed.map(one => one.path).sort()).toEqual([replacedReady.path, revParent.path].sort());
+    expect(existsSync(replacedReady.path)).toBe(false);
+    expect(existsSync(revParent.path)).toBe(false);
+    expect(await branchExists(replacedReady.branch)).toBe(true);
+    expect(await branchExists(revParent.branch)).toBe(true);
+    for (const kept of [replacementDone, replacedBusy, revChild, revOwnRef, revOcc]) {
+      expect(existsSync(kept.path), kept.branch).toBe(true);
+    }
+  });
+
+  test("(c) StorageSizes persists across runs and toolroll storage uses cached sizes and answers well under 5 s", async () => {
     const item = await makeCheckout("cached-one", { state: "done", when: T0 });
     const cacheFile = storageSizesFile(db);
 
