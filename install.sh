@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/ap9000/toolroll/main/install.sh | sh
 #
-# It checks everything it needs first (Node.js 22.23+, 24.21+ or 26, git 2.41 or newer,
+# It checks everything it needs first (Node.js 22.20 or newer, git 2.41 or newer,
 # and on Linux the sandbox tools); if anything is missing, it lists all of it with
 # the commands that install it, and stops. Then it installs
 # the `toolroll` command with npm (`standing-orders`, the older name, still
@@ -47,18 +47,19 @@ if [ "$os" = "Linux" ]; then
 else
   node_how="install it from https://nodejs.org/en/download, or with \`brew install node\`"
 fi
+sqlite_warn=""
 if ! command -v node >/dev/null 2>&1; then
-  need "Node.js 22.23+, 24.21+ or 26 (none was found)"
+  need "Node.js 22.20 or newer (none was found)"
   how "Node.js: $node_how"
 else
   version=$(node -p 'process.versions.node')
   major=${version%%.*}
   rest=${version#*.}
   minor=${rest%%.*}
-  # Its bundled SQLite must have the WAL-reset fix (3.51.3, or 3.50.7 / 3.44.6): Toolroll's engine shares the database
-  # with its Node processes and refuses one without it (src/engine-sqlite-floor.ts). A distribution's own nodejs often
-  # links the system's SQLite instead, so the version Node reports is the one that counts.
-  sqlite=$(node -p 'process.versions.sqlite' 2>/dev/null)
+  # Warn (never refuse) when this Node's SQLite lacks the WAL-reset fix (3.51.3, or 3.50.7 / 3.44.6;
+  # src/engine-sqlite-floor.ts). A distribution's own nodejs often links the system's SQLite instead,
+  # so the version Node reports is the one that counts.
+  sqlite=$(node -p 'process.versions.sqlite' 2>/dev/null) || sqlite=""
   smajor=${sqlite%%.*}
   srest=${sqlite#*.}
   sminor=${srest%%.*}
@@ -71,14 +72,16 @@ else
          || { [ "$sminor" -eq 50 ] && [ "$spatch" -ge 7 ]; } || { [ "$sminor" -eq 44 ] && [ "$spatch" -ge 6 ]; }; }; }; then sqlite_ok=yes; fi ;;
   esac
   if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 20 ]; }; then
-    need "Node.js 22.23+, 24.21+ or 26 (this computer has $version)"
+    need "Node.js 22.20 or newer (this computer has $version)"
     how "Node.js: $node_how"
-  elif [ "$sqlite_ok" != "yes" ]; then
-    need "Node.js 22.23+, 24.21+ or 26 (this computer has $version, whose SQLite ${sqlite:-of an unknown version} has the WAL-reset bug)"
-    how "Node.js: $node_how"
-  elif ! command -v npm >/dev/null 2>&1; then
-    need "npm, which comes with Node.js"
-    how "npm: install Node.js again from https://nodejs.org/en/download"
+  else
+    if [ "$sqlite_ok" != "yes" ]; then
+      sqlite_warn="${sqlite:-of an unknown version}"
+    fi
+    if ! command -v npm >/dev/null 2>&1; then
+      need "npm, which comes with Node.js"
+      how "npm: install Node.js again from https://nodejs.org/en/download"
+    fi
   fi
 fi
 
@@ -190,6 +193,41 @@ fi
 cli="toolroll"
 command -v toolroll >/dev/null 2>&1 || cli="standing-orders"
 say "Installed $("$cli" --version 2>/dev/null || echo "$cli")."
+
+if [ -n "$sqlite_warn" ]; then
+  current_node=$(command -v node 2>/dev/null) || current_node=""
+  candidates=""
+  candidate_count=0
+  # List other installed Node paths without executing any of them (src/engine-sqlite-floor.ts).
+  add_candidate() {
+    p="$1"
+    [ "$candidate_count" -lt 6 ] || return 0
+    [ -n "$p" ] && [ "$p" != "$current_node" ] || return 0
+    if [ -f "$p" ] || [ -L "$p" ]; then
+      case ", $candidates," in *", $p,"*) return 0 ;; esac
+      if [ -n "$candidates" ]; then candidates="$candidates, $p"; else candidates="$p"; fi
+      candidate_count=$((candidate_count + 1))
+    fi
+  }
+  for p in \
+    "$HOME"/.nvm/versions/node/*/bin/node \
+    "$HOME"/.local/share/fnm/node-versions/*/installation/bin/node \
+    /opt/homebrew/opt/node/bin/node \
+    /opt/homebrew/opt/node@*/bin/node \
+    /usr/local/opt/node/bin/node \
+    /usr/local/opt/node@*/bin/node \
+    /opt/homebrew/bin/node \
+    /usr/local/bin/node \
+    /usr/bin/node; do
+    add_candidate "$p"
+  done
+  candidate_tail=""
+  if [ -n "$candidates" ]; then
+    candidate_tail=" Node executables on this computer (not checked; \`<path> --version\` says which): $candidates."
+  fi
+  say ""
+  printf 'Warning: Your Node'\''s SQLite %s has a known bug that can rarely corrupt the database when several Toolroll processes share it. Install Node 22.23+, 24.21+ or 26 from nodejs.org/nvm/NodeSource — then run: toolroll update --node <path> --yes.%s\n' "$sqlite_warn" "$candidate_tail" >&2
+fi
 
 if [ -z "$agents" ]; then
   say ""

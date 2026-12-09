@@ -11,7 +11,8 @@ name: Install smoke
 # at a real pseudo-terminal, first and again, asserting the
 # outcome and the state it leaves (local mode on, or nothing made): a desktop user with umask 0002 (refused with the
 # exact repair; after it, a clean start), on x64 and arm64; Docker's default profile with no user namespaces; Alpine
-# (musl, busybox ps); Fedora without procps-ng; Debian 12 (refused at the git floor), Debian 13 (opens), and Node 26
+# (musl, busybox ps; opens with the unpatched SQLite warning); Fedora without procps-ng (opens with the unpatched
+# SQLite warning); Debian 12 (refused at the git floor), Debian 13 (opens), and Node 26
 # (Homebrew's current `node`). An open lane is stopped with `toolroll stop`, its recorded worker awaited until gone, and
 # the second start must be a new worker on the same installation. None has xdg-open or a display.
 #
@@ -50,8 +51,11 @@ on:
       - "src/runner-process.ts"
       - "src/browser-open.ts"
       - "src/git-floor.ts"
+      - "src/engine-sqlite-floor.ts"
+      - "src/node-floor-entry.ts"
       - "src/doctor.ts"
       - "scripts/container-smoke.*"
+      - "scripts/engine-build.mjs"
       - "scripts/tui-build.mjs"
       - "src/tui-launch.ts"
       - ".github/workflows/install-smoke.yml"
@@ -154,6 +158,14 @@ jobs:
         run: |
           case "$RUNNER_ARCH" in X64) platform=linux-x64 target=x86_64-unknown-linux-musl ;; ARM64) platform=linux-arm64 target=aarch64-unknown-linux-musl ;; *) echo "::error::no workbench platform for $RUNNER_ARCH"; exit 1 ;; esac
           echo "PLATFORM=$platform" >> "$GITHUB_ENV"
+          if ! command -v musl-gcc >/dev/null; then
+            apt=(sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+            for attempt in 1 2 3; do
+              timeout 120 "${apt[@]}" update && timeout 120 "${apt[@]}" install -y --no-install-recommends musl-tools && break
+              echo "::warning::musl-tools: attempt $attempt failed, retrying"; sleep 10
+            done
+            command -v musl-gcc >/dev/null || { echo "::error::musl-tools could not be installed"; exit 1; }
+          fi
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' tui/rust-toolchain.toml)"
           test -n "$toolchain"
           rustup toolchain install "$toolchain" --profile minimal --target "$target"
@@ -186,6 +198,8 @@ jobs:
           npm run build
           node scripts/tui-build.mjs --bundle dist/tui --targets "$PLATFORM"
           node scripts/tui-build.mjs --verify --targets "$PLATFORM"
+          node scripts/engine-build.mjs --bundle dist/engine --targets "$PLATFORM"
+          node scripts/engine-build.mjs --verify --targets "$PLATFORM"
           mkdir -p "$RUNNER_TEMP/smoke"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/smoke"
           cp scripts/container-smoke.sh scripts/container-smoke.mjs "$RUNNER_TEMP/smoke/"

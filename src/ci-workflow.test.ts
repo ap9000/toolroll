@@ -291,7 +291,7 @@ describe("the CI workflows", () => {
       .filter(step => step.uses?.startsWith("actions/setup-node@") && step.with?.["cache"] === "npm").map(step => ({ where: `${one.file} ${id}`, step }))));
     expect(steps.length).toBeGreaterThan(10);
     // The one exception, by name: the upgrade test rolls back to old releases, and every release up to 0.9.105 refuses
-    // the Tasks list on SQLite 3.54+, while the candidate refuses one below 3.51.3 (the WAL-reset fix). It runs an exact
+    // the Tasks list on SQLite 3.54+, while the candidate warns on one below 3.51.3 (the WAL-reset fix). It runs an exact
     // Node whose SQLite is between the two (24.21.0: SQLite 3.53.4).
     const PINNED: Record<string, string> = { "upgrade-path.yml upgrade": "24.21.0" };
     for (const { where, step } of steps) {

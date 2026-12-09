@@ -14,7 +14,7 @@ node scripts/shadow-run.mjs --help
 
 `<worktree>` is a checkout of the candidate with `npm run build` done (`dist/`, and `dist/engine/` when the build ships
 `toolroll-engine`) and `node_modules` (a symlink to a shared one is fine). Run the script with the Node the candidate
-needs: a build with the engine wants a Node whose SQLite has the WAL-reset fix (`src/engine-sqlite-floor.ts`). The live
+needs: a build with the engine warns on a Node whose SQLite lacks the WAL-reset fix (`src/engine-sqlite-floor.ts`); use Node 22.23+, 24.21+ or 26 for clean runs. The live
 database is found the way Toolroll finds it (`TOOLROLL_DB`, else the config folder), or pass `--live-db <file>`.
 `--out <dir>` picks where the throwaway folder goes (default: the temp folder; keep its path short, Unix sockets inside
 it have a length limit); `--keep` keeps the database copy and what the candidate wrote beside it; `--runner <name>`

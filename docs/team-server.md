@@ -10,7 +10,7 @@ or your tailnet. Over HTTPS through the proxy, Toolroll sends `Strict-Transport-
 
 ## 1. Install on the host
 
-Use an ordinary account (here `toolroll`) with Node.js 22.23+, 24.21+ or 26, git and npm.
+Use an ordinary account (here `toolroll`) with Node.js 22.20+ (22.23+, 24.21+ or 26 recommended), git and npm.
 
 ```sh
 sudo useradd --create-home --shell /bin/bash toolroll
