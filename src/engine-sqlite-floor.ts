@@ -1,15 +1,19 @@
 /**
- * SQLite WAL-reset corruption bug floor check for multi-process WAL coexistence (Slices 1–4).
+ * SQLite WAL-reset corruption bug check for multi-process WAL coexistence (Slices 1–4).
  *
  * SQLite's documented WAL-reset corruption bug (https://sqlite.org/wal.html#the_wal_reset_bug)
  * affects 3.7.0–3.51.2 under concurrent writers + checkpoints and was fixed in 3.51.3
- * (backported to 3.50.7 and 3.44.6). Rust bundles SQLite >= 3.54.0 via libsqlite3-sys >= 0.39.0;
- * Node processes participating in multi-process WAL coexistence with toolroll-engine MUST also
- * bundle a patched SQLite version.
+ * (backported to 3.50.7 and 3.44.6). Rust bundles SQLite >= 3.54.0 via libsqlite3-sys >= 0.39.0.
+ *
+ * Owner decision (2026-12-08): an unpatched Node SQLite (e.g. distro Node linked to system SQLite
+ * 3.49/3.50.x/3.51.0–3.51.2 on Alpine, Fedora, Ubuntu) WARNS once per start rather than refusing,
+ * and lists candidate Nodes found on disk without executing any of them. `toolroll update --node <path>`
+ * still validates that an explicitly chosen replacement Node has a patched SQLite.
  */
 
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, lstatSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
 type SqliteVersion = readonly [major: number, minor: number, patch: number];
@@ -35,19 +39,8 @@ export function isPatchedNodeSqlite(raw: string | null | undefined): boolean {
   return false;
 }
 
-/** Which Node releases have a patched SQLite, in a person's words (checked against each line's bundled SQLite). */
-export const PATCHED_NODE_WORDS = "Node 22.23 or newer, Node 24.21 or newer, or Node 26";
-
-/** Guidance message when Node's bundled SQLite is unpatched for multi-process WAL coexistence. */
-export function nodeSqliteCoexistenceProblem(
-  sqliteVersion: string | null | undefined = (process.versions as { sqlite?: string }).sqlite,
-  nodeVersion: string = process.versions.node,
-  platform: NodeJS.Platform = process.platform,
-): string | null {
-  if (isPatchedNodeSqlite(sqliteVersion)) return null;
-  const how = platform === "darwin" ? " (for example `nvm install 24` or `brew install node`)" : " (for example `nvm install 24`)";
-  return `This Node (${nodeVersion}) bundles SQLite ${sqliteVersion ?? "of an unknown version"}, which has SQLite's WAL-reset bug (fixed in 3.51.3, and in 3.50.7 and 3.44.6): Toolroll's engine and its Node processes share the database, so it won't run them on it. ${PATCHED_NODE_WORDS} works${how}.`;
-}
+/** Which Node releases bundle a patched SQLite, in a person's words. */
+export const PATCHED_NODE_WORDS = "Node 22.23+, 24.21+ or 26";
 
 /** A Node executable on this computer, as it answers for itself. */
 export type NodeRuntime = { path: string; version: string; sqlite: string; arch: string };
@@ -87,22 +80,79 @@ export function nodeCandidates(home: string, read: (dir: string) => string[] = d
   return [...new Set(out)].filter(exists);
 }
 
-/** Why the Node `who` runs can't run this release, what works, and the one command that moves it ("Nothing was
- * changed." is the caller's to add). `candidates`: Node paths found here (nodeCandidates), listed unchecked. */
-export function nodeFloorWords(who: string, runtime: NodeRuntime, candidates: readonly string[], fix: (node: string) => string): string {
-  const head = `${who} runs Node ${runtime.version} (${runtime.path}), whose SQLite ${runtime.sqlite || "(unknown version)"} has the WAL-reset bug that can corrupt the database once Toolroll's engine shares it. ${PATCHED_NODE_WORDS} from nodejs.org works: they bundle a fixed SQLite. A distribution's nodejs that uses the system's SQLite works only when that SQLite is 3.51.3 or newer.`;
-  const others = candidates.filter(one => one !== runtime.path).slice(0, 6);
-  const install = `install one (for example \`nvm install 24\`${process.platform === "darwin" ? " or `brew install node`" : ""})`;
-  const listed = others.length > 0 ? ` Node executables on this computer (not checked; \`<path> --version\` says which): ${others.join(", ")}. Pick one whose version is one of those, or ${install},` : ` ${install[0]!.toUpperCase()}${install.slice(1)},`;
-  return `${head}${listed} then run: ${fix("<path to that node>")}.`;
+function candidateTail(currentPath: string, candidates: readonly string[]): string {
+  const others = candidates.filter(one => one !== currentPath).slice(0, 6);
+  if (others.length === 0) return "";
+  return ` Node executables on this computer (not checked; \`<path> --version\` says which): ${others.join(", ")}.`;
 }
 
-/** Throws if the running Node runtime bundles an unpatched SQLite version. */
-export function assertPatchedNodeSqliteForCoexistence(
-  sqliteVersion: string | undefined = (process.versions as { sqlite?: string }).sqlite,
-  nodeVersion: string = process.versions.node,
-  platform: NodeJS.Platform = process.platform,
-): void {
-  const problem = nodeSqliteCoexistenceProblem(sqliteVersion, nodeVersion, platform);
-  if (problem !== null) throw new Error(problem);
+/**
+ * Plain-English warning when a Node's SQLite lacks the WAL-reset fix, with installed candidate Node paths
+ * listed without executing them. Returns null when the SQLite version is patched.
+ */
+export function nodeSqliteWarning(
+  runtime: Pick<NodeRuntime, "path" | "sqlite"> & { version?: string },
+  candidates: readonly string[] = [],
+  options: { fix?: (node: string) => string; subject?: string } = {},
+): string | null {
+  if (isPatchedNodeSqlite(runtime.sqlite)) return null;
+  const fix = options.fix ?? ((node: string) => `toolroll update --node ${node} --yes`);
+  const sqliteLabel = runtime.sqlite.trim() !== "" ? runtime.sqlite.trim() : "(unknown version)";
+  const prefix = options.subject !== undefined
+    ? `${options.subject} runs Node ${runtime.version ?? process.versions.node} (${runtime.path}). `
+    : "";
+  const core = `${prefix}Your Node's SQLite ${sqliteLabel} has a known bug that can rarely corrupt the database when several Toolroll processes share it. Install ${PATCHED_NODE_WORDS} from nodejs.org/nvm/NodeSource — then run: ${fix("<path>")}.`;
+  return `${core}${candidateTail(runtime.path, candidates)}`;
+}
+
+/** Guidance warning for the running Node's SQLite version (null when patched). */
+export function nodeSqliteCoexistenceProblem(
+  sqliteVersion: string | null | undefined = (process.versions as { sqlite?: string }).sqlite,
+  nodePath: string = process.execPath,
+  candidates: readonly string[] = [],
+): string | null {
+  return nodeSqliteWarning({ path: nodePath, sqlite: sqliteVersion ?? "" }, candidates);
+}
+
+/** Refusal wording when a person explicitly passes an unpatched Node to `toolroll update --node <path>`. */
+export function nodeSwitchRefusal(
+  runtime: NodeRuntime,
+  candidates: readonly string[],
+  fix: (node: string) => string,
+): string {
+  const sqliteLabel = runtime.sqlite.trim() !== "" ? runtime.sqlite.trim() : "(unknown version)";
+  const tail = candidateTail(runtime.path, candidates);
+  return `${runtime.path} runs Node ${runtime.version}, whose SQLite ${sqliteLabel} has the WAL-reset bug; --node requires a Node with a patched SQLite (3.51.3+, 3.50.7+ or 3.44.6+). Install ${PATCHED_NODE_WORDS} from nodejs.org/nvm/NodeSource — then run: ${fix("<path>")}.${tail}`;
+}
+
+let warnedThisProcess = false;
+
+/**
+ * Emit the unpatched Node SQLite warning at most once per process (unless `force` is set for tests).
+ * Returns the warning text when emitted, or null when patched or already emitted in this process.
+ */
+export function warnUnpatchedNodeSqliteOnce(options: {
+  sqlite?: string | null;
+  nodePath?: string;
+  home?: string;
+  candidates?: () => readonly string[];
+  write?: (line: string) => void;
+  force?: boolean;
+} = {}): string | null {
+  const sqlite = "sqlite" in options ? options.sqlite : (process.versions as { sqlite?: string }).sqlite;
+  if (isPatchedNodeSqlite(sqlite)) return null;
+  if (options.force !== true && warnedThisProcess) return null;
+  const nodePath = options.nodePath ?? process.execPath;
+  const found = (options.candidates ?? (() => nodeCandidates(options.home ?? homedir())))();
+  const message = nodeSqliteWarning({ path: nodePath, sqlite: sqlite ?? "" }, found);
+  if (message === null) return null;
+  if (options.force !== true) warnedThisProcess = true;
+  const write = options.write ?? ((line: string) => { process.stderr.write(`${line}\n`); });
+  write(`Warning: ${message}`);
+  return message;
+}
+
+/** Reset the once-per-process warning state (tests only). */
+export function resetNodeSqliteWarningForTests(): void {
+  warnedThisProcess = false;
 }

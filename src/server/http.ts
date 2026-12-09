@@ -38,6 +38,10 @@ export type ServeOptions = {
   demoLead?: import("../demo.js").DemoLead;
   /** Tests: the bin whose real path says how Toolroll was installed (Settings → Updates' command). */
   installBin?: string;
+  /** Tests: override the running Node's SQLite version for the console warning banner. */
+  nodeSqlite?: string | null;
+  /** Tests: override installed Node candidate paths listed in the console warning banner without executing them. */
+  nodeCandidates?: () => string[];
   /** Native coding workspace injection for isolated integration tests. */
   codingWorkspace?: CodingWorkspace;
   /** Live terminals (tests stand their own in; null turns them off). Default: one on a machine that runs agents. */

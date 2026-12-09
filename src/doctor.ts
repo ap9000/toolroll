@@ -19,6 +19,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { daemonStatus, installedServiceDefinition, planDaemon, type ServiceDefinition, type SupervisorRunner } from "./daemon.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning } from "./engine-sqlite-floor.js";
 import { scanForSecrets } from "./evidence.js";
 import { envelopeJson } from "./envelope.js";
 import { detectFirstRunAgents, formatFirstRunAgentsTable, type FirstRunDetection } from "./first-run-detect.js";
@@ -44,6 +45,8 @@ export type DoctorReport = { ok: boolean; checked: string[]; findings: DoctorFin
   /** Whether this system can tell a process from a later one with its id (process-identity.ts): `up` won't start
    * without it. Null when it can. */
   processIdentity?: { problem: string | null };
+  /** Running Node's SQLite against the WAL-reset bug (engine-sqlite-floor.ts): warning only, never fails `ok`. */
+  nodeSqlite?: { sqlite: string | null; warning: string | null };
   /** Self-healing: projects whose builder checks in while its loop there stopped (no live watch lease), each with the
    * queued tasks waiting on it. Absent when the database couldn't be read; Toolroll restarts these by itself. */
   builders?: { project: string; repo: string; ready: number }[];
@@ -71,6 +74,10 @@ export type DoctorDeps = {
   processIdentityProblem?: string | null;
   /** A test's stand-in for first-run-detect.ts detectFirstRunAgents. */
   detectFirstRun?: () => Promise<FirstRunDetection>;
+  /** Running Node's SQLite version (a test's stand-in for process.versions.sqlite). */
+  nodeSqlite?: string | null;
+  /** Installed Node paths listed in a warning without executing them (a test's stand-in). */
+  nodeCandidates?: () => string[];
 };
 
 /** Claude Code's and Codex's installs on `env`'s PATH that Toolroll won't run for their sign-in check, with the repair. */
@@ -430,6 +437,7 @@ export function doctorLines(report: DoctorReport): string[] {
     gap.steps.forEach((step, index) => lines.push(`  ${index + 1}. ${step}`));
   }
   for (const note of report.notes) lines.push("", `Note: ${note}`);
+  if (report.nodeSqlite?.warning != null) lines.push("", `Warning: ${report.nodeSqlite.warning}`);
   const optIn = report.sandbox?.repair?.includes(UNCONFINED_OPT_IN) === true;
   if (report.sandbox !== undefined) lines.push("", `Sandbox: ${sandboxRuntimeWords()}${report.sandbox.problem === null ? ", working here." : `, not available here: ${report.sandbox.problem}. Builds don't start ${optIn ? "here." : "unless an instance operator allows unconfined agents."}`}`);
   if (report.sandbox?.repair !== undefined && report.sandbox.repair.length > 0) lines.push(...report.sandbox.repair, ...report.sandbox.kind === "trust" ? ["Then run `toolroll doctor` again."] : []);
@@ -461,6 +469,14 @@ export async function runDoctorCommand(argv: readonly string[], write: (line: st
   if (report.git.problem !== null) report.ok = false;
   report.processIdentity = { problem: deps.processIdentityProblem === undefined ? processIdentityProblem() : deps.processIdentityProblem };
   if (report.processIdentity.problem !== null) report.ok = false;
+  const sqlite = deps.nodeSqlite !== undefined ? deps.nodeSqlite : (process.versions.sqlite ?? null);
+  const sqliteWarning = isPatchedNodeSqlite(sqlite)
+    ? null
+    : nodeSqliteWarning(
+        { path: process.execPath, version: process.versions.node, sqlite: sqlite ?? "" },
+        (deps.nodeCandidates ?? (() => nodeCandidates(deps.home ?? homedir())))(),
+      );
+  report.nodeSqlite = { sqlite, warning: sqliteWarning };
   // Self-healing: the queue against the builders' live watch leases, read without migrating. A database that can't be
   // read says nothing here (the other checks stand on their own); a stalled builder is reported, not failed on.
   const builders = await stalledBuilders(deps.databaseFile, deps.env ?? process.env, deps.home ?? homedir());

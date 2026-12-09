@@ -411,7 +411,7 @@ import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveP
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
 import { disableNodeAutoCheckpoint } from "./db-tuning.js";
 import { OwnEngine } from "./engine-launch.js";
-import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords } from "./engine-sqlite-floor.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, warnUnpatchedNodeSqliteOnce } from "./engine-sqlite-floor.js";
 import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { noticeGitIncidents } from "./git-incident.js";
@@ -462,8 +462,10 @@ export type Write = (line: string) => void;
 export const EXIT = { ok: 0, failed: 1, usage: 2, refused: 3 } as const;
 
 export type OperateOptions = {
-  /** The running Node's SQLite version (tests); `up` and `watch` refuse an unpatched one before the database opens. */
+  /** The running Node's SQLite version (tests); `up`, `watch` and `status` warn on an unpatched one. */
   nodeSqlite?: string;
+  /** Test seam: captures the unpatched Node SQLite warning emitted by `up`/`watch`. */
+  onNodeSqliteWarning?: (line: string) => void;
   /** Native-shell proof key, passed in memory rather than command-line arguments. */
   desktopIdentity?: string;
   /** A desktop service directory is state, never an implicitly enrolled project. */
@@ -1353,13 +1355,15 @@ async function runOperateLocal(
     return validatePluginCommand(file, positional[1]!, write, json);
   }
 
-  // `up` and `watch` start the engine, which shares the database with this Node: one whose SQLite has the WAL-reset
-  // bug is refused here, before the migrating open below can move the database to this release's schema without an
-  // updater's backup (engine-sqlite-floor.ts; a process entry already ran node-floor-entry.ts, this covers the rest).
+  // `up` and `watch` start the engine, which shares the database with this Node: warn once per start if
+  // this Node's SQLite lacks the WAL-reset fix, then continue normally (engine-sqlite-floor.ts).
   const nodeSqlite = "nodeSqlite" in options ? options.nodeSqlite : process.versions.sqlite;
   if ((command === "up" || command === "watch") && options.upRole === undefined && file !== ":memory:" && !isPatchedNodeSqlite(nodeSqlite)) {
-    const runtime = { path: process.execPath, version: process.versions.node, sqlite: nodeSqlite ?? "", arch: process.arch };
-    return fail(write, json, command, "refused", `${nodeFloorWords("This Toolroll", runtime, nodeCandidates(homedir()), node => `toolroll update --node ${node} --yes`)} Nothing was changed.`, EXIT.refused);
+    warnUnpatchedNodeSqliteOnce({
+      sqlite: nodeSqlite ?? null,
+      write: options.onNodeSqliteWarning ?? longCommandProgress(write, json),
+      ...("nodeSqlite" in options ? { force: true } : {}),
+    });
   }
 
   let store: Store;
@@ -1581,7 +1585,7 @@ const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
   "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "watchShutdownWriteMs", "loopRelaunchMs",
   "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "releaseIo", "installBin",
-  "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent",
+  "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent", "nodeSqlite",
 ] as const;
 type Seam = typeof SEAMS[number];
 
@@ -10048,6 +10052,13 @@ async function statusCommand(
   const waiting = waitingUpdate(context.databaseFile, run => context.store.stopQuiescenceProblem(run) !== null, context.clock());
   const updateWaiting = waiting === null ? {} : { updateWaiting: { app: waiting.app, version: waiting.version, stopped: waiting.stopped, run: waiting.run, on: waiting.on, action: waiting.action } };
   const legacyWebhookWarning = loadWebhookTargets(process.env, dirname(context.databaseFile)).length > 0 ? LEGACY_WEBHOOK_WARNING : null;
+  const nodeSqlite = context.nodeSqlite !== undefined ? context.nodeSqlite : process.versions.sqlite;
+  const nodeSqliteWarningLine = isPatchedNodeSqlite(nodeSqlite)
+    ? null
+    : nodeSqliteWarning(
+        { path: process.execPath, version: process.versions.node, sqlite: nodeSqlite ?? "" },
+        nodeCandidates(homedir()),
+      );
   // Toolroll's service for this database running another build than this command: said, with the one command.
   const drift = ["source", "npx", "desktop"].includes(method.kind) ? null : (() => { try { return serviceDriftHere(context.databaseFile, { version: current, dist: context.laptopSeams?.dist ?? currentRuntime(current).dist }, context.laptopSeams ?? {}); } catch { return null; } })();
   const driftLine = drift === null ? null : driftWords(drift.service, drift.cli);
@@ -10064,7 +10075,7 @@ async function statusCommand(
   const laptop = { laptop: await laptopStatus(context.store, context.databaseFile, context.laptopSeams) };
   // Nothing else on this computer is left to notice a builder that died: a look at status brings it back when it may.
   if (!laptop.laptop.running && laptop.laptop.background === "on" && !machineActing()) await restartOwnBuilder(context.store, context.databaseFile, context.laptopSeams, context.clock()).catch(() => null);
-  return succeed(context.write, context.json, command, { ...status, projects, ...laptop, ...update, ...integrations, ...signedOut, ...updateWaiting, ...runtimeDrift, ...unsentReplies, ...(legacyWebhookWarning === null ? {} : { legacyWebhookWarning }) }, () => [...(waiting === null ? [] : [waiting.words]), ...(unsentLine === null ? [] : [unsentLine]), ...renderInstallationStatus(status), ...(projectsLine === null ? [] : [projectsLine]), ...(line === null ? [] : [line]), ...(driftLine === null ? [] : [driftLine]), ...signedOutLines, ...(brokenLine === null ? [] : [brokenLine]), ...(legacyWebhookWarning === null ? [] : [legacyWebhookWarning])]);
+  return succeed(context.write, context.json, command, { ...status, projects, ...laptop, ...update, ...integrations, ...signedOut, ...updateWaiting, ...runtimeDrift, ...unsentReplies, ...(legacyWebhookWarning === null ? {} : { legacyWebhookWarning }), ...(nodeSqliteWarningLine === null ? {} : { nodeSqliteWarning: nodeSqliteWarningLine }) }, () => [...(waiting === null ? [] : [waiting.words]), ...(unsentLine === null ? [] : [unsentLine]), ...renderInstallationStatus(status), ...(projectsLine === null ? [] : [projectsLine]), ...(line === null ? [] : [line]), ...(driftLine === null ? [] : [driftLine]), ...signedOutLines, ...(brokenLine === null ? [] : [brokenLine]), ...(legacyWebhookWarning === null ? [] : [legacyWebhookWarning]), ...(nodeSqliteWarningLine === null ? [] : [`Warning: ${nodeSqliteWarningLine}`])]);
 }
 
 function unsentRepliesLine(unsent: readonly { since: string; error: string | null }[]): string | null {
@@ -18552,9 +18563,9 @@ function dispatchOffLoop(context: Context, runFor: number | null): boolean {
 type EngineDispatch = { coordinator: DispatchCoordinator; worker: DispatchWorkerHandle | null; close: () => Promise<void> };
 
 /**
- * Start a worker's engine dispatch, or say why it can't start (thrown: a missing engine, or a Node whose SQLite is
- * below the floor — engine-sqlite-floor.ts). Null only for an in-memory database (tests), which no engine can open:
- * such a watch reconciles and reviews but builds nothing.
+ * Start a worker's engine dispatch, or say why it can't start (thrown: a missing or mismatched engine).
+ * Null only for an in-memory database (tests), which no engine can open: such a watch reconciles and reviews
+ * but builds nothing.
  */
 async function startEngineDispatch(context: Context, args: { runner: string; repos: readonly string[]; runFor: number | null; progress: (line: string) => void }): Promise<EngineDispatch | null> {
   if (context.databaseFile === ":memory:") return null;
@@ -18563,6 +18574,8 @@ async function startEngineDispatch(context: Context, args: { runner: string; rep
     stateDir: dirname(context.databaseFile),
     runner: args.runner,
     repos: [...args.repos],
+    // `up` already emitted any unpatched Node SQLite warning once in the parent process.
+    skipSqliteFloorCheck: context.upRole !== undefined,
     onLog: line => args.progress(`engine: ${line}`),
   });
   setActiveGitEngineClient(engine);

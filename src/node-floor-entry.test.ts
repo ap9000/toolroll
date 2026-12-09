@@ -1,136 +1,200 @@
 /**
- * The Node SQLite floor at the door (node-floor-entry.ts) and in `up`/`watch` themselves: an old Node never opens the
- * database, and nothing switches or runs another Node by itself. The automatic restore fires only on the first start of
- * `up`/`watch` after an update switched this very release in, for this very database, claimed by one start. Every file
- * lives in a temporary folder; the restore is a stand-in.
+ * Unpatched Node SQLite warns once per start (node-floor-entry.ts, operate.ts `up`/`watch`/`status`, serve.ts console
+ * banner) and proceeds normally instead of refusing or restoring an older release. Every file lives in a temp folder.
  */
 import { afterEach, expect, test } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claimRestore, FRESH_SWITCH_MS, nodeFloorEntry, restoreMarkFile, type NodeFloorSeams, type SwitchedIn } from "./node-floor-entry.js";
-import { runOperate, EXIT } from "./operate.js";
+import { resetNodeSqliteWarningForTests } from "./engine-sqlite-floor.js";
+import { nodeFloorEntry, type NodeFloorSeams } from "./node-floor-entry.js";
+import { EXIT, runOperate } from "./operate.js";
+import { register } from "./runner.js";
+import { addApprover } from "./scope.js";
+import { openStore, SCHEMA_VERSION } from "./store.js";
 import { v203Schema } from "../test/schema-history.js";
 
 const dirs: string[] = [];
-afterEach(() => { for (const one of dirs.splice(0)) rmSync(one, { recursive: true, force: true }); });
+afterEach(() => {
+  resetNodeSqliteWarningForTests();
+  for (const one of dirs.splice(0)) rmSync(one, { recursive: true, force: true });
+});
 const scratch = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "tr-floor-entry-"))); dirs.push(dir); return dir; };
 
 const OLD = { path: "/nodes/v22.22.0/bin/node", version: "22.22.0", arch: "arm64" };
-const NOW = new Date("2026-12-08T12:00:00.000Z");
 
-/** A state folder with a database, this release's dist, and the update that switched it in `minutesAgo`. */
-function world(o: { minutesAgo?: number; over?: Partial<NodeFloorSeams>; journalDb?: string } = {}) {
+function seams(over: Partial<NodeFloorSeams> = {}) {
   const dir = scratch();
-  const db = join(dir, "orders.db");
-  writeFileSync(db, "");
-  const dist = join(dir, "staged-upgrades", "release-0.9.152-x", "runtime", "node_modules", "toolroll", "dist");
-  mkdirSync(dist, { recursive: true });
-  const backup = join(dir, "staged-upgrades", "release-0.9.152-x", "orders.backup.db");
-  writeFileSync(backup, "");
-  const last: SwitchedIn = { id: "11111111-2222-3333-4444-555555555555", kind: "update", from: "0.9.151", to: "0.9.152", toDist: dist,
-    databaseFile: o.journalDb ?? db, finishedAt: new Date(NOW.getTime() - (o.minutesAgo ?? 1) * 60_000).toISOString(), backupPath: backup };
   const lines: string[] = [];
-  const restores: string[] = [];
-  const seams: NodeFloorSeams = {
-    sqlite: "3.50.4", node: OLD, env: { PATH: "/usr/bin:/bin" }, home: dir, now: () => NOW, dist, version: "0.9.152",
+  const s: NodeFloorSeams = {
+    sqlite: "3.50.4",
+    node: OLD,
+    home: dir,
     candidates: () => ["/nodes/v24.21.0/bin/node"],
-    lastUpdate: () => last,
-    restore: async r => { restores.push(r.updateId); return { ok: true, message: "Restoring Toolroll 0.9.151." }; },
     write: line => lines.push(line),
-    ...o.over,
+    ...over,
   };
-  return { dir, db, dist, last, lines, restores, seams };
+  return { dir, lines, seams: s };
 }
 
-test("a patched Node goes on; the update, help and version answer on any Node", async () => {
-  const w = world();
-  expect(await nodeFloorEntry(["up", "--db", w.db], { ...w.seams, sqlite: "3.53.4" })).toBeNull();
-  for (const argv of [["update", "--node", "/nodes/v24.21.0/bin/node"], ["help"], ["--version"]]) expect(await nodeFloorEntry(argv, w.seams)).toBeNull();
+test("patched Node is quiet; update, doctor, status, help and --version stay quiet at the process door", () => {
+  const w = seams();
+  expect(nodeFloorEntry(["up"], { ...w.seams, sqlite: "3.53.4" })).toBeNull();
+  for (const argv of [
+    ["update", "--node", "/nodes/v24.21.0/bin/node"],
+    ["doctor"],
+    ["status"],
+    ["help"],
+    ["--version"],
+    ["up", "--help"],
+  ]) {
+    expect(nodeFloorEntry(argv, w.seams), argv.join(" ")).toBeNull();
+  }
   expect(w.lines).toEqual([]);
-  expect(w.restores).toEqual([]);
 });
 
-test("an old Node is refused in plain words, with the Node paths here listed (never run) and the exact command", async () => {
-  const w = world({ over: { lastUpdate: () => null } });
-  expect(await nodeFloorEntry(["task", "list", "--db", w.db], w.seams)).toBe(1);
-  expect(w.lines).toEqual([expect.stringMatching(/^Toolroll can't run on this Node\. This computer runs Node 22\.22\.0 \(\/nodes\/v22\.22\.0\/bin\/node\), whose SQLite 3\.50\.4 has the WAL-reset bug.*Node 22\.23 or newer, Node 24\.21 or newer, or Node 26 from nodejs\.org works.*\/nodes\/v24\.21\.0\/bin\/node.*then run: toolroll update --node <path to that node> --yes\. Nothing was changed\.$/)]);
+test("unpatched Node warns once per start with plain wording and candidate Nodes listed without executing them", () => {
+  const home = scratch();
+  const ran = join(home, "ran");
+  const candidate = join(home, ".nvm", "versions", "node", "v24.21.0", "bin", "node");
+  mkdirSync(join(candidate, ".."), { recursive: true });
+  writeFileSync(candidate, `#!/bin/sh\ntouch ${JSON.stringify(ran)}\n`);
+  chmodSync(candidate, 0o755);
+
+  const lines: string[] = [];
+  const first = nodeFloorEntry(["up"], { sqlite: "3.50.4", node: OLD, home, candidates: () => [candidate], write: line => lines.push(line) });
+  expect(first).not.toBeNull();
+  expect(lines).toEqual([
+    `Warning: Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database when several Toolroll processes share it. Install Node 22.23+, 24.21+ or 26 from nodejs.org/nvm/NodeSource — then run: toolroll update --node <path> --yes. Node executables on this computer (not checked; \`<path> --version\` says which): ${candidate}.`,
+  ]);
+  expect(existsSync(ran)).toBe(false);
+
+  // Second start check in the same process stays silent (once per start).
+  expect(nodeFloorEntry(["task", "list"], { sqlite: "3.50.4", node: OLD, home, candidates: () => [candidate], write: line => lines.push(line) })).toBeNull();
+  expect(lines).toHaveLength(1);
 });
 
-test("the first up or watch after an update switched this release in, for this database, starts the restore; one start claims it", async () => {
-  const w = world();
-  const starts = await Promise.all([nodeFloorEntry(["watch", "--db", w.db], w.seams), nodeFloorEntry(["up", "--db", w.db], w.seams), nodeFloorEntry(["watch", "--db", w.db], w.seams)]);
-  expect(starts).toEqual([1, 1, 1]);
-  expect(w.restores).toEqual([w.last.id]);
-  expect(w.lines.filter(line => line.startsWith("Toolroll 0.9.152 can't start on this Node, so it is going back to 0.9.151, which the update replaced (Restoring Toolroll 0.9.151.)."))).toHaveLength(1);
-  expect(w.lines.filter(line => line.startsWith("Toolroll can't run on this Node."))).toHaveLength(2);
-  expect(existsSync(join(w.dir, restoreMarkFile(w.last.id)))).toBe(true);
-  // A later start (the claim stands) refuses.
-  expect(await nodeFloorEntry(["up", "--db", w.db], w.seams)).toBe(1);
-  expect(w.restores).toHaveLength(1);
+test("watch and status on unpatched SQLite warn and proceed normally; patched SQLite produces no warning", async () => {
+  const dir = scratch();
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  const file = join(dir, "orders.db");
+  const raw = new DatabaseSync(file);
+  try {
+    raw.exec(v203Schema());
+    raw.prepare("INSERT INTO schema_version (version) VALUES (203)").run();
+    raw.prepare("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, ?, ?, '2026-12-07T00:00:00.000Z')")
+      .run(randomUUID(), randomBytes(16).toString("hex"));
+  } finally { raw.close(); }
+
+  // `watch` warns once and opens/migrates the v203 database normally instead of refusing on SQLite.
+  const firstWarnings: string[] = [];
+  const firstLines: string[] = [];
+  await runOperate(
+    "watch",
+    ["--db", file, "--json", "--runner", "r", "--token", "t", "--repo", repo],
+    line => firstLines.push(line),
+    { nodeSqlite: "3.50.4", onNodeSqliteWarning: line => firstWarnings.push(line), shouldStop: () => true },
+  );
+  expect(firstWarnings).toHaveLength(1);
+  expect(firstWarnings[0]).toContain("Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database");
+  expect(firstLines.join("\n")).not.toContain("WAL-reset");
+  const after = new DatabaseSync(file, { readOnly: true });
+  try { expect(after.prepare("SELECT version FROM schema_version").get()).toEqual({ version: SCHEMA_VERSION }); } finally { after.close(); }
+
+  // With a registered runner, `watch` on unpatched SQLite warns once and starts/stops cleanly (EXIT.ok).
+  const store = openStore(file);
+  const { token } = register(store, { name: "r", host: "test", repos: [repo], now: new Date("2026-12-08T12:00:00.000Z") });
+  store.close();
+  const watchWarnings: string[] = [];
+  const watchLines: string[] = [];
+  const watchCode = await runOperate(
+    "watch",
+    ["--db", file, "--json", "--runner", "r", "--token", token, "--repo", repo],
+    line => watchLines.push(line),
+    { nodeSqlite: "3.50.4", onNodeSqliteWarning: line => watchWarnings.push(line), shouldStop: () => true },
+  );
+  expect(watchCode, watchLines.join("\n")).toBe(EXIT.ok);
+  expect(watchWarnings).toHaveLength(1);
+  expect(watchWarnings[0]).toContain("Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database");
+
+  // Patched SQLite produces no warning on `watch`.
+  const patchedWatchWarnings: string[] = [];
+  expect(await runOperate(
+    "watch",
+    ["--db", file, "--json", "--runner", "r", "--token", token, "--repo", repo],
+    () => {},
+    { nodeSqlite: "3.53.4", onNodeSqliteWarning: line => patchedWatchWarnings.push(line), shouldStop: () => true },
+  )).toBe(EXIT.ok);
+  expect(patchedWatchWarnings).toEqual([]);
+
+  // `status` (text and JSON) shows the warning on unpatched SQLite and omits it on patched SQLite.
+  const statusText: string[] = [];
+  expect(await runOperate("status", ["--db", file], line => statusText.push(line), { nodeSqlite: "3.50.4" })).toBe(EXIT.ok);
+  expect(statusText.join("\n")).toContain("Warning: Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database");
+
+  const statusJson: string[] = [];
+  expect(await runOperate("status", ["--db", file, "--json"], line => statusJson.push(line), { nodeSqlite: "3.50.4" })).toBe(EXIT.ok);
+  const parsedWarn = JSON.parse(statusJson[0]!) as { ok: boolean; nodeSqliteWarning?: string };
+  expect(parsedWarn.ok).toBe(true);
+  expect(parsedWarn.nodeSqliteWarning).toContain("Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database");
+
+  const patchedText: string[] = [];
+  expect(await runOperate("status", ["--db", file], line => patchedText.push(line), { nodeSqlite: "3.53.4" })).toBe(EXIT.ok);
+  expect(patchedText.join("\n")).not.toContain("has a known bug that can rarely corrupt");
+
+  const patchedJson: string[] = [];
+  expect(await runOperate("status", ["--db", file, "--json"], line => patchedJson.push(line), { nodeSqlite: "3.53.4" })).toBe(EXIT.ok);
+  expect((JSON.parse(patchedJson[0]!) as { nodeSqliteWarning?: string }).nodeSqliteWarning).toBeUndefined();
 });
 
-test("never on a normal restart, help, another command, another database, another runtime or an older update", async () => {
-  const cases: [string, ReturnType<typeof world>, string[]][] = [];
-  const stale = world({ minutesAgo: FRESH_SWITCH_MS / 60_000 + 1 });
-  cases.push(["normal restart", stale, ["up", "--db", stale.db]]);
-  const help = world();
-  cases.push(["--help", help, ["up", "--help", "--db", help.db]]);
-  const other = world();
-  cases.push(["ordinary command", other, ["task", "list", "--db", other.db]]);
-  const elsewhere = world();
-  const second = join(elsewhere.dir, "other.db");
-  writeFileSync(second, "");
-  cases.push(["another database beside it", elsewhere, ["watch", "--db", second]]);
-  const runtime = world();
-  cases.push(["another runtime", runtime, ["up", "--db", runtime.db]]);
-  runtime.seams.dist = runtime.dir;
-  const older = world();
-  older.last.to = "0.9.150";
-  cases.push(["an update to another release", older, ["up", "--db", older.db]]);
-  const noBackup = world();
-  rmSync(noBackup.last.backupPath!);
-  cases.push(["its backup gone", noBackup, ["up", "--db", noBackup.db]]);
-  for (const [why, w, argv] of cases) {
-    expect(await nodeFloorEntry(argv, w.seams), why).toBe(1);
-    expect(w.restores, why).toEqual([]);
-    expect(w.lines.at(-1), why).toMatch(/^Toolroll can't run on this Node\./);
-  }
-});
+test("console serves the dismissible Node SQLite notice to operators when unpatched, omits it when patched", async () => {
+  const dir = scratch();
+  const T0 = new Date("2026-12-08T12:00:00.000Z");
+  const { createDecisionServer } = await import("./serve.js");
 
-test("a restore that couldn't be launched lets the claim go, so the next start tries again", async () => {
-  let attempt = 0;
-  const w = world({ over: { restore: async () => (++attempt === 1 ? { ok: false, message: "launchctl refused" } : { ok: true, message: "Restoring Toolroll 0.9.151." }) } });
-  expect(await nodeFloorEntry(["up", "--db", w.db], w.seams)).toBe(1);
-  expect(w.lines[0]).toContain("it couldn't go back to 0.9.151 by itself (launchctl refused)");
-  expect(existsSync(join(w.dir, restoreMarkFile(w.last.id)))).toBe(false);
-  expect(await nodeFloorEntry(["up", "--db", w.db], w.seams)).toBe(1);
-  expect(attempt).toBe(2);
-  expect(claimRestore(w.dir, w.last.id, NOW)).toBeNull();
-});
-
-test("up and watch refuse an old Node before the migrating open: a v203 database stays at v203, untouched", async () => {
-  for (const command of ["up", "watch"]) {
-    const dir = scratch();
-    const file = join(dir, "orders.db");
-    const raw = new DatabaseSync(file);
+  for (const [sqlite, expectNotice] of [["3.50.4", true], ["3.53.4", false]] as const) {
+    const store = openStore(":memory:");
+    const added = addApprover(store, "alex", T0);
+    if (!added.ok) throw new Error("bootstrap failed");
+    const server = createDecisionServer({
+      store,
+      evidenceRoot: dir,
+      clock: () => T0,
+      repo: "/repo/main",
+      configDir: dir,
+      nodeSqlite: sqlite,
+      nodeCandidates: () => ["/nodes/v24.21.0/bin/node"],
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (typeof address !== "object" || address === null) throw new Error("no address");
+    const base = `http://127.0.0.1:${address.port}`;
     try {
-      raw.exec(v203Schema());
-      raw.prepare("INSERT INTO schema_version (version) VALUES (203)").run();
-      raw.prepare("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, ?, ?, '2026-12-07T00:00:00.000Z')")
-        .run(randomUUID(), randomBytes(16).toString("hex"));
-    } finally { raw.close(); }
-    const bytes = readFileSync(file);
-    const lines: string[] = [];
-    const code = await runOperate(command, ["--db", file, "--json", ...(command === "watch" ? ["--runner", "r", "--token", "t", "--repo", dir] : [])], line => lines.push(line), { nodeSqlite: "3.50.4" });
-    expect(code, lines.join("\n")).toBe(EXIT.refused);
-    expect(lines.join("\n")).toContain("has the WAL-reset bug");
-    expect(readFileSync(file).equals(bytes)).toBe(true);
-    expect(existsSync(`${file}-wal`) ? statSync(`${file}-wal`).size : 0).toBe(0);
-    const after = new DatabaseSync(file, { readOnly: true });
-    try { expect(after.prepare("SELECT version FROM schema_version").get()).toEqual({ version: 203 }); } finally { after.close(); }
+      const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: added.token }), redirect: "manual" });
+      const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
+      const ws = await (await fetch(`${base}/settings?format=workspace`, { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+      const html = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
+      if (expectNotice) {
+        expect(ws.nodeSqlite).toEqual({
+          sqlite: "3.50.4",
+          key: `${process.versions.node}:3.50.4`,
+          message: expect.stringContaining("Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database"),
+        });
+        expect(ws.nodeSqlite!.message).toContain("/nodes/v24.21.0/bin/node");
+        expect(html).toContain('data-node-sqlite="3.50.4"');
+        expect(html).toContain("Dismiss the Node SQLite warning");
+      } else {
+        expect(ws.nodeSqlite).toBeUndefined();
+        expect(html).not.toContain("data-node-sqlite=");
+      }
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      store.close();
+    }
   }
 });
-

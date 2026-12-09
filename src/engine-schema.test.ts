@@ -46,9 +46,9 @@ describe("Slice 0: SQLite WAL-reset floor", () => {
     ["4.0.0", true],
   ])("isPatchedNodeSqlite(%s) === %s", (ver, expected) => {
     expect(isPatchedNodeSqlite(ver)).toBe(expected);
-    const problem = nodeSqliteCoexistenceProblem(ver, "22.22.0", "darwin");
+    const problem = nodeSqliteCoexistenceProblem(ver, "/usr/bin/node", []);
     if (expected) expect(problem).toBeNull();
-    else expect(problem).toMatch(/WAL-reset/);
+    else expect(problem).toMatch(/has a known bug that can rarely corrupt the database/);
   });
 });
 

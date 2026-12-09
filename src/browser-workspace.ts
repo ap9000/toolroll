@@ -1755,6 +1755,8 @@ export type BrowserWorkspace = {
   demo?: { text: string; short: string };
   /** A newer Toolroll exists: a quiet notice for an operator, until they dismiss this version. */
   update?: BrowserUpdateNotice;
+  /** Running Node's SQLite lacks the WAL-reset fix: a quiet dismissible warning for an operator. */
+  nodeSqlite?: BrowserNodeSqliteNotice;
   /** Chat's first run, until the first Ready result: the three steps and first tasks to try. */
   firstRun?: BrowserFirstRun;
   /** Chat, after the first Ready result until put away: use it from the phone. */
@@ -1888,6 +1890,9 @@ export type BrowserPhoneCard = { chatApps: { label: string; href: string }[]; ta
 
 /** The console's update notice: neutral, never the accent — an update does not need a person. */
 export type BrowserUpdateNotice = { version: string; security: boolean; href: string; dismissHref: string };
+
+/** Unpatched Node SQLite warning in the console: neutral, dismissible per Node+SQLite version. */
+export type BrowserNodeSqliteNotice = { sqlite: string; key: string; message: string };
 
 /** A provider's sign-in pause, as the console shows it: the plain reason,
  * what to run, and the one action that resumes its work. */
