@@ -94,7 +94,7 @@ export function diskBytes(paths: readonly string[], timeoutMs = 60_000, skipFall
       if (skipFallbackOnTimeout && remaining <= 0) break;
       const batch = paths.slice(at, at + 200);
       // Bounded: a slow disk leaves the rest unmeasured rather than holding everything up.
-      const du = spawnSync("du", duArgs(batch), { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: Math.max(100, remaining), env: withoutLeadTokenEnv(process.env) });
+      const du = spawnSync("du", duArgs(batch), { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: Math.max(100, remaining), killSignal: "SIGKILL", env: withoutLeadTokenEnv(process.env) });
       for (const line of (du.stdout ?? "").split("\n")) {
         const match = /^(\d+)\t(.+)$/.exec(line);
         if (match !== null && batch.includes(match[2]!)) sizes.set(match[2]!, Number(match[1]) * 1024);
@@ -148,7 +148,7 @@ function fileAllocatedBytes(path: string): { isDir: boolean; mtimeMs: number; by
 export function storageReportCached(
   store: Store,
   databaseFile: string,
-  options: { checkoutNote?: string; cache?: StorageSizes; checkoutTotalBytes?: number; budgetMs?: number } = {},
+  options: { checkoutNote?: string; cache?: StorageSizes; checkoutTotalBytes?: number; budgetMs?: number; cacheOnly?: boolean } = {},
 ): { folder: string; total: number; lines: StorageLine[]; scanning: boolean } {
   const folder = dirname(databaseFile);
   const base = basename(databaseFile);
@@ -176,7 +176,7 @@ export function storageReportCached(
     toMeasure.push(name);
   }
   if (toMeasure.length > 0) {
-    if (deadline !== null && Date.now() >= deadline) {
+    if (options.cacheOnly === true || (deadline !== null && Date.now() >= deadline)) {
       scanning = true;
       for (const name of toMeasure) sizes.set(name, 0);
     } else {
@@ -293,7 +293,7 @@ export function duArgs(batch: readonly string[], platform: NodeJS.Platform = pro
 /** `du -sk` over a batch, its output whatever it managed (a slow disk or a failure answers what it has, or nothing). */
 function duOnce(batch: readonly string[], timeoutMs = 60_000): Promise<string> {
   return new Promise(resolve => {
-    execFile("du", duArgs(batch), { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: Math.max(100, timeoutMs), env: withoutLeadTokenEnv(process.env) }, (_error, stdout) => resolve(typeof stdout === "string" ? stdout : ""));
+    execFile("du", duArgs(batch), { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: Math.max(100, timeoutMs), killSignal: "SIGKILL", env: withoutLeadTokenEnv(process.env) }, (_error, stdout) => resolve(typeof stdout === "string" ? stdout : ""));
   });
 }
 
@@ -304,7 +304,7 @@ function duOnce(batch: readonly string[], timeoutMs = 60_000): Promise<string> {
  */
 export async function diskBytesCached(
   paths: readonly string[],
-  options: { cache?: StorageSizes; budgetMs?: number; run?: typeof duOnce } = {},
+  options: { cache?: StorageSizes; budgetMs?: number; cacheOnly?: boolean; run?: typeof duOnce } = {},
 ): Promise<{ sizes: Map<string, number>; scanning: boolean }> {
   const sizes = new Map<string, number>();
   let scanning = false;
@@ -321,6 +321,11 @@ export async function diskBytesCached(
     uncached.push(path);
   }
   if (uncached.length === 0) return { sizes, scanning };
+  if (options.cacheOnly === true || (options.budgetMs !== undefined && options.budgetMs <= 0)) {
+    scanning = true;
+    for (const path of uncached) sizes.set(path, 0);
+    return { sizes, scanning };
+  }
   const run = options.run ?? duOnce;
   const deadline = options.budgetMs === undefined ? null : Date.now() + options.budgetMs;
   const batchSize = deadline === null ? 200 : 25;
@@ -363,8 +368,23 @@ export type StorageSizesOptions = {
   stat?: (path: string) => Promise<{ mtimeMs: number }>;
 };
 
+/** Cached read-only checkout git inspection result persisted alongside directory sizes (summary display only). */
+export type CachedInspectOutcome = "clean" | "has changes" | "has commits" | "not on its branch" | "unreadable";
+type CachedInspectEntry = {
+  mtimeMs: number;
+  releasedAt: string | null;
+  branch: string;
+  inspect: CachedInspectOutcome;
+  recreatable?: CachedInspectOutcome;
+  headsKey?: string;
+  checkedAtMs: number;
+};
+const CACHED_INSPECT_VALUES: ReadonlySet<string> = new Set(["clean", "has changes", "has commits", "not on its branch", "unreadable"]);
+const isCachedInspectOutcome = (value: unknown): value is CachedInspectOutcome => typeof value === "string" && CACHED_INSPECT_VALUES.has(value);
+
 /**
- * Background checkout size cache: worker paths read `sizeOf(path)` synchronously without awaiting a disk walk.
+ * Background checkout size & summary-inspection cache: worker paths read `sizeOf(path)` synchronously without awaiting
+ * a disk walk, and `toolroll storage` reads persisted sizes + inspection outcomes without stalling on git-views locks.
  * `refresh()` is single-flight, runs at most once per `everyMs` (5 min by default), and re-measures a wanted folder
  * one at a time only when its `lstat` mtime changed; paths that are gone are dropped.
  */
@@ -375,6 +395,7 @@ export class StorageSizes {
   private readonly stat: (path: string) => Promise<{ mtimeMs: number }>;
   private readonly wanted = new Set<string>();
   private readonly entries = new Map<string, { mtimeMs: number; bytes: number }>();
+  private readonly inspections = new Map<string, CachedInspectEntry>();
   private inFlight: Promise<void> | null = null;
   private lastRunAt: number | null = null;
   private persistFile: string | null = null;
@@ -392,10 +413,10 @@ export class StorageSizes {
     this.persistFile = file;
   }
 
-  /** Load previously cached sizes from `file`; returns how many entries were loaded. */
+  /** Load previously cached sizes (and any cached checkout inspections) from `file`; returns how many size entries were loaded. */
   loadFrom(file: string): number {
     try {
-      const parsed = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; entries?: unknown };
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; entries?: unknown; inspections?: unknown };
       if (parsed?.version !== 1 || parsed.entries === null || typeof parsed.entries !== "object") return 0;
       let loaded = 0;
       for (const [path, raw] of Object.entries(parsed.entries as Record<string, unknown>)) {
@@ -407,18 +428,43 @@ export class StorageSizes {
           loaded++;
         }
       }
+      if (parsed.inspections !== null && typeof parsed.inspections === "object") {
+        for (const [path, raw] of Object.entries(parsed.inspections as Record<string, unknown>)) {
+          if (raw === null || typeof raw !== "object") continue;
+          const obj = raw as Record<string, unknown>;
+          const mtimeMs = obj["mtimeMs"], releasedAt = obj["releasedAt"], branch = obj["branch"], inspect = obj["inspect"], checkedAtMs = obj["checkedAtMs"];
+          const recreatable = obj["recreatable"], headsKey = obj["headsKey"];
+          if (typeof mtimeMs === "number" && Number.isFinite(mtimeMs)
+            && (releasedAt === null || typeof releasedAt === "string")
+            && typeof branch === "string"
+            && isCachedInspectOutcome(inspect)
+            && typeof checkedAtMs === "number" && Number.isFinite(checkedAtMs)
+            && (recreatable === undefined || isCachedInspectOutcome(recreatable))
+            && (headsKey === undefined || typeof headsKey === "string")) {
+            this.inspections.set(path, {
+              mtimeMs, releasedAt, branch, inspect, checkedAtMs,
+              ...(recreatable === undefined ? {} : { recreatable }),
+              ...(headsKey === undefined ? {} : { headsKey }),
+            });
+          }
+        }
+      }
       return loaded;
     } catch {
       return 0;
     }
   }
 
-  /** Atomically persist cached sizes to `file` (mode 0600). */
+  /** Atomically persist cached sizes and inspections to `file` (mode 0600). */
   saveTo(file: string): void {
     const entries: Record<string, { mtimeMs: number; bytes: number }> = {};
     for (const [path, one] of this.entries) entries[path] = one;
+    const inspections: Record<string, CachedInspectEntry> = {};
+    for (const [path, one] of this.inspections) inspections[path] = one;
+    const payload: Record<string, unknown> = { version: 1, updatedAt: new Date(this.now()).toISOString(), entries };
+    if (this.inspections.size > 0) payload["inspections"] = inspections;
     const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ version: 1, updatedAt: new Date(this.now()).toISOString(), entries })}\n`, { mode: 0o600 });
+    writeFileSync(temp, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
     renameSync(temp, file);
   }
 
@@ -429,6 +475,52 @@ export class StorageSizes {
       try { stamp = lstatSync(path).mtimeMs; } catch { return; }
     }
     this.entries.set(path, { mtimeMs: stamp, bytes });
+  }
+
+  /** Record a read-only checkout inspection (and optional recreatability proof) for summary reports. */
+  recordInspect(
+    path: string,
+    info: { releasedAt: string | null; branch: string; inspect: CachedInspectOutcome; recreatable?: CachedInspectOutcome; headsKey?: string; mtimeMs?: number },
+  ): void {
+    let stamp = info.mtimeMs;
+    if (stamp === undefined) {
+      try { stamp = lstatSync(path).mtimeMs; } catch { return; }
+    }
+    this.inspections.set(path, {
+      mtimeMs: stamp,
+      releasedAt: info.releasedAt,
+      branch: info.branch,
+      inspect: info.inspect,
+      ...(info.recreatable === undefined ? {} : { recreatable: info.recreatable }),
+      ...(info.headsKey === undefined ? {} : { headsKey: info.headsKey }),
+      checkedAtMs: this.now(),
+    });
+  }
+
+  /**
+   * Synchronous read of a cached checkout inspection for summary reports (`toolroll storage`). Returns null when absent,
+   * missing on disk, or invalidated by a changed directory mtime, release time, or branch. When valid but older than
+   * `everyMs`, returns the cached outcome with `upToDate: false` so reports answer instantly while a background scan refreshes.
+   */
+  cachedInspectOf(
+    path: string,
+    row: { releasedAt: string | null; branch: string },
+    headsKey?: string,
+  ): { inspect: CachedInspectOutcome; recreatable?: CachedInspectOutcome; upToDate: boolean } | null {
+    const entry = this.inspections.get(path);
+    if (entry === undefined || entry.releasedAt !== row.releasedAt || entry.branch !== row.branch) return null;
+    try {
+      if (lstatSync(path).mtimeMs !== entry.mtimeMs) return null;
+    } catch {
+      return null;
+    }
+    const withinWindow = this.now() - entry.checkedAtMs < this.everyMs;
+    const recreatable = headsKey !== undefined && entry.headsKey === headsKey ? entry.recreatable : undefined;
+    return {
+      inspect: entry.inspect,
+      ...(recreatable === undefined ? {} : { recreatable }),
+      upToDate: withinWindow && (headsKey === undefined || recreatable !== undefined),
+    };
   }
 
   /** Synchronous cache read; null when this path has not been measured yet (or was dropped). */
@@ -457,6 +549,7 @@ export class StorageSizes {
   forget(paths: readonly string[]): void {
     for (const path of paths) {
       this.entries.delete(path);
+      this.inspections.delete(path);
       this.wanted.delete(path);
     }
   }

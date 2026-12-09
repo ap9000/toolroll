@@ -40,7 +40,7 @@ import { slimBytes, storageSizes } from "./storage.js";
 import { loopSlicer } from "./loop-yield.js";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
-import { checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
+import { checkoutBusy, checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
 
 export type Runner = (
   file: string,
@@ -970,6 +970,24 @@ export class WorktreePool {
   }
 
   /**
+   * Read-only bounded inspection for budgeted summaries (`toolroll storage`): never waits indefinitely on git-views
+   * locks or subprocesses, and returns `"timed-out"` instead of `"unreadable"` when the deadline or lock budget fires.
+   * Never used for deletion decisions.
+   */
+  async inspectBounded(row: WorktreeRow, bounds: { lockTimeoutMs?: number; deadlineMs?: number }): Promise<"clean" | KeptWhy | "timed-out"> {
+    if (bounds.deadlineMs !== undefined && Date.now() >= bounds.deadlineMs) return "timed-out";
+    let hitBudget = false;
+    const raw = teardownGit(this.runner, { repo: row.repo }, bounds.lockTimeoutMs, "git", bounds.deadlineMs);
+    const git: Git = async (cwd, args) => {
+      const res = await raw(cwd, args);
+      if (checkoutBusy(res) || res.timedOut || (bounds.deadlineMs !== undefined && Date.now() >= bounds.deadlineMs)) hitBudget = true;
+      return res;
+    };
+    const found = await this.inspect(row.path, git);
+    return found === "unreadable" && hitBudget ? "timed-out" : found;
+  }
+
+  /**
    * Whether a checkout a task may still come back to can go, beyond `inspect`: a later lease of its branch must make the
    * same checkout, and every commit its task recorded must outlive it (git's garbage collection counts a worktree's HEAD
    * and reflog; once they go only a branch holds a commit). So: the folder is the pool's own, the checkout belongs to its
@@ -977,9 +995,26 @@ export class WorktreePool {
    * `heads` commit is on a branch, and no ref lives only in this worktree. Reads only; anything unreadable keeps it.
    */
   async proveRecreatable(row: WorktreeRow, heads: readonly string[]): Promise<"clean" | KeptWhy> {
+    return this.proveRecreatableWith(row, heads, teardownGit(this.runner, { repo: row.repo }));
+  }
+
+  /** Bounded variant of `proveRecreatable` for budgeted summaries (`toolroll storage`); never used for deletion. */
+  async proveRecreatableBounded(row: WorktreeRow, heads: readonly string[], bounds: { lockTimeoutMs?: number; deadlineMs?: number }): Promise<"clean" | KeptWhy | "timed-out"> {
+    if (bounds.deadlineMs !== undefined && Date.now() >= bounds.deadlineMs) return "timed-out";
+    let hitBudget = false;
+    const raw = teardownGit(this.runner, { repo: row.repo }, bounds.lockTimeoutMs, "git", bounds.deadlineMs);
+    const git: Git = async (cwd, args) => {
+      const res = await raw(cwd, args);
+      if (checkoutBusy(res) || res.timedOut || (bounds.deadlineMs !== undefined && Date.now() >= bounds.deadlineMs)) hitBudget = true;
+      return res;
+    };
+    const found = await this.proveRecreatableWith(row, heads, git);
+    return found === "unreadable" && hitBudget ? "timed-out" : found;
+  }
+
+  private async proveRecreatableWith(row: WorktreeRow, heads: readonly string[], git: Git): Promise<"clean" | KeptWhy> {
     if (quietAfterIncident(row.path)) return "unreadable";
     if (row.branch === "unknown" || !insidePool(this.options.root, row.path) || heads.some(one => !/^[0-9a-f]{40,64}$/.test(one))) return "unreadable";
-    const git = teardownGit(this.runner, { repo: row.repo });
     const head = await git(row.path, [...READ_ONLY, "symbolic-ref", "-q", "HEAD"]);
     if (head.code === 1) return "not on its branch";
     if (head.code !== 0) return "unreadable";
