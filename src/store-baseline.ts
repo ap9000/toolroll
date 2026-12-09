@@ -6,6 +6,7 @@ import { V205_ALL_ADDED_DDL } from "./engine-schema.js";
 import { V206_ENGINE_DIRTY_TRIGGERS } from "./engine-triggers-schema.js";
 import { V209_TASK_AGENT_COLUMNS } from "./task-agents-schema.js";
 import { V210_ALL_ADDED_DDL } from "./lead-step-schema.js";
+import { V211_ALL_ADDED_DDL, V211_FINDING_COLUMNS, V211_PASS_KIND_COLUMN, V211_REVIEW_INDEXES } from "./review-loop-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -19,10 +20,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 210;
+export const BASELINE_SCHEMA_VERSION = 211;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "f85d32c0b5392d4d07af43176b2e417f65f8deac5f65bb9c0dcfc147b7a903db";
+export const BASELINE_SHAPE_SHA256 = "84118a81e3c8f59bcbea84b508ab006c8d43961377fc098391d211ec8f4f5f8c";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -727,7 +728,7 @@ CREATE TABLE capability (
   -- The fallback-chain and credential stamps (v30), inline since v34 —
   -- the same columns ALTER appended on older files; the v34 rebuild
   -- recognizes both placements as one shape.
-  chain_cycle INTEGER, chain_index INTEGER, entry_digest TEXT, auth_mode TEXT, terminal_class TEXT, quality_mode TEXT NOT NULL DEFAULT 'default' CHECK (quality_mode IN ('default','strict')), plan_revision INTEGER REFERENCES plan_revision(id), authority_digest TEXT, watch_incarnation TEXT, review_attempt INTEGER, agent_reported_usage_json TEXT, acp_billing_json TEXT, agent_turns INTEGER CHECK (agent_turns IS NULL OR agent_turns >= 0), sandbox_access TEXT, sandbox_network TEXT, planning_generation INTEGER NOT NULL DEFAULT 0, steer_opened_at TEXT, steer_closed_at TEXT, live_input_opened_at TEXT, live_input_closed_at TEXT, live_pause_limit_ms INTEGER, attempt_key TEXT, model_reported TEXT, billing_basis TEXT CHECK (billing_basis IS NULL OR billing_basis IN ('evidence','default')), cost_unknown INTEGER NOT NULL DEFAULT 0 CHECK (cost_unknown IN (0, 1)), exec_class TEXT CHECK (exec_class IS NULL OR exec_class IN ('model','infrastructure')), agent_said_json TEXT CHECK (agent_said_json IS NULL OR length(agent_said_json) BETWEEN 2 AND 4096), plan_problems_json TEXT CHECK (plan_problems_json IS NULL OR length(plan_problems_json) BETWEEN 2 AND 4096), crash_recoveries INTEGER NOT NULL DEFAULT 0 CHECK (crash_recoveries >= 0),
+  chain_cycle INTEGER, chain_index INTEGER, entry_digest TEXT, auth_mode TEXT, terminal_class TEXT, quality_mode TEXT NOT NULL DEFAULT 'default' CHECK (quality_mode IN ('default','strict')), plan_revision INTEGER REFERENCES plan_revision(id), authority_digest TEXT, watch_incarnation TEXT, review_attempt INTEGER, agent_reported_usage_json TEXT, acp_billing_json TEXT, agent_turns INTEGER CHECK (agent_turns IS NULL OR agent_turns >= 0), sandbox_access TEXT, sandbox_network TEXT, planning_generation INTEGER NOT NULL DEFAULT 0, steer_opened_at TEXT, steer_closed_at TEXT, live_input_opened_at TEXT, live_input_closed_at TEXT, live_pause_limit_ms INTEGER, attempt_key TEXT, model_reported TEXT, billing_basis TEXT CHECK (billing_basis IS NULL OR billing_basis IN ('evidence','default')), cost_unknown INTEGER NOT NULL DEFAULT 0 CHECK (cost_unknown IN (0, 1)), exec_class TEXT CHECK (exec_class IS NULL OR exec_class IN ('model','infrastructure')), agent_said_json TEXT CHECK (agent_said_json IS NULL OR length(agent_said_json) BETWEEN 2 AND 4096), plan_problems_json TEXT CHECK (plan_problems_json IS NULL OR length(plan_problems_json) BETWEEN 2 AND 4096), crash_recoveries INTEGER NOT NULL DEFAULT 0 CHECK (crash_recoveries >= 0), ${V211_PASS_KIND_COLUMN},
   -- v29 (the reviewer role): artifact-only runs carry NO workspace,
   -- honestly — every other role requires both (exclusive, no sentinels).
   CHECK ((role = 'reviewer' AND branch IS NULL AND worktree IS NULL)
@@ -1340,7 +1341,7 @@ CREATE TABLE review_request (
   -- any rail or run exists; a mode-basis row is automatic whatever this
   -- column says.
   origin          TEXT NOT NULL DEFAULT 'operator' CHECK (origin IN ('operator','automatic'))
-);
+, ${V211_PASS_KIND_COLUMN});
 CREATE TABLE task_steer (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   task_ref      INTEGER NOT NULL REFERENCES task_ref(id) ON DELETE CASCADE,
@@ -1883,14 +1884,7 @@ CREATE INDEX task_steer_pending
   ON task_steer (task_ref, id) WHERE delivered_at IS NULL AND superseded_at IS NULL;
 CREATE UNIQUE INDEX one_live_merge_blocker
   ON merge_blocker (publication) WHERE lifted_at IS NULL;
-CREATE UNIQUE INDEX one_open_review_request
-  ON review_request (run) WHERE consumed_at IS NULL;
-CREATE UNIQUE INDEX root_review_attempt_ordinal
-  ON run (parent_run, review_attempt) WHERE role = 'reviewer' AND review_attempt IS NOT NULL;
-CREATE UNIQUE INDEX one_live_root_review_per_source
-  ON run (parent_run) WHERE role = 'reviewer' AND review_attempt IS NOT NULL AND outcome IS NULL;
-CREATE UNIQUE INDEX one_successful_root_review_per_source
-  ON run (parent_run) WHERE role = 'reviewer' AND review_attempt IS NOT NULL AND outcome = 'no-change';
+${V211_REVIEW_INDEXES.map(([, ddl]) => `${ddl};`).join("\n")}
 CREATE UNIQUE INDEX one_correction_per_reviewer
   ON run (parent_run) WHERE role = 'reviewer' AND review_attempt IS NULL;
 CREATE UNIQUE INDEX one_root_review_per_request
@@ -3721,7 +3715,7 @@ CREATE TABLE finding (
   closed_by     TEXT,
   closed_note   TEXT,
   closed_at     TEXT
-);
+, ${V211_FINDING_COLUMNS.join(", ")});
 CREATE INDEX finding_family ON finding (family_root, state);
 CREATE TABLE finding_answer (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4919,6 +4913,7 @@ ${V199_PENDING_LOCAL_LAND_DDL};
 ${V205_ALL_ADDED_DDL.join(";\n")};
 ${V206_ENGINE_DIRTY_TRIGGERS.join(";\n")};
 ${V210_ALL_ADDED_DDL.join(";\n")};
+${V211_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);
