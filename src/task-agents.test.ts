@@ -1,7 +1,7 @@
 /**
  * Per-task CLI agent selection (`task add --builder <provider:model> --reviewer <provider:model>`):
  * additive v209 schema, restriction to project-allowed phase/tier/alternate/fallback candidates,
- * paid fallback grant and personal-approval rules, "Your pick" approval summary (`chosen: "override"`),
+ * paid per-task builder refusal, "Your pick" approval summary (`chosen: "override"`),
  * normal repair routing, write-once immutability, stale sign-in pause clearing after reroute,
  * idempotent replay receipts, legacy unsealed review precedence, revision inheritance, and UI display.
  */
@@ -192,7 +192,7 @@ describe("per-task --builder and --reviewer", () => {
     }
   });
 
-  test("rejects unconfigured agents and enforces paid fallback grant + personal approval + live custody", async () => {
+  test("rejects unconfigured and paid per-task builders at filing, seal and spawn, including billing drift", async () => {
     // Unconfigured builder and reviewer are refused at filing with a plain message.
     const uncfgBuild = await cli(["task", "add", "uncfg-b", "--repo", repo, "--builder", "codex:gpt-5.4", "--json"]);
     expect(uncfgBuild.code).not.toBe(0);
@@ -207,40 +207,40 @@ describe("per-task --builder and --reviewer", () => {
     expect(deniedPaid.code).not.toBe(0);
     expect(deniedPaid.out).toMatch(/--allow-paid/);
 
-    // Once paid fallback is allowed, filing succeeds (also verifying `:free` model id parsing on first colon).
+    // A paid grant authorizes project fallback routing, never an explicit task builder.
     expect(setPaidGrant(store, repo, true, "alex", NOW).ok).toBe(true);
     const allowedPaid = await cli(["task", "add", "paid-allowed", "--id", "t-or", "--repo", repo, "--builder", "openrouter:qwen/qwen3-coder:free", "--goal", "Use openrouter", "--json"]);
-    expect(allowedPaid.code, allowedPaid.out).toBe(0);
-    expect(store.lookupRef("t-or")).toMatchObject({ builderProvider: "openrouter", builderModel: "qwen/qwen3-coder:free" });
+    expect(allowedPaid.code).not.toBe(0);
+    expect(allowedPaid.out).toContain("--builder cannot bill per use");
+    expect(store.lookupRef("t-or")).toBeNull();
 
-    // Even when chain is null (sole fallback entry deduplicated out of chainForFiling), paid fallback requires personal approval.
-    const scope = store.getScope("t-or")!;
+    // File and personally approve a plan-billed builder whose sole fallback deduplicates to no chain.
+    setAuthMode("codex", "subscription");
+    expect(setFallbackChain(store, repo, [{ provider: "codex", model: "gpt-5.4", authMode: "subscription" }], "alex", NOW).ok).toBe(true);
+    const planFiled = await cli(["task", "add", "Plan builder", "--id", "t-drift", "--repo", repo, "--builder", "codex:gpt-5.4", "--goal", "Build on plan", "--json"]);
+    expect(planFiled.code, planFiled.out).toBe(0);
+    const scope = store.getScope("t-drift")!;
     expect(scope.proposedChainJson ?? null).toBeNull();
-    expect(chainSealProblem(store, scope, { kind: "mode" })).toMatch(/person's own yes/);
-    expect(chainSealProblem(store, scope, undefined)).toBeNull();
-
-    // Approve with a person's password, start a run, then revoke paid grant -> chainCustodyProblem refuses spawn!
-    expect(approve(store, "t-or", "alex", NOW, scope.digest, approverToken).ok).toBe(true);
-    const ref = store.lookupRef("t-or")!;
+    expect(chainSealProblem(store, scope, { kind: "mode" })).toBeNull();
+    expect(approve(store, "t-drift", "alex", NOW, scope.digest, approverToken).ok).toBe(true);
+    const ref = store.lookupRef("t-drift")!;
     const auth = store.routeAuthorityFor(ref.id, "builder");
     if (!auth?.ok) throw new Error("expected route authority");
     register(store, { name: "builder-1", host: "test", now: NOW });
-    const runId = store.startRun({ taskRef: ref.id, leaseId: "l-or", runner: "builder-1", branch: "toolroll/t-or", worktree: repo, route: auth.stamp, now: NOW });
+    const runId = store.startRun({ taskRef: ref.id, leaseId: "l-drift", runner: "builder-1", branch: "toolroll/t-drift", worktree: repo, route: auth.stamp, now: NOW });
     expect(chainCustodyProblem(store, runId)).toBeNull();
 
-    // A standing approval that wasn't a person's own yes never covers paid spend at the spawn.
-    store.handle.prepare("UPDATE task_scope SET approval_basis = 'mode' WHERE task_id = ?").run("t-or");
-    expect(chainCustodyProblem(store, runId)).toMatch(/no person approved paid spend/);
-    store.handle.prepare("UPDATE task_scope SET approval_basis = 'password' WHERE task_id = ?").run("t-or");
-    expect(chainCustodyProblem(store, runId)).toBeNull();
-
-    expect(setPaidGrant(store, repo, false, "alex", NOW).ok).toBe(true);
-    expect(chainCustodyProblem(store, runId)).toMatch(/paid fallback/);
-
-    // Filing a new scope after revoking paid grant files unresolved.
-    propose(store, { taskId: "t-or", goal: "Refile after revoke", now: NOW });
-    expect(store.getScope("t-or")?.profileState).toBe("unresolved");
-    expect(store.getScope("t-or")?.unresolvedReason).toMatch(/paid fallback/);
+    setAuthMode("codex", "api-key");
+    expect(setFallbackChain(store, repo, [{ provider: "codex", model: "gpt-5.4", authMode: "api-key" }], "alex", NOW).ok).toBe(true);
+    expect(setPaidGrant(store, repo, true, "alex", NOW).ok).toBe(true);
+    for (const basis of [undefined, { kind: "chat" }, { kind: "mode" }]) {
+      expect(chainSealProblem(store, scope, basis)).toContain("--builder cannot bill per use");
+    }
+    // The original person's password approval cannot authorize billing that changed later.
+    expect(chainCustodyProblem(store, runId)).toContain("--builder cannot bill per use");
+    propose(store, { taskId: "t-drift", goal: "Refile after billing drift", now: NOW });
+    expect(store.getScope("t-drift")?.profileState).toBe("unresolved");
+    expect(store.getScope("t-drift")?.unresolvedReason).toContain("--builder cannot bill per use");
 
     // Plan-only fallback entry cannot spend when live auth mode is api-key.
     expect(setFallbackChain(store, repo, [{ provider: "codex", model: "gpt-5.4", authMode: "subscription" }], "alex", NOW).ok).toBe(true);

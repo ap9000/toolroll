@@ -28,6 +28,7 @@
  * A kept checkout waiting for review or with changes drops its dependencies and build output once its run ends
  * (`slimKeptCheckouts`); the next run's setup restores them.
  */
+import { processesInStrict } from "./stop-proof.js";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -649,6 +650,11 @@ export function previewDigest(plan: Pick<CheckoutPlan, "go">): string {
   return createHash("sha256").update(plan.go.map(one => one.path).sort().join("\u0000"), "utf8").digest("hex").slice(0, 32);
 }
 
+/** An unreadable OS process list cannot prove a checkout is unoccupied. */
+function checkoutOccupied(path: string): boolean {
+  try { return processesInStrict([path]).size > 0; } catch { return true; }
+}
+
 export type CleanResult = { removed: CheckoutItem[]; kept: { path: string; why: KeepWhy }[]; freed: number;
   /** The worker's pass stopped at AUTO_MAX: more may be due, and the sweep comes back an hour later. */
   more?: boolean };
@@ -672,22 +678,25 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   let statuses = taskStatuses(store, now());
   const days = options.idle === undefined ? null : idleDays(store);
   let facts: IdleFacts = days === null ? { byRef: new Map(), byBranch: new Map() } : idleFacts(store);
-  const allowSweepReclaim = options.idle !== undefined && !options.manual && cleanup !== "never";
-  let reclaimFacts: SweepReclaimFacts | null = allowSweepReclaim ? sweepReclaimFacts(store, statuses) : null;
+  const occupied = options.idle?.occupied ?? (options.manual ? checkoutOccupied : undefined);
+  const allowSweepReclaim = occupied !== undefined && cleanup !== "never";
+  let reclaimFacts = sweepReclaimFacts(store, statuses);
   // Checkouts going through the strong-proof + OS-occupancy sweep path: idle, recorded plan folders, and superseded versions.
   const idle = new Map<string, string>();
   const reclaim = new Map<string, "plan recorded" | "superseded">();
   const mayGo = (row: WorktreeRow): boolean => {
     idle.delete(row.path);
     reclaim.delete(row.path);
-    if (keptFor(pool, row, statuses, now(), options.manual ? "manual" : cleanup).why === null) return options.spare?.(row.path) !== true;
-    if (reclaimFacts !== null) {
+    // Plan and superseded folders never use ordinary cleanup, even when its retention has elapsed.
+    // A blocked family must not fall through to idle cleanup either.
+    if (isPlanBranch(row.branch) || (row.taskRef !== null && reclaimFacts.superseded.has(row.taskRef))) {
+      if (!allowSweepReclaim) return false;
       const reason = sweepReclaimReason(pool, row, reclaimFacts);
-      if (reason !== null) {
-        reclaim.set(row.path, reason);
-        return options.spare?.(row.path) !== true;
-      }
+      if (reason === null) return false;
+      reclaim.set(row.path, reason);
+      return options.spare?.(row.path) !== true;
     }
+    if (keptFor(pool, row, statuses, now(), options.manual ? "manual" : cleanup).why === null) return options.spare?.(row.path) !== true;
     const since = idleSince(pool, row, statuses, facts, days, now());
     if (since === null) return false;
     idle.set(row.path, since);
@@ -696,7 +705,7 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   const refresh = () => {
     statuses = taskStatuses(store, now());
     if (days !== null) facts = idleFacts(store);
-    if (allowSweepReclaim) reclaimFacts = sweepReclaimFacts(store, statuses);
+    reclaimFacts = sweepReclaimFacts(store, statuses);
   };
   const sizes = new Map<string, number>();
   const wanted = (row: WorktreeRow, fresh: boolean): boolean => {
@@ -707,7 +716,7 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
     if (go && fresh) {
       sizes.set(row.path, storageSizes.sizeOf(row.path) ?? 0);
       refresh();
-      return mayGo(row) && !((idle.has(row.path) || reclaim.has(row.path)) && options.idle?.occupied(row.path) === true);
+      return mayGo(row) && !((idle.has(row.path) || reclaim.has(row.path)) && occupied?.(row.path) === true);
     }
     return go;
   };
@@ -878,7 +887,7 @@ export async function previewFinishedOnce(store: Store, pool: WorktreePool, now:
  * With automatic cleanup off it looks at nothing, says so in the file, and waits. One process at a time runs it for a
  * database (`onceLock`); another finds it busy and leaves it.
  */
-export async function cleanFinishedOnce(store: Store, pool: WorktreePool, now: () => Date, options: { actor: string; file?: string; spare?: (path: string) => boolean }): Promise<OnceResult> {
+export async function cleanFinishedOnce(store: Store, pool: WorktreePool, now: () => Date, options: { actor: string; file?: string; spare?: (path: string) => boolean; occupied?: (path: string) => boolean }): Promise<OnceResult> {
   const database = databaseOf(store);
   const file = options.file ?? (database === null ? null : onceFileFor(database));
   const nothing = (skipped?: string): OnceResult => ({ ran: false, ...(skipped === undefined ? {} : { skipped }), removed: [], kept: [], freed: 0, failed: 0, file });
@@ -907,7 +916,8 @@ export async function cleanFinishedOnce(store: Store, pool: WorktreePool, now: (
     }
     const preview = resumed ?? await savePreview(store, pool, now(), file, database);
     const previewed = new Map(preview.go.map(one => [one.path, one]));
-    const done = await cleanCheckouts(store, pool, now, { manual: false, actor: options.actor, only: new Set(previewed.keys()), uncapped: true, ...(options.spare === undefined ? {} : { spare: options.spare }) });
+    const occupied = options.occupied ?? checkoutOccupied;
+    const done = await cleanCheckouts(store, pool, now, { manual: false, actor: options.actor, idle: { occupied }, only: new Set(previewed.keys()), uncapped: true, ...(options.spare === undefined ? {} : { spare: options.spare }) });
     // What earlier passes removed (one git refused part of), then this pass's.
     const removed: OnceItem[] = [...(preview.removed ?? [])];
     for (const one of done.removed) {

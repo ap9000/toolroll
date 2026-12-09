@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkoutPlan, cleanCheckouts } from "./checkout-cleanup.js";
+import { checkoutPlan, cleanCheckouts, cleanFinishedOnce } from "./checkout-cleanup.js";
 import { run as exec } from "./exec.js";
 import { isPlanBranch } from "./names.js";
 import { runOperate } from "./operate.js";
@@ -118,7 +118,7 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
     return { path, branch, ref, run, head };
   }
 
-  test("(a) recorded plan folders go only via sweep strong-proof + occupancy, honor never, and stop on active family or unrecorded state", async () => {
+  test.each(["finished", "7d"] as const)("%s: (a) recorded plan folders go only via sweep strong-proof + occupancy, honor never, and stop on active family or unrecorded state", async cleanup => {
     expect(isPlanBranch("toolroll-plan/abc")).toBe(true);
     expect(isPlanBranch("standing-orders-plan/abc")).toBe(true);
     expect(isPlanBranch("toolroll/abc")).toBe(false);
@@ -126,30 +126,31 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
     // Disable 14d idle cleanup so only the plan-recorded sweep rule can act here.
     setCheckoutIdle(store, "never", "alex", T0);
 
-    const recorded = await makeCheckout("plan-ok", { branch: "toolroll-plan/plan-ok", role: "planner", planRecorded: true });
-    const legacy = await makeCheckout("plan-legacy", { branch: "standing-orders-plan/plan-legacy", role: "planner", planRecorded: true });
+    const recorded = await makeCheckout("plan-ok", { branch: "toolroll-plan/plan-ok", role: "planner", planRecorded: true, state: "cancelled" });
+    const legacy = await makeCheckout("plan-legacy", { branch: "standing-orders-plan/plan-legacy", role: "planner", planRecorded: true, state: "cancelled" });
     const unrecorded = await makeCheckout("plan-unrecorded", { branch: "toolroll-plan/plan-unrecorded", role: "planner" });
-    const dirty = await makeCheckout("plan-dirty", { branch: "toolroll-plan/plan-dirty", role: "planner", planRecorded: true, dirty: true });
-    const ownRef = await makeCheckout("plan-ownref", { branch: "toolroll-plan/plan-ownref", role: "planner", planRecorded: true });
+    const dirty = await makeCheckout("plan-dirty", { branch: "toolroll-plan/plan-dirty", role: "planner", planRecorded: true, state: "cancelled", dirty: true });
+    const ownRef = await makeCheckout("plan-ownref", { branch: "toolroll-plan/plan-ownref", role: "planner", planRecorded: true, state: "cancelled" });
     await git(["update-ref", "refs/worktree/keep", "HEAD"], ownRef.path);
-    const occupied = await makeCheckout("plan-occ", { branch: "toolroll-plan/plan-occ", role: "planner", planRecorded: true });
-    const claimed = await makeCheckout("plan-claimed", { branch: "toolroll-plan/plan-claimed", role: "planner", planRecorded: true });
+    const occupied = await makeCheckout("plan-occ", { branch: "toolroll-plan/plan-occ", role: "planner", planRecorded: true, state: "cancelled" });
+    const claimed = await makeCheckout("plan-claimed", { branch: "toolroll-plan/plan-claimed", role: "planner", planRecorded: true, state: "cancelled" });
     store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES ('cl-1', ?, 1, 'builder-1', ?, ?, ?)")
       .run(claimed.ref, T0.toISOString(), at(1).toISOString(), T0.toISOString());
     const approvedQueued = await makeCheckout("plan-approved", { branch: "toolroll-plan/plan-approved", role: "planner", planRecorded: true });
     expect(approve(store, "plan-approved", "alex", T0, store.getScope("plan-approved")!.digest, approverToken).ok).toBe(true);
     const liveRun = await makeCheckout("plan-open", { branch: "toolroll-plan/plan-open", role: "planner", open: true });
 
-    // Worker-only pass (no OS occupancy callback) never removes plan folders.
-    expect((await cleanCheckouts(store, pool, () => at(0), { manual: false, actor: "worker", repo })).removed).toEqual([]);
+    store.setCheckoutCleanup(cleanup, "alex", T0);
+    // Even elapsed ordinary retention cannot bypass reclaim guards.
+    expect((await cleanCheckouts(store, pool, () => at(8), { manual: false, actor: "worker", repo })).removed).toEqual([]);
 
     // Cleanup = "never" blocks plan folder removal even in sweep.
     store.setCheckoutCleanup("never", "alex", T0);
     expect((await sweep(at(0))).removed).toEqual([]);
-    store.setCheckoutCleanup("7d", "alex", T0);
+    store.setCheckoutCleanup(cleanup, "alex", T0);
 
     // Sweep removes only clean, unoccupied, strong-proof-verified recorded plan folders with no live claim / queued attempt / open run.
-    const swept = await sweep(at(0), p => p === occupied.path);
+    const swept = await sweep(at(8), p => p === occupied.path);
     expect(swept.removed.map(one => one.path).sort()).toEqual([recorded.path, legacy.path].sort());
     expect(existsSync(recorded.path)).toBe(false);
     expect(existsSync(legacy.path)).toBe(false);
@@ -208,6 +209,27 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
     for (const kept of [replacementDone, replacedBusy, revChild, revOwnRef, revOcc]) {
       expect(existsSync(kept.path), kept.branch).toBe(true);
     }
+  });
+
+  test.each(["finished", "7d"] as const)("%s: elapsed superseded cleanup still requires strong proof, occupancy and an idle family", async cleanup => {
+    store.setCheckoutCleanup(cleanup, "alex", T0);
+    setCheckoutIdle(store, "never", "alex", T0);
+    const old: Awaited<ReturnType<typeof makeCheckout>>[] = [];
+    for (const id of ["clean", "own-ref", "occupied", "queued", "open", "claimed"]) {
+      const one = await makeCheckout(`old-${id}`, { state: "cancelled" });
+      await makeCheckout(`new-${id}`, { state: id === "queued" ? "queued" : "done", open: id === "open" });
+      store.handle.prepare("INSERT INTO task_replacement (task_ref, successor, at) VALUES (?, ?, ?)").run(one.ref, `new-${id}`, T0.toISOString());
+      if (id === "own-ref") await git(["update-ref", "refs/worktree/kept", "HEAD"], one.path);
+      if (id === "claimed") store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES ('family-claim', ?, 1, 'builder-1', ?, ?, ?)")
+        .run(store.lookupRef(`new-${id}`)!.id, T0.toISOString(), at(9).toISOString(), T0.toISOString());
+      old.push(one);
+    }
+    expect((await cleanCheckouts(store, pool, () => at(8), { manual: false, actor: "worker" })).removed).toEqual([]);
+    expect((await cleanCheckouts(store, pool, () => at(8), { manual: true, actor: "alex", idle: { occupied: () => true } })).removed).toEqual([]);
+    const swept = await cleanFinishedOnce(store, pool, () => at(8), { actor: "worker", occupied: path => path === old[2]!.path });
+    expect(swept.removed.map(one => one.path)).toEqual([old[0]!.path]);
+    for (const one of old.slice(1)) expect(existsSync(one.path), one.branch).toBe(true);
+    expect((await sweep(at(8), path => path === old[2]!.path)).removed).toEqual([]);
   });
 
   test("(c) StorageSizes persists across runs and toolroll storage uses cached sizes and answers well under 5 s", async () => {

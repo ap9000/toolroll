@@ -4,7 +4,7 @@
  * - CLI `toolroll update --yes` (to a release strictly newer than both the proven running version and the stuck
  *   target) and `toolroll update --cancel` close `needs-attention` using the 0.9.155-compatible terminal phase
  *   `"cancelled"` (with `from` set to the proven running runtime) only after proving live DB readability, real
- *   service unit, fresh worker heartbeat + post-stop adoption marker (when a worker is registered), and the full
+ *   service unit, fresh worker heartbeat + current-registration adoption marker (when a worker is registered), and the full
  *   update health check — all under the state-directory-wide lock with under-lock re-read of expected ID and
  *   from/to versions.
  * - Stale `resumeRuntimeUpdate` cannot run or overwrite a replacement journal.
@@ -200,75 +200,83 @@ test("CLI update --yes to a newer release supersedes needs-attention using 0.9.1
   expect(f.ledger().some(entry => entry.action === "toolroll update cancelled" && entry.outcome === "cancelled" && entry.detail.includes("superseded by 0.8.0"))).toBe(true);
 });
 
-test("CLI supersede/cancel refuses missing service unit, corrupt DB, stale worker heartbeat, and pre-update adoption marker", async () => {
+test("CLI supersede/cancel requires a heartbeat after this check starts and adoption from the current registration", async () => {
   const f = scratch();
   const stuck = await makeNeedsAttention(f);
-  const sinceMs = Date.parse(stuck.timing?.restoreStoppedAt ?? stuck.timing?.stoppedAt ?? stuck.startedAt);
-  let clockMs = sinceMs + 10_000;
-
-  // 1. Missing service unit: refuses even if healthy() would return true.
-  const noUnitLines: string[] = [];
-  const noUnitCode = await runUpdateCommand(["--cancel"], line => noUnitLines.push(line), {
-    current: f.current,
-    databaseFile: f.databaseFile,
-    system: multiVersionSystem(f, { now: () => new Date(clockMs), serviceUnit: () => null, healthy: async () => true }),
+  const oldStop = Date.parse(stuck.timing?.restoreStoppedAt ?? stuck.timing?.stoppedAt ?? stuck.startedAt);
+  let clockMs = oldStop + 120_000;
+  let pulse = false;
+  const system = (overrides: Partial<UpdateSystem> = {}) => multiVersionSystem(f, {
+    now: () => new Date(clockMs),
+    sleep: async ms => {
+      clockMs += ms;
+      if (pulse) {
+        const db = f.db();
+        try { db.prepare("UPDATE runner SET heartbeat_at = ?").run(new Date(clockMs).toISOString()); }
+        finally { db.close(); }
+      }
+    },
+    healthy: async () => true,
+    ...overrides,
   });
-  expect(noUnitCode).toBe(1);
-  expect(noUnitLines.join("\n")).toContain("No Toolroll background service was found");
+  const cancel = async (overrides: Partial<UpdateSystem> = {}) => {
+    const lines: string[] = [];
+    const code = await runUpdateCommand(["--cancel"], line => lines.push(line), {
+      current: f.current, databaseFile: f.databaseFile, system: system(overrides),
+    });
+    return { code, out: lines.join("\n") };
+  };
+  expect((await cancel({ serviceUnit: () => null })).out).toContain("No Toolroll background service was found");
+
+  // A stopped worker only 30 seconds old passed the old stop-time/60-second test.
+  const registration = clockMs - 40_000;
+  seedRunner(f, new Date(registration).toISOString());
+  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "worker-1", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(registration + 1000));
+  const db = f.db();
+  try { db.prepare("UPDATE runner SET heartbeat_at = ?").run(new Date(clockMs - 30_000).toISOString()); }
+  finally { db.close(); }
+  const stale = await cancel();
+  expect(stale.code).toBe(1);
+  expect(stale.out).toContain("worker heartbeat is stale");
   expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
 
-  // 2. Registered worker with stale heartbeat (> 60s old): refuses.
-  const staleAt = new Date(sinceMs + 1000).toISOString();
-  seedRunner(f, staleAt);
-  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "worker-1", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(sinceMs + 2000));
-  clockMs = sinceMs + 120_000;
-  const staleLines: string[] = [];
-  const staleCode = await runUpdateCommand(["--cancel"], line => staleLines.push(line), {
-    current: f.current,
-    databaseFile: f.databaseFile,
-    system: multiVersionSystem(f, { now: () => new Date(clockMs), healthy: async () => true }),
-  });
-  expect(staleCode).toBe(1);
-  expect(staleLines.join("\n")).toContain("worker heartbeat is stale");
+  // A new process reuses the same runner name and heartbeats, but has not adopted yet.
+  seedRunner(f, new Date(clockMs).toISOString());
+  pulse = true;
+  const wrongIncarnation = await cancel();
+  expect(wrongIncarnation.code).toBe(1);
+  expect(wrongIncarnation.out).toContain("adoption");
   expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
 
-  // 3. Fresh heartbeat right now, BUT adoption marker is from BEFORE the stuck update stopped: refuses.
-  seedRunner(f, new Date(clockMs - 5_000).toISOString());
-  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "worker-1", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(sinceMs - 5_000));
-  const oldMarkerLines: string[] = [];
-  const oldMarkerCode = await runUpdateCommand(["--cancel"], line => oldMarkerLines.push(line), {
-    current: f.current,
-    databaseFile: f.databaseFile,
-    system: multiVersionSystem(f, { now: () => new Date(clockMs), healthy: async () => true }),
-  });
-  expect(oldMarkerCode).toBe(1);
-  expect(oldMarkerLines.join("\n")).toContain("adoption");
-  expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("needs-attention");
+  // A marker naming a different runner cannot borrow this worker's fresh heartbeat.
+  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "previous-worker", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(clockMs));
+  expect((await cancel()).code).toBe(1);
 
-  // 4. Fresh heartbeat AND post-stop adoption marker for 0.6.0: succeeds and closes as 0.9.155-compatible "cancelled".
-  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "worker-1", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(sinceMs + 5_000));
-  const okLines: string[] = [];
-  const okCode = await runUpdateCommand(["--cancel"], line => okLines.push(line), {
-    current: f.current,
-    databaseFile: f.databaseFile,
-    system: multiVersionSystem(f, { now: () => new Date(clockMs), healthy: async () => true }),
-  });
-  expect(okCode, okLines.join("\n")).toBe(0);
+  // Current registration adopted before the check; its next heartbeat proves it is still alive.
+  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "worker-1", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(clockMs));
+  // A worker replaced during the platform check must also supply its own adoption proof.
+  const changed = await cancel({ healthy: async () => {
+    clockMs += 1;
+    seedRunner(f, new Date(clockMs).toISOString());
+    return true;
+  } });
+  expect(changed.code).toBe(1);
+  expect(changed.out).toContain("adoption");
+  recordWorkerAdoptionDone(f.stateDir, { version: "0.6.0", runner: "worker-1", carried: { adopted: 0, closedOut: 0, retired: 0 } }, new Date(clockMs));
+  const healthy = await cancel();
+  expect(healthy.code, healthy.out).toBe(0);
   expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("cancelled");
   expect(existsSync(stuck.backupPath!)).toBe(true);
 
-  // 5. Corrupt live DB: refuses.
   const f2 = scratch();
   await makeNeedsAttention(f2);
   writeFileSync(f2.databaseFile, "not a sqlite database");
-  const corruptLines: string[] = [];
-  const corruptCode = await runUpdateCommand(["--yes", "--version", "0.8.0"], line => corruptLines.push(line), {
-    current: f2.current,
-    databaseFile: f2.databaseFile,
+  const corrupt = await runUpdateCommand(["--yes", "--version", "0.8.0"], () => {}, {
+    current: f2.current, databaseFile: f2.databaseFile,
     method: { kind: "npm", updateCommand: "toolroll update --yes" },
     system: multiVersionSystem(f2, { healthy: async () => true }),
   });
-  expect(corruptCode).toBe(1);
+  expect(corrupt).toBe(1);
   expect(readRuntimeUpdate(f2.stateDir)?.phase).toBe("needs-attention");
 });
 

@@ -157,8 +157,10 @@ function paidGrantLive(store: Store, repo: string | null): boolean {
   return repo !== null && fallbackSettingOf(store, repo)?.paidGrant != null;
 }
 
+const PAID_TASK_BUILDER_PROBLEM = "A task's --builder cannot bill per use. Use the project's fallback agents for paid builds: `toolroll project fallback --allow-paid`.";
+
 /** Whether `spec` is allowed as a per-task `--builder` via the project's fallback agents, obeying plan/API-key
- * billing rules and the live `paidGrant`. */
+ * billing rules: paid agents must run through the project fallback chain. */
 export function fallbackBuilderEligibility(
   store: Store,
   repo: string | null,
@@ -172,16 +174,13 @@ export function fallbackBuilderEligibility(
   if (matches.length === 0) return { ok: false, reason: "not-in-fallback", problem: "not listed in this project's fallback agents" };
   const planMatch = matches.find(entry => entry.authMode === "subscription" && planCapable(entry.provider) && liveAuthMode === "subscription");
   if (planMatch !== undefined) return { ok: true, paid: false };
-  const paidMatch = matches.find(entry => entry.authMode === "api-key");
+  const paidMatch = matches.find(entry => entryPaid(store, entry));
   if (paidMatch !== undefined) {
-    if (setting.paidGrant === null) {
-      return {
-        ok: false,
-        reason: "paid-not-allowed",
-        problem: `${entryWords(paidMatch)} is a paid fallback agent and this project doesn't allow paid fallback — allow it with \`toolroll project fallback --repo ${repo} --allow-paid\` first`,
-      };
-    }
-    return { ok: true, paid: true };
+    return {
+      ok: false,
+      reason: "paid-not-allowed",
+      problem: PAID_TASK_BUILDER_PROBLEM,
+    };
   }
   return {
     ok: false,
@@ -196,27 +195,16 @@ export function taskBuilderFallbackProblem(
   store: Store,
   ref: Pick<TaskRef, "repo" | "builderProvider" | "builderModel"> | null | undefined,
   spec: ExactSpec,
-  options: { atSeal?: boolean; basis?: { kind: string } | undefined; atSpawn?: { scope: ReturnType<Store["getScope"]> } } = {},
+  billedPerUse = false,
 ): string | null {
   if (ref == null || ref.builderProvider == null || ref.builderModel == null) return null;
   if (ref.builderProvider !== spec.provider || ref.builderModel !== spec.model) return null;
   if (configuredSpecsForPhase(store, ref.repo, "build").some(one => sameSpec(one, spec))) return null;
+  if (billedPerUse) return PAID_TASK_BUILDER_PROBLEM;
   const auth = readAuthModeStrict(spec.provider);
   if (!auth.ok) return auth.problem;
   const eligibility = fallbackBuilderEligibility(store, ref.repo, spec, auth.mode);
   if (!eligibility.ok) return eligibility.problem;
-  if (eligibility.paid && options.atSeal === true && (machineActing() || (options.basis !== undefined && options.basis.kind !== "chat"))) {
-    return "a paid fallback agent needs a person's own yes";
-  }
-  // At the spawn, paid is read again from today's settings: if the task's builder bills per use now, the standing approval
-  // must itself be a person's own yes (password or their chat tap) on this exact scope, or nothing spends. A yes given while
-  // it was plan-billed, or by a mode, grant, schedule or the lead, never covers paid spend that arrived later.
-  if (eligibility.paid && options.atSpawn !== undefined) {
-    const scope = options.atSpawn.scope;
-    const personsYes = scope !== null && scope.approvedAt !== null && scope.approvedDigest === scope.digest
-      && (scope.approvalBasis === "password" || scope.approvalBasis === "chat");
-    if (!personsYes) return "this task's builder bills per use now, and no person approved paid spend for it: approve the task again";
-  }
   return null;
 }
 
@@ -267,7 +255,7 @@ export function chainSealProblem(store: Store, scope: Scope, basis: { kind: stri
       ? { provider: legOf(proposedRoute, "build").provider, model: legOf(proposedRoute, "build").model }
       : scope.profile != null ? { provider: scope.profile.provider, model: scope.profile.model } : null;
     if (buildSpec !== null) {
-      const problem = taskBuilderFallbackProblem(store, ref, buildSpec, { atSeal: true, basis });
+      const problem = taskBuilderFallbackProblem(store, ref, buildSpec);
       if (problem !== null) return problem;
     }
   }
@@ -472,7 +460,7 @@ export function chainCustodyProblem(store: Store, runId: number): string | null 
     if (sealed.kind === "none") {
       if (run.chainCycle !== null) return "this run is bound to a chain the approval no longer names";
       if (ref.builderProvider != null && ref.builderModel != null && isProviderId(ref.builderProvider) && run.provider === ref.builderProvider) {
-        const problem = taskBuilderFallbackProblem(store, ref, { provider: ref.builderProvider, model: ref.builderModel }, { atSpawn: { scope: store.getScope(ref.externalId) } });
+        const problem = taskBuilderFallbackProblem(store, ref, { provider: ref.builderProvider, model: ref.builderModel });
         if (problem !== null) return problem;
       }
       return null;
@@ -486,6 +474,10 @@ export function chainCustodyProblem(store: Store, runId: number): string | null 
     if (walk.tailRun !== run.id && !(run.role === "repair" && run.parentRun === walk.tailRun)) return "this run no longer holds the walk's place";
     const entry = sealed.chain[run.chainIndex];
     if (entry === undefined || entryDigestOf(entry) !== run.entryDigest || entry.profile.provider !== run.provider || entry.authMode !== run.authMode) return "this run isn't the entry that was approved";
+    if (run.chainIndex === 0) {
+      const problem = taskBuilderFallbackProblem(store, ref, { provider: entry.profile.provider, model: entry.profile.model }, entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode }));
+      if (problem !== null) return problem;
+    }
     if (entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode }) && !paidGrantLive(store, ref.repo)) return "paid fallback isn't allowed for this project";
     return null;
   });

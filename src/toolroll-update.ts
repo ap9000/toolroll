@@ -1857,14 +1857,15 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
 
 /** Verify the new worker wrote a recent heartbeat and completed startup adoption (when the target supports adoption and
  * a worker runner is registered). Console-only installs with no runner return ok immediately. */
-function workerAdoptionCheck(j: RuntimeUpdateJournal): { ok: true } | { ok: false; why: string } {
-  if (!distSupportsAdopt(j.to.dist)) return { ok: true };
+function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false): { ok: true; adoptionSinceMs?: number } | { ok: false; why: string } {
+  if (!currentIncarnation && !distSupportsAdopt(j.to.dist)) return { ok: true };
   // Counted only after stopServices returned: the old worker's last heartbeat (or adoption record) never passes.
   const since = j.timing?.stoppedAt ?? j.timing?.stopStartedAt ?? j.startedAt;
   const sinceMs = Date.parse(since);
   let hasRunner = false;
   const marker = readWorkerAdoptionMarker(j.stateDir);
   let repos: string[] = [];
+  let adoptionSinceMs = sinceMs;
   try {
     const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
     try {
@@ -1873,12 +1874,20 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal): { ok: true } | { ok: fals
       hasRunner = rows.length > 0;
       if (hasRunner && Number.isFinite(sinceMs)) {
         const recent = rows.some(r => Date.parse(String(r.heartbeat_at)) > sinceMs);
-        if (!recent) return { ok: false, why: "worker has not recorded a fresh heartbeat yet" };
+        if (!recent) return { ok: false, why: currentIncarnation ? "worker heartbeat is stale" : "worker has not recorded a fresh heartbeat yet" };
       }
       // Every repo the adopting worker manages (verified or deferred for adoption) that has open runs to carry over
       // must have finished its adoption, not just the first one done. A repo with nothing open has nothing to adopt,
       // and need not have started yet.
       const own = rows.find(r => r.name === marker?.runner);
+      if (currentIncarnation && hasRunner) {
+        if (own === undefined || !Number.isFinite(Date.parse(own.registered_at))) return { ok: false, why: "worker adoption marker does not match the current registration" };
+        if (!(Date.parse(own.heartbeat_at) > sinceMs)) return { ok: false, why: "worker heartbeat is stale" };
+        // Adoption happens at startup, before this health check. It must belong to this registration,
+        // while the heartbeat must prove that same worker is still responding now.
+        adoptionSinceMs = Date.parse(own.registered_at) - 1;
+      }
+
       let bound: string[] = [];
       try { const list = JSON.parse(String(own?.repos ?? "[]")) as unknown; bound = Array.isArray(list) ? list.filter((one): one is string => typeof one === "string") : []; } catch { bound = []; }
       const deferred = own === undefined ? [] : readRunnerDeferredRepos(db, own.name, own.registered_at);
@@ -1889,8 +1898,8 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal): { ok: true } | { ok: fals
   } catch { return { ok: false, why: "database could not be read while checking worker heartbeat" }; }
   if (!hasRunner) return { ok: true };
   if (marker === null || marker.version !== j.to.version) return { ok: false, why: `worker has not written startup adoption marker for ${j.to.version} yet` };
-  return adoptionCoversRepos(marker, repos, sinceMs)
-    ? { ok: true }
+  return adoptionCoversRepos(marker, repos, adoptionSinceMs)
+    ? { ok: true, adoptionSinceMs }
     : { ok: false, why: `worker startup adoption has not finished for all repositories with open runs` };
 }
 
@@ -2210,13 +2219,13 @@ async function verifyLiveServiceForSupersede(
   options: { current?: RuntimeRef; supersededBy?: string } = {},
 ): Promise<{ ok: true; running: RuntimeRef } | { ok: false; message: string }> {
   const noun = held.kind === "rollback" ? "rollback" : "update";
+  const started = system.now();
   if (!existsSync(held.databaseFile) || lstatSync(held.databaseFile).isSymbolicLink()) {
     return {
       ok: false,
       message: `The live database at ${held.databaseFile} is missing, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to restore it.${savedBackupNote(held)}`,
     };
   }
-  let runners: { name: string; heartbeat_at: string }[] = [];
   try {
     const db = new (sqlite().DatabaseSync)(held.databaseFile, { readOnly: true });
     try {
@@ -2228,7 +2237,6 @@ async function verifyLiveServiceForSupersede(
           message: `The live database at ${held.databaseFile} could not be verified, so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to restore it.${savedBackupNote(held)}`,
         };
       }
-      runners = db.prepare("SELECT name, heartbeat_at FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string }[];
     } finally { db.close(); }
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
@@ -2294,15 +2302,6 @@ async function verifyLiveServiceForSupersede(
     }
   }
 
-  const since = held.timing?.restoreStoppedAt ?? held.timing?.stoppedAt ?? held.timing?.stopStartedAt ?? held.startedAt;
-  const sinceMs = Date.parse(since);
-  if (!Number.isFinite(sinceMs)) {
-    return {
-      ok: false,
-      message: `The stuck ${noun} record has no valid timestamp to verify worker health, so it was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
-    };
-  }
-
   const backTo = realOr(join(running.dist, "bin.js"));
   const links = held.switched !== undefined
     ? held.switched.links.filter(link => realOr(resolve(dirname(link.path), link.previous)) === backTo)
@@ -2312,7 +2311,7 @@ async function verifyLiveServiceForSupersede(
     from: held.to,
     to: running,
     startedAt: held.startedAt,
-    timing: { ...held.timing, stoppedAt: since },
+    timing: { ...held.timing, stoppedAt: started.toISOString() },
     switched: {
       links,
       unit: { path: unit, saved: held.switched?.unit?.saved ?? "" },
@@ -2321,32 +2320,34 @@ async function verifyLiveServiceForSupersede(
     },
   };
 
-  if (distSupportsAdopt(running.dist) && runners.length > 0) {
-    const heartbeatCutoff = Math.max(sinceMs, system.now().getTime() - LIVE_WORKER_HEARTBEAT_MS);
-    const recentHeartbeat = runners.some(r => {
-      const hb = Date.parse(String(r.heartbeat_at));
-      return Number.isFinite(hb) && hb > sinceMs && hb >= heartbeatCutoff;
-    });
-    if (!recentHeartbeat) {
-      return {
-        ok: false,
-        message: `The running Toolroll service (${running.version}) is not healthy (worker heartbeat is stale), so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
-      };
+  const deadline = started.getTime() + (system.healthTimeoutMs ?? 90_000);
+  for (;;) {
+    view.timing = { ...view.timing, stoppedAt: new Date(Math.max(started.getTime(), system.now().getTime() - LIVE_WORKER_HEARTBEAT_MS)).toISOString() };
+    const adoption = workerAdoptionCheck(view, true);
+    if (adoption.ok) {
+      // The full platform check also verifies startup adoption. Give it the current registration's
+      // boundary; the separate heartbeat proof above is strictly newer than this check's start.
+      view.timing = { ...view.timing, stoppedAt: new Date(adoption.adoptionSinceMs ?? started.getTime()).toISOString() };
+      break;
     }
-    const adoption = workerAdoptionCheck(view);
-    if (!adoption.ok) {
+    if (system.now().getTime() >= deadline) {
       return {
         ok: false,
         message: `The running Toolroll service (${running.version}) is not healthy (${adoption.why}), so the stuck ${noun} to ${held.to.version} was left open. Run toolroll update --resume to repair it.${savedBackupNote(held)}`,
       };
     }
+    await system.sleep(1000);
   }
 
   let serviceOk = false;
   let checkError: string | null = null;
   try {
     serviceOk = await system.healthy(view);
-    if (!serviceOk) checkError = system.lastHealthFailure?.(view) ?? null;
+    if (serviceOk) {
+      const latest = workerAdoptionCheck({ ...view, timing: { ...view.timing, stoppedAt: new Date(Math.max(started.getTime(), system.now().getTime() - LIVE_WORKER_HEARTBEAT_MS)).toISOString() } }, true);
+      if (!latest.ok) { serviceOk = false; checkError = latest.why; }
+    }
+    if (!serviceOk && checkError === null) checkError = system.lastHealthFailure?.(view) ?? null;
   } catch (error) {
     serviceOk = false;
     checkError = error instanceof Error ? error.message : String(error);
