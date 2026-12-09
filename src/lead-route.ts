@@ -5,13 +5,16 @@
  * or reply context, it doesn't answer the lead's own open question, and it reads as a status or read question with no
  * act word. Everything else stays on the main model, unchanged.
  *
- * A quick reply is read-only by construction: its requests advertise only QUICK_READ_TOOLS (and find_tools, the way to
- * ask for more). A quick step that asks for anything else has its calls discarded unrun, and the main model takes the reply over from that step (lead.ts).
+ * A quick reply is read-only by construction: its model, effort and tool list stay fixed for the whole reply
+ * (advertising only QUICK_READ_TOOLS and find_tools). A quick step that asks for anything else discards its calls
+ * unrun, finishes the quick reply cleanly, and hands off to the main model as a new reply (lead.ts) so no single reply
+ * ever switches model or effort mid-flight.
  */
 import { aliasTarget } from "./model-catalog.js";
 import { exactModelId } from "./phase-routing.js";
 import { SONNET } from "./model-choices.js";
 import type { LeadRoute } from "./lead-latency-schema.js";
+import type { SubscriptionLeadEffort } from "./subscription-chat.js";
 import type { Store } from "./store.js";
 
 /** Words that ask for something to be done (§8's fixed list, plus a few plain synonyms). Any of them keeps a message on
@@ -103,7 +106,54 @@ export function quickRoute(input: QuickRouteInput): { route: Extract<LeadRoute, 
   return quickQuestion(input.message) ? { route: "fast", model: input.quickModel } : { route: "default" };
 }
 
-/** Whether a quick step asked for anything beyond the quick reads: its calls are then discarded unrun (§8). */
+export type LeadReplyPath = "direct" | "subscription" | "quick";
+
+export type LeadReplyPlan = {
+  readonly route: LeadRoute;
+  readonly model: string;
+  readonly effort: SubscriptionLeadEffort | null;
+  readonly path: LeadReplyPath;
+};
+
+/**
+ * Resolve a reply's route, model, effort and cache-ledger path ONCE before step 1.
+ * Every step of the resulting reply uses these exact constants — no mid-reply model or effort switches.
+ * When `handoffToMain` is true, this is the new main reply handed off from a finished quick reply.
+ */
+export function leadReplyPlan(
+  input: QuickRouteInput & {
+    direct: boolean;
+    explicitEffort?: SubscriptionLeadEffort;
+    handoffToMain?: boolean;
+  },
+): LeadReplyPlan {
+  if (input.handoffToMain === true) {
+    return {
+      route: "escalated",
+      model: input.mainModel,
+      effort: input.direct ? null : input.explicitEffort ?? "medium",
+      path: input.direct ? "direct" : "subscription",
+    };
+  }
+  const decided = quickRoute(input);
+  if (decided.route === "fast") {
+    return {
+      route: "fast",
+      model: decided.model,
+      effort: input.explicitEffort ?? "low",
+      path: "quick",
+    };
+  }
+  return {
+    route: "default",
+    model: input.mainModel,
+    effort: input.direct ? null : input.explicitEffort ?? "medium",
+    path: input.direct ? "direct" : "subscription",
+  };
+}
+
+/** Whether a quick step asked for anything beyond the quick reads: its calls are then discarded unrun, the quick reply
+ * finishes, and main takes over in a new reply. */
 export function quickStepEscalates(calls: readonly { name: string }[]): boolean {
   return calls.some(call => !QUICK_READ_TOOLS.has(call.name));
 }

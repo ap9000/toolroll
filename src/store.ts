@@ -12261,7 +12261,9 @@ export class Store {
   openLeadTurn(
     args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number; dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
       /** The personal queue claim this turn runs (lead-queue.ts): the only admission the backlog lets through. */
-      queueClaim?: { message: number; runner: string; generation: number } },
+      queueClaim?: { message: number; runner: string; generation: number };
+      /** A finished quick reply in the same session/thread handing off this operator message to the main model as a new reply. */
+      escalatedFromTurn?: number },
     now: Date,
   ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" } {
     return this.transact(() => {
@@ -12289,10 +12291,13 @@ export class Store {
         : this.getOne("SELECT 1 FROM mate_turn WHERE approver=? AND state IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread) LIMIT 1", args.approver);
       const liveChat = this.getOne("SELECT 1 FROM chat_turn WHERE approver=? AND state IN ('queued','running') AND mate_turn IS NULL LIMIT 1", args.approver);
       if (live !== undefined || liveChat !== undefined) return { ok: false as const, reason: "concurrent" as const };
+      const validHandoff = args.escalatedFromTurn !== undefined
+        && this.exists("SELECT 1 FROM mate_turn WHERE id = ? AND approver = ? AND session = ? AND thread = ? AND state = 'answered' AND route = 'fast'",
+          args.escalatedFromTurn, args.approver, args.session, args.thread);
       // v128: while something of this person's waits in the personal queue (or is claimed but not yet bound), the only
       // personal turn admitted is the one carrying the exact claim of the backlog's oldest message — a follow pass, a
       // channel turn or another send waits behind it. Team turns are counted per thread and are not held.
-      if (!teamBinding) {
+      if (!teamBinding && !validHandoff) {
         const oldest = this.getOne("SELECT message, runner, generation, status FROM lead_queue WHERE approver = ? AND (status = 'queued' OR (status = 'running' AND turn_id IS NULL)) ORDER BY message LIMIT 1", args.approver);
         if (oldest !== undefined) {
           const claim = args.queueClaim;
@@ -12300,7 +12305,7 @@ export class Store {
           if (!own) return { ok: false as const, reason: "backlog" as const };
         }
       }
-      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
+      if (!validHandoff && chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
       if (session.spentMicrousd + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
