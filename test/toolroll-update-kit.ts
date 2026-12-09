@@ -206,11 +206,12 @@ export const failingHealth = (f: ReturnType<typeof fixture>, unreadable = false)
   };
 };
 
-/** Real OS process probe, falling back to a per-pid synthetic start ONLY when the build sandbox blocks `/bin/ps`. */
+/** Real OS process probe, falling back to a unique per-observation synthetic start ONLY when the build sandbox blocks `/bin/ps`.
+ * Synthetic identities must NEVER be used to authorize sending signals (`process.kill`). */
 export function sandboxAwareProbe(): ProcessProbe {
   if (realProcessProbe.start(process.pid) !== null) return realProcessProbe;
   const starts = new Map<number, string>();
-  const fallbackIso = "2026-12-06T00:00:00.000Z";
+  let seq = 0;
   return {
     exists: realProcessProbe.exists,
     start: pid => {
@@ -222,7 +223,8 @@ export function sandboxAwareProbe(): ProcessProbe {
       if (real !== null) return real;
       let cached = starts.get(pid);
       if (cached === undefined) {
-        cached = fallbackIso;
+        seq += 1;
+        cached = `synthetic:${pid}:${seq}`;
         starts.set(pid, cached);
       }
       return cached;
@@ -273,8 +275,9 @@ export function createRunHostTracker(defaultProbe: ProcessProbe = sandboxAwarePr
 
   const matchesIdentity = (entry: { pid: number; started: string; probe: ProcessProbe }): boolean => {
     if (entry.pid <= 1) return false;
-    if (entry.probe.exists(entry.pid) === "absent") return false;
-    const current = entry.probe.start(entry.pid);
+    if (realProcessProbe.exists(entry.pid) === "absent") return false;
+    // Only a genuine OS start identity may authorize signaling a process group (never a synthetic fallback).
+    const current = realProcessProbe.start(entry.pid);
     return current !== null && current === entry.started;
   };
 
@@ -284,21 +287,22 @@ export function createRunHostTracker(defaultProbe: ProcessProbe = sandboxAwarePr
     }
   };
 
-  const spawnedAgentPids = (hostDir?: string): number[] => {
+  const spawnedAgentPids = (hostDir?: string): { pid: number; atMs: number }[] => {
     if (!hostDir) return [];
     try {
       const text = readFileSync(join(hostDir, "events.jsonl"), "utf8");
-      const pids = new Set<number>();
+      const pids = new Map<number, number>();
       for (const line of text.split("\n")) {
         if (!line.trim()) continue;
         try {
-          const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
+          const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown; at?: unknown };
           if ((ev.kind === "agent-spawned" || ev.kind === "descendant") && typeof ev.pid === "number" && ev.pid > 1) {
-            pids.add(ev.pid);
+            const atMs = typeof ev.at === "string" ? Date.parse(ev.at) : NaN;
+            if (!pids.has(ev.pid) && Number.isFinite(atMs)) pids.set(ev.pid, atMs);
           }
         } catch { /* partial line */ }
       }
-      return [...pids];
+      return [...pids.entries()].map(([pid, atMs]) => ({ pid, atMs }));
     } catch {
       return [];
     }
@@ -339,17 +343,15 @@ export function createRunHostTracker(defaultProbe: ProcessProbe = sandboxAwarePr
       }
 
       // Only sweep recorded agent/descendant pids if the host had to be force-killed or never wrote exit.json,
-      // and verify liveness + start time so we never signal a reused pid.
+      // and require a genuine OS start identity matching the recorded spawn window so we never signal a recycled pid.
       for (const entry of batch) {
         if (!forceKilled.has(entry) && (!entry.hostDir || existsSync(join(entry.hostDir, "exit.json")))) continue;
-        const hostStartMs = Date.parse(entry.started);
-        for (const agentPid of spawnedAgentPids(entry.hostDir)) {
-          if (entry.probe.exists(agentPid) === "absent") continue;
-          const agentStart = realProcessProbe.start(agentPid);
-          if (agentStart !== null && Number.isFinite(hostStartMs)) {
-            const agentStartMs = Date.parse(agentStart);
-            if (Number.isFinite(agentStartMs) && agentStartMs + 2_000 < hostStartMs) continue;
-          }
+        for (const { pid: agentPid, atMs } of spawnedAgentPids(entry.hostDir)) {
+          if (realProcessProbe.exists(agentPid) === "absent") continue;
+          const agentStartIso = realProcessProbe.start(agentPid, "ps");
+          if (agentStartIso === null) continue;
+          const agentStartMs = Date.parse(agentStartIso);
+          if (!Number.isFinite(agentStartMs) || Math.abs(agentStartMs - atMs) > 10_000) continue;
           signalGroup(agentPid, "SIGKILL");
         }
       }

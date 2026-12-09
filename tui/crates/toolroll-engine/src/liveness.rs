@@ -65,6 +65,9 @@ pub trait ProcessProbe: Send + Sync {
     fn identity(&self, pid: u32, provider: Option<IdentityProvider>) -> Option<String>;
     fn inspect(&self, pid: u32) -> Option<ProcessInfo>;
     fn boot_id(&self) -> Option<String>;
+    fn is_zombie(&self, _pid: u32) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,7 +333,7 @@ pub fn verify_process_liveness(
         };
     };
     let Some(observed) = probe.identity(pid, Some(provider)) else {
-        return if probe.exists(pid) == ProcessExistence::Absent {
+        return if probe.exists(pid) == ProcessExistence::Absent || probe.is_zombie(pid) {
             ProcessLiveness::ProvenGone {
                 reason: GoneReason::NoSuchProcess,
             }
@@ -340,6 +343,11 @@ pub fn verify_process_liveness(
             }
         };
     };
+    if probe.is_zombie(pid) {
+        return ProcessLiveness::ProvenGone {
+            reason: GoneReason::NoSuchProcess,
+        };
+    }
     let Some((observed_provider, observed)) = normalize_recorded_identity(&observed) else {
         return ProcessLiveness::Unknown {
             reason: "invalid observed birth identity".into(),
@@ -421,7 +429,9 @@ mod native_os {
                 expected,
             )
         };
-        (ret >= expected).then_some(ProcessInfo {
+        // A macOS zombie (`SZOMB`) has already exited; `proc_pidinfo` typically fails on it,
+        // and if it ever succeeds we still treat it as gone via `is_zombie`.
+        (ret >= expected && info.pbi_status != libc::SZOMB).then_some(ProcessInfo {
             pid: info.pbi_pid,
             ppid: info.pbi_ppid,
             pgid: info.pbi_pgid,
@@ -429,6 +439,56 @@ mod native_os {
             start_usec: Some(info.pbi_start_tvusec),
             start_ticks: None,
         })
+    }
+
+    pub fn is_zombie(pid: u32) -> bool {
+        #[cfg(target_pointer_width = "64")]
+        {
+            if pid <= 1 || pid > i32::MAX as u32 {
+                return false;
+            }
+            // Frozen 64-bit Darwin `struct kinfo_proc` ABI (`<sys/sysctl.h>` / `<sys/proc.h>`):
+            // sizeof(struct kinfo_proc) == 648, offsetof(kp_proc.p_stat) == 36,
+            // offsetof(kp_proc.p_pid) == 40, SZOMB == 5. Exact size + p_pid match fail closed.
+            const KINFO_PROC_SIZE: usize = 648;
+            const P_STAT_OFFSET: usize = 36;
+            const P_PID_OFFSET: usize = 40;
+            const DARWIN_SZOMB: u8 = 5;
+
+            let mut mib = [
+                libc::CTL_KERN,
+                libc::KERN_PROC,
+                libc::KERN_PROC_PID,
+                pid as libc::c_int,
+            ];
+            let mut buf = [0u8; KINFO_PROC_SIZE];
+            let mut size = buf.len();
+            let rc = unsafe {
+                libc::sysctl(
+                    mib.as_mut_ptr(),
+                    mib.len() as libc::c_uint,
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if rc != 0 || size != KINFO_PROC_SIZE {
+                return false;
+            }
+            let p_pid = libc::pid_t::from_ne_bytes([
+                buf[P_PID_OFFSET],
+                buf[P_PID_OFFSET + 1],
+                buf[P_PID_OFFSET + 2],
+                buf[P_PID_OFFSET + 3],
+            ]);
+            p_pid == pid as libc::pid_t && buf[P_STAT_OFFSET] == DARWIN_SZOMB
+        }
+        #[cfg(not(target_pointer_width = "64"))]
+        {
+            let _ = pid;
+            false
+        }
     }
 
     pub fn identity(pid: u32, provider: Option<IdentityProvider>) -> Option<String> {
@@ -583,6 +643,9 @@ mod native_os {
             return None;
         }
         let s = parse_proc_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+        if matches!(s.state, 'Z' | 'X') {
+            return None;
+        }
         Some(ProcessInfo {
             pid,
             ppid: s.ppid,
@@ -591,6 +654,16 @@ mod native_os {
             start_usec: None,
             start_ticks: Some(s.start_ticks),
         })
+    }
+
+    pub fn is_zombie(pid: u32) -> bool {
+        if pid <= 1 || pid > i32::MAX as u32 {
+            return false;
+        }
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|raw| parse_proc_stat(&raw))
+            .is_some_and(|s| matches!(s.state, 'Z' | 'X'))
     }
 
     fn boot_time_secs() -> Option<u64> {
@@ -704,6 +777,9 @@ mod native_os {
     pub fn inspect(_pid: u32) -> Option<ProcessInfo> {
         None
     }
+    pub fn is_zombie(_pid: u32) -> bool {
+        false
+    }
     pub fn identity(_pid: u32, _provider: Option<IdentityProvider>) -> Option<String> {
         None
     }
@@ -747,6 +823,9 @@ impl ProcessProbe for NativeProcessProbe {
     }
     fn boot_id(&self) -> Option<String> {
         native_os::boot_id()
+    }
+    fn is_zombie(&self, pid: u32) -> bool {
+        native_os::is_zombie(pid)
     }
 }
 
@@ -2433,5 +2512,32 @@ mod tests {
                 reason: GoneReason::IdentityMismatch { .. }
             }
         ));
+    }
+
+    #[test]
+    fn unreaped_zombie_child_is_proven_gone() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn quick child");
+        let pid = child.id();
+        // Wait until the child becomes a zombie without reaping it via waitpid.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !NativeProcessProbe.is_zombie(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            NativeProcessProbe.is_zombie(pid),
+            "expected exited unreaped child {pid} to be detected as zombie"
+        );
+        // Even while kill(pid, 0) still reports Present for the zombie, verify_process_liveness proves it gone.
+        let my_id = compat_process_identity(std::process::id(), None).expect("own identity");
+        assert!(matches!(
+            verify_process_liveness(pid, &my_id, &NativeProcessProbe),
+            ProcessLiveness::ProvenGone {
+                reason: GoneReason::NoSuchProcess
+            }
+        ));
+        let _ = child.wait();
     }
 }

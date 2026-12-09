@@ -306,11 +306,25 @@ fn load_runner_holder_from_db(
     Ok((db_parent, holder, machine))
 }
 
+fn has_table(conn: &rusqlite::Connection, name: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |_| Ok(true),
+    )
+    .optional()
+    .map(|opt| opt.unwrap_or(false))
+    .map_err(|e| format!("check table {name}: {e}"))
+}
+
 fn load_launch_binding_from_db(
     db_path: &Path,
     run_id: i64,
 ) -> Result<Option<LaunchBinding>, String> {
     let conn = open_readonly_db(db_path)?;
+    if !has_table(&conn, "housekeeping_cursor")? {
+        return Ok(None);
+    }
     let raw: Option<String> = conn
         .query_row(
             "SELECT value FROM housekeeping_cursor WHERE key = ?1",
@@ -331,6 +345,9 @@ fn load_all_launch_bindings_from_db(
     db_path: &Path,
 ) -> Result<HashMap<i64, Result<LaunchBinding, String>>, String> {
     let conn = open_readonly_db(db_path)?;
+    if !has_table(&conn, "housekeeping_cursor")? || !has_table(&conn, "run")? {
+        return Ok(HashMap::new());
+    }
     let mut stmt = conn
         .prepare("SELECT h.key, h.value FROM run r JOIN housekeeping_cursor h ON h.key = 'run_launch:' || r.id WHERE r.outcome IS NULL")
         .map_err(|e| format!("prepare run_launch scan: {e}"))?;
@@ -1322,4 +1339,38 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
     }
     db.shutdown();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_launch_bindings_handles_pre_slice1_db_without_housekeeping_cursor() {
+        let dir = std::env::temp_dir().join(format!(
+            "toolroll-pre-s1-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE run (id INTEGER PRIMARY KEY, outcome TEXT);")
+            .unwrap();
+        drop(conn);
+
+        assert!(load_launch_binding_from_db(&db_path, 1).unwrap().is_none());
+        assert!(load_all_launch_bindings_from_db(&db_path)
+            .unwrap()
+            .is_empty());
+
+        // Corrupt database MUST still fail closed rather than returning empty bindings.
+        std::fs::write(&db_path, b"not a sqlite database").unwrap();
+        assert!(load_all_launch_bindings_from_db(&db_path).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

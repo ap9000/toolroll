@@ -3,7 +3,7 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import { DEFAULT_TIMEOUT_MS } from "./exec.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import {
   createRunHostDir,
   distSupportsAdopt,
   distSupportsCustodyReceipts,
+  drainLegacyRunHostEvents,
   inspectRunHost,
   isCredentialEnvName,
   liveRunHostRuntimes,
@@ -19,12 +20,15 @@ import {
   readRunHostRecord,
   readRunHostSpec,
   RUN_HOST_PROTOCOL_VERSION,
+  runHostEventsPath,
+  runHostExitPath,
   runHostProcess,
   runHostSpecPath,
   spawnRunHost,
   superviseRunHost,
   writeRunHostRecord,
   writeRunHostSpec,
+  writeRunHostStop,
   type RunHostEvent,
   type RunHostRecord,
   type RunHostSpec,
@@ -431,7 +435,7 @@ describe("detached run host (src/run-host.ts)", () => {
     expect(distSupportsCustodyReceipts(dir)).toBe(false);
   });
 
-  test("superviseRunHost accepts legacy identity-less container-empty events from 0.9.155 hosts", async () => {
+  test("superviseRunHost rejects identity-less container-empty events while legacy drainLegacyRunHostEvents accepts them", async () => {
     const stateDir = scratch();
     const runId = 319;
     const hostDir = createRunHostDir(stateDir, runId);
@@ -463,8 +467,8 @@ describe("detached run host (src/run-host.ts)", () => {
       { seq: 2, event: { v: 1, seq: 2, at: started, kind: "container-empty" } },
       { seq: 3, event: { v: 1, seq: 3, at: started, kind: "exited", code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false } },
     ];
-    let emptyCalls = 0;
-    const outcome = await superviseRunHost(stateDir, rec, {
+    let engineEmptyCalls = 0;
+    await expect(superviseRunHost(stateDir, rec, {
       engine: {
         async request<T>(method: "GET" | "POST" | "DELETE", path: string): Promise<{ status: number; body: T }> {
           if (method === "POST" && (path.endsWith("/launch") || path.endsWith("/ack"))) return { status: 200, body: { ok: true } as T };
@@ -486,14 +490,28 @@ describe("detached run host (src/run-host.ts)", () => {
         },
         onEvent() { return () => {}; },
       },
-      deadlineMs: 3_000,
+      deadlineMs: 300,
+      onContainerEmpty: () => {
+        engineEmptyCalls += 1;
+      },
+    })).rejects.toThrow(/Timed out supervising run host/);
+    expect(engineEmptyCalls).toBe(0);
+
+    // Pre-engine 0.9.155 hosts remain on the legacy drain/tail path, which accepts identity-less container-empty events.
+    writeFileSync(
+      runHostEventsPath(hostDir),
+      events.map(e => JSON.stringify(e.event)).join("\n") + "\n",
+      { mode: 0o600 },
+    );
+    let legacyEmptyCalls = 0;
+    const lastSeq = drainLegacyRunHostEvents(rec, {
       onContainerEmpty: (info) => {
         expect(info).toBeUndefined();
-        emptyCalls += 1;
+        legacyEmptyCalls += 1;
       },
     });
-    expect(outcome.kind).toBe("exited");
-    expect(emptyCalls).toBe(1);
+    expect(lastSeq).toBe(3);
+    expect(legacyEmptyCalls).toBe(1);
   });
 
   test("plain transport spec with only idleTimeoutMs honors the idle watchdog instead of the 15 s hard kill", async () => {
@@ -615,6 +633,116 @@ describe("run host owns a launch's provider folders across a handoff (c4-adopt)"
     expect(existsSync(piHome)).toBe(false);
     expect(readRunHostExit(hostDir)?.code).toBe(0);
   });
+
+  test("Defect 4: fsync failure after stop-received append never emits a duplicate conflicting event at the same seq", async () => {
+    const stateDir = scratch();
+    const hostDir = createRunHostDir(stateDir, 324);
+    const spec: RunHostSpec = {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId: 324,
+      runtimeDist: "/tmp/dist",
+      hostDir,
+      transport: "plain",
+      file: process.execPath,
+      args: ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => process.exit(0), 700);"],
+      env: { PATH: process.env["PATH"] ?? "" },
+      secretEnv: [],
+      owner: "test-defect-4-324",
+      processGroup: true,
+      timeoutMs: 10_000,
+    };
+    writeRunHostSpec(spec);
+    writeRunHostStop(hostDir, "operator stop", "safe-point");
+
+    let stopFsyncFailures = 0;
+    const code = await runHostProcess(runHostSpecPath(hostDir), {
+      gated: false,
+      fsyncFd: fd => {
+        // Fail fsync right after `stop-received` has been appended to events.jsonl.
+        const lines = readFileSync(runHostEventsPath(hostDir), "utf8").trim().split("\n").filter(Boolean);
+        const last = lines.length > 0 ? JSON.parse(lines[lines.length - 1]!) as { kind?: string } : null;
+        if (last?.kind === "stop-received" && stopFsyncFailures < 1) {
+          stopFsyncFailures += 1;
+          throw Object.assign(new Error("transient EIO on fsync"), { code: "EIO" });
+        }
+        fsyncSync(fd);
+      },
+    });
+    expect(stopFsyncFailures).toBe(1);
+    expect(typeof code).toBe("number");
+    const events = readFileSync(runHostEventsPath(hostDir), "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map(line => JSON.parse(line) as { seq: number; kind: string });
+    expect(events.map(e => e.seq)).toEqual(events.map((_, i) => i + 1));
+    expect(events.filter(e => e.kind === "stop-received")).toHaveLength(1);
+    expect(events.filter(e => e.kind === "exited")).toHaveLength(1);
+    const exitRec = readRunHostExit(hostDir);
+    expect(exitRec).not.toBeNull();
+    expect(exitRec!.stopped).toBe(true);
+    expect(exitRec!.lastSeq).toBe(events[events.length - 1]!.seq);
+  }, 15_000);
+
+  test("Defect 5: transient fsync and exit.json write failures preserve the successful code=0 result instead of replacing with code=1", async () => {
+    const stateDir = scratch();
+    const hostDir = createRunHostDir(stateDir, 325);
+    const spec: RunHostSpec = {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId: 325,
+      runtimeDist: "/tmp/dist",
+      hostDir,
+      transport: "plain",
+      file: process.execPath,
+      args: ["-e", "process.stdout.write('PRECIOUS_SUCCESS_OUTPUT\\n'); process.exit(0);"],
+      env: { PATH: process.env["PATH"] ?? "" },
+      secretEnv: [],
+      owner: "test-defect-5-325",
+      processGroup: true,
+      timeoutMs: 10_000,
+    };
+    writeRunHostSpec(spec);
+
+    let failedExitFsync = false;
+    let exitWriteAttempts = 0;
+    const code = await runHostProcess(runHostSpecPath(hostDir), {
+      gated: false,
+      fsyncFd: fd => {
+        const lines = readFileSync(runHostEventsPath(hostDir), "utf8").trim().split("\n").filter(Boolean);
+        const last = lines.length > 0 ? JSON.parse(lines[lines.length - 1]!) as { kind?: string } : null;
+        if (last?.kind === "exited" && !failedExitFsync) {
+          failedExitFsync = true;
+          throw Object.assign(new Error("transient fsync EIO on exited"), { code: "EIO" });
+        }
+        fsyncSync(fd);
+      },
+      writeExitFile: (targetPath, record) => {
+        exitWriteAttempts += 1;
+        if (exitWriteAttempts === 1) {
+          throw Object.assign(new Error("transient ENOSPC publishing exit.json"), { code: "ENOSPC" });
+        }
+        writeFileSync(targetPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+      },
+    });
+    expect(failedExitFsync).toBe(true);
+    expect(exitWriteAttempts).toBe(2);
+    expect(code).toBe(0);
+    const events = readFileSync(runHostEventsPath(hostDir), "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map(line => JSON.parse(line) as { seq: number; kind: string; code?: number });
+    expect(events.map(e => e.seq)).toEqual(events.map((_, i) => i + 1));
+    expect(events.filter(e => e.kind === "exited")).toHaveLength(1);
+    expect(events.find(e => e.kind === "exited")?.code).toBe(0);
+    const exitRec = readRunHostExit(hostDir);
+    expect(exitRec).not.toBeNull();
+    expect(exitRec!.code).toBe(0);
+    expect(exitRec!.stdout).toBe("PRECIOUS_SUCCESS_OUTPUT\n");
+    expect(exitRec!.error).toBeNull();
+    expect(exitRec!.lastSeq).toBe(events[events.length - 1]!.seq);
+    expect(existsSync(runHostExitPath(hostDir))).toBe(true);
+  }, 15_000);
 });
 
 describe("run-host security boundary (e6-fence-secrets)", () => {

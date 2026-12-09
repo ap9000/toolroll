@@ -137,15 +137,28 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
           store.recordRunProcessExits(runId, clock());
         });
       }
-    } else if (!(error as { hostSpawnAttempted?: boolean } | null)?.hostSpawnAttempted) {
-      try {
-        store.transact(() => {
-          store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
-          store.finishUnspawnedProcess(witness, clock());
-        });
-      } catch { /* ignore */ }
+    } else {
+      const gatedAbort = (error as { abortGate?: () => Promise<boolean> } | null)?.abortGate;
+      if (typeof gatedAbort === "function") {
+        // The gated child started, but identity probing failed before the gate opened. Wait for the
+        // unreaped child to exit via waitpid before releasing the reservation so no live host escapes.
+        if (await gatedAbort() === true) {
+          try {
+            store.transact(() => {
+              store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
+              store.finishUnspawnedProcess(witness, clock());
+            });
+          } catch { /* ignore */ }
+        }
+      } else if (!(error as { hostSpawnAttempted?: boolean } | null)?.hostSpawnAttempted) {
+        try {
+          store.transact(() => {
+            store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
+            store.finishUnspawnedProcess(witness, clock());
+          });
+        } catch { /* ignore */ }
+      }
     }
-    try { store.finishUnspawnedProcess(witness, clock()); } catch { /* ignore */ }
     throw error;
   }
 }
@@ -163,7 +176,7 @@ function runHostCustodyLaunchKey(launch: CustodyLaunchIdentity): string {
   return `run-host-custody:${launch.runId}:${digest}`;
 }
 
-/** Wire run-host events idempotently into the store's process-custody ledger (`run_process`), keyed by launch and event sequence. */
+/** Wire engine-owned run-host events idempotently into the store's process-custody ledger (`run_process`), keyed by launch and event sequence. */
 export function runHostCustodyCallbacks(
   store: Store,
   runId: number,
@@ -179,22 +192,13 @@ export function runHostCustodyCallbacks(
   const verifyBinding = () => {
     if (!launch) throw Error("Missing custody launch identity");
     const row = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(`run_launch:${runId}`);
-    if (row) {
-      type SavedBinding = { phase?: unknown; pid?: unknown; started?: unknown; specDigest?: unknown };
-      let bound: SavedBinding | null = null;
-      try { bound = JSON.parse(String(row.value)) as SavedBinding; } catch { bound = null; }
-      if (bound?.phase !== "host-launch-started" || bound.pid !== launch.pid
-          || bound.started !== launch.started || bound.specDigest !== launch.specDigest)
-        throw Error("Custody launch binding changed");
-      return;
-    }
-    if (store.serviceCursor(`host-reserved:${runId}`) !== 0) {
-      throw Error("Custody launch binding missing for reserved launch");
-    }
-    const run = store.getRun(runId);
-    if (!run || run.outcome !== null) {
+    if (!row) throw Error("Custody launch binding missing for engine-owned launch");
+    type SavedBinding = { phase?: unknown; pid?: unknown; started?: unknown; specDigest?: unknown };
+    let bound: SavedBinding | null = null;
+    try { bound = JSON.parse(String(row.value)) as SavedBinding; } catch { bound = null; }
+    if (bound?.phase !== "host-launch-started" || bound.pid !== launch.pid
+        || bound.started !== launch.started || bound.specDigest !== launch.specDigest)
       throw Error("Custody launch binding changed");
-    }
   };
   const sealTerminal = (last: number, kind: "run_host.exited" | "run_host.crashed") => store.transact(() => {
     if (!launch || !prefixKey || last < 1 || store.serviceCursor(prefixKey) !== last)
@@ -203,16 +207,11 @@ export function runHostCustodyCallbacks(
       throw Error("Incomplete custody prefix or missing exit event");
     verifyBinding();
     const digest = hostIdentityKey(launch);
-    const hasLaunch = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key=?").get(`run_launch:${runId}`) !== undefined
-      || store.serviceCursor(`host-reserved:${runId}`) !== 0;
     const cursor = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_host_cursor:${runId}:${digest}`);
-    if (cursor) {
-      const seal = JSON.parse(String(cursor.value ?? null));
-      if (!seal?.terminal || seal.hostSeq !== last || !store.handle.prepare("SELECT 1 FROM engine_event WHERE seq = ? AND run_id = ? AND kind = ?").get(seal.engineEventSeq ?? -1, runId, kind) || seal.eventGap != null)
-        throw Error("Host exit has no complete terminal seal");
-    } else if (hasLaunch) {
+    if (!cursor) throw Error("Host exit has no complete terminal seal");
+    const seal = JSON.parse(String(cursor.value ?? null));
+    if (!seal?.terminal || seal.hostSeq !== last || !store.handle.prepare("SELECT 1 FROM engine_event WHERE seq = ? AND run_id = ? AND kind = ?").get(seal.engineEventSeq ?? -1, runId, kind) || seal.eventGap != null)
       throw Error("Host exit has no complete terminal seal");
-    }
     store.setServiceCursor(`host-sealed:${runId}:${digest}`, last, clock());
   });
   return {
@@ -237,8 +236,14 @@ export function runHostCustodyCallbacks(
     }),
     sealExit: (last: number) => sealTerminal(last, "run_host.exited"),
     sealCrash: (last: number) => sealTerminal(last, "run_host.crashed"),
+    onSpawnReserved: (group: boolean, seq?: number) => {
+      store.reserveRunHostSpawnIfAbsent(runId, clock(), group, replayOf(seq));
+    },
+    onSpawnFailed: (seq?: number) => {
+      store.finishUnspawnedRunHostSpawnIfUnapplied(runId, clock(), replayOf(seq));
+    },
     onAgentSpawn: (pid: number, group: boolean, seq?: number) => {
-      store.recordRunProcessIfAbsent(runId, pid, clock(), group, replayOf(seq));
+      store.recordRunHostAgentSpawnIfAbsent(runId, pid, clock(), group, replayOf(seq));
     },
     onDescendant: (pid: number, group: boolean, seq?: number) => {
       store.recordRunProcessIfAbsent(runId, pid, clock(), group, replayOf(seq));
@@ -249,11 +254,51 @@ export function runHostCustodyCallbacks(
     onContainer: (info: { backend: string; id: string; identity: string | null }, seq?: number) => {
       store.recordRunContainerIfAbsent(runId, info.backend, info.id, info.identity ?? undefined, clock(), replayOf(seq));
     },
-    onContainerEmpty: (info?: { backend: string; id: string; identity: string | null }, seq?: number) => {
+    onContainerEmpty: (info: { backend: string; id: string; identity: string | null }, seq?: number) => {
       store.markRunContainerEmptyForEvent(runId, info, clock(), replayOf(seq));
     },
     onUnknown: (seq?: number) => {
       store.reserveUnknownRunProcessIfAbsent(runId, clock(), replayOf(seq));
+    },
+  };
+}
+
+/** Legacy (pre-engine) run-host custody callbacks: advances a per-launch legacy seq cursor atomically with each
+ * unseen event above `record.lastSeq`, without ever replaying pre-Slice-2 events or touching engine tables. */
+export function legacyRunHostCustodyCallbacks(
+  store: Store,
+  runId: number,
+  clock: () => Date,
+  launch: CustodyLaunchIdentity,
+  initialCursor: number,
+) {
+  const cursorKey = `legacy-host-seq:${runId}:${hostIdentityKey(launch)}`;
+  return {
+    appliedThrough: () => Math.max(initialCursor, store.serviceCursor(cursorKey)),
+    applyLegacyEvent: (event: RunHostEvent, apply: () => void) => store.transact(() => {
+      const current = Math.max(initialCursor, store.serviceCursor(cursorKey));
+      if (event.seq <= current) return;
+      apply();
+      store.setServiceCursor(cursorKey, event.seq, clock());
+    }),
+    onAgentSpawn: (pid: number, group: boolean) => {
+      store.recordRunProcess(runId, pid, clock(), group);
+    },
+    onDescendant: (pid: number, group: boolean) => {
+      store.recordRunProcess(runId, pid, clock(), group);
+    },
+    onDescendantExit: (pid: number, group: boolean) => {
+      store.recordRunProcessExits(runId, clock(), { pid, group });
+    },
+    onContainer: (info: { backend: string; id: string; identity: string | null }) => {
+      const witness = store.reserveRunProcess(runId, clock(), true);
+      store.recordRunContainer(witness, info.backend, info.id, info.identity ?? undefined);
+    },
+    onContainerEmpty: (info?: { backend: string; id: string; identity: string | null }) => {
+      store.markRunContainerEmptyForEvent(runId, info, clock());
+    },
+    onUnknown: () => {
+      store.reserveRunProcess(runId, clock(), true);
     },
   };
 }

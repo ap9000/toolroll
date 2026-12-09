@@ -12,7 +12,7 @@
  * - `bridgeEngineToPort` + `PortEngineChannel` bridges requests and pushed events across a `MessageChannel`.
  */
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -47,8 +47,10 @@ import {
   listRunHostRecords,
   liveRunHostPids,
   liveRunHostRuntimes,
+  pruneClosedRunHostRecords,
   readRunHostRecord,
   RUN_HOST_PROTOCOL_VERSION,
+  runHostEventsPath,
   runHostExitPath,
   runHostPointerPath,
   runHostSpecPath,
@@ -61,10 +63,11 @@ import {
   type RunHostRecord,
   type RunHostSpec,
 } from "./run-host.js";
-import { runHostCustodyCallbacks } from "./process-custody.js";
+import { launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import {
   credentialDigest,
   processStart,
+  realProcessProbe,
   runnerProcessFile,
   sealRunnerProcessRecord,
   writeRunnerProcessRecord,
@@ -72,8 +75,11 @@ import {
 } from "./runner-process.js";
 import { register } from "./runner.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
-import { adoptableRunsOfRunner, openStore } from "./store.js";
-import { pruneRuntimes, startRuntimeUpdate } from "./toolroll-update.js";
+import { adoptableRunsOfRunner, openStore, rebindAdoptedRunClaim, retireCrashedRunHost } from "./store.js";
+import { hostIdentityKey, isEngineOwnedHost } from "./host-custody.js";
+import { pruneRuntimes, resumeRuntimeUpdate, startRuntimeUpdate, workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
+import { durableJson, readWorkerAdoptionMarker, recordWorkerAdoptionDone } from "./update-primitives.js";
+import { PACKAGE_VERSION } from "./version.js";
 import { createRunHostTracker, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
@@ -88,6 +94,48 @@ function scratch(): string {
   chmodSync(dir, 0o700);
   dirs.push(dir);
   return dir;
+}
+
+function bindEngineLaunch(
+  store: ReturnType<typeof openStore>,
+  launch: { runId: number; pid: number; started: string; specDigest: string; hostDir?: string },
+  at: Date,
+): void {
+  store.handle.prepare(
+    `INSERT INTO housekeeping_cursor(key, value, updated_at) VALUES(?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(
+    `run_launch:${launch.runId}`,
+    JSON.stringify({
+      phase: "host-launch-started",
+      hostDirName: launch.hostDir ? basename(launch.hostDir) : `run-${launch.runId}`,
+      specDigest: launch.specDigest,
+      pid: launch.pid,
+      started: launch.started,
+    }),
+    at.toISOString(),
+  );
+}
+
+function sealMockEngineTerminal(
+  store: ReturnType<typeof openStore>,
+  launch: { runId: number; pid: number; started: string; specDigest: string },
+  kind: "run_host.exited" | "run_host.crashed",
+  hostSeq: number,
+  at: Date,
+): void {
+  const digest = hostIdentityKey(launch);
+  const evSeq = Number(store.handle.prepare(
+    `INSERT INTO engine_event(kind, run_id, payload_json, created_at) VALUES(?, ?, ?, ?)`,
+  ).run(kind, launch.runId, JSON.stringify({ runId: launch.runId, hostSeq }), at.toISOString()).lastInsertRowid);
+  store.handle.prepare(
+    `INSERT INTO housekeeping_cursor(key, value, updated_at) VALUES(?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(
+    `run_host_cursor:${launch.runId}:${digest}`,
+    JSON.stringify({ terminal: true, hostSeq, engineEventSeq: evSeq, eventGap: null }),
+    at.toISOString(),
+  );
 }
 
 async function startDualRoleEngine(stateDir: string) {
@@ -1037,6 +1085,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const agentPid = fakePid(13);
       const childPid = fakePid(14);
       const launch = { runId, pid: launchPid, started: "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796718000:1", specDigest: "a".repeat(64) };
+      bindEngineLaunch(store, launch, now);
       const cb = runHostCustodyCallbacks(store, runId, () => now, launch);
 
       // Apply once with monotonic seqs, mark descendant exited, then replay the exact same custody events as on abrupt worker restart.
@@ -1542,6 +1591,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const launchPid = fakePid(16);
       const reusedPid = fakePid(17);
       const launch = { runId, pid: launchPid, started: "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796724500:1", specDigest: "b".repeat(64) };
+      bindEngineLaunch(store, launch, now);
       const cb = runHostCustodyCallbacks(store, runId, () => now, launch);
       // 1) PID spawns (seq 2), exits (seq 3), then is reused by a genuinely new process (seq 4).
       cb.onAgentSpawn(reusedPid, true, 2);
@@ -1578,26 +1628,29 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
 
       // 3) Re-opening a container after cg-r2-1 emptied creates a brand-new open witness (seq 8).
       cb.onContainer({ backend: "cgroup", id: "cg-r2-1", identity: "id-1" }, 8);
-      // 4) Legacy container-empty with no container info fails closed when 2+ containers are open (marks NEITHER empty).
-      cb.onContainerEmpty(undefined, 9);
+      // 4) Targeted container-empty with non-matching identity leaves both open containers intact.
+      cb.onContainerEmpty({ backend: "cgroup", id: "cg-r2-1", identity: "id-other" }, 9);
       const stillOpen = store.handle.prepare(
         "SELECT container FROM run_process WHERE run = ? AND container IS NOT NULL AND container_empty_at IS NULL ORDER BY id",
       ).all(runId) as { container: string }[];
       expect(stillOpen.map(r => r.container)).toEqual(["cg-r2-2", "cg-r2-1"]);
 
-      // 5) Adopting a pre-Slice-2 run from a fresh zero prefix must not duplicate already-open witnesses.
-      const freshLaunch = { runId, pid: launchPid, started: launch.started, specDigest: "c".repeat(64) };
-      const freshCb = runHostCustodyCallbacks(store, runId, () => now, freshLaunch);
-      freshCb.onDescendant(reusedPid, true, 4);
-      freshCb.onContainer({ backend: "cgroup", id: "cg-r2-1", identity: "id-1" }, 8);
-      const afterFreshReplay = store.handle.prepare(
-        "SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND pid = ? AND exited_at IS NULL",
+      // 5) Legacy (pre-engine) hosts stay on the legacy callback path above record.lastSeq and never replay or duplicate settled witnesses.
+      const legacyLaunch = { runId, pid: launchPid, started: launch.started, specDigest: "c".repeat(64) };
+      const legacyCb = legacyRunHostCustodyCallbacks(store, runId, () => now, legacyLaunch, 8);
+      legacyCb.applyLegacyEvent({ v: 1, seq: 2, at: now.toISOString(), kind: "agent-spawned", pid: reusedPid, group: true }, () => legacyCb.onAgentSpawn(reusedPid, true));
+      legacyCb.applyLegacyEvent({ v: 1, seq: 3, at: now.toISOString(), kind: "descendant-exit", pid: reusedPid, group: true }, () => legacyCb.onDescendantExit(reusedPid, true));
+      legacyCb.applyLegacyEvent({ v: 1, seq: 4, at: now.toISOString(), kind: "descendant", pid: reusedPid, group: true }, () => legacyCb.onDescendant(reusedPid, true));
+      legacyCb.applyLegacyEvent({ v: 1, seq: 8, at: now.toISOString(), kind: "container", backend: "cgroup", id: "cg-r2-1", identity: "id-1" }, () => legacyCb.onContainer({ backend: "cgroup", id: "cg-r2-1", identity: "id-1" }));
+      expect(legacyCb.appliedThrough()).toBe(8);
+      const afterLegacySkip = store.handle.prepare(
+        "SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND pid = ?",
       ).get(runId, reusedPid) as { n: number };
-      expect(afterFreshReplay.n).toBe(1);
-      const cgAfterFreshReplay = store.handle.prepare(
+      expect(afterLegacySkip.n).toBe(2);
+      const cgAfterLegacySkip = store.handle.prepare(
         "SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND container = 'cg-r2-1' AND container_empty_at IS NULL",
       ).get(runId) as { n: number };
-      expect(cgAfterFreshReplay.n).toBe(1);
+      expect(cgAfterLegacySkip.n).toBe(1);
     } finally {
       store.close();
     }
@@ -1998,6 +2051,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         createdAt: now.toISOString(),
       };
       writeRunHostRecord(stateDir, record);
+      bindEngineLaunch(store, record, now);
       launched.releaseGate();
 
       // Wait until the detached host has spawned the agent in its own process group and recorded `agent-spawned`.
@@ -2011,7 +2065,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
-                survivingAgentStarted = probe.start(ev.pid);
+                survivingAgentStarted = realProcessProbe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -2064,12 +2118,18 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
 
       // Once the surviving agent actually exits, the crashed run retires cleanly and removes its pointer.
-      try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) === survivingAgentStarted) {
+        try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
+      }
       const exitWait = Date.now() + 5_000;
-      while (Date.now() < exitWait) {
-        try { process.kill(-survivingAgentPid!, 0); } catch (error) {
+      while (survivingAgentPid !== null && Date.now() < exitWait) {
+        try { process.kill(-survivingAgentPid, 0); } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ESRCH") { survivingAgentPid = null; break; }
           throw error;
+        }
+        if (survivingAgentStarted !== null) {
+          const cur = realProcessProbe.start(survivingAgentPid);
+          if (cur !== null && cur !== survivingAgentStarted) { survivingAgentPid = null; break; }
         }
         await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval while waiting for surviving agent group ESRCH
       }
@@ -2085,7 +2145,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(false);
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();
@@ -2273,6 +2333,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         createdAt: now.toISOString(),
       };
       writeRunHostRecord(stateDir, record);
+      bindEngineLaunch(store, record, now);
 
       const mockUnsupportedEngine: EngineChannel = {
         async request<T = unknown>(method: string, path: string): Promise<{ status: number; body: T }> {
@@ -2457,6 +2518,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         createdAt: t0.toISOString(),
       };
       writeRunHostRecord(stateDir, record);
+      bindEngineLaunch(store, record, t0);
       launched.releaseGate();
 
       const eventsPath = join(hostDir, "events.jsonl");
@@ -2468,7 +2530,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
-                survivingAgentStarted = probe.start(ev.pid);
+                survivingAgentStarted = realProcessProbe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -2554,6 +2616,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
 
         // Once the engine becomes reachable, the scheduled retry replays agent-spawned, holds while the agent lives, and retires after exit.
+        sealMockEngineTerminal(store, record, "run_host.crashed", maxSeq, now);
         allowReplay = true;
         const replayWait = Date.now() + 8_000;
         let agentRecorded = false;
@@ -2571,10 +2634,16 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
 
         // Kill the surviving agent group; the held watcher retires the crashed run and removes the pointer.
-        try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
+        if (survivingAgentPid !== null && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) === survivingAgentStarted) {
+          try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
+        }
         const exitWait = Date.now() + 5_000;
-        while (Date.now() < exitWait) {
-          try { process.kill(-survivingAgentPid!, 0); } catch { survivingAgentPid = null; break; }
+        while (survivingAgentPid !== null && Date.now() < exitWait) {
+          try { process.kill(-survivingAgentPid, 0); } catch { survivingAgentPid = null; break; }
+          if (survivingAgentStarted !== null) {
+            const cur = realProcessProbe.start(survivingAgentPid);
+            if (cur !== null && cur !== survivingAgentStarted) { survivingAgentPid = null; break; }
+          }
           await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for surviving agent group ESRCH
         }
         await Promise.race([
@@ -2591,7 +2660,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();
@@ -2693,6 +2762,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         createdAt: now.toISOString(),
       };
       writeRunHostRecord(stateDir, record);
+      bindEngineLaunch(store, record, now);
       launched.releaseGate();
 
       // Wait until the live host spawns its detached agent and emits `agent-spawned` (host is STILL ALIVE at adoption!).
@@ -2705,7 +2775,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
-                survivingAgentStarted = probe.start(ev.pid);
+                survivingAgentStarted = realProcessProbe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -2801,10 +2871,16 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect((store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-r4-new'").get() as { released_at: string | null }).released_at).toBeNull();
 
         // Once the surviving agent actually exits, custody proves it gone and the adopted builder settles and removes the pointer.
-        try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
+        if (survivingAgentPid !== null && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) === survivingAgentStarted) {
+          try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
+        }
         const agentExitWait = Date.now() + 5_000;
-        while (Date.now() < agentExitWait) {
-          try { process.kill(-survivingAgentPid!, 0); } catch { survivingAgentPid = null; break; }
+        while (survivingAgentPid !== null && Date.now() < agentExitWait) {
+          try { process.kill(-survivingAgentPid, 0); } catch { survivingAgentPid = null; break; }
+          if (survivingAgentStarted !== null) {
+            const cur = realProcessProbe.start(survivingAgentPid);
+            if (cur !== null && cur !== survivingAgentStarted) { survivingAgentPid = null; break; }
+          }
           await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for surviving agent ESRCH
         }
         await Promise.race([
@@ -2821,7 +2897,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();
@@ -2922,6 +2998,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         lastSeq: 0,
         createdAt: now.toISOString(),
       });
+      bindEngineLaunch(store, { runId, pid: launched.pid, started: launched.started, specDigest: launched.specDigest, hostDir }, now);
       launched.releaseGate();
 
       const eventsPath = join(hostDir, "events.jsonl");
@@ -2933,7 +3010,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
-                survivingAgentStarted = probe.start(ev.pid);
+                survivingAgentStarted = realProcessProbe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -3005,7 +3082,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();
@@ -3096,6 +3173,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         lastSeq: 0,
         createdAt: t0.toISOString(),
       });
+      bindEngineLaunch(store, { runId, pid: launched.pid, started: launched.started, specDigest: launched.specDigest, hostDir }, t0);
       launched.releaseGate();
 
       const eventsPath = join(hostDir, "events.jsonl");
@@ -3107,7 +3185,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
-                survivingAgentStarted = probe.start(ev.pid);
+                survivingAgentStarted = realProcessProbe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -3232,6 +3310,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
 
         // Once replay becomes available and the surviving agent exits, the scheduled recovery task retires cleanly.
+        sealMockEngineTerminal(store, { runId, pid: launched.pid, started: launched.started, specDigest: launched.specDigest }, "run_host.crashed", maxSeq, now);
         allowReplay = true;
         const replayWait = Date.now() + 8_000;
         let agentRecorded = false;
@@ -3246,7 +3325,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect(agentRecorded).toBe(true);
         expect(store.getRun(runId)?.outcome).toBeNull();
 
-        if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
+        if (survivingAgentPid !== null && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) === survivingAgentStarted) {
           try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
         }
         const exitWait = Date.now() + 5_000;
@@ -3260,7 +3339,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
             }
           }
           if (survivingAgentStarted !== null) {
-            const current = probe.start(survivingAgentPid);
+            const current = realProcessProbe.start(survivingAgentPid);
             if (current !== null && current !== survivingAgentStarted) {
               survivingAgentPid = null;
               break;
@@ -3281,10 +3360,647 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();
     }
   }, 30_000);
+
+  test("Simplification + Blocker 2 + Defect 2: live unbound legacy host adopts behind activation gate without engine binding, writes claimed=true receipt, and never duplicates settled witnesses", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    const wtDir = join(stateDir, "wt-legacy-adopt");
+    const distDir = join(stateDir, "dist-new");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    mkdirSync(wtDir, { recursive: true, mode: 0o700 });
+    mkdirSync(distDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(distDir, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true }));
+    const store = allowWhereUnfenced(openStore(dbPath));
+    const t0 = new Date("2026-12-08T16:00:00.000Z");
+    const tSwitch = new Date("2026-12-08T16:01:00.000Z");
+    const tAdopt = new Date("2026-12-08T16:02:00.000Z");
+    const probe = sandboxAwareProbe();
+    let stopFlag = false;
+    let engineCalled = false;
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(0), 25_000);"], { detached: true, stdio: "ignore" });
+    try {
+      const hostPid = sleeper.pid!;
+      const hostStarted = probe.start(hostPid)!;
+      expect(hostStarted).not.toBeNull();
+      hosts.track({ pid: hostPid, started: hostStarted }, probe);
+
+      register(store, { name: "w-legacy", host: hostname(), capacity: 4, repos: [repoDir], now: tAdopt, newToken: () => "tok-legacy" });
+      store.createTask({ id: "T-LEGACY-1", title: "Legacy 0.9.155 host" }, t0);
+      const taskRef = store.refFor("built-in", "T-LEGACY-1").id;
+      store.placeTask(taskRef, repoDir);
+      const took = acquire(store, taskRef, "w-legacy", { now: t0, token: "tok-legacy", newLeaseId: () => "lease-legacy-1", ttlMs: 300_000 });
+      expect(took.ok).toBe(true);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id = 'T-LEGACY-1'").run();
+      const runId = store.startRun({
+        taskRef,
+        leaseId: "lease-legacy-1",
+        runner: "w-legacy",
+        branch: "task/legacy-1",
+        worktree: wtDir,
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        ...bareLegacy("build", "claude", "claude-sonnet-4-6"),
+        now: t0,
+      });
+      // Legacy host: NO run_launch:<id> binding and NO host-reserved:<id>.
+      expect(isEngineOwnedHost(store, runId)).toBe(false);
+      const settledPid = fakePid(901);
+      store.recordRunProcess(runId, settledPid, t0, true);
+      store.recordRunProcessExits(runId, t0, { pid: settledPid, group: true });
+      const hostDir = createRunHostDir(stateDir, runId);
+      const specPath = runHostSpecPath(hostDir);
+      const specRaw = JSON.stringify({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        runtimeDist: join(stateDir, "dist-old"),
+        hostDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", "process.exit(0)"],
+        env: {},
+        secretEnv: [],
+        owner: `legacy-${runId}`,
+      });
+      writeFileSync(specPath, specRaw, { mode: 0o600 });
+      const specDigest = createHash("sha256").update(specRaw).digest("hex");
+      // Events 1..3 were ALREADY settled by the legacy 0.9.155 worker (record.lastSeq = 3).
+      writeFileSync(
+        runHostEventsPath(hostDir),
+        [
+          { v: 1, seq: 1, at: t0.toISOString(), kind: "host-started", hostPid, hostStarted },
+          { v: 1, seq: 2, at: t0.toISOString(), kind: "agent-spawned", pid: settledPid, group: true },
+          { v: 1, seq: 3, at: t0.toISOString(), kind: "descendant-exit", pid: settledPid, group: true },
+        ].map(e => JSON.stringify(e)).join("\n") + "\n",
+        { mode: 0o600 },
+      );
+      const record: RunHostRecord = {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        hostDir,
+        specPath,
+        specDigest,
+        runtimeDist: join(stateDir, "dist-old"),
+        pid: hostPid,
+        started: hostStarted,
+        role: "builder",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        taskRef,
+        taskId: "T-LEGACY-1",
+        leaseId: "lease-legacy-1",
+        branch: "task/legacy-1",
+        worktree: wtDir,
+        phase: "build",
+        lastSeq: 3,
+        createdAt: t0.toISOString(),
+      };
+      writeRunHostRecord(stateDir, record);
+      const launchDigest = hostIdentityKey(record);
+      const wsId = store.workspaceIdentity();
+      const journal: RuntimeUpdateJournal = {
+        version: 1,
+        id: "upd-legacy-gated",
+        stateDir,
+        stageDir: join(stateDir, "stage"),
+        kind: "update",
+        databaseFile: dbPath,
+        from: { version: "0.9.155", dist: join(stateDir, "dist-old") },
+        to: { version: PACKAGE_VERSION, dist: distDir },
+        when: "now",
+        at: null,
+        actor: "alex",
+        phase: "health",
+        detail: "",
+        steps: [],
+        startedAt: tSwitch.toISOString(),
+        updatedAt: tSwitch.toISOString(),
+        activation: true,
+        timing: { stoppedAt: tSwitch.toISOString() },
+        custody: [{
+          runId, lease: "lease-legacy-1", generation: 1, launch: launchDigest,
+          workspace: wsId.id, databaseGeneration: wsId.recoveryGeneration, applied: 0, legacy: true,
+        }],
+      };
+      durableJson(join(stateDir, "toolroll-update.json"), journal);
+
+      // Engine client throws if called — legacy adoption MUST NEVER require engine reconcile!
+      setActiveEngineClient({
+        async request() {
+          engineCalled = true;
+          throw Error("engine should not be queried for legacy host");
+        },
+        onEvent() { return () => {}; },
+      });
+      try {
+        const adoption = await adoptStartupRunsForRepo(store, {
+          stateDir,
+          repo: repoDir,
+          runner: "w-legacy",
+          token: "tok-legacy",
+          incarnation: "inc-legacy-new",
+          pool: join(stateDir, "pool"),
+          evidenceRoot: join(stateDir, "evidence"),
+          clock: () => tAdopt,
+          shouldStop: () => stopFlag,
+          shouldHandoff: () => false,
+          hostProbe: probe,
+          progress: () => {},
+        });
+        recordWorkerAdoptionDone(stateDir, {
+          version: PACKAGE_VERSION,
+          runner: "w-legacy",
+          repo: repoDir,
+          carried: adoption.carried,
+        }, tAdopt);
+        const receiptKey = `host-accepted:${journal.id}:${launchDigest}`;
+        const deadline = Date.now() + 5_000;
+        let receiptRow: { value: string } | undefined;
+        while (Date.now() < deadline) {
+          receiptRow = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(receiptKey) as { value: string } | undefined;
+          if (receiptRow !== undefined) break;
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll waiting for legacy host-accepted receipt
+        }
+        expect(receiptRow).toBeDefined();
+        expect(JSON.parse(receiptRow!.value)).toMatchObject({ runner: "w-legacy", lease: "lease-legacy-1", claimed: true });
+        expect(engineCalled).toBe(false);
+        expect(workerAdoptedIfApplicable(journal)).toBe(true);
+        // Settled historical witness (pid=settledPid) must NOT be duplicated.
+        const witnessRows = store.handle.prepare("SELECT id FROM run_process WHERE run = ? AND pid = ?").all(runId, settledPid);
+        expect(witnessRows).toHaveLength(1);
+        stopFlag = true;
+        await Promise.race([
+          Promise.all(adoption.tasks),
+          new Promise<never>((_, rej) => setTimeout(() => rej(Error("timed out stopping legacy adoption job")), 5_000)), // guard: bound stop wait
+        ]);
+      } finally {
+        setActiveEngineClient(null);
+      }
+    } finally {
+      stopFlag = true;
+      if (sleeper.pid !== undefined) {
+        const real = realProcessProbe.start(sleeper.pid);
+        if (real !== null) try { process.kill(-sleeper.pid, "SIGKILL"); } catch { /* ignore */ }
+      }
+      store.close();
+    }
+  }, 20_000);
+
+  test("Blocker 3: superviseRunHost refuses to detach on empty or mismatched handoff response and detaches only on matching launchKey", async () => {
+    const stateDir = scratch();
+    const runId = 733;
+    const hostDir = createRunHostDir(stateDir, runId);
+    const specDigest = "e".repeat(64);
+    const started = "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796729000:33";
+    const record: RunHostRecord = {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      hostDir,
+      specPath: runHostSpecPath(hostDir),
+      specDigest,
+      runtimeDist: join(stateDir, "dist"),
+      pid: fakePid(733),
+      started,
+      role: "builder",
+      provider: "claude",
+      model: null,
+      taskRef: 1,
+      taskId: "T-B3",
+      leaseId: "lease-b3",
+      branch: null,
+      worktree: null,
+      phase: "build",
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const expectedKey = `run_host_cursor:${runId}:${hostIdentityKey(record)}`;
+    let handoffCalls = 0;
+    const mockEngine: EngineChannel = {
+      async request<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; body: T }> {
+        if (method === "POST" && path.endsWith("/handoff")) {
+          handoffCalls += 1;
+          expect(body).toEqual({ runId, launchKey: expectedKey });
+          // Call 1: empty handedOff (must NOT detach).
+          if (handoffCalls === 1) return { status: 200, body: { handedOff: [], handedOffLaunches: [] } as T };
+          // Call 2: mismatched launchKey (must NOT detach).
+          if (handoffCalls === 2) return { status: 200, body: { handedOff: [runId], handedOffLaunches: [{ runId, launchKey: "wrong-key" }] } as T };
+          // Call 3: exact matching (runId, launchKey) -> detaches cleanly.
+          return { status: 200, body: { handedOff: [runId], handedOffLaunches: [{ runId, launchKey: expectedKey }] } as T };
+        }
+        if (method === "GET" && path.includes("/events")) {
+          return { status: 200, body: { runId, summary: { runId, pid: record.pid, started, specDigest, lastSeq: 0, status: "alive" }, events: [] } as T };
+        }
+        return { status: 200, body: { ok: true } as T };
+      },
+      onEvent() { return () => {}; },
+    };
+    const outcome = await superviseRunHost(stateDir, record, {
+      engine: mockEngine,
+      alreadyRegistered: true,
+      shouldHandoff: () => true,
+      controlPollMs: 25,
+      deadlineMs: 4_000,
+    });
+    expect(outcome.kind).toBe("handed-off");
+    expect(handoffCalls).toBe(3);
+  });
+
+  test("Blocker 5: corrupt live DB after restoredDatabase=true refuses pre-switch backup substitution on resume", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const stagedRoot = join(stateDir, "staged-upgrades");
+    const stageDir = join(stagedRoot, "release-0.9.156");
+    const backupPath = join(stageDir, "orders.backup.sqlite");
+    const oldDist = join(stateDir, "dist-old");
+    const newDist = join(stateDir, "dist-new");
+    mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+    mkdirSync(oldDist, { recursive: true, mode: 0o700 });
+    mkdirSync(newDist, { recursive: true, mode: 0o700 });
+    writeFileSync(join(oldDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true }));
+    writeFileSync(join(newDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true }));
+    const store = openStore(dbPath);
+    store.close();
+    writeFileSync(backupPath, readFileSync(dbPath));
+    const backupHash = createHash("sha256").update(readFileSync(backupPath)).digest("hex");
+    // Corrupt the live DB AFTER admission had already opened (`restoredDatabase: true`, `activation: false`).
+    writeFileSync(dbPath, "not a sqlite database at all");
+
+    const now = new Date("2026-12-08T16:10:00.000Z");
+    const journal: RuntimeUpdateJournal = {
+      version: 1,
+      id: randomUUID(),
+      stateDir,
+      stageDir,
+      kind: "update",
+      databaseFile: dbPath,
+      from: { version: "0.9.155", dist: oldDist },
+      to: { version: PACKAGE_VERSION, dist: newDist },
+      when: "now",
+      at: null,
+      actor: "alex",
+      phase: "rolling-back",
+      detail: "Restoring previous version.",
+      steps: [],
+      startedAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      switched: { links: [], unit: null },
+      restoredDatabase: true,
+      activation: false,
+      backupPath,
+      backupHash,
+    };
+    // Create 4 old staged-upgrades folders; corrupt live DB after restoredDatabase=true MUST fail closed (prune 0, never substitute stale backup).
+    for (let i = 1; i <= 4; i++) {
+      mkdirSync(join(stagedRoot, `release-0.9.10${i}`), { recursive: true, mode: 0o700 });
+    }
+    durableJson(join(stateDir, "toolroll-update.json"), journal);
+    expect(pruneRuntimes(stateDir, [oldDist, newDist], sandboxAwareProbe(), dbPath)).toEqual([]);
+    expect(existsSync(join(stagedRoot, "release-0.9.101"))).toBe(true);
+    // Resume must also fail closed rather than clearing custody with the stale backup.
+    const fix = updateFixture({ oldAdopt: true, newAdopt: true });
+    try {
+      const outcome = await resumeRuntimeUpdate(stateDir, {
+        ...fix.system,
+        serviceUnit: () => null,
+        commands: () => [],
+      }, journal.id);
+      expect(outcome.ok).toBe(false);
+    } finally {
+      fix.close();
+    }
+  });
+
+  test("Blocker 7: adoptableRunsOfRunner preserves pointer and bound runs without invoking process probes under the writer lock", () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-08T16:15:00.000Z");
+    try {
+      register(store, { name: "w-b7", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-b7" });
+      store.createTask({ id: "T-B7-1", title: "Pointer run" }, now);
+      store.createTask({ id: "T-B7-2", title: "Bound run without pointer" }, now);
+      store.createTask({ id: "T-B7-3", title: "Plain non-hosted run" }, now);
+      const r1 = store.refFor("built-in", "T-B7-1").id;
+      const r2 = store.refFor("built-in", "T-B7-2").id;
+      const r3 = store.refFor("built-in", "T-B7-3").id;
+      for (const ref of [r1, r2, r3]) store.placeTask(ref, repoDir);
+      const run1 = store.startRun({ taskRef: r1, leaseId: "l-b7-1", runner: "w-b7", branch: "t/1", worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now });
+      const run2 = store.startRun({ taskRef: r2, leaseId: "l-b7-2", runner: "w-b7", branch: "t/2", worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now });
+      const run3 = store.startRun({ taskRef: r3, leaseId: "l-b7-3", runner: "w-b7", branch: "t/3", worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now });
+      // run1 has pointer file on disk; run2 has engine launch binding in SQLite; run3 has neither.
+      const hostDir1 = createRunHostDir(stateDir, run1);
+      writeRunHostRecord(stateDir, {
+        v: RUN_HOST_PROTOCOL_VERSION, runId: run1, hostDir: hostDir1, specPath: runHostSpecPath(hostDir1), specDigest: "a".repeat(64),
+        runtimeDist: join(stateDir, "dist"), pid: fakePid(701), started: now.toISOString(), role: "builder", provider: "claude", model: null,
+        taskRef: r1, taskId: "T-B7-1", leaseId: "l-b7-1", branch: "t/1", worktree: repoDir, phase: "build", lastSeq: 0, createdAt: now.toISOString(),
+      });
+      bindEngineLaunch(store, { runId: run2, pid: fakePid(702), started: now.toISOString(), specDigest: "b".repeat(64) }, now);
+
+      let probeCalls = 0;
+      const forbiddenProbe = {
+        exists: () => { probeCalls += 1; return "present" as const; },
+        start: () => { probeCalls += 1; return now.toISOString(); },
+      };
+      const adoptable = adoptableRunsOfRunner(store, "w-b7", forbiddenProbe);
+      expect(probeCalls).toBe(0);
+      expect(adoptable.runIds.has(run1)).toBe(true);
+      expect(adoptable.runIds.has(run2)).toBe(true);
+      expect(adoptable.runIds.has(run3)).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Blocker 9: spawn-reserved holds crashed-host retirement until spawn-failed or agent-spawned resolves the reservation", () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-08T16:20:00.000Z");
+    try {
+      register(store, { name: "w-b9", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-b9" });
+      store.createTask({ id: "T-B9", title: "Blocker 9 pre-spawn window" }, now);
+      const taskRef = store.refFor("built-in", "T-B9").id;
+      store.placeTask(taskRef, repoDir);
+      expect(acquire(store, taskRef, "w-b9", { now, token: "tok-b9", newLeaseId: () => "lease-b9", ttlMs: 300_000 }).ok).toBe(true);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id = 'T-B9'").run();
+      const runId = store.startRun({
+        taskRef, leaseId: "lease-b9", runner: "w-b9", branch: "t/b9", worktree: repoDir,
+        provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now,
+      });
+      const launch = { runId, pid: fakePid(909), started: "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796730000:9", specDigest: "9".repeat(64) };
+      bindEngineLaunch(store, launch, now);
+      const cb = runHostCustodyCallbacks(store, runId, () => now, launch);
+      // Host emits host-started (seq 1) and spawn-reserved (seq 2), then crashes BEFORE agent-spawned.
+      cb.applyEvent({ v: 1, seq: 1, at: now.toISOString(), kind: "host-started", hostPid: launch.pid, hostStarted: launch.started }, () => {});
+      cb.applyEvent({ v: 1, seq: 2, at: now.toISOString(), kind: "spawn-reserved", group: true }, () => cb.onSpawnReserved(true, 2));
+      const openRows = store.handle.prepare("SELECT pid, exited_at FROM run_process WHERE run = ? AND exited_at IS NULL").all(runId) as { pid: number | null; exited_at: string | null }[];
+      expect(openRows).toEqual([{ pid: null, exited_at: null }]);
+      // Replaying seq 2 is idempotent (no duplicate reservation).
+      cb.applyEvent({ v: 1, seq: 2, at: now.toISOString(), kind: "spawn-reserved", group: true }, () => cb.onSpawnReserved(true, 2));
+      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM run_process WHERE run = ?").get(runId)).toEqual({ n: 1 });
+      // Even WITH a durable crash seal at seq 2, retirement MUST hold while the pre-spawn reservation is unresolved!
+      sealMockEngineTerminal(store, launch, "run_host.crashed", 2, now);
+      cb.sealCrash(2);
+      expect(retireCrashedRunHost(store, runId, "host crashed before agent-spawned", now).action).toBe("held");
+      // When `spawn-failed` (seq 3) is observed instead of a spawn and sealed, the reservation settles cleanly and retirement succeeds.
+      cb.applyEvent({ v: 1, seq: 3, at: now.toISOString(), kind: "spawn-failed" }, () => cb.onSpawnFailed(3));
+      sealMockEngineTerminal(store, launch, "run_host.crashed", 3, now);
+      cb.sealCrash(3);
+      expect(store.openRunProcessCount(runId, now)).toBe(0);
+      expect(retireCrashedRunHost(store, runId, "host crashed after spawn-failed", now).action).not.toBe("held");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Blocker 10: launchWitnessedRunHost awaits abortGate on null-probe launch error and clears host-reserved only when child exits", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-08T16:25:00.000Z");
+    try {
+      register(store, { name: "w-b10", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-b10" });
+      store.createTask({ id: "T-B10A", title: "Blocker 10 aborted" }, now);
+      store.createTask({ id: "T-B10B", title: "Blocker 10 unconfirmed" }, now);
+      const refA = store.refFor("built-in", "T-B10A").id;
+      const refB = store.refFor("built-in", "T-B10B").id;
+      store.placeTask(refA, repoDir);
+      store.placeTask(refB, repoDir);
+      expect(acquire(store, refA, "w-b10", { now, token: "tok-b10", newLeaseId: () => "lease-b10a", ttlMs: 300_000 }).ok).toBe(true);
+      expect(acquire(store, refB, "w-b10", { now, token: "tok-b10", newLeaseId: () => "lease-b10b", ttlMs: 300_000 }).ok).toBe(true);
+      const runA = store.startRun({ taskRef: refA, leaseId: "lease-b10a", runner: "w-b10", branch: "t/a", worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now });
+      const runB = store.startRun({ taskRef: refB, leaseId: "lease-b10b", runner: "w-b10", branch: "t/b", worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now });
+
+      // Case A: probe returns null, abortGate proves gated child exited -> clears host-reserved and settles witness.
+      let abortCalledA = false;
+      await expect(launchWitnessedRunHost(store, runA, () => now, () => {
+        const err = Object.assign(Error("Could not read process start identity"), {
+          hostSpawned: true,
+          abortGate: async () => { abortCalledA = true; return true; },
+        });
+        throw err;
+      }, async () => {})).rejects.toThrow(/process start identity/);
+      expect(abortCalledA).toBe(true);
+      expect(store.serviceCursor(`host-reserved:${runA}`)).toBe(0);
+      expect(store.openRunProcessCount(runA, now)).toBe(0);
+
+      // Case B: probe returns null, abortGate cannot confirm exit -> keeps host-reserved and witness held (fail closed).
+      await expect(launchWitnessedRunHost(store, runB, () => now, () => {
+        const err = Object.assign(Error("Could not read process start identity"), {
+          hostSpawned: true,
+          abortGate: async () => false,
+        });
+        throw err;
+      }, async () => {})).rejects.toThrow(/process start identity/);
+      expect(store.serviceCursor(`host-reserved:${runB}`)).toBe(1);
+      expect(store.openRunProcessCount(runB, now)).toBe(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Blocker 11: sibling open runs sharing one lease (parent builder + child repair) both rebind cleanly while foreign incarnation is fenced", () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const t0 = new Date("2026-12-08T16:30:00.000Z");
+    const t1 = new Date("2026-12-08T16:31:00.000Z");
+    try {
+      register(store, { name: "w-b11", host: hostname(), capacity: 4, repos: [repoDir], now: t0, newToken: () => "tok-b11" });
+      store.createTask({ id: "T-B11", title: "Blocker 11 sibling repair" }, t0);
+      const taskRef = store.refFor("built-in", "T-B11").id;
+      store.placeTask(taskRef, repoDir);
+      expect(acquire(store, taskRef, "w-b11", { now: t0, token: "tok-b11", newLeaseId: () => "lease-b11", ttlMs: 300_000 }).ok).toBe(true);
+      store.handle.prepare("UPDATE claim SET incarnation = 'inc-old' WHERE lease_id = 'lease-b11'").run();
+      const parentRun = store.startRun({ taskRef, leaseId: "lease-b11", runner: "w-b11", branch: "t/b11", worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now: t0 });
+      const childRepair = Number(store.handle.prepare(
+        "INSERT INTO run(task_ref, lease_id, runner, role, parent_run, branch, worktree, provider, model, started_at) VALUES(?, 'lease-b11', 'w-b11', 'builder', ?, 't/b11', ?, 'claude', 'claude-sonnet-4-6', ?)",
+      ).run(taskRef, parentRun, repoDir, t0.toISOString()).lastInsertRowid);
+
+      // Both startup jobs capture expectedOwner = "inc-old"; parent rebinds first, child rebinds second onto the SAME (runner, inc-new).
+      expect(rebindAdoptedRunClaim(store, parentRun, "w-b11", "inc-new", t1, 300_000, "inc-old")).toBe(true);
+      expect(rebindAdoptedRunClaim(store, childRepair, "w-b11", "inc-new", t1, 300_000, "inc-old")).toBe(true);
+      // A foreign incarnation with stale expectedOwner="inc-old" MUST still be fenced out.
+      expect(rebindAdoptedRunClaim(store, childRepair, "w-b11", "inc-foreign", t1, 300_000, "inc-old")).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Blocker 15: workerAdoptedIfApplicable rejects claimed=false even while activation=true and rejects engine runs or un-rebound claims on pre-receipt targets", () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    const newDist = join(stateDir, "dist-new");
+    const oldDist = join(stateDir, "dist-09155");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    mkdirSync(newDist, { recursive: true, mode: 0o700 });
+    mkdirSync(oldDist, { recursive: true, mode: 0o700 });
+    writeFileSync(join(newDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true }));
+    writeFileSync(join(oldDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true }));
+    const store = openStore(dbPath);
+    const t0 = new Date("2026-12-08T16:35:00.000Z");
+    const tStop = new Date("2026-12-08T16:36:00.000Z");
+    const tAfter = new Date("2026-12-08T16:37:00.000Z");
+    try {
+      register(store, { name: "w-b15", host: hostname(), capacity: 4, repos: [repoDir], now: tAfter, newToken: () => "tok-b15" });
+      store.createTask({ id: "T-B15", title: "Blocker 15 claim proof" }, t0);
+      const taskRef = store.refFor("built-in", "T-B15").id;
+      store.placeTask(taskRef, repoDir);
+      expect(acquire(store, taskRef, "w-b15", { now: t0, token: "tok-b15", newLeaseId: () => "lease-b15", ttlMs: 600_000 }).ok).toBe(true);
+      const runId = store.startRun({ taskRef, leaseId: "lease-b15", runner: "w-b15", branch: "t/b15", worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now: t0 });
+      const launch = { runId, pid: fakePid(1515), started: t0.toISOString(), specDigest: "f".repeat(64) };
+      const launchKey = hostIdentityKey(launch);
+      const wsId = store.workspaceIdentity();
+      recordWorkerAdoptionDone(stateDir, {
+        version: PACKAGE_VERSION, runner: "w-b15", repo: repoDir, carried: { adopted: 1, closedOut: 0, retired: 0 },
+      }, tAfter);
+      const markerBoot = readWorkerAdoptionMarker(stateDir)!.boot;
+      const journalBase: RuntimeUpdateJournal = {
+        version: 1, id: "upd-b15", stateDir, stageDir: join(stateDir, "stage"), kind: "update", databaseFile: dbPath,
+        from: { version: "0.9.155", dist: oldDist }, to: { version: PACKAGE_VERSION, dist: newDist },
+        when: "now", at: null, actor: "alex", phase: "health", detail: "", steps: [],
+        startedAt: tStop.toISOString(), updatedAt: tStop.toISOString(), activation: true,
+        timing: { stoppedAt: tStop.toISOString() },
+        custody: [{
+          runId, lease: "lease-b15", generation: 1, launch: launchKey,
+          workspace: wsId.id, databaseGeneration: wsId.recoveryGeneration, applied: 0, legacy: true,
+        }],
+      };
+      // 1) claimed: false MUST be rejected even while activation === true.
+      store.handle.prepare(`INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)`)
+        .run(`host-accepted:upd-b15:${launchKey}`, JSON.stringify({ runner: "w-b15", boot: markerBoot, version: PACKAGE_VERSION, lease: "lease-b15", claimed: false }), tAfter.toISOString());
+      expect(workerAdoptedIfApplicable(journalBase)).toBe(false);
+      // 2) claimed: true with stale claim heartbeat (<= sinceMs) MUST still be rejected.
+      store.handle.prepare(`UPDATE housekeeping_cursor SET value = ?, updated_at = ? WHERE key = ?`)
+        .run(JSON.stringify({ runner: "w-b15", boot: markerBoot, version: PACKAGE_VERSION, lease: "lease-b15", claimed: true }), tAfter.toISOString(), `host-accepted:upd-b15:${launchKey}`);
+      expect(workerAdoptedIfApplicable(journalBase)).toBe(false);
+      // 3) Once claim heartbeat is genuinely rebound after sinceMs, health passes.
+      expect(rebindAdoptedRunClaim(store, runId, "w-b15", "inc-b15-new", tAfter)).toBe(true);
+      expect(workerAdoptedIfApplicable(journalBase)).toBe(true);
+      // 4) Pre-receipt target (0.9.155) rejects non-legacy (engine-owned) custody obligations.
+      recordWorkerAdoptionDone(stateDir, {
+        version: "0.9.155", runner: "w-b15", repo: repoDir, carried: { adopted: 1, closedOut: 0, retired: 0 },
+      }, tAfter);
+      const oldTargetEngine: RuntimeUpdateJournal = {
+        ...journalBase, to: { version: "0.9.155", dist: oldDist }, activation: false,
+        custody: [{
+          runId, lease: "lease-b15", generation: 1, launch: launchKey,
+          workspace: wsId.id, databaseGeneration: wsId.recoveryGeneration, applied: 0,
+        }],
+      };
+      expect(workerAdoptedIfApplicable(oldTargetEngine)).toBe(false);
+      // 5) Pre-receipt target on restore (activation: false) rejects legacy run if claim heartbeat wasn't rebound after stoppedAt.
+      store.handle.prepare("UPDATE claim SET heartbeat_at = ? WHERE lease_id = 'lease-b15'").run(t0.toISOString());
+      const oldTargetLegacy: RuntimeUpdateJournal = {
+        ...journalBase, to: { version: "0.9.155", dist: oldDist }, activation: false,
+        custody: [{
+          runId, lease: "lease-b15", generation: 1, launch: launchKey,
+          workspace: wsId.id, databaseGeneration: wsId.recoveryGeneration, applied: 0, legacy: true,
+        }],
+      };
+      expect(workerAdoptedIfApplicable(oldTargetLegacy)).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Blocker 16: pruneClosedRunHostRecords preserves pointer when host PID is still alive even after exit.json and closed run", () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-08T16:40:00.000Z");
+    try {
+      register(store, { name: "w-b16", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-b16" });
+      store.createTask({ id: "T-B16", title: "Blocker 16 live PID after exit.json" }, now);
+      const taskRef = store.refFor("built-in", "T-B16").id;
+      store.placeTask(taskRef, repoDir);
+      const runId = store.startRun({ taskRef, leaseId: "lease-b16", runner: "w-b16", branch: "t/b16", worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now });
+      store.handle.prepare("UPDATE run SET outcome = 'built', finished_at = ? WHERE id = ?").run(now.toISOString(), runId);
+      const hostDir = createRunHostDir(stateDir, runId);
+      const specPath = runHostSpecPath(hostDir);
+      const specRaw = JSON.stringify({
+        v: RUN_HOST_PROTOCOL_VERSION, runId, runtimeDist: join(stateDir, "dist"), hostDir,
+        transport: "plain", file: process.execPath, args: ["-e", "process.exit(0)"], env: {}, secretEnv: [], owner: `b16-${runId}`,
+      });
+      writeFileSync(specPath, specRaw, { mode: 0o600 });
+      const specDigest = createHash("sha256").update(specRaw).digest("hex");
+      const livePid = process.pid;
+      const liveStarted = realProcessProbe.start(livePid)!;
+      expect(liveStarted).not.toBeNull();
+      writeRunHostRecord(stateDir, {
+        v: RUN_HOST_PROTOCOL_VERSION, runId, hostDir, specPath, specDigest, runtimeDist: join(stateDir, "dist"),
+        pid: livePid, started: liveStarted, role: "builder", provider: "claude", model: null,
+        taskRef, taskId: "T-B16", leaseId: "lease-b16", branch: "t/b16", worktree: repoDir, phase: "build", lastSeq: 1, createdAt: now.toISOString(),
+      });
+      writeFileSync(runHostExitPath(hostDir), JSON.stringify({
+        v: 1, runId, hostPid: livePid, hostStarted: liveStarted, specDigest,
+        code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false,
+        stdout: "", stderr: "", sessionId: null, lastSeq: 1, egressCounts: null, finishedAt: now.toISOString(), error: null,
+      }) + "\n", { mode: 0o600 });
+      const pruned = pruneClosedRunHostRecords(stateDir, store, now);
+      expect(pruned).toBe(0);
+      expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Defect 3: retiring a crashed claimless review or unclaimed run never requeues or fails a task owned by another live claim", () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-08T16:45:00.000Z");
+    try {
+      register(store, { name: "w-d3", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-d3" });
+      store.createTask({ id: "T-D3-REV", title: "Claimless review crash" }, now);
+      store.createTask({ id: "T-D3-UNC", title: "Unclaimed crash" }, now);
+      const revRef = store.refFor("built-in", "T-D3-REV").id;
+      const uncRef = store.refFor("built-in", "T-D3-UNC").id;
+      store.placeTask(revRef, repoDir);
+      store.placeTask(uncRef, repoDir);
+      expect(acquire(store, revRef, "w-d3", { now, token: "tok-d3", newLeaseId: () => "lease-d3-active-rev", ttlMs: 300_000 }).ok).toBe(true);
+      expect(acquire(store, uncRef, "w-d3", { now, token: "tok-d3", newLeaseId: () => "lease-d3-active-unc", ttlMs: 300_000 }).ok).toBe(true);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id IN ('T-D3-REV', 'T-D3-UNC')").run();
+
+      const reviewRun = Number(store.handle.prepare(
+        "INSERT INTO run(task_ref, lease_id, runner, role, provider, model, started_at) VALUES(?, 'review:42', 'w-d3', 'reviewer', 'claude', 'claude-sonnet-4-6', ?)",
+      ).run(revRef, now.toISOString()).lastInsertRowid);
+      const unclaimedRun = Number(store.handle.prepare(
+        "INSERT INTO run(task_ref, lease_id, runner, role, branch, worktree, provider, model, started_at) VALUES(?, 'unclaimed', 'w-d3', 'builder', 't/d3-unc', ?, 'claude', 'claude-sonnet-4-6', ?)",
+      ).run(uncRef, repoDir, now.toISOString()).lastInsertRowid);
+
+      const resRev = retireCrashedRunHost(store, reviewRun, "reviewer host crashed", now);
+      expect(resRev.action).toBe("requeued");
+      expect(store.getRun(reviewRun)?.outcome).toBe("failed");
+      expect(store.getTask("T-D3-REV")?.state).toBe("running");
+      expect((store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-d3-active-rev'").get() as { released_at: string | null }).released_at).toBeNull();
+
+      const resUnc = retireCrashedRunHost(store, unclaimedRun, "unclaimed host crashed", now);
+      expect(resUnc.action).toBe("requeued");
+      expect(store.getRun(unclaimedRun)?.outcome).toBe("failed");
+      expect(store.getTask("T-D3-UNC")?.state).toBe("running");
+      expect((store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-d3-active-unc'").get() as { released_at: string | null }).released_at).toBeNull();
+    } finally {
+      store.close();
+    }
+  });
 });

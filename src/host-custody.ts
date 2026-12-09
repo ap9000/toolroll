@@ -11,6 +11,13 @@ export function hostIdentityKey(launch: HostIdentity): string {
   return createHash("sha256").update(`${launch.runId}:${launch.pid}:${launch.started}:${launch.specDigest}`).digest("hex").slice(0, 24);
 }
 
+/** Whether `runId` was launched under Rust engine supervision (has a durable launch binding or host reservation).
+ * Hosts launched before Slice 2 have neither and remain supervised by the legacy path until exit. */
+export function isEngineOwnedHost(store: Store, runId: number): boolean {
+  const hasBinding = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`) !== undefined;
+  return hasBinding || store.serviceCursor(`host-reserved:${runId}`) !== 0;
+}
+
 export function runOccupancyProblem(store: Store, runId: number, now: Date): string | null {
   const processes = store.openRunProcessCount(runId, now);
   if (processes) return `${processes} witnessed process(es) still unsettled`;

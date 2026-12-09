@@ -135,16 +135,20 @@ test("pre-spawn failure clears host-reserved while post-spawn failure preserves 
     }, () => {}), /spec write failed/);
     assert.equal(store.serviceCursor(`host-reserved:${runId}`), 0);
 
-    // 2) Post-spawn failure (hostSpawnAttempted = true) preserves host-reserved fail-closed.
+    // 2) Post-spawn failure (hostSpawnAttempted = true) preserves both host-reserved and the open witness fail-closed.
     await assert.rejects(() => launchWitnessedRunHost(store, runId, () => now, () => {
       const err = new Error("started handshake failed after spawn") as Error & { hostSpawnAttempted?: boolean };
       err.hostSpawnAttempted = true;
       throw err;
     }, () => {}), /handshake failed/);
     assert.equal(store.serviceCursor(`host-reserved:${runId}`), 1);
+    assert.equal(store.openRunProcessCount(runId, now), 1);
 
-    // Clear reservation for sequential launch test.
-    store.transact(() => { store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(`host-reserved:${runId}`); });
+    // Clear reservation and unspawned witness for sequential launch test.
+    store.transact(() => {
+      store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(`host-reserved:${runId}`);
+      store.handle.prepare("UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL").run(at, runId);
+    });
 
     // 3) Sequential launch on same runId (e.g. ACP resume-unsupported fallback) succeeds once prior launch is sealed & quiescent.
     const witness1 = reserveHostedLaunch(store, runId, now);

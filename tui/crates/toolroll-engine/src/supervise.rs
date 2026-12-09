@@ -618,9 +618,35 @@ impl TrackedRun {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffRequest {
+    #[serde(default)]
+    pub run_id: Option<i64>,
+    #[serde(default)]
+    pub launch_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandedOffLaunch {
+    pub run_id: i64,
+    pub launch_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffResult {
+    pub handed_off: Vec<i64>,
+    pub handed_off_launches: Vec<HandedOffLaunch>,
+}
+
 enum SupervisorCmd {
     Reconcile(oneshot::Sender<Result<Vec<TrackedRunSummary>, String>>),
-    Handoff(oneshot::Sender<Result<Vec<i64>, String>>),
+    Handoff {
+        req: HandoffRequest,
+        reply: oneshot::Sender<Result<HandoffResult, (u16, String)>>,
+    },
 }
 
 #[derive(Clone)]
@@ -852,7 +878,23 @@ impl SupervisionHandle {
     }
 
     pub async fn handoff(&self) -> Result<Vec<i64>, String> {
-        self.send_cmd(SupervisorCmd::Handoff).await?
+        self.handoff_with_request(HandoffRequest::default())
+            .await
+            .map(|r| r.handed_off)
+            .map_err(|(_, msg)| msg)
+    }
+
+    pub async fn handoff_with_request(
+        &self,
+        req: HandoffRequest,
+    ) -> Result<HandoffResult, (u16, String)> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SupervisorCmd::Handoff { req, reply: tx })
+            .await
+            .map_err(|_| (503, "supervisor closed".to_string()))?;
+        rx.await
+            .map_err(|_| (503, "supervisor dropped reply".to_string()))?
     }
 
     /// Record engine-owned durable launch binding in `housekeeping_cursor` (`run_launch:<run_id>`)
@@ -1681,6 +1723,7 @@ pub struct RunHostSupervisor {
     run_hosts_root_watch: Option<WatchedPath>,
     runner_procs_root_watch: Option<WatchedPath>,
     handed_off: bool,
+    handed_off_launches: HashMap<i64, String>,
 }
 
 impl RunHostSupervisor {
@@ -1737,6 +1780,7 @@ impl RunHostSupervisor {
             run_hosts_root_watch: None,
             runner_procs_root_watch: None,
             handed_off: false,
+            handed_off_launches: HashMap::new(),
         };
         let task = tokio::spawn(async move { actor.run(watch_rx, cmd_rx, stop_rx).await });
         Ok((handle, task))
@@ -1767,7 +1811,9 @@ impl RunHostSupervisor {
                             let _ = reply.send(Ok(self.ctx.list_runs()));
                         }
                     }
-                    SupervisorCmd::Handoff(reply) => { let _ = reply.send(self.handoff_inner().await); }
+                    SupervisorCmd::Handoff { req, reply } => {
+                        let _ = reply.send(self.handoff_inner(req).await);
+                    }
                 },
                 _ = backstop.tick() => if !self.handed_off {
                     self.rearm_watches(false);
@@ -2510,12 +2556,175 @@ impl RunHostSupervisor {
         }
     }
 
-    async fn handoff_inner(&mut self) -> Result<Vec<i64>, String> {
-        let mut pending = self.runs.values().filter(|t| t.summary.status == SupervisedStatus::Alive)
-            .map(|t| (t.record.run_id, t.record.task_ref, t.launch_key.clone(), json!({
-                "runId": t.record.run_id, "taskRef": t.record.task_ref, "taskId": t.record.task_id,
-                "pid": t.record.pid, "lastSeq": t.summary.last_seq, "engineInstance": self.ctx.instance_id,
-            }))).collect::<Vec<_>>();
+    async fn handoff_inner(&mut self, req: HandoffRequest) -> Result<HandoffResult, (u16, String)> {
+        if let Some(target_id) = req.run_id {
+            if target_id <= 0 {
+                return Err((400, "invalid run id".into()));
+            }
+            if let Some(existing_key) = self.handed_off_launches.get(&target_id) {
+                if req
+                    .launch_key
+                    .as_deref()
+                    .is_some_and(|wanted| wanted != existing_key)
+                {
+                    return Err((409, "handoff launch mismatch".into()));
+                }
+                return Ok(HandoffResult {
+                    handed_off: vec![target_id],
+                    handed_off_launches: vec![HandedOffLaunch {
+                        run_id: target_id,
+                        launch_key: existing_key.clone(),
+                    }],
+                });
+            }
+            let tracked_meta = self.runs.get(&target_id).map(|t| {
+                (
+                    t.record.task_ref,
+                    t.record.task_id.clone(),
+                    t.summary.last_seq,
+                )
+            });
+            let expected_key = req.launch_key.clone();
+            let instance_id = self.ctx.instance_id.clone();
+            let (launch_key, event) = self
+                .ctx
+                .db
+                .write_immediate(WritePriority::P0, move |txn| {
+                    let binding = read_cursor_json::<DurableLaunchRecord>(
+                        txn,
+                        &format!("run_launch:{target_id}"),
+                    )?
+                    .ok_or_else(|| "409:missing handoff launch".to_string())?
+                    .require_binding()
+                    .map_err(|e| format!("409:{e}"))?;
+                    let computed_key = launch_cursor_key_from_binding(target_id, &binding);
+                    if expected_key
+                        .as_deref()
+                        .is_some_and(|wanted| wanted != computed_key)
+                    {
+                        return Err("409:handoff launch changed".into());
+                    }
+                    let mut task_ref = tracked_meta.as_ref().map(|m| m.0);
+                    let mut task_id = tracked_meta.as_ref().map(|m| m.1.clone());
+                    let has_run_table = txn
+                        .query_row(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run'",
+                            [],
+                            |_| Ok(true),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?
+                        .unwrap_or(false);
+                    if has_run_table {
+                        let row: Option<(Option<i64>, Option<String>)> = txn
+                            .query_row(
+                                "SELECT task_ref, outcome FROM run WHERE id = ?1",
+                                [target_id],
+                                |r| Ok((r.get(0)?, r.get(1)?)),
+                            )
+                            .optional()
+                            .map_err(|e| e.to_string())?;
+                        if let Some((db_task_ref, outcome)) = row {
+                            if outcome.is_some() {
+                                return Err("409:run already closed".into());
+                            }
+                            if task_ref.is_none() {
+                                task_ref = db_task_ref;
+                            }
+                            if task_id.is_none() {
+                                if let Some(tr) = db_task_ref {
+                                    task_id = txn
+                                        .query_row(
+                                            "SELECT external_id FROM task_ref WHERE id = ?1",
+                                            [tr],
+                                            |r| r.get::<_, String>(0),
+                                        )
+                                        .optional()
+                                        .ok()
+                                        .flatten();
+                                }
+                            }
+                        }
+                    }
+                    let last_seq = match tracked_meta.as_ref() {
+                        Some((_, _, seq)) => *seq,
+                        None => read_cursor_json::<PersistedCursor>(txn, &computed_key)?
+                            .map(|c| c.host_seq)
+                            .unwrap_or(0),
+                    };
+                    let payload = json!({
+                        "runId": target_id,
+                        "taskRef": task_ref,
+                        "taskId": task_id,
+                        "pid": binding.pid,
+                        "lastSeq": last_seq,
+                        "launchKey": computed_key,
+                        "engineInstance": instance_id,
+                    });
+                    let seq = insert_engine_event_tx(
+                        txn,
+                        "run_host.handed_off",
+                        task_ref,
+                        Some(target_id),
+                        &payload,
+                        &now_iso_utc(),
+                    )?;
+                    Ok((
+                        computed_key,
+                        SupervisionEvent {
+                            seq,
+                            kind: "run_host.handed_off".into(),
+                            run_id: Some(target_id),
+                            payload,
+                        },
+                    ))
+                })
+                .await
+                .map_err(|e| {
+                    if let Some(msg) = e.strip_prefix("409:") {
+                        (409, msg.to_string())
+                    } else {
+                        (500, e)
+                    }
+                })?;
+            self.handed_off_launches
+                .insert(target_id, launch_key.clone());
+            if let Some(t) = self.runs.get_mut(&target_id) {
+                t.transition(
+                    &self.watcher,
+                    &self.ctx,
+                    SupervisedStatus::HandedOff,
+                    None,
+                    None,
+                );
+            }
+            let _ = self.ctx.event_tx.send(event);
+            return Ok(HandoffResult {
+                handed_off: vec![target_id],
+                handed_off_launches: vec![HandedOffLaunch {
+                    run_id: target_id,
+                    launch_key,
+                }],
+            });
+        }
+
+        let mut pending = self
+            .runs
+            .values()
+            .filter(|t| t.summary.status == SupervisedStatus::Alive)
+            .map(|t| {
+                (
+                    t.record.run_id,
+                    t.record.task_ref,
+                    t.launch_key.clone(),
+                    json!({
+                        "runId": t.record.run_id, "taskRef": t.record.task_ref, "taskId": t.record.task_id,
+                        "pid": t.record.pid, "lastSeq": t.summary.last_seq,
+                        "launchKey": t.launch_key, "engineInstance": self.ctx.instance_id,
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
         pending.sort_by_key(|r| r.0);
         let events = self
             .ctx
@@ -2540,6 +2749,7 @@ impl RunHostSupervisor {
                     )?;
                     events.push((
                         id,
+                        key,
                         SupervisionEvent {
                             seq,
                             kind: "run_host.handed_off".into(),
@@ -2550,11 +2760,18 @@ impl RunHostSupervisor {
                 }
                 Ok(events)
             })
-            .await?;
+            .await
+            .map_err(|e| (500, e))?;
         self.handed_off = true;
         let mut ids = Vec::new();
-        for (id, event) in events {
+        let mut launches = Vec::new();
+        for (id, key, event) in events {
             ids.push(id);
+            launches.push(HandedOffLaunch {
+                run_id: id,
+                launch_key: key.clone(),
+            });
+            self.handed_off_launches.insert(id, key);
             if let Some(t) = self.runs.get_mut(&id) {
                 t.transition(
                     &self.watcher,
@@ -2566,7 +2783,10 @@ impl RunHostSupervisor {
             }
             let _ = self.ctx.event_tx.send(event);
         }
-        Ok(ids)
+        Ok(HandoffResult {
+            handed_off: ids,
+            handed_off_launches: launches,
+        })
     }
 
     fn unwatch_all(&mut self) {
@@ -2689,9 +2909,23 @@ pub async fn handle_supervision_route(
             })
         }
         ("POST", "/v1/supervise/handoff") if role == Role::Executor => {
-            Some(match handle.handoff().await {
-                Ok(h) => (200, json!({ "handedOff": h })),
-                Err(e) => (500, json!({ "error": e })),
+            let req = if body.is_null() {
+                Ok(HandoffRequest::default())
+            } else {
+                serde_json::from_value::<HandoffRequest>(body)
+            };
+            Some(match req {
+                Ok(r) => match handle.handoff_with_request(r).await {
+                    Ok(h) => (
+                        200,
+                        json!({
+                            "handedOff": h.handed_off,
+                            "handedOffLaunches": h.handed_off_launches,
+                        }),
+                    ),
+                    Err((st, e)) => (st, json!({ "error": e })),
+                },
+                Err(e) => (400, json!({ "error": format!("invalid input: {e}") })),
             })
         }
         ("POST", "/v1/liveness/prove-absence") if role == Role::Executor => {
@@ -5203,6 +5437,109 @@ mod tests {
             }
         }
         assert!(saw_adopted, "expected run_host.adopted on Executor stream");
+
+        handle.shutdown();
+        let _ = task.await;
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn scoped_handoff_journals_launch_even_when_absent_from_reconcile_and_rejects_mismatch() {
+        let state_dir = scratch_state_dir("s2wire-scoped-handoff");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1796730000:1");
+        probe.set_alive(9701, IdentityProvider::DarwinLibproc, &started);
+        let (_host_path, host_name, digest) =
+            setup_host_fixture(&state_dir, 971, 9701, &started, 1);
+
+        let mut cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg.safety_liveness_interval = Duration::from_secs(60);
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup");
+
+        // Register launch AFTER initial reconcile without reconciling again so run 971 is absent from self.runs.
+        record_bound_launch(&db, 971, &host_name, &digest, 9701, &started).await;
+        let binding = LaunchBinding {
+            host_dir_name: host_name.clone(),
+            spec_digest: digest.clone(),
+            pid: 9701,
+            started: started.clone(),
+        };
+        let launch_key = launch_cursor_key_from_binding(971, &binding);
+
+        // Wrong launchKey MUST fail 409 and write no handoff event.
+        let (st_wrong, _) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/handoff",
+            json!({ "runId": 971, "launchKey": "run_host_cursor:971:deadbeef" }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st_wrong, 409);
+
+        // Missing launch binding MUST fail 409.
+        let (st_missing, _) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/handoff",
+            json!({ "runId": 972, "launchKey": "run_host_cursor:972:deadbeef" }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st_missing, 409);
+
+        // Matching scoped handoff MUST journal run_host.handed_off and confirm the exact launch.
+        let (st_ok, body_ok) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/handoff",
+            json!({ "runId": 971, "launchKey": launch_key }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st_ok, 200);
+        assert_eq!(body_ok["handedOff"], json!([971]));
+        assert_eq!(
+            body_ok["handedOffLaunches"],
+            json!([{ "runId": 971, "launchKey": launch_key }])
+        );
+
+        let handed_off_events: i64 = db
+            .read(Duration::from_secs(2), false, |conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM engine_event WHERE run_id = 971 AND kind = 'run_host.handed_off'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(handed_off_events, 1);
+
+        // Idempotent retry after handoff returns the exact same launch confirmation without duplicating events.
+        let (st_retry, body_retry) = handle_supervision_route(
+            Role::Executor,
+            "POST",
+            "/v1/supervise/handoff",
+            json!({ "runId": 971, "launchKey": launch_key }),
+            &handle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(st_retry, 200);
+        assert_eq!(
+            body_retry["handedOffLaunches"],
+            body_ok["handedOffLaunches"]
+        );
 
         handle.shutdown();
         let _ = task.await;

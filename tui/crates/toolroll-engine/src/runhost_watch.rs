@@ -429,6 +429,8 @@ impl PrivateDir {
                 matches!(
                     *k,
                     "host-started"
+                        | "spawn-reserved"
+                        | "spawn-failed"
                         | "agent-spawned"
                         | "descendant"
                         | "descendant-exit"

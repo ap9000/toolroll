@@ -156,13 +156,13 @@ import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, wai
 import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { readActiveUpdateJournal, WORKER_ADOPTION_BOOT, recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { RunHostHandedOff } from "./invoke.js";
-import { runHostCustodyCallbacks } from "./process-custody.js";
-import { hostedLeaseHeld, runOccupancyProblem } from "./host-custody.js";
-import { inspectRunHostAsync, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, superviseRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
+import { legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
+import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
+import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, canRebindAdoptedRunClaim, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -18404,7 +18404,7 @@ export async function adoptStartupRunsForRepo(
 
   const probe = args.hostProbe ?? realProcessProbe;
   const hostProvenGone = (pid: number, started: string): boolean => processGone({ pid, started }, probe);
-  const checkLaunchBinding = (runId: number, rowLeaseId: string, record: RunHostRecord): { ok: true; hasBinding: boolean } | { ok: false; reason: string } => {
+  const checkLaunchBinding = (runId: number, rowLeaseId: string, record: RunHostRecord): { ok: true; engineOwned: boolean } | { ok: false; reason: string } => {
     const binding = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`);
     if (binding !== undefined) {
       type SavedBinding = { phase?: unknown; pid?: unknown; started?: unknown; specDigest?: unknown };
@@ -18414,7 +18414,7 @@ export async function adoptStartupRunsForRepo(
           || saved.specDigest !== record.specDigest || record.leaseId !== rowLeaseId) {
         return { ok: false, reason: "Host identity differs from the saved launch" };
       }
-      return { ok: true, hasBinding: true };
+      return { ok: true, engineOwned: true };
     }
     if (store.serviceCursor(`host-reserved:${runId}`) !== 0) {
       return { ok: false, reason: "Incomplete launch record for reserved host" };
@@ -18422,15 +18422,14 @@ export async function adoptStartupRunsForRepo(
     if (record.leaseId !== rowLeaseId) {
       return { ok: false, reason: "Host lease differs from the open run" };
     }
-    return { ok: true, hasBinding: false };
+    return { ok: true, engineOwned: false };
   };
 
   await Promise.all(matchingRows.map(async row => {
     const runId = Number(row.id);
     const inspect = () => inspectRunHostAsync(args.stateDir, runId, args.hostProbe, store.databaseFile() ?? undefined);
     const first = await inspect();
-    const hasLaunch = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`) !== undefined
-      || store.serviceCursor(`host-reserved:${runId}`) !== 0;
+    const hasLaunch = isEngineOwnedHost(store, runId);
     if (first.status === "no-host" && !hasLaunch) return;
 
     let expectedOwner = row.incarnation;
@@ -18459,15 +18458,24 @@ export async function adoptStartupRunsForRepo(
       stopPoll.unref?.();
       let tailed: Awaited<ReturnType<typeof superviseRunHost>>;
       try {
-        const hasBindingNow = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`) !== undefined;
-        tailed = await superviseRunHost(args.stateDir, inspected.record, {
-          ...runHostCustodyCallbacks(store, runId, args.clock, inspected.record),
-          alreadyRegistered: hasBindingNow,
-          ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
-          shouldHandoff: args.shouldHandoff,
-          ...(inspected.status === "alive" ? { shouldStopRun: () => reason } : {}),
-          signal: stopAbort.signal,
-        });
+        if (isEngineOwnedHost(store, runId)) {
+          tailed = await superviseRunHost(args.stateDir, inspected.record, {
+            ...runHostCustodyCallbacks(store, runId, args.clock, inspected.record),
+            alreadyRegistered: true,
+            ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
+            shouldHandoff: args.shouldHandoff,
+            ...(inspected.status === "alive" ? { shouldStopRun: () => reason } : {}),
+            signal: stopAbort.signal,
+          });
+        } else {
+          tailed = await tailLegacyRunHost(args.stateDir, inspected.record, {
+            ...legacyRunHostCustodyCallbacks(store, runId, args.clock, inspected.record, inspected.record.lastSeq),
+            shouldHandoff: args.shouldHandoff,
+            ...(inspected.status === "alive" ? { shouldStopRun: () => reason } : {}),
+            ...(args.hostProbe === undefined ? {} : { probe: args.hostProbe }),
+            signal: stopAbort.signal,
+          });
+        }
       } finally {
         clearInterval(stopPoll);
       }
@@ -18477,7 +18485,7 @@ export async function adoptStartupRunsForRepo(
         if (retired.action === "held") throw Error(retired.message);
         if (retired.action !== "noop") {
           carried.retired += 1;
-          if (!updateActivationGated(args.stateDir)) {
+          if (!updateActivationGated(args.stateDir) && hostProvenGone(inspected.record.pid, inspected.record.started)) {
             removeVerifiedRunHostRecord(args.stateDir, inspected.record);
           }
         }
@@ -18496,7 +18504,7 @@ export async function adoptStartupRunsForRepo(
       if (store.getRun(runId)?.outcome !== null) return;
       handBackRunForSwitch(store, runId, reason, args.clock());
       if (row.worktree !== null) await worktrees.release(row.worktree, args.clock());
-      if (!updateActivationGated(args.stateDir)) {
+      if (!updateActivationGated(args.stateDir) && hostProvenGone(inspected.record.pid, inspected.record.started)) {
         removeVerifiedRunHostRecord(args.stateDir, inspected.record);
       }
       carried.retired += 1;
@@ -18733,15 +18741,23 @@ export async function adoptStartupRunsForRepo(
           stopPoll.unref?.();
           let replayed: Awaited<ReturnType<typeof superviseRunHost>>;
           try {
-            const hasBindingNow = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`) !== undefined;
-            replayed = await superviseRunHost(args.stateDir, record, {
-              ...runHostCustodyCallbacks(store, runId, args.clock, record),
-              alreadyRegistered: hasBindingNow,
-              ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
-              shouldHandoff: args.shouldHandoff,
-              signal: replayAbort.signal,
-              deadlineMs: replayDeadlineMs,
-            });
+            if (bindingCheck.engineOwned) {
+              replayed = await superviseRunHost(args.stateDir, record, {
+                ...runHostCustodyCallbacks(store, runId, args.clock, record),
+                alreadyRegistered: true,
+                ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
+                shouldHandoff: args.shouldHandoff,
+                signal: replayAbort.signal,
+                deadlineMs: replayDeadlineMs,
+              });
+            } else {
+              // Legacy (pre-engine) crashed host: drain only unseen events above its saved cursor on the legacy path.
+              const lastSeq = drainLegacyRunHostEvents(
+                record,
+                legacyRunHostCustodyCallbacks(store, runId, args.clock, record, record.lastSeq),
+              );
+              replayed = { kind: "crashed", reason: initialReason, lastSeq };
+            }
           } catch (error) {
             if (store.isClosed || args.shouldStop() || args.shouldHandoff() || error instanceof RunHostHandedOff) {
               return { state: "stopped", reason: initialReason };
@@ -18914,7 +18930,7 @@ export async function adoptStartupRunsForRepo(
           if (!bindingCheck.ok) throw Error(bindingCheck.reason);
           const journal = readActiveUpdateJournal(args.stateDir);
           const obligation = journal?.custody?.find(o => o.runId === runId && o.lease === row.lease_id);
-          if (obligation && journal) {
+          if (bindingCheck.engineOwned && obligation && journal) {
             const engine = activeEngineClient();
             if (!engine) throw Error("Waiting for the successor engine");
             const report = await engine.request<{ runs?: {runId: number; started: string; specDigest: string; pid: number; status: string}[] }>(
@@ -18929,11 +18945,10 @@ export async function adoptStartupRunsForRepo(
             if (inspected.status === "exited") carried.closedOut++;
             counted = true;
           }
-          if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) {
-            if (updateActivationGated(args.stateDir) && obligation && journal) {
-              if (!canRebindAdoptedRunClaim(store, runId, expectedOwner)) return;
-              writeAcceptanceReceipt(journal.id, obligation.launch, false);
-            }
+          const rollingBackPreRestore = journal?.phase === "rolling-back" && journal.restoredDatabase !== true;
+          if (args.waitingForFolder?.() || rollingBackPreRestore) {
+            // Do not acquire claims or write acceptance receipts while waiting on a deferred folder or while a failed
+            // runtime is rolling back before its database backup has been restored.
           } else {
             const rebindAttempt = await retryWriteOnBusy(
               store,
@@ -18946,9 +18961,12 @@ export async function adoptStartupRunsForRepo(
               }),
               {
                 budgetMs: WRITER_WAIT_MS,
-                // Checked again right before the rebind: a stop, handoff, deferred folder or update gate wins.
-                shouldStop: () => args.shouldStop() || args.shouldHandoff() || args.waitingForFolder?.() === true
-                  || updateActivationGated(args.stateDir),
+                // Checked again right before the rebind: a stop, handoff, deferred folder or pre-restore rollback wins.
+                shouldStop: () => {
+                  if (args.shouldStop() || args.shouldHandoff() || args.waitingForFolder?.() === true) return true;
+                  const active = readActiveUpdateJournal(args.stateDir);
+                  return active?.phase === "rolling-back" && active.restoredDatabase !== true;
+                },
                 onBusy: () => {
                   if (loggedBusy) return;
                   loggedBusy = true;
@@ -18961,7 +18979,8 @@ export async function adoptStartupRunsForRepo(
                 args.progress(`watch: adopted run #${runId} could not rebind claim before stopping — ${describe(rebindAttempt.error)}`);
                 return;
               }
-              if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) {
+              const activeNow = readActiveUpdateJournal(args.stateDir);
+              if (args.waitingForFolder?.() || (activeNow?.phase === "rolling-back" && activeNow.restoredDatabase !== true)) {
                 await new Promise(resolveWait => setTimeout(resolveWait, 250));
                 if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
                 inspected = await inspect();
@@ -18971,25 +18990,41 @@ export async function adoptStartupRunsForRepo(
             }
             if (!rebindAttempt.value) return;
             expectedOwner = args.incarnation;
+            // Behind the forward update activation gate, claim ownership is already acquired and proven via
+            // `claimed: true`, while settlement and pointer pruning stay deferred until the update commits.
+            if (updateActivationGated(args.stateDir)) {
+              await new Promise(resolveWait => setTimeout(resolveWait, 250));
+              if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+              inspected = await inspect();
+              continue;
+            }
             if (inspected.status === "crashed") {
               const record = inspected.record;
-              const replayAbort = new AbortController();
-              const stopPoll = setInterval(() => {
-                if (store.isClosed || (args.shouldStop() && !args.shouldHandoff())) replayAbort.abort();
-              }, 100);
-              stopPoll.unref?.();
               let replay: Awaited<ReturnType<typeof superviseRunHost>>;
-              try {
-                replay = await superviseRunHost(args.stateDir, record, {
-                  ...runHostCustodyCallbacks(store, runId, args.clock, record),
-                  alreadyRegistered: bindingCheck.hasBinding,
-                  ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
-                  shouldHandoff: args.shouldHandoff,
-                  signal: replayAbort.signal,
-                  deadlineMs: crashReplayDeadlineMs,
-                });
-              } finally {
-                clearInterval(stopPoll);
+              if (bindingCheck.engineOwned) {
+                const replayAbort = new AbortController();
+                const stopPoll = setInterval(() => {
+                  if (store.isClosed || (args.shouldStop() && !args.shouldHandoff())) replayAbort.abort();
+                }, 100);
+                stopPoll.unref?.();
+                try {
+                  replay = await superviseRunHost(args.stateDir, record, {
+                    ...runHostCustodyCallbacks(store, runId, args.clock, record),
+                    alreadyRegistered: true,
+                    ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
+                    shouldHandoff: args.shouldHandoff,
+                    signal: replayAbort.signal,
+                    deadlineMs: crashReplayDeadlineMs,
+                  });
+                } finally {
+                  clearInterval(stopPoll);
+                }
+              } else {
+                const lastSeq = drainLegacyRunHostEvents(
+                  record,
+                  legacyRunHostCustodyCallbacks(store, runId, args.clock, record, record.lastSeq),
+                );
+                replay = { kind: "crashed", reason: inspected.reason, lastSeq };
               }
               if (replay.kind === "handed-off") return;
               if (replay.kind === "crashed") {
@@ -18997,7 +19032,9 @@ export async function adoptStartupRunsForRepo(
                 if (result.action === "held") throw Error(result.message);
                 if (result.action !== "noop") {
                   carried.retired++;
-                  removeVerifiedRunHostRecord(args.stateDir, record);
+                  if (hostProvenGone(record.pid, record.started)) {
+                    removeVerifiedRunHostRecord(args.stateDir, record);
+                  }
                 }
                 return;
               }

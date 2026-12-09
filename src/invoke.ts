@@ -38,11 +38,11 @@ import { currentContainment } from "./containment.js";
 import { isDatabaseBusy, recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
 import { heartbeat } from "./claim.js";
 import type { RunOptions } from "./exec.js";
-import { launchWitnessedRunHost, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
+import { launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
   createRunHostDir, hostExitToExecResult, isCredentialEnvName, RUN_HOST_PROTOCOL_VERSION,
-  discardAbortedHostPointer, spawnRunHost, superviseRunHost, writeRunAdoptionContext, writeRunHostRecord,
+  discardAbortedHostPointer, spawnRunHost, superviseRunHost, tailLegacyRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
 import { activeEngineClient, OwnEngine, registerRunHostLaunch } from "./engine-launch.js";
@@ -69,7 +69,7 @@ import { deliveredFile } from "./code-map-admission.js";
 import { skillsGrant, type LaunchSkills } from "./skills-manifest.js";
 import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
 import type { BrokerOptions } from "./tool-broker.js";
-import { hostedLeaseHeld, runOccupancyProblem } from "./host-custody.js";
+import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
@@ -382,29 +382,41 @@ export async function invokeAgent(
     let adoptTransportSessionId: string | null = null;
     let adoptTransportConflict = false;
     const stateDir = store.databaseFile() !== null ? dirname(store.databaseFile()!) : dirname(dirname(adoptRecord.hostDir));
-    const hasBinding = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`) !== undefined;
-    const tailed = await superviseRunHost(stateDir, adoptRecord, {
-      ...runHostCustodyCallbacks(store, runId, clock, adoptRecord),
-      ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
-      alreadyRegistered: hasBinding,
-      resumeFromCursor: true,
-      ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
-      shouldStopRun: () => {
-        const stop = store.applicableStopFor(runId);
-        return stop === null ? null : `stopped by ${stop.requestedBy}`;
-      },
-      onSessionId: id => {
-        const normalized = transportSessionId(id);
-        if (normalized === null) return;
-        if (adoptTransportSessionId === null) adoptTransportSessionId = normalized;
-        else if (adoptTransportSessionId !== normalized) adoptTransportConflict = true;
-        store.stampRun(runId, { sessionId: normalized });
-      },
-      onStreamEvent: event => {
-        observeClaudeBilling(adoptBillingSeen, event);
-        options.onStreamEvent?.(event);
-      },
-    }, adoptRecord.lastSeq);
+    const onAdoptSessionId = (id: string) => {
+      const normalized = transportSessionId(id);
+      if (normalized === null) return;
+      if (adoptTransportSessionId === null) adoptTransportSessionId = normalized;
+      else if (adoptTransportSessionId !== normalized) adoptTransportConflict = true;
+      store.stampRun(runId, { sessionId: normalized });
+    };
+    const onAdoptStreamEvent = (event: Record<string, unknown>) => {
+      observeClaudeBilling(adoptBillingSeen, event);
+      options.onStreamEvent?.(event);
+    };
+    const shouldStopAdoptRun = () => {
+      const stop = store.applicableStopFor(runId);
+      return stop === null ? null : `stopped by ${stop.requestedBy}`;
+    };
+    const engineOwned = isEngineOwnedHost(store, runId);
+    const tailed = engineOwned
+      ? await superviseRunHost(stateDir, adoptRecord, {
+        ...runHostCustodyCallbacks(store, runId, clock, adoptRecord),
+        ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
+        alreadyRegistered: true,
+        resumeFromCursor: true,
+        ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+        shouldStopRun: shouldStopAdoptRun,
+        onSessionId: onAdoptSessionId,
+        onStreamEvent: onAdoptStreamEvent,
+      }, adoptRecord.lastSeq)
+      : await tailLegacyRunHost(stateDir, adoptRecord, {
+        ...legacyRunHostCustodyCallbacks(store, runId, clock, adoptRecord, adoptRecord.lastSeq),
+        ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+        shouldStopRun: shouldStopAdoptRun,
+        ...(options.hostProbe === undefined ? {} : { probe: options.hostProbe }),
+        onSessionId: onAdoptSessionId,
+        onStreamEvent: onAdoptStreamEvent,
+      });
     if (tailed.kind === "handed-off") {
       throw new RunHostHandedOff(runId, adoptRecord.hostDir);
     }

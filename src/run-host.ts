@@ -38,7 +38,7 @@ import { LiveInput } from "./live-input.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { carryBackPiRenewal, runPiStreamJsonl } from "./pi-build.js";
 import { keepSessions, PI_SESSION_NAME, withCodexSessionsLock } from "./provider-home.js";
-import { ensurePrivateStateFolder, processStart, realProcessProbe, type ProcessProbe } from "./runner-process.js";
+import { ensurePrivateStateFolder, processGone, processStart, realProcessProbe, type ProcessProbe } from "./runner-process.js";
 
 export const RUN_HOST_PROTOCOL_VERSION = 1 as const;
 export const RUN_HOSTS_DIR = "run-hosts";
@@ -128,6 +128,8 @@ export type RunHostSpec = {
 /** One sequenced event written to `events.jsonl`. Monotonically increasing `seq >= 1` makes re-reading idempotent. */
 export type RunHostEvent =
   | { v: 1; seq: number; at: string; kind: "host-started"; hostPid: number; hostStarted: string | null }
+  | { v: 1; seq: number; at: string; kind: "spawn-reserved"; group: boolean }
+  | { v: 1; seq: number; at: string; kind: "spawn-failed" }
   | { v: 1; seq: number; at: string; kind: "agent-spawned"; pid: number; group: boolean }
   | { v: 1; seq: number; at: string; kind: "descendant"; pid: number; group: boolean }
   | { v: 1; seq: number; at: string; kind: "descendant-exit"; pid: number; group: boolean }
@@ -466,8 +468,11 @@ export function discardAbortedHostPointer(stateDir: string, store: Store, rec: R
 export function pruneClosedRunHostRecords(stateDir: string, store: Store, now: Date): number {
   const census = scanRunHosts(stateDir, { ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}) });
   if (census.status !== "ok") return 0;
+  const livePidSet = new Set(census.livePids);
   let removed = 0;
   for (const rec of census.records) {
+    // Never unlink a pointer whose host PID is still live in the census or not positively proven gone.
+    if (livePidSet.has(rec.pid) || !verifyHostProcessGone(rec.pid, rec.started)) continue;
     store.transact(() => {
       const run = store.getRun(rec.runId);
       if (!run || run.outcome === null || run.leaseId !== rec.leaseId) return;
@@ -759,7 +764,7 @@ export function distSupportsAdopt(dist: string): boolean {
   }
 }
 
-/** Whether a staged runtime `dist` emits per-launch `host-accepted:<journal>:<launch>` custody receipts. */
+/** Whether a staged runtime `dist` emits per-launch `host-accepted:<journal>:<launch>` custody receipts and supports engine supervision. */
 export function distSupportsCustodyReceipts(dist: string): boolean {
   try {
     const raw = JSON.parse(readFileSync(join(dist, "capabilities.json"), "utf8")) as Record<string, unknown>;
@@ -768,6 +773,9 @@ export function distSupportsCustodyReceipts(dist: string): boolean {
     return false;
   }
 }
+
+/** Whether a staged runtime `dist` runs the Rust engine supervisor and can adopt engine-owned live hosts. */
+export const distSupportsEngineSupervision = distSupportsCustodyReceipts;
 
 // ---- spawning the detached host from the worker ----------------------------
 
@@ -869,34 +877,45 @@ export function spawnRunHost(
     throw Error(`Could not start run host for run #${spec.runId}.`);
   }
   const pid = child.pid;
+  child.stdin?.on("error", () => {});
+  let gateClosed = false;
+  const abortGate = async (): Promise<boolean> => {
+    if (gateClosed) return child.exitCode !== null || child.signalCode !== null;
+    gateClosed = true;
+    const exited = new Promise<boolean>(resolve => {
+      if (child.exitCode !== null || child.signalCode !== null) { resolve(true); return; }
+      const onExit = () => { clearTimeout(killTimer); clearTimeout(timer); resolve(true); };
+      // Safe against PID reuse: `child` is our own unreaped direct child handle, so its PID cannot be recycled until waitpid emits `exit`.
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill("SIGKILL"); } catch { /* ignore */ }
+        }
+      }, 1500);
+      killTimer.unref?.();
+      const timer = setTimeout(() => { clearTimeout(killTimer); child.off("exit", onExit); resolve(false); }, 5000);
+      timer.unref?.();
+      child.once("exit", onExit);
+    });
+    try { child.stdin?.destroy(); } catch { /* ignore */ }
+    return exited;
+  };
   const probe = options.probe ?? realProcessProbe;
   const started = probe.start(pid);
   if (started === null) {
-    try { child.stdin?.destroy(); } catch { /* ignore */ }
-    const err = Error(`Could not read process identity for run host ${pid} (run #${spec.runId}).`) as Error & { hostSpawnAttempted?: boolean };
+    const err = Error(`Could not read process identity for run host ${pid} (run #${spec.runId}).`) as Error & {
+      hostSpawnAttempted?: boolean;
+      abortGate?: () => Promise<boolean>;
+    };
     err.hostSpawnAttempted = true;
+    err.abortGate = abortGate;
     throw err;
   }
-  child.stdin?.on("error", () => {});
-  let gateClosed = false;
   const releaseGate = () => {
     if (gateClosed) return;
     gateClosed = true;
     try { child.stdin?.end(JSON.stringify({ start: started }) + "\n"); } catch { /* ignore */ }
     try { (child.stdin as unknown as { unref?: () => void } | null)?.unref?.(); } catch { /* ignore */ }
     child.unref();
-  };
-  const abortGate = async () => {
-    if (gateClosed) return false;
-    gateClosed = true;
-    const exited = new Promise<boolean>(resolve => {
-      if (child.exitCode !== null || child.signalCode !== null) { resolve(true); return; }
-      const onExit = () => { clearTimeout(timer); resolve(true); };
-      const timer = setTimeout(() => { child.off("exit", onExit); resolve(false); }, 5000);
-      child.once("exit", onExit);
-    });
-    child.stdin?.destroy();
-    return exited;
   };
   return { pid, started, specPath, specDigest: digest, releaseGate, abortGate };
 }
@@ -911,11 +930,13 @@ export type SuperviseRunHostCallbacks = {
   onEvent?: (event: RunHostEvent) => void;
   onSessionId?: (sessionId: string) => void;
   onStreamEvent?: (event: Record<string, unknown>) => void;
+  onSpawnReserved?: (group: boolean, seq?: number) => void;
+  onSpawnFailed?: (seq?: number) => void;
   onDescendant?: (pid: number, group: boolean, seq?: number) => void;
   onDescendantExit?: (pid: number, group: boolean, seq?: number) => void;
   onAgentSpawn?: (pid: number, group: boolean, seq?: number) => void;
   onContainer?: (info: { backend: string; id: string; identity: string | null }, seq?: number) => void;
-  onContainerEmpty?: (info?: { backend: string; id: string; identity: string | null }, seq?: number) => void;
+  onContainerEmpty?: (info: { backend: string; id: string; identity: string | null }, seq?: number) => void;
   onUnknown?: (seq?: number) => void;
   /** When this returns true, stop supervising IMMEDIATELY without stopping the host (worker handoff for update). */
   shouldHandoff?: () => boolean;
@@ -1020,14 +1041,20 @@ function exitMatchesHostRecord(exit: unknown, record: RunHostRecord): exit is Ru
     && exit["lastSeq"] >= 0;
 }
 
-const HOST_EVENT_KINDS = new Set<RunHostEvent["kind"]>(["host-started", "agent-spawned", "descendant", "descendant-exit", "session", "stream-event", "stdout", "stderr", "container", "container-empty", "unknown-process", "stop-received", "exited"]);
+const HOST_EVENT_KINDS = new Set<RunHostEvent["kind"]>([
+  "host-started", "spawn-reserved", "spawn-failed", "agent-spawned", "descendant", "descendant-exit",
+  "session", "stream-event", "stdout", "stderr", "container", "container-empty", "unknown-process", "stop-received", "exited",
+]);
 
 function dispatchHostEvent(ev: RunHostEvent, callbacks: SuperviseRunHostCallbacks): void {
   if (!HOST_EVENT_KINDS.has(ev.kind)) throw Error("Unrecognized host event kind");
   const positivePid = (v: number) => Number.isSafeInteger(v) && v > 1;
   if (typeof ev.at !== "string" || !Number.isFinite(Date.parse(ev.at))) throw Error("Invalid host event time");
   switch (ev.kind) {
-    case "unknown-process": break;
+    case "unknown-process": case "spawn-failed": break;
+    case "spawn-reserved":
+      if (typeof ev.group !== "boolean") throw Error("Invalid spawn reservation");
+      break;
     case "agent-spawned": case "descendant": case "descendant-exit":
       if (!positivePid(ev.pid) || typeof ev.group !== "boolean") throw Error("Invalid process witness");
       break;
@@ -1036,11 +1063,9 @@ function dispatchHostEvent(ev: RunHostEvent, callbacks: SuperviseRunHostCallback
           || (ev.identity !== null && typeof ev.identity !== "string")) throw Error("Invalid container identity");
       break;
     case "container-empty":
-      if (ev.backend !== undefined || ev.id !== undefined || ev.identity !== undefined) {
-        if (typeof ev.backend !== "string" || !ev.backend || typeof ev.id !== "string" || !ev.id
-            || (ev.identity !== undefined && ev.identity !== null && typeof ev.identity !== "string")) {
-          throw Error("Invalid container identity");
-        }
+      if (typeof ev.backend !== "string" || !ev.backend || typeof ev.id !== "string" || !ev.id
+          || (ev.identity !== undefined && ev.identity !== null && typeof ev.identity !== "string")) {
+        throw Error("Invalid container identity");
       }
       break;
     case "host-started":
@@ -1056,17 +1081,20 @@ function dispatchHostEvent(ev: RunHostEvent, callbacks: SuperviseRunHostCallback
       break;
   }
   callbacks.onEvent?.(ev);
-  if (ev.kind === "agent-spawned") callbacks.onAgentSpawn?.(ev.pid, ev.group, ev.seq);
+  if (ev.kind === "spawn-reserved") callbacks.onSpawnReserved?.(ev.group, ev.seq);
+  else if (ev.kind === "spawn-failed") callbacks.onSpawnFailed?.(ev.seq);
+  else if (ev.kind === "agent-spawned") callbacks.onAgentSpawn?.(ev.pid, ev.group, ev.seq);
   else if (ev.kind === "descendant") callbacks.onDescendant?.(ev.pid, ev.group, ev.seq);
   else if (ev.kind === "descendant-exit") callbacks.onDescendantExit?.(ev.pid, ev.group, ev.seq);
   else if (ev.kind === "session") callbacks.onSessionId?.(ev.sessionId);
   else if (ev.kind === "stream-event") callbacks.onStreamEvent?.(ev.event);
   else if (ev.kind === "container") callbacks.onContainer?.({ backend: ev.backend, id: ev.id, identity: ev.identity }, ev.seq);
   else if (ev.kind === "container-empty") {
-    const info = typeof ev.backend === "string" && ev.backend !== "" && typeof ev.id === "string" && ev.id !== ""
-      ? { backend: ev.backend, id: ev.id, identity: typeof ev.identity === "string" ? ev.identity : null }
-      : undefined;
-    callbacks.onContainerEmpty?.(info, ev.seq);
+    callbacks.onContainerEmpty?.({
+      backend: ev.backend!,
+      id: ev.id!,
+      identity: typeof ev.identity === "string" ? ev.identity : null,
+    }, ev.seq);
   }
   else if (ev.kind === "unknown-process") callbacks.onUnknown?.(ev.seq);
 }
@@ -1284,19 +1312,35 @@ export async function superviseRunHost(
         return "applied";
       };
 
+      const expectedLaunchKey = `run_host_cursor:${runId}:${hostIdentityKey(record)}`;
+
+      const handoffResponseConfirmsLaunch = (body: unknown): boolean => {
+        if (!isObj(body)) return false;
+        const launches = body["handedOffLaunches"];
+        if (Array.isArray(launches)) {
+          return launches.some(entry => isObj(entry) && entry["runId"] === runId && entry["launchKey"] === expectedLaunchKey);
+        }
+        const ids = body["handedOff"];
+        return Array.isArray(ids) && ids.includes(runId);
+      };
+
       const checkControls = () => {
         if (settled) return;
         if (callbacks.shouldHandoff?.() === true) {
           if (!handoffInFlight && Date.now() >= nextHandoffAttemptAt) {
             handoffInFlight = true;
-            void engine.request("POST", "/v1/supervise/handoff", {}, 5_000).then(res => {
+            void engine.request("POST", "/v1/supervise/handoff", {
+              runId,
+              launchKey: expectedLaunchKey,
+            }, 5_000).then(res => {
               handoffInFlight = false;
               if (settled) return;
-              if (res.status === 200) {
+              if (res.status === 200 && handoffResponseConfirmsLaunch(res.body)) {
                 if (handoffRetryTimer !== null) { clearTimeout(handoffRetryTimer); handoffRetryTimer = null; }
                 finish({ kind: "handed-off", lastSeq });
               } else {
                 scheduleHandoffRetry();
+                triggerSync();
               }
             }).catch(() => {
               handoffInFlight = false;
@@ -1501,6 +1545,9 @@ export async function superviseRunHost(
           return;
         }
         if (ev.event === "run_host.handed_off") {
+          const pushedKey = ev.payload["launchKey"];
+          if (pushedKey !== undefined && pushedKey !== expectedLaunchKey) return;
+          if (callbacks.applyEvent && pushedKey !== expectedLaunchKey) { triggerSync(); return; }
           finish({ kind: "handed-off", lastSeq });
         }
       };
@@ -1603,8 +1650,13 @@ export async function superviseRunHost(
             return;
           }
           if (summary.status === "handed-off") {
-            finish({ kind: "handed-off", lastSeq });
-            return;
+            const summaryMatches = (summary.pid === undefined || summary.pid === record.pid)
+              && (summary.started === undefined || summary.started === record.started)
+              && (summary.specDigest === undefined || summary.specDigest === record.specDigest);
+            if (summaryMatches) {
+              finish({ kind: "handed-off", lastSeq });
+              return;
+            }
           }
           if (summary.status === "unsupported-version") {
             await flushAck();
@@ -1678,6 +1730,203 @@ export function hostExitToExecResult(exit: RunHostExitRecord): ExecResult {
   };
 }
 
+// ---- legacy (pre-engine) run-host tailing (zero cross-supervisor transfer) --
+
+export type LegacyTailRunHostCallbacks = {
+  appliedThrough?: () => number;
+  applyLegacyEvent?: (event: RunHostEvent, apply: () => void) => void;
+  onEvent?: (event: RunHostEvent) => void;
+  onSessionId?: (sessionId: string) => void;
+  onStreamEvent?: (event: Record<string, unknown>) => void;
+  onDescendant?: (pid: number, group: boolean) => void;
+  onDescendantExit?: (pid: number, group: boolean) => void;
+  onAgentSpawn?: (pid: number, group: boolean) => void;
+  onContainer?: (info: { backend: string; id: string; identity: string | null }) => void;
+  onContainerEmpty?: (info?: { backend: string; id: string; identity: string | null }) => void;
+  onUnknown?: () => void;
+  shouldHandoff?: () => boolean;
+  shouldStopRun?: () => string | null;
+  probe?: ProcessProbe;
+  pollMs?: number;
+  deadlineMs?: number;
+  signal?: AbortSignal;
+};
+
+function legacyExitMatchesHostRecord(exit: unknown, record: RunHostRecord): exit is RunHostExitRecord {
+  if (!isObj(exit)) return false;
+  return exit["v"] === RUN_HOST_PROTOCOL_VERSION
+    && exit["runId"] === record.runId
+    && exit["specDigest"] === record.specDigest
+    && exit["hostPid"] === record.pid
+    && (exit["hostStarted"] === record.started || exit["hostStarted"] === null)
+    && typeof exit["code"] === "number"
+    && typeof exit["lastSeq"] === "number"
+    && Number.isSafeInteger(exit["lastSeq"])
+    && exit["lastSeq"] >= 0;
+}
+
+function readLegacyRunHostEvents(
+  eventsPath: string,
+  afterSeq: number,
+  byteOffset: number,
+): { events: RunHostEvent[]; nextByteOffset: number; lastSeq: number } {
+  let offset = Math.max(0, byteOffset);
+  if (!existsSync(eventsPath)) return { events: [], nextByteOffset: offset, lastSeq: afterSeq };
+  let fd: number | null = null;
+  try {
+    const link = lstatSync(eventsPath);
+    if (!link.isFile() || link.isSymbolicLink()) return { events: [], nextByteOffset: offset, lastSeq: afterSeq };
+    if (offset > link.size) offset = 0;
+    const toRead = link.size - offset;
+    if (toRead <= 0) return { events: [], nextByteOffset: offset, lastSeq: afterSeq };
+    fd = openSync(eventsPath, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    const buf = Buffer.alloc(toRead);
+    let read = 0;
+    while (read < toRead) {
+      const n = readSync(fd, buf, read, toRead - read, offset + read);
+      if (n === 0) break;
+      read += n;
+    }
+    const text = buf.subarray(0, read).toString("utf8");
+    const lastNewline = text.lastIndexOf("\n");
+    if (lastNewline < 0) return { events: [], nextByteOffset: offset, lastSeq: afterSeq };
+    const complete = text.slice(0, lastNewline);
+    const consumedBytes = Buffer.byteLength(text.slice(0, lastNewline + 1), "utf8");
+    const events: RunHostEvent[] = [];
+    let lastSeq = afterSeq;
+    for (const line of complete.split("\n")) {
+      if (line.trim() === "") continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(line); } catch { continue; }
+      if (!isObj(parsed) || parsed["v"] !== RUN_HOST_PROTOCOL_VERSION) continue;
+      const seq = parsed["seq"];
+      if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0) continue;
+      if (seq <= afterSeq || seq <= lastSeq) continue;
+      events.push(parsed as unknown as RunHostEvent);
+      lastSeq = seq;
+    }
+    return { events, nextByteOffset: offset + consumedBytes, lastSeq };
+  } catch {
+    return { events: [], nextByteOffset: offset, lastSeq: afterSeq };
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+function dispatchLegacyHostEvent(ev: RunHostEvent, callbacks: LegacyTailRunHostCallbacks): void {
+  callbacks.onEvent?.(ev);
+  if (ev.kind === "agent-spawned") callbacks.onAgentSpawn?.(ev.pid, ev.group);
+  else if (ev.kind === "descendant") callbacks.onDescendant?.(ev.pid, ev.group);
+  else if (ev.kind === "descendant-exit") callbacks.onDescendantExit?.(ev.pid, ev.group);
+  else if (ev.kind === "session") callbacks.onSessionId?.(ev.sessionId);
+  else if (ev.kind === "stream-event") callbacks.onStreamEvent?.(ev.event);
+  else if (ev.kind === "container") callbacks.onContainer?.({ backend: ev.backend, id: ev.id, identity: ev.identity });
+  else if (ev.kind === "container-empty") {
+    const info = typeof ev.backend === "string" && ev.backend !== "" && typeof ev.id === "string" && ev.id !== ""
+      ? { backend: ev.backend, id: ev.id, identity: typeof ev.identity === "string" ? ev.identity : null }
+      : undefined;
+    callbacks.onContainerEmpty?.(info);
+  } else if (ev.kind === "unknown-process") callbacks.onUnknown?.();
+}
+
+/** Drain unseen events (`seq > cursor`) from a pre-engine legacy host without replaying already-applied history. */
+export function drainLegacyRunHostEvents(
+  record: RunHostRecord,
+  callbacks: LegacyTailRunHostCallbacks,
+  afterSeq = Math.max(record.lastSeq, callbacks.appliedThrough?.() ?? 0),
+): number {
+  const read = readLegacyRunHostEvents(runHostEventsPath(record.hostDir), afterSeq, 0);
+  let lastSeq = afterSeq;
+  for (const ev of read.events) {
+    const apply = () => dispatchLegacyHostEvent(ev, callbacks);
+    if (callbacks.applyLegacyEvent) callbacks.applyLegacyEvent(ev, apply);
+    else apply();
+    lastSeq = ev.seq;
+  }
+  return lastSeq;
+}
+
+/**
+ * Supervise a pre-engine legacy run host (launched before Slice 2, without `run_launch:<id>`) directly on the
+ * legacy path until it exits, crashes, or hands off. Never registers the launch with the Rust engine and never
+ * replays pre-update history from seq 1.
+ */
+export async function tailLegacyRunHost(
+  stateDir: string,
+  record: RunHostRecord,
+  callbacks: LegacyTailRunHostCallbacks = {},
+): Promise<SuperviseRunHostOutcome> {
+  const eventsPath = runHostEventsPath(record.hostDir);
+  const pollMs = Math.max(25, callbacks.pollMs ?? 100);
+  const probe = callbacks.probe ?? realProcessProbe;
+  const deadlineAt = callbacks.deadlineMs !== undefined && Number.isFinite(callbacks.deadlineMs)
+    ? Date.now() + Math.max(0, callbacks.deadlineMs)
+    : null;
+  const signal = callbacks.signal;
+  let lastSeq = Math.max(record.lastSeq, callbacks.appliedThrough?.() ?? 0);
+  let byteOffset = 0;
+  let stopSent = false;
+
+  const drain = () => {
+    const read = readLegacyRunHostEvents(eventsPath, lastSeq, byteOffset);
+    byteOffset = read.nextByteOffset;
+    for (const ev of read.events) {
+      const apply = () => dispatchLegacyHostEvent(ev, callbacks);
+      if (callbacks.applyLegacyEvent) callbacks.applyLegacyEvent(ev, apply);
+      else apply();
+      lastSeq = ev.seq;
+    }
+  };
+
+  for (;;) {
+    drain();
+    const exit = readRunHostExit(record.hostDir);
+    if (legacyExitMatchesHostRecord(exit, record)) {
+      drain();
+      return { kind: "exited", exit, lastSeq };
+    }
+    if (callbacks.shouldHandoff?.() === true) {
+      return { kind: "handed-off", lastSeq };
+    }
+    if (!stopSent) {
+      const stopReason = callbacks.shouldStopRun?.() ?? null;
+      if (stopReason !== null && writeRunHostStopBound(stateDir, record, stopReason, "safe-point")) {
+        stopSent = true;
+      }
+    }
+    if (processGone({ pid: record.pid, started: record.started }, probe)) {
+      drain();
+      const exitAfter = readRunHostExit(record.hostDir);
+      if (legacyExitMatchesHostRecord(exitAfter, record)) {
+        return { kind: "exited", exit: exitAfter, lastSeq };
+      }
+      return {
+        kind: "crashed",
+        reason: `Run host process ${record.pid} exited without writing an exit record.`,
+        lastSeq,
+      };
+    }
+    if (signal?.aborted) {
+      throw Error(`Aborted tailing legacy run host #${record.runId} (pid ${record.pid}) at seq ${lastSeq}.`);
+    }
+    if (deadlineAt !== null && Date.now() >= deadlineAt) {
+      throw Error(`Timed out tailing legacy run host #${record.runId} (pid ${record.pid}) after ${callbacks.deadlineMs}ms at seq ${lastSeq}.`);
+    }
+    await new Promise<void>(resolveWait => {
+      if (signal === undefined) {
+        const t = setTimeout(resolveWait, pollMs);
+        t.unref?.();
+        return;
+      }
+      if (signal.aborted) { resolveWait(); return; }
+      const onAbort = () => { clearTimeout(t); resolveWait(); };
+      const t = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolveWait(); }, pollMs);
+      t.unref?.();
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+}
+
 // ---- the detached host process itself (`toolroll internal run-host`) -------
 
 function waitForStartGate(): Promise<string | null> {
@@ -1720,9 +1969,18 @@ function selectTransport(transport: RunHostTransport): (file: string, args: read
  * Execute one run inside this detached host process. Never opens the SQLite database.
  * Writes seq-numbered `events.jsonl` and atomically renames `exit.json`.
  */
-export async function runHostProcess(specPath: string, options: { gated?: boolean } = {}): Promise<number> {
+export async function runHostProcess(
+  specPath: string,
+  options: {
+    gated?: boolean;
+    fsyncFd?: (fd: number) => void;
+    writeExitFile?: (path: string, record: RunHostExitRecord) => void;
+  } = {},
+): Promise<number> {
   const hostStarted = options.gated ? await waitForStartGate() : processStart(process.pid);
   if (options.gated && !hostStarted) return 125;
+  const doFsync = options.fsyncFd ?? fsyncSync;
+  const doWriteExit = options.writeExitFile ?? writeAtomicPrivateJson;
 
   const read = readRunHostSpec(specPath);
   if (!read.ok) {
@@ -1751,14 +2009,40 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
   const eventsPath = runHostEventsPath(spec.hostDir);
   const stopPath = runHostStopPath(spec.hostDir);
   let seq = 0;
+  let eventsNeedsFsync = false;
+
+  const flushEventsFsync = (): void => {
+    if (!eventsNeedsFsync) return;
+    const fd = openSync(eventsPath, constants.O_WRONLY, 0o600);
+    try {
+      doFsync(fd);
+      eventsNeedsFsync = false;
+    } finally {
+      closeSync(fd);
+    }
+  };
 
   const emit = (body: RunHostEventBody): void => {
     const event = { v: RUN_HOST_PROTOCOL_VERSION, seq: seq + 1, at: new Date().toISOString(), ...body };
+    const buf = Buffer.from(`${JSON.stringify(event)}\n`, "utf8");
     const fd = openSync(eventsPath, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, 0o600);
     try {
-      writeFileSync(fd, `${JSON.stringify(event)}\n`);
-      fsyncSync(fd);
+      let written = 0;
+      while (written < buf.length) {
+        const n = writeSync(fd, buf, written, buf.length - written);
+        if (n <= 0) throw Error("Short write appending run-host event");
+        written += n;
+      }
+      // Once the complete newline-terminated line is appended, advance `seq` immediately so a
+      // subsequent fsync retry never emits a conflicting event at the same sequence number.
       seq = event.seq;
+      try {
+        doFsync(fd);
+        eventsNeedsFsync = false;
+      } catch (fsyncErr) {
+        eventsNeedsFsync = true;
+        throw fsyncErr;
+      }
     } finally {
       closeSync(fd);
     }
@@ -1770,6 +2054,8 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
   let stopped = false;
   let stopEmitted = false;
   let exitEmitted = false;
+  let pendingSpawnReservations = 0;
+  let pendingExitRecord: RunHostExitRecord | null = null;
   let agentPid: number | null = null;
   let lastSessionId: string | null = null;
   let stopTimer: ReturnType<typeof setInterval> | null = null;
@@ -1780,18 +2066,28 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
   const triggerStop = (reason: string) => {
     stopped = true;
     if (!stopEmitted) {
+      const seqBefore = seq;
       try {
         emit({ kind: "stop-received", reason });
         stopEmitted = true;
       } catch {
-        // Keep stopEmitted false so a subsequent poll retries durability while terminating processes immediately.
+        // If the append wrote the line before fsync failed, mark stopEmitted true and retry only fsync.
+        if (seq > seqBefore) stopEmitted = true;
       }
+    } else if (eventsNeedsFsync) {
+      try { flushEventsFsync(); } catch { /* retry on next poll */ }
     }
     terminateOwnedProcesses(spec.owner);
   };
 
   const checkStopFile = () => {
-    if ((stopped && stopEmitted) || !existsSync(stopPath)) return;
+    if (stopped && stopEmitted) {
+      if (eventsNeedsFsync) {
+        try { flushEventsFsync(); } catch { /* retry on next poll */ }
+      }
+      return;
+    }
+    if (!existsSync(stopPath)) return;
     const bytes = readPrivateFileStrict(stopPath, MAX_SPEC_BYTES);
     if (!bytes) return;
     try {
@@ -1931,14 +2227,25 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
       }),
       beforeSpawn: () => {
         checkStopFile();
-        return !stopped;
+        if (stopped) return false;
+        // Durably reserve the child witness BEFORE OS spawn() so a host crash between spawn() and
+        // onSpawn() (e.g. on macOS without native cgroup containment) holds custody instead of retiring.
+        emit({ kind: "spawn-reserved", group: spec.processGroup ?? true });
+        pendingSpawnReservations += 1;
+        return true;
       },
       onSpawn: pid => {
+        if (pendingSpawnReservations > 0) pendingSpawnReservations -= 1;
         agentPid = pid;
         emit({ kind: "agent-spawned", pid, group: spec.processGroup ?? true });
         if (stopped) {
           terminateOwnedProcesses(spec.owner);
-
+        }
+      },
+      onSpawnFailed: () => {
+        if (pendingSpawnReservations > 0) {
+          pendingSpawnReservations -= 1;
+          emit({ kind: "spawn-failed" });
         }
       },
       onDescendant: (pid, group) => {
@@ -1970,18 +2277,33 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
     const result: ExecResult = stopped
       ? { code: 143, stdout: "", stderr: "", timedOut: false, notFound: false }
       : await transportFn(spec.file, spec.args, runOpts);
+    while (pendingSpawnReservations > 0) {
+      pendingSpawnReservations -= 1;
+      emit({ kind: "spawn-failed" });
+    }
     if (result.stdout) emit({ kind: "stdout", data: result.stdout });
     if (result.stderr) emit({ kind: "stderr", data: result.stderr });
     const egressCounts = await cleanupOwned();
-    emit({
-      kind: "exited",
-      code: result.code,
-      timedOut: result.timedOut,
-      notFound: result.notFound,
-      stopped,
-      stoppedByPlane: result.stoppedByPlane === true,
-    });
-    exitEmitted = true;
+    const seqBeforeExit = seq;
+    try {
+      emit({
+        kind: "exited",
+        code: result.code,
+        timedOut: result.timedOut,
+        notFound: result.notFound,
+        stopped,
+        stoppedByPlane: result.stoppedByPlane === true,
+      });
+      exitEmitted = true;
+    } catch (exitEmitErr) {
+      if (seq > seqBeforeExit) {
+        // The `exited` line was already appended; only fsync failed. Preserve the real result and
+        // let `publishExitRecord` retry `flushEventsFsync()` before publishing `exit.json`.
+        exitEmitted = true;
+      } else {
+        throw exitEmitErr;
+      }
+    }
 
     const exitRecord: RunHostExitRecord = {
       v: RUN_HOST_PROTOCOL_VERSION,
@@ -2002,35 +2324,71 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
       finishedAt: new Date().toISOString(),
       error: null,
     };
-    writeAtomicPrivateJson(runHostExitPath(spec.hostDir), exitRecord);
+    pendingExitRecord = exitRecord;
+    const publishExitRecord = async (recordToWrite: RunHostExitRecord): Promise<void> => {
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          flushEventsFsync();
+          doWriteExit(runHostExitPath(spec.hostDir), recordToWrite);
+          return;
+        } catch (pubErr) {
+          lastErr = pubErr;
+          if (attempt < 2) await new Promise(r => setTimeout(r, 25 * (attempt + 1)));
+        }
+      }
+      throw lastErr;
+    };
+    await publishExitRecord(exitRecord);
     return result.code;
   } catch (error) {
+    // Once the real terminal event and exit record have been formed, NEVER replace them with a
+    // synthetic code=1/empty-stdout exit file: retry publishing the original exit record instead.
+    if (pendingExitRecord !== null) {
+      try {
+        flushEventsFsync();
+        doWriteExit(runHostExitPath(spec.hostDir), pendingExitRecord);
+        return pendingExitRecord.code;
+      } catch {
+        return 1;
+      }
+    }
     const message = error instanceof Error ? error.message : String(error);
     const egressCounts = await cleanupOwned();
     if (!exitEmitted) {
-      emit({ kind: "exited", code: 1, timedOut: false, notFound: false, stopped, stoppedByPlane: false });
-      exitEmitted = true;
+      const seqBeforeCatchExit = seq;
+      try {
+        emit({ kind: "exited", code: 1, timedOut: false, notFound: false, stopped, stoppedByPlane: false });
+        exitEmitted = true;
+      } catch {
+        if (seq > seqBeforeCatchExit) exitEmitted = true;
+      }
     }
-    const exitRecord: RunHostExitRecord = {
-      v: RUN_HOST_PROTOCOL_VERSION,
-      runId: spec.runId,
-      hostPid: process.pid,
-      hostStarted,
-      specDigest,
-      code: 1,
-      timedOut: false,
-      notFound: false,
-      stopped,
-      stoppedByPlane: false,
-      stdout: "",
-      stderr: message,
-      sessionId: lastSessionId,
-      lastSeq: seq,
-      egressCounts,
-      finishedAt: new Date().toISOString(),
-      error: message,
-    };
-    try { writeAtomicPrivateJson(runHostExitPath(spec.hostDir), exitRecord); } catch { /* ignore */ }
+    if (exitEmitted) {
+      const exitRecord: RunHostExitRecord = {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId: spec.runId,
+        hostPid: process.pid,
+        hostStarted,
+        specDigest,
+        code: 1,
+        timedOut: false,
+        notFound: false,
+        stopped,
+        stoppedByPlane: false,
+        stdout: "",
+        stderr: message,
+        sessionId: lastSessionId,
+        lastSeq: seq,
+        egressCounts,
+        finishedAt: new Date().toISOString(),
+        error: message,
+      };
+      try {
+        flushEventsFsync();
+        doWriteExit(runHostExitPath(spec.hostDir), exitRecord);
+      } catch { /* ignore */ }
+    }
     return 1;
   }
 }
