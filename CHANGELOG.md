@@ -4,6 +4,45 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.157 — 2026-12-09
+
+Fenced follow-up checks, warm Lead prompt caches, and fast self-cleaning storage.
+
+### New
+- `toolroll lead cache` and **Settings → Spend** show 7-day Lead prompt-cache hit rates by path and model, and surface
+  cache-rate drops under Needs you.
+
+### Changed
+- Lead replies keep one model, effort, and tool set per reply with deterministic context and the clock in the tail so
+  prompt caches stay warm; quick escalations hand off cleanly as a new reply.
+- Automatic reviews settle through one path (including clean first rounds and adopted reviews), filing one plan-first
+  follow-up for remaining MEDIUM/LOW findings without recursion and carrying up to 40 findings (HIGHs first) into briefs.
+
+### Fixed
+- Follow-up and batch checks (on the task page and in `toolroll task check`) now run inside the OS sandbox fence so
+  setup and verify commands cannot read Toolroll secrets or write outside the checkout.
+- Task-page findings now show working **Close** (with note) and **Resend** actions while open or answered, instead of
+  hiding controls after an answer or posting invalid text.
+- `toolroll storage` uses cached checkout checks within a strict budget so repeat runs answer within 5 s, and
+  automatic sweeps now schedule and reclaim clean plan folders in waiting-for-review families instead of reporting nothing.
+
+## 0.9.156 — 2026-12-09
+
+Pick the agents per task, and Toolroll cleans up its own disk.
+
+### New
+- `toolroll task add --builder <provider:model> --reviewer <provider:model>` picks who builds and who reviews that
+  task from the agents the project allows. The choice shows under "Your pick" on approval, on `toolroll task show`, and on the task page.
+
+### Changed
+- Checkouts clean up after themselves on sweeps: a plan's clean folder goes once the plan is recorded, and superseded
+  versions drop their clean folders when their branch and commits are safely saved.
+- `toolroll storage` answers in seconds instead of minutes.
+
+### Fixed
+- An update stuck needing attention no longer blocks a newer one: `toolroll update --yes` to a newer version, or
+  `toolroll update --cancel`, closes it once the running service passes its health check, keeping its backup.
+
 ## 0.9.155 — 2026-12-09
 
 Updates finish their health check again.

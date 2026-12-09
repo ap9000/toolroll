@@ -6,6 +6,7 @@ import { fileTaskProposal } from "./proposal.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { subscriptionCredentialKey } from "./converse.js";
 import { LEAD_FAILURE_COPY, leadFailureText, runLeadTurn } from "./lead.js";
+import { PersonalQueue } from "./lead-queue.js";
 import { LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 import { QUICK_READ_TOOLS, modelName, quickLeadModel, quickQuestion, quickRoute, quickStepEscalates } from "./lead-route.js";
 import type { SubscriptionLeadRequest, SubscriptionLeadRunner } from "./subscription-chat.js";
@@ -126,28 +127,224 @@ describe("a routed reply", () => {
     expect(outcome.activity).toContain(`answered by ${modelName(quick)}`);
   });
 
-  test("a quick step that asks to change something: its calls are discarded unrun and the main model takes the reply over", async () => {
+  test("a quick step that asks to change something: quick finishes its reply and hands off to main as a new reply (no mid-reply model/effort switch)", async () => {
     setLeadQuickAnswers(store, true, "alex", T0);
     const quick = quickLeadModel(store);
     const seen: SubscriptionLeadRequest[] = [];
     const events: LeadProgress[] = [];
+    const liveThread = thread();
     const runner: SubscriptionLeadRunner = async request => {
       seen.push(request);
       if (seen.length === 1) return replied("I'll file it.", [{ id: "r", name: "list_tasks", args: {} }, { id: "p", name: "propose_task", args: { repo: "repo-1", title: "x", goal: "y" } }]);
       return replied("Nothing to change.");
     };
-    const outcome = await runLeadTurn({ store, who, session: session(), thread: thread(), config: CONFIG, key: null, message: "what's running?", subscriptionRunner: runner, clock, onProgress: event => events.push(event) });
+    const requestId = "a".repeat(32);
+    const liveSession = session();
+    const outcome = await runLeadTurn({ store, who, session: liveSession, thread: liveThread, config: CONFIG, key: null, message: "what's running?", requestId, subscriptionRunner: runner, clock, onProgress: event => events.push(event) });
     if (!outcome.ok || outcome.replayed) throw new Error("no answer");
-    expect(seen.map(one => one.model)).toEqual([quick, "opus"]);
+    expect(seen.map(one => ({ model: one.model, effort: one.effort }))).toEqual([
+      { model: quick, effort: "low" },
+      { model: "opus", effort: "medium" },
+    ]);
     // The discarded step left nothing behind: no proposal, no tool step shown, and the next request's history never saw its calls.
     expect(outcome.proposals).toBe(0);
-    expect(store.listLeadProposals(store.getLeadTurn(outcome.turn)!.thread)).toEqual([]);
+    expect(store.listLeadProposals(liveThread.id)).toEqual([]);
     expect(events.some(one => one.kind === "tool")).toBe(false);
     expect(seen[1]!.history.some(one => one.role !== "operator")).toBe(false);
     expect(seen[1]!.tools.some(one => one.name === "propose_task")).toBe(true);
-    expect(turnRow(outcome.turn).route).toBe("escalated");
-    expect(steps(outcome.turn)).toEqual([{ model: quick, tools: ["list_tasks", "propose_task"], detail: null }, { model: "opus", tools: [], detail: null }]);
+    // Two distinct replies: quick finished its own reply (fixed model+effort), and main answered in a new reply.
+    const turns = store.handle.prepare("SELECT id, route, state FROM mate_turn WHERE thread = ? ORDER BY id").all(liveThread.id) as { id: number; route: string; state: string }[];
+    expect(turns).toHaveLength(2);
+    const [quickTurn, mainTurn] = turns as [{ id: number; route: string; state: string }, { id: number; route: string; state: string }];
+    expect(quickTurn).toMatchObject({ route: "fast", state: "answered" });
+    expect(mainTurn).toMatchObject({ id: outcome.turn, route: "escalated", state: "answered" });
+    expect(steps(quickTurn.id)).toEqual([{ model: quick, tools: ["list_tasks", "propose_task"], detail: null }]);
+    expect(steps(mainTurn.id)).toEqual([{ model: "opus", tools: [], detail: null }]);
+    // Operator message appears once (no duplicate on handoff), and the replay receipt points at the answering main reply.
+    expect(store.listLeadMessages(liveThread.id, 10).map(one => ({ role: one.role, text: one.text }))).toEqual([
+      { role: "operator", text: "what's running?" },
+      { role: "assistant", text: "Nothing to change." },
+    ]);
+    expect(store.leadRequestReceipt(liveSession.id, requestId)?.turn).toBe(mainTurn.id);
     expect(outcome.activity).toContain("moved to Opus");
+  });
+
+  test("quick→main handoff never marks quick answered before main takes over: revalidation refusal, concurrent admission, and crash leave the reply answerable", async () => {
+    setLeadQuickAnswers(store, true, "alex", T0);
+    const liveSession = session();
+    const liveThread = thread();
+    const queue = new PersonalQueue(store);
+    const requestId = "b".repeat(32);
+    // Briefly hold a turn open so sendOrQueue enqueues into lead_queue, then close it so claimNext can run.
+    const filler = store.openLeadTurn({
+      approver: "alex",
+      session: liveSession.id,
+      thread: liveThread.id,
+      credentialKey: liveSession.credentialKey,
+      reservedMicrousd: 0,
+      dailyTurns: 50,
+      weeklyCeilingMicrousd: 0,
+      deadlineMs: 60_000,
+    }, T0);
+    if (!filler.ok) throw new Error("filler turn failed");
+    const queued = queue.sendOrQueue({
+      approver: "alex",
+      approverGeneration: who.generation,
+      session: liveSession.id,
+      ceilingDigest: who.ceilingDigest,
+      thread: liveThread.id,
+      text: "what's running?",
+      requestId,
+      context: null,
+    }, T0);
+    store.finalizeLeadTurn(filler.id, store.getLeadTurn(filler.id)!.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "prior", activity: "" } }, T0);
+    if (queued.kind !== "queued") throw new Error("expected queued");
+    const claim = queue.claimNext("runner-1", T0);
+    if (claim === null) throw new Error("expected claim");
+
+    // Quick step 1 asks for a write tool -> escalates to main.
+    // During main's pre-admission revalidate(), inspect DB state:
+    //  1) quickTurn must STILL be running (NOT answered with no answer),
+    //  2) a concurrent openLeadTurn must be refused ("concurrent"),
+    //  3) returning { ok: false } must fail quickTurn (NEVER leave it "answered"),
+    //     so lead_queue.reconcile() does NOT settle it as "answered" and a new reply succeeds.
+    let revalCalls = 0;
+    let quickStateDuringHandoff: string | undefined;
+    let concurrentDuringHandoff: unknown;
+    const outcome = await runLeadTurn({
+      store,
+      who,
+      session: liveSession,
+      thread: liveThread,
+      config: CONFIG,
+      key: null,
+      message: "what's running?",
+      requestId,
+      queuedMessageId: claim.message,
+      queueClaim: { message: claim.message, runner: claim.runner, generation: claim.generation },
+      onAdmitted: turnId => {
+        if (!queue.bindTurn(claim, turnId)) throw new Error("bindTurn failed");
+      },
+      subscriptionRunner: async () => replied("I'll file it.", [{ id: "p", name: "propose_task", args: { repo: "repo-1", title: "x", goal: "y" } }]),
+      revalidate: async () => {
+        revalCalls++;
+        // Calls 1..3 are inside quick (pre-admit, pre-step-1, post-step-1); call 4 is main's pre-admit check.
+        if (revalCalls === 4) {
+          const rows = store.handle.prepare("SELECT id, state FROM mate_turn WHERE thread = ? AND id > ? ORDER BY id").all(liveThread.id, filler.id) as { id: number; state: string }[];
+          quickStateDuringHandoff = rows[0]?.state;
+          concurrentDuringHandoff = store.openLeadTurn({
+            approver: "alex",
+            session: liveSession.id,
+            thread: liveThread.id,
+            credentialKey: liveSession.credentialKey,
+            reservedMicrousd: 0,
+            dailyTurns: 50,
+            weeklyCeilingMicrousd: 0,
+            deadlineMs: 60_000,
+          }, T0);
+          return { ok: false, reason: "projects-changed" as const };
+        }
+        return { ok: true as const };
+      },
+      clock,
+    });
+
+    expect(outcome.ok).toBe(false);
+    expect(quickStateDuringHandoff).toBe("running");
+    expect(concurrentDuringHandoff).toEqual({ ok: false, reason: "concurrent" });
+
+    // No turn in the thread may be marked "answered" without an assistant message!
+    const turnsAfterRefusal = store.handle.prepare("SELECT id, route, state FROM mate_turn WHERE thread = ? AND id > ? ORDER BY id").all(liveThread.id, filler.id) as { id: number; route: string; state: string }[];
+    expect(turnsAfterRefusal).toHaveLength(1);
+    expect(turnsAfterRefusal[0]!.state).toBe("failed");
+    expect(store.listLeadMessages(liveThread.id, 10).some(m => m.turn === turnsAfterRefusal[0]!.id && m.role === "assistant")).toBe(false);
+
+    // Queue reconciliation must NOT treat the refused handoff as "answered".
+    queue.reconcile(T0, 60_000);
+    expect(queue.get(claim.message)?.status).toBe("failed");
+
+    // The thread remains answerable immediately afterwards.
+    const retry = await runLeadTurn({
+      store,
+      who,
+      session: liveSession,
+      thread: liveThread,
+      config: CONFIG,
+      key: null,
+      message: "what's running?",
+      requestId: "c".repeat(32),
+      subscriptionRunner: async () => replied("Everything is quiet."),
+      clock,
+    });
+    expect(retry).toMatchObject({ ok: true, reply: "Everything is quiet." });
+    if (!retry.ok || retry.replayed) throw new Error("expected answered retry");
+
+    // Crash / thrown error before main admission commits must also NEVER leave quick answered.
+    let crashRevals = 0;
+    await expect(runLeadTurn({
+      store,
+      who,
+      session: liveSession,
+      thread: liveThread,
+      config: CONFIG,
+      key: null,
+      message: "what's running?",
+      requestId: "d".repeat(32),
+      subscriptionRunner: async () => replied("Need write.", [{ id: "p", name: "propose_task", args: { repo: "repo-1", title: "x", goal: "y" } }]),
+      revalidate: async () => {
+        crashRevals++;
+        if (crashRevals === 4) throw new Error("simulated crash before main admission");
+        return { ok: true as const };
+      },
+      clock,
+    })).rejects.toThrow("simulated crash before main admission");
+    const crashTurns = store.handle.prepare("SELECT id, state FROM mate_turn WHERE thread = ? AND id > ? ORDER BY id").all(liveThread.id, retry.turn) as { id: number; state: string }[];
+    expect(crashTurns).toHaveLength(1);
+    expect(crashTurns[0]!.state).toBe("failed");
+    expect(store.listLeadMessages(liveThread.id, 20).some(m => m.turn === crashTurns[0]!.id && m.role === "assistant")).toBe(false);
+    // Sweeping stale turns (or immediate failure) leaves no live blocker and lets a retry answer.
+    store.sweepStaleLeadTurns(new Date(T0.getTime() + 10 * 60_000));
+    const afterCrash = await runLeadTurn({
+      store,
+      who,
+      session: liveSession,
+      thread: liveThread,
+      config: CONFIG,
+      key: null,
+      message: "what's running?",
+      requestId: "e".repeat(32),
+      subscriptionRunner: async () => replied("Recovered cleanly."),
+      clock: () => new Date(T0.getTime() + 10 * 60_000),
+    });
+    expect(afterCrash).toMatchObject({ ok: true, reply: "Recovered cleanly." });
+    if (!afterCrash.ok || afterCrash.replayed) throw new Error("expected answered afterCrash");
+
+    // Session ending before main admission commits must fail quick (never mark it answered with no answer).
+    let endRevals = 0;
+    const endedOutcome = await runLeadTurn({
+      store,
+      who,
+      session: liveSession,
+      thread: liveThread,
+      config: CONFIG,
+      key: null,
+      message: "what's running?",
+      requestId: "f".repeat(32),
+      subscriptionRunner: async () => replied("Need write.", [{ id: "p", name: "propose_task", args: { repo: "repo-1", title: "x", goal: "y" } }]),
+      revalidate: async () => {
+        endRevals++;
+        if (endRevals === 4) {
+          store.handle.prepare("UPDATE lead_session SET ended_at = ? WHERE id = ?").run(T0.toISOString(), liveSession.id);
+        }
+        return { ok: true as const };
+      },
+      clock: () => new Date(T0.getTime() + 11 * 60_000),
+    });
+    expect(endedOutcome.ok).toBe(false);
+    const endedTurns = store.handle.prepare("SELECT id, state FROM mate_turn WHERE thread = ? AND id > ? ORDER BY id").all(liveThread.id, afterCrash.turn) as { id: number; state: string }[];
+    expect(endedTurns).toHaveLength(1);
+    expect(endedTurns[0]!.state).toBe("failed");
+    expect(store.listLeadMessages(liveThread.id, 30).some(m => m.turn === endedTurns[0]!.id && m.role === "assistant")).toBe(false);
   });
 
   test("context, an open question, or a policy that refuses the faster model keep the main model", async () => {

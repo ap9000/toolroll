@@ -4,6 +4,8 @@ import { V200_PROVIDER_LIMIT_SAMPLE_DDL, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL } 
 import { V199_OWNER_MODE_DDL, V199_PENDING_LOCAL_LAND_DDL, V199_PROJECT_NETWORK_DDL } from "./fast-owner-schema.js";
 import { V205_ALL_ADDED_DDL } from "./engine-schema.js";
 import { V206_ENGINE_DIRTY_TRIGGERS } from "./engine-triggers-schema.js";
+import { V209_TASK_AGENT_COLUMNS } from "./task-agents-schema.js";
+import { V210_ALL_ADDED_DDL } from "./lead-step-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -17,10 +19,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 206;
+export const BASELINE_SCHEMA_VERSION = 210;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "8d616054c098c42684f2caa1250adfd687ff3795349ce186b7a7b9e63e55375f";
+export const BASELINE_SHAPE_SHA256 = "f85d32c0b5392d4d07af43176b2e417f65f8deac5f65bb9c0dcfc147b7a903db";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -119,7 +121,7 @@ CREATE TABLE task_ref (
   -- The deliverable (v34, scout tasks): 'branch' is every task until now;
   -- 'report' dispatches a scout — a read-only session whose whole output
   -- is one report artifact. Stamped at filing, never rewritten.
-  deliverable             TEXT NOT NULL DEFAULT 'branch' CHECK (deliverable IN ('branch','report')), strikes INTEGER NOT NULL DEFAULT 0, plan_provider TEXT, plan_model TEXT, filed_by TEXT, filed_by_kind TEXT, auth_wait_pause INTEGER REFERENCES provider_auth_pause(id), size TEXT CHECK (size IN ('small','medium','large')), size_risky INTEGER CHECK (size_risky IN (0, 1)), size_source TEXT CHECK (size_source IN ('classifier','heuristic','person')), size_reason TEXT, route_tier TEXT, planning_generation INTEGER NOT NULL DEFAULT 0, revision_origin TEXT CHECK (revision_origin IS NULL OR revision_origin IN ('person','automatic-review','flow','lead','machine')), fast_start_at TEXT, fast_start_until TEXT, size_by TEXT,
+  deliverable             TEXT NOT NULL DEFAULT 'branch' CHECK (deliverable IN ('branch','report')), strikes INTEGER NOT NULL DEFAULT 0, plan_provider TEXT, plan_model TEXT, filed_by TEXT, filed_by_kind TEXT, auth_wait_pause INTEGER REFERENCES provider_auth_pause(id), size TEXT CHECK (size IN ('small','medium','large')), size_risky INTEGER CHECK (size_risky IN (0, 1)), size_source TEXT CHECK (size_source IN ('classifier','heuristic','person')), size_reason TEXT, route_tier TEXT, planning_generation INTEGER NOT NULL DEFAULT 0, revision_origin TEXT CHECK (revision_origin IS NULL OR revision_origin IN ('person','automatic-review','flow','lead','machine')), fast_start_at TEXT, fast_start_until TEXT, size_by TEXT, ${V209_TASK_AGENT_COLUMNS.join(", ")},
   UNIQUE (backend, external_id)
 );
 CREATE TABLE coordinator_event (
@@ -4916,6 +4918,7 @@ ${V199_OWNER_MODE_DDL};
 ${V199_PENDING_LOCAL_LAND_DDL};
 ${V205_ALL_ADDED_DDL.join(";\n")};
 ${V206_ENGINE_DIRTY_TRIGGERS.join(";\n")};
+${V210_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

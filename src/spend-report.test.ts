@@ -283,3 +283,88 @@ test("the month's reads stay bounded: no scan of every task, chat request or eva
     .filter(detail => /^SCAN (task_ref|chat_turn|eval_invocation|r|c|i)\b/.test(detail));
   expect(scans).toEqual([]);
 });
+
+test("SpendView renders 7-day Lead prompt cache hit rate, cold later steps, and a Needs-you alert on >20pt drop", () => {
+  const report = spendReport(spendRows(store.handle, MONTH.from, MONTH.to));
+  const leadCache = {
+    days: 7,
+    asOf: "2026-12-09T12:00:00.000Z",
+    totalSteps: 4,
+    reportedSteps: 3,
+    hitRate: 0.45,
+    laterSteps: 2,
+    coldLaterSteps: 1,
+    rows: [
+      {
+        path: "direct" as const,
+        provider: "anthropic-api",
+        model: "claude-opus-5",
+        steps: 3,
+        reportedSteps: 3,
+        cacheRead: 900,
+        cacheWrite: 900,
+        uncachedIn: 200,
+        totalInput: 2_000,
+        hitRate: 0.45,
+        writeShare: 0.45,
+        laterSteps: 1,
+        laterReportedSteps: 1,
+        coldLaterSteps: 1,
+        distinctPrefixes: 1,
+      },
+      {
+        path: "subscription" as const,
+        provider: "grok-subscription",
+        model: "default",
+        steps: 1,
+        reportedSteps: 0,
+        cacheRead: 0,
+        cacheWrite: null,
+        uncachedIn: 0,
+        totalInput: 0,
+        hitRate: null,
+        writeShare: null,
+        laterSteps: 1,
+        laterReportedSteps: 0,
+        coldLaterSteps: 0,
+        distinctPrefixes: 1,
+      },
+    ],
+    alerts: [
+      {
+        path: "direct" as const,
+        day: "2026-12-09",
+        dailyHitRate: 0.45,
+        baselineHitRate: 0.85,
+        dropPoints: 40,
+        baselineFrom: "2026-11-25",
+        baselineTo: "2026-12-01",
+        dailySteps: 3,
+        baselineSteps: 12,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(SpendView, {
+    view: {
+      month: MONTH.name,
+      previous: "2026-09",
+      next: null,
+      report,
+      budgets: [],
+      windows: null,
+      subagentNames: [],
+      repo: null,
+      limitRows: [],
+      leadCache,
+    },
+    said: null,
+    problem: null,
+  }));
+  expect(html).toContain("k-needs");
+  expect(html).toContain("Lead prompt cache dropped on direct");
+  expect(html).toContain("45% hit rate today");
+  expect(html).toContain("Lead prompt cache");
+  expect(html).toContain("direct · anthropic-api · claude-opus-5");
+  expect(html).toContain("1/1 cold later steps");
+  expect(html).toContain("grok-subscription");
+});

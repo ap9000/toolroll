@@ -15,7 +15,7 @@
  * finish, and a claim it made would be lost until the next day. The idle gates are asked again inside the transaction
  * that claims the sweep, so work that started since the first look still defers it.
  */
-import { finishedOnceOwed, onceFileFor } from "./checkout-cleanup.js";
+import { finishedOnceOwed, onceFileFor, SWEEP_RECLAIM_CURSOR, sweepReclaimBacklog } from "./checkout-cleanup.js";
 import { diagnoseTaskDispatch, diagnosisIsDispatchable } from "./dispatch.js";
 import { lastSweep, RETRY_MS, saveSweep, storageSweepOff, sweepFailure, SWEEP_CURSOR, SWEEP_EVERY_MS, type SweepDeps, type SweepRecord } from "./storage-sweep.js";
 import { storageSweepSupervisor, SWEEP_KILL_GRACE_MS, SWEEP_TIMEOUT_MS, type SweepSupervisor } from "./storage-sweep-process.js";
@@ -55,6 +55,23 @@ export type SweepSchedule = {
 
 const dueAt = (store: Store): number => store.serviceCursor(SWEEP_CURSOR) + SWEEP_EVERY_MS;
 
+/** Next sweep time accounting for eligible plan/superseded checkout reclaim backlogs (never spinning on dirty/occupied folders). */
+function effectiveDueAt(store: Store, now: Date, last: SweepRecord | null): number {
+  const cursor = store.serviceCursor(SWEEP_CURSOR);
+  const daily = cursor + SWEEP_EVERY_MS;
+  if (cursor === 0) return daily;
+  const backlog = sweepReclaimBacklog(store, now);
+  if (backlog.count === 0) return daily;
+  const reclaimCursor = store.serviceCursor(SWEEP_RECLAIM_CURSOR);
+  if (reclaimCursor === 0) return Math.min(daily, cursor);
+  if (backlog.newestAt > reclaimCursor) {
+    const lastAt = last === null ? 0 : Date.parse(last.at);
+    const floor = Math.max(cursor, reclaimCursor, Number.isFinite(lastAt) ? lastAt : 0);
+    return Math.min(daily, floor + RETRY_MS);
+  }
+  return daily;
+}
+
 /** Count from the last result, or the durable installation time before the first result. */
 function forcedFrom(store: Store, last: SweepRecord | null): number | null {
   if (last !== null) return Date.parse(last.at);
@@ -72,7 +89,7 @@ export function sweepSchedule(store: Store, now: Date, env: NodeJS.ProcessEnv = 
   if (cursor !== 0 && now.getTime() - cursor < SWEEP_TIMEOUT_MS + SWEEP_KILL_GRACE_MS && now.getTime() >= cursor && (lastAt === null || Date.parse(lastAt) < cursor)) {
     return { state: "sweeping", lastAt, nextAt: null, busy: null };
   }
-  const due = dueAt(store);
+  const due = effectiveDueAt(store, now, last);
   const nextAt = cursor === 0 || due <= now.getTime() ? null : new Date(due).toISOString();
   if (!sweepServiceRunning(store, now)) return { state: "no-service", lastAt, nextAt, busy: null };
   if (finishedOnceOwed(store)) return { state: "owed", lastAt, nextAt: null, busy: null };
@@ -122,14 +139,16 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
   const onceFile = onceFileFor(deps.databaseFile);
   const owed = () => deps.pool !== null && !startedOwed.has(supervisor) && finishedOnceOwed(store, onceFile);
   const owedNow = owed();
-  if (!owedNow && at.getTime() < dueAt(store)) return null;
+  const lastAuto = lastSweep(store, "automatic");
+  const nextDue = () => deps.pool === null ? dueAt(store) : effectiveDueAt(store, at, lastAuto);
+  if (!owedNow && at.getTime() < nextDue()) return null;
   const seen = looked.get(supervisor);
   if (!owedNow && seen !== undefined && at.getTime() - seen < SWEEP_CHECK_MS && at.getTime() >= seen) return null;
   looked.set(supervisor, at.getTime());
   const ready = () => {
     if (owedNow) return owed();
-    if (at.getTime() < dueAt(store)) return false;
-    const from = forcedFrom(store, lastSweep(store, "automatic"));
+    if (at.getTime() < nextDue()) return false;
+    const from = forcedFrom(store, lastAuto);
     return (from !== null && at.getTime() - from >= SWEEP_FORCE_MS) || sweepBusy(store, at) === null;
   };
   if (!ready()) return null;
@@ -144,6 +163,7 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
     const mine = store.transact(() => {
       if (!ready()) return false;
       store.setServiceCursor(SWEEP_CURSOR, at.getTime(), at);
+      if (deps.pool !== null) store.setServiceCursor(SWEEP_RECLAIM_CURSOR, at.getTime(), at);
       return true;
     });
     if (!mine) return null;

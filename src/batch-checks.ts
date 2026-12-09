@@ -23,7 +23,7 @@ import { readCheckRecoveryHoldsForRun, type ReadCheckRecoveryHolds } from "./che
 import type { Runner } from "./backend.js";
 import type { CheckAccess } from "./check-access.js";
 import { checkoutRunner, ranAtLine, widestRan } from "./invoke.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Store, VerifyCommand } from "./store.js";
@@ -153,11 +153,12 @@ async function checkCohort(store: Store, root: string, repo: string, cohort: Mem
    * or a single member's own commit. Never a real ref: the checkout is detached and always removed. */
   const checkOnce = async (set: Member[]): Promise<{ conflict: true } | { conflict: false; tested: string | null; outcome: Outcome; setupFailed: boolean }> => {
     proveSet(set);
-    const guardedRunner: Runner = (file, args, options) => { proveSet(set); return runner(file, args, options); };
+    const proveThisSet = () => proveSet(set);
+    const guarded = (inner: Runner): Runner => (file, args, options) => { proveSet(set); return inner(file, args, options); };
     const guardedGit: Runner = (file, args, options) => { proveSet(set); return execRun(file, args, options); };
     const git: Runner = deps.git === undefined ? hardenedGit(guardedGit) : (file, args, options) => { proveSet(set); return deps.git!(file, args, options); };
     let checkoutCreated = false;
-    const folder = mkdtempSync(join(deps.scratch ?? tmpdir(), "toolroll-batch-"));
+    const folder = realpathSync(mkdtempSync(join(deps.scratch ?? tmpdir(), "toolroll-batch-")));
     const checkout = join(folder, "checkout");
     const label = set.length === 1 ? `${set[0]!.task} on its own` : `Batch of ${set.length}: ${set.map(one => one.task).join(", ")}`;
     try {
@@ -196,7 +197,8 @@ async function checkCohort(store: Store, root: string, repo: string, cohort: Mem
       if ((liveSetup?.digest ?? null) !== (setup?.digest ?? null)) return { conflict: false, tested, outcome: { ran: false, failure: "The project's approved setup changed before the check started." }, setupFailed: false };
       if (liveSetup !== null) {
         const shell = approvedCommandShell(liveSetup.command);
-        const prepared = await runWithIsolatedDatabase(checkoutRunner(store, repo, checkout, guardedRunner, set.map(one => one.runId), setRan, undefined, root), shell.file, shell.args, { cwd: checkout, timeoutMs: liveSetup.timeoutMs, processGroup: true, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
+        // Pass `runner` (runCommand in production) directly to checkoutRunner so fencedCheckoutCommands applies the OS fence.
+        const prepared = await runWithIsolatedDatabase(guarded(checkoutRunner(store, repo, checkout, runner, set.map(one => one.runId), setRan, undefined, root, proveThisSet)), shell.file, shell.args, { cwd: checkout, timeoutMs: liveSetup.timeoutMs, processGroup: true, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
         note(set, section(`${label} · approved project setup on ${tested.slice(0, 7)}`, liveSetup.command, prepared));
         proveSet(set);
         if (prepared.code !== 0 || prepared.timedOut || prepared.notFound) return { conflict: false, tested, outcome: { ran: false, failure: "The project's setup failed, so the check didn't run." }, setupFailed: true };
@@ -204,7 +206,7 @@ async function checkCohort(store: Store, root: string, repo: string, cohort: Mem
       const live = store.liveVerifyCommand(repo);
       if (live === null || live.digest !== command.digest) return { conflict: false, tested, outcome: { ran: false, failure: "The approved check changed before it started." }, setupFailed: false };
       const shell = approvedCommandShell(live.command);
-      const ran = await runWithIsolatedDatabase(checkoutRunner(store, repo, checkout, guardedRunner, set.map(one => one.runId), setRan, undefined, root), shell.file, shell.args, { cwd: checkout, timeoutMs: live.timeoutMs, processGroup: true, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
+      const ran = await runWithIsolatedDatabase(guarded(checkoutRunner(store, repo, checkout, runner, set.map(one => one.runId), setRan, undefined, root, proveThisSet)), shell.file, shell.args, { cwd: checkout, timeoutMs: live.timeoutMs, processGroup: true, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
       note(set, section(`${label} · full check on ${tested.slice(0, 7)}`, live.command, ran));
       proveSet(set);
       // Its screenshots, while its checkout is still here (check-screenshots.ts): only for a single result, whose commit is

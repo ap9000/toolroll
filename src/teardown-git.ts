@@ -51,7 +51,8 @@ function execEngineGitCheck(args: readonly string[], timeoutMs: number): Promise
   });
 }
 
-export type Git = (cwd: string, args: readonly string[]) => Promise<ExecResult>;
+/** beforeRemove runs synchronously after removal preflight, immediately before destructive execution. */
+export type Git = (cwd: string, args: readonly string[], beforeRemove?: () => boolean) => Promise<ExecResult>;
 
 /** Fixed on every teardown command, ahead of its own arguments. */
 export const TEARDOWN_FLAGS: readonly string[] = [
@@ -215,14 +216,18 @@ export function refusal(result: ExecResult): string | null {
 const refused = (why: string): ExecResult => ({ code: REFUSED_CODE, stdout: "", stderr: `${REFUSED_PREFIX}${why}\n`, timedOut: false, notFound: false });
 
 /** Refuse nested repositories via Rust `git_guard::has_nested_repo` (engine FD blocking pool or `git-check nested`). */
-async function nestedRepository(path: string): Promise<boolean> {
+async function nestedRepository(path: string, limit?: Limit): Promise<boolean> {
+  const timeout = limit === undefined ? 15_000 : Math.min(15_000, limit());
+  if (timeout <= 0) throw new Error("the read's deadline passed");
   if (activeGitEngineClient !== null) {
     try {
-      const res = await activeGitEngineClient.request<{ nested?: boolean }>("POST", "/v1/git/nested", { path }, 15_000);
+      const res = await activeGitEngineClient.request<{ nested?: boolean }>("POST", "/v1/git/nested", { path }, Math.max(1, timeout));
       if (res.status === 200 && typeof res.body?.nested === "boolean") return res.body.nested;
     } catch { /* fall through to standalone hardened CLI check */ }
   }
-  const ran = await execEngineGitCheck(["nested", "--path", path], 15_000);
+  const left = limit === undefined ? 15_000 : Math.min(15_000, limit());
+  if (left <= 0) throw new Error("the read's deadline passed");
+  const ran = await execEngineGitCheck(["nested", "--path", path], Math.max(1, left));
   if (!ran.ok) throw new Error("nested repository check failed");
   const parsed = JSON.parse(ran.stdout) as { nested?: unknown };
   if (typeof parsed.nested !== "boolean") throw new Error("nested repository check returned invalid response");
@@ -236,26 +241,37 @@ async function nestedRepository(path: string): Promise<boolean> {
  * repository (boundDirs; `binding.repo` when the caller has the project's), is refused; so is a command whose
  * repository changed under it while git ran.
  */
-async function inView(cwd: string, binding: GitBinding, work: (view: GitView, restore: (result: ExecResult, args: readonly string[]) => ExecResult) => Promise<ExecResult>, after = true, lockTimeoutMs?: number, doing?: string, gitFile = "git"): Promise<ExecResult> {
+async function inView(cwd: string, binding: GitBinding, work: (view: GitView, restore: (result: ExecResult, args: readonly string[]) => ExecResult) => Promise<ExecResult>, after = true, lockTimeoutMs?: number, doing?: string, gitFile = "git", limit?: Limit): Promise<ExecResult> {
+  if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
   const root = checkoutRootOf(cwd);
   if (root === null) return NOT_A_REPOSITORY;
   // One plane git command at a time on a checkout (git-views.ts withCheckoutLock: re-entrant along one call chain).
   let key: string;
   try { key = realpathSync(root); } catch { return refused("the checkout couldn't be found"); }
+  const effectiveLockTimeout = limit === undefined
+    ? lockTimeoutMs
+    : Math.max(0, lockTimeoutMs === undefined ? limit() : Math.min(lockTimeoutMs, limit()));
   try {
     return await withCheckoutLock(realpathSync(homedir()), key, async () => {
+      if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
       let view: GitView;
-      try { view = await gitViewAsync(root, "write", binding, gitFile, undefined, doing); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
+      try { view = await gitViewAsync(root, "write", binding, gitFile, limit, doing); } catch (error) {
+        if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
+        return refused(error instanceof Error ? error.message : "the checkout couldn't be read");
+      }
       try {
         const result = await work(view, (result, args) => ({ ...result, stdout: view.restore(result.stdout, args), stderr: view.restore(result.stderr, args) }));
         if (!after) return result;
+        if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
         const why = await view.settleAsync();
+        if (why !== null && limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
         return why === null ? result : refused(why);
       } finally { view.dispose(); }
-    }, lockTimeoutMs);
+    }, effectiveLockTimeout);
   } catch (error) {
     // Toolroll's own lock on this checkout outlasted the wait: still a refusal to every caller, marked as only that.
     if (error instanceof CheckoutBusy) return busyRefusal(error.message);
+    if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
     return refused(error instanceof Error ? error.message : "the checkout is busy");
   }
 }
@@ -267,18 +283,24 @@ async function inView(cwd: string, binding: GitBinding, work: (view: GitView, re
  * target is bound to the same repository as the folder it is removed from. A removal without --force runs under the
  * target's own view (its own config.worktree folded in), so git's last check of whether it is clean reads it as the
  * target itself would. `binding.repo`: the project's main checkout, from the plane's records, when the caller has it. */
-export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lockTimeoutMs?: number, gitFile = "git"): Git {
+export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lockTimeoutMs?: number, gitFile = "git", deadlineMs?: number): Git {
+  const limit: Limit | undefined = deadlineMs === undefined ? undefined : () => deadlineMs - Date.now();
   const gitCmd = () => runner === run ? resolveGitExecutable(gitFile) : "git";
-  const options = (cwd: string, env: Record<string, string>) => ({ cwd, envAllowlist: ENV_ALLOWLIST, env: { ...ENV, ...env }, timeoutMs: WORKTREE_TIMEOUT_MS, maxBuffer: 512 * 1024 * 1024 });
+  const options = (cwd: string, env: Record<string, string>) => {
+    const timeoutMs = limit === undefined ? WORKTREE_TIMEOUT_MS : Math.max(1, Math.min(WORKTREE_TIMEOUT_MS, limit()));
+    return { cwd, envAllowlist: ENV_ALLOWLIST, env: { ...ENV, ...env }, timeoutMs, maxBuffer: 512 * 1024 * 1024 };
+  };
   const configProblem = async (cwd: string, env: Record<string, string>): Promise<ExecResult | null> => {
+    if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
     // git-lfs's own filters may stand only beside a .lfsconfig that names no extension (commandSetting's lfsChecked).
-    if (await lfsExtensionInAsync(env["GIT_WORK_TREE"] ?? cwd)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
+    if (await lfsExtensionInAsync(env["GIT_WORK_TREE"] ?? cwd, limit)) return limit !== undefined && limit() <= 0 ? busyRefusal("the read's deadline passed") : refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
+    if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
     const config = await runner(gitCmd(), ["--no-optional-locks", "config", "--list", "--no-includes", "--show-scope", "-z"], options(cwd, env));
-    if (config.code !== 0) return refused("its config couldn't be read");
+    if (config.code !== 0) return config.timedOut || (limit !== undefined && limit() <= 0) ? busyRefusal("the read's deadline passed") : refused("its config couldn't be read");
     const key = commandSetting(config.stdout, { lfsChecked: true });
     return key === null ? null : refused(`the project's git config sets ${key}, which can run a command`);
   };
-  return (cwd, args) => inView(cwd, binding, async (view, restore) => {
+  return (cwd, args, beforeRemove) => inView(cwd, binding, async (view, restore) => {
     const problem = await configProblem(cwd, view.env);
     if (problem !== null) return problem;
     const removal = args[0] === "worktree" && args[1] === "remove";
@@ -291,7 +313,12 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
       const command = safeArgs.findIndex(arg => arg === "status" || arg === "diff");
       safeArgs.splice(command + 1, 0, "--ignore-submodules=all");
     }
-    const ran = async (env: Record<string, string>) => restore(await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, ...safeArgs], options(cwd, env)), args);
+    const ran = async (env: Record<string, string>) => {
+      if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
+      const runOptions = options(cwd, env);
+      if (removal && beforeRemove !== undefined && !beforeRemove()) return refused("the checkout is no longer available for removal");
+      return restore(await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, ...safeArgs], runOptions), args);
+    };
     if (!(removal || inspection || args.includes("checkout") || args.includes("clean"))) return ran(view.env);
     // The checkout the command acts on, in its own view (bound to the same repository), checked first.
     return inView(target, { repo: binding.repo ?? dirname(view.dirs.common) }, async targetView => {
@@ -300,19 +327,22 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
         if (targetProblem !== null) return targetProblem;
       }
       try {
-        if (existsSync(target) && await nestedRepository(target)) return refused("the checkout contains a nested repository");
-      } catch { return refused("the checkout couldn't be inspected for nested repositories"); }
+        if (existsSync(target) && await nestedRepository(target, limit)) return refused("the checkout contains a nested repository");
+      } catch {
+        return limit !== undefined && limit() <= 0 ? busyRefusal("the read's deadline passed") : refused("the checkout couldn't be inspected for nested repositories");
+      }
+      if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
       // ls-files reads index entries only; it cannot run submodule filters. Even an uninitialized
       // gitlink is kept, so worktree remove's internal status can never traverse it.
       const index = await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, "ls-files", "--stage", "-z"], options(target, targetView.env));
-      if (index.code !== 0) return refused("the checkout's index couldn't be read");
+      if (index.code !== 0) return index.timedOut || (limit !== undefined && limit() <= 0) ? busyRefusal("the read's deadline passed") : refused("the checkout's index couldn't be read");
       if (index.stdout.split("\0").some(entry => entry.startsWith("160000 "))) return refused("the checkout contains a gitlink");
       // git's own clean check in a removal (a `status` it runs in the target) reads the config GIT_COMMON_DIR names:
       // the target's view, inspected above, so it judges the target by the target's own settings.
       return ran(removal && !forced ? { ...view.env, GIT_COMMON_DIR: targetView.env["GIT_COMMON_DIR"]! } : view.env);
       // A removed target has no git directory left to prove: the folder it was removed from is proven instead.
-    }, !removal, lockTimeoutMs, doing, gitFile);
-  }, true, lockTimeoutMs, teardownDoing(args), gitFile);
+    }, !removal, lockTimeoutMs, doing, gitFile, limit);
+  }, true, lockTimeoutMs, teardownDoing(args), gitFile, limit);
 }
 
 /** What teardown git is doing, for an incident's notice: removing a checkout, or looking one over to tidy it. */
@@ -453,16 +483,20 @@ function includeIn(path: string, _gitFile = "git", limit?: Limit): string | null
 }
 
 /** Async include check via active engine FD blocking pool (or `toolroll-engine git-check config-include`). */
-async function includeInAsync(path: string): Promise<string | null> {
+async function includeInAsync(path: string, limit?: Limit): Promise<string | null> {
+  const timeout = limit === undefined ? INCLUDE_PARSE_MS : Math.min(INCLUDE_PARSE_MS, limit());
+  if (timeout <= 0) return INCLUDE_PARSE_TIMED_OUT;
   if (activeGitEngineClient !== null) {
     try {
-      const res = await activeGitEngineClient.request<{ found?: unknown }>("POST", "/v1/git/config-include", { file: path }, INCLUDE_PARSE_MS);
+      const res = await activeGitEngineClient.request<{ found?: unknown }>("POST", "/v1/git/config-include", { file: path }, Math.max(1, timeout));
       if (res.status === 200 && (res.body?.found === null || typeof res.body?.found === "string")) {
         return res.body.found;
       }
     } catch { /* fall through to standalone hardened CLI check on engine outage */ }
   }
-  const ran = await execEngineGitCheck(["config-include", "--file", path], INCLUDE_PARSE_MS);
+  const left = limit === undefined ? INCLUDE_PARSE_MS : Math.min(INCLUDE_PARSE_MS, limit());
+  if (left <= 0) return INCLUDE_PARSE_TIMED_OUT;
+  const ran = await execEngineGitCheck(["config-include", "--file", path], Math.max(1, left));
   if (!ran.ok) return ran.timedOut ? INCLUDE_PARSE_TIMED_OUT : "an unreadable file";
   return parseIncludeOutput(ran.stdout);
 }
@@ -742,7 +776,7 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
     return null;
   };
   return { env: { GIT_DIR: admin, GIT_COMMON_DIR: view, GIT_WORK_TREE: dirs.checkout }, restore, dispose, dirs,
-    settle: () => settleWith(pinned(dirs)), settleAsync: async () => settleWith(await pinnedAsync(dirs)) };
+    settle: () => settleWith(pinned(dirs)), settleAsync: async () => settleWith(await pinnedAsync(dirs, limit)) };
 }
 
 const PINNED_REFUSAL = "the checkout's repository has a folder that is a link";
@@ -753,10 +787,10 @@ async function gitViewAsync(checkout: string, kind: "read" | "write", binding: G
   const view = gitView(checkout, kind, binding, gitFile, limit, doing, "caller");
   let proof: Pinned;
   try {
-    const include = await includeInAsync(join(view.env["GIT_COMMON_DIR"]!, "config"));
+    const include = await includeInAsync(join(view.env["GIT_COMMON_DIR"]!, "config"), limit);
     if (include === INCLUDE_PARSE_TIMED_OUT) throw new Error(`the checkout's git config couldn't be checked: ${INCLUDE_PARSE_TIMED_OUT}; try again`);
     if (include !== null) throw new Error(`the checkout's git config includes another file (${include})`);
-    proof = await pinnedAsync(view.dirs);
+    proof = await pinnedAsync(view.dirs, limit);
   } catch (error) { view.dispose(); throw error; }
   if (proof.status === "swapped") { view.dispose(); throw new Error(PINNED_REFUSAL); }
   if (proof.status === "unavailable") { view.dispose(); throw new Error(`the checkout's repository couldn't be verified (${proof.detail})`); }
@@ -830,15 +864,17 @@ function pinned(dirs: BoundDirs): Pinned {
 
 /** Async pinned proof via Rust `git_guard::pinned_walk` on the engine blocking pool, retrying via standalone
  * `toolroll-engine git-check pinned` on any engine outage/timeout before reporting unavailability (Codex HIGH d). */
-async function pinnedAsync(dirs: BoundDirs): Promise<Pinned> {
+async function pinnedAsync(dirs: BoundDirs, limit?: Limit): Promise<Pinned> {
   let lastDetail = "engine unavailable";
+  const initialTimeout = limit === undefined ? 15_000 : Math.min(15_000, limit());
+  if (initialTimeout <= 0) return { status: "unavailable", detail: "pinned check timed out" };
   if (activeGitEngineClient !== null) {
     try {
       const res = await activeGitEngineClient.request("POST", "/v1/git/pinned", {
         common: dirs.common,
         gitdir: dirs.gitdir,
         linked: dirs.linked,
-      }, 15_000);
+      }, Math.max(1, initialTimeout));
       if (res.status === 200) {
         const parsed = parsePinnedResponse(res.body);
         if (parsed.status !== "unavailable") return parsed;
@@ -851,8 +887,11 @@ async function pinnedAsync(dirs: BoundDirs): Promise<Pinned> {
     }
   }
   const args = ["pinned", "--common", dirs.common, "--gitdir", dirs.gitdir, ...(dirs.linked ? ["--linked"] : [])];
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const ran = await execEngineGitCheck(args, 15_000);
+  const attempts = limit === undefined ? 2 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const left = limit === undefined ? 15_000 : Math.min(15_000, limit());
+    if (left <= 0) return { status: "unavailable", detail: "pinned check timed out" };
+    const ran = await execEngineGitCheck(args, Math.max(1, left));
     if (ran.ok) {
       try {
         const parsed = parsePinnedResponse(JSON.parse(ran.stdout));
@@ -1005,16 +1044,20 @@ function lfsExtensionIn(checkout: string, _gitFile = "git", limit?: Limit): bool
   return parsed.status === 0 ? parseLfsOutput(parsed.stdout) : true;
 }
 
-async function lfsExtensionInAsync(checkout: string): Promise<boolean> {
+async function lfsExtensionInAsync(checkout: string, limit?: Limit): Promise<boolean> {
   const path = join(checkout, ".lfsconfig");
   try { if (!lstatSync(path).isFile()) return true; } catch { return false; }
+  const timeout = limit === undefined ? 5_000 : Math.min(5_000, limit());
+  if (timeout <= 0) return true;
   if (activeGitEngineClient !== null) {
     try {
-      const res = await activeGitEngineClient.request<{ unsafe?: unknown }>("POST", "/v1/git/lfs-config", { checkout }, 5_000);
+      const res = await activeGitEngineClient.request<{ unsafe?: unknown }>("POST", "/v1/git/lfs-config", { checkout }, Math.max(1, timeout));
       if (res.status === 200 && typeof res.body?.unsafe === "boolean") return res.body.unsafe;
     } catch { /* fall through to standalone hardened CLI check on engine outage */ }
   }
-  const ran = await execEngineGitCheck(["lfs-config", "--checkout", checkout], 5_000);
+  const left = limit === undefined ? 5_000 : Math.min(5_000, limit());
+  if (left <= 0) return true;
+  const ran = await execEngineGitCheck(["lfs-config", "--checkout", checkout], Math.max(1, left));
   return ran.ok ? parseLfsOutput(ran.stdout) : true;
 }
 

@@ -6,8 +6,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { steerFolderName } from "./evidence.js";
+import { followThroughBrief } from "./follow-through-brief.js";
 import { followThroughData } from "./server/task-view-data.js";
-import { closeFinding, FINDING_ROUND_LIMIT, findingFromWords, findingsBriefLines, findingStandingWords, findingsOfTask, getFinding, recordReviewFindings, NOT_ON_TASK, resendFinding, sameFinding, saveFindingAnswer, sendCheckFinding, sendFinding, sendReviewFinding, settleFindingAnswers, attachFindings } from "./findings.js";
+import { closeFinding, FINDING_ROUND_LIMIT, findingFromWords, findingsBriefLines, findingStandingWords, findingsOfTask, getFinding, recordReviewFindings, NOT_ON_TASK, resendFinding, sameFinding, saveFindingAnswer, sendCheckFinding, sendFinding, sendReviewFinding, settleFindingAnswers, attachFindings, undeliveredFindings } from "./findings.js";
 import { claudeSteerHooks, closeSteerMailbox, findingNoteName, openSteerMailbox, pulseSteerMailbox, STEER_ANSWERS, STEER_FINDINGS, STEER_HANDLED } from "./steer-mailbox.js";
 import { BUILT_IN, openStore, type Store } from "./store.js";
 
@@ -251,5 +252,35 @@ describe("the mailbox", () => {
     symlinkSync(outside, join(answers(), `${id}.json`));
     pulseSteerMailbox(store, box, at(2), true);
     expect(getFinding(store, id)?.answer).toBeNull();
+  });
+});
+
+describe("bounded brief delivery", () => {
+  test("a full review's findings fit in the brief, HIGHs are prioritized, and overflow stays undelivered", () => {
+    const lowIds: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      lowIds.push(send(`low polish ${i}`, { file: `src/low-${i}.ts`, line: i + 1, severity: "LOW" }));
+    }
+    const personId = send("person note", { source: "person", by: "alex", file: "src/person.ts", line: 1, severity: null });
+    const highIds: number[] = [];
+    for (let i = 0; i < 40; i++) {
+      highIds.push(send(`high defect ${i}`, { file: `src/high-${i}.ts`, line: i + 1, severity: "HIGH" }));
+    }
+
+    const run = startRun();
+    const brief = followThroughBrief(store, worktree, { taskId: "t-1", taskRef, runId: run, newSession: false, steer: null, now: T0 });
+
+    // All 40 HIGH findings fit in the brief (not capped at 10) and are marked delivered to this run.
+    for (const id of highIds) {
+      expect(brief).toContain(`Finding #${id} HIGH`);
+      expect(getFinding(store, id)).toMatchObject({ deliveredRun: run, deliveredHow: "brief" });
+    }
+    // The 6 overflow findings (1 person + 5 LOW) were not written into the brief and must NOT be marked delivered.
+    for (const id of [personId, ...lowIds]) {
+      expect(brief).not.toContain(`Finding #${id} `);
+      expect(getFinding(store, id)).toMatchObject({ deliveredRun: null, deliveredHow: null });
+    }
+    expect(brief).toContain("6 more on the task page.");
+    expect(undeliveredFindings(store, taskRef, run).map(one => one.id)).toEqual([personId, ...lowIds]);
   });
 });

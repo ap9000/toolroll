@@ -18,7 +18,7 @@ import { cn } from "../ui/kit/utils.js";
 import { renderNow, renderZone } from "../render-env.js";
 import { BeforeAfterProof, PlanSheet, PostForm, ReauthProof } from "../ui/index.js";
 import { EvidenceRecordParts } from "./evidence-record.js";
-import { KButton, KLinkButton } from "../ui/kit/index.js";
+import { KActs, KButton, KDisclose, KField, KInput, KLinkButton, KTextarea } from "../ui/kit/index.js";
 import {
   CompletionReceiptCard,
   CoordinatorProposalCard,
@@ -500,24 +500,35 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
         </PostForm>}
       </div>;
     case "findings":
-      return <div className={className}>
-        {c.items.map(item => <div key={item.id} className="finding-row">
-          <p><strong>{item.state}</strong>: {item.line}</p>
+      return <div className={cn("so-findings", className)}>
+        {c.items.map(item => <div key={item.id} className="finding-row" data-finding-id={item.id} data-finding-state={item.state}>
+          <p className="finding-line"><strong>{item.state}</strong>: {item.line}</p>
           <p className="meta">{item.standing} · {item.from}</p>
-          {c.canAct && !item.answered && <PostForm action={`${c.taskHref}/follow-through`} className="inline">
-            <input type="hidden" name="act" value={item.action} />
-            <input type="hidden" name="finding" value={String(item.id)} />
-            <button type="submit">Accept finding</button>
-          </PostForm>}
+          {c.canAct && (item.canClose || item.canResend) && <div className="finding-actions">
+            {item.canClose && <PostForm action={`${c.taskHref}/follow-through`} className="finding-close-form">
+              <input type="hidden" name="act" value="close" />
+              <input type="hidden" name="finding" value={String(item.id)} />
+              <KField label="Close note">
+                {({ id, describedBy, invalid }) => <KInput id={id} aria-describedby={describedBy || undefined} aria-invalid={invalid || undefined} type="text" name="note" required />}
+              </KField>
+              <KButton type="submit" label="Close" variant="outline" />
+            </PostForm>}
+            {item.canResend && <PostForm action={`${c.taskHref}/follow-through`} className="finding-resend-form">
+              <input type="hidden" name="act" value="resend" />
+              <input type="hidden" name="finding" value={String(item.id)} />
+              <KButton type="submit" label="Resend" variant="outline" />
+            </PostForm>}
+          </div>}
         </div>)}
-        {c.canAct && <details className="finding-send">
-          <summary>Send a finding</summary>
-          <PostForm action={`${c.taskHref}/follow-through`}>
+        {c.canAct && <KDisclose summary="Send a finding">
+          <PostForm action={`${c.taskHref}/follow-through`} className="finding-send-form">
             <input type="hidden" name="act" value="send" />
-            <label>What&apos;s wrong<textarea name="note" rows={3} required /></label>
-            <button type="submit">Send finding</button>
+            <KField label="What's wrong">
+              {({ id, describedBy, invalid }) => <KTextarea id={id} aria-describedby={describedBy || undefined} aria-invalid={invalid || undefined} name="note" rows={3} required />}
+            </KField>
+            <KActs><KButton type="submit" label="Send finding" variant="outline" /></KActs>
           </PostForm>
-        </details>}
+        </KDisclose>}
       </div>;
     case "repairs":
       return <div className={className}>

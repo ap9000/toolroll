@@ -159,7 +159,7 @@ describe("the lead and gateway tool registries", () => {
   });
 
   it("cover every tool the model and tools/list are shown, each with an input and an output schema", () => {
-    expect(LEAD_TOOL_SCHEMAS.map(one => one.name)).toEqual(NAMES.lead);
+    expect(LEAD_TOOL_SCHEMAS.map(one => one.name)).toEqual([...NAMES.lead].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
     expect(Object.keys(LEAD_TOOL_OUTPUTS)).toEqual(NAMES.lead);
     const listed = gatewayToolsList();
     expect(listed.map(one => one.name)).toEqual(NAMES.gateway);

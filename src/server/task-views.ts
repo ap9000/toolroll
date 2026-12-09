@@ -523,6 +523,12 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         // The phase route (v47): one projection for the card, the ceremony,
         // and the focused chat, with the readiness this task's runners report.
         route: routeView,
+        chosenAgents: ref !== null && ((ref.builderProvider != null && ref.builderModel != null) || (ref.reviewerProvider != null && ref.reviewerModel != null))
+          ? {
+              builder: ref.builderProvider != null && ref.builderModel != null ? { provider: ref.builderProvider, model: ref.builderModel } : null,
+              reviewer: ref.reviewerProvider != null && ref.reviewerModel != null ? { provider: ref.reviewerProvider, model: ref.reviewerModel } : null,
+            }
+          : null,
         canEditRoute: who.role === "approver",
         // Results routing (slice 1): the family's saved record, or the one its rows give now; never a reason to fail the page.
         resultRecord: resultRecordWordsOf(runtime.store, taskId, runtime.evidenceRoot, now),

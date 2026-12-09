@@ -6,8 +6,11 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { Server } from "node:http";
 import type { BrowserTaskView } from "./browser-workspace.js";
+import { TaskView } from "./browser/views/task-view.js";
 import { findingsOfTask, sendFinding } from "./findings.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
@@ -136,4 +139,57 @@ test("the handover note reads on the task page", async () => {
     kind: "handover-note",
     text: expect.stringContaining("Next action: Answer 1 open finding."),
   });
+});
+
+test("finding actions expose close+note and resend contracts by state (including answered findings) and never post prose as act", async () => {
+  const fOpen = sendFinding(store, { taskId: "t-1", source: "person", by: "alex", summary: "open issue" }, T0);
+  const fAccepted = sendFinding(store, { taskId: "t-1", source: "person", by: "alex", summary: "accepted issue" }, T0);
+  const fRejected = sendFinding(store, { taskId: "t-1", source: "person", by: "alex", summary: "rejected issue" }, T0);
+  const fHeld = sendFinding(store, { taskId: "t-1", source: "person", by: "alex", summary: "held issue" }, T0);
+  const fClosed = sendFinding(store, { taskId: "t-1", source: "person", by: "alex", summary: "closed issue" }, T0);
+  if (!fOpen.ok || !fAccepted.ok || !fRejected.ok || !fHeld.ok || !fClosed.ok) throw new Error("send failed");
+  store.handle.prepare("UPDATE finding SET state = 'accepted' WHERE id = ?").run(fAccepted.id);
+  store.handle.prepare("UPDATE finding SET state = 'rejected' WHERE id = ?").run(fRejected.id);
+  store.handle.prepare("UPDATE finding SET state = 'with-person' WHERE id = ?").run(fHeld.id);
+  store.handle.prepare("UPDATE finding SET state = 'closed', closed_by = 'alex', closed_note = 'done', closed_at = ? WHERE id = ?").run(T0.toISOString(), fClosed.id);
+
+  const view = (await page("/t/t-1")).view as BrowserTaskView;
+  const html = renderToStaticMarkup(createElement(TaskView, { view, details: false }));
+  const formsFor = (id: number) => [...html.matchAll(/<form\b[\s\S]*?<\/form>/g)]
+    .map(m => m[0])
+    .filter(form => form.includes(`name="finding" value="${id}"`));
+  const actsOf = (id: number) => formsFor(id).map(form => /name="act" value="([^"]*)"/.exec(form)?.[1] ?? "");
+
+  // Every form's act must be a valid route verb, never prose.
+  for (const id of [fOpen.id, fAccepted.id, fRejected.id, fHeld.id, fClosed.id]) {
+    for (const act of actsOf(id)) expect(["close", "resend"]).toContain(act);
+  }
+  expect(actsOf(fOpen.id)).toEqual(["close"]);
+  expect(actsOf(fAccepted.id)).toEqual(["close", "resend"]);
+  expect(actsOf(fRejected.id)).toEqual(["close", "resend"]);
+  expect(actsOf(fHeld.id)).toEqual(["close"]);
+  expect(actsOf(fClosed.id)).toEqual([]);
+  // Close forms require a note field.
+  for (const id of [fOpen.id, fAccepted.id, fRejected.id, fHeld.id]) {
+    const closeForm = formsFor(id).find(form => form.includes('name="act" value="close"'))!;
+    const noteInput = [...closeForm.matchAll(/<input\b[^>]*>/g)].map(m => m[0]).find(tag => tag.includes('name="note"')) ?? "";
+    expect(noteInput).toContain("required");
+  }
+
+  // Submitting resend and close against the real server works; empty close note is refused.
+  expect((await post("/t/t-1/follow-through", { act: "resend", finding: String(fAccepted.id) })).status).toBe(303);
+  expect(findingsOfTask(store, "t-1").find(one => one.id === fAccepted.id)).toMatchObject({ state: "open", rounds: 2 });
+  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(fRejected.id), note: "   " })).status).toBe(409);
+  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(fRejected.id), note: "verified against code" })).status).toBe(303);
+  expect(findingsOfTask(store, "t-1").find(one => one.id === fRejected.id)?.state).toBe("closed");
+
+  // When only an answered finding remains non-closed, the findings section stays open for decision.
+  for (const id of [fOpen.id, fAccepted.id, fHeld.id]) {
+    store.handle.prepare("UPDATE finding SET state = 'closed', closed_by = 'alex', closed_note = 'done', closed_at = ? WHERE id = ?").run(T0.toISOString(), id);
+  }
+  const fOnlyAnswered = sendFinding(store, { taskId: "t-1", source: "person", by: "alex", summary: "only answered" }, T0);
+  if (!fOnlyAnswered.ok) throw new Error("send failed");
+  store.handle.prepare("UPDATE finding SET state = 'accepted' WHERE id = ?").run(fOnlyAnswered.id);
+  const answeredView = (await page("/t/t-1")).view as BrowserTaskView;
+  expect(answeredView.sections.find(one => one.id === "findings")?.open).toBe(true);
 });

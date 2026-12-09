@@ -8,6 +8,7 @@
  * projects by name with their active decisions, then the rest. Over 8 KB, the
  * least important goes first: the rest, then people, then decisions. */
 import { dirname, join } from 'node:path';
+import { deterministicJson } from './canonical-json.js';
 import { html, type Html } from './html.js';
 import type { BrowserCatchUpBrief } from './browser-workspace.js';
 import { PLATFORM_LIMITS, TEXT_LIMITS } from './text-limits.js';
@@ -102,13 +103,89 @@ export type LeadContextOptions = {
 
 export { firstNameOf };
 
-/** Today in the person's own time zone: "Friday 2026-10-02 14:05". An unknown zone reads as UTC. */
-function localNow(now: Date, timeZone: string): { timeZone: string; today: string } {
-  let zone = timeZone;
-  try { new Intl.DateTimeFormat('en-GB', { timeZone: zone }); } catch { zone = 'UTC'; }
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'long', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map(part => [part.type, part.value]));
-  return { timeZone: zone, today: `${parts['weekday']} ${parts['year']}-${parts['month']}-${parts['day']} ${parts['hour']}:${parts['minute']}` };
+/** Resolve a valid IANA time zone name, falling back to UTC on unknown values. */
+function safeTimeZone(timeZone: string | undefined): string {
+  const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try {
+    new Intl.DateTimeFormat('en-GB', { timeZone: zone });
+    return zone;
+  } catch {
+    return 'UTC';
+  }
+}
+
+/** Today's date in the person's own time zone: "Friday 2026-10-02". Minute clock rides in the volatile tail instead so
+ * DATA stays byte-identical across turns on the same day. An unknown zone reads as UTC. */
+function localDate(now: Date, timeZone: string): { timeZone: string; today: string } {
+  const zone = safeTimeZone(timeZone);
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'long', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(now).map(part => [part.type, part.value]));
+  return { timeZone: zone, today: `${parts['weekday']} ${parts['year']}-${parts['month']}-${parts['day']}` };
+}
+
+/** Current local wall-clock time for the volatile tail after the last cache breakpoint: "14:05 Europe/London". */
+export function localTimeOf(now: Date, timeZone?: string): string {
+  const zone = safeTimeZone(timeZone);
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(now).map(part => [part.type, part.value]));
+  return `${parts['hour']}:${parts['minute']} ${zone}`;
+}
+
+const lex = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const byNum = (a: number, b: number): number => a - b;
+
+/** Produce a deterministic id-sorted copy of the catch-up bundle so serialized DATA bytes are stable for caching. */
+function canonicalizeLeadBundle(data: LeadContextBundle): LeadContextBundle {
+  const sortTask = (t: LeadContextBundle['needsYou'][number]): LeadContextBundle['needsYou'][number] => ({
+    ...t,
+    decisions: [...t.decisions].sort((a, b) => byNum(a.id, b.id)),
+  });
+  return {
+    ...data,
+    aboutYou: [...data.aboutYou].sort(lex),
+    people: {
+      people: [...data.people.people].sort(lex),
+      subagents: [...data.people.subagents].sort(lex),
+      teams: [...data.people.teams].sort(lex),
+    },
+    needsYou: data.needsYou.map(sortTask).sort((a, b) => lex(a.id, b.id)),
+    ...(data.commitments === undefined ? {} : { commitments: [...data.commitments].sort((a, b) => byNum(a.id, b.id)) }),
+    ...(data.corrections === undefined ? {} : { corrections: [...data.corrections].sort((a, b) => byNum(a.proposal, b.proposal)) }),
+    ...(data.openProposals === undefined ? {} : { openProposals: [...data.openProposals].sort((a, b) => byNum(a.proposal, b.proposal)) }),
+    projects: data.projects.map(one => ({
+      ...one,
+      decisions: [...one.decisions].sort((a, b) => byNum(a.id, b.id)),
+    })).sort((a, b) => lex(a.repo, b.repo)),
+    rest: {
+      tasks: data.rest.tasks.map(sortTask).sort((a, b) => lex(a.id, b.id)),
+      knowledge: data.rest.knowledge.map(one => ({
+        ...one,
+        sources: [...one.sources].sort((a, b) => lex(a.id, b.id)),
+      })).sort((a, b) => lex(a.repo, b.repo)),
+    },
+    ...(data.capabilities === undefined ? {} : {
+      capabilities: {
+        workers: [...data.capabilities.workers].sort(lex),
+        projects: data.capabilities.projects.map(one => ({
+          ...one,
+          agents: [...one.agents].sort(lex),
+          ...(one.tools === undefined ? {} : { tools: [...one.tools].sort(lex) }),
+          ...(one.skills === undefined ? {} : { skills: [...one.skills].sort(lex) }),
+        })).sort((a, b) => lex(a.repo, b.repo)),
+        integrations: {
+          connected: [...data.capabilities.integrations.connected].sort(lex),
+          broken: [...data.capabilities.integrations.broken].sort(lex),
+        },
+      },
+    }),
+    ...(data.memoryHits === undefined ? {} : {
+      memoryHits: [...data.memoryHits].sort((a, b) => lex(a.kind, b.kind) || lex(a.ref, b.ref) || lex(a.repo ?? '', b.repo ?? '')),
+    }),
+    omissions: {
+      ...data.omissions,
+      notes: [...data.omissions.notes].sort(lex),
+    },
+  };
 }
 
 /** The channel a chat surface's label names; an unknown label names none rather than a guess. */
@@ -179,7 +256,7 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
   const bundle: LeadContextBundle = {
     snapshotVersion: 3, source: 'local-database',
     me: { name: options.leadName ?? identity.name, persona: identity.persona },
-    you: { firstName, ...localNow(now, options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone) },
+    you: { firstName, ...localDate(now, options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone) },
     aboutYou,
     people: { people: [] as string[], subagents: [] as string[], teams: [] as string[] },
     channel: options.channel === undefined ? null : { id: options.channel, fit: CHANNEL_WORDS[options.channel], replyLimit: LEAD_REPLY_LIMITS[options.channel] },
@@ -220,9 +297,13 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
     if (data.omissions.notes.pop() !== undefined) return true;
     return data.projects.pop() !== undefined;
   };
-  let document = JSON.stringify(data);
-  while (Buffer.byteLength(document) > TEXT_LIMITS.leadContextBytes && drop()) document = JSON.stringify(data);
-  return { data, document };
+  let canonicalData = canonicalizeLeadBundle(data);
+  let document = deterministicJson(canonicalData);
+  while (Buffer.byteLength(document) > TEXT_LIMITS.leadContextBytes && drop()) {
+    canonicalData = canonicalizeLeadBundle(data);
+    document = deterministicJson(canonicalData);
+  }
+  return { data: canonicalData, document };
 }
 
 export function leadContext(store: Store, repos: readonly string[], now: Date, options: LeadContextOptions = {}): string {

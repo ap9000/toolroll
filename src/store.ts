@@ -22,6 +22,8 @@ import { adoptFastOwner, fastOwnerShapeProblem, V199_STEPS } from "./fast-owner-
 import { adoptRunHostSchema, runHostShapeProblem, V203_STEPS } from "./run-host-schema.js";
 import { adoptEngineBaseSchema, engineBaseShapeProblem, V205_STEPS } from "./engine-schema.js";
 import { adoptEngineTriggersSchema, engineTriggersShapeProblem, V206_STEPS } from "./engine-triggers-schema.js";
+import { adoptTaskAgentsSchema, taskAgentsShapeProblem, V209_STEPS } from "./task-agents-schema.js";
+import { adoptLeadStep, leadStepShapeProblem, V210_STEPS } from "./lead-step-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -114,8 +116,8 @@ import { currentLocalOwner, LOCAL_MODE_CONFINES, LOCAL_OWNER_LAPSED, localModeOn
 import { nightlyDebtHold } from "./nightly-github.js";
 import { releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
 import { APPROVAL_BASES, approvalOf, machineActing, personProof, proofDetailOf, quarantinedAuthor, sealOriginOf, type ScopeAuthor, digestOf, canonicalProfileJson, chainFromJson, liveChainFromJson, CHAIN_DIGEST_VERSION, LIVE_CHAIN_VERSION, type ChainEntry, profileDigestOf, profileFromJson, scopeAuthorityOf, routeParityProblem, parseAcceptanceCriteria, exactAcceptance, exactStringList, exactSafeIntegerOrNull, type ExecutionProfile, type UnattendedPermissionMode, type AcceptanceCriterion } from "./scope.js";
-import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor } from "./agentconfig.js";
-import { bindRunToWalk, chainForFiling, chainJsonOf, chainSealProblem, fallbackStampProblem } from "./fallback.js";
+import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor, taskAgentChoicesOf } from "./agentconfig.js";
+import { bindRunToWalk, chainForFiling, chainJsonOf, chainSealProblem, fallbackStampProblem, taskBuilderFallbackProblem } from "./fallback.js";
 import {
   canonicalOverridesJson, canonicalRouteJson, isRiskLevel, isTaskSize, headroomFrom, makesNoPlan, legEffort, legOf, overridesFromJson, phaseOfRole, recommendRoute, routeDigestOf, routeFromJson, routeProblems, routeStampProblem, ROUTE_ERA, type ExactSpec, type ProviderRoom, type CandidateTier, PROVIDER_ID_LIST, type TaskSize, type TaskSizing, type PhaseRoute, type PublicationAuthority, type RouteStamp, type ReadinessLookup, type ReadinessObservation, type ReadinessState, type RouteEvidenceKind, type RouteOverride,
 } from "./phase-routing.js";
@@ -295,15 +297,15 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 206;
+export const SCHEMA_VERSION = 210;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206]);
-/** v201, v202 and v204 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210]);
+/** v201, v202, v204, v207 and v208 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -420,6 +422,12 @@ export type TaskRef = {
    * > plan flags > plan config > installation > default. */
   planProvider: string | null;
   planModel: string | null;
+  /** Per-task CLI agent choices (v209, `--builder` / `--reviewer`): preferred
+   * over phase_config for this task's build/repair and review phases. */
+  builderProvider?: string | null;
+  builderModel?: string | null;
+  reviewerProvider?: string | null;
+  reviewerModel?: string | null;
   /** The task whose reviewed run this one revises (M6.8); null ordinarily. */
   revisionOf: string | null;
   /** The immutable brief artifact carrying the exact comment batch. */
@@ -1638,7 +1646,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1688,6 +1696,8 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("run-crash-recoveries", adoptRunHostSchema, runHostShapeProblem);
   runStep("engine-base", adoptEngineBaseSchema, engineBaseShapeProblem);
   runStep("engine-triggers", adoptEngineTriggersSchema, engineTriggersShapeProblem);
+  runStep("task-agents", adoptTaskAgentsSchema, taskAgentsShapeProblem);
+  runStep("lead-step", adoptLeadStep, leadStepShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -2100,7 +2110,18 @@ export class Store {
    * `TaskRef` cannot be claimed, held, or scheduled — it would be work the
    * control plane can see and never act on.
    */
-  createTask(spec: { id: string; title: string; deliverable?: "branch" | "report"; filedBy?: Filer }, now: Date, mutation: Mutation = {}): Task {
+  createTask(
+    spec: {
+      id: string;
+      title: string;
+      deliverable?: "branch" | "report";
+      filedBy?: Filer;
+      builderAgent?: { provider: string; model: string } | null;
+      reviewerAgent?: { provider: string; model: string } | null;
+    },
+    now: Date,
+    mutation: Mutation = {},
+  ): Task {
     return this.once(mutation, "createTask", () =>
       // Both rows or neither, and the comment above is why: this used to be
       // two unwrapped statements, and the first real database caught it. A
@@ -2130,6 +2151,13 @@ export class Store {
       // The deliverable (v34) lands in the SAME transaction as the filing,
       // and there is no API to change it afterwards.
       if (spec.deliverable === "report") this.runSql("UPDATE task_ref SET deliverable = 'report' WHERE id = ?", ref.id);
+      // Per-task CLI agent choices (v209) land once in the filing transaction; nothing overwrites or clears them later.
+      if (spec.builderAgent != null) {
+        this.runSql("UPDATE task_ref SET builder_provider = ?, builder_model = ? WHERE id = ? AND builder_provider IS NULL", spec.builderAgent.provider, spec.builderAgent.model, ref.id);
+      }
+      if (spec.reviewerAgent != null) {
+        this.runSql("UPDATE task_ref SET reviewer_provider = ?, reviewer_model = ? WHERE id = ? AND reviewer_provider IS NULL", spec.reviewerAgent.provider, spec.reviewerAgent.model, ref.id);
+      }
       this.bumpWake();
       return { id: spec.id, title: spec.title, state: "queued" as TaskState, createdAt: stamp, updatedAt: stamp, priority: 0 };
       }),
@@ -3136,6 +3164,7 @@ export class Store {
       const repairPin: ExactSpec | null =
         options.profile === undefined ? null : { provider: options.profile.provider, model: options.profile.repairModel === "inherit" ? options.profile.model : options.profile.repairModel };
       const planPin = exactPinOf(ref?.planProvider ?? null, ref?.planModel ?? null, "plan");
+      const taskChoices = taskAgentChoicesOf(ref);
       const candidatesResolved: ReturnType<typeof resolveRouteCandidates> =
         options.route !== undefined
           ? { ok: false, phase: "build", problem: "a frozen route never consults today's configuration" }
@@ -3153,6 +3182,8 @@ export class Store {
           // A trial's place is one task's (results routing slice 3): a frozen route never carries one to another.
           else if (legOf(route, "build").selection?.kind === "trial") unresolvedReason = "a frozen agent route can't try a cheaper model — a trial place belongs to the task it was reserved for";
         }
+      } else if (!taskChoices.ok) {
+        unresolvedReason = taskChoices.problem;
       } else if (!candidatesResolved.ok) {
         unresolvedReason = candidatesResolved.problem;
       } else if (overrides === null) {
@@ -3178,6 +3209,7 @@ export class Store {
           candidates: candidatesResolved.candidates,
           overrides,
           pins: { plan: planPin.pin, build: buildPin.pin, repair: repairPin },
+          taskChoices: taskChoices.choices,
           // v2: the task's size and each provider's plan headroom, sealed
           // with the route like every other input.
           size: ref?.sizing ?? null,
@@ -3272,6 +3304,14 @@ export class Store {
       // THE FALLBACK CHAIN (fallback.ts): the project's agents, snapshotted here so the yes covers them. Only the road
       // that resolved its own agents: an explicit profile (a frozen flow, a pinned filing) and a deploy keep exactly those.
       let chain: ChainEntry[] | null = null;
+      if (profile !== null && options.profile === undefined && ref !== null && ref.builderProvider != null && ref.builderModel != null
+        && profile.provider === ref.builderProvider && profile.model === ref.builderModel) {
+        const fbProblem = taskBuilderFallbackProblem(this, ref, { provider: profile.provider, model: profile.model });
+        if (fbProblem !== null) {
+          profile = null;
+          unresolvedReason = fbProblem;
+        }
+      }
       if (profile !== null && options.profile === undefined && releaseTerms === null && releaseCheck === null && !scope.candidate && (ref?.deliverable ?? "branch") !== "report") {
         const baseAuth = readAuthModeStrict(profile.provider);
         const filing = baseAuth.ok ? chainForFiling(this, ref?.repo ?? null, profile, baseAuth.mode, lowered) : { ok: true as const, chain: null };
@@ -6378,6 +6418,7 @@ export class Store {
               id: this.#nextRevisionId(ancestry.chain.at(-1) ?? args.source.task), title: args.child.title, ...(sourceRef.repo === null ? {} : { repo: sourceRef.repo }), goal,
               outOfScope: terms.outOfScope, touches: terms.touches, acceptance: terms.acceptance, budgetMicrousd: terms.budgetMicrousd, permissionMode: terms.permissionMode,
               qualityMode: terms.qualityMode, routeOverridesJson: childOverridesJson, agentPin: childAgentPin, planPin: terms.planPin,
+              builderAgent: terms.builderAgent, reviewerAgent: terms.reviewerAgent,
               ...(terms.escalated ? { posture: "escalated" as const } : {}), filedVia: "revision", filedBy: filerFor(args.requestedBy),
             },
             now,
@@ -7045,6 +7086,8 @@ export class Store {
       routeOverridesJson?: string | null;
       agentPin?: { provider: string; model: string | null } | null;
       planPin?: { provider: string; model: string | null } | null;
+      builderAgent?: { provider: string; model: string } | null;
+      reviewerAgent?: { provider: string; model: string } | null;
       posture?: "escalated";
       /** Revision tasks inherit these from the source scope (Codex M5-M8
        * audit, IV-2): a revision that silently drops the original's
@@ -7110,7 +7153,14 @@ export class Store {
         }
       } else if (this.exists("SELECT 1 AS hit FROM task WHERE id = ?", id)) return { ok: false as const, reason: "duplicate" as const };
 
-      this.createTask({ id, title: spec.title.trim(), ...(spec.deliverable === undefined ? {} : { deliverable: spec.deliverable }), ...(spec.filedBy === undefined ? {} : { filedBy: spec.filedBy }) }, now);
+      this.createTask({
+        id,
+        title: spec.title.trim(),
+        ...(spec.deliverable === undefined ? {} : { deliverable: spec.deliverable }),
+        ...(spec.filedBy === undefined ? {} : { filedBy: spec.filedBy }),
+        ...(spec.builderAgent === undefined ? {} : { builderAgent: spec.builderAgent }),
+        ...(spec.reviewerAgent === undefined ? {} : { reviewerAgent: spec.reviewerAgent }),
+      }, now);
       const ref = this.refFor(BUILT_IN, id, "ours");
       if (spec.filedVia !== undefined) this.runSql("UPDATE task_ref SET filed_via = ? WHERE id = ? AND filed_via IS NULL", spec.filedVia, ref.id);
       // Placement happens BEFORE the scope exists, so the immutability guard
@@ -12284,9 +12334,11 @@ export class Store {
   openLeadTurn(
     args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number; dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
       /** The personal queue claim this turn runs (lead-queue.ts): the only admission the backlog lets through. */
-      queueClaim?: { message: number; runner: string; generation: number } },
+      queueClaim?: { message: number; runner: string; generation: number };
+      /** A running quick reply in the same session/thread atomically handing off this operator message to main as a new reply. */
+      escalatedFrom?: { turn: number; generation: number; settledMicrousd: number; tokensIn: number; tokensOut: number } },
     now: Date,
-  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" } {
+  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" | "superseded" } {
     return this.transact(() => {
       // The binding (slice-1 review, finding 2): the session and the thread
       // are THIS approver's, under THIS credential, under one ceiling, and
@@ -12307,15 +12359,30 @@ export class Store {
       }
       const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
       if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
+      let handoffTurnId: number | null = null;
+      let handoffReservedInWindow = 0;
+      let handoffInWindow = false;
+      if (args.escalatedFrom !== undefined) {
+        const quickRow = this.getOne(
+          "SELECT id, reserved_microusd AS reserved, credential_key AS cred, created_at AS created FROM mate_turn WHERE id = ? AND generation = ? AND approver = ? AND session = ? AND thread = ? AND state = 'running' AND route = 'fast'",
+          args.escalatedFrom.turn, args.escalatedFrom.generation, args.approver, args.session, args.thread,
+        );
+        if (quickRow === undefined) return { ok: false as const, reason: "superseded" as const };
+        handoffTurnId = Number(quickRow["id"]);
+        const since7 = new Date(now.getTime() - 7 * 24 * 3_600_000).toISOString();
+        handoffInWindow = String(quickRow["cred"]) === args.credentialKey && String(quickRow["created"]) >= since7;
+        handoffReservedInWindow = handoffInWindow ? Number(quickRow["reserved"]) : 0;
+      }
+      const validHandoff = handoffTurnId !== null;
       const live = teamBinding
-        ? this.getOne("SELECT 1 FROM mate_turn WHERE thread=? AND state IN ('queued','running') LIMIT 1", args.thread)
-        : this.getOne("SELECT 1 FROM mate_turn WHERE approver=? AND state IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread) LIMIT 1", args.approver);
+        ? this.getOne("SELECT 1 FROM mate_turn WHERE thread=? AND state IN ('queued','running') AND (? IS NULL OR id != ?) LIMIT 1", args.thread, handoffTurnId, handoffTurnId)
+        : this.getOne("SELECT 1 FROM mate_turn WHERE approver=? AND state IN ('queued','running') AND (? IS NULL OR id != ?) AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread) LIMIT 1", args.approver, handoffTurnId, handoffTurnId);
       const liveChat = this.getOne("SELECT 1 FROM chat_turn WHERE approver=? AND state IN ('queued','running') AND mate_turn IS NULL LIMIT 1", args.approver);
       if (live !== undefined || liveChat !== undefined) return { ok: false as const, reason: "concurrent" as const };
       // v128: while something of this person's waits in the personal queue (or is claimed but not yet bound), the only
       // personal turn admitted is the one carrying the exact claim of the backlog's oldest message — a follow pass, a
       // channel turn or another send waits behind it. Team turns are counted per thread and are not held.
-      if (!teamBinding) {
+      if (!teamBinding && !validHandoff) {
         const oldest = this.getOne("SELECT message, runner, generation, status FROM lead_queue WHERE approver = ? AND (status = 'queued' OR (status = 'running' AND turn_id IS NULL)) ORDER BY message LIMIT 1", args.approver);
         if (oldest !== undefined) {
           const claim = args.queueClaim;
@@ -12323,10 +12390,27 @@ export class Store {
           if (!own) return { ok: false as const, reason: "backlog" as const };
         }
       }
-      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
+      if (!validHandoff && chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
-      if (session.spentMicrousd + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
-      if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      const handoffSettled = args.escalatedFrom?.settledMicrousd ?? 0;
+      if (session.spentMicrousd + handoffSettled + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
+      const effectiveWeekly = this.chatWeeklySpendMicrousd(args.credentialKey, now) - handoffReservedInWindow + (handoffInWindow ? handoffSettled : 0);
+      if (effectiveWeekly + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      // Atomic handoff: finalize the quick reply as answered ONLY inside the same transaction that admits main.
+      if (args.escalatedFrom !== undefined) {
+        const finalizedQuick = this.finalizeLeadTurn(
+          args.escalatedFrom.turn,
+          args.escalatedFrom.generation,
+          {
+            state: "answered",
+            settledMicrousd: args.escalatedFrom.settledMicrousd,
+            tokensIn: args.escalatedFrom.tokensIn,
+            tokensOut: args.escalatedFrom.tokensOut,
+          },
+          now,
+        );
+        if (!finalizedQuick) return { ok: false as const, reason: "superseded" as const };
+      }
       const inserted = this.runSql(`INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.session, args.thread, args.credentialKey, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
     });
@@ -14833,6 +14917,8 @@ function readTaskRef(row: Record<string, unknown>): TaskRef {
            agentModel: optStr(row["agent_model"]), permissionMode: strOr(row["permission_mode"], ["auto", "bypassPermissions"] as const),
            qualityMode: strOr(row["quality_mode"], ["default", "strict"] as const), routeOverrides: overridesFromJson(optStr(row["route_overrides_json"])),
            sizing: sizingOfRow(row), routeTier: optStr(row["route_tier"]), planProvider: optStr(row["plan_provider"]), planModel: optStr(row["plan_model"]),
+           builderProvider: optStr(row["builder_provider"]), builderModel: optStr(row["builder_model"]),
+           reviewerProvider: optStr(row["reviewer_provider"]), reviewerModel: optStr(row["reviewer_model"]),
            revisionOf: optStr(row["revision_of"]), revisionBriefArtifact: optNum(row["revision_brief_artifact"]), origin: String(row["origin"]) === "ours" ? "ours" : "theirs",
          };
 }
@@ -15143,6 +15229,8 @@ export type RevisionTerms = {
   routeOverridesJson: string | null;
   agentPin: { provider: string; model: string | null } | null;
   planPin: { provider: string; model: string | null } | null;
+  builderAgent: { provider: string; model: string } | null;
+  reviewerAgent: { provider: string; model: string } | null;
   escalated: boolean;
   /** Whether the source had a scope to inherit from at all. */
   fromScope: boolean;
@@ -15162,7 +15250,7 @@ export function permissionModeOfProfile(profile: ExecutionProfile | null): Unatt
 }
 
 export function revisionTermsOf(
-  sourceRef: Pick<TaskRef, "qualityMode" | "permissionMode" | "routeOverrides" | "agentProvider" | "agentModel" | "planProvider" | "planModel">,
+  sourceRef: Pick<TaskRef, "qualityMode" | "permissionMode" | "routeOverrides" | "agentProvider" | "agentModel" | "planProvider" | "planModel" | "builderProvider" | "builderModel" | "reviewerProvider" | "reviewerModel">,
   sourceScope: Scope | null,
   coverage: { defaultBudgetMicrousd: number | null; escalated: boolean } | null,
   permissionDefault: UnattendedPermissionMode,
@@ -15181,6 +15269,8 @@ export function revisionTermsOf(
            routeOverridesJson: sourceRef.routeOverrides === null || sourceRef.routeOverrides === undefined || sourceRef.routeOverrides.length === 0 ? null : canonicalOverridesJson(sourceRef.routeOverrides),
            agentPin: sourceRef.agentProvider === null ? null : { provider: sourceRef.agentProvider, model: sourceRef.agentModel },
            planPin: sourceRef.planProvider === null ? null : { provider: sourceRef.planProvider, model: sourceRef.planModel },
+           builderAgent: sourceRef.builderProvider != null && sourceRef.builderModel != null ? { provider: sourceRef.builderProvider, model: sourceRef.builderModel } : null,
+           reviewerAgent: sourceRef.reviewerProvider != null && sourceRef.reviewerModel != null ? { provider: sourceRef.reviewerProvider, model: sourceRef.reviewerModel } : null,
            escalated: coverage?.escalated === true && (sourceScope === null || permissionMode === "bypassPermissions"), fromScope: sourceScope !== null,
          };
 }

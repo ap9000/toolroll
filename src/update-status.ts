@@ -144,7 +144,7 @@ function updateLines(s: Omit<UpdateStatus, "primary" | "secondary" | "next">, de
       secondary: `${reason}. ${plural(M, "agent", "agents")} continued on ${s.from}.${s.keptAside === null ? "" : ` Data from the attempt was saved to ${s.keptAside}.`}`,
       next: "toolroll update --yes",
     };
-    case "needs-attention": return { primary: `${noun} to ${to} needs attention`, secondary: `${reason}. Run toolroll update --resume${s.keptAside === null ? "" : ` (backup kept at ${s.keptAside})`}.`, next: "toolroll update --resume" };
+    case "needs-attention": return { primary: `${noun} to ${to} needs attention`, secondary: `${reason}. Run toolroll update --resume, or toolroll update --cancel to clear it${s.keptAside === null ? "" : ` (backup kept at ${s.keptAside})`}.`, next: "toolroll update --resume, or toolroll update --cancel" };
     case "cancelled": return { primary: `${noun} to ${to} cancelled`, secondary: `Still on ${s.from}. Nothing changed.`, next: "toolroll update --yes" };
   }
 }

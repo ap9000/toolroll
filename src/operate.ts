@@ -25,6 +25,7 @@ import { adapterPolicy } from "./server/route-policy.js";
 import { UNSENT_REPLY_MS } from "./telegram.js";
 import { checkPublicCommand } from "./public-check.js";
 import { leadNameOf } from "./lead-identity.js";
+import { formatLeadCacheLines, leadCacheReport } from "./lead-cache.js";
 import { modelName, quickLeadModel } from "./lead-route.js";
 import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
@@ -39,7 +40,8 @@ import { utcMinute } from "./when.js";
 import { parseProtectedPaths, rulesSummary } from "./approval-policy.js";
 import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, type LedgerExport } from "./evidence-pack.js";
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
-import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport, storageSizes } from "./storage.js";
+import { CLEANUP_CHOICES, StorageSizes, bytesWords, cleanupWords, diskBytes, diskBytesAsync, diskBytesCached, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReportCached, storageSizes, storageSizesFile } from "./storage.js";
+import { acquireDeploymentLock } from "./deploy-lock.js";
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
 import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
@@ -54,7 +56,7 @@ import { joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { awaitWriter, loopSlicer, markWriterBusy, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
-import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
+import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
 import { LIFECYCLE_RETENTION_DAYS, NOTIFICATION_RETENTION_WORDS, notificationLifecyclePreview } from "./notification-retention.js";
@@ -173,8 +175,8 @@ import { LIVE_FILE_BOUND, LIVE_RETAIN_MS, sweepLiveLogs } from "./live.js";
 import { addRepos, removeRepos, updateRepos, loadRepos, loadProjectRegistry, updateProjectRegistry, registryRemovals } from "./repos.js";
 import { deleteProject, holdingsWords, projectHoldings, projectRunning, PROJECT_RECOVERY_DELETE_MESSAGE } from "./project-delete.js";
 import { pushPass } from "./push.js";
-import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeSync, writeFileSync } from "node:fs";
-import { BRANCH_PREFIX, envValue, existingOrFirst, taskBranches } from "./names.js";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, writeFileSync } from "node:fs";
+import { BRANCH_PREFIX, envValue, existingOrFirst, taskBranches, withoutLeadTokenEnv } from "./names.js";
 import { claimActor, currentActor, withActor, type Actor } from "./actor.js";
 import { parseLeadToken } from "./api-tokens.js";
 import { MAX_NETWORK_HOSTS, normalizeHost, type ProjectNetwork } from "./egress.js";
@@ -191,7 +193,7 @@ import { ledgerSpent, NO_SAFE_OPENER, openSignInLink, platformOpener } from "./s
 import { admissionRecorded, admitProject, commandLineActor } from "./project-admission.js";
 import { leadClaim, leadSay, noteLeadWork } from "./lead-voice.js";
 import { createConnection as createNetConnection, createServer as createNetServer } from "node:net";
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { superviseController } from "./controller-supervisor.js";
 import { buildIdentity, memoryChannel, RoleGenerations, roleMessage, type ParentToRole, type RolePort, type RoleToParent, type UpConsoleConfig, type UpRoleName, type UpRoleStart, type UpStartAuthority, type UpWorkerConfig, type WorkerLoopHealth } from "./up-processes.js";
@@ -371,7 +373,7 @@ import { fileTaskProposal, validateTaskText, type TaskProposalInput } from "./pr
 import { TEMPLATES, templateByName } from "./templates.js";
 import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODELS } from "./converse.js";
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
-import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
+import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
 import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
 import { routeWorkerModel } from "./model-routing.js";
@@ -563,6 +565,8 @@ export const TASK_ADD_HELP = `toolroll task add "<title>" [options]
   --plan              request a plan before coding
   --just-code         skip planning
   --repo <folder>     the task's repository
+  --builder <p:m>     choose one of this project's configured or fallback builders
+  --reviewer <p:m>    choose one of this project's configured reviewers
   --id <id>           choose the task id
   --replaces <id>     replace an earlier task
   --checks quick|full|off
@@ -580,8 +584,8 @@ export const TASK_HELP = `toolroll task: create, inspect, hand off, and ship tas
 
   toolroll task new "<change>" --repo .     at a terminal: shows the exact terms, then Build now? approves it
                                             (--from <issue or pull request link> files one of this project's)
-  toolroll task add "<change>" --repo .     queue a task (--plan to review the plan first; --checks quick|full|off;
-                                            every option: task add --help)
+  toolroll task add "<change>" --repo .     queue a task (--plan to review the plan first; --builder/--reviewer <p:m>;
+                                            --checks quick|full|off; every option: task add --help)
   toolroll task list [--view <v>] [--repo <p>] [--limit <n>] [--cursor <c>]
                                             list tasks (all, needs-you, running, queued, completed, archived)
   toolroll task show <id>                   current state, diff summary, checks, and next action
@@ -1138,6 +1142,8 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "release",
   // task accept --despite "<reason>": acceptance with a reason, never a completion.
   "despite",
+  // task add --builder <provider:model> --reviewer <provider:model>: per-task agent choices.
+  "builder", "reviewer",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "plan", "just-code",
@@ -10679,7 +10685,7 @@ async function addTask(
 ): Promise<number> {
   const { store, write, json, now } = context;
   if (!fromNew) {
-    const allowed = new Set(["goal", "body", "plan", "just-code", "repo", "id", "replaces", "checks", "report", "backend", "json", "db", "key", "as", "token"]);
+    const allowed = new Set(["goal", "body", "plan", "just-code", "repo", "id", "replaces", "checks", "report", "backend", "builder", "reviewer", "json", "db", "key", "as", "token"]);
     for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task add", "usage", `--${name} is not a task add option.`, EXIT.usage);
   }
   const title = positional.join(" ").trim();
@@ -10701,6 +10707,24 @@ async function addTask(
 
   const backendName = text(flags, "backend") ?? BUILT_IN;
   if (proposal !== undefined && backendName !== BUILT_IN) return fail(write, json, "task add", "usage", "--goal, --body, --plan and --just-code require the built-in backend", EXIT.usage);
+  const builderRaw = text(flags, "builder");
+  const reviewerRaw = text(flags, "reviewer");
+  if ((builderRaw !== undefined || reviewerRaw !== undefined) && backendName !== BUILT_IN) {
+    return fail(write, json, "task add", "usage", "--builder and --reviewer require the built-in backend", EXIT.usage);
+  }
+  const validationRepo = text(flags, "repo") === undefined ? null : (canonicalProject(text(flags, "repo")!) ?? resolve(text(flags, "repo")!));
+  let builderAgent: { provider: string; model: string } | undefined;
+  let reviewerAgent: { provider: string; model: string } | undefined;
+  if (builderRaw !== undefined) {
+    const checked = validateTaskAgentChoice(store, validationRepo, "builder", builderRaw);
+    if (!checked.ok) return fail(write, json, "task add", checked.reason, checked.problem, checked.reason === "usage" ? EXIT.usage : EXIT.refused);
+    builderAgent = checked.spec;
+  }
+  if (reviewerRaw !== undefined) {
+    const checked = validateTaskAgentChoice(store, validationRepo, "reviewer", reviewerRaw);
+    if (!checked.ok) return fail(write, json, "task add", checked.reason, checked.problem, checked.reason === "usage" ? EXIT.usage : EXIT.refused);
+    reviewerAgent = checked.spec;
+  }
   // A scout task lives in the built-in backend (v4 review, finding 2):
   // the deliverable is a column on OUR task_ref, stamped in the same
   // transaction as the filing — a tracker's item has no such promise.
@@ -10774,12 +10798,35 @@ async function addTask(
       // The deliverable rides the SAME transaction as the filing (v4
       // review, finding 2): a crash can never leave a scout ask as a
       // branch task.
-      if (replaces !== undefined) return createBuiltinReplacement(store, { id, title, report: flags.has("report"), repo: text(flags, "repo") ?? null, replaces, now, ...(proposal === undefined ? {} : { proposal }) });
+      if (replaces !== undefined) {
+        return createBuiltinReplacement(store, {
+          id, title, report: flags.has("report"), repo: text(flags, "repo") ?? null, replaces, now,
+          ...(proposal === undefined ? {} : { proposal }),
+          ...(builderAgent === undefined ? {} : { builderAgent }),
+          ...(reviewerAgent === undefined ? {} : { reviewerAgent }),
+        });
+      }
       if (proposal !== undefined) {
-        const filed = fileTaskProposal(store, { id, title, ...proposal, ...(text(flags, "repo") === undefined ? {} : { repo: text(flags, "repo")! }), ...(flags.has("report") ? { deliverable: "report" as const } : {}), filedVia: "cli" }, now);
+        const filed = fileTaskProposal(store, {
+          id, title, ...proposal,
+          ...(text(flags, "repo") === undefined ? {} : { repo: text(flags, "repo")! }),
+          ...(flags.has("report") ? { deliverable: "report" as const } : {}),
+          ...(builderAgent === undefined ? {} : { builderAgent }),
+          ...(reviewerAgent === undefined ? {} : { reviewerAgent }),
+          filedVia: "cli",
+        }, now);
         return filed.ok ? { ok: true as const, task: store.getTask(filed.id)! } : filed;
       }
-      return { ok: true as const, task: store.createTask({ id, title, ...(flags.has("report") ? { deliverable: "report" as const } : {}) }, now) };
+      return {
+        ok: true as const,
+        task: store.createTask({
+          id,
+          title,
+          ...(flags.has("report") ? { deliverable: "report" as const } : {}),
+          ...(builderAgent === undefined ? {} : { builderAgent }),
+          ...(reviewerAgent === undefined ? {} : { reviewerAgent }),
+        }, now),
+      };
     },
     result => result.ok,
   );
@@ -10821,7 +10868,14 @@ async function addTask(
   // with the one command, so the task never just sits. Words only; a read that fails says nothing, and a remote caller
   // is never told about this computer's agents.
   let noAgent: string | null = null;
-  const filedRef = placedIn === undefined || remote !== null ? null : store.lookupRef(outcome.task.id);
+  const storedRef = store.lookupRef(outcome.task.id);
+  const storedBuilder = storedRef?.builderProvider != null && storedRef?.builderModel != null
+    ? { provider: storedRef.builderProvider, model: storedRef.builderModel }
+    : undefined;
+  const storedReviewer = storedRef?.reviewerProvider != null && storedRef?.reviewerModel != null
+    ? { provider: storedRef.reviewerProvider, model: storedRef.reviewerModel }
+    : undefined;
+  const filedRef = placedIn === undefined || remote !== null ? null : storedRef;
   if (filedRef !== null && filedRef.repo !== null) {
     try {
       const agentless = agentlessFirstRun(store, filedRef, true, buildersFor(store, filedRef.repo, now).alive.map(one => one.name));
@@ -10840,11 +10894,18 @@ async function addTask(
       ...(replaces === undefined ? {} : { replaces }),
       repo: placedIn === undefined ? null : resolve(placedIn),
       ...(checks === undefined ? {} : { checks }),
+      ...(storedBuilder === undefined ? {} : { builder: storedBuilder }),
+      ...(storedReviewer === undefined ? {} : { reviewer: storedReviewer }),
       ...(link === null ? {} : { links: { task: link } }),
       ...(noAgent === null ? {} : { waiting: noAgent }),
       ...(next === null ? {} : { next }),
     },
-    () => [`Queued ${outcome.task.id} — ${outcome.task.title}${flags.has("report") ? " (a scout task: it delivers a report)" : ""}${checks === undefined ? "" : ` · checks: ${CHECK_LEVEL_WORDS[checks]}`}`, ...(replaces === undefined ? [] : [`  It replaces ${replaces}.`]), ...(noAgent === null ? [] : [`  ${noAgent}`]),
+    () => [
+      `Queued ${outcome.task.id} — ${outcome.task.title}${flags.has("report") ? " (a scout task: it delivers a report)" : ""}${checks === undefined ? "" : ` · checks: ${CHECK_LEVEL_WORDS[checks]}`}`,
+      ...(storedBuilder === undefined ? [] : [`  builder: ${storedBuilder.provider} · ${storedBuilder.model}`]),
+      ...(storedReviewer === undefined ? [] : [`  reviewer: ${storedReviewer.provider} · ${storedReviewer.model}`]),
+      ...(replaces === undefined ? [] : [`  It replaces ${replaces}.`]),
+      ...(noAgent === null ? [] : [`  ${noAgent}`]),
       // No project named: it can't be planned until it has one (placement is never guessed from the folder).
       ...(placedIn === undefined && remote === null ? ["  It has no project yet: choose one on its page in Toolroll, or file it with `--repo <folder>`."] : []),
       ...(next === null ? [] : [`  ${next}`]),
@@ -11204,7 +11265,16 @@ function showTask(positional: readonly string[], context: Context): number {
     approval: approvalOf(scope),
     // Whether a person gave that approval, with their proof (approval policy): what the release gate reads.
     personApproval: personApprovalOf(store, id),
+    // The route (v47) and any per-task CLI agent choices (`--builder` / `--reviewer`).
     route: taskRouteView(routed, readiness),
+    ...((ref.builderProvider != null && ref.builderModel != null) || (ref.reviewerProvider != null && ref.reviewerModel != null)
+      ? {
+          chosenAgents: {
+            builder: ref.builderProvider != null && ref.builderModel != null ? { provider: ref.builderProvider, model: ref.builderModel } : null,
+            reviewer: ref.reviewerProvider != null && ref.reviewerModel != null ? { provider: ref.reviewerProvider, model: ref.reviewerModel } : null,
+          },
+        }
+      : {}),
     // Fresh base: the commit this task's work starts from, and how far current main has moved past it.
     base,
     // Its landing history when its work is on the branch ("Landed on main (abc1234)"); null otherwise.
@@ -11251,6 +11321,8 @@ function showTask(positional: readonly string[], context: Context): number {
     `  ${task.title}`,
     // Where its work landed comes first, right under the title (the task page leads with it too).
     ...(landedNow === null ? [] : [`  landing: ${landedNow}`]),
+    ...(ref.builderProvider != null && ref.builderModel != null ? [`  builder: ${ref.builderProvider} · ${ref.builderModel}`] : []),
+    ...(ref.reviewerProvider != null && ref.reviewerModel != null ? [`  reviewer: ${ref.reviewerProvider} · ${ref.reviewerModel}`] : []),
     ...(detail.work === null ? [] : [
       `  status: ${shared?.headline ?? detail.work.status.label}${shared === null ? "" : `${shared.headline === "On hold" ? " · " : " — "}${shared.sentence}`}`,
       // Accepted work has no "open the result" step left (stranger 13): the next line says only what is still to do.
@@ -11594,13 +11666,14 @@ function askTask(positional: readonly string[], flags: Map<string, string | true
   return succeed(write, json, "task ask", { id, person, why }, () => [`Asked ${person} about ${id}. It is theirs now, and its updates reach them.`]);
 }
 
-/** `lead token [--revoke]`: the owner (behind their password) mints the credential their lead acts with. */
+/** `lead token [--revoke]` / `lead say` / `lead cache [--days <n>]`. */
 async function leadCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
   const { store, write, json } = context;
   const [action, ...extra] = positional;
   if (action === "say") return leadSayCommand(extra, flags, context);
+  if (action === "cache") return leadCacheCommand(extra, flags, context);
   const command = "lead token";
-  if (action !== "token" || extra.length > 0) return fail(write, json, `lead ${action ?? ""}`.trim(), "usage", "`toolroll lead token [--revoke] --as <you> --token <password>` · `toolroll lead say \"<text>\" [--task <id>]` with the lead token", EXIT.usage);
+  if (action !== "token" || extra.length > 0) return fail(write, json, `lead ${action ?? ""}`.trim(), "usage", "`toolroll lead token [--revoke] --as <you> --token <password>` · `toolroll lead say \"<text>\" [--task <id>]` · `toolroll lead cache [--days <n>] [--json]`", EXIT.usage);
   for (const name of flags.keys()) if (!["as", "token", "revoke", "db", "json"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a lead token option.`, EXIT.usage);
   if (currentActor()?.lead === true) return fail(write, json, command, "refused", "A lead cannot mint lead tokens. The person it acts for runs this with their password.", EXIT.refused);
   const acting = await askCredentials(flags, context);
@@ -11618,6 +11691,24 @@ async function leadCommand(positional: readonly string[], flags: Map<string, str
     "Your lead passes it as --token <it> (or TOOLROLL_LEAD_TOKEN) on task and assignment commands. Its own work pings nobody;",
     "it reaches you when the lead asks you (task ask), when it fails with nothing left to try, or for a security alert.",
   ]);
+}
+
+/** `lead cache [--days <n>] [--json]`: 7-day Lead prompt-cache hit rate per path/provider/model, cold later steps, and baseline drop alerts. */
+function leadCacheCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): number {
+  const { store, write, json } = context;
+  const command = "lead cache";
+  for (const name of flags.keys()) if (!["days", "db", "json"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a lead cache option.`, EXIT.usage);
+  if (positional.length > 0) return fail(write, json, command, "usage", "`toolroll lead cache [--days <n>] [--json]`", EXIT.usage);
+  let days = 7;
+  const rawDays = flags.get("days");
+  if (rawDays !== undefined) {
+    if (rawDays === true || !/^\d+$/.test(rawDays)) return fail(write, json, command, "usage", "--days must be a whole number between 1 and 90.", EXIT.usage);
+    const parsed = Number(rawDays);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 90) return fail(write, json, command, "usage", "--days must be a whole number between 1 and 90.", EXIT.usage);
+    days = parsed;
+  }
+  const summary = leadCacheReport(store, context.clock(), days);
+  return succeed(write, json, command, summary, () => formatLeadCacheLines(summary));
 }
 
 /** `lead say "<text>" [--task <id>]` with the lead token: one short message in its person's chat from "Your lead".
@@ -13460,7 +13551,7 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
   const refused = (what: string) => fail(context.write, context.json, command, "refused", `An instance operator ${what}: pass --as and --token (or use the remembered login).`, EXIT.refused);
   const summary = (plan: CheckoutPlan): string[] => [
     `Task folders: ${plan.count}, ${bytesWords(plan.totalBytes)}. ${plan.waitingReview} waiting for review, ${plan.withChanges} with uncommitted changes.`,
-    plan.go.length === 0 ? "A clean up now would free nothing." : `A clean up now would free about ${bytesWords(plan.freeBytes)} (${plan.go.length} task folder${plan.go.length === 1 ? "" : "s"}): toolroll storage clean`,
+    plan.go.length === 0 ? (plan.scanning === true ? "Checking what can be cleaned up in the background." : "A clean up now would free nothing.") : `A clean up now would free about ${bytesWords(plan.freeBytes)} (${plan.go.length} task folder${plan.go.length === 1 ? "" : "s"}): toolroll storage clean`,
     `A finished task's clean folder is removed ${cleanupWords(plan.cleanup)}; its branch stays.`,
     idleCleanupWords(plan),
     ...uncommittedLines(plan),
@@ -13509,18 +13600,49 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
     : `One-time clean-up of finished task folders: started ${once.previewAt.slice(0, 10)}, ${once.go.length} to remove; the next sweep finishes it. The list: ${onceFile}`,
   ];
 
+  if (action === "scan") {
+    if (rest.length > 0) return fail(context.write, context.json, command, "usage", "Use storage scan.", EXIT.usage);
+    const scanned = await scanStorageSizesNow(store, context.databaseFile, depsRoot, pool, context.clock());
+    return succeed(context.write, context.json, command, scanned, () => [
+      scanned.busy ? "A storage scan is already running." : `Updated cached storage sizes for ${scanned.measured} path${scanned.measured === 1 ? "" : "s"} and checked ${scanned.inspected} checkout${scanned.inspected === 1 ? "" : "s"}.`,
+    ]);
+  }
   if (action === undefined) {
-    const plan = await checkoutPlan(store, pool, context.clock(), { manual: true });
+    const reportDeadline = Date.now() + 3_000;
+    const cacheFile = context.databaseFile === ":memory:" ? null : storageSizesFile(context.databaseFile);
+    const cache = new StorageSizes();
+    if (cacheFile !== null) cache.loadFrom(cacheFile);
+    const scanBusy = storageScanBusy(context.databaseFile);
+    const planBudget = scanBusy ? 0 : Math.max(0, Math.min(2_000, reportDeadline - Date.now()));
+    const plan = await checkoutPlan(store, pool, context.clock(), { manual: true, sizes: cache, budgetMs: planBudget, ...(scanBusy ? { cacheOnly: true } : {}) });
     const once = readOnceInventory(onceFile, context.databaseFile);
-    const report = storageReport(store, context.databaseFile, plan.go.length === 0 ? "nothing to clean up" : `about ${bytesWords(plan.freeBytes)} to clean up`);
+    const reportBudget = scanBusy ? 0 : Math.max(0, Math.min(700, reportDeadline - Date.now()));
+    const report = storageReportCached(store, context.databaseFile, {
+      checkoutNote: plan.go.length === 0 ? (plan.scanning === true || scanBusy ? "checking in the background" : "nothing to clean up") : `about ${bytesWords(plan.freeBytes)} to clean up`,
+      cache,
+      checkoutTotalBytes: plan.totalBytes,
+      budgetMs: reportBudget,
+      ...(scanBusy ? { cacheOnly: true } : {}),
+    });
     const { staleBytes: _, ...temp } = leftovers(false);
-    const shared = sharedFacts(sharedUse(depsRoot, checkoutRows()));
+    const sharedCopiesList = sharedUse(depsRoot, checkoutRows());
+    const sharedBudget = scanBusy ? 0 : Math.max(0, Math.min(300, reportDeadline - Date.now()));
+    const sharedMeasured = await diskBytesCached(sharedCopiesList.map(one => one.dir), { cache, budgetMs: sharedBudget, ...(scanBusy ? { cacheOnly: true } : {}) });
+    const shared = sharedCopiesList.map(one => ({ key: one.key, repo: one.repo, path: one.dir, bytes: sharedMeasured.sizes.get(one.dir) ?? 0, checkouts: one.checkouts.length, usedBy: one.checkouts, retired: one.retired, node: one.node, createdAt: one.createdAt, usedAt: one.usedAt }));
+    const scanning = scanBusy || plan.scanning === true || report.scanning || sharedMeasured.scanning;
+    if (cacheFile !== null && !scanBusy) {
+      try { cache.saveTo(cacheFile); } catch { /* best-effort cache save */ }
+    }
+    if (scanning && !scanBusy && cacheFile !== null && process.env["VITEST"] === undefined) {
+      triggerBackgroundStorageScan(context.databaseFile);
+    }
     const sweep = sweepFacts();
-    return succeed(context.write, context.json, "storage", { ...report, checkouts: checkoutSummary(plan), testTemp: temp, shared, sweep, finishedOnce: once === null ? null : { file: onceFile, previewAt: once.previewAt, doneAt: once.doneAt ?? null, skipped: once.skipped ?? null, toRemove: once.go.length, removed: once.removed?.length ?? null, kept: once.kept?.length ?? null } }, () => [
+    return succeed(context.write, context.json, "storage", { ...report, ...(scanning ? { scanning: true } : {}), checkouts: checkoutSummary(plan), testTemp: temp, shared, sweep, finishedOnce: once === null ? null : { file: onceFile, previewAt: once.previewAt, doneAt: once.doneAt ?? null, skipped: once.skipped ?? null, toRemove: once.go.length, removed: once.removed?.length ?? null, kept: once.kept?.length ?? null } }, () => [
       `${report.folder}: ${bytesWords(report.total)}`,
       ...report.lines.map(one => `  ${one.what.padEnd(19)} ${bytesWords(one.bytes).padStart(8)}${one.count === undefined ? "" : `  (${one.count})`}${one.note === undefined ? "" : `  ${one.note}`}`),
       ...(shared.length === 0 ? [] : ["Shared dependencies:", ...shared.map(sharedLine)]),
       ...summary(plan),
+      ...(scanning ? ["Sizes are updating in the background; run `toolroll storage` again in a moment for exact totals."] : []),
       leftoverLine({ ...temp, staleBytes: 0 }),
       ...sweepLines(sweep),
       ...onceLine(once),
@@ -17483,14 +17605,29 @@ export function shipOutcomeWord(ship: string | null): string {
 
 // Replacement helpers stay at EOF: existing password-proof function ordinals must not move.
 class BuiltinReplacementRefused extends Error { constructor(readonly reason: string) { super(reason); } }
-function createBuiltinReplacement(store: Store, input: { id: string; title: string; report: boolean; repo: string | null; replaces: string; now: Date; proposal?: Pick<TaskProposalInput, "goal" | "acceptance" | "planning"> }):
+function createBuiltinReplacement(store: Store, input: { id: string; title: string; report: boolean; repo: string | null; replaces: string; now: Date; proposal?: Pick<TaskProposalInput, "goal" | "acceptance" | "planning">; builderAgent?: { provider: string; model: string }; reviewerAgent?: { provider: string; model: string } }):
   { ok: true; task: ReturnType<Store["createTask"]> } | { ok: false; reason: string } {
   try {
     return store.transact(() => store.savepoint(() => {
       if (store.getTask(input.replaces) === null) return { ok: false as const, reason: "unknown-task" };
-      const filed = input.proposal === undefined ? null : fileTaskProposal(store, { id: input.id, title: input.title, ...input.proposal, ...(input.repo === null ? {} : { repo: input.repo }), ...(input.report ? { deliverable: "report" as const } : {}), filedVia: "cli" }, input.now);
+      const filed = input.proposal === undefined ? null : fileTaskProposal(store, {
+        id: input.id, title: input.title, ...input.proposal,
+        ...(input.repo === null ? {} : { repo: input.repo }),
+        ...(input.report ? { deliverable: "report" as const } : {}),
+        ...(input.builderAgent === undefined ? {} : { builderAgent: input.builderAgent }),
+        ...(input.reviewerAgent === undefined ? {} : { reviewerAgent: input.reviewerAgent }),
+        filedVia: "cli",
+      }, input.now);
       if (filed !== null && !filed.ok) return filed;
-      const task = filed === null ? store.createTask({ id: input.id, title: input.title, ...(input.report ? { deliverable: "report" as const } : {}) }, input.now) : store.getTask(input.id)!;
+      const task = filed === null
+        ? store.createTask({
+            id: input.id,
+            title: input.title,
+            ...(input.report ? { deliverable: "report" as const } : {}),
+            ...(input.builderAgent === undefined ? {} : { builderAgent: input.builderAgent }),
+            ...(input.reviewerAgent === undefined ? {} : { reviewerAgent: input.reviewerAgent }),
+          }, input.now)
+        : store.getTask(input.id)!;
       const ref = store.refFor(BUILT_IN, task.id).id;
       store.stampFiledVia(ref, "cli");
       if (input.repo !== null && filed === null) {
@@ -19289,6 +19426,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
     };
   }
   // Refresh checkout sizes in the background (single-flight, at most every 5 min); never awaited here or at launch.
+  if (context.databaseFile !== ":memory:") storageSizes.setPersistFile(storageSizesFile(context.databaseFile));
   storageSizes.want(store.listWorktrees().map(one => one.path));
   void storageSizes.refresh();
 
@@ -19732,4 +19870,92 @@ export async function probeSavedReposBounded<T>(
     }
   }));
   return results;
+}
+
+/**
+ * Full storage size & checkout inspection refresh for `toolroll storage scan` (single-flight via a non-blocking SQLite lock).
+ * Appended at EOF to preserve password-freshness.test.ts function ordinals.
+ */
+async function scanStorageSizesNow(
+  store: Store,
+  databaseFile: string,
+  depsRoot: string,
+  pool: WorktreePool,
+  now: Date,
+): Promise<{ busy: boolean; measured: number; inspected: number; file: string | null }> {
+  if (databaseFile === ":memory:") return { busy: false, measured: 0, inspected: 0, file: null };
+  const folder = dirname(databaseFile);
+  const lockFile = join(folder, "storage-scan.lock.sqlite");
+  let lock: { release(): void };
+  try {
+    lock = acquireDeploymentLock(lockFile, 0);
+  } catch (error) {
+    const code = (error as { cause?: { errcode?: unknown } })?.cause?.errcode;
+    if (typeof code === "number" && ((code & 0xff) === 5 || (code & 0xff) === 6)) {
+      return { busy: true, measured: 0, inspected: 0, file: storageSizesFile(databaseFile) };
+    }
+    throw error;
+  }
+  try {
+    const cacheFile = storageSizesFile(databaseFile);
+    const cache = new StorageSizes();
+    cache.loadFrom(cacheFile);
+    const targets = new Set<string>();
+    try {
+      for (const name of readdirSync(folder)) {
+        if (name === "worktrees") continue;
+        const full = join(folder, name);
+        try { if (statSync(full).isDirectory()) targets.add(full); } catch { /* gone */ }
+      }
+    } catch { /* unreadable stateDir */ }
+    for (const row of store.listWorktrees()) {
+      if (existsSync(row.path)) targets.add(row.path);
+    }
+    for (const copy of sharedUse(depsRoot, store.listWorktrees().map(row => ({ path: row.path, repo: row.repo })))) {
+      if (existsSync(copy.dir)) targets.add(copy.dir);
+    }
+    const list = [...targets];
+    const measured = await diskBytesAsync(list);
+    for (const [path, bytes] of measured) cache.record(path, bytes);
+    cache.saveTo(cacheFile);
+    const inspected = await populateCheckoutInspectCache(store, pool, now, cache, {
+      concurrency: 2,
+      save: () => { try { cache.saveTo(cacheFile); } catch { /* best-effort periodic save */ } },
+    });
+    cache.saveTo(cacheFile);
+    return { busy: false, measured: measured.size, inspected, file: cacheFile };
+  } finally {
+    lock.release();
+  }
+}
+
+/** Non-blocking probe for whether a background `toolroll storage scan` currently holds the scan lock. */
+function storageScanBusy(databaseFile: string): boolean {
+  if (databaseFile === ":memory:") return false;
+  const lockKey = join(dirname(databaseFile), "storage-scan.lock.sqlite");
+  if (!existsSync(`${lockKey}.lock.sqlite`)) return false;
+  let lock: { release(): void };
+  try {
+    lock = acquireDeploymentLock(lockKey, 0);
+  } catch (error) {
+    const code = (error as { cause?: { errcode?: unknown } })?.cause?.errcode;
+    if (typeof code === "number" && ((code & 0xff) === 5 || (code & 0xff) === 6)) return true;
+    return false;
+  }
+  lock.release();
+  return false;
+}
+
+/** Spawn a detached, single-flight `toolroll storage scan` to refresh cached sizes without blocking `toolroll storage`. */
+function triggerBackgroundStorageScan(databaseFile: string): void {
+  try {
+    const entry = join(dirname(fileURLToPath(import.meta.url)), "cli.js");
+    if (!existsSync(entry)) return;
+    const child = spawn(process.execPath, [entry, "storage", "scan", "--db", databaseFile], {
+      detached: true,
+      stdio: "ignore",
+      env: withoutLeadTokenEnv(process.env),
+    });
+    child.unref();
+  } catch { /* background scan is best-effort */ }
 }

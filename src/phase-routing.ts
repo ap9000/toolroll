@@ -323,6 +323,10 @@ export type RouteInput = {
    * plan request's plan pin, and — when an explicit approved profile files
    * the scope — its repair model on the build provider. */
   pins?: { plan?: ExactSpec | null; build?: ExactSpec | null; repair?: ExactSpec | null };
+  /** Per-task agent preferences from `task add --builder` / `--reviewer`:
+   * preferred over configured rows, trials, earned rules and headroom,
+   * while pins and approver overrides still outrank them. */
+  taskChoices?: { build?: ExactSpec | null; review?: ExactSpec | null };
   /** How big the change is (v2): small builds on the light tier with no
    * plan; large or risky plans and builds on the strong tier. */
   size?: TaskSizing | null;
@@ -595,13 +599,16 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
     }
   }
 
-  // review — override > recommendation; gemini cannot run it at all.
+  // review — override > task choice > recommendation; gemini cannot run it at all.
   {
     const rec = pick("review");
     const override = overrideFor("review");
+    const taskReview = input.taskChoices?.review ?? null;
     const recommended = { provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier };
     if (override !== null) {
       legs.push({ phase: "review", provider: override.provider, model: override.model, tier: rec.tier, chosen: "override", recommended, reasons: [`overridden by ${override.by} to ${specWords(override)} (recommended ${specWords(rec.spec)})`], problem: reviewProblem(override) });
+    } else if (taskReview !== null) {
+      legs.push({ phase: "review", provider: taskReview.provider, model: taskReview.model, tier: rec.tier, chosen: "override", recommended, reasons: [`chosen for this task with --reviewer (recommended ${specWords(rec.spec)})`], problem: reviewProblem(taskReview) });
     } else {
       legs.push({ phase: "review", provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier, chosen: "recommended", recommended, reasons: rec.reasons, problem: reviewProblem(rec.spec) });
     }
@@ -686,6 +693,20 @@ export function selectBuildLeg(input: RouteInput, configured: { spec: RouteCandi
       ? { phase: "build", provider: pin.provider, model: pin.model, tier: rec.tier, chosen: "pinned", recommended, reasons: [`pinned to ${specWords(pin)} by the firing that filed this task — nothing overrides a pin`], problem: null }
       : { phase: "build", provider: override!.provider, model: override!.model, tier: rec.tier, chosen: "override", recommended, reasons: [`overridden by ${override!.by} to ${specWords(override!)} (recommended ${specWords(rec.spec)})`], problem: null };
     return { leg, moved: false };
+  }
+  const taskBuild = input.taskChoices?.build ?? null;
+  if (taskBuild !== null) {
+    const rec = withHeadroom(input, "build", configured);
+    const recommended = { provider: rec.spec.provider, model: rec.spec.model, tier: rec.tier };
+    return {
+      leg: {
+        phase: "build", provider: taskBuild.provider, model: taskBuild.model, tier: rec.tier, chosen: "override",
+        recommended,
+        reasons: [`chosen for this task with --builder (recommended ${specWords(rec.spec)})`],
+        problem: null,
+      },
+      moved: false,
+    };
   }
   const trial = trialFor(input, configured);
   if (trial !== null && trial.kind === "trial") {

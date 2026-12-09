@@ -67,6 +67,7 @@ export const LEAD_HELP = `toolroll lead: configure and speak as the Lead coordin
 
   toolroll lead token [--revoke]              mint or revoke your Lead agent credential
   toolroll lead say "<text>" [--task <id>]    post one short Lead update to chat
+  toolroll lead cache [--days <n>]            show 7-day prompt-cache hit rate and cold later steps
 
 The Lead coordinator can run on any ready provider (Claude, Codex, Gemini, Grok,
 OpenRouter, or Anthropic) via Settings -> Lead or POST /engine/lead/provider.

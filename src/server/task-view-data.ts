@@ -118,7 +118,7 @@ export type FollowThroughData = {
 
 export function followThroughData(store: Store, root: string, taskId: string, href: string, canAct: boolean, now: Date): FollowThroughData {
   const findings = findingsOfTask(store, taskId);
-  const open = findings.filter(one => one.state === "open" || one.state === "with-person").length;
+  const open = findings.filter(one => one.state !== "closed").length;
   const repairs = checkRepairsOfTask(store, taskId).filter(one => one.state !== "closed");
   const pairs = evidencePairsOf(store, root, taskId, now);
   const step = failingFirstOf(store, taskId);
@@ -143,8 +143,8 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
         line: findingLine(one),
         standing: findingStandingWords(one),
         from: findingFromWords(one),
-        action: one.action,
-        answered: one.state === "accepted" || one.state === "rejected",
+        canClose: one.state !== "closed",
+        canResend: one.state === "accepted" || one.state === "rejected",
       })),
     },
     repairs: repairs.length === 0 ? null : {
@@ -660,6 +660,7 @@ export type TaskViewInput = {
   qualityDefault?: QualityMode;
   qualityMode?: QualityMode | null;
   route?: RouteView | null;
+  chosenAgents?: { builder: { provider: string; model: string } | null; reviewer: { provider: string; model: string } | null } | null;
   resultRecord?: string | null;
   canEditRoute?: boolean;
   runs: Run[];
@@ -1233,7 +1234,11 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   if (data.repo !== null) work.push({ label: "Project", parts: [projectName(data.repo)] });
   if (data.base != null) work.push({ label: "Base", parts: [baseStandingWords(data.base, data.landing?.onBranch === true)] });
   work.push({ label: "Agent", parts: [lastRunForAgent !== undefined ? `${lastRunForAgent.provider}${lastRunForAgent.model === null ? "" : ` · ${lastRunForAgent.model}`} on ${lastRunForAgent.runner}`
+    : data.chosenAgents?.builder != null ? `${data.chosenAgents.builder.provider} · ${data.chosenAgents.builder.model}`
     : data.route?.legacy != null ? `${data.route.legacy.provider} · ${data.route.legacy.model}` : "The project's default"] });
+  if (data.chosenAgents?.reviewer != null) {
+    work.push({ label: "Reviewer", parts: [`${data.chosenAgents.reviewer.provider} · ${data.chosenAgents.reviewer.model}`] });
+  }
   if (scope !== null) work.push({ label: "Checks level", parts: [qualityModeTitle(scope.qualityMode ?? "default")] });
   for (const label of ["Builder", "Last attempt", "Queue", "Budget", "Policy", "Strikes"]) {
     const fact = facts.find(one => one.label === label);
