@@ -47,6 +47,7 @@ import {
   cacheWorstPrice,
   settleWithCache,
   subscriptionCredentialKey,
+  supportsAnthropicDeferredTools,
   type LeadHistoryMessage,
   type LeadImageAttachment,
   type LeadToolSchema,
@@ -388,11 +389,13 @@ function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
       for (const call of entry.calls) {
         if (hasSecretInDecodedValue(call.args)) return true;
       }
-    } else {
+    } else if (entry.role === "tool") {
       if (scanForSecrets(entry.result).length > 0) return true;
       try {
         if (hasSecretInDecodedValue(JSON.parse(entry.result))) return true;
       } catch { /* non-JSON tool result already scanned raw above */ }
+    } else {
+      if (entry.tools.some(name => scanForSecrets(name).length > 0)) return true;
     }
   }
   return false;
@@ -536,13 +539,38 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   // Standing Directions: active global + active project rules, always injected whole (never RAG-filtered or truncated)
   // right after the static system prefix so P2 prompt caching stays high.
   const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
-  const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && config.model.startsWith("anthropic/"));
+  const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && stepModel.startsWith("anthropic/"));
+  // Supported direct Anthropic models declare EVERY tool up front (non-core tools with `defer_loading: true`) and offer
+  // tools found by `find_tools` via mid-conversation `tool_addition` system messages so `tools[]` never changes mid-reply.
+  const useDeferredToolAdditions = direct && !isQuick && supportsAnthropicDeferredTools(directProvider as DirectChatProviderId, stepModel);
+  const allToolsOrdered: readonly LeadToolSchema[] = useDeferredToolAdditions
+    ? [
+        ...LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)),
+        ...LEAD_TOOL_SCHEMAS.filter(one => !LEAD_CORE_TOOLS.has(one.name)),
+      ]
+    : LEAD_TOOL_SCHEMAS;
+  const deferredToolNames: ReadonlySet<string> = useDeferredToolAdditions
+    ? new Set(LEAD_TOOL_SCHEMAS.filter(one => !LEAD_CORE_TOOLS.has(one.name)).map(one => one.name))
+    : new Set();
   const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } => {
     if (!direct) throw new Error("not a direct chat provider");
-    // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint, system the second,
-    // history before DATA the third, and the growing tail the fourth (docs/plans/token-efficiency.md #2).
+    // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint (or all tools on the
+    // fixed-tools deferred path), system the second, history before DATA the third, and the growing tail the fourth.
     const cache = anthropicCached ? { coreTools: tools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length } : undefined;
-    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, dataAnchor, ...(cache === undefined ? {} : { cache }), ...(stepBudget === undefined ? {} : { stepBudget }) });
+    return composeLeadRequest({
+      provider: directProvider as DirectChatProviderId,
+      model: stepModel,
+      key,
+      system: LEAD_CONTRACT,
+      ...(standingDirections === "" ? {} : { standingDirections }),
+      dataDocument: document,
+      history: includeImages ? history : historyTextOnly(),
+      tools,
+      dataAnchor,
+      ...(cache === undefined ? {} : { cache }),
+      ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : {}),
+      ...(stepBudget === undefined ? {} : { stepBudget }),
+    });
   };
   const composeSubscription = (tools: readonly LeadToolSchema[], coreToolsCount?: number, stepBudget?: string): string =>
     composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history, tools, ...(coreToolsCount === undefined ? {} : { coreToolsCount }), ...(stepBudget === undefined ? {} : { stepBudget }) });
@@ -550,7 +578,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   // any tool found later and the per-step stamp are already covered by the worst case. What is sent each round is
   // smaller (the advertised set) and is scanned whole before every dispatch.
   const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS, localTimeOf(now, contextData.you.timeZone));
-  const base = direct ? composeDirect("", LEAD_TOOL_SCHEMAS, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
+  const base = direct ? composeDirect("", allToolsOrdered, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
   if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history) || scanForSecrets(base).length > 0) return refuse("secret-in-context");
   // Fit the bounded tool loop to the already-authorized remaining allowance.
   // Context/history growth must not demand a larger budget for a simple reply.
@@ -735,19 +763,23 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     now = clock();
     const remainingMs = TURN_WALL_CLOCK_MS - (now.getTime() - turnStartedAt);
     if (remainingMs <= 0) return timedOut(false);
-    // This request's advertised tools: fixed for the request; a tool found in its reply is advertised from the next one.
+    // Tools available to execute in this step: core tools plus any tools `find_tools` found in earlier steps.
     // Model and effort (`stepModel`, `replyEffort`) are fixed for the whole reply before step 1.
-    const advertised = isQuick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
-    const coreToolsCount = isQuick ? advertised.length : advertised.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
-    const advertisedNames = new Set(advertised.map(one => one.name));
-    // Anthropic prefix-check rule: signed thinking blocks are bound to the tools array and model that produced them.
-    // Whenever find_tools expands the tools array (or a quick step escalates to the main model), drop earlier signed
-    // thinking blocks from history so we never replay a signature against a changed tools prefix.
-    const advertisedPrefix = `${stepModel}\0${advertised.map(one => one.name).join(",")}`;
-    if (lastAdvertisedPrefix !== null && advertisedPrefix !== lastAdvertisedPrefix) {
-      stripAssistantThinking(history);
+    const activeTools = isQuick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
+    // On supported direct Anthropic models, the wire `tools` array stays fixed (every Lead tool declared up front with
+    // `defer_loading` on non-core ones) and newly found tools are offered via `tool_addition` system messages.
+    const wireTools = useDeferredToolAdditions ? allToolsOrdered : activeTools;
+    const coreToolsCount = isQuick ? wireTools.length : wireTools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
+    const advertisedNames = new Set(activeTools.map(one => one.name));
+    // Fallback path (models without `tool_addition` support): `find_tools` expands `tools[]` mid-reply, so drop earlier
+    // signed thinking blocks bound to the old tools prefix. Supported models keep `tools[]` fixed and never strip thinking.
+    if (!useDeferredToolAdditions) {
+      const advertisedPrefix = `${stepModel}\0${wireTools.map(one => one.name).join(",")}`;
+      if (lastAdvertisedPrefix !== null && advertisedPrefix !== lastAdvertisedPrefix) {
+        stripAssistantThinking(history);
+      }
+      lastAdvertisedPrefix = advertisedPrefix;
     }
-    lastAdvertisedPrefix = advertisedPrefix;
     const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs, localTimeOf(now, contextData.you.timeZone));
     // Scan decoded text (including multiline DATA fields, attachments, thinking blocks, tool args, and decoded tool
     // results) BEFORE JSON serialization so `\n`/`\t` JSON escapes cannot mask word boundaries in `scanForSecrets`,
@@ -755,9 +787,9 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history)) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
-    const request = direct ? composeDirect(input.key as string, advertised, true, stepBudget) : composeSubscription(advertised, coreToolsCount, stepBudget);
+    const request = direct ? composeDirect(input.key as string, wireTools, true, stepBudget) : composeSubscription(wireTools, coreToolsCount, stepBudget);
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
-    const outboundForScan = direct ? composeDirect(input.key as string, advertised, false, stepBudget).body : (request as string);
+    const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, stepBudget).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
     if (scanForSecrets(outboundForScan).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
@@ -799,7 +831,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           ...(standingDirections === "" ? {} : { standingDirections }),
           dataDocument: document,
           history,
-          tools: advertised,
+          tools: wireTools,
           coreToolsCount,
           effort: replyEffort ?? "medium",
           stepBudget,
@@ -936,6 +968,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       if (!isLeadTool(call.name)) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
     }
     history.push(assistantEntry(answer.calls));
+    const foundBeforeStep = useDeferredToolAdditions ? new Set(findTools.found) : null;
     for (const [index, call] of answer.calls.entries()) {
       if (index > 0) {
         const changed = guard(await revalidated());
@@ -1038,6 +1071,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         process.stderr.write(`mate-trace ${JSON.stringify({ turn: turnId, step: steps, tool: call.name, args: args.length < 1500 ? call.args : args, ok: outcome.ok, ...(outcome.ok ? { result } : { message: outcome.message }) }, blanked)}\n`);
       }
       history.push({ role: "tool", callId: call.id, name: call.name, result: capped(toolPayload) });
+    }
+    if (foundBeforeStep !== null) {
+      const newlyFound = [...findTools.found]
+        .filter(name => !foundBeforeStep.has(name) && deferredToolNames.has(name))
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      if (newlyFound.length > 0) {
+        history.push({ role: "tool_addition", tools: newlyFound });
+      }
     }
   }
   if (reply === null) {

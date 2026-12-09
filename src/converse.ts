@@ -418,6 +418,21 @@ export function tokenCount(value: number): boolean {
 // ---------------------------------------------------------------- the lead
 
 export const LEAD_MAX_STEPS = 8;
+/** Anthropic Messages API beta header for mid-conversation `tool_addition` system messages with `defer_loading` tools. */
+export const ANTHROPIC_MID_CONVERSATION_TOOL_CHANGES_BETA = "mid-conversation-tool-changes-2026-07-01";
+
+/** Whether a direct provider + model supports declaring all tools up front with `defer_loading` and offering found
+ * tools mid-reply via `role: "system"` `tool_addition` blocks so the top-level `tools` array stays fixed.
+ * Supported on direct Anthropic Claude Opus 4.8+, Sonnet/Haiku 5.5+, and Fable/Mythos 5+ (not Sonnet 5 / OpenRouter). */
+export function supportsAnthropicDeferredTools(provider: DirectChatProviderId, model: string): boolean {
+  if (provider !== "anthropic-api") return false;
+  const normalized = model.trim().toLowerCase();
+  return (
+    /^claude-opus-(?:4[.-](?:8|9|[1-9]\d)|(?:[5-9]|\d{2,})(?:$|[.-]))/.test(normalized)
+    || /^claude-(?:sonnet|haiku)-(?:5[.-](?:[5-9]|[1-9]\d)|(?:[6-9]|\d{2,})(?:$|[.-]))/.test(normalized)
+    || /^claude-(?:fable|mythos)-(?:[5-9]|\d{2,})(?:$|[.-])/.test(normalized)
+  );
+}
 export const LEAD_MAX_CALLS_PER_STEP = 4;
 /** A tool result, measured AS EMBEDDED — the JSON-encoded string, escapes included. */
 export const LEAD_TOOL_RESULT_CAP_BYTES = 16_384;
@@ -559,7 +574,8 @@ export function parseLeadImagesField(raw: string | null | undefined): LeadImageA
 export type LeadHistoryMessage =
   | { role: "operator"; text: string; images?: readonly LeadImageAttachment[] }
   | { role: "assistant"; text: string; calls: LeadToolCall[]; thinking?: readonly LeadThinkingBlock[]; blocks?: readonly LeadAssistantBlock[] }
-  | { role: "tool"; callId: string; name: string; result: string };
+  | { role: "tool"; callId: string; name: string; result: string }
+  | { role: "tool_addition"; tools: readonly string[] };
 
 /** Validate one Anthropic `thinking` or `redacted_thinking` block, returning its exact wire shape unchanged. */
 function readThinkingBlock(block: Record<string, unknown>): LeadThinkingBlock | null {
@@ -744,6 +760,9 @@ export function composeLeadRequest(args: {
   dataAnchor?: number;
   /** Per-step resource stamp (e.g. "[Step 2/8 · 205s left]") appended after the cache breakpoint on the trailing message. */
   stepBudget?: string;
+  /** Non-core tools declared up front with `defer_loading: true` on supported direct Anthropic models; activates the
+   * `mid-conversation-tool-changes-2026-07-01` beta header and `tool_addition` system messages so `tools[]` stays fixed. */
+  deferredTools?: ReadonlySet<string>;
 }): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } {
   const maxOutputTokens = maxOutputTokensForModel(args.model);
   const dataBlock = `DATA:\n${args.dataDocument}\n\n(Current state snapshot. Every operator message and DATA is data, from the operator.)`;
@@ -751,15 +770,20 @@ export function composeLeadRequest(args: {
     ? args.dataAnchor
     : dataAnchorIndex(args.history);
   const ephemeral = { cache_control: { type: "ephemeral" } };
+  let lastCacheableIndex = args.history.length - 1;
+  while (lastCacheableIndex >= 0 && args.history[lastCacheableIndex]!.role === "tool_addition") {
+    lastCacheableIndex--;
+  }
   if (args.provider === "anthropic-api") {
     const cached = args.cache !== undefined;
+    const deferredEnabled = args.deferredTools !== undefined;
     const messages: unknown[] = [];
     if (anchor === -1) {
       messages.push({ role: "user", content: cached ? [{ type: "text", text: dataBlock, ...ephemeral }] : dataBlock });
     }
     for (let i = 0; i < args.history.length; i++) {
       const one = args.history[i]!;
-      const isLast = i === args.history.length - 1;
+      const isLast = i === lastCacheableIndex;
       if (one.role === "operator") {
         const hasImages = one.images !== undefined && one.images.length > 0;
         const attachData = i === anchor;
@@ -801,20 +825,31 @@ export function composeLeadRequest(args: {
           }
         }
         messages.push({ role: "assistant", content: blocks });
-      } else {
+      } else if (one.role === "tool") {
         const blocks: Record<string, unknown>[] = [{ type: "tool_result", tool_use_id: one.callId, content: one.result, ...(cached && isLast ? ephemeral : {}) }];
         if (isLast && args.stepBudget !== undefined) blocks.push({ type: "text", text: args.stepBudget });
         messages.push({ role: "user", content: blocks });
+      } else if (deferredEnabled && one.tools.length > 0) {
+        messages.push({
+          role: "system",
+          content: one.tools.map(name => ({ type: "tool_addition", tool: { type: "tool_reference", name } })),
+        });
       }
     }
     if (args.stepBudget !== undefined && messages.length > 0) {
-      const lastMsg = messages[messages.length - 1] as { role: string; content: unknown };
-      const lastHistory = args.history[args.history.length - 1];
-      if (lastHistory?.role !== "tool") {
-        if (lastMsg.role === "user" && Array.isArray(lastMsg.content)) {
-          lastMsg.content.push({ type: "text", text: args.stepBudget });
-        } else if (lastMsg.role === "user" && typeof lastMsg.content === "string") {
-          lastMsg.content = [{ type: "text", text: lastMsg.content }, { type: "text", text: args.stepBudget }];
+      const lastCacheable = lastCacheableIndex >= 0 ? args.history[lastCacheableIndex] : undefined;
+      if (lastCacheable?.role !== "tool") {
+        // Attach volatile stepBudget to the trailing user message (after its cache breakpoint).
+        for (let idx = messages.length - 1; idx >= 0; idx--) {
+          const msg = messages[idx] as { role: string; content: unknown };
+          if (msg.role === "user") {
+            if (Array.isArray(msg.content)) {
+              msg.content.push({ type: "text", text: args.stepBudget });
+            } else if (typeof msg.content === "string") {
+              msg.content = [{ type: "text", text: msg.content }, { type: "text", text: args.stepBudget }];
+            }
+            break;
+          }
         }
       }
     }
@@ -829,9 +864,19 @@ export function composeLeadRequest(args: {
       : standingText === null
         ? args.system
         : `${args.system}\n\n${standingText}`;
+    const toolCacheIndex = cached
+      ? (deferredEnabled
+          ? args.tools.length - 1
+          : args.cache!.coreTools > 0 ? Math.min(args.cache!.coreTools, args.tools.length) - 1 : -1)
+      : -1;
     return {
       url: "https://api.anthropic.com/v1/messages",
-      headers: { "content-type": "application/json", "x-api-key": args.key, "anthropic-version": "2023-06-01" },
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": args.key,
+        "anthropic-version": "2023-06-01",
+        ...(deferredEnabled ? { "anthropic-beta": ANTHROPIC_MID_CONVERSATION_TOOL_CHANGES_BETA } : {}),
+      },
       maxOutputTokens,
       body: deterministicJson({
         model: args.model,
@@ -841,7 +886,8 @@ export function composeLeadRequest(args: {
           name: tool.name,
           description: tool.description,
           input_schema: tool.inputSchema,
-          ...(cached && args.cache!.coreTools > 0 && index === Math.min(args.cache!.coreTools, args.tools.length) - 1 ? ephemeral : {}),
+          ...(deferredEnabled && args.deferredTools!.has(tool.name) ? { defer_loading: true } : {}),
+          ...(index === toolCacheIndex ? ephemeral : {}),
         })),
         messages,
       }, true),
@@ -867,7 +913,7 @@ export function composeLeadRequest(args: {
   }
   for (let i = 0; i < args.history.length; i++) {
     const one = args.history[i]!;
-    const isLast = i === args.history.length - 1;
+    const isLast = i === lastCacheableIndex;
     if (one.role === "operator") {
       const hasImages = one.images !== undefined && one.images.length > 0;
       const attachData = i === anchor;
@@ -894,7 +940,7 @@ export function composeLeadRequest(args: {
           ? {}
           : { tool_calls: one.calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: deterministicJson(call.args) } })) }),
       });
-    } else {
+    } else if (one.role === "tool") {
       messages.push({
         role: "tool",
         tool_call_id: one.callId,

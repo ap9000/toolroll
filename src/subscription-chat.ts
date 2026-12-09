@@ -112,7 +112,9 @@ function outputSchema(tools: readonly LeadToolSchema[]): Record<string, unknown>
 export function composeSubscriptionLeadParts(
   request: Omit<SubscriptionLeadRequest, "provider" | "model" | "timeoutMs" | "signal">,
 ): { systemPrompt: string; userMessage: string } {
-  const sanitizedHistory = request.history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
+  const sanitizedHistory = request.history
+    .filter(one => one.role !== "tool_addition")
+    .map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
   const directionsBlock = request.standingDirections !== undefined && request.standingDirections.trim() !== ""
     ? [request.standingDirections.trim()]
     : [];

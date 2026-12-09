@@ -327,6 +327,66 @@ describe("the lead's turn", () => {
     ]);
   });
 
+  test("fixed tools array on supported direct Anthropic models: declares all tools with defer_loading, offers found tools via tool_addition, keeps signed thinking", async () => {
+    const redacted = { type: "redacted_thinking" as const, data: "EmwKAhgB_fixed_tools_blob" };
+    const thought1 = { type: "thinking" as const, thinking: "Searching for flow tools.", signature: "sig-fixed-1" };
+    const thought2 = { type: "thinking" as const, thinking: "Now reading flows.", signature: "sig-fixed-2" };
+    const headersSeen: Record<string, string>[] = [];
+    const bodies: string[] = [];
+    const responses = [
+      answer([redacted, thought1, { type: "text", text: "Let me look up flow tools." }, call("find_tools", { query: "read the flows" }, "toolu_find")]),
+      answer([thought2, call("get_flows", {}, "toolu_flows")]),
+      text("No flows yet."),
+    ];
+    const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+      headersSeen.push((init?.headers ?? {}) as Record<string, string>);
+      return responses.shift()!;
+    }) as unknown as typeof fetch;
+    const supportedConfig: ChatConfig = { ...CONFIG, model: "claude-opus-5", priceInMicrousd: 15, priceOutMicrousd: 75 };
+    const outcome = await turn("what flows do I have?", fetcher, { config: supportedConfig, session: session(200_000_000) });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3, reply: "No flows yet." });
+    type ToolDef = { name: string; defer_loading?: boolean; cache_control?: unknown };
+    type ReqBody = { tools: ToolDef[]; messages: { role: string; content: Record<string, unknown>[] }[] };
+    const req1 = JSON.parse(bodies[0]!) as ReqBody;
+    const req2 = JSON.parse(bodies[1]!) as ReqBody;
+    const req3 = JSON.parse(bodies[2]!) as ReqBody;
+    // Beta header is set on supported models.
+    expect(headersSeen.every(h => h["anthropic-beta"] === "mid-conversation-tool-changes-2026-07-01")).toBe(true);
+    // Every Lead tool is declared up front, non-core ones with defer_loading: true, and tools[] NEVER changes mid-reply.
+    expect(req1.tools).toHaveLength(LEAD_TOOL_SCHEMAS.length);
+    expect(req1.tools.filter(t => !LEAD_CORE_TOOLS.has(t.name)).every(t => t.defer_loading === true)).toBe(true);
+    expect(req1.tools.filter(t => LEAD_CORE_TOOLS.has(t.name)).every(t => t.defer_loading === undefined)).toBe(true);
+    expect(req1.tools.at(-1)?.cache_control).toEqual({ type: "ephemeral" });
+    expect(JSON.stringify(req2.tools)).toBe(JSON.stringify(req1.tools));
+    expect(JSON.stringify(req3.tools)).toBe(JSON.stringify(req1.tools));
+    // Found tools are offered via a mid-conversation role:"system" message with tool_addition blocks.
+    const systemMsg2 = req2.messages.find(m => m.role === "system");
+    expect(systemMsg2).toBeDefined();
+    expect(systemMsg2!.content).toEqual(expect.arrayContaining([
+      { type: "tool_addition", tool: { type: "tool_reference", name: "get_flows" } },
+    ]));
+    // Signed thinking and redacted_thinking blocks from step 1 are NOT stripped after find_tools.
+    const req2Assistants = req2.messages.filter(m => m.role === "assistant");
+    expect(req2Assistants[0]!.content).toEqual([
+      redacted,
+      thought1,
+      { type: "text", text: "Let me look up flow tools." },
+      { type: "tool_use", id: "toolu_find", name: "find_tools", input: { query: "read the flows" } },
+    ]);
+    const req3Assistants = req3.messages.filter(m => m.role === "assistant");
+    expect(req3Assistants[0]!.content).toEqual(req2Assistants[0]!.content);
+    expect(req3Assistants[1]!.content).toEqual([
+      thought2,
+      { type: "tool_use", id: "toolu_flows", name: "get_flows", input: {} },
+    ]);
+    // Calling an un-found deferred tool in step 1 is still refused at runtime even though it is declared with defer_loading.
+    const unfoundScript = scripted([answer([call("propose_flow", { name: "x" })]), text("Searching first.")]);
+    const refused = await turn("make a flow", unfoundScript.fetcher, { config: supportedConfig, session: session(200_000_000) });
+    expect(refused).toMatchObject({ ok: true, proposals: 0 });
+    expect(unfoundScript.bodies[1]).toContain("propose_flow isn't available in this step");
+  });
+
   test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
     // In JSON, `\nAKIA...` serializes as `\\nAKIA...` where `n` destroys `\b` in AWS/GitHub/etc. patterns.
     const newlineScript = scripted([
@@ -911,7 +971,7 @@ describe("the lead's turn", () => {
       if (queued.kind !== "queued" || removed.kind !== "queued") throw new Error("unreachable");
       expect(queue.remove("alex", removed.row.message, clock())).toBe("removed");
       // Waiting and removed messages are out of the model's history.
-      expect(historyFor(store, where.id).map(one => one.role === "tool" ? undefined : one.text).join("|")).not.toMatch(/what changed|never mind/);
+      expect(historyFor(store, where.id).map(one => one.role === "operator" || one.role === "assistant" ? one.text : undefined).join("|")).not.toMatch(/what changed|never mind/);
       store.finalizeLeadTurn(first, store.getLeadTurn(first)!.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "done", activity: "" } }, clock());
       const claim = queue.claimNext("runner-1", clock())!;
       const script = scripted([text("Here is what changed.")]);
@@ -927,7 +987,7 @@ describe("the lead's turn", () => {
       expect(queue.get(claim.message)).toMatchObject({ status: "running", turnId: outcome.turn });
       expect(queue.reconcile(clock(), 60_000)).toBeGreaterThanOrEqual(1);
       expect(queue.get(claim.message)).toMatchObject({ status: "answered" });
-      expect(historyFor(store, where.id).map(one => one.role === "tool" ? undefined : one.text)).toContain("what changed in the release?");
+      expect(historyFor(store, where.id).map(one => one.role === "operator" || one.role === "assistant" ? one.text : undefined)).toContain("what changed in the release?");
     });
 
     test("ending the session ends its waiting messages (Not sent, no words); retention never deletes a message still waiting", async () => {
@@ -1023,7 +1083,7 @@ describe("the lead's turn", () => {
       const where = thread();
       store.appendLeadMessage({ thread: where.id, turn: null, role: "operator", text: "mirrored question from the phone" }, clock());
       store.appendLeadMessage({ thread: where.id, turn: null, role: "assistant", text: "mirrored answer" }, clock());
-      const texts = historyFor(store, where.id, 999_999, false).map(one => one.role === "tool" ? undefined : one.text);
+      const texts = historyFor(store, where.id, 999_999, false).map(one => one.role === "operator" || one.role === "assistant" ? one.text : undefined);
       expect(texts).toEqual(["mirrored question from the phone", "mirrored answer"]);
     });
 
