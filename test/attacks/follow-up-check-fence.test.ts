@@ -77,7 +77,8 @@ function buildWorld(label: string): World {
     route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" },
     now: T0,
   });
-  store.recordOutcomeFacts(runId, { baseRevision: head, headRevision: head, handoff: "built" });
+  store.stampRun(runId, { baseRevision: head });
+  store.recordOutcomeFacts(runId, { headRevision: head, handoff: "built" });
   store.finishRun(runId, { outcome: "built", committed: true, now: T0 });
 
   return { dir, state, evidenceRoot, scratch, repo, secretFile, secret, outsideFile, store, refId, runId, head };
