@@ -863,7 +863,10 @@ pub async fn handle_housekeeping_route(
                 .map(PathBuf::from)
                 .unwrap_or_else(|| coord.home_dir.clone());
             let save = body.get("save").and_then(|v| v.as_bool()).unwrap_or(true);
-            let opts = parse_sweep_run_options(&body);
+            let opts = match parse_sweep_run_options(&body) {
+                Ok(o) => o,
+                Err(err) => return Some((400, json!({ "error": err }))),
+            };
             let machine = coord.effective_machine(&body);
             Some(
                 match run_storage_sweep_engine(
@@ -914,6 +917,10 @@ pub async fn handle_housekeeping_route(
                 .get("readyBusy")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let mut opts = match parse_sweep_run_options(&body) {
+                Ok(o) => o,
+                Err(err) => return Some((400, json!({ "error": err }))),
+            };
             let claim = match try_claim_idle_storage_sweep(
                 &coord.db,
                 coord.db_path.clone(),
@@ -931,7 +938,6 @@ pub async fn handle_housekeeping_route(
             if claim.owed {
                 coord.sweep_started_owed.store(true, Ordering::Release);
             }
-            let mut opts = parse_sweep_run_options(&body);
             opts.claimed_at_ms = Some(claim.claimed_at_ms);
             let machine = coord.effective_machine(&body);
             Some(
@@ -1601,7 +1607,7 @@ pub fn dispatch_cli_housekeeping_op(
                 .and_then(|v| v.as_str())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.clone());
-            let opts = parse_sweep_run_options(body);
+            let opts = parse_sweep_run_options(body)?;
             let rec = execute_sweep_conn_with_options(
                 &mut conn,
                 db,
@@ -1631,6 +1637,7 @@ pub fn dispatch_cli_housekeeping_op(
                 .get("readyBusy")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let mut opts = parse_sweep_run_options(body)?;
             let Some(claim) = try_claim_idle_storage_sweep_conn(
                 &mut conn,
                 db,
@@ -1656,7 +1663,6 @@ pub fn dispatch_cli_housekeeping_op(
                 .and_then(|v| v.as_str())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.clone());
-            let mut opts = parse_sweep_run_options(body);
             opts.claimed_at_ms = Some(claim.claimed_at_ms);
             let rec = execute_sweep_conn_with_options(
                 &mut conn,
@@ -1676,28 +1682,23 @@ pub fn dispatch_cli_housekeeping_op(
     }
 }
 
-fn parse_sweep_run_options(body: &Value) -> SweepRunOptions {
-    let in_use_override = body
-        .get("inUse")
-        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
-        .map(|v| v.into_iter().map(PathBuf::from).collect());
-    let extra_in_use = body
-        .get("extraInUse")
-        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
-        .map(|v| v.into_iter().map(PathBuf::from).collect())
-        .unwrap_or_default();
+fn parse_sweep_run_options(body: &Value) -> Result<SweepRunOptions, String> {
+    if body.get("inUse").is_some() {
+        return Err(
+            "sweep does not accept an inUse override; runtime preservation always uses fresh discovery"
+                .to_string(),
+        );
+    }
     let path_env = body
         .get("pathEnv")
         .and_then(|v| v.as_str())
         .map(String::from);
     let grace_ms = body.get("graceMs").and_then(|v| v.as_u64());
-    SweepRunOptions {
-        in_use_override,
-        extra_in_use,
+    Ok(SweepRunOptions {
         path_env,
         claimed_at_ms: None,
         grace_ms,
-    }
+    })
 }
 
 /// CLI entrypoint helper for `toolroll-engine <group> <op> --json <raw> | --json-file <path>`.
@@ -1891,5 +1892,174 @@ mod tests {
             "Project B after-pass failed: {:?}",
             after_res
         );
+    }
+
+    #[tokio::test]
+    async fn sweep_handlers_reject_in_use_override_and_preserve_freshly_discovered_runtime() {
+        let raw_dir =
+            std::env::temp_dir().join(format!("tr-hk-inuse-reject-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&raw_dir).unwrap();
+        let dir = std::fs::canonicalize(&raw_dir).unwrap();
+        let db_path = dir.join("orders.db");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".local").join("bin")).unwrap();
+
+        let staged = dir.join("staged-upgrades");
+        let now_ms = 1_800_000_000_000i64;
+        for (name, age_days) in [
+            ("browser-0", 12i64),
+            ("browser-a", 9),
+            ("browser-b", 5),
+            ("browser-c", 1),
+        ] {
+            let rt_dist = staged.join(name).join("runtime").join("dist");
+            std::fs::create_dir_all(&rt_dist).unwrap();
+            std::fs::write(rt_dist.join("cli.js"), "// cli\n").unwrap();
+            std::fs::write(
+                staged.join(name).join("deployment.json"),
+                json!({
+                    "phase": "deployed",
+                    "deployedAt": crate::backup::iso_from_ms(now_ms - age_days * 86_400_000),
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        // `browser-0` is freshly discoverable via the installed CLI link `~/.local/bin/toolroll`!
+        let cli_link = home.join(".local").join("bin").join("toolroll");
+        std::os::unix::fs::symlink(
+            staged
+                .join("browser-0")
+                .join("runtime")
+                .join("dist")
+                .join("cli.js"),
+            &cli_link,
+        )
+        .unwrap();
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, role TEXT, outcome TEXT, branch TEXT, head_revision TEXT, started_at TEXT, finished_at TEXT, worktree TEXT);
+                 CREATE TABLE run_process (id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, pid INTEGER, exited_at TEXT);
+                 CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, released_at TEXT, expires_at TEXT NOT NULL);
+                 CREATE TABLE storage_sweep (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, source TEXT NOT NULL, actor TEXT NOT NULL, result TEXT NOT NULL);
+                 CREATE TABLE service_cursor (key TEXT PRIMARY KEY, value INTEGER NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE action_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, repo TEXT, task_id TEXT, run_id INTEGER, action TEXT NOT NULL, outcome TEXT NOT NULL, source TEXT NOT NULL, detail TEXT);
+                 CREATE TABLE check_result (id INTEGER PRIMARY KEY AUTOINCREMENT, recorded_at TEXT NOT NULL);
+                 CREATE TABLE local_observation (id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at TEXT NOT NULL);
+                 CREATE TABLE ci_flaky_observation (id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at TEXT NOT NULL);
+                 CREATE TABLE ci_pairing_rejected (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL);",
+            )
+            .unwrap();
+        }
+
+        let stale_override_body = json!({
+            "db": db_path.to_string_lossy(),
+            "home": home.to_string_lossy(),
+            "pathEnv": "/usr/bin:/bin",
+            "tempRoots": [],
+            "now": crate::backup::iso_from_ms(now_ms),
+            "save": false,
+            "inUse": [staged.join("browser-b").join("runtime").join("dist").join("cli.js").to_string_lossy()],
+        });
+
+        let machine = machine_context_from_os(Vec::new());
+        let cli_res = dispatch_cli_housekeeping_op(
+            "sweep",
+            "run",
+            &stale_override_body,
+            Some(&db_path),
+            &home,
+            None,
+            &machine,
+            None,
+        );
+        assert!(
+            cli_res.is_err(),
+            "production CLI sweep/run must reject inUse override, got: {cli_res:?}"
+        );
+        assert!(
+            staged.join("browser-0").is_dir(),
+            "freshly discoverable CLI runtime browser-0 must NOT be deleted when caller passes stale inUse"
+        );
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let sched = Scheduler::new(db.clone(), dir.clone(), dir.clone());
+        let coord = HousekeepingCoordinator::new(
+            db.clone(),
+            sched,
+            db_path.clone(),
+            dir.clone(),
+            home.clone(),
+            machine,
+        );
+        let http_run = handle_housekeeping_route(
+            Role::Executor,
+            "POST",
+            "/v1/housekeeping/sweep/run",
+            stale_override_body.clone(),
+            coord.clone(),
+        )
+        .await;
+        assert!(
+            matches!(http_run, Some((400, _))),
+            "production HTTP sweep/run must return 400 on inUse override, got: {http_run:?}"
+        );
+        let http_idle = handle_housekeeping_route(
+            Role::Executor,
+            "POST",
+            "/v1/housekeeping/sweep/idle",
+            stale_override_body,
+            coord.clone(),
+        )
+        .await;
+        assert!(
+            matches!(http_idle, Some((400, _))),
+            "production HTTP sweep/idle must return 400 on inUse override, got: {http_idle:?}"
+        );
+        assert!(
+            staged.join("browser-0").is_dir(),
+            "browser-0 must remain intact after rejected sweep requests"
+        );
+
+        let clean_body = json!({
+            "db": db_path.to_string_lossy(),
+            "home": home.to_string_lossy(),
+            "pathEnv": "/usr/bin:/bin",
+            "tempRoots": [],
+            "now": crate::backup::iso_from_ms(now_ms),
+            "save": false,
+        });
+        let http_ok = handle_housekeeping_route(
+            Role::Executor,
+            "POST",
+            "/v1/housekeeping/sweep/run",
+            clean_body,
+            coord.clone(),
+        )
+        .await;
+        assert!(
+            matches!(http_ok, Some((200, _))),
+            "sweep/run without inUse override must succeed via fresh discovery, got: {http_ok:?}"
+        );
+        assert!(
+            staged.join("browser-0").is_dir(),
+            "freshly discovered CLI runtime browser-0 must be preserved"
+        );
+        assert!(
+            staged.join("browser-c").is_dir(),
+            "newest staged runtime browser-c must be preserved"
+        );
+        assert!(
+            !staged.join("browser-a").exists() && !staged.join("browser-b").exists(),
+            "unreferenced middle staged runtimes must be swept"
+        );
+
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

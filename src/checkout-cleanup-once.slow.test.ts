@@ -131,7 +131,7 @@ async function existingInstall() {
 
 const servicePass = (owner: object, when: Date) => {
   store.acquireWatchLease("builder-1", repo, "toolroll-service:watch-1", 10 * 60_000, when);
-  return idleStorageSweep(store, { databaseFile: file, pool, tempRoots: [], owner, inUse: () => [] }, () => when);
+  return idleStorageSweep(store, { databaseFile: file, pool, tempRoots: [], owner }, () => when);
 };
 
 test("an existing installation: the service's first pass runs the one-time clean-up through a recent sweep and running work, once, and saves what went and what stayed and why", async () => {
@@ -260,7 +260,7 @@ const operatorYes = () => {
   if (!alex.ok) throw new Error("alex");
   return ["clean", "--finished", "--yes", "--as", "alex", "--token", alex.token];
 };
-const sweepNow = (when: Date) => executeSweep(store, { databaseFile: file, pool, tempRoots: [], actor: "worker", inUse: () => [] }, () => when);
+const sweepNow = (when: Date) => executeSweep(store, { databaseFile: file, pool, tempRoots: [], actor: "worker" }, () => when);
 
 test("a previewed folder already gone when the pass runs (a pass removed it, then stopped before saving) is reported as removed", async () => {
   const [one, two] = await finishedPair();

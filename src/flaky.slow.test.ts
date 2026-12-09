@@ -169,7 +169,7 @@ describe("retention, through the real sweep", () => {
     const old = new Date(RELEASE_NOW.getTime() - 200 * 86_400_000);
     checked(f, FAILING, { at: old }); checked(f, PASSING, { at: old });
     expect(observations(f)).toHaveLength(1);
-    const swept = await executeSweep(f.store, { databaseFile: f.databaseFile, pool: null, tempRoots: [], actor: "worker", inUse: () => [] }, () => RELEASE_NOW);
+    const swept = await executeSweep(f.store, { databaseFile: f.databaseFile, pool: null, tempRoots: [], actor: "worker" }, () => RELEASE_NOW);
     expect(swept.parts.find(one => one.kind === "check history")?.problem).toBeUndefined();
     expect(swept.parts.find(one => one.kind === "check history")?.count).toBeGreaterThan(0);
     expect(observations(f)).toEqual([]);

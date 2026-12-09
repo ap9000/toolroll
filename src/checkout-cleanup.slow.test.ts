@@ -319,7 +319,7 @@ test("a task rebuilt after its result merged keeps the new checkout for review i
 });
 
 const onceRuns = () => store.actionLedger({ repos: null }).filter(one => one.action === ONCE_ACTION);
-const sweepDeps = () => ({ databaseFile: file, pool, tempRoots: [], inUse: () => [] });
+const sweepDeps = () => ({ databaseFile: file, pool, tempRoots: [] });
 
 test("the storage sweep cleans every finished task's checkout once, past the worker's cap: preview saved first, unsaved work and results in review kept with why, branches kept, never again", async () => {
   const finished: string[] = [];

@@ -33,8 +33,6 @@ export type SweepDeps = {
   owner?: object;
   /** Override home directory for runtime keep-list lookups (tests). */
   home?: string;
-  /** Override in-use runtime paths (tests). */
-  inUse?: () => string[];
   /** Override PATH used when scanning installed CLI links (tests). */
   pathEnv?: string;
   /** Grace window between SIGTERM and SIGKILL for orphan processes (ms). */
@@ -53,7 +51,6 @@ function sweepPayload(deps: SweepDeps, now: Date, save: boolean): Record<string,
     now: now.toISOString(),
     save,
     ...(deps.home !== undefined ? { home: deps.home } : {}),
-    ...(deps.inUse !== undefined ? { inUse: deps.inUse() } : {}),
     ...(deps.pathEnv !== undefined ? { pathEnv: deps.pathEnv } : {}),
     ...(deps.graceMs !== undefined ? { graceMs: deps.graceMs } : {}),
   };

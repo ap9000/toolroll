@@ -24,6 +24,7 @@ use crate::retention::{
 use crate::worktree_pool::{PoolContext, SqliteWorktreeStore};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
@@ -41,6 +42,7 @@ pub const SWEEP_KEEP: usize = 30;
 pub const TEMP_MAX: usize = 20_000;
 pub const ITEMS_MAX: usize = 20;
 pub const SHARED_UNUSED_MS: i64 = 7 * DAY_MS;
+const PARTIAL_STALE_MS: i64 = DAY_MS;
 const UNFINISHED_STAGE_KEEP_MS: i64 = 7 * DAY_MS;
 const BIRTH_SLACK_MS: i64 = 2_000;
 const ORPHAN_STOP_GRACE_MS: u64 = 10_000;
@@ -450,17 +452,32 @@ fn path_contains_any(base: &Path, targets: &[PathBuf]) -> bool {
 
 fn linked_shared_key(worktree: &Path, deps_root: &Path) -> Option<String> {
     let note = fs::read_to_string(worktree.join("node_modules").join(".toolroll-shared")).ok()?;
-    let target = resolve_lexical(Path::new(note.trim()));
-    let root = resolve_lexical(deps_root);
-    let rel = target.strip_prefix(&root).ok()?;
-    let mut comps = rel.components();
-    let key = comps.next()?.as_os_str().to_str()?.to_string();
-    let folder = comps.next()?.as_os_str().to_str()?;
-    if folder == "node_modules" && comps.next().is_none() {
-        Some(key)
-    } else {
-        None
+    let trimmed = note.trim();
+    if trimmed.is_empty() {
+        return None;
     }
+    let raw_target = Path::new(trimmed);
+    for (target, root) in [
+        (resolve_lexical(raw_target), resolve_lexical(deps_root)),
+        (
+            canonical_even_missing(raw_target),
+            canonical_even_missing(deps_root),
+        ),
+    ] {
+        if let Ok(rel) = target.strip_prefix(&root) {
+            let mut comps = rel.components();
+            let Some(key) = comps.next().and_then(|c| c.as_os_str().to_str()) else {
+                continue;
+            };
+            let Some(folder) = comps.next().and_then(|c| c.as_os_str().to_str()) else {
+                continue;
+            };
+            if folder == "node_modules" && comps.next().is_none() {
+                return Some(key.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Check whether live work uses `path` right now (fail closed: if OS processes cannot be read while
@@ -736,16 +753,385 @@ fn sweep_test_temp(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SharedCopyJournal {
+    key: String,
+    #[serde(default)]
+    dir: String,
+    #[serde(default)]
+    repo: String,
+    #[serde(default)]
+    lock: String,
+    #[serde(default)]
+    node: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    used_at: String,
+    #[serde(default)]
+    retired: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SharedReadyFile {
+    version: u32,
+    repo: String,
+    key: String,
+    lock: String,
+    #[serde(default)]
+    node: String,
+    #[serde(rename = "createdAt", default)]
+    created_at: String,
+}
+
+fn read_shared_ready(dir: &Path) -> Option<SharedReadyFile> {
+    let raw = fs::read_to_string(dir.join("ready.json")).ok()?;
+    let parsed: SharedReadyFile = serde_json::from_str(&raw).ok()?;
+    if parsed.version == 1 && !parsed.key.is_empty() && !parsed.lock.is_empty() {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+fn sha256_pair_hex(lock: &str, manifest: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(lock.as_bytes());
+    h.update([0u8]);
+    h.update(manifest.as_bytes());
+    crate::git_view::hex_encode(&h.finalize())
+}
+
+/// Minimal order-preserving JSON value so stripping root `version` matches Node's `JSON.stringify`
+/// byte-for-byte without sorting object keys.
+enum OrdJson {
+    Null,
+    Bool(bool),
+    Num(String),
+    Str(String),
+    Arr(Vec<OrdJson>),
+    Obj(Vec<(String, OrdJson)>),
+}
+
+struct OrdJsonParser<'a> {
+    bytes: &'a [u8],
+    src: &'a str,
+    pos: usize,
+}
+
+impl<'a> OrdJsonParser<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_value(&mut self) -> Option<OrdJson> {
+        self.skip_ws();
+        let b = *self.bytes.get(self.pos)?;
+        match b {
+            b'{' => self.parse_obj(),
+            b'[' => self.parse_arr(),
+            b'"' => Some(OrdJson::Str(self.parse_string()?)),
+            b't' if self.src[self.pos..].starts_with("true") => {
+                self.pos += 4;
+                Some(OrdJson::Bool(true))
+            }
+            b'f' if self.src[self.pos..].starts_with("false") => {
+                self.pos += 5;
+                Some(OrdJson::Bool(false))
+            }
+            b'n' if self.src[self.pos..].starts_with("null") => {
+                self.pos += 4;
+                Some(OrdJson::Null)
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = self.pos;
+                while self.pos < self.bytes.len()
+                    && matches!(
+                        self.bytes[self.pos],
+                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+                    )
+                {
+                    self.pos += 1;
+                }
+                let raw = &self.src[start..self.pos];
+                let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
+                Some(OrdJson::Num(serde_json::to_string(&parsed).ok()?))
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if *self.bytes.get(self.pos)? != b'"' {
+            return None;
+        }
+        let start = self.pos;
+        self.pos += 1;
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b'\\' => self.pos += 2,
+                b'"' => {
+                    self.pos += 1;
+                    return serde_json::from_str::<String>(&self.src[start..self.pos]).ok();
+                }
+                _ => self.pos += 1,
+            }
+        }
+        None
+    }
+
+    fn parse_arr(&mut self) -> Option<OrdJson> {
+        self.pos += 1;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b']') {
+            self.pos += 1;
+            return Some(OrdJson::Arr(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match *self.bytes.get(self.pos)? {
+                b',' => self.pos += 1,
+                b']' => {
+                    self.pos += 1;
+                    return Some(OrdJson::Arr(items));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_obj(&mut self) -> Option<OrdJson> {
+        self.pos += 1;
+        let mut entries: Vec<(String, OrdJson)> = Vec::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'}') {
+            self.pos += 1;
+            return Some(OrdJson::Obj(entries));
+        }
+        loop {
+            self.skip_ws();
+            let k = self.parse_string()?;
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b':') {
+                return None;
+            }
+            self.pos += 1;
+            let v = self.parse_value()?;
+            if let Some(existing) = entries.iter_mut().find(|(ek, _)| ek == &k) {
+                existing.1 = v;
+            } else {
+                entries.push((k, v));
+            }
+            self.skip_ws();
+            match *self.bytes.get(self.pos)? {
+                b',' => self.pos += 1,
+                b'}' => {
+                    self.pos += 1;
+                    return Some(OrdJson::Obj(entries));
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+fn write_ord_json(val: &OrdJson, out: &mut String) {
+    match val {
+        OrdJson::Null => out.push_str("null"),
+        OrdJson::Bool(true) => out.push_str("true"),
+        OrdJson::Bool(false) => out.push_str("false"),
+        OrdJson::Num(s) => out.push_str(s),
+        OrdJson::Str(s) => {
+            if let Ok(enc) = serde_json::to_string(s) {
+                out.push_str(&enc);
+            }
+        }
+        OrdJson::Arr(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_ord_json(item, out);
+            }
+            out.push(']');
+        }
+        OrdJson::Obj(entries) => {
+            out.push('{');
+            for (i, (k, v)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                if let Ok(enc) = serde_json::to_string(k) {
+                    out.push_str(&enc);
+                }
+                out.push(':');
+                write_ord_json(v, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn normalize_npm_json(text: &str, is_lock: bool) -> Option<String> {
+    let mut parser = OrdJsonParser {
+        bytes: text.as_bytes(),
+        src: text,
+        pos: 0,
+    };
+    let mut root = parser.parse_value()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return None;
+    }
+    let OrdJson::Obj(ref mut entries) = root else {
+        return None;
+    };
+    entries.retain(|(k, _)| k != "version");
+    if is_lock {
+        if let Some((_, OrdJson::Obj(ref mut pkgs))) =
+            entries.iter_mut().find(|(k, _)| k == "packages")
+        {
+            if let Some((_, OrdJson::Obj(ref mut root_pkg))) =
+                pkgs.iter_mut().find(|(k, _)| k.is_empty())
+            {
+                root_pkg.retain(|(k, _)| k != "version");
+            }
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    write_ord_json(&root, &mut out);
+    Some(out)
+}
+
+fn has_workspace_link(lock_text: &str) -> bool {
+    let bytes = lock_text.as_bytes();
+    let needle = b"\"link\"";
+    let mut pos = 0usize;
+    while let Some(off) = lock_text[pos..].find("\"link\"") {
+        let mut i = pos + off + needle.len();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b':' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if lock_text[i..].starts_with("true") {
+                return true;
+            }
+        }
+        pos = pos + off + needle.len();
+    }
+    false
+}
+
+fn checkout_lock_digests(checkout: &Path) -> Option<(String, String)> {
+    let lock = fs::read_to_string(checkout.join("npm-shrinkwrap.json"))
+        .or_else(|_| fs::read_to_string(checkout.join("package-lock.json")))
+        .ok()?;
+    if has_workspace_link(&lock) {
+        return None;
+    }
+    let manifest = fs::read_to_string(checkout.join("package.json")).ok()?;
+    let norm_lock = normalize_npm_json(&lock, true)?;
+    let norm_manifest = normalize_npm_json(&manifest, false)?;
+    Some((
+        sha256_pair_hex(&norm_lock, &norm_manifest),
+        sha256_pair_hex(&lock, &manifest),
+    ))
+}
+
+fn is_shared_copy_used(
+    conn: &Connection,
+    real_deps_root: &Path,
+    copy_dir: &Path,
+    original_dir: &Path,
+    journal_meta: &SharedCopyJournal,
+    now_ms: i64,
+    spare: &dyn Fn(&Path) -> bool,
+) -> bool {
+    if spare(original_dir) || spare(copy_dir) {
+        return true;
+    }
+    // Re-read ready.json mtime from disk (a racing `linkInto` touches `ready.json`).
+    let used_ms = mtime_ms(&copy_dir.join("ready.json"))
+        .or_else(|| parse_iso_ms(&journal_meta.used_at))
+        .or_else(|| parse_iso_ms(&journal_meta.created_at));
+    if used_ms.is_none_or(|t| now_ms - t <= SHARED_UNUSED_MS) {
+        return true;
+    }
+    let Ok(wts) = list_worktrees_conn(conn) else {
+        // Fail closed if checkout list cannot be read.
+        return true;
+    };
+    let retired = copy_dir.join("retired").exists() || journal_meta.retired;
+    let ready = read_shared_ready(copy_dir);
+    let expected_repo = ready
+        .as_ref()
+        .map(|r| r.repo.as_str())
+        .unwrap_or(journal_meta.repo.as_str());
+    let expected_lock = ready
+        .as_ref()
+        .map(|r| r.lock.as_str())
+        .unwrap_or(journal_meta.lock.as_str());
+
+    for row in wts {
+        let wt_path = Path::new(&row.path);
+        if let Some(linked) = linked_shared_key(wt_path, real_deps_root) {
+            if linked == journal_meta.key {
+                return true;
+            }
+            continue;
+        }
+        if !retired
+            && !expected_repo.is_empty()
+            && (row.repo == expected_repo
+                || canonical_even_missing(Path::new(&row.repo))
+                    == canonical_even_missing(Path::new(expected_repo)))
+            && wt_path.exists()
+        {
+            if let Some((norm_dig, raw_dig)) = checkout_lock_digests(wt_path) {
+                if expected_lock == norm_dig || expected_lock == raw_dig {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn sweep_unused_dependencies(
     conn: &Connection,
     deps_root: &Path,
     now_ms: i64,
+    machine: &MachineContext,
     spare: &dyn Fn(&Path) -> bool,
+) -> SweepPart {
+    sweep_unused_dependencies_for(conn, deps_root, now_ms, machine, spare, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sweep_unused_dependencies_for(
+    conn: &Connection,
+    deps_root: &Path,
+    now_ms: i64,
+    machine: &MachineContext,
+    spare: &dyn Fn(&Path) -> bool,
+    on_quarantined: Option<QuarantineHook<'_>>,
 ) -> SweepPart {
     let mut removed = Vec::new();
     let mut bytes = 0u64;
     let mut failed = 0usize;
-    let Ok(rd) = fs::read_dir(deps_root) else {
+    let Ok(real_root) = fs::canonicalize(deps_root) else {
         return SweepPart {
             kind: "dependencies".to_string(),
             count: 0,
@@ -757,49 +1143,156 @@ fn sweep_unused_dependencies(
         };
     };
 
-    let linked_keys = |conn: &Connection| -> HashSet<String> {
-        let mut set = HashSet::new();
-        if let Ok(wts) = list_worktrees_conn(conn) {
-            for row in wts {
-                if let Some(k) = linked_shared_key(Path::new(&row.path), deps_root) {
-                    set.insert(k);
+    let finish_trash = |mut trash: QuarantineEntry<Option<SharedCopyJournal>>,
+                        removed: &mut Vec<String>,
+                        bytes: &mut u64,
+                        failed: &mut usize| {
+        if let Some(hook) = on_quarantined {
+            hook(&trash.original, &trash.path);
+        }
+        let orig_str = trash.original.to_string_lossy().into_owned();
+        if !trash.journal.deleting {
+            let used = match trash.journal.data {
+                Some(ref meta) => is_shared_copy_used(
+                    conn,
+                    &real_root,
+                    &trash.path,
+                    &trash.original,
+                    meta,
+                    now_ms,
+                    spare,
+                ),
+                None => spare(&trash.original) || spare(&trash.path),
+            };
+            if used {
+                if !restore_quarantine(&trash) {
+                    *failed += 1;
                 }
+                release_quarantine(&trash);
+                return;
             }
         }
-        set
+        // Measure disk usage ONLY on the quarantined directory (already invisible to `readyCopy`
+        // so no checkout can link or validate `deps/<key>` during the walk).
+        let sz = if trash.journal.data.is_some() {
+            checkout_disk_bytes(&trash.path)
+        } else {
+            0
+        };
+        // Re-check users right before irreversible deletion (while still restorable).
+        if !trash.journal.deleting {
+            let used_after_walk = match trash.journal.data {
+                Some(ref meta) => is_shared_copy_used(
+                    conn,
+                    &real_root,
+                    &trash.path,
+                    &trash.original,
+                    meta,
+                    now_ms,
+                    spare,
+                ),
+                None => spare(&trash.original) || spare(&trash.path),
+            };
+            if used_after_walk {
+                if !restore_quarantine(&trash) {
+                    *failed += 1;
+                }
+                release_quarantine(&trash);
+                return;
+            }
+        }
+        match delete_quarantine(&mut trash) {
+            Ok(()) => {
+                if trash.journal.data.is_some() {
+                    *bytes = bytes.saturating_add(sz);
+                    removed.push(orig_str);
+                }
+            }
+            Err(_) => {
+                *failed += 1;
+                release_quarantine(&trash);
+            }
+        }
     };
-    let used = linked_keys(conn);
 
+    // 1. Recover any orphaned `.toolroll-trash-*` entries left by an earlier interrupted sweep.
+    for entry in quarantine_entries::<Option<SharedCopyJournal>>(&real_root) {
+        if let Some(claimed) = claim_quarantine(&entry, machine) {
+            finish_trash(claimed, &mut removed, &mut bytes, &mut failed);
+        }
+    }
+
+    let Ok(rd) = fs::read_dir(&real_root) else {
+        return SweepPart {
+            kind: "dependencies".to_string(),
+            count: removed.len(),
+            bytes,
+            failed,
+            more: None,
+            problem: None,
+            items: removed.into_iter().take(ITEMS_MAX).collect(),
+        };
+    };
+
+    let mut copy_names = Vec::new();
+    let mut debris_paths = Vec::new();
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.len() != 24
-            || !name
+        if name.len() == 24
+            && name
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
-            continue;
+            copy_names.push(name);
+        } else if name.contains(".partial-") {
+            let p = real_root.join(&name);
+            if mtime_ms(&p).is_some_and(|t| now_ms - t > PARTIAL_STALE_MS) {
+                debris_paths.push(p);
+            }
         }
-        if used.contains(&name) {
+    }
+
+    // 2. Quarantine each candidate copy FIRST (writing `.toolroll-sweep.json` and renaming out
+    //    of live `deps/<key>`), then re-check users/links and restore if any checkout claimed it.
+    for name in copy_names {
+        let dir = real_root.join(&name);
+        let Some(ready) = read_shared_ready(&dir) else {
             continue;
-        }
-        let dir = deps_root.join(&name);
-        let ready = dir.join("ready.json");
-        let Some(used_ms) = mtime_ms(&ready) else {
+        };
+        let Some(used_ms) = mtime_ms(&dir.join("ready.json")) else {
             continue;
         };
         if now_ms - used_ms <= SHARED_UNUSED_MS {
             continue;
         }
-        // Re-check right before removal.
-        if linked_keys(conn).contains(&name) || spare(&dir) {
+        let meta = SharedCopyJournal {
+            key: name.clone(),
+            dir: dir.to_string_lossy().into_owned(),
+            repo: ready.repo,
+            lock: ready.lock,
+            node: ready.node,
+            created_at: ready.created_at,
+            used_at: iso_from_ms(used_ms),
+            retired: dir.join("retired").exists(),
+        };
+        if is_shared_copy_used(conn, &real_root, &dir, &dir, &meta, now_ms, spare) {
             continue;
         }
-        let sz = checkout_disk_bytes(&dir);
-        match remove_tree_writable(&dir) {
-            Ok(()) => {
-                bytes = bytes.saturating_add(sz);
-                removed.push(dir.to_string_lossy().into_owned());
-            }
+        match quarantine_dir(&dir, Some(meta), machine) {
+            Ok(Some(trash)) => finish_trash(trash, &mut removed, &mut bytes, &mut failed),
+            Ok(None) => {}
+            Err(_) => failed += 1,
+        }
+    }
+
+    // 3. Quarantine and remove stale `.partial-*` promotion debris.
+    for debris in debris_paths {
+        if spare(&debris) {
+            continue;
+        }
+        match quarantine_dir::<Option<SharedCopyJournal>>(&debris, None, machine) {
+            Ok(Some(trash)) => finish_trash(trash, &mut removed, &mut bytes, &mut failed),
+            Ok(None) => {}
             Err(_) => failed += 1,
         }
     }
@@ -994,7 +1487,7 @@ fn quarantine_dir<T: Serialize + for<'de> Deserialize<'de> + Clone>(
         return Ok(None);
     }
     let (pid, host, boot_id, machine_id) = current_owner_identity(machine);
-    let journal = match read_quarantine_journal::<T>(original) {
+    let (journal, wrote_fresh) = match read_quarantine_journal::<T>(original) {
         Some(existing) => {
             if quarantine_owner_alive(&existing, machine) {
                 return Ok(None);
@@ -1007,7 +1500,7 @@ fn quarantine_dir<T: Serialize + for<'de> Deserialize<'de> + Clone>(
                 ..existing
             };
             write_quarantine_journal(original, &updated, false)?;
-            updated
+            (updated, false)
         }
         None => {
             let name = original
@@ -1025,14 +1518,23 @@ fn quarantine_dir<T: Serialize + for<'de> Deserialize<'de> + Clone>(
                 machine_id,
             };
             write_quarantine_journal(original, &fresh, true)?;
-            fresh
+            (fresh, true)
         }
     };
     let parent = original
         .parent()
         .ok_or_else(|| "stage has no parent".to_string())?;
     let trash_path = fresh_trash_path(parent);
-    fs::rename(original, &trash_path).map_err(|e| format!("quarantine rename: {e}"))?;
+    if let Err(e) = fs::rename(original, &trash_path) {
+        if wrote_fresh {
+            let _ = fs::remove_file(original.join(QUARANTINE_NOTE));
+        } else {
+            let mut released = journal;
+            released.pid = 0;
+            let _ = write_quarantine_journal(original, &released, false);
+        }
+        return Err(format!("quarantine rename: {e}"));
+    }
     Ok(Some(QuarantineEntry {
         path: trash_path,
         original: original.to_path_buf(),
@@ -1741,14 +2243,18 @@ fn sweep_staged_runtimes_for(
             hook(&trash.original, &trash.path);
         }
         let orig_str = trash.original.to_string_lossy().into_owned();
-        let should_keep = match read_in_use() {
-            Err(_) => true,
-            Ok(in_use_now) => {
-                let again = compute_stage_plan(state_dir, &in_use_now, now_ms);
-                again.refused.is_some()
-                    || !again.go.iter().any(|s| s.path == orig_str)
-                    || spare(&trash.original)
-                    || spare(&trash.path)
+        let should_keep = if trash.journal.deleting {
+            false
+        } else {
+            match read_in_use() {
+                Err(_) => true,
+                Ok(in_use_now) => {
+                    let again = compute_stage_plan(state_dir, &in_use_now, now_ms);
+                    again.refused.is_some()
+                        || !again.go.iter().any(|s| s.path == orig_str)
+                        || spare(&trash.original)
+                        || spare(&trash.path)
+                }
             }
         };
         if should_keep {
@@ -2257,35 +2763,55 @@ fn sweep_orphans_with_obs(
         );
     }
 
-    // Send SIGTERM, wait up to grace_ms checking same-pid+birth, then SIGKILL stragglers.
+    // Send SIGTERM, wait up to grace_ms checking same-pid+birth, then SIGKILL ONLY confirmed stragglers.
+    // If the final process census fails, NEVER escalate to SIGKILL (PIDs could have been reused);
+    // stop escalation and surface a partial result.
     for t in &again {
         let _ = send_signal(t.row.pid, libc::SIGTERM);
     }
-    let remaining = || -> Vec<&OrphanTarget> {
-        let Ok(rows) = read_census() else {
-            return again.iter().collect();
-        };
+    let remaining = || -> Result<Vec<&OrphanTarget>, String> {
+        let rows = read_census()?;
         let alive: HashMap<u32, &NativeProcRow> = rows.iter().map(|r| (r.pid, r)).collect();
-        again
+        Ok(again
             .iter()
             .filter(|one| {
                 alive
                     .get(&one.row.pid)
                     .is_some_and(|now| (now.born_ms - one.row.born_ms).abs() <= BIRTH_SLACK_MS)
             })
-            .collect()
+            .collect())
     };
     let deadline = Instant::now() + Duration::from_millis(grace_ms);
-    let mut left = remaining();
-    while !left.is_empty() && Instant::now() < deadline {
+    let mut census_error: Option<String>;
+    let mut left: Vec<&OrphanTarget>;
+    loop {
+        match remaining() {
+            Ok(still_alive) => {
+                census_error = None;
+                left = still_alive;
+                if left.is_empty() || Instant::now() >= deadline {
+                    break;
+                }
+            }
+            Err(err) => {
+                census_error = Some(err);
+                left = Vec::new();
+                if Instant::now() >= deadline {
+                    break;
+                }
+            }
+        }
         let rem = deadline.saturating_duration_since(Instant::now());
         std::thread::sleep(rem.min(Duration::from_millis(100)));
-        left = remaining();
     }
-    let killed_pids: HashSet<u32> = left.iter().map(|t| t.row.pid).collect();
-    for t in &left {
-        let _ = send_signal(t.row.pid, libc::SIGKILL);
-    }
+    let killed_pids: HashSet<u32> = if census_error.is_none() {
+        for t in &left {
+            let _ = send_signal(t.row.pid, libc::SIGKILL);
+        }
+        left.iter().map(|t| t.row.pid).collect()
+    } else {
+        HashSet::new()
+    };
 
     let at_iso = iso_from_ms(now_ms);
     let mut items = Vec::new();
@@ -2297,13 +2823,15 @@ fn sweep_orphans_with_obs(
             .and_then(|s| s.to_str())
             .unwrap_or(&one.root.path);
         let was_killed = killed_pids.contains(&one.row.pid);
-        items.push(format!(
-            "{} ({}), {}, in {}",
-            one.row.name,
-            one.row.pid,
-            duration_words(ran_ms),
-            one.root.path
-        ));
+        if census_error.is_none() {
+            items.push(format!(
+                "{} ({}), {}, in {}",
+                one.row.name,
+                one.row.pid,
+                duration_words(ran_ms),
+                one.root.path
+            ));
+        }
         let kind_word = if one.root.kind == "checkout" {
             "checkout"
         } else {
@@ -2314,7 +2842,13 @@ fn sweep_orphans_with_obs(
         } else {
             format!("; started by orphan {}", one.orphan_pid)
         };
-        let sigkill_note = if was_killed { "; needed SIGKILL" } else { "" };
+        let sigkill_note = if census_error.is_some() {
+            "; sent SIGTERM; skipped SIGKILL (process census failed)"
+        } else if was_killed {
+            "; needed SIGKILL"
+        } else {
+            ""
+        };
         ledger.push(OrphanLedgerEntry {
             at: at_iso.clone(),
             actor: actor.to_string(),
@@ -2327,6 +2861,23 @@ fn sweep_orphans_with_obs(
                 duration_words(ran_ms),
             ),
         });
+    }
+
+    if let Some(err) = census_error {
+        return (
+            SweepPart {
+                kind: "orphans".to_string(),
+                count: 0,
+                bytes: 0,
+                failed: 0,
+                more: None,
+                problem: Some(format!(
+                    "couldn't confirm process identity before SIGKILL: {err}"
+                )),
+                items: Vec::new(),
+            },
+            ledger,
+        );
     }
 
     (
@@ -2506,10 +3057,6 @@ pub fn save_sweep_in_tx(conn: &Connection, record: &SweepRecord) -> Result<(), S
 
 #[derive(Debug, Clone, Default)]
 pub struct SweepRunOptions {
-    /// Override in-use runtime paths (for deterministic unit tests; None in production).
-    pub in_use_override: Option<Vec<PathBuf>>,
-    /// Extra in-use runtime paths added on top of OS discovery.
-    pub extra_in_use: Vec<PathBuf>,
     /// Override PATH used when scanning installed CLI links (defaults to process PATH).
     pub path_env: Option<String>,
     /// Cursor timestamp claimed by the scheduler (used to guard 1h retry rescheduling).
@@ -2667,12 +3214,8 @@ fn run_sweep_walk(
         .path_env
         .clone()
         .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
-    let read_in_use = || -> Result<Vec<PathBuf>, String> {
-        if let Some(ref ov) = opts.in_use_override {
-            return Ok(ov.clone());
-        }
-        runtimes_in_use(state_dir, home, &path_env, &opts.extra_in_use)
-    };
+    let read_in_use =
+        || -> Result<Vec<PathBuf>, String> { runtimes_in_use(state_dir, home, &path_env, &[]) };
     parts.push(sweep_staged_runtimes_for(
         state_dir,
         now_ms,
@@ -2681,7 +3224,9 @@ fn run_sweep_walk(
         &spare,
         None,
     ));
-    parts.push(sweep_unused_dependencies(conn, &deps_root, now_ms, &spare));
+    parts.push(sweep_unused_dependencies(
+        conn, &deps_root, now_ms, machine, &spare,
+    ));
 
     Ok((parts, orphan_ledger))
 }
@@ -3700,10 +4245,7 @@ mod tests {
         .unwrap();
 
         let machine = machine_context_from_os(Vec::new());
-        let opts = SweepRunOptions {
-            in_use_override: Some(Vec::new()),
-            ..Default::default()
-        };
+        let opts = SweepRunOptions::default();
         let rec = execute_sweep_conn_with_options(
             &mut conn,
             &db_path,
@@ -3768,5 +4310,480 @@ mod tests {
         );
         drop(conn);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_unused_dependencies_quarantines_and_restores_when_checkout_links_during_walk() {
+        let raw_dir =
+            std::env::temp_dir().join(format!("tr-sweep-deps-race-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&raw_dir).unwrap();
+        let dir = fs::canonicalize(&raw_dir).unwrap();
+        let deps_root = dir.join("deps");
+        let key = "a".repeat(24);
+        let dep_dir = deps_root.join(&key);
+        let dep_nm = dep_dir.join("node_modules");
+        fs::create_dir_all(dep_nm.join("left-pad")).unwrap();
+        fs::write(
+            dep_nm.join("left-pad").join("index.js"),
+            "module.exports = 1;\n",
+        )
+        .unwrap();
+        let now_ms = 1_800_000_000_000i64;
+        let old_ms = now_ms - (SHARED_UNUSED_MS + DAY_MS);
+        fs::write(
+            dep_dir.join("ready.json"),
+            serde_json::json!({
+                "version": 1,
+                "repo": "/repo",
+                "key": key,
+                "lock": "lock-digest",
+                "node": "v26",
+                "setup": "setup-digest",
+                "tree": null,
+                "createdAt": iso_from_ms(old_ms),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ready_file = fs::OpenOptions::new()
+            .write(true)
+            .open(dep_dir.join("ready.json"))
+            .unwrap();
+        ready_file
+            .set_modified(UNIX_EPOCH + Duration::from_millis(old_ms as u64))
+            .unwrap();
+        drop(ready_file);
+
+        let wt = dir.join("wt-linking");
+        fs::create_dir_all(&wt).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, released_at) VALUES (?1, '/repo', 'feat/link', NULL, 1, ?2, ?2)",
+            params![wt.to_string_lossy().as_ref(), iso_from_ms(old_ms)],
+        )
+        .unwrap();
+
+        // Simulate a checkout linking `deps/<key>` during the sweep's walk (right when `spare`
+        // runs on the candidate before removal): just like `src/shared-deps.ts` `linkInto()`,
+        // it only validates its link if `deps/<key>` is still live and has no `.toolroll-sweep.json`.
+        let linked_during_walk = std::sync::atomic::AtomicBool::new(false);
+        let did_attempt_link = std::sync::atomic::AtomicBool::new(false);
+        let spare = |p: &Path| -> bool {
+            if !did_attempt_link.swap(true, std::sync::atomic::Ordering::SeqCst)
+                && p == dep_dir.as_path()
+            {
+                let live_without_quarantine =
+                    dep_dir.is_dir() && !dep_dir.join(QUARANTINE_NOTE).exists();
+                if live_without_quarantine {
+                    let wt_nm = wt.join("node_modules");
+                    fs::create_dir_all(&wt_nm).unwrap();
+                    fs::write(
+                        wt_nm.join(".toolroll-shared"),
+                        format!("{}\n", dep_nm.display()),
+                    )
+                    .unwrap();
+                    std::os::unix::fs::symlink(dep_nm.join("left-pad"), wt_nm.join("left-pad"))
+                        .unwrap();
+                    linked_during_walk.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            false
+        };
+
+        let machine = machine_context_from_os(Vec::new());
+        let part = sweep_unused_dependencies(&conn, &deps_root, now_ms, &machine, &spare);
+        let linked = linked_during_walk.load(std::sync::atomic::Ordering::SeqCst);
+        let target_still_readable = wt
+            .join("node_modules")
+            .join("left-pad")
+            .join("index.js")
+            .is_file();
+        let dep_still_live = dep_dir.is_dir();
+        let _ = fs::remove_dir_all(&dir);
+
+        if linked {
+            assert!(
+                dep_still_live && target_still_readable,
+                "sweep deleted shared dependency after checkout linked and validated it during walk! part={part:?}"
+            );
+            assert_eq!(part.count, 0);
+        }
+    }
+
+    #[test]
+    fn sweep_orphans_skips_sigkill_and_surfaces_partial_problem_when_final_census_fails() {
+        let dir =
+            std::env::temp_dir().join(format!("tr-sweep-orph-census-{}", uuid::Uuid::new_v4()));
+        let wt_dir = dir.join("wt-done");
+        fs::create_dir_all(&wt_dir).unwrap();
+        let wt_real = fs::canonicalize(&wt_dir).unwrap();
+
+        let now_ms = 1_800_000_000_000i64;
+        let released_iso = iso_from_ms(now_ms - 3_600_000);
+        let born_before_release = now_ms - 7_200_000;
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);
+             CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, finished_at TEXT);
+             CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_ref (id, backend, external_id) VALUES (7, 'built-in', 't-orph-fail')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, released_at) VALUES (?1, '/repo', 'toolroll/t-orph-fail', NULL, 7, ?2, ?2)",
+            params![wt_real.to_string_lossy().as_ref(), released_iso],
+        )
+        .unwrap();
+
+        let census_calls = std::sync::atomic::AtomicUsize::new(0);
+        let signals = std::sync::Mutex::new(Vec::<(u32, libc::c_int)>::new());
+
+        let orphan_row = NativeProcRow {
+            pid: 61234,
+            ppid: 1,
+            pgid: 61234,
+            name: "node".into(),
+            born_ms: born_before_release,
+            has_tty: false,
+        };
+        let self_row = NativeProcRow {
+            pid: 9000,
+            ppid: 1,
+            pgid: 9000,
+            name: "toolroll-engine".into(),
+            born_ms: born_before_release,
+            has_tty: false,
+        };
+
+        let read_census = || -> Result<Vec<NativeProcRow>, String> {
+            let n = census_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n < 2 {
+                // First look + second look before SIGTERM succeed.
+                Ok(vec![orphan_row.clone(), self_row.clone()])
+            } else {
+                // Post-SIGTERM census fails: identity of PID 61234 can NO LONGER be confirmed!
+                Err("process table unavailable".to_string())
+            }
+        };
+        let locate = |_pids: &[u32]| -> Result<HashMap<u32, LocatedProc>, String> {
+            let mut m = HashMap::new();
+            m.insert(
+                61234,
+                LocatedProc {
+                    cwd: Some(wt_real.to_string_lossy().into_owned()),
+                    exe: None,
+                },
+            );
+            Ok(m)
+        };
+        let send_signal = |pid: u32, sig: libc::c_int| -> Result<(), String> {
+            signals.lock().unwrap().push((pid, sig));
+            Ok(())
+        };
+        let spare = |_p: &Path| false;
+        let machine = machine_context_from_os(Vec::new());
+
+        let (part, _ledger) = sweep_orphans_with_obs(
+            &conn,
+            Some(&dir),
+            &[],
+            "worker",
+            now_ms,
+            &machine,
+            &spare,
+            &read_census,
+            &locate,
+            &send_signal,
+            9000,
+            50,
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        let sigs = signals.lock().unwrap();
+        assert_eq!(
+            *sigs,
+            vec![(61234, libc::SIGTERM)],
+            "failed post-SIGTERM census MUST NEVER escalate to SIGKILL"
+        );
+        assert!(
+            part.problem.is_some(),
+            "failed post-SIGTERM census must surface a partial problem; got {part:?}"
+        );
+        assert_eq!(
+            part.count, 0,
+            "unconfirmed orphan stop must not claim count > 0; got {part:?}"
+        );
+    }
+
+    #[test]
+    fn sweep_unused_dependencies_quarantine_blocks_new_link_and_recovers_partial_trash() {
+        let raw_dir =
+            std::env::temp_dir().join(format!("tr-sweep-deps-quar-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&raw_dir).unwrap();
+        let dir = fs::canonicalize(&raw_dir).unwrap();
+        let deps_root = dir.join("deps");
+        let key = "b".repeat(24);
+        let dep_dir = deps_root.join(&key);
+        let dep_nm = dep_dir.join("node_modules");
+        fs::create_dir_all(dep_nm.join("left-pad")).unwrap();
+        fs::write(
+            dep_nm.join("left-pad").join("index.js"),
+            "module.exports = 1;\n",
+        )
+        .unwrap();
+        let lock_txt = "{\"name\":\"demo\",\"version\":\"1.0.0\",\"lockfileVersion\":3,\"packages\":{\"\":{\"version\":\"1.0.0\"}}}\n";
+        let pkg_txt = "{\"name\":\"demo\",\"version\":\"1.0.0\"}\n";
+        let norm_lock = normalize_npm_json(lock_txt, true).unwrap();
+        let norm_pkg = normalize_npm_json(pkg_txt, false).unwrap();
+        let lock_dig = sha256_pair_hex(&norm_lock, &norm_pkg);
+
+        let now_ms = 1_800_000_000_000i64;
+        let old_ms = now_ms - (SHARED_UNUSED_MS + DAY_MS);
+        fs::write(
+            dep_dir.join("ready.json"),
+            serde_json::json!({
+                "version": 1,
+                "repo": "/repo",
+                "key": key,
+                "lock": lock_dig,
+                "node": "v26",
+                "setup": "setup-digest",
+                "tree": null,
+                "createdAt": iso_from_ms(old_ms),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let rf = fs::OpenOptions::new()
+            .write(true)
+            .open(dep_dir.join("ready.json"))
+            .unwrap();
+        rf.set_modified(UNIX_EPOCH + Duration::from_millis(old_ms as u64))
+            .unwrap();
+        drop(rf);
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);",
+        )
+        .unwrap();
+        let late_wt = dir.join("wt-late");
+        let machine = machine_context_from_os(Vec::new());
+        let saw_quarantined = std::sync::atomic::AtomicBool::new(false);
+
+        let on_quarantined = |original: &Path, trash: &Path| {
+            assert_eq!(original, dep_dir.as_path());
+            // While quarantined, live `deps/<key>` MUST NOT exist (so `readyCopy` returns null)
+            // and the trash directory MUST hold `.toolroll-sweep.json`.
+            assert!(
+                !original.exists(),
+                "live deps/<key> must be moved out during quarantine"
+            );
+            assert!(trash.join(QUARANTINE_NOTE).is_file());
+            saw_quarantined.store(true, std::sync::atomic::Ordering::SeqCst);
+
+            // Simulate a late checkout with matching lockfile (different version!) arriving at quarantine.
+            fs::create_dir_all(&late_wt).unwrap();
+            fs::write(
+                late_wt.join("package-lock.json"),
+                "{\"name\":\"demo\",\"version\":\"2.0.0\",\"lockfileVersion\":3,\"packages\":{\"\":{\"version\":\"2.0.0\"}}}\n",
+            )
+            .unwrap();
+            fs::write(
+                late_wt.join("package.json"),
+                "{\"name\":\"demo\",\"version\":\"2.0.0\"}\n",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, released_at) VALUES (?1, '/repo', 'feat/late', NULL, 2, ?2, ?2)",
+                params![late_wt.to_string_lossy().as_ref(), iso_from_ms(now_ms)],
+            )
+            .unwrap();
+        };
+
+        let spare = |_p: &Path| false;
+        let part = sweep_unused_dependencies_for(
+            &conn,
+            &deps_root,
+            now_ms,
+            &machine,
+            &spare,
+            Some(&on_quarantined),
+        );
+        assert!(saw_quarantined.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(part.count, 0);
+        assert_eq!(part.failed, 0);
+        assert!(
+            dep_dir.is_dir(),
+            "late matching checkout must restore quarantined shared dependency"
+        );
+        assert!(
+            !dep_dir.join(QUARANTINE_NOTE).exists(),
+            "restored shared dependency must not retain quarantine journal"
+        );
+
+        // Now simulate a crashed mid-delete trash entry (`deleting: true`, dead PID 0):
+        // next sweep MUST finish deleting it and never restore it!
+        let orphan_trash = deps_root.join(format!("{QUARANTINE_PREFIX}{}", "c".repeat(32)));
+        fs::create_dir_all(orphan_trash.join("node_modules")).unwrap();
+        let crashed_journal = QuarantineJournal {
+            version: 1,
+            name: "c".repeat(24),
+            data: Some(SharedCopyJournal {
+                key: "c".repeat(24),
+                dir: deps_root
+                    .join("c".repeat(24))
+                    .to_string_lossy()
+                    .into_owned(),
+                repo: "/repo".to_string(),
+                lock: lock_dig,
+                node: "v26".to_string(),
+                created_at: iso_from_ms(old_ms),
+                used_at: iso_from_ms(old_ms),
+                retired: false,
+            }),
+            deleting: true,
+            pid: 0,
+            host: "localhost".to_string(),
+            boot_id: None,
+            machine_id: None,
+        };
+        write_quarantine_journal(&orphan_trash, &crashed_journal, true).unwrap();
+
+        let retry = sweep_unused_dependencies(&conn, &deps_root, now_ms, &machine, &spare);
+        assert_eq!(retry.count, 1);
+        assert_eq!(retry.failed, 0);
+        assert!(
+            !orphan_trash.exists(),
+            "interrupted deleting trash must be cleaned up"
+        );
+        assert!(
+            !deps_root.join("c".repeat(24)).exists(),
+            "deleting trash must never be restored"
+        );
+        assert!(
+            dep_dir.is_dir(),
+            "restored live dependency still matched by checkout must stay"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_orphans_skips_sigkill_when_pid_is_reused_after_sigterm() {
+        let dir =
+            std::env::temp_dir().join(format!("tr-sweep-orph-reuse-{}", uuid::Uuid::new_v4()));
+        let wt_dir = dir.join("wt-done");
+        fs::create_dir_all(&wt_dir).unwrap();
+        let wt_real = fs::canonicalize(&wt_dir).unwrap();
+
+        let now_ms = 1_800_000_000_000i64;
+        let released_iso = iso_from_ms(now_ms - 3_600_000);
+        let born_before_release = now_ms - 7_200_000;
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);
+             CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, finished_at TEXT);
+             CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_ref (id, backend, external_id) VALUES (7, 'built-in', 't-orph-reuse')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, released_at) VALUES (?1, '/repo', 'toolroll/t-orph-reuse', NULL, 7, ?2, ?2)",
+            params![wt_real.to_string_lossy().as_ref(), released_iso],
+        )
+        .unwrap();
+
+        let census_calls = std::sync::atomic::AtomicUsize::new(0);
+        let signals = std::sync::Mutex::new(Vec::<(u32, libc::c_int)>::new());
+        let orig_row = NativeProcRow {
+            pid: 62345,
+            ppid: 1,
+            pgid: 62345,
+            name: "node".into(),
+            born_ms: born_before_release,
+            has_tty: false,
+        };
+        let reused_row = NativeProcRow {
+            pid: 62345,
+            ppid: 1,
+            pgid: 62345,
+            name: "unrelated".into(),
+            born_ms: now_ms, // Different birth time -> PID was reused!
+            has_tty: false,
+        };
+        let self_row = NativeProcRow {
+            pid: 9000,
+            ppid: 1,
+            pgid: 9000,
+            name: "toolroll-engine".into(),
+            born_ms: born_before_release,
+            has_tty: false,
+        };
+
+        let read_census = || -> Result<Vec<NativeProcRow>, String> {
+            let n = census_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n < 2 {
+                Ok(vec![orig_row.clone(), self_row.clone()])
+            } else {
+                Ok(vec![reused_row.clone(), self_row.clone()])
+            }
+        };
+        let locate = |_pids: &[u32]| -> Result<HashMap<u32, LocatedProc>, String> {
+            let mut m = HashMap::new();
+            m.insert(
+                62345,
+                LocatedProc {
+                    cwd: Some(wt_real.to_string_lossy().into_owned()),
+                    exe: None,
+                },
+            );
+            Ok(m)
+        };
+        let send_signal = |pid: u32, sig: libc::c_int| -> Result<(), String> {
+            signals.lock().unwrap().push((pid, sig));
+            Ok(())
+        };
+        let spare = |_p: &Path| false;
+        let machine = machine_context_from_os(Vec::new());
+
+        let (part, _ledger) = sweep_orphans_with_obs(
+            &conn,
+            Some(&dir),
+            &[],
+            "worker",
+            now_ms,
+            &machine,
+            &spare,
+            &read_census,
+            &locate,
+            &send_signal,
+            9000,
+            50,
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        let sigs = signals.lock().unwrap();
+        assert_eq!(
+            *sigs,
+            vec![(62345, libc::SIGTERM)],
+            "reused PID with different birth time must NEVER receive SIGKILL"
+        );
+        assert!(part.problem.is_none());
+        assert_eq!(part.count, 1);
     }
 }

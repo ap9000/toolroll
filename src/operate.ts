@@ -41,8 +41,8 @@ import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, ty
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
 import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport, storageSizes } from "./storage.js";
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
-import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
-import { lastSweep, saveSweep, storageSweepOff, sweepDetails, sweepWords as storageSweepWords, type SweepPart, type SweepRecord } from "./storage-sweep.js";
+import { launchIdleStorageSweep, stopIdleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
+import { lastSweep, saveSweep, storageSweepOff, sweepDetails, sweepWords as storageSweepWords, type SweepPart } from "./storage-sweep.js";
 import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse } from "./shared-deps.js";
 import { cleanLandedBacklog, evaluateProvenLanded, finishLanded, gitOf, landedBacklog, reconcileLanded, recordLandedIntent, BACKLOG_DAYS, type LandedPlan, type LandedStep, type RustProvenResult } from "./landed-cleanup.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
@@ -4078,11 +4078,10 @@ async function reconcileCommand(
   if (!gated.ok) return gated.code;
   const { write, json } = context;
   const { recovered, closedRuns, reaped, liveSwept, adoption } = gated.gate;
-  const { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained, storageSwept, swept } = await reconcileAfterPart(gated.gate, context);
+  const { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained } = await reconcileAfterPart(gated.gate, context);
 
   const nothing =
     retained.length === 0 &&
-    swept.length === 0 &&
     recovered.length === 0 &&
     reaped.length === 0 &&
     adoption.adopted.length === 0 &&
@@ -4113,7 +4112,7 @@ async function reconcileCommand(
       tidied: tidied.map(one => ({ id: one.taskId, rule: one.rule, reason: one.reason })),
       liveViewsSwept: liveSwept.removed.length,
       retention: retention === null ? null : { counts: retention.counts, freedBytes: retention.freed },
-      storageSweep: storageSwept,
+      storageSweep: null,
     },
     () =>
       nothing
@@ -4135,7 +4134,6 @@ async function reconcileCommand(
             ...(slimmed.slimmed.length === 0 ? [] : [`Dropped dependencies and build output from ${slimmed.slimmed.length} kept checkout(s), about ${bytesWords(slimmed.slimmed.reduce((sum, one) => sum + one.bytes, 0))}.`]),
             ...(liveSwept.removed.length === 0 ? [] : [`Cleared ${liveSwept.removed.length} finished live view(s).`]),
             ...(retention === null || retained.length === 0 ? [] : [`Retention removed ${sweepWords(retention.counts, retention.freed)}.`]),
-            ...(storageSwept === null || swept.length === 0 ? [] : [`Storage sweep: ${storageSweepWords(storageSwept.parts)}`]),
           ],
   );
 }
@@ -7345,6 +7343,7 @@ async function runWatchLoop(args: {
   const dispatchWorker = args.dispatchWorker ?? null;
   const maintenance = startMaintenance({
     intervalMs: reconcileEveryMs,
+    onStop: () => { stopIdleStorageSweep(sweepOwner); },
     shouldStop: stopping,
     onError: error => {
       reconciliationReady = false;
@@ -17814,7 +17813,6 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   let pruned: Awaited<ReturnType<typeof cleanCheckouts>> = { removed: [], kept: [], freed: 0 };
   let slimmed: Awaited<ReturnType<typeof slimKeptCheckouts>> = { slimmed: [] };
   let retention: RetentionSweep | null = null;
-  let storageSwept: SweepRecord | null = null;
 
   if (engine !== null) {
     // Close out any processes still running in finished checkouts before Rust cleans/slims checkouts.
@@ -17916,16 +17914,18 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
 
     if (context.sweepOwner !== undefined) {
       try {
-        storageSwept = await step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
-      } catch { storageSwept = null; }
+        step("reconcile:storage sweep", () => launchIdleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
+      } catch (error) {
+        if (error instanceof AfterPartStopped) throw error;
+        /* the next pass tries again */
+      }
     }
   }
 
   const landedGone = landed.steps.filter(one => one.outcome === "removed");
   const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
-  const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);
 
-  return { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained, storageSwept, swept };
+  return { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained };
 }
 
 /**
@@ -17990,10 +17990,12 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
     }
     if (message.type === "stop-all") {
       stopAllFlag = true;
+      stopIdleStorageSweep(sweepOwner);
       return;
     }
     if (message.type === "hard-stop") {
       stopAllFlag = true;
+      stopIdleStorageSweep(sweepOwner);
       terminateLiveProviders();
       return;
     }
@@ -18189,6 +18191,10 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
         }
       })();
     }
+  });
+  port.on("close", () => {
+    stopIdleStorageSweep(sweepOwner);
+    try { store.close(); } catch { /* already closed */ }
   });
 }
 

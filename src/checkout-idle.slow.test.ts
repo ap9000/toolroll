@@ -208,7 +208,7 @@ describe("what goes and what stays", () => {
     pool = new WorktreePool(store, { root: join(dir, "worktrees") });
     // Held by a live process that isn't this one.
     writeFileSync(join(one.path, ".standing-orders-lease"), `${process.ppid} other process unknown ${(await import("node:os")).hostname()}\n`);
-    const swept = await executeSweep(store, { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], inUse: () => [] }, () => at(15));
+    const swept = await executeSweep(store, { databaseFile: join(dir, "orders.db"), pool, tempRoots: [] }, () => at(15));
     expect(swept.parts.find(part => part.kind === "checkouts")).toMatchObject({ count: 0 });
     expect(existsSync(one.path)).toBe(true);
   });
@@ -218,7 +218,7 @@ describe("what goes and what stays", () => {
     const other = await task("unreadable", "ready");
     const shell = spawn("sleep", ["60"], { cwd: one.path, stdio: "ignore" });
     try {
-      const deps = { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], inUse: () => [] };
+      const deps = { databaseFile: join(dir, "orders.db"), pool, tempRoots: [] };
       const looked = await executeSweep(store, deps, () => at(15));
       expect(looked.parts.find(part => part.kind === "checkouts")).toMatchObject({ count: 1, items: [other.path] });
       expect(existsSync(one.path)).toBe(true);
@@ -293,7 +293,7 @@ describe("what goes and what stays", () => {
   test("the sweep takes them in its child's pass, says so, and comes back for what its cap left", async () => {
     const all = [];
     for (let at_ = 0; at_ < 21; at_++) all.push(await task(`t${at_}`, "ready"));
-    const deps = { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], inUse: () => [] };
+    const deps = { databaseFile: join(dir, "orders.db"), pool, tempRoots: [] };
     const first = await executeSweep(store, deps, () => at(15));
     const part = first.parts.find(one => one.kind === "checkouts")!;
     expect(part).toMatchObject({ count: 20, more: true });

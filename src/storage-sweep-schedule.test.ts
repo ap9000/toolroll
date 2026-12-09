@@ -59,7 +59,7 @@ const record = (at: Date): SweepRecord => ({ at: at.toISOString(), source: "auto
 /** The last automatic sweep ran (and finished cleanly) at `at`. */
 const sweptAt = (at: Date) => { saveSweep(store, record(at)); store.setServiceCursor(SWEEP_CURSOR, at.getTime(), at); };
 const sweep = (at: Date, owner: object | null = {}) =>
-  idleStorageSweep(store, { databaseFile: file, pool: null, tempRoots: [], inUse: () => [], ...(owner === null ? {} : { owner }) }, () => at);
+  idleStorageSweep(store, { databaseFile: file, pool: null, tempRoots: [], ...(owner === null ? {} : { owner }) }, () => at);
 
 /** An open run (a review: no checkout needed), as a worker's would be. */
 function openRun(id: string, at: Date): void {
@@ -268,7 +268,7 @@ test("an installation owed the one-time clean-up sweeps at the service's first p
   expect(words(sweepSchedule(store, start))).toBe("due now for the one-time clean-up of finished task folders.");
   const pool = { root: join(dir, "worktrees") } as unknown as WorktreePool;
   const withPool = (at: Date, owner: object | null = {}) =>
-    idleStorageSweep(store, { databaseFile: file, pool, tempRoots: [], inUse: () => [], ...(owner === null ? {} : { owner }) }, () => at);
+    idleStorageSweep(store, { databaseFile: file, pool, tempRoots: [], ...(owner === null ? {} : { owner }) }, () => at);
   // Sweeps off, a one-shot caller or no checkouts to look at: nothing starts.
   process.env["TOOLROLL_STORAGE_SWEEP"] = "off";
   expect(await withPool(start)).toBeNull();

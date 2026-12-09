@@ -110,12 +110,10 @@ const looked = new WeakMap<object, number>();
 const startedOwed = new WeakSet<object>();
 // Prevent overlapping sweeps from the same service owner.
 const inFlight = new WeakSet<object>();
+// Active abort controller per owner so service shutdown stops any fallback background sweep child.
+const activeControllers = new WeakMap<object, AbortController>();
 
-/**
- * The service's claim and launch, delegated to the single Rust sweep implementation
- * (`toolroll-engine sweep idle`). A one-shot caller has no `owner` and never claims.
- */
-export async function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date): Promise<SweepRecord | null> {
+function startIdleSweepFlight(store: Store, deps: SweepDeps, now: () => Date): Promise<SweepRecord | null> | null {
   if (deps.owner === undefined || storageSweepOff() || inFlight.has(deps.owner)) return null;
   const owner = deps.owner;
   const at = now();
@@ -126,28 +124,65 @@ export async function idleStorageSweep(store: Store, deps: SweepDeps, now: () =>
   if (!owedNow && seen !== undefined && at.getTime() - seen < SWEEP_CHECK_MS && at.getTime() >= seen) return null;
   looked.set(owner, at.getTime());
   const readyBusy = !owedNow && sweepBusy(store, at) === "ready";
+  const ac = new AbortController();
   inFlight.add(owner);
-  try {
-    const record = await execEngineHousekeepingAsync<SweepRecord | null>(
-      "sweep",
-      "idle",
-      {
-        poolRoot: deps.pool?.root ?? null,
-        tempRoots: [...deps.tempRoots],
-        actor: deps.actor ?? "worker",
-        now: at.toISOString(),
-        startedOwed: startedOwed.has(owner),
-        readyBusy,
-        ...(deps.home !== undefined ? { home: deps.home } : {}),
-        ...(deps.inUse !== undefined ? { inUse: deps.inUse() } : {}),
-        ...(deps.pathEnv !== undefined ? { pathEnv: deps.pathEnv } : {}),
-        ...(deps.graceMs !== undefined ? { graceMs: deps.graceMs } : {}),
-      },
-      { dbPath: deps.databaseFile || databaseFileOf(store.handle), timeoutMs: 20 * 60_000 },
-    );
-    if (record !== null && owedNow) startedOwed.add(owner);
-    return record;
-  } finally {
+  activeControllers.set(owner, ac);
+  const dbPath = deps.databaseFile || databaseFileOf(store.handle);
+  const payload = {
+    poolRoot: deps.pool?.root ?? null,
+    tempRoots: [...deps.tempRoots],
+    actor: deps.actor ?? "worker",
+    now: at.toISOString(),
+    startedOwed: startedOwed.has(owner),
+    readyBusy,
+    ...(deps.home !== undefined ? { home: deps.home } : {}),
+    ...(deps.pathEnv !== undefined ? { pathEnv: deps.pathEnv } : {}),
+    ...(deps.graceMs !== undefined ? { graceMs: deps.graceMs } : {}),
+  };
+  return execEngineHousekeepingAsync<SweepRecord | null>(
+    "sweep",
+    "idle",
+    payload,
+    { dbPath, timeoutMs: 20 * 60_000, signal: ac.signal },
+  ).then(
+    record => {
+      if (record !== null && owedNow) startedOwed.add(owner);
+      return record;
+    },
+  ).finally(() => {
     inFlight.delete(owner);
+    if (activeControllers.get(owner) === ac) activeControllers.delete(owner);
+  });
+}
+
+/**
+ * Non-blocking service launch for fallback reconciliation: checks throttle/due state synchronously,
+ * kicks off `toolroll-engine sweep idle` in the background, and returns immediately without holding
+ * the reconcile pass open for the sweep's 20-minute ceiling.
+ */
+export function launchIdleStorageSweep(store: Store, deps: SweepDeps, now: () => Date): boolean {
+  const flight = startIdleSweepFlight(store, deps, now);
+  if (flight === null) return false;
+  void flight.catch(() => { /* background sweep errors are retried on the next due check */ });
+  return true;
+}
+
+/** Stop any background fallback storage sweep launched for `owner`. */
+export function stopIdleStorageSweep(owner: object): void {
+  const ac = activeControllers.get(owner);
+  if (ac !== undefined) {
+    activeControllers.delete(owner);
+    ac.abort();
   }
+}
+
+/**
+ * The service's claim and launch, delegated to the single Rust sweep implementation
+ * (`toolroll-engine sweep idle`), awaiting completion (for tests and direct callers).
+ * A one-shot caller has no `owner` and never claims.
+ */
+export async function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date): Promise<SweepRecord | null> {
+  const flight = startIdleSweepFlight(store, deps, now);
+  if (flight === null) return null;
+  return await flight;
 }

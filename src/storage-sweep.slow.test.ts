@@ -5,13 +5,16 @@
  */
 import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MessageChannel } from "node:worker_threads";
 import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
-import { run } from "./exec.js";
-import { runOperate } from "./operate.js";
+import { liveProvidersBuffer, ownedCountsBuffer, run } from "./exec.js";
+import { hostDispatchWorker, runOperate } from "./operate.js";
+import { resolveEngineBinary } from "./engine-launch.js";
+import type { FromDispatchWorker } from "./dispatch-worker.js";
 import { WorktreePool } from "./worktree.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -80,7 +83,7 @@ function leftovers(stale: number): string[] {
   return made;
 }
 
-const deps = (more: Partial<SweepDeps> = {}): SweepDeps => ({ databaseFile: file, pool: null, tempRoots: [temp], inUse: () => [], ...more });
+const deps = (more: Partial<SweepDeps> = {}): SweepDeps => ({ databaseFile: file, pool: null, tempRoots: [temp], ...more });
 
 test("once a day, one worker takes the sweep; it removes stale test temp folders by itself and saves what it did", async () => {
   const stale = leftovers(3);
@@ -143,13 +146,19 @@ test("a part that fails is said, the others still run, and the next sweep comes 
 test("extra staged runtimes are swept; with no runtime in use, every runtime stays and the sweep says why", async () => {
   const staged = join(dir, "staged-upgrades");
   for (const [name, age] of [["browser-0", 12], ["browser-a", 9], ["browser-b", 5], ["browser-c", 1]] as const) {
-    mkdirSync(join(staged, name, "runtime"), { recursive: true });
+    mkdirSync(join(staged, name, "runtime", "dist"), { recursive: true });
+    writeFileSync(join(staged, name, "runtime", "dist", "cli.js"), "// cli\n");
     const when = new Date(Date.now() - age * DAY).toISOString();
     writeFileSync(join(staged, name, "deployment.json"), JSON.stringify({ phase: "deployed", deployedAt: when }));
   }
-  const refused = await executeSweep(store, deps(), () => new Date());
+  const emptyHome = join(dir, "empty-home");
+  mkdirSync(emptyHome, { recursive: true });
+  const refused = await executeSweep(store, deps({ home: emptyHome, pathEnv: "/usr/bin:/bin" }), () => new Date());
   expect(refused.parts.find(one => one.kind === "runtimes")).toMatchObject({ count: 0, problem: "kept every staged runtime: no staged runtime is in use, so which one runs now is unknown" });
-  const swept = await executeSweep(store, deps({ inUse: () => [join(staged, "browser-b", "runtime", "dist", "cli.js")] }), () => new Date());
+  // Point ~/.local/bin/toolroll at browser-b so Rust's fresh discovery identifies browser-b as live.
+  mkdirSync(join(emptyHome, ".local", "bin"), { recursive: true });
+  symlinkSync(join(staged, "browser-b", "runtime", "dist", "cli.js"), join(emptyHome, ".local", "bin", "toolroll"));
+  const swept = await executeSweep(store, deps({ home: emptyHome, pathEnv: "/usr/bin:/bin" }), () => new Date());
   // browser-b runs, browser-a was before it, browser-c is the newest.
   expect(swept.parts.find(one => one.kind === "runtimes")).toMatchObject({ count: 1, failed: 0, items: [join(realpathSync(staged), "browser-0")] });
   expect(readdirSync(staged).sort()).toEqual(["browser-a", "browser-b", "browser-c"]);
@@ -378,4 +387,107 @@ test("the last automatic sweep is never a manual cleanup", () => {
   saveSweep(store, { at: new Date().toISOString(), source: "manual", actor: "alex", parts: [part("checkouts", 0)] });
   expect(lastSweep(store, "automatic")).toBeNull();
   expect(lastSweep(store)).toMatchObject({ source: "manual", actor: "alex" });
+});
+
+test("fallback reconciliation without an active engine client returns immediately after launching a slow CLI sweep", async () => {
+  const repo = join(dir, "repo");
+  await initMain(repo);
+  const realEngine = resolveEngineBinary();
+  if (realEngine === null) throw new Error("toolroll-engine binary missing");
+
+  const startedFile = join(dir, "sweep-starts.log");
+  const sleeperPidFile = join(dir, "sweep-sleeper.pid");
+  const wrapper = join(dir, "slow-engine-wrapper.sh");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+if [ "$1" = "sweep" ] && [ "$2" = "idle" ]; then
+  echo "started" >> "${startedFile}"
+  sleep 6 &
+  spid=$!
+  echo "$spid" > "${sleeperPidFile}"
+  wait "$spid"
+  echo "null"
+  exit 0
+fi
+exec "${realEngine}" "$@"
+`,
+    "utf8",
+  );
+  chmodSync(wrapper, 0o755);
+
+  const prevBin = process.env["TOOLROLL_ENGINE_BIN"];
+  process.env["TOOLROLL_ENGINE_BIN"] = wrapper;
+  const channel = new MessageChannel();
+  hostDispatchWorker(channel.port2, {
+    databaseFile: file,
+    evidenceRoot: join(dir, "evidence"),
+    telegramTokenFile: join(dir, "telegram.token"),
+    engineActive: false,
+    owned: ownedCountsBuffer(),
+    liveProviders: liveProvidersBuffer(),
+    admissionState: new SharedArrayBuffer(4096),
+  });
+
+  const waitMessage = (id: string, kind: "reconcile-gate" | "reconcile-after", limitMs: number): Promise<FromDispatchWorker> =>
+    new Promise((resolveMsg, rejectMsg) => {
+      const timer = setTimeout(() => { // guard: bound fail-fast ceiling so a blocking reconcile-after fails without hanging
+        channel.port1.off("message", onMsg);
+        rejectMsg(new Error(`timed out after ${limitMs}ms waiting for ${kind} (${id})`));
+      }, limitMs);
+      const onMsg = (msg: FromDispatchWorker) => {
+        if (msg.type === kind && msg.id === id) {
+          clearTimeout(timer);
+          channel.port1.off("message", onMsg);
+          resolveMsg(msg);
+        }
+      };
+      channel.port1.on("message", onMsg);
+    });
+
+  try {
+    const pass1Start = Date.now();
+    const after1Promise = waitMessage("r1", "reconcile-after", 2_500);
+    channel.port1.postMessage({
+      type: "reconcile-pass",
+      id: "r1",
+      repo,
+      flags: [["repo", repo], ["pool", join(dir, "worktrees")], ["json", true]],
+      json: true,
+      service: true,
+      tempRoots: [temp],
+    });
+    const after1 = await after1Promise;
+    expect(after1).toMatchObject({ type: "reconcile-after", id: "r1", ok: true });
+    expect(Date.now() - pass1Start).toBeLessThan(2_500);
+
+    // Wait briefly for the background CLI sweep wrapper to record its launch, then run pass 2:
+    // pass 2 must also finish promptly and must NOT launch a duplicate overlapping sweep.
+    await expect.poll(() => existsSync(startedFile)).toBe(true);
+    const after2Promise = waitMessage("r2", "reconcile-after", 2_500);
+    channel.port1.postMessage({
+      type: "reconcile-pass",
+      id: "r2",
+      repo,
+      flags: [["repo", repo], ["pool", join(dir, "worktrees")], ["json", true]],
+      json: true,
+      service: true,
+      tempRoots: [temp],
+    });
+    const after2 = await after2Promise;
+    expect(after2).toMatchObject({ type: "reconcile-after", id: "r2", ok: true });
+    expect(readFileSync(startedFile, "utf8").trim().split("\n")).toHaveLength(1);
+  } finally {
+    channel.port1.postMessage({ type: "hard-stop" });
+    channel.port1.close();
+    channel.port2.close();
+    if (prevBin === undefined) delete process.env["TOOLROLL_ENGINE_BIN"];
+    else process.env["TOOLROLL_ENGINE_BIN"] = prevBin;
+    if (existsSync(sleeperPidFile)) {
+      const spid = Number(readFileSync(sleeperPidFile, "utf8").trim());
+      if (Number.isInteger(spid) && spid > 1) {
+        try { process.kill(spid, "SIGKILL"); } catch { /* already gone */ }
+      }
+    }
+  }
 });

@@ -370,7 +370,7 @@ export async function execEngineHousekeepingAsync<T>(
   group: string,
   op: string,
   body: Record<string, unknown>,
-  options: { dbPath?: string | null; route?: string; timeoutMs?: number } = {},
+  options: { dbPath?: string | null; route?: string; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? 120_000;
   const payload: Record<string, unknown> = {
@@ -400,7 +400,7 @@ export async function execEngineHousekeepingAsync<T>(
     args.push("--json-file", jsonFile);
   }
   try {
-    return await execEngineCliAsync<T>(args, timeoutMs);
+    return await execEngineCliAsync<T>(args, timeoutMs, options.signal);
   } finally {
     if (jsonFile !== null) rmSync(jsonFile, { force: true });
   }
@@ -450,7 +450,7 @@ export function execEngineHousekeepingSync<T>(
 }
 
 /** Run a one-shot `toolroll-engine <subcommand> ...` asynchronously off the Node event loop. */
-function execEngineCliAsync<T>(args: readonly string[], timeoutMs = 120_000): Promise<T> {
+function execEngineCliAsync<T>(args: readonly string[], timeoutMs = 120_000, signal?: AbortSignal): Promise<T> {
   let bin: string | null;
   const override = process.env["TOOLROLL_ENGINE_BIN"];
   if (typeof override === "string" && override !== "") bin = override;
@@ -470,6 +470,7 @@ function execEngineCliAsync<T>(args: readonly string[], timeoutMs = 120_000): Pr
         timeout: timeoutMs,
         killSignal: "SIGKILL",
         maxBuffer: 16 * 1024 * 1024,
+        ...(signal !== undefined ? { signal } : {}),
       },
       (error, stdout, stderr) => {
         if (error !== null) {
