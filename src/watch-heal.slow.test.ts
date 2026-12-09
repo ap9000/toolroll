@@ -27,6 +27,7 @@ import type { Runner } from "./builder.js";
 import { OK, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { freePort } from "../test/free-port.js";
+import { fakePid } from "../test/fake-pid.js";
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import { initRepo } from "../test/git-identity.js";
 
@@ -145,7 +146,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     const spec = writeRunHostSpec({ v: 1, runId, runtimeDist: base, hostDir, transport: "plain", file: process.execPath,
       args: [], env: {}, secretEnv: [], owner: "builder" });
     writeRunHostRecord(base, { v: 1, runId, hostDir, specPath: spec.specPath, specDigest: spec.digest, runtimeDist: base,
-      pid: 1234, started: "fixture", role: "builder", provider: "claude", model: null, taskRef, taskId,
+      pid: fakePid(1), started: "fixture", role: "builder", provider: "claude", model: null, taskRef, taskId,
       leaseId: "carried", branch, worktree, phase: "build", lastSeq: 0, createdAt: now.toISOString() });
     const channel = memoryChannel("worker");
     const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));

@@ -326,20 +326,23 @@ describe.skipIf(!FENCED)("an ACP agent through the gateway, inside the fence", (
     if ("problem" in launch) throw new Error(launch.problem);
     const ref = store.getRun(runId)!.taskRef;
     const repoPath = store.refById(ref)!.repo!;
-    const watch = store.acquireWatchLease(RUNNER, repoPath, "watch-check-1", TTL, T0);
-    if (!watch.ok) throw new Error(watch.reason);
 
     const admitCheckStep = (model: string, step: 1 | 2, stepRunId: number): number => {
-      const checkId = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model, repo: repoPath, by: "test" }, T0);
-      const claimed = store.claimAcpCheck(RUNNER, { repo: repoPath, owner: "watch-check-1" }, T0);
+      // acquireWatchLease caps ttlMs at MAX_WATCH_LEASE_MS (60 s), so anchor the watch lease and check timestamps to
+      // the current wall clock rather than module-load T0 (earlier slow tests in this file can exceed 60 s on CI).
+      const now = new Date();
+      const watch = store.acquireWatchLease(RUNNER, repoPath, "watch-check-1", TTL, now);
+      if (!watch.ok) throw new Error(watch.reason);
+      const checkId = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model, repo: repoPath, by: "test" }, now);
+      const claimed = store.claimAcpCheck(RUNNER, { repo: repoPath, owner: "watch-check-1" }, now);
       if (claimed === null || claimed.id !== checkId) throw new Error("claim check failed");
-      if (!store.bindAcpCheck(checkId, { taskRef: ref, launchJson: JSON.stringify(launch), leaseId: "lease-1" }, T0)) throw new Error("bind check failed");
-      if (!store.consumeAcpCheckStep(checkId, step, stepRunId, T0)) throw new Error("consume check step failed");
+      if (!store.bindAcpCheck(checkId, { taskRef: ref, launchJson: JSON.stringify(launch), leaseId: "lease-1" }, now)) throw new Error("bind check failed");
+      if (!store.consumeAcpCheckStep(checkId, step, stepRunId, now)) throw new Error("consume check step failed");
       return checkId;
     };
 
     // 1. Disallowed base model on a check run is refused pre-spawn before any prompt is sent.
-    store.setOrgPolicy({ providers: null, models: ["other/model"], tools: null, ceiling: "escalated" }, "test", T0);
+    store.setOrgPolicy({ providers: null, models: ["other/model"], tools: null, ceiling: "escalated" }, "test", new Date());
     const disallowedId = admitCheckStep("fake/model", 1, runId);
     const envOk = { FAKE_ACP: "ok", FAKE_ACP_LOG: join(worktree, ".agent.log"), FAKE_ACP_RAN: join(worktree, ".ran") };
     const refusedBase = await invokeAgent(store, runId, SPEC, ASK, {
@@ -351,13 +354,13 @@ describe.skipIf(!FENCED)("an ACP agent through the gateway, inside the fence", (
     expect(ran()).toBe(false);
     expect(existsSync(join(worktree, "done.txt"))).toBe(false);
     expect(agentLog()).not.toContain("session/prompt");
-    store.finishRun(runId, { outcome: "refused", reason: "policy", now: T0 });
-    store.failAcpCheck(disallowedId, "policy", T0);
+    store.finishRun(runId, { outcome: "refused", reason: "policy", now: new Date() });
+    store.failAcpCheck(disallowedId, "policy", new Date());
 
     // 2. Allowed base model whose resolved effort-suffixed wire variant (fake/model-high) is not in the allowlist
     //    must be refused during handshake before session/set_config_option or session/prompt is sent.
-    store.setOrgPolicy({ providers: null, models: ["fake/model"], tools: null, ceiling: "escalated" }, "test", T0);
-    const variantRun = store.startRun({ taskRef: ref, leaseId: "lease-1", runner: RUNNER, branch: "task", worktree, route: { routeDigest: "legacy", phase: "build", provider: "opencode", model: "fake/model", chosen: "legacy" }, now: T0 });
+    store.setOrgPolicy({ providers: null, models: ["fake/model"], tools: null, ceiling: "escalated" }, "test", new Date());
+    const variantRun = store.startRun({ taskRef: ref, leaseId: "lease-1", runner: RUNNER, branch: "task", worktree, route: { routeDigest: "legacy", phase: "build", provider: "opencode", model: "fake/model", chosen: "legacy" }, now: new Date() });
     const variantId = admitCheckStep("fake/model", 1, variantRun);
     const envVariant = { FAKE_ACP: "effort-variant", FAKE_ACP_LOG: join(worktree, ".agent.log"), FAKE_ACP_RAN: join(worktree, ".ran") };
     const blockedVariant = await invokeAgent(store, variantRun, SPEC, { ...ASK, effort: "high" }, {
@@ -369,12 +372,12 @@ describe.skipIf(!FENCED)("an ACP agent through the gateway, inside the fence", (
     expect(existsSync(join(worktree, "done.txt"))).toBe(false);
     expect(agentLog()).not.toContain("session/set_config_option");
     expect(agentLog()).not.toContain("session/prompt");
-    store.finishRun(variantRun, { outcome: "refused", reason: "policy", now: T0 });
-    store.failAcpCheck(variantId, "policy", T0);
+    store.finishRun(variantRun, { outcome: "refused", reason: "policy", now: new Date() });
+    store.failAcpCheck(variantId, "policy", new Date());
 
     // 3. A wildcard allowlist authorizing fake/model-high permits the check run.
-    store.setOrgPolicy({ providers: null, models: ["fake/model*"], tools: null, ceiling: "escalated" }, "test", T0);
-    const allowedRun = store.startRun({ taskRef: ref, leaseId: "lease-1", runner: RUNNER, branch: "task", worktree, route: { routeDigest: "legacy", phase: "build", provider: "opencode", model: "fake/model", chosen: "legacy" }, now: T0 });
+    store.setOrgPolicy({ providers: null, models: ["fake/model*"], tools: null, ceiling: "escalated" }, "test", new Date());
+    const allowedRun = store.startRun({ taskRef: ref, leaseId: "lease-1", runner: RUNNER, branch: "task", worktree, route: { routeDigest: "legacy", phase: "build", provider: "opencode", model: "fake/model", chosen: "legacy" }, now: new Date() });
     const allowedId = admitCheckStep("fake/model", 1, allowedRun);
     const allowedVariant = await invokeAgent(store, allowedRun, SPEC, { ...ASK, effort: "high" }, {
       keyHome: home, env: envVariant, idleTimeoutMs: 20_000, timeoutMs: 60_000,

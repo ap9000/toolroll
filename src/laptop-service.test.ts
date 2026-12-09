@@ -68,6 +68,8 @@ describe("the laptop login item", () => {
         <integer>15</integer>
         <key>ExitTimeOut</key>
         <integer>60</integer>
+        <key>ProcessType</key>
+        <string>Interactive</string>
         <key>StandardOutPath</key>
         <string>/Users/alex/.config/toolroll/logs/com.toolroll.up.log</string>
         <key>StandardErrorPath</key>
