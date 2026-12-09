@@ -11,6 +11,7 @@
  * proposal that needs a human confirmation card.
  */
 import { takeEvalDispatch } from "./eval-gate.js";
+import { deterministicJson } from "./canonical-json.js";
 import { Buffer } from "node:buffer";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,7 +95,7 @@ function outputSchema(tools: readonly LeadToolSchema[]): Record<string, unknown>
           type: "object",
           properties: {
             id: { type: "string", minLength: 1, maxLength: LEAD_TOOL_CALL_ID_CAP_BYTES },
-            name: { type: "string", enum: tools.map(tool => tool.name) },
+            name: { type: "string", enum: tools.map(tool => tool.name).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) },
             argumentsJson: { type: "string", maxLength: LEAD_TOOL_CALL_CAP_BYTES },
           },
           required: ["id", "name", "argumentsJson"],
@@ -124,7 +125,7 @@ export function composeSubscriptionLeadParts(
       userMessage: [
         ...directionsBlock,
         `DATA:\n${request.dataDocument}`,
-        `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`,
+        `CONVERSATION:\n${deterministicJson(sanitizedHistory)}`,
       ].join("\n\n"),
     };
   }
@@ -142,13 +143,13 @@ export function composeSubscriptionLeadParts(
     "Host tools are not tools you can call yourself here: calling one directly always fails. Request one only by listing it in calls of the JSON object you return. Every AVAILABLE HOST TOOL below (and any ADDITIONAL HOST TOOLS in the message) is available this way; never say one is unavailable. For what a project's files or code say, request get_project_context.",
     "Return the required JSON object. To request a host tool, append {id, name, argumentsJson} to calls; argumentsJson is the JSON serialization of that tool's argument object.",
     "The host validates and runs those calls, then gives you another step. When finished, return a non-empty text and an empty calls array.",
-    `AVAILABLE HOST TOOLS:\n${JSON.stringify(coreTools)}`,
+    `AVAILABLE HOST TOOLS:\n${deterministicJson(coreTools)}`,
   ].join("\n\n");
   const userMessage = [
     ...directionsBlock,
     `DATA:\n${request.dataDocument}`,
-    `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`,
-    ...(foundTools.length === 0 ? [] : [`ADDITIONAL HOST TOOLS:\n${JSON.stringify(foundTools)}`]),
+    `CONVERSATION:\n${deterministicJson(sanitizedHistory)}`,
+    ...(foundTools.length === 0 ? [] : [`ADDITIONAL HOST TOOLS:\n${deterministicJson(foundTools)}`]),
     ...(request.stepBudget === undefined || request.stepBudget === "" ? [] : [request.stepBudget]),
   ].join("\n\n");
   return { systemPrompt, userMessage };
@@ -357,7 +358,7 @@ export async function performSubscriptionLeadRequest(
       cwd = scratchDir!;
       stdinPayload = `${parts.systemPrompt}\n\n${parts.userMessage}`;
       const schemaFile = join(cwd, "response-schema.json");
-      writeFileSync(schemaFile, JSON.stringify(schema), { mode: 0o600 });
+      writeFileSync(schemaFile, deterministicJson(schema), { mode: 0o600 });
       const imageArgs: string[] = [];
       for (const [idx, img] of images.entries()) {
         const ext = img.mediaType === "image/jpeg" ? "jpg" : img.mediaType === "image/webp" ? "webp" : img.mediaType === "image/gif" ? "gif" : "png";
@@ -379,7 +380,7 @@ export async function performSubscriptionLeadRequest(
       ];
     } else if (request.provider === "gemini-subscription") {
       cwd = scratchDir!;
-      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${JSON.stringify(schema)}\n\n${parts.userMessage}`;
+      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${deterministicJson(schema)}\n\n${parts.userMessage}`;
       stdinPayload = "";
       const agyBin = locate("agy");
       if (agyBin !== null) {
@@ -403,7 +404,7 @@ export async function performSubscriptionLeadRequest(
       }
     } else if (request.provider === "grok-subscription") {
       cwd = scratchDir!;
-      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${JSON.stringify(schema)}\n\n${parts.userMessage}`;
+      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${deterministicJson(schema)}\n\n${parts.userMessage}`;
       stdinPayload = "";
       command = "grok";
       args = [
@@ -428,7 +429,7 @@ export async function performSubscriptionLeadRequest(
         ...(streaming ? ["--output-format", "stream-json", "--verbose", ...(request.onText !== undefined ? ["--include-partial-messages"] : [])] : ["--output-format", "json"]),
         "--system-prompt-file", systemPromptFile,
         "--exclude-dynamic-system-prompt-sections",
-        "--json-schema", JSON.stringify(schema),
+        "--json-schema", deterministicJson(schema),
         ...LEAD_NATIVE_TOOLS_OFF.claude, ...claudeModelArgs(request.model),
         "--effort", effort,
       ];

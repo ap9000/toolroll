@@ -2979,7 +2979,9 @@ function directChatIdsBack(name: string, raw: LeadToolResult, scrubbed: LeadTool
   return scrubbed;
 }
 
-export const LEAD_TOOL_SCHEMAS: LeadToolSchema[] = LEAD_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+export const LEAD_TOOL_SCHEMAS: LeadToolSchema[] = [...LEAD_TOOLS]
+  .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
 
 export function isLeadTool(name: string): boolean {
   return LEAD_TOOLS.some(one => one.name === name);

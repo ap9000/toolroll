@@ -587,7 +587,7 @@ describe("the lead's turn", () => {
     expect(answerRefused).toMatchObject({ ok: false, message: expect.stringContaining("get_decision") });
   });
 
-  test("each Lead step carries a [Step N/M · Xs left] resource stamp after the cache breakpoint without mutating prior DATA", async () => {
+  test("each Lead step carries a [Step N/M · Xs left · HH:MM tz] volatile tail after the cache breakpoint without mutating prior DATA", async () => {
     const script = scripted([
       () => { clockAt += 35_000; return answer([call("list_repos", {})]); },
       () => text("All set."),
@@ -595,8 +595,8 @@ describe("the lead's turn", () => {
     const outcome = await turn("What projects do we have?", script.fetcher);
     expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 2 });
     expect(script.bodies).toHaveLength(2);
-    expect(script.bodies[0]).toContain("[Step 1/8 · 240s left]");
-    expect(script.bodies[1]).toContain("[Step 2/8 · 205s left]");
+    expect(script.bodies[0]).toMatch(/\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]/);
+    expect(script.bodies[1]).toMatch(/\[Step 2\/8 · 205s left · \d{2}:\d{2} [^\]]+\]/);
     // Step 1's opening operator message + DATA block stays byte-identical on step 2, with the step-1 stamp dropped
     // after the DATA cache breakpoint so step 2 hits the cache entry written at DATA.
     type Block = { type: string; text?: string; cache_control?: unknown };
@@ -604,13 +604,15 @@ describe("the lead's turn", () => {
     const secondReq = JSON.parse(script.bodies[1]!) as { messages: { role: string; content: Block[] }[] };
     expect(firstReq.messages[0]!.content).toHaveLength(3);
     expect(firstReq.messages[0]!.content[1]!.cache_control).toEqual({ type: "ephemeral" });
-    expect(firstReq.messages[0]!.content[2]).toEqual({ type: "text", text: "[Step 1/8 · 240s left]" });
+    expect(firstReq.messages[0]!.content[2]).toEqual({ type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]$/) });
+    // DATA carries only the date (no minute clock), while current time sits in the volatile tail after the last breakpoint.
+    expect(firstReq.messages[0]!.content[1]!.text).not.toMatch(/"today":"[^"]+\d{2}:\d{2}"/);
     expect(secondReq.messages[0]!.content).toHaveLength(2);
     expect(secondReq.messages[0]!.content[0]).toEqual(firstReq.messages[0]!.content[0]);
     expect(secondReq.messages[0]!.content[1]!.text).toBe(firstReq.messages[0]!.content[1]!.text);
     expect(secondReq.messages.at(-1)!.content).toEqual([
       expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
-      { type: "text", text: "[Step 2/8 · 205s left]" },
+      { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · 205s left · \d{2}:\d{2} [^\]]+\]$/) },
     ]);
     // On the final step of the loop, the stamp explicitly warns the Lead to reply now without calling tools.
     const eightStep = scripted([
@@ -619,7 +621,7 @@ describe("the lead's turn", () => {
     ]);
     const capped = await turn("Keep checking", eightStep.fetcher);
     expect(capped).toMatchObject({ ok: true, steps: 8 });
-    expect(eightStep.bodies[7]).toContain("[Step 8/8 · 240s left · final step: reply now without calling tools]");
+    expect(eightStep.bodies[7]).toMatch(/\[Step 8\/8 · 240s left · \d{2}:\d{2} [^\]]+ · final step: reply now without calling tools\]/);
   });
 
   test("canary: only admitted project display metadata names basenames; paths, accounts and free text stay scrubbed", async () => {
@@ -1121,13 +1123,13 @@ describe("the lead's turn", () => {
       expect(step1Blocks).toEqual([
         expect.objectContaining({ type: "text", text: "set up a flow", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s left\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
       // Step 2: tail breakpoint moves onto the growing tool_result so steps 2-8 read history & tool results from cache.
       const step2Tail = bodies[1]!.messages.at(-1)!.content as Block[];
       expect(step2Tail).toEqual([
         expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · \d+s left\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · \d+s left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
       // The second request's prefix up to the first breakpoint is byte-identical to the first's; propose_flow follows it.
       expect(JSON.stringify(bodies[1]!.tools.slice(0, core))).toBe(JSON.stringify(bodies[0]!.tools.slice(0, core)));
@@ -1142,7 +1144,7 @@ describe("the lead's turn", () => {
       expect(turn2.messages[2]!.content).toEqual([
         expect.objectContaining({ type: "text", text: "what next?", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s left\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
 
       // OpenRouter Anthropic models also receive cache_control on system, core tool boundary, history boundary, and tail.
@@ -1168,7 +1170,7 @@ describe("the lead's turn", () => {
       expect(orBody.messages.at(-1)!.content).toEqual([
         expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: "[Step 1/7 (budget-reduced) · 240s left]" },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/7 \(budget-reduced\) · 240s left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
     });
     test("cache usage is read and settled per category; the reservation (at the cache-write rate) covers the worst settlement", async () => {

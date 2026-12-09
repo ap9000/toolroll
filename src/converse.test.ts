@@ -283,6 +283,31 @@ describe("the provider wrapper — layer one", () => {
     expect(onlyBlocks).toEqual([{ type: "thinking", thinking: "only", signature: "sig-only" }]);
   });
 
+  test("composeLeadRequest serializes tool schemas and tool call args deterministically while preserving signed thinking blocks", () => {
+    const schemaA = { name: "recap", description: "sum", inputSchema: { type: "object", required: ["a"], properties: { z: { type: "string" }, a: { type: "number" } } } };
+    const schemaB = { name: "recap", description: "sum", inputSchema: { properties: { a: { type: "number" }, z: { type: "string" } }, required: ["a"], type: "object" } };
+    const reqA = composeLeadRequest({
+      provider: "anthropic-api", model: "claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      tools: [schemaA], history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "recap", args: { z: 2, a: 1 } }] }],
+    });
+    const reqB = composeLeadRequest({
+      provider: "anthropic-api", model: "claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      tools: [schemaB], history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "recap", args: { a: 1, z: 2 } }] }],
+    });
+    expect(reqA.body).toBe(reqB.body);
+    expect(reqA.body).toContain('"properties":{"a":{"type":"number"},"z":{"type":"string"}}');
+    const orA = composeLeadRequest({
+      provider: "openrouter-api", model: "anthropic/claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      tools: [schemaA], history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "recap", args: { z: 2, a: 1 } }] }],
+    });
+    const orB = composeLeadRequest({
+      provider: "openrouter-api", model: "anthropic/claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      tools: [schemaB], history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "recap", args: { a: 1, z: 2 } }] }],
+    });
+    expect(orA.body).toBe(orB.body);
+    expect(orA.body).toContain('\\"a\\":1,\\"z\\":2');
+  });
+
   test("openrouter: one choice, tool calls refused, usage required", () => {
     const valid = parseProviderWrapper(
       "openrouter-api",

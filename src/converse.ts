@@ -21,6 +21,7 @@
  */
 
 import { takeEvalDispatch } from "./eval-gate.js";
+import { deterministicJson } from "./canonical-json.js";
 import { TASK_TEXT_LIMITS } from "./task-text.js";
 import { createHash } from "node:crypto";
 import { hasForbiddenControls, hasDisguisedText } from "./decision.js";
@@ -832,7 +833,7 @@ export function composeLeadRequest(args: {
       url: "https://api.anthropic.com/v1/messages",
       headers: { "content-type": "application/json", "x-api-key": args.key, "anthropic-version": "2023-06-01" },
       maxOutputTokens,
-      body: JSON.stringify({
+      body: deterministicJson({
         model: args.model,
         max_tokens: maxOutputTokens,
         system: systemPayload,
@@ -843,7 +844,7 @@ export function composeLeadRequest(args: {
           ...(cached && args.cache!.coreTools > 0 && index === Math.min(args.cache!.coreTools, args.tools.length) - 1 ? ephemeral : {}),
         })),
         messages,
-      }),
+      }, true),
     };
   }
   const openRouterCached = args.cache !== undefined && args.model.startsWith("anthropic/");
@@ -891,7 +892,7 @@ export function composeLeadRequest(args: {
         content: one.text === "" ? null : one.text,
         ...(one.calls.length === 0
           ? {}
-          : { tool_calls: one.calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } })) }),
+          : { tool_calls: one.calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: deterministicJson(call.args) } })) }),
       });
     } else {
       messages.push({
@@ -919,7 +920,7 @@ export function composeLeadRequest(args: {
     url: "https://openrouter.ai/api/v1/chat/completions",
     headers: { "content-type": "application/json", authorization: `Bearer ${args.key}` },
     maxOutputTokens,
-    body: JSON.stringify({
+    body: deterministicJson({
       model: args.model,
       max_tokens: maxOutputTokens,
       tools: args.tools.map((tool, index) => ({

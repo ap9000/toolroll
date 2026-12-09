@@ -59,7 +59,8 @@ import { repoPathOf, LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCH
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
 import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadEffort, type SubscriptionLeadRunner } from "./subscription-chat.js";
-import { LEAD_REPLY_LIMITS, leadContextData, type LeadChannel } from './lead-context.js';
+import { LEAD_REPLY_LIMITS, leadContextData, localTimeOf, type LeadChannel } from './lead-context.js';
+import { deterministicJson } from "./canonical-json.js";
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
 import { attachmentDataSection, attachmentNotes, turnAttachments, type AttachmentDataEntry, type AttachmentFiles } from "./companion/attachments.js";
@@ -286,12 +287,12 @@ function settleBy<T>(work: Promise<T>, ms: number): Promise<T | typeof LATE> {
 
 const READ_TOOLS = new Set(["get_brief", "get_project_context", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates"]);
 
-/** One-line per-step budget stamp placed after the cache breakpoint so Lead knows its step & clock headroom. */
-function leadStepBudget(step: number, maxSteps: number, remainingMs: number): string {
+/** One-line per-step volatile tail placed after the last cache breakpoint: step headroom, wall clock, and current local time. */
+function leadStepBudget(step: number, maxSteps: number, remainingMs: number, localTime: string): string {
   const secondsLeft = Math.max(0, Math.ceil(remainingMs / 1000));
   const reduced = maxSteps < LEAD_MAX_STEPS ? " (budget-reduced)" : "";
   const finalNote = step >= maxSteps ? " · final step: reply now without calling tools" : "";
-  return `[Step ${step}/${maxSteps}${reduced} · ${secondsLeft}s left${finalNote}]`;
+  return `[Step ${step}/${maxSteps}${reduced} · ${secondsLeft}s left · ${localTime}${finalNote}]`;
 }
 
 /** The last messages of the thread as provider-neutral history, newest kept first until the byte cap. */
@@ -399,9 +400,9 @@ function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
 
 /** A tool result as the model sees it, measured as embedded; over the cap it becomes a typed refusal. */
 function capped(value: unknown): string {
-  const text = JSON.stringify(value);
+  const text = deterministicJson(value);
   if (toolResultBytes(text) <= LEAD_TOOL_RESULT_CAP_BYTES) return text;
-  return JSON.stringify({ ok: false, message: "that result is over the size cap — ask for less: one project, one state, or a smaller limit" });
+  return deterministicJson({ ok: false, message: "that result is over the size cap — ask for less: one project, one state, or a smaller limit" });
 }
 
 export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome> {
@@ -519,7 +520,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   // The reservation-only base: the FULL registry + worst-case step budget line, serialized as a request would be, so
   // any tool found later and the per-step stamp are already covered by the worst case. What is sent each round is
   // smaller (the advertised set) and is scanned whole before every dispatch.
-  const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS);
+  const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS, localTimeOf(now, contextData.you.timeZone));
   const base = direct ? composeDirect("", LEAD_TOOL_SCHEMAS, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
   if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history) || scanForSecrets(base).length > 0) return refuse("secret-in-context");
   // Fit the bounded tool loop to the already-authorized remaining allowance.
@@ -703,7 +704,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       stripAssistantThinking(history);
     }
     lastAdvertisedPrefix = advertisedPrefix;
-    const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs);
+    const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs, localTimeOf(now, contextData.you.timeZone));
     // Scan decoded text (including multiline DATA fields, attachments, thinking blocks, tool args, and decoded tool
     // results) BEFORE JSON serialization so `\n`/`\t` JSON escapes cannot mask word boundaries in `scanForSecrets`,
     // while keeping signed thinking blocks untouched when clean.
