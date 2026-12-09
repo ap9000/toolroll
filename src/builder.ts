@@ -134,7 +134,7 @@ import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "
 import { openStatusFile, pulseAgentBoard, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
 import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
-import { parseHandoffArtifact, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
+import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { ingestHandoffFindingReplies } from "./findings.js";
 import { captureReviewContext } from "./review-context.js";
 import {
@@ -2212,13 +2212,18 @@ function routeProvenanceOf(store: Store, runId: number): { route: NonNullable<Ha
   return stamped === null ? {} : { route: { digest: stamped.routeDigest, phase: stamped.phase, provider: stamped.provider, model: stamped.model, chosen: stamped.chosen } };
 }
 
-/** Build the typed Wave 2 HandoffResult stamped with Toolroll's verified git head and artifact store paths. */
+/** Build the typed Wave 2 HandoffResult stamped with Toolroll's verified git head and artifact store paths.
+ * Returns undefined if head metadata is not a valid git branch/SHA or fails the strict contract, so post-commit
+ * handoff storage never aborts settlement. */
 function typedHandoffResultOf(
   store: Store,
   runId: number,
   handoff: ParsedHandoff,
   head: { branch: string; sha: string },
-): HandoffResult {
+): HandoffResult | undefined {
+  const branch = head.branch.trim();
+  const sha = head.sha.trim();
+  if (branch === "" || branch.length > 200 || !/^[0-9a-f]{7,64}$/i.test(sha)) return undefined;
   const artifacts: string[] = [];
   const seen = new Set<string>();
   const addPath = (raw: string) => {
@@ -2229,7 +2234,7 @@ function typedHandoffResultOf(
   };
   for (const art of store.artifactsFor(runId)) addPath(art.key);
   for (const ref of handoff.artifacts) addPath(ref);
-  return {
+  const candidate: HandoffResult = {
     outcome: handoff.outcome,
     conclusion: handoff.conclusion,
     changes: handoff.typedChanges,
@@ -2240,9 +2245,11 @@ function typedHandoffResultOf(
     risks: handoff.risks,
     followUps: handoff.followUps,
     artifacts,
-    head: { branch: head.branch, sha: head.sha },
+    head: { branch, sha },
     ...(handoff.findingReplies.length === 0 ? {} : { findingReplies: handoff.findingReplies }),
   };
+  const checked = readHandoffResult(candidate);
+  return checked.ok ? checked.value : undefined;
 }
 
 async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
@@ -2477,6 +2484,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     // honest diff is whatever earlier attempts already committed.
     store.setRunPhase(request.runId, "capturing-evidence");
     const diffEvidence = await captureTerminalDiff(store, git, worktree, pinnedBase, baseRevision, root, request.runId, clock());
+    const noChangeResult = typedHandoffResultOf(store, request.runId, handoff, { branch, sha: baseRevision });
     storeHandoffArtifact(store, root, {
       taskId,
       runId: request.runId,
@@ -2496,7 +2504,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
       verification: handoff.verification,
       followUps: handoff.followUps,
       ...handoffReportOf(handoff),
-      result: typedHandoffResultOf(store, request.runId, handoff, { branch, sha: baseRevision }),
+      ...(noChangeResult === undefined ? {} : { result: noChangeResult }),
       freshness: { stampedAt: clock().toISOString(), currentAsOf: baseRevision },
     }, clock());
     if (handoff.findingReplies.length > 0) {
@@ -2579,6 +2587,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
       // the whole branch rather than just its own incremental slice.
       store.setRunPhase(request.runId, "capturing-evidence");
       const diffEvidence = await captureTerminalDiff(store, git, worktree, pinnedBase, head, root, request.runId, clock());
+      const builtResult = typedHandoffResultOf(store, request.runId, handoff, { branch, sha: head });
       storeHandoffArtifact(store, root, {
         taskId,
         runId: request.runId,
@@ -2598,7 +2607,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         verification: handoff.verification,
         followUps: handoff.followUps,
         ...handoffReportOf(handoff),
-        result: typedHandoffResultOf(store, request.runId, handoff, { branch, sha: head }),
+        ...(builtResult === undefined ? {} : { result: builtResult }),
         freshness: { stampedAt: clock().toISOString(), currentAsOf: head },
       }, clock());
       if (handoff.findingReplies.length > 0) {
