@@ -196,7 +196,7 @@ export function taskBuilderFallbackProblem(
   store: Store,
   ref: Pick<TaskRef, "repo" | "builderProvider" | "builderModel"> | null | undefined,
   spec: ExactSpec,
-  options: { atSeal?: boolean; basis?: { kind: string } | undefined } = {},
+  options: { atSeal?: boolean; basis?: { kind: string } | undefined; atSpawn?: { scope: ReturnType<Store["getScope"]> } } = {},
 ): string | null {
   if (ref == null || ref.builderProvider == null || ref.builderModel == null) return null;
   if (ref.builderProvider !== spec.provider || ref.builderModel !== spec.model) return null;
@@ -207,6 +207,15 @@ export function taskBuilderFallbackProblem(
   if (!eligibility.ok) return eligibility.problem;
   if (eligibility.paid && options.atSeal === true && (machineActing() || (options.basis !== undefined && options.basis.kind !== "chat"))) {
     return "a paid fallback agent needs a person's own yes";
+  }
+  // At the spawn, paid is read again from today's settings: if the task's builder bills per use now, the standing approval
+  // must itself be a person's own yes (password or their chat tap) on this exact scope, or nothing spends. A yes given while
+  // it was plan-billed, or by a mode, grant, schedule or the lead, never covers paid spend that arrived later.
+  if (eligibility.paid && options.atSpawn !== undefined) {
+    const scope = options.atSpawn.scope;
+    const personsYes = scope !== null && scope.approvedAt !== null && scope.approvedDigest === scope.digest
+      && (scope.approvalBasis === "password" || scope.approvalBasis === "chat");
+    if (!personsYes) return "this task's builder bills per use now, and no person approved paid spend for it: approve the task again";
   }
   return null;
 }
@@ -463,7 +472,7 @@ export function chainCustodyProblem(store: Store, runId: number): string | null 
     if (sealed.kind === "none") {
       if (run.chainCycle !== null) return "this run is bound to a chain the approval no longer names";
       if (ref.builderProvider != null && ref.builderModel != null && isProviderId(ref.builderProvider) && run.provider === ref.builderProvider) {
-        const problem = taskBuilderFallbackProblem(store, ref, { provider: ref.builderProvider, model: ref.builderModel });
+        const problem = taskBuilderFallbackProblem(store, ref, { provider: ref.builderProvider, model: ref.builderModel }, { atSpawn: { scope: store.getScope(ref.externalId) } });
         if (problem !== null) return problem;
       }
       return null;

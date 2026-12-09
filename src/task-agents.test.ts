@@ -228,6 +228,12 @@ describe("per-task --builder and --reviewer", () => {
     const runId = store.startRun({ taskRef: ref.id, leaseId: "l-or", runner: "builder-1", branch: "toolroll/t-or", worktree: repo, route: auth.stamp, now: NOW });
     expect(chainCustodyProblem(store, runId)).toBeNull();
 
+    // A standing approval that wasn't a person's own yes never covers paid spend at the spawn.
+    store.handle.prepare("UPDATE task_scope SET approval_basis = 'mode' WHERE task_id = ?").run("t-or");
+    expect(chainCustodyProblem(store, runId)).toMatch(/no person approved paid spend/);
+    store.handle.prepare("UPDATE task_scope SET approval_basis = 'password' WHERE task_id = ?").run("t-or");
+    expect(chainCustodyProblem(store, runId)).toBeNull();
+
     expect(setPaidGrant(store, repo, false, "alex", NOW).ok).toBe(true);
     expect(chainCustodyProblem(store, runId)).toMatch(/paid fallback/);
 
