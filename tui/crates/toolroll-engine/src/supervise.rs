@@ -4850,6 +4850,15 @@ mod tests {
         let l2 = r#"{"v":1,"seq":2,"at":"2026-12-08T00:00:02.000Z","kind":"agent-spawned","pid":9605,"group":true}"#;
         host.write_atomic("events.jsonl", format!("{l1}\n{l2}\n").as_bytes())
             .unwrap();
+        let mut cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg.safety_liveness_interval = Duration::from_millis(25);
+        cfg.event_gap_grace = Duration::from_millis(40);
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics.clone(), probe.clone())
+                .expect("spawn sup");
+        let _ = handle.reconcile().await.unwrap();
+        let mut rx = handle.subscribe();
+
         let exit_rec = json!({
             "v": 1, "runId": 963, "hostPid": 9604, "hostStarted": started,
             "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
@@ -4859,27 +4868,25 @@ mod tests {
         });
         host.write_atomic("exit.json", &serde_json::to_vec(&exit_rec).unwrap())
             .unwrap();
+        let _ = handle.reconcile().await.unwrap();
 
-        let mut cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
-        cfg.safety_liveness_interval = Duration::from_millis(25);
-        cfg.event_gap_grace = Duration::from_millis(40);
-        let (handle, task) =
-            RunHostSupervisor::spawn(cfg, db.clone(), metrics.clone(), probe.clone())
-                .expect("spawn sup");
-        let mut rx = handle.subscribe();
-
-        let runs1 = handle.reconcile().await.unwrap();
-        let s1 = runs1.iter().find(|r| r.run_id == 963).unwrap();
-        assert_eq!(s1.status, SupervisedStatus::StorageError);
-        assert_eq!(s1.event_gap, None);
-
-        // Fact-based wait: backstop reconcile commits terminal Exited with explicit eventGap once grace elapses.
+        // Fact-based wait: supervisor must first hold in StorageError during grace, then commit
+        // terminal Exited with explicit eventGap once grace elapses (order-verified on rx so CPU
+        // scheduling jitter never races the grace window).
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut saw_storage_error = false;
         let mut saw_exited_gap = false;
         while tokio::time::Instant::now() < deadline {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(left, rx.recv()).await {
+                Ok(Ok(ev)) if ev.kind == "run_host.storage_error" && ev.run_id == Some(963) => {
+                    saw_storage_error = true;
+                }
                 Ok(Ok(ev)) if ev.kind == "run_host.exited" && ev.run_id == Some(963) => {
+                    assert!(
+                        saw_storage_error,
+                        "expected run_host.storage_error hold during grace before terminal eventGap"
+                    );
                     assert_eq!(ev.payload["eventGap"]["committedSeq"], 2);
                     assert_eq!(ev.payload["eventGap"]["exitLastSeq"], 3);
                     saw_exited_gap = true;
