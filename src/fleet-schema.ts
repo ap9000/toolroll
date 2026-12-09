@@ -16,7 +16,7 @@ export function readingFleet<T>(read: () => T, fallback: T): T {
   try {
     return read();
   } catch (error) {
-    if (/no such table: (finding|finding_answer|check_repair|evidence_pair|failing_first|provider_capture)\b/.test(String(error))) return fallback;
+    if (/no such table: (finding|finding_answer|finding_event|review_pass|review_check_receipt|check_repair|evidence_pair|failing_first|provider_capture)\b|no such column: (tier|invariant_id|invariant_class|closure_state|bounces|escalation|verified_sha|verified_by_run|waived_run|waived_head|waived_scope_digest|follow_up_task|pass_kind)\b/.test(String(error))) return fallback;
     throw error;
   }
 }
