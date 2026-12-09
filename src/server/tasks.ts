@@ -3420,7 +3420,21 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       }
       case "close": {
         if (ownFinding() === null) return refused("That finding isn't on this task.");
-        const closed = closeFinding(store, number("finding"), who.name, body.get("note") ?? "", now);
+        const roundRaw = (body.get("round") ?? "").trim();
+        const runRaw = (body.get("run") ?? "").trim();
+        const headRaw = (body.get("head") ?? "").trim();
+        const scopeRaw = (body.get("scope_digest") ?? "").trim();
+        const expectedRound = roundRaw === "" ? NaN : Number(roundRaw);
+        const runId = runRaw === "" ? null : Number(runRaw);
+        const closed = closeFinding(store, {
+          id: number("finding"),
+          expectedRound,
+          runId,
+          head: headRaw === "" ? null : headRaw,
+          scopeDigest: scopeRaw === "" ? null : scopeRaw,
+          by: who.name,
+          note: body.get("note") ?? "",
+        }, now);
         return closed.ok ? back() : refused(closed.message);
       }
       case "repair": {

@@ -54,7 +54,7 @@ function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: 
 }
 
 /** A finished, committed build of `taskId` whose approved check exited `exit`. */
-function finishedBuild(taskId: string, exit = 0, patch = PATCH): number {
+function finishedBuild(taskId: string, exit = 0, patch = PATCH, commit = HEAD): number {
   const ref = store.lookupRef(taskId)!;
   const authority = store.routeAuthorityFor(ref.id, "builder");
   if (!authority?.ok) throw new Error("fixture route");
@@ -63,10 +63,10 @@ function finishedBuild(taskId: string, exit = 0, patch = PATCH): number {
   store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: BASE });
   storeEvidence(store, root, run, "terminal-diff", "terminal-diff.patch", Buffer.from(patch), "git diff (exit 0)", at, { captureStatus: "ok" });
   storeEvidence(store, root, run, "check-log", "check.txt", Buffer.from(exit === 0 ? "1 passed" : "1 failed"), "npm test", at, { captureStatus: "ok" });
-  store.recordOutcomeFacts(run, { headRevision: HEAD, handoff: "Added the payout limit." });
+  store.recordOutcomeFacts(run, { headRevision: commit, handoff: "Added the payout limit." });
   store.finishRun(run, { outcome: "built", committed: true, now: at });
   store.setTaskState(taskId, "done", at);
-  sealVerificationReceipt(store, root, run, HEAD, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: exit }, at);
+  sealVerificationReceipt(store, root, run, commit, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: exit }, at);
   return run;
 }
 
@@ -99,7 +99,7 @@ async function revisionOfSendBack(): Promise<{ first: number; revision: string; 
   maybeRequestAutoReview(store, REPO, first, true, false, now(), root);
   await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." }]));
   const revision = buildReviewOf(store, first)!.sentBackAs!;
-  const second = finishedBuild(revision);
+  const second = finishedBuild(revision, 0, PATCH, "c".repeat(40));
   maybeRequestAutoReview(store, REPO, second, true, false, now(), root);
   return { first, revision, second };
 }
@@ -998,5 +998,30 @@ describe("a deploy reads the candidate's code over the installed file", () => {
     const { DatabaseSync } = await import("node:sqlite");
     const older = new DatabaseSync(":memory:");
     try { expect(buildReviewOf({ handle: older } as unknown as Store, 1)).toBeNull(); } finally { older.close(); }
+  });
+
+  test("rollback-safe conservative build_review projection keeps pending final pass pending and projects unresolved inherited blockers as HIGH", async () => {
+    signHandsOff();
+    fileTask("rollback-proj");
+    const first = finishedBuild("rollback-proj", 0, PATCH, "a".repeat(40));
+    maybeRequestAutoReview(store, REPO, first, true, false, now(), root);
+    await pass(reviewer([{ severity: "HIGH", file: "src/auth.ts", line: 10, scenario: "Unauthenticated caller bypasses approval check." }]));
+    // Mark the blocker trust-boundary so a clean subsequent review only sets proposed-close (stays blocking).
+    store.handle.prepare("UPDATE finding SET invariant_class = 'trust-boundary' WHERE family_root = 'rollback-proj'").run();
+    const revision = buildReviewOf(store, first)!.sentBackAs!;
+    const second = finishedBuild(revision, 0, PATCH, "c".repeat(40));
+    maybeRequestAutoReview(store, REPO, second, true, false, now(), root);
+    await pass(reviewer([]));
+    // An older pre-v211 reader (`buildReviewOf`) sees the unresolved trust-boundary blocker projected as HIGH (fail closed).
+    const legacyView = buildReviewOf(store, second);
+    expect(legacyView?.state).toBe("reviewed");
+    expect(legacyView?.high).toEqual([expect.objectContaining({ severity: "HIGH", file: "src/auth.ts", scenario: "Unauthenticated caller bypasses approval check." })]);
+
+    // A pending required `final` pass keeps `build_review.state = 'pending'` so older readers never see green.
+    store.handle.prepare(`INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, state, reviewed_head, queued_at)
+      VALUES (?, ?, ?, 'final', 'full', 'pending', ?, ?)`).run(second, revision, REPO, "c".repeat(40), now().toISOString());
+    store.handle.prepare("UPDATE build_review SET state = 'pending' WHERE run = ?").run(second);
+    expect(buildReviewOf(store, second)?.state).toBe("pending");
+    expect(assignment("rollback-proj").readiness?.blockers.map(b => b.key)).toContain("review-final");
   });
 });
