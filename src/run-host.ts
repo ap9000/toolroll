@@ -58,6 +58,7 @@ export type RunHostAcpSpec = {
   prompt: string;
   model: string;
   effort?: EffortLevel;
+  allowedModels?: readonly string[];
   expect: { name: string; version: string } | null;
   authMethod: string | null;
   resumeSession?: string;
@@ -1180,6 +1181,7 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
           prompt: spec.acp.prompt,
           model: spec.acp.model,
           ...(spec.acp.effort === undefined ? {} : { effort: spec.acp.effort }),
+          ...(spec.acp.allowedModels === undefined ? {} : { allowedModels: spec.acp.allowedModels }),
           expect: spec.acp.expect,
           authMethod: spec.acp.authMethod,
           ...(spec.acp.resumeSession === undefined ? {} : { resumeSession: spec.acp.resumeSession }),

@@ -1747,6 +1747,8 @@ export type AcpRun = {
   model: string;
   /** Optional sealed native reasoning/thinking effort. */
   effort?: EffortLevel | null;
+  /** Optional organisation policy model allowlist enforced on the exact resolved wire model id. */
+  allowedModels?: readonly string[] | null;
   /** The agent's name and version as its attestation recorded them; the handshake must say the same. */
   expect: { name: string; version: string } | null;
   /** Optional ACP `authenticate` methodId to run after `initialize` (e.g. `"oauth-personal"` for Antigravity). */
@@ -1919,7 +1921,7 @@ export function runAcpSession(
     const { child, container, attach } = started;
     if (acp.startGate === true) child.stdin?.write("start\n");
 
-    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, ...(acp.effort == null ? {} : { effort: acp.effort }), expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }) });
+    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, ...(acp.effort == null ? {} : { effort: acp.effort }), ...(acp.allowedModels == null ? {} : { allowedModels: acp.allowedModels }), expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
     const launched = [file, ...args.slice(0, 2)].filter(one => one.startsWith("/"));
     // A wrapper script that execs the real program (Homebrew's cask wrappers: agy execs `antigravity`) shows in a
@@ -1956,12 +1958,12 @@ export function runAcpSession(
     let handshakePhase: string | null = null;
     const armHandshake = (): void => {
       const phase = conversation.phase();
-      if (phase === handshakePhase || (phase !== "initialize" && phase !== "authenticate" && phase !== "session" && phase !== "model")) return;
+      if (phase === handshakePhase || (phase !== "initialize" && phase !== "authenticate" && phase !== "session" && phase !== "model" && phase !== "effort")) return;
       handshakePhase = phase;
       const limit = acp.handshakeMs ?? ACP_HANDSHAKE_MS;
       later(limit, () => {
         if (settled || conversation.phase() !== phase) return;
-        const stepName = phase === "initialize" ? "initialize" : phase === "authenticate" ? "authenticate" : phase === "session" ? (acp.resumeSession ? "session/load" : "session/new") : "the model choice";
+        const stepName = phase === "initialize" ? "initialize" : phase === "authenticate" ? "authenticate" : phase === "session" ? (acp.resumeSession ? "session/load" : "session/new") : phase === "effort" ? "the effort choice" : "the model choice";
         conversation.refuse(`the agent took more than ${limit / 1000} s to answer ${stepName}`);
         forceKill();
       });

@@ -1,5 +1,6 @@
 import { isRecord } from "./is-record.js";
 import type { EffortLevel } from "./contracts/provider.js";
+import { modelMatches, WHERE } from "./policy.js";
 /**
  * The Agent Client Protocol, from the plane's side (docs/plans/acp-adapter.md).
  *
@@ -79,6 +80,9 @@ export type AcpConversationOptions = {
   model: string;
   /** Optional sealed native reasoning/thinking effort (applied via ACP effort configOption or offered model-effort variant). */
   effort?: EffortLevel | null;
+  /** Optional organisation policy model allowlist (null/omitted: any model allowed). Every exact wire model id
+   * chosen for `session/set_config_option` — including any effort-suffixed variant — must match this list. */
+  allowedModels?: readonly string[] | null;
   /** The agent the attestation names; null only for the conformance probe's first look. */
   expect: { name: string; version: string } | null;
   /** Optional ACP `authenticate` methodId to run after `initialize` and before `session/new` (e.g. `"oauth-personal"`). */
@@ -200,6 +204,15 @@ function resolveAcpTargetModel(requested: string, effort: EffortLevel | null | u
     if (offeredModels.includes(candidate)) return candidate;
   }
   return requested;
+}
+
+/** Authorize the exact resolved wire model id against the organisation allowlist (null/omitted: unrestricted). */
+function allowedModelRefusal(model: string, allowedModels: readonly string[] | null | undefined): string | null {
+  if (allowedModels === undefined || allowedModels === null) return null;
+  if (model === "" || model === "default" || !allowedModels.some(entry => modelMatches(entry, model))) {
+    return `The organisation policy doesn't allow the model ${model}. ${WHERE}`;
+  }
+  return null;
 }
 
 const OPTION_KINDS = new Set(["allow_once", "allow_always", "reject_once", "reject_always"]);
@@ -571,6 +584,8 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
         if (offer.mechanism !== "config-option") return fail("model-unavailable", "the agent can't confirm which model it uses (it offers only session/set_model)");
         if (!offer.offered.includes(targetModel)) return fail("model-unavailable", `the agent doesn't offer ${options.model}`);
       }
+      const policyRefusal = allowedModelRefusal(targetModel, options.allowedModels);
+      if (policyRefusal !== null) return fail("model-unavailable", policyRefusal);
       phase = "model";
       return { send: [request("session/set_config_option", { sessionId: resumeId, configId: "model", value: targetModel }, "model")], live: [] };
     }
@@ -623,6 +638,8 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       keep({ type: "acp.offered", models: offered });
       if (offer.mechanism !== "config-option") return fail("model-unavailable", "the agent can't confirm which model it uses (it offers only session/set_model)");
       if (!offer.offered.includes(targetModel)) return fail("model-unavailable", `the agent doesn't offer ${options.model}`);
+      const policyRefusal = allowedModelRefusal(targetModel, options.allowedModels);
+      if (policyRefusal !== null) return fail("model-unavailable", policyRefusal);
       phase = "model";
       return { send: [request("session/set_config_option", { sessionId: id, configId: "model", value: targetModel }, "model")], live: [] };
     }
@@ -631,6 +648,10 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       const updated = effortOffer(result);
       if (updated === null || targetEffort === null || updated.id !== targetEffort.id || updated.current !== targetEffort.value) {
         return fail("model-unavailable", `the agent did not make effort ${targetEffort?.value ?? ""} current`);
+      }
+      const rechecked = modelOffer(result);
+      if (rechecked === null || rechecked.mechanism !== "config-option" || rechecked.current !== targetModel) {
+        return fail("model-unavailable", `the agent did not keep ${targetModel} current after setting effort`);
       }
       keep({ type: "acp.effort", configId: targetEffort.id, effort: targetEffort.value });
       return { send: [promptLine()], live: [] };

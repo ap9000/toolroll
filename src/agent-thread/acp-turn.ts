@@ -17,6 +17,7 @@ import { verifyLaunch } from "../acp-attest.js";
 import { acpParse } from "../acp-client.js";
 import { proxyEnv, startEgressProxy, type EgressProxy } from "../egress.js";
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, runAcpSession, type AcpControl, type ExecResult } from "../exec.js";
+import { agentRefusal } from "../policy.js";
 import { startToolSecrets, type ToolLaunchArgs } from "../project-tools.js";
 import { openStoreNoMigrate, openStoreReadOnly } from "../store.js";
 import { acpTurnSpecFrom, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
@@ -210,10 +211,13 @@ export async function runAcpTurn(
   // that passed.
   const store = openStoreReadOnly(turn.databaseFile);
   const live = store?.acpAttestationFor(turn.provider, turn.runner) ?? null;
+  const livePolicy = store?.orgPolicy() ?? null;
   store?.close();
   if (live === null || live.id !== turn.attestationId || !live.models.includes(turn.model)) {
     return end({ kind: "failed", message: `${agent.name}'s check was revoked or replaced before this turn started, so nothing was started. Check it again: run \`toolroll agents check ${turn.provider} --model ${turn.model}\`.` }, 1);
   }
+  const policyRefusal = livePolicy === null ? null : agentRefusal(livePolicy, turn.provider, turn.model);
+  if (policyRefusal !== null) return end({ kind: "failed", message: policyRefusal }, 1);
   const verified = verifyLaunch(turn.launch);
   if (!verified.ok) return end({ kind: "failed", message: `${agent.name} changed since it was checked, so nothing was started. Check it again: run \`toolroll agents check ${turn.provider} --model ${turn.model}\`.` }, 1);
   const result = await runAcpSession(turn.launch.file, [...turn.launch.prefix, ...turn.argv], {
@@ -240,7 +244,7 @@ export async function runAcpTurn(
       if (update !== null && typeof update === "object") for (const line of acpTurnLines(update as Record<string, unknown>, steps)) out(line);
     },
     acp: {
-      startGate: true, prompt: turn.prompt, model: turn.model, expect: turn.expect, authMethod: turn.authMethod,
+      startGate: true, prompt: turn.prompt, model: turn.model, ...(livePolicy?.models == null ? {} : { allowedModels: livePolicy.models }), expect: turn.expect, authMethod: turn.authMethod,
       ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }),
       onControl: given => { control = given; if (stopping) given.stop(STOP_GRACE_MS); },
     },

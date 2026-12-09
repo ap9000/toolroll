@@ -71,6 +71,7 @@ import { updateActivationGated } from "./update-primitives.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
+import { agentRefusal } from "./policy.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 
 export type { ProviderRunner } from "./provider.js";
@@ -1164,6 +1165,17 @@ export async function invokeAgent(
       if (!verified.ok) {
         return { kind: "refused", reason: "provider-unattested", providerVersion: acpAttestation.agent.version, diagnostic: verified.problem };
       }
+      // Org policy is also read fresh here: refuse a disallowed base model pre-spawn, and hand any model allowlist
+      // into the ACP handshake so effort-suffixed wire variants are authorized before selection or prompt dispatch.
+      const livePolicy = store.orgPolicy();
+      const policyRefusal = agentRefusal(livePolicy, spec.provider, spec.model);
+      if (policyRefusal !== null) {
+        return { kind: "refused", reason: "route-authority", providerVersion: acpAttestation.agent.version, diagnostic: policyRefusal };
+      }
+      if (launchOptions.acp !== undefined) {
+        const { allowedModels: _stale, ...restAcp } = launchOptions.acp;
+        launchOptions.acp = livePolicy.models === null ? restAcp : { ...restAcp, allowedModels: livePolicy.models };
+      }
     }
     // THE CHAIN'S LAST LOOK (fallback.ts): the walk's place, the approval, and for a paid entry the live grant, read in
     // the one transaction that stamps the spend, after every await.
@@ -1236,6 +1248,7 @@ export async function invokeAgent(
             prompt: launchOptions.acp.prompt,
             model: launchOptions.acp.model,
             ...(launchOptions.acp.effort == null ? {} : { effort: launchOptions.acp.effort }),
+            ...(launchOptions.acp.allowedModels == null ? {} : { allowedModels: launchOptions.acp.allowedModels }),
             expect: launchOptions.acp.expect,
             authMethod: launchOptions.acp.authMethod ?? null,
             ...(launchOptions.acp.resumeSession == null ? {} : { resumeSession: launchOptions.acp.resumeSession }),

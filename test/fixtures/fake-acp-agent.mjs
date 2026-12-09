@@ -42,7 +42,10 @@ process.stdin.on("data", chunk => {
       cwd = message.params.cwd;
       loaded = false;
       if (Array.isArray(message.params.mcpServers) && message.params.mcpServers.length > 0) writeFileSync(join(cwd, "mcp.servers.json"), JSON.stringify(message.params.mcpServers));
-      send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
+      const modelChoices = mode === "effort-variant"
+        ? [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }, { value: "fake/model-high", name: "Fake (High)" }]
+        : [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }];
+      send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: modelChoices }] } });
     } else if (message.method === "session/load") {
       cwd = message.params.cwd;
       sessionId = message.params.sessionId;
@@ -54,7 +57,10 @@ process.stdin.on("data", chunk => {
       send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
     } else if (message.method === "session/set_config_option") {
       const current = mode === "refuse-model" ? "fake/default" : message.params.value;
-      send({ id: message.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: current, options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
+      const modelChoices = mode === "effort-variant"
+        ? [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }, { value: "fake/model-high", name: "Fake (High)" }]
+        : [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }];
+      send({ id: message.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: current, options: modelChoices }] } });
     } else if (message.method === "session/prompt") {
       prompt = message.id;
       log(`prompt:${message.params.prompt[0].text}`);

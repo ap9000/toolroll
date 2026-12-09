@@ -517,6 +517,124 @@ describe("ACP authenticate handshake (Antigravity oauth-personal)", () => {
     expect(conversation.phase()).toBe("ended");
   });
 
+  test("refuses effort-suffixed model variant outside the org allowlist (session/new and session/load) and allows matching patterns", () => {
+    const modelOption = (current: string) => ({
+      id: "model", name: "Model", category: "model", type: "select", currentValue: current,
+      options: [
+        { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { value: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)" },
+      ],
+    });
+
+    // Exact allowlist entry for the base model must NOT authorize an effort-suffixed wire model variant.
+    const refusedNew = createAcpConversation({
+      cwd: "<work>", prompt: "fix it", model: "gemini-4-neon", effort: "xhigh",
+      allowedModels: ["gemini-4-neon"],
+      expect: { name: "Antigravity ACP Server", version: "1.5.12" },
+      authMethod: "oauth-personal",
+    });
+    const [init1] = sent(refusedNew.start());
+    const [auth1] = sent(refusedNew.receive(answer(init1!.id, AGY_INIT)).send);
+    const [open1] = sent(refusedNew.receive(answer(auth1!.id, {})).send);
+    const afterNew = refusedNew.receive(answer(open1!.id, { sessionId: "s-agy-4", configOptions: [modelOption("gemini-4-neon")] }));
+    expect(afterNew.send).toEqual([]);
+    expect(refusedNew.phase()).toBe("failed");
+    expect(refusedNew.failure()).toMatchObject({ kind: "model-unavailable", text: expect.stringContaining("gemini-4-neon-xhigh") });
+
+    // Same on session/load resume.
+    const refusedLoad = createAcpConversation({
+      cwd: "<work>", prompt: "fix it", model: "gemini-4-neon", effort: "xhigh",
+      allowedModels: ["gemini-4-neon"],
+      expect: { name: "Antigravity ACP Server", version: "1.5.12" },
+      authMethod: "oauth-personal",
+      resumeSession: "s-agy-prev",
+    });
+    const [init2] = sent(refusedLoad.start());
+    const [auth2] = sent(refusedLoad.receive(answer(init2!.id, AGY_INIT)).send);
+    const [load2] = sent(refusedLoad.receive(answer(auth2!.id, {})).send);
+    const afterLoad = refusedLoad.receive(answer(load2!.id, { sessionId: "s-agy-prev", configOptions: [modelOption("gemini-4-neon")] }));
+    expect(afterLoad.send).toEqual([]);
+    expect(refusedLoad.phase()).toBe("failed");
+    expect(refusedLoad.failure()).toMatchObject({ kind: "model-unavailable", text: expect.stringContaining("gemini-4-neon-xhigh") });
+
+    // A wildcard allowlist covering the resolved variant authorizes it.
+    const allowedWildcard = createAcpConversation({
+      cwd: "<work>", prompt: "fix it", model: "gemini-4-neon", effort: "xhigh",
+      allowedModels: ["gemini-4-neon-*"],
+      expect: { name: "Antigravity ACP Server", version: "1.5.12" },
+      authMethod: "oauth-personal",
+    });
+    const [init3] = sent(allowedWildcard.start());
+    const [auth3] = sent(allowedWildcard.receive(answer(init3!.id, AGY_INIT)).send);
+    const [open3] = sent(allowedWildcard.receive(answer(auth3!.id, {})).send);
+    const [pick3] = sent(allowedWildcard.receive(answer(open3!.id, { sessionId: "s-agy-5", configOptions: [modelOption("gemini-4-neon")] })).send);
+    expect(pick3).toMatchObject({ method: "session/set_config_option", params: { configId: "model", value: "gemini-4-neon-xhigh" } });
+
+    // With a separate effort configOption, the wire model stays the exact allowlisted base model and succeeds.
+    const effortOption = (current: string) => ({
+      id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: current,
+      options: [{ value: "medium", name: "Medium" }, { value: "xhigh", name: "XHigh" }],
+    });
+    const allowedBase = createAcpConversation({
+      cwd: "<work>", prompt: "fix it", model: "gemini-4-neon", effort: "xhigh",
+      allowedModels: ["gemini-4-neon"],
+      expect: { name: "Antigravity ACP Server", version: "1.5.12" },
+      authMethod: "oauth-personal",
+    });
+    const [init4] = sent(allowedBase.start());
+    const [auth4] = sent(allowedBase.receive(answer(init4!.id, AGY_INIT)).send);
+    const [open4] = sent(allowedBase.receive(answer(auth4!.id, {})).send);
+    const [pick4] = sent(allowedBase.receive(answer(open4!.id, { sessionId: "s-agy-6", configOptions: [modelOption("gemini-4-neon"), effortOption("medium")] })).send);
+    expect(pick4).toMatchObject({ method: "session/set_config_option", params: { configId: "model", value: "gemini-4-neon" } });
+  });
+
+  test("aborts before prompt if setting effort changes or drops the confirmed sealed model", () => {
+    const modelOption = (current: string) => ({
+      id: "model", name: "Model", category: "model", type: "select", currentValue: current,
+      options: [
+        { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { value: "gemini-4-flash", name: "Gemini 4 Flash" },
+      ],
+    });
+    const effortOption = (current: string) => ({
+      id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: current,
+      options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }],
+    });
+
+    // Case 1: effort response silently switches model to a different currentValue.
+    const switched = createAcpConversation({
+      cwd: "<work>", prompt: "fix it", model: "gemini-4-neon", effort: "high",
+      expect: { name: "Antigravity ACP Server", version: "1.5.12" },
+      authMethod: "oauth-personal",
+    });
+    const [init1] = sent(switched.start());
+    const [auth1] = sent(switched.receive(answer(init1!.id, AGY_INIT)).send);
+    const [open1] = sent(switched.receive(answer(auth1!.id, {})).send);
+    const [pickModel1] = sent(switched.receive(answer(open1!.id, { sessionId: "s-agy-7", configOptions: [modelOption("gemini-4-neon"), effortOption("medium")] })).send);
+    const [pickEffort1] = sent(switched.receive(answer(pickModel1!.id, { configOptions: [modelOption("gemini-4-neon"), effortOption("medium")] })).send);
+    expect(pickEffort1).toMatchObject({ method: "session/set_config_option", params: { configId: "thought_level", value: "high" } });
+    const afterSwitched = switched.receive(answer(pickEffort1!.id, { configOptions: [modelOption("gemini-4-flash"), effortOption("high")] }));
+    expect(afterSwitched.send).toEqual([]);
+    expect(switched.phase()).toBe("failed");
+    expect(switched.failure()).toMatchObject({ kind: "model-unavailable" });
+
+    // Case 2: effort response omits the model configOption altogether.
+    const omitted = createAcpConversation({
+      cwd: "<work>", prompt: "fix it", model: "gemini-4-neon", effort: "high",
+      expect: { name: "Antigravity ACP Server", version: "1.5.12" },
+      authMethod: "oauth-personal",
+    });
+    const [init2] = sent(omitted.start());
+    const [auth2] = sent(omitted.receive(answer(init2!.id, AGY_INIT)).send);
+    const [open2] = sent(omitted.receive(answer(auth2!.id, {})).send);
+    const [pickModel2] = sent(omitted.receive(answer(open2!.id, { sessionId: "s-agy-8", configOptions: [modelOption("gemini-4-neon"), effortOption("medium")] })).send);
+    const [pickEffort2] = sent(omitted.receive(answer(pickModel2!.id, { configOptions: [modelOption("gemini-4-neon"), effortOption("medium")] })).send);
+    const afterOmitted = omitted.receive(answer(pickEffort2!.id, { configOptions: [effortOption("high")] }));
+    expect(afterOmitted.send).toEqual([]);
+    expect(omitted.phase()).toBe("failed");
+    expect(omitted.failure()).toMatchObject({ kind: "model-unavailable" });
+  });
+
   test("authenticate failure or missing advertised method fails cleanly with auth-required", () => {
     const failed = createAcpConversation({ cwd: "<work>", prompt: "x", model: "gemini-4-neon", expect: null, authMethod: "oauth-personal" });
     const [init1] = sent(failed.start());
