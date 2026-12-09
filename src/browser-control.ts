@@ -267,6 +267,7 @@ async function launchChromeCdp(browserBin: string, profileDir: string, startUrl:
   // The profile holds the session's cookies: this account's alone.
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   chmodSync(profileDir, 0o700);
+  // Persistent named profile: keep the OS keychain / keyring (never mock-keychain or basic plain-text store).
   const args = chromeLaunchArgs([
     "--headless=new",
     "--remote-debugging-pipe",
@@ -276,7 +277,7 @@ async function launchChromeCdp(browserBin: string, profileDir: string, startUrl:
     "--disable-background-networking",
     `--window-size=${DEFAULT_WIDTH},${DEFAULT_HEIGHT}`,
     startUrl,
-  ]);
+  ], { ephemeral: false });
   const child = spawn(browserBin, args, {
     stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
     env: { ...withoutProtectedEnv(process.env), HOME: homedir() }, // no 1Password session or chat token in the browser

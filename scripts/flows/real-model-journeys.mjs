@@ -142,7 +142,7 @@ let ok = true;
 async function browserProblem() {
   try {
     const { chromium } = await loadPlaywright();
-    const started = await chromium.launch(chromiumLaunchOptions({ timeout: 60_000 }));
+    const started = await chromium.launch(chromiumLaunchOptions({ timeout: 60_000 }, { ephemeral: true }));
     await started.close();
     return null;
   } catch (error) { return String(error?.message ?? error).split("\n")[0]; }

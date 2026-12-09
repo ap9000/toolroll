@@ -247,7 +247,7 @@ if (isMain) {
   // Playwright and its browser load from the real home (npm cache, browser cache) before the fixture swaps HOME.
   const { loadPlaywright } = await import("./e2e-kit.mjs");
   const { chromium } = await loadPlaywright();
-  const browser = await chromium.launch(chromiumLaunchOptions());
+  const browser = await chromium.launch(chromiumLaunchOptions({}, { ephemeral: true }));
   const { root, liveDb, restore } = isolateEnvironment();
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const out = resolve(option("--out") ?? join(ROOT, "evidence", "settings-journey", stamp));

@@ -186,7 +186,7 @@ try {
   const lines = worldLines(world);
   const facts = await lines.ready();
   const { chromium } = await loadPlaywright();
-  const browser = await chromium.launch(chromiumLaunchOptions({ headless: true })), mainBrowser = browser;
+  const browser = await chromium.launch(chromiumLaunchOptions({ headless: true }, { ephemeral: true })), mainBrowser = browser;
   try {
     const calibrate = async () => {
       const probe = await browser.newPage();
@@ -216,7 +216,7 @@ try {
       const at = protocol === "h2" ? `https://127.0.0.1:${front.port}` : base;
       const contextOptions = PHONE;
       // The h2 pass has a browser of its own that trusts the front's certificate.
-      const browser = protocol === "h2" ? await chromium.launch(chromiumLaunchOptions({ headless: true, args: [`--ignore-certificate-errors-spki-list=${front.spki}`] })) : mainBrowser;
+      const browser = protocol === "h2" ? await chromium.launch(chromiumLaunchOptions({ headless: true, args: [`--ignore-certificate-errors-spki-list=${front.spki}`] }, { ephemeral: true })) : mainBrowser;
       // Sign in once per way in; every visit reuses the session. The page signed in to says this phone's width to the
       // server (a cookie, as every page does), which draws the next pages for it, as it would for the owner's phone.
       const login = await browser.newContext(contextOptions);

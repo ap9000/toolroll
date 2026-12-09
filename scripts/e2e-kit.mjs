@@ -572,7 +572,7 @@ export async function world(name, { seed, env = {}, groups = null } = {}) {
   await until("the console to answer", async () => (await fetch(`${base}/login`)).ok, { timeoutMs: 30_000, everyMs: 500 });
   say(`console ${base}, worker running`);
 
-  const browser = await chromium.launch(chromiumLaunchOptions());
+  const browser = await chromium.launch(chromiumLaunchOptions({}, { ephemeral: true }));
   const problems = [];
   /** A person at a browser, signed in; everything that goes wrong in their pages is kept. */
   async function signIn(who, viewport = { width: 1440, height: 900 }, colorScheme = "light") {

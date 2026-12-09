@@ -1,36 +1,65 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, test } from "vitest";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { CanvasCaptureManager } from "./canvas-capture.js";
 import { CHROME_NO_KEYCHAIN_ARGS, PLAYWRIGHT_MCP_CONFIG_PATH, chromeLaunchArgs, playwrightMcpEnv } from "./chrome-launch.js";
 import { catalogTool } from "./project-tools.js";
 import { scoutBrowserTool } from "./scout-browser.js";
+import { scoutBrowserLaunch } from "./scout.js";
 import { CHROME_NO_KEYCHAIN_ARGS as SCRIPT_NO_KEYCHAIN_ARGS, chromiumLaunchOptions } from "../scripts/chrome-launch.mjs";
 
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
 describe("shared Chromium launch flags", () => {
-  test("include --use-mock-keychain and --password-store=basic in both runtime and script helpers", () => {
+  test("ephemeral chromeLaunchArgs includes both flags without duplicates; persistent omits and strips both", () => {
     expect(CHROME_NO_KEYCHAIN_ARGS).toEqual(["--use-mock-keychain", "--password-store=basic"]);
     expect(SCRIPT_NO_KEYCHAIN_ARGS).toEqual(CHROME_NO_KEYCHAIN_ARGS);
-    expect(chromeLaunchArgs(["--headless=new", "about:blank"])).toEqual([
+
+    expect(chromeLaunchArgs(["--headless=new", "about:blank"], { ephemeral: true })).toEqual([
       "--use-mock-keychain",
       "--password-store=basic",
       "--headless=new",
       "about:blank",
     ]);
-    expect(chromeLaunchArgs(["--use-mock-keychain", "--headless=new"])).toEqual([
+    expect(chromeLaunchArgs(["--use-mock-keychain", "--headless=new"], { ephemeral: true })).toEqual([
       "--password-store=basic",
       "--use-mock-keychain",
       "--headless=new",
     ]);
+
+    const persistent = chromeLaunchArgs(["--headless=new", "--user-data-dir=/tmp/profile", "about:blank"], { ephemeral: false });
+    expect(persistent).toEqual(["--headless=new", "--user-data-dir=/tmp/profile", "about:blank"]);
+    expect(persistent).not.toContain("--use-mock-keychain");
+    expect(persistent).not.toContain("--password-store=basic");
+
+    expect(chromeLaunchArgs(["--use-mock-keychain", "--password-store=basic", "--headless=new"], { ephemeral: false })).toEqual([
+      "--headless=new",
+    ]);
   });
 
-  test("chromiumLaunchOptions merges flags with existing Playwright launch options without duplicates", () => {
-    expect(chromiumLaunchOptions()).toEqual({ args: ["--use-mock-keychain", "--password-store=basic"] });
-    expect(chromiumLaunchOptions({ headless: true, args: ["--host-resolver-rules=MAP studio.lan 127.0.0.1"] })).toEqual({
+  test("chromiumLaunchOptions requires explicit ephemeral flag and applies flags only when ephemeral", () => {
+    expect(chromiumLaunchOptions({}, { ephemeral: true })).toEqual({
+      args: ["--use-mock-keychain", "--password-store=basic"],
+    });
+    expect(chromiumLaunchOptions({ headless: true, args: ["--host-resolver-rules=MAP studio.lan 127.0.0.1"] }, { ephemeral: true })).toEqual({
       headless: true,
       args: ["--use-mock-keychain", "--password-store=basic", "--host-resolver-rules=MAP studio.lan 127.0.0.1"],
     });
-    expect(chromiumLaunchOptions({ args: ["--password-store=basic", "--disable-gpu"] })).toEqual({
+    expect(chromiumLaunchOptions({ args: ["--password-store=basic", "--disable-gpu"] }, { ephemeral: true })).toEqual({
       args: ["--use-mock-keychain", "--password-store=basic", "--disable-gpu"],
     });
+
+    expect(chromiumLaunchOptions({ headless: true }, { ephemeral: false })).toEqual({ headless: true });
+    expect(chromiumLaunchOptions({ headless: true, args: ["--use-mock-keychain", "--password-store=basic", "--disable-gpu"] }, { ephemeral: false })).toEqual({
+      headless: true,
+      args: ["--disable-gpu"],
+    });
+
+    expect(() => chromiumLaunchOptions({}, {} as { ephemeral: boolean })).toThrow(TypeError);
   });
 
   test("shared Playwright MCP config file carries both launch flags", () => {
@@ -40,20 +69,86 @@ describe("shared Chromium launch flags", () => {
     expect(parsed.browser?.launchOptions?.args).toEqual(CHROME_NO_KEYCHAIN_ARGS);
   });
 
-  test("MCP browser launchers wire the shared flags and config", () => {
+  test("MCP browser launchers wire keychain-free flags only for isolated ephemeral profiles", () => {
     const devTools = catalogTool("chrome-devtools");
     expect(devTools?.args).toEqual(expect.arrayContaining([
+      "--isolated",
       "--chrome-arg=--use-mock-keychain",
       "--chrome-arg=--password-store=basic",
     ]));
 
-    const scout = scoutBrowserTool("/tmp/helpers");
-    expect(scout.args).toEqual(expect.arrayContaining(["--config", PLAYWRIGHT_MCP_CONFIG_PATH]));
+    const scout = scoutBrowserLaunch(scoutBrowserTool("/tmp/helpers"), "/tmp/images", "http://127.0.0.1:41999");
+    expect(scout?.args).toEqual(expect.arrayContaining(["--isolated", "--config", PLAYWRIGHT_MCP_CONFIG_PATH]));
 
     const playwright = catalogTool("playwright")!;
+    expect(playwright.args).toContain("--isolated");
     expect(playwrightMcpEnv(playwright)).toEqual({ PLAYWRIGHT_MCP_CONFIG: PLAYWRIGHT_MCP_CONFIG_PATH });
-    expect(playwrightMcpEnv({ command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--config", "/custom.json"] })).toEqual({});
+
+    // Non-isolated or explicit --user-data-dir Playwright MCP launches are persistent: keep normal OS keychain.
+    expect(playwrightMcpEnv({ command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--headless"] })).toEqual({});
+    expect(playwrightMcpEnv({ command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--isolated", "--user-data-dir", "/tmp/persist"] })).toEqual({});
+    expect(playwrightMcpEnv({ command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--isolated", "--user-data-dir=/tmp/persist"] })).toEqual({});
+    expect(playwrightMcpEnv(playwright, { PLAYWRIGHT_MCP_USER_DATA_DIR: "/tmp/persist" })).toEqual({});
+
+    expect(playwrightMcpEnv({ command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--isolated", "--config", "/custom.json"] })).toEqual({});
     expect(playwrightMcpEnv(playwright, { PLAYWRIGHT_MCP_CONFIG: "/custom.json" })).toEqual({});
     expect(playwrightMcpEnv(catalogTool("sentry")!)).toEqual({});
+  });
+
+  test("ephemeral canvas capture launches Chrome with both flags and a disposable user-data-dir", async () => {
+    const root = mkdtempSync(join(tmpdir(), "toolroll-chrome-canvas-"));
+    dirs.push(root);
+    const repo = join(root, "repo");
+    const fakeHome = join(root, "home");
+    const argsLog = join(root, "args.jsonl");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, ".youi", "screens"), { recursive: true });
+    mkdirSync(fakeHome, { recursive: true });
+    writeFileSync(join(repo, "src", "serve.ts"), "// stub\n");
+    writeFileSync(join(repo, ".youi", "screens", "screens.json"), JSON.stringify({ screens: [{ route: "/", path: "/" }] }));
+
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const fakeBrowser = join(root, "fake-chrome");
+    writeFileSync(
+      fakeBrowser,
+      `#!${process.execPath}\n` +
+        `const fs = require("node:fs");\n` +
+        `fs.appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");\n` +
+        `const shot = process.argv.find(a => a.startsWith("--screenshot="));\n` +
+        `if (shot) fs.writeFileSync(shot.slice("--screenshot=".length), Buffer.from(${JSON.stringify(pngBase64)}, "base64"));\n`,
+    );
+    chmodSync(fakeBrowser, 0o755);
+
+    let settleDone!: () => void;
+    let settleFail!: (err: Error) => void;
+    const done = new Promise<void>((resolve, reject) => {
+      settleDone = resolve;
+      settleFail = reject;
+    });
+    const manager = new CanvasCaptureManager({
+      home: () => fakeHome,
+      consoleUrl: () => "http://127.0.0.1:4199",
+      browser: () => fakeBrowser,
+      probe: async () => true,
+      onUpdated: () => {
+        const st = manager.status("proj-1", repo);
+        if (st.state === "done") settleDone();
+        else if (st.state === "failed") settleFail(new Error(st.error ?? "capture failed"));
+      },
+    });
+    manager.start({ projectId: "proj-1", repo, target: "web" });
+    await done;
+
+    const launches = readFileSync(argsLog, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+    expect(launches.length).toBeGreaterThan(0);
+    for (const args of launches) {
+      expect(args).toContain("--use-mock-keychain");
+      expect(args).toContain("--password-store=basic");
+      const profileArg = args.find(arg => arg.startsWith("--user-data-dir="));
+      expect(profileArg).toBeDefined();
+      const profileDir = profileArg!.slice("--user-data-dir=".length);
+      expect(profileDir.startsWith(tmpdir())).toBe(true);
+      expect(existsSync(profileDir)).toBe(false);
+    }
   });
 });

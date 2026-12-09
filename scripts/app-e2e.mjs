@@ -3410,7 +3410,7 @@ await journey("onboarding", SCRIPTED, "With no agent signed in, Chat shows the e
 
 await journey("onboarding", SCRIPTED, "Another address shows what it is, where Toolroll answers, and the exact command", [], async () => {
   const install = fresh.claude ?? fresh.none ?? await freshInstall("host", { claude: false });
-  const other = await w.browser.browserType().launch(chromiumLaunchOptions({ args: [`--host-resolver-rules=MAP studio.lan 127.0.0.1`] }));
+  const other = await w.browser.browserType().launch(chromiumLaunchOptions({ args: [`--host-resolver-rules=MAP studio.lan 127.0.0.1`] }, { ephemeral: true }));
   try {
     for (const [colorScheme, width, height] of [["light", 1440, 900], ["dark", 390, 844], ["dark", 1440, 900], ["light", 390, 844]]) {
       const context = await other.newContext({ viewport: { width, height }, colorScheme, deviceScaleFactor: 1 });

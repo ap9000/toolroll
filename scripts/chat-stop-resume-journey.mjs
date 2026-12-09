@@ -30,7 +30,7 @@ async function playwright() {
 const report = { synthetic: true, modelCalls: 0, viewports: [], checks: [], screenshots: [] };
 const check = (label, value) => { assert(value, label); report.checks.push(label); console.log('PASS '+label); };
 const { chromium } = await playwright();
-const browser = await chromium.launch(chromiumLaunchOptions({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' }));
+const browser = await chromium.launch(chromiumLaunchOptions({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' }, { ephemeral: true }));
 async function stable(page) {
   await page.waitForFunction(() => { try { return !document.documentElement.matches(':active-view-transition'); } catch { return true; } });
 }

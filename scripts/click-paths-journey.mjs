@@ -212,7 +212,7 @@ const FLOWS = [
 const report = { synthetic: true, modelCalls: 0, viewport: "1440x900", flows: {} };
 const failures = [];
 const { chromium, executable } = await playwright();
-const browser = await chromium.launch(chromiumLaunchOptions({ headless: true, ...(executable === null ? {} : { executablePath: executable }) }));
+const browser = await chromium.launch(chromiumLaunchOptions({ headless: true, ...(executable === null ? {} : { executablePath: executable }) }, { ephemeral: true }));
 try {
   for (const flow of FLOWS.filter(one => only === null || only.test(one.name))) {
     const world = await demoWorld(flow);
