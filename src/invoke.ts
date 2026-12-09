@@ -350,7 +350,10 @@ export async function invokeAgent(
     store.recordRunProcessExits(runId, clock());
     // Behind an update's activation gate the record stays until the update commits: if it rolls back, the restored
     // database still has this run open and the old worker closes it out from the same exit record.
-    if (!updateActivationGated(stateDir)) removeRunHostRecord(stateDir, runId);
+    // On a crash, also preserve the pointer while any witnessed subprocess remains unsettled.
+    if (!updateActivationGated(stateDir) && (tailed.kind === "exited" || store.openRunProcessCount(runId, clock()) === 0)) {
+      removeRunHostRecord(stateDir, runId);
+    }
     if (tailed.kind === "crashed") {
       return {
         kind: "ran",
@@ -1389,8 +1392,10 @@ export async function invokeAgent(
       }
       hostMayRun = false;
       store.recordRunProcessExits(runId, clock());
-      // Kept until an update behind its activation gate commits (see the adopted path above).
-      if (!updateActivationGated(stateDir)) removeRunHostRecord(stateDir, runId);
+      // Kept until an update behind its activation gate commits (see the adopted path above) or surviving processes exit.
+      if (!updateActivationGated(stateDir) && (tailed.kind === "exited" || store.openRunProcessCount(runId, clock()) === 0)) {
+        removeRunHostRecord(stateDir, runId);
+      }
       if (tailed.kind === "crashed") {
         result = { code: 1, stdout: "", stderr: tailed.reason, timedOut: false, notFound: false };
       } else {

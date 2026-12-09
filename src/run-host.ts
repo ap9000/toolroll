@@ -816,8 +816,22 @@ type EngineRunSummary = {
   status: "alive" | "exited" | "crashed" | "unsupported-version" | "storage-error" | "handed-off";
   exit?: { lastSeq?: number };
   eventGap?: EngineEventGap;
+  hostGone?: boolean;
   detail?: string;
 };
+
+/** Confirm host death via native Rust `toolroll-engine liveness verify` (returns true only on proven `gone`). */
+function verifyHostProcessGone(pid: number, started: string): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || started === "") return false;
+  const res = execEngineLivenessSync<{ status: "alive" | "gone" | "unknown"; reason?: string }>([
+    "verify",
+    "--pid",
+    String(pid),
+    "--started",
+    started,
+  ]);
+  return res?.status === "gone";
+}
 
 function parseEventGap(raw: unknown): EngineEventGap | null {
   if (!isObj(raw)) return null;
@@ -1191,6 +1205,11 @@ export async function superviseRunHost(
           }
           if (caughtUp.kind !== "ok") return "retry";
         }
+        if (!verifyHostProcessGone(record.pid, record.started)) {
+          await flushAck();
+          fail(Error(`Run host #${runId} (pid ${record.pid}) reported crashed, but host exit is not confirmed.`));
+          return "done";
+        }
         await flushAck();
         finish({ kind: "crashed", reason, lastSeq });
         return "done";
@@ -1242,6 +1261,13 @@ export async function superviseRunHost(
           }).catch(() => {
             if (!settled) scheduleRetry();
           });
+          return;
+        }
+        if (ev.event === "run_host.unsupported_version") {
+          const detail = typeof ev.payload["message"] === "string"
+            ? ev.payload["message"]
+            : "Unsupported run-host protocol version.";
+          void flushAck().finally(() => fail(Error(detail)));
           return;
         }
         if (ev.event === "run_host.handed_off") {
@@ -1351,11 +1377,8 @@ export async function superviseRunHost(
             return;
           }
           if (summary.status === "unsupported-version") {
-            finish({
-              kind: "crashed",
-              reason: summary.detail ?? "Unsupported run-host protocol version.",
-              lastSeq,
-            });
+            await flushAck();
+            fail(Error(summary.detail ?? "Unsupported run-host protocol version."));
             return;
           }
         }

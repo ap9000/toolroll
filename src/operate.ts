@@ -155,7 +155,8 @@ import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, wai
 import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { RunHostHandedOff } from "./invoke.js";
-import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, removeRunHostRecord, writeRunHostStop } from "./run-host.js";
+import { runHostCustodyCallbacks } from "./process-custody.js";
+import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, removeRunHostRecord, superviseRunHost, writeRunHostStop } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
@@ -17489,12 +17490,117 @@ export async function adoptStartupRunsForRepo(
     }
 
     if (inspected.status === "crashed") {
-      const retired = retireCrashedRunHost(store, runId, inspected.reason, args.clock());
-      // Kept behind an update's activation gate: a rollback re-reads it against the restored database.
-      if (!updateActivationGated(args.stateDir)) removeRunHostRecord(args.stateDir, runId);
-      if (retired.action !== "noop") {
-        carried.retired += 1;
-        args.progress(`watch: retired crashed run #${runId} (${retired.action}: ${retired.message})`);
+      const crashedRecord = inspected.record;
+      const initialReason = inspected.reason;
+      const replayAndRetire = async (replayDeadlineMs: number): Promise<{ state: "retired" | "held" | "deferred"; reason: string }> => {
+        if (args.shouldStop() || args.shouldHandoff()) return { state: "deferred", reason: initialReason };
+        const replayAbort = new AbortController();
+        const stopPoll = setInterval(() => {
+          if (args.shouldStop()) replayAbort.abort();
+        }, 100);
+        stopPoll.unref?.();
+        let replayed: Awaited<ReturnType<typeof superviseRunHost>>;
+        try {
+          replayed = await superviseRunHost(args.stateDir, crashedRecord, {
+            ...runHostCustodyCallbacks(store, runId, args.clock, crashedRecord),
+            ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
+            resumeFromCursor: true,
+            shouldHandoff: args.shouldHandoff,
+            onSessionId: id => {
+              const normalized = typeof id === "string" ? id.trim() : "";
+              if (normalized !== "") store.stampRun(runId, { sessionId: normalized });
+            },
+            deadlineMs: replayDeadlineMs,
+            signal: replayAbort.signal,
+          }, 0);
+        } catch (error) {
+          args.progress(`watch: kept crashed run #${runId} open (custody replay failed: ${describe(error)})`);
+          return { state: "deferred", reason: initialReason };
+        } finally {
+          clearInterval(stopPoll);
+        }
+        if (replayed.kind === "handed-off") return { state: "deferred", reason: initialReason };
+        if (replayed.kind === "exited") {
+          args.progress(`watch: kept run #${runId} open (host recorded exit.json during crash replay)`);
+          return { state: "deferred", reason: initialReason };
+        }
+        if (updateActivationGated(args.stateDir)) return { state: "deferred", reason: replayed.reason || initialReason };
+        const crashReason = replayed.reason || initialReason;
+        const retired = retireCrashedRunHost(store, runId, crashReason, args.clock());
+        if (retired.action === "held") {
+          args.progress(`watch: kept crashed run #${runId} held (${retired.message})`);
+          return { state: "held", reason: crashReason };
+        }
+        // Kept behind an update's activation gate: a rollback re-reads it against the restored database.
+        if (!updateActivationGated(args.stateDir) && store.openRunProcessCount(runId, args.clock()) === 0) {
+          removeRunHostRecord(args.stateDir, runId);
+        }
+        if (retired.action !== "noop") {
+          carried.retired += 1;
+          args.progress(`watch: retired crashed run #${runId} (${retired.action}: ${retired.message})`);
+        }
+        return { state: "retired", reason: crashReason };
+      };
+
+      const runHeldWatcher = (crashReason: string): Promise<void> => {
+        let lastRebindAt = Date.now();
+        return (async () => {
+          for (;;) {
+            if (args.shouldStop() || args.shouldHandoff()) return;
+            if (!updateActivationGated(args.stateDir)) {
+              try {
+                const curRun = store.getRun(runId);
+                if (curRun === null || curRun.outcome !== null) {
+                  if (!updateActivationGated(args.stateDir) && store.openRunProcessCount(runId, args.clock()) === 0) {
+                    removeRunHostRecord(args.stateDir, runId);
+                  }
+                  return;
+                }
+                if (Date.now() - lastRebindAt >= 60_000) {
+                  rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock());
+                  lastRebindAt = Date.now();
+                }
+                const retired = retireCrashedRunHost(store, runId, crashReason, args.clock());
+                if (retired.action !== "held") {
+                  if (!updateActivationGated(args.stateDir) && store.openRunProcessCount(runId, args.clock()) === 0) {
+                    removeRunHostRecord(args.stateDir, runId);
+                  }
+                  if (retired.action !== "noop") {
+                    args.progress(`watch: retired crashed run #${runId} after surviving processes exited (${retired.action}: ${retired.message})`);
+                  }
+                  return;
+                }
+              } catch (error) {
+                if (!isDatabaseBusy(error)) {
+                  args.progress(`watch: waiting to retire held crashed run #${runId} (${describe(error)})`);
+                }
+              }
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+        })();
+      };
+
+      if (updateActivationGated(args.stateDir)) {
+        const gatedCrashTask = (async () => {
+          while (updateActivationGated(args.stateDir)) {
+            if (args.shouldStop() || args.shouldHandoff()) return;
+            await new Promise(resolve => setTimeout(resolve, 250));
+          }
+          const outcome = await replayAndRetire(10_000);
+          if (outcome.state === "held") {
+            rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock());
+            await runHeldWatcher(outcome.reason);
+          }
+        })();
+        tasks.push(gatedCrashTask);
+        continue;
+      }
+
+      const outcome = await replayAndRetire(10_000);
+      if (outcome.state === "held") {
+        rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock());
+        tasks.push(runHeldWatcher(outcome.reason));
       }
       continue;
     }

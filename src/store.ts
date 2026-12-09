@@ -17822,7 +17822,10 @@ export function adoptableRunsOfRunner(
   }[];
   for (const row of open) {
     const inspected = inspectRunHost(stateDir, Number(row.id), probe, dbFile);
-    if (inspected.status === "alive" || inspected.status === "exited" || inspected.status === "storage-error") {
+    // Preserve every open run that still has a host record (including crashed hosts whose custody events
+    // have not been replayed yet and unsupported-version hosts whose exit is not yet confirmed) so recovery
+    // never releases a claim or worktree ahead of startup adoption.
+    if (inspected.status !== "no-host") {
       runIds.add(Number(row.id));
       leases.add(String(row.lease_id));
       taskRefs.add(Number(row.task_ref));
@@ -17845,7 +17848,7 @@ export function retireCrashedRunHost(
   runId: number,
   reason: string,
   now: Date,
-): { action: "requeued" | "failed" | "noop"; crashRecoveries: number; taskId: string | null; message: string } {
+): { action: "requeued" | "failed" | "held" | "noop"; crashRecoveries: number; taskId: string | null; message: string } {
   return store.transact(() => {
     const run = store.getRun(runId);
     if (run === null || run.outcome !== null) {
@@ -17857,6 +17860,36 @@ export function retireCrashedRunHost(
     const ref = db.prepare("SELECT backend, external_id, repo FROM task_ref WHERE id = ?").get(run.taskRef) as Record<string, unknown> | undefined;
     const taskId = ref === undefined ? null : String(ref["external_id"]);
     const repo = ref?.["repo"] == null ? null : String(ref["repo"]);
+
+    // Account for surviving processes (e.g. a detached agent spawned before the host crashed) in the same
+    // transaction before releasing the claim, releasing the worktree, or requeuing the task.
+    const openProcesses = store.openRunProcessCount(runId, now);
+    const ownedCount = ownedProcessCount(runOwnerTag(store, runId));
+    let worktreeHeldBy: number | null = null;
+    let worktreeUnreadable = false;
+    if (run.worktree !== null) {
+      try {
+        const occ = worktreeProcessOccupancy(run.worktree);
+        if (occ.held) worktreeHeldBy = occ.by;
+      } catch {
+        worktreeUnreadable = true;
+      }
+    }
+    if (openProcesses > 0 || ownedCount > 0 || worktreeHeldBy !== null || worktreeUnreadable) {
+      const detail = openProcesses > 0
+        ? `${openProcesses} witnessed process${openProcesses === 1 ? "" : "es"} still unsettled`
+        : ownedCount > 0
+          ? `${ownedCount} owned subprocess${ownedCount === 1 ? "" : "es"} still active`
+          : worktreeUnreadable
+            ? "workspace occupancy could not be verified"
+            : `workspace still held by process ${worktreeHeldBy}`;
+      return {
+        action: "held" as const,
+        crashRecoveries: prior,
+        taskId,
+        message: `Crashed run host #${runId} kept held (${detail}); claim and pointer preserved until processes exit.`,
+      };
+    }
 
     if (prior >= MAX_CRASH_RECOVERIES) {
       const plain = `The agent host crashed after ${MAX_CRASH_RECOVERIES} crash recoveries (${reason}). Check the run log and retry.`;

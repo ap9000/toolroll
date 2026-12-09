@@ -1879,4 +1879,456 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       await engine.stop();
     }
   }, 20_000);
+
+  test("Round-3 Blocker 1a: startup replays crashed host agent-spawned custody events and holds claim/pointer while detached agent survives", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    const wtDir = join(stateDir, "wt-b1a");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    mkdirSync(wtDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-08T14:00:00.000Z");
+    const probe = sandboxAwareProbe();
+    let stopFlag = false;
+    let survivingAgentPid: number | null = null;
+    try {
+      register(store, { name: "w-r3-b1a", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-r3-b1a" });
+      store.createTask({ id: "T-R3-B1A", title: "Round 3 Blocker 1a" }, now);
+      const taskRef = store.refFor("built-in", "T-R3-B1A").id;
+      store.placeTask(taskRef, repoDir);
+      const took = acquire(store, taskRef, "w-r3-b1a", { now, token: "tok-r3-b1a", newLeaseId: () => "lease-r3-b1a", ttlMs: 3_600_000 });
+      expect(took.ok).toBe(true);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id = 'T-R3-B1A'").run();
+      store.saveWorktree({
+        path: wtDir,
+        repo: repoDir,
+        branch: "task/r3-b1a",
+        runner: "w-r3-b1a",
+        taskRef,
+        createdAt: now.toISOString(),
+        leasedAt: now.toISOString(),
+        releasedAt: null,
+        verified: false,
+      });
+      const runId = store.startRun({
+        taskRef,
+        leaseId: "lease-r3-b1a",
+        runner: "w-r3-b1a",
+        branch: "task/r3-b1a",
+        worktree: wtDir,
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        ...bareLegacy("build", "claude", "claude-sonnet-4-6"),
+        now,
+      });
+      const hostDir = createRunHostDir(stateDir, runId);
+      const launched = spawnRunHost({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        runtimeDist: join(stateDir, "dist"),
+        hostDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", "setTimeout(() => process.exit(0), 25_000);"],
+        cwd: wtDir,
+        env: { PATH: process.env["PATH"] ?? "" },
+        secretEnv: [],
+        owner: `r3-b1a-${runId}`,
+        processGroup: true,
+        timeoutMs: 30_000,
+      }, { probe });
+      hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
+      store.recordRunProcess(runId, launched.pid, now, true);
+      const record: RunHostRecord = {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        hostDir,
+        specPath: launched.specPath,
+        specDigest: launched.specDigest,
+        runtimeDist: join(stateDir, "dist"),
+        pid: launched.pid,
+        started: launched.started,
+        role: "builder",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        taskRef,
+        taskId: "T-R3-B1A",
+        leaseId: "lease-r3-b1a",
+        branch: "task/r3-b1a",
+        worktree: wtDir,
+        phase: "build",
+        lastSeq: 0,
+        createdAt: now.toISOString(),
+      };
+      writeRunHostRecord(stateDir, record);
+      launched.releaseGate();
+
+      // Wait until the detached host has spawned the agent in its own process group and recorded `agent-spawned`.
+      const eventsPath = join(hostDir, "events.jsonl");
+      const waitDeadline = Date.now() + 8_000;
+      while (Date.now() < waitDeadline) {
+        if (existsSync(eventsPath)) {
+          const lines = readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0);
+          for (const line of lines) {
+            try {
+              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
+              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
+                survivingAgentPid = ev.pid;
+                break;
+              }
+            } catch { /* partial line */ }
+          }
+          if (survivingAgentPid !== null) break;
+        }
+        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval while waiting for agent-spawned in events.jsonl
+      }
+      expect(survivingAgentPid).not.toBeNull();
+
+      // Kill ONLY the detached host process (NOT the agent's process group!) so exit.json is never written
+      // while the agent survives in its own process group.
+      process.kill(launched.pid, "SIGKILL");
+      expect(await waitForHostExit({ pid: launched.pid, started: launched.started }, probe, 5_000)).toBe(true);
+      expect(existsSync(runHostExitPath(hostDir))).toBe(false);
+      // Confirm the agent process group survived the host crash.
+      expect(() => process.kill(-survivingAgentPid!, 0)).not.toThrow();
+
+      // Recovery before adoption MUST also preserve crashed hosts so recoverIncarnation/recoverDead cannot skip replay.
+      expect(adoptableRunsOfRunner(store, "w-r3-b1a", probe).runIds.has(runId)).toBe(true);
+
+      const adoption = await adoptStartupRunsForRepo(store, {
+        stateDir,
+        repo: repoDir,
+        runner: "w-r3-b1a",
+        token: "tok-r3-b1a",
+        incarnation: "inc-r3-b1a-2",
+        pool: join(stateDir, "pool"),
+        evidenceRoot: join(stateDir, "evidence"),
+        clock: () => now,
+        shouldStop: () => stopFlag,
+        shouldHandoff: () => false,
+        hostProbe: probe,
+        progress: () => {},
+      });
+
+      // Custody ledger MUST have received agent-spawned from the crashed host's events.jsonl,
+      // and while the agent is still alive, the run, claim, worktree, and pointer MUST stay held.
+      const rows = store.raw().prepare("SELECT pid, process_group, exited_at FROM run_process WHERE run = ? ORDER BY id").all(runId) as {
+        pid: number | null; process_group: number; exited_at: string | null;
+      }[];
+      const agentRow = rows.find(r => r.pid === survivingAgentPid);
+      expect(agentRow).toBeDefined();
+      expect(agentRow?.exited_at).toBeNull();
+      expect(store.getRun(runId)?.outcome).toBeNull();
+      const claimRow = store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-r3-b1a'").get() as { released_at: string | null };
+      expect(claimRow.released_at).toBeNull();
+      expect(store.getTask("T-R3-B1A")?.state).toBe("running");
+      expect(store.getWorktree(wtDir)?.releasedAt).toBeNull();
+      expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
+
+      // Once the surviving agent actually exits, the crashed run retires cleanly and removes its pointer.
+      try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
+      const exitWait = Date.now() + 5_000;
+      while (Date.now() < exitWait) {
+        try { process.kill(-survivingAgentPid!, 0); } catch { break; }
+        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval while waiting for surviving agent group ESRCH
+      }
+      await Promise.race([
+        Promise.all(adoption.tasks),
+        new Promise<never>((_, rej) => setTimeout(() => rej(Error("timed out waiting for crashed-host retirement after agent exit")), 8_000)), // guard: bound failure ceiling for crashed-host retirement wait
+      ]);
+      expect(store.getRun(runId)?.outcome).toBe("failed");
+      expect(store.getRun(runId)?.reason).toBe("interrupted");
+      const claimAfter = store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-r3-b1a'").get() as { released_at: string | null };
+      expect(claimAfter.released_at).not.toBeNull();
+      expect(store.getTask("T-R3-B1A")?.state).toBe("queued");
+      expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(false);
+    } finally {
+      stopFlag = true;
+      if (survivingAgentPid !== null) {
+        try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
+      }
+      store.close();
+    }
+  }, 25_000);
+
+  test("Round-3 Blocker 1b: startup replays crashed host agent-spawned into custody ledger before retiring even when agent already exited", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-08T14:05:00.000Z");
+    const probe = sandboxAwareProbe();
+    try {
+      register(store, { name: "w-r3-b1b", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-r3-b1b" });
+      store.createTask({ id: "T-R3-B1B", title: "Round 3 Blocker 1b" }, now);
+      const taskRef = store.refFor("built-in", "T-R3-B1B").id;
+      store.placeTask(taskRef, repoDir);
+      const took = acquire(store, taskRef, "w-r3-b1b", { now, token: "tok-r3-b1b", newLeaseId: () => "lease-r3-b1b", ttlMs: 3_600_000 });
+      expect(took.ok).toBe(true);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id = 'T-R3-B1B'").run();
+      const runId = store.startRun({
+        taskRef,
+        leaseId: "lease-r3-b1b",
+        runner: "w-r3-b1b",
+        branch: "task/r3-b1b",
+        worktree: repoDir,
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        ...bareLegacy("build", "claude", "claude-sonnet-4-6"),
+        now,
+      });
+
+      // Spawn a real process for the dead host and another short-lived process for the dead agent, then kill both.
+      const deadHost = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10_000);"], { detached: true, stdio: "ignore" });
+      const deadAgent = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10_000);"], { detached: true, stdio: "ignore" });
+      const hostPid = deadHost.pid!;
+      const agentPid = deadAgent.pid!;
+      const hostStarted = probe.start(hostPid)!;
+      try { process.kill(-hostPid, "SIGKILL"); } catch { /* ignore */ }
+      try { process.kill(-agentPid, "SIGKILL"); } catch { /* ignore */ }
+      expect(await waitForHostExit({ pid: hostPid, started: hostStarted }, probe, 5_000)).toBe(true);
+      const agentWait = Date.now() + 5_000;
+      while (Date.now() < agentWait) {
+        try { process.kill(-agentPid, 0); } catch { break; }
+        await new Promise(r => setTimeout(r, 20)); // guard: bound poll interval while waiting for killed agent group ESRCH
+      }
+
+      const hostDir = createRunHostDir(stateDir, runId);
+      const specPath = runHostSpecPath(hostDir);
+      const specRaw = JSON.stringify({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        runtimeDist: join(stateDir, "dist"),
+        hostDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", "process.exit(0)"],
+        env: {},
+        secretEnv: [],
+        owner: `r3-b1b-${runId}`,
+      });
+      writeFileSync(specPath, specRaw, { mode: 0o600 });
+      const specDigest = createHash("sha256").update(specRaw).digest("hex");
+      const ev1 = JSON.stringify({ v: 1, seq: 1, at: now.toISOString(), kind: "host-started", hostPid, hostStarted });
+      const ev2 = JSON.stringify({ v: 1, seq: 2, at: now.toISOString(), kind: "agent-spawned", pid: agentPid, group: true });
+      writeFileSync(join(hostDir, "events.jsonl"), `${ev1}\n${ev2}\n`, { mode: 0o600 });
+      writeRunHostRecord(stateDir, {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        hostDir,
+        specPath,
+        specDigest,
+        runtimeDist: join(stateDir, "dist"),
+        pid: hostPid,
+        started: hostStarted,
+        role: "builder",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        taskRef,
+        taskId: "T-R3-B1B",
+        leaseId: "lease-r3-b1b",
+        branch: "task/r3-b1b",
+        worktree: repoDir,
+        phase: "build",
+        lastSeq: 0,
+        createdAt: now.toISOString(),
+      });
+
+      const adoption = await adoptStartupRunsForRepo(store, {
+        stateDir,
+        repo: repoDir,
+        runner: "w-r3-b1b",
+        token: "tok-r3-b1b",
+        incarnation: "inc-r3-b1b",
+        pool: join(stateDir, "pool"),
+        evidenceRoot: join(stateDir, "evidence"),
+        clock: () => now,
+        shouldStop: () => false,
+        shouldHandoff: () => false,
+        hostProbe: probe,
+        progress: () => {},
+      });
+      expect(adoption.carried.retired).toBe(1);
+      const rows = store.raw().prepare("SELECT pid, exited_at FROM run_process WHERE run = ? ORDER BY id").all(runId) as {
+        pid: number | null; exited_at: string | null;
+      }[];
+      const agentRow = rows.find(r => r.pid === agentPid);
+      expect(agentRow).toBeDefined();
+      expect(agentRow?.exited_at).not.toBeNull();
+      expect(store.getRun(runId)?.outcome).toBe("failed");
+      expect(store.getTask("T-R3-B1B")?.state).toBe("queued");
+      expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(false);
+    } finally {
+      store.close();
+    }
+  }, 20_000);
+
+  test("Round-3 Blocker 2: unsupported-version summary or unconfirmed crash never returns crashed or removes pointer for a live PID", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    const home = join(stateDir, "home");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-08T14:10:00.000Z");
+    const livePid = process.pid;
+    const liveStarted = processStart(livePid)!;
+    expect(liveStarted).not.toBeNull();
+    try {
+      register(store, { name: "w-r3-b2", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-r3-b2" });
+      store.createTask({ id: "T-R3-B2", title: "Round 3 Blocker 2" }, now);
+      const taskRef = store.refFor("built-in", "T-R3-B2").id;
+      store.placeTask(taskRef, repoDir);
+      const took = acquire(store, taskRef, "w-r3-b2", { now, token: "tok-r3-b2", newLeaseId: () => "lease-r3-b2", ttlMs: 3_600_000 });
+      expect(took.ok).toBe(true);
+      const runId = store.startRun({
+        taskRef,
+        leaseId: "lease-r3-b2",
+        runner: "w-r3-b2",
+        branch: "task/r3-b2",
+        worktree: repoDir,
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        ...bareLegacy("build", "claude", "claude-sonnet-4-6"),
+        now,
+      });
+      const hostDir = createRunHostDir(stateDir, runId);
+      const specPath = runHostSpecPath(hostDir);
+      const specRaw = JSON.stringify({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        runtimeDist: join(stateDir, "dist"),
+        hostDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", "process.exit(0)"],
+        env: {},
+        secretEnv: [],
+        owner: `r3-b2-${runId}`,
+      });
+      writeFileSync(specPath, specRaw, { mode: 0o600 });
+      const specDigest = createHash("sha256").update(specRaw).digest("hex");
+      const record: RunHostRecord = {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        hostDir,
+        specPath,
+        specDigest,
+        runtimeDist: join(stateDir, "dist"),
+        pid: livePid,
+        started: liveStarted,
+        role: "builder",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        taskRef,
+        taskId: "T-R3-B2",
+        leaseId: "lease-r3-b2",
+        branch: "task/r3-b2",
+        worktree: repoDir,
+        phase: "build",
+        lastSeq: 0,
+        createdAt: now.toISOString(),
+      };
+      writeRunHostRecord(stateDir, record);
+
+      const mockUnsupportedEngine: EngineChannel = {
+        async request<T = unknown>(method: string, path: string): Promise<{ status: number; body: T }> {
+          if (method === "POST" && path.endsWith("/launch")) return { status: 200, body: { ok: true } as T };
+          if (method === "GET" && path.includes("/events")) {
+            return {
+              status: 200,
+              body: {
+                runId,
+                appliedSeq: 0,
+                ingestedSeq: 0,
+                summary: {
+                  runId,
+                  pid: livePid,
+                  lastSeq: 0,
+                  appliedSeq: 0,
+                  status: "unsupported-version",
+                  hostGone: false,
+                  detail: "Unsupported run-host protocol version 2; runtime speaks v1.",
+                },
+                events: [],
+              } as T,
+            };
+          }
+          return { status: 200, body: { ok: true } as T };
+        },
+        onEvent() { return () => {}; },
+      };
+
+      // 1. Direct consumer probe: unsupported-version with a live PID MUST reject, NEVER return { kind: "crashed" }.
+      await expect(superviseRunHost(stateDir, record, {
+        engine: mockUnsupportedEngine,
+        controlPollMs: 25,
+        deadlineMs: 2_000,
+      })).rejects.toThrow(/unsupported/i);
+
+      // 2. Adopting caller (invokeAgent with adoptHost) MUST fail closed and NEVER remove run-<id>.json.
+      setActiveEngineClient(mockUnsupportedEngine);
+      try {
+        await expect(invokeAgent(
+          store,
+          runId,
+          { provider: "claude", model: "claude-sonnet-4-6" },
+          {
+            brief: "adopt test",
+            phase: "build",
+            maxTurns: 2,
+            permissionMode: "auto",
+            skipPermissions: false,
+            resumeSession: null,
+          },
+          {
+            keyHome: home,
+            clock: () => now,
+            adoptHost: { record, context: null },
+          },
+        )).rejects.toThrow(/unsupported/i);
+      } finally {
+        setActiveEngineClient(null);
+      }
+      expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
+
+      // 3. Even a claimed `crashed` summary MUST require confirmed host death (live PID rejects instead of false crash).
+      const mockFalseCrashEngine: EngineChannel = {
+        async request<T = unknown>(method: string, path: string): Promise<{ status: number; body: T }> {
+          if (method === "POST" && path.endsWith("/launch")) return { status: 200, body: { ok: true } as T };
+          if (method === "GET" && path.includes("/events")) {
+            return {
+              status: 200,
+              body: {
+                runId,
+                appliedSeq: 0,
+                ingestedSeq: 0,
+                summary: {
+                  runId,
+                  pid: livePid,
+                  lastSeq: 0,
+                  appliedSeq: 0,
+                  status: "crashed",
+                  detail: "spurious crash report for live PID",
+                },
+                events: [],
+              } as T,
+            };
+          }
+          return { status: 200, body: { ok: true } as T };
+        },
+        onEvent() { return () => {}; },
+      };
+      await expect(superviseRunHost(stateDir, record, {
+        engine: mockFalseCrashEngine,
+        controlPollMs: 25,
+        deadlineMs: 2_000,
+      })).rejects.toThrow(/not confirmed/i);
+    } finally {
+      store.close();
+    }
+  }, 15_000);
 });

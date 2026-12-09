@@ -127,6 +127,8 @@ export type UpdateSystem = {
   healthTimeoutMs?: number;
   /** How long stopped service processes may take to exit. */
   exitTimeoutMs?: number;
+  /** How long live detached run hosts are given to exit before aborting a switch to a non-adopting runtime (default 15_000). */
+  hostStopTimeoutMs?: number;
   /** Grace age before a claimed-but-unstarted run is released during startup/backup (default PROCESSLESS_CLAIM_GRACE_MS). */
   processlessGraceMs?: number;
   /** Optional process probe seam for live run-host inspection (tests). */
@@ -1737,25 +1739,63 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
   }
   const records = census.records;
   if (records.length === 0) return;
+  // Inspect every host BEFORE requesting any stop so an unreadable, unsupported, or crashed host
+  // aborts without touching healthy live hosts.
   const live: typeof records = [];
   for (const rec of records) {
     const inspected = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile);
     if (inspected.status === "storage-error") {
       throw new Refusal(`Could not inspect running agent #${rec.runId} before switch (${inspected.reason}). Nothing was stopped or changed.`);
     }
+    if (inspected.status === "unsupported-version" && inspected.hostGone !== true) {
+      throw new Refusal(`Running agent #${rec.runId} uses an unsupported host protocol and is still active (${inspected.message}). Wait for it to exit before switching.`);
+    }
+    if (inspected.status === "crashed") {
+      throw new Refusal(`Running agent #${rec.runId} crashed without an exit record (${inspected.reason}); let the adopting worker replay and retire it before switching.`);
+    }
     if (inspected.status === "alive") {
-      try { writeRunHostStop(rec.hostDir, reason, "safe-point"); } catch { /* ignore */ }
       live.push(rec);
     }
   }
-  const deadline = system.now().getTime() + 15_000;
+  for (const rec of live) {
+    try { writeRunHostStop(rec.hostDir, reason, "safe-point"); } catch { /* verified below before any hand-back */ }
+  }
+  const deadline = system.now().getTime() + (system.hostStopTimeoutMs ?? 15_000);
   while (live.length > 0 && system.now().getTime() < deadline) {
     const remaining = live.filter(rec => {
-      const st = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile).status;
-      return st === "alive" || st === "storage-error";
+      const inspected = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile);
+      return inspected.status === "alive"
+        || inspected.status === "storage-error"
+        || (inspected.status === "unsupported-version" && inspected.hostGone !== true);
     });
     if (remaining.length === 0) break;
     await system.sleep(100);
+  }
+  // Confirm every host actually stopped before handing back any claim or removing any pointer.
+  // If any host is still alive, unreadable (storage-error), crashed without exit.json, or an active
+  // unsupported version, abort the switch and keep every claim and pointer intact.
+  const finalCensus = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
+  if (finalCensus.status !== "ok") {
+    throw new Refusal(`Could not confirm running agents stopped before switch (${finalCensus.reason}). Preserving live runs and stopping the switch.`);
+  }
+  const allByRunId = new Map<number, (typeof records)[number]>();
+  for (const rec of records) allByRunId.set(rec.runId, rec);
+  for (const rec of finalCensus.records) allByRunId.set(rec.runId, rec);
+  const blockers: string[] = [];
+  for (const rec of allByRunId.values()) {
+    const finalInspected = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile);
+    if (finalInspected.status === "alive") {
+      blockers.push(`run #${rec.runId} (pid ${rec.pid} still alive)`);
+    } else if (finalInspected.status === "storage-error") {
+      blockers.push(`run #${rec.runId} (storage error: ${finalInspected.reason})`);
+    } else if (finalInspected.status === "crashed") {
+      blockers.push(`run #${rec.runId} (crashed without exit.json: ${finalInspected.reason})`);
+    } else if (finalInspected.status === "unsupported-version" && finalInspected.hostGone !== true) {
+      blockers.push(`run #${rec.runId} (unsupported protocol still active: ${finalInspected.message})`);
+    }
+  }
+  if (blockers.length > 0) {
+    throw new Refusal(`Live running agent(s) did not stop before switching: ${blockers.join("; ")}. Preserving their claims and pointers; retry once they exit.`);
   }
   if (!existsSync(j.databaseFile)) return;
   try {
@@ -1763,12 +1803,23 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
     try {
       db.exec("PRAGMA busy_timeout=500");
       const store = new Store(db);
-      for (const rec of records) {
+      const unsettled: string[] = [];
+      for (const rec of allByRunId.values()) {
+        const openProcs = store.openRunProcessCount(rec.runId, system.now());
+        if (openProcs > 0) unsettled.push(`run #${rec.runId} (${openProcs} witnessed process${openProcs === 1 ? "" : "es"} still unsettled)`);
+      }
+      if (unsettled.length > 0) {
+        throw new Refusal(`Stopped run host(s) still have active witnessed processes: ${unsettled.join("; ")}. Preserving their claims and pointers; retry once they exit.`);
+      }
+      for (const rec of allByRunId.values()) {
         handBackRunForSwitch(store, rec.runId, reason, system.now());
         removeRunHostRecord(j.stateDir, rec.runId);
       }
     } finally { db.close(); }
-  } catch { /* best effort when database is unreadable */ }
+  } catch (err) {
+    if (err instanceof Refusal) throw err;
+    throw new Refusal(`Could not hand back stopped runs before switch (${err instanceof Error ? err.message : String(err)}). Preserving pointers; retry once the database is available.`);
+  }
 }
 
 /** Verify the new worker wrote a recent heartbeat and completed startup adoption (when the target supports adoption and

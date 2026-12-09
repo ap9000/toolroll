@@ -1,8 +1,8 @@
 /** Toolroll update: provenance, restore and rollback recovery, watch daemons and the cancel lock. Fixtures: test/toolroll-update-kit.ts. */
 import { listenLocal } from "../test/test-world.js";
 import { afterEach, test, expect } from "vitest";
-import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -887,3 +887,200 @@ test("c7-rollback: on commit, records kept behind the gate go once their runs ar
     f.close();
   }
 }, 40_000);
+
+/** Spawn a live detached process that ignores stop.json (never exits on its own) and bind a valid v1 run-host record to it. */
+function launchStubbornLiveHost(stateDir: string, runId: number, runtimeDist: string, cwd: string, probe: ProcessProbe) {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000);"], { detached: true, stdio: "ignore" });
+  expect(child.pid).toBeDefined();
+  const pid = child.pid!;
+  const started = probe.start(pid)!;
+  expect(started).not.toBeNull();
+  const hostDir = createRunHostDir(stateDir, runId);
+  hosts.track({ pid, started, hostDir }, probe);
+  const specPath = join(hostDir, "spec.json");
+  const specRaw = JSON.stringify({
+    v: RUN_HOST_PROTOCOL_VERSION,
+    runId,
+    runtimeDist,
+    hostDir,
+    transport: "plain",
+    file: process.execPath,
+    args: ["-e", "setTimeout(() => {}, 30_000);"],
+    cwd,
+    env: {},
+    secretEnv: [],
+    owner: `stubborn-${runId}`,
+  });
+  writeFileSync(specPath, specRaw, { mode: 0o600 });
+  const specDigest = createHash("sha256").update(specRaw).digest("hex");
+  writeRunHostRecord(stateDir, {
+    v: RUN_HOST_PROTOCOL_VERSION,
+    runId,
+    hostDir,
+    specPath,
+    specDigest,
+    runtimeDist,
+    pid,
+    started,
+    role: "builder",
+    provider: "claude",
+    model: null,
+    taskRef: 1,
+    taskId: "T-1",
+    leaseId: "lease-rb-live",
+    branch: "toolroll/T-1",
+    worktree: cwd,
+    phase: "build",
+    lastSeq: 0,
+    createdAt: "2026-09-29T19:59:00.000Z",
+  });
+  return { pid, started, hostDir, specPath };
+}
+
+test("Round-3 Blocker 3: switch/rollback to non-adopting runtime aborts and preserves claim & pointer when live or storage-error host outlives stop deadline", async () => {
+  const probe = sandboxAwareProbe();
+
+  const seedOpenRun = (f: ReturnType<typeof fixture>, wt: string): number => {
+    const d = f.db();
+    try {
+      d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+      const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-rb-live',?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(ref1);
+      return Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-rb-live','worker','builder','claude','toolroll/T-1',?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref1, wt).lastInsertRowid);
+    } finally { d.close(); }
+  };
+
+  // 1. Pre-switch target without adoption (`newAdopt: false`): stubborn live host outlives stop deadline -> refused, claim & pointer preserved.
+  {
+    const f = fixture({ oldAdopt: true, newAdopt: false });
+    try {
+      const wt = join(f.root, "wt-b3-pre"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => { clock += 2_000; },
+      }, "now");
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("refused");
+      const inspected = inspectRunHost(f.stateDir, runId, probe, f.databaseFile);
+      expect(inspected.status).toBe("alive");
+      if (inspected.status === "alive") expect(inspected.record.pid).toBe(stubborn.pid);
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+        expect(d.prepare("SELECT state FROM task WHERE id='T-1'").get()!["state"]).toBe("running");
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+
+  // 2. Auto-rollback (`restore()` with `oldAdopt: false`): live host outlives stop deadline -> needs-attention, claim & pointer preserved.
+  {
+    const f = fixture({ oldAdopt: false, newAdopt: true });
+    try {
+      const wt = join(f.root, "wt-b3-restore-alive"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => { clock += 2_000; },
+        healthy: async j => j.phase === "rolling-back",
+      }, "now");
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("needs-attention");
+      const inspected = inspectRunHost(f.stateDir, runId, probe, f.databaseFile);
+      expect(inspected.status).toBe("alive");
+      if (inspected.status === "alive") expect(inspected.record.pid).toBe(stubborn.pid);
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+
+  // 3. Auto-rollback (`restore()` with `oldAdopt: false`): host turns `storage-error` during stop wait -> needs-attention, claim & pointer preserved.
+  {
+    const f = fixture({ oldAdopt: false, newAdopt: true });
+    try {
+      const wt = join(f.root, "wt-b3-restore-err"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      let corrupted = false;
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => {
+          clock += 2_000;
+          if (!corrupted && existsSync(join(stubborn.hostDir, "stop.json"))) {
+            corrupted = true;
+            writeFileSync(stubborn.specPath, "{corrupt", { mode: 0o600 });
+          }
+        },
+        healthy: async j => j.phase === "rolling-back",
+      }, "now");
+      expect(corrupted).toBe(true);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("needs-attention");
+      expect(inspectRunHost(f.stateDir, runId, probe, f.databaseFile).status).toBe("storage-error");
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+
+  // 4. Auto-rollback (`restore()` with `oldAdopt: false`): host crashes without exit.json during stop wait -> needs-attention, claim & pointer preserved.
+  {
+    const f = fixture({ oldAdopt: false, newAdopt: true });
+    try {
+      const wt = join(f.root, "wt-b3-restore-crash"); mkdirSync(wt, { recursive: true });
+      const runId = seedOpenRun(f, wt);
+      const stubborn = launchStubbornLiveHost(f.stateDir, runId, f.oldDist, wt, probe);
+      let clock = Date.parse("2026-09-29T20:00:00Z");
+      let killed = false;
+      const outcome = await f.start({
+        hostProbe: probe,
+        now: () => new Date(clock),
+        sleep: async () => {
+          clock += 2_000;
+          if (!killed && existsSync(join(stubborn.hostDir, "stop.json"))) {
+            killed = true;
+            try { process.kill(-stubborn.pid, "SIGKILL"); } catch { /* ignore */ }
+            await waitForHostExit({ pid: stubborn.pid, started: stubborn.started }, probe, 5_000);
+          }
+        },
+        healthy: async j => j.phase === "rolling-back",
+      }, "now");
+      expect(killed).toBe(true);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("needs-attention");
+      expect(inspectRunHost(f.stateDir, runId, probe, f.databaseFile).status).toBe("crashed");
+      const d = f.db();
+      try {
+        expect(d.prepare("SELECT outcome FROM run WHERE id=?").get(runId)!["outcome"]).toBeNull();
+        expect(d.prepare("SELECT released_at FROM claim WHERE lease_id='lease-rb-live'").get()!["released_at"]).toBeNull();
+      } finally { d.close(); }
+    } finally {
+      await hosts.cleanup();
+      f.close();
+    }
+  }
+}, 30_000);
