@@ -28,20 +28,20 @@ export const HANDOFF_RESULT_MAX_TOKENS = 2_000;
 /** Conservative 4 chars/token character ceiling matching the 2,000-token conclusion cap. */
 export const HANDOFF_RESULT_CONCLUSION_MAX_CHARS = HANDOFF_RESULT_MAX_TOKENS * 4;
 
-export const handoffChangeSchema = z.strictObject({
+const handoffChangeSchema = z.strictObject({
   path: z.string().min(1).max(300),
   summary: z.string().min(1).max(300),
 });
 export type HandoffChange = z.infer<typeof handoffChangeSchema>;
 
-export const handoffVerificationSchema = z.strictObject({
+const handoffVerificationSchema = z.strictObject({
   command: z.string().min(1).max(300),
   status: z.enum(["passed", "failed"]),
   logRef: z.string().max(300),
 });
 export type HandoffVerification = z.infer<typeof handoffVerificationSchema>;
 
-export const handoffFindingReplySchema = z.strictObject({
+const handoffFindingReplySchema = z.strictObject({
   findingId: z.int().min(1),
   reply: z.enum(["fixed", "disagree", "question"]),
   sha: z.string().min(7).max(64).optional(),
@@ -50,7 +50,7 @@ export const handoffFindingReplySchema = z.strictObject({
 });
 export type HandoffFindingReply = z.infer<typeof handoffFindingReplySchema>;
 
-export const handoffHeadSchema = z.strictObject({
+const handoffHeadSchema = z.strictObject({
   branch: z.string().min(1).max(200),
   sha: z.string().min(7).max(64),
 });
@@ -142,9 +142,4 @@ export function parseHandoffArtifact(raw: string): ContractResult<HandoffArtifac
 /** Validate a typed HandoffResult object against its strict schema. */
 export function readHandoffResult(input: unknown): ContractResult<HandoffResult> {
   return parseContract(handoffResultSchema, input);
-}
-
-/** Read a typed HandoffResult from raw JSON bytes: JSON first, then strict schema. */
-export function parseHandoffResultJson(raw: string): ContractResult<HandoffResult> {
-  return readJson(raw, readHandoffResult);
 }
