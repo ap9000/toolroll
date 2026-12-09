@@ -4,6 +4,23 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.156 — 2026-12-09
+
+Pick the agents per task, and Toolroll cleans up its own disk.
+
+### New
+- `toolroll task add --builder <provider:model> --reviewer <provider:model>` picks who builds and who reviews that
+  task, within what the project allows. The choice shows on `toolroll task show` and the task page.
+
+### Changed
+- Checkouts clean up after themselves: a plan's folder goes once the plan is written, older versions of a revised
+  task drop theirs, and a result waiting more than 7 days keeps its branch but not its folder (made again on open).
+- `toolroll storage` answers in seconds instead of minutes.
+
+### Fixed
+- An update stuck needing attention no longer blocks a newer one: `toolroll update` to a newer version, or
+  `toolroll update --cancel`, closes it when the running service is healthy, keeping its backup.
+
 ## 0.9.155 — 2026-12-09
 
 Updates finish their health check again.
