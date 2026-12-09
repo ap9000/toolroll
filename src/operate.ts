@@ -153,10 +153,10 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { updateStatus, updateSummaryLine } from "./update-status.js";
-import { recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
+import { readActiveUpdateJournal, WORKER_ADOPTION_BOOT, recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { RunHostHandedOff } from "./invoke.js";
 import { runHostCustodyCallbacks } from "./process-custody.js";
-import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, removeRunHostRecord, superviseRunHost, writeRunHostStop } from "./run-host.js";
+import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, superviseRunHost, type InspectedRunHost } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
@@ -407,7 +407,7 @@ import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, 
 import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
 import { disableNodeAutoCheckpoint } from "./db-tuning.js";
-import { OwnEngine, PortEngineChannel, setActiveEngineClient } from "./engine-launch.js";
+import { activeEngineClient, OwnEngine, PortEngineChannel, setActiveEngineClient } from "./engine-launch.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords } from "./engine-sqlite-floor.js";
 import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
 import { installedGitFloorProblem } from "./git-floor.js";
@@ -17416,7 +17416,7 @@ export async function adoptStartupRunsForRepo(
   const canonicalRepo = canonicalProject(args.repo) ?? resolve(args.repo);
   // Records an earlier worker kept behind an activation gate whose runs are closed now (the update committed): gone.
   if (!updateActivationGated(args.stateDir)) {
-    try { pruneClosedRunHostRecords(args.stateDir, runId => store.getRun(runId)?.outcome === null, store.databaseFile() ?? undefined); } catch { /* the next start tries again */ }
+    try { pruneClosedRunHostRecords(args.stateDir, store, args.clock()); } catch { /* the next start tries again */ }
   }
 
   // c3-never-stuck: claimed runs that never started a process go back to the queue with no strike.
@@ -17425,14 +17425,14 @@ export async function adoptStartupRunsForRepo(
   } catch { /* best effort on startup */ }
 
   const openRows = store.handle.prepare(
-    `SELECT r.id, r.task_ref, r.role, r.lease_id, r.provider, r.model, r.branch, r.worktree, tr.external_id AS task_id, tr.repo
+    `SELECT r.id, r.task_ref, r.role, r.lease_id, r.provider, r.model, r.branch, r.worktree, tr.external_id AS task_id, tr.repo, c.incarnation
      FROM run r
-     JOIN task_ref tr ON tr.id = r.task_ref
+     JOIN task_ref tr ON tr.id = r.task_ref JOIN claim c ON c.lease_id = r.lease_id
      WHERE r.outcome IS NULL
      ORDER BY r.id`,
   ).all() as {
     id: number; task_ref: number; role: string; lease_id: string; provider: string; model: string | null;
-    branch: string | null; worktree: string | null; task_id: string; repo: string | null;
+    branch: string | null; worktree: string | null; task_id: string; repo: string | null; incarnation: string | null;
   }[];
 
   const worktrees = new WorktreePool(store, {
@@ -17444,480 +17444,209 @@ export async function adoptStartupRunsForRepo(
     const rowRepo = row.repo === null ? null : (canonicalProject(row.repo) ?? resolve(row.repo));
     if (rowRepo !== null && rowRepo !== canonicalRepo) continue;
     const runId = Number(row.id);
-    const inspected = inspectRunHost(args.stateDir, runId, args.hostProbe, store.databaseFile() ?? undefined);
-    if (inspected.status === "no-host") continue;
-    if (inspected.status === "storage-error") {
-      args.progress(`watch: skipped run #${runId} (untrusted host storage: ${inspected.reason})`);
-      continue;
-    }
-
-    if (inspected.status === "unsupported-version") {
-      if (inspected.hostGone === true && !updateActivationGated(args.stateDir)) {
-        handBackRunForSwitch(store, runId, inspected.message, args.clock());
-        removeRunHostRecord(args.stateDir, runId);
-        carried.retired += 1;
-        args.progress(`watch: handed back run #${runId} (unsupported host protocol, host already exited: ${inspected.message})`);
-        continue;
-      }
-      if (inspected.hostGone !== true) {
-        let stopWritten = false;
-        try { writeRunHostStop(inspected.record.hostDir, inspected.message, "safe-point"); stopWritten = true; } catch { /* ignore */ }
-        if (!stopWritten) {
-          args.progress(`watch: kept run #${runId} open (unsupported host protocol and stop request failed: ${inspected.message})`);
-          continue;
-        }
-      }
-      args.progress(`watch: requested stop for run #${runId}; waiting for host pid ${inspected.record.pid} to exit before hand-back (${inspected.message})`);
-      const unsupportedMsg = inspected.message;
-      const waitUnsupportedStop = (async () => {
-        for (;;) {
-          if (args.shouldStop() || args.shouldHandoff()) return;
-          const cur = inspectRunHost(args.stateDir, runId, args.hostProbe, store.databaseFile() ?? undefined);
-          if (cur.status === "storage-error" || cur.status === "no-host") {
-            args.progress(`watch: kept run #${runId} open (${cur.status === "storage-error" ? cur.reason : "pointer vanished before stop confirmation"})`);
-            return;
-          }
-          const confirmedGone = (cur.status === "unsupported-version" && cur.hostGone === true) || cur.status === "crashed";
-          if (confirmedGone && !updateActivationGated(args.stateDir)) {
-            handBackRunForSwitch(store, runId, unsupportedMsg, args.clock());
-            removeRunHostRecord(args.stateDir, runId);
-            args.progress(`watch: handed back run #${runId} after confirmed stop (unsupported host protocol: ${unsupportedMsg})`);
-            return;
-          }
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
-      })();
-      tasks.push(waitUnsupportedStop);
-      continue;
-    }
-
-    if (inspected.status === "crashed") {
-      const crashedRecord = inspected.record;
-      const initialReason = inspected.reason;
-      const crashReplayDeadlineMs = Math.max(100, args.crashReplayDeadlineMs ?? 10_000);
-      const crashReplayRetryMs = Math.max(25, args.crashReplayRetryMs ?? 1_000);
-      const claimRenewRetryMs = Math.max(10, Math.min(crashReplayRetryMs, 100));
-      let lastRebindError = "";
-      const tryRebindClaim = (): "ok" | "closed" | "busy" => {
+    const inspect = () => inspectRunHost(args.stateDir, runId, args.hostProbe, store.databaseFile() ?? undefined);
+    const first = inspect();
+    const hasLaunch = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`)
+      || store.serviceCursor(`host-reserved:${runId}`);
+    if (first.status === "no-host" && !hasLaunch) continue;
+    let expectedOwner = row.incarnation;
+    let counted = false;
+    let previousProblem = "";
+    const job = async () => {
+      let inspected: InspectedRunHost = first;
+      while (!store.isClosed && !args.shouldStop() && !args.shouldHandoff()) {
         try {
-          const ok = rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock());
-          lastRebindError = "";
-          return ok ? "ok" : "closed";
-        } catch (error) {
-          if (isDatabaseBusy(error)) return "busy";
-          const detail = describe(error);
-          if (detail !== lastRebindError) {
-            lastRebindError = detail;
-            args.progress(`watch: could not renew claim for crashed run #${runId} (${detail})`);
+          if (store.getRun(runId)?.outcome !== null) return;
+          if (inspected.status === "storage-error") throw Error(inspected.reason);
+          if (inspected.status === "no-host") throw Error("Restore the recorded host pointer to resume supervision");
+          if (inspected.status === "unsupported-version") throw Error(inspected.message);
+          const binding = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`);
+          const saved = JSON.parse(String(binding?.value ?? null));
+          if (!saved || saved.pid !== inspected.record.pid || saved.started !== inspected.record.started
+              || saved.specDigest !== inspected.record.specDigest || inspected.record.leaseId !== row.lease_id)
+            throw Error("Host identity differs from the saved launch");
+          const journal = readActiveUpdateJournal(args.stateDir);
+          const obligation = journal?.custody?.find(o => o.runId === runId && o.lease === row.lease_id);
+          if (obligation && journal) {
+            const engine = activeEngineClient();
+            if (!engine) throw Error("Waiting for the successor engine");
+            const report = await engine.request<{ runs?: {runId: number; started: string; specDigest: string; pid: number; status: string}[] }>(
+              "POST", "/v1/supervise/reconcile", null, 5000);
+            const supervised = report.body?.runs?.find(r => r.runId === runId);
+            if (report.status !== 200 || !supervised || supervised.pid !== saved.pid || supervised.started !== saved.started
+                || supervised.specDigest !== saved.specDigest || (supervised.status !== "alive" && supervised.status !== "exited"))
+              throw Error("Waiting for the successor engine to supervise this launch");
+            const key = `host-accepted:${journal.id}:${obligation.launch}`;
+            const value = JSON.stringify({runner: args.runner, boot: WORKER_ADOPTION_BOOT, version: PACKAGE_VERSION, lease: row.lease_id});
+            store.handle.prepare(`INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)
+              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at WHERE value<>excluded.value`)
+              .run(key,value,args.clock().toISOString());
           }
-          return "busy";
-        }
-      };
-      const rebindClaimWithBackoff = async (): Promise<"ok" | "closed" | "stopped" | "gated"> => {
-        let renewAttempt = 0;
-        for (;;) {
-          if (args.shouldStop() || args.shouldHandoff()) return "stopped";
-          if (updateActivationGated(args.stateDir)) return "gated";
-          const bound = tryRebindClaim();
-          if (bound === "ok" || bound === "closed") return bound;
-          const delay = Math.min(claimRenewRetryMs * (2 ** Math.min(renewAttempt, 5)), 1_000);
-          renewAttempt += 1;
-          const until = Date.now() + delay;
-          while (Date.now() < until) {
-            if (args.shouldStop() || args.shouldHandoff()) return "stopped";
-            if (updateActivationGated(args.stateDir)) return "gated";
-            await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(10, until - Date.now()))));
-          }
-        }
-      };
-      const replayAndRetire = async (
-        replayDeadlineMs: number,
-      ): Promise<{ state: "retired" | "held" | "retry" | "gated" | "stopped" | "exited"; reason: string }> => {
-        if (args.shouldStop() || args.shouldHandoff()) return { state: "stopped", reason: initialReason };
-        const replayAbort = new AbortController();
-        let lastReplayRebindWall = Date.now();
-        let lastReplayRebindClock = args.clock().getTime();
-        const stopPoll = setInterval(() => {
-          if (args.shouldStop()) {
-            replayAbort.abort();
-            return;
+          if (!counted) {
+            if (inspected.status === "alive") carried.adopted++;
+            if (inspected.status === "exited") carried.closedOut++;
+            counted = true;
           }
           if (!updateActivationGated(args.stateDir)) {
-            const curNow = args.clock();
-            if (Date.now() - lastReplayRebindWall >= 60_000 || curNow.getTime() - lastReplayRebindClock >= 60_000) {
-              if (tryRebindClaim() === "ok") {
-                lastReplayRebindWall = Date.now();
-                lastReplayRebindClock = curNow.getTime();
-              }
-            }
-          }
-        }, 100);
-        stopPoll.unref?.();
-        let replayed: Awaited<ReturnType<typeof superviseRunHost>>;
-        try {
-          replayed = await superviseRunHost(args.stateDir, crashedRecord, {
-            ...runHostCustodyCallbacks(store, runId, args.clock, crashedRecord),
-            ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
-            resumeFromCursor: true,
-            shouldHandoff: args.shouldHandoff,
-            onSessionId: id => {
-              const normalized = typeof id === "string" ? id.trim() : "";
-              if (normalized !== "") store.stampRun(runId, { sessionId: normalized });
-            },
-            deadlineMs: replayDeadlineMs,
-            signal: replayAbort.signal,
-          }, 0);
-        } catch (error) {
-          if (args.shouldStop() || args.shouldHandoff()) return { state: "stopped", reason: initialReason };
-          args.progress(`watch: kept crashed run #${runId} open (custody replay failed: ${describe(error)}); scheduling retry`);
-          return { state: "retry", reason: initialReason };
-        } finally {
-          clearInterval(stopPoll);
-        }
-        if (replayed.kind === "handed-off") return { state: "stopped", reason: initialReason };
-        if (replayed.kind === "exited") {
-          args.progress(`watch: kept run #${runId} open (host recorded exit.json during crash replay)`);
-          return { state: "exited", reason: initialReason };
-        }
-        const crashReason = replayed.reason || initialReason;
-        if (updateActivationGated(args.stateDir)) return { state: "gated", reason: crashReason };
-        let retired: ReturnType<typeof retireCrashedRunHost>;
-        try {
-          retired = retireCrashedRunHost(store, runId, crashReason, args.clock());
-        } catch (error) {
-          if (isDatabaseBusy(error)) {
-            args.progress(`watch: kept crashed run #${runId} open (database busy retiring crash); scheduling retry`);
-            return { state: "retry", reason: crashReason };
-          }
-          throw error;
-        }
-        if (retired.action === "held") {
-          args.progress(`watch: kept crashed run #${runId} held (${retired.message})`);
-          return { state: "held", reason: crashReason };
-        }
-        // Kept behind an update's activation gate: a rollback re-reads it against the restored database.
-        if (!updateActivationGated(args.stateDir) && store.openRunProcessCount(runId, args.clock()) === 0) {
-          removeRunHostRecord(args.stateDir, runId);
-        }
-        if (retired.action !== "noop") {
-          carried.retired += 1;
-          args.progress(`watch: retired crashed run #${runId} (${retired.action}: ${retired.message})`);
-        }
-        return { state: "retired", reason: crashReason };
-      };
-
-      const runHeldWatcher = (crashReason: string): Promise<void> => {
-        let lastRebindWall = Date.now();
-        let lastRebindClock = args.clock().getTime();
-        return (async () => {
-          for (;;) {
-            if (args.shouldStop() || args.shouldHandoff()) return;
-            if (!updateActivationGated(args.stateDir)) {
-              try {
-                const now = args.clock();
-                const curRun = store.getRun(runId);
-                if (curRun === null || curRun.outcome !== null) {
-                  if (!updateActivationGated(args.stateDir) && store.openRunProcessCount(runId, now) === 0) {
-                    removeRunHostRecord(args.stateDir, runId);
-                  }
-                  return;
-                }
-                if (Date.now() - lastRebindWall >= 60_000 || now.getTime() - lastRebindClock >= 60_000) {
-                  rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, now);
-                  lastRebindWall = Date.now();
-                  lastRebindClock = now.getTime();
-                }
-                const retired = retireCrashedRunHost(store, runId, crashReason, now);
-                if (retired.action !== "held") {
-                  if (!updateActivationGated(args.stateDir) && store.openRunProcessCount(runId, now) === 0) {
-                    removeRunHostRecord(args.stateDir, runId);
-                  }
-                  if (retired.action !== "noop") {
-                    args.progress(`watch: retired crashed run #${runId} after surviving processes exited (${retired.action}: ${retired.message})`);
-                  }
-                  return;
-                }
-              } catch (error) {
-                if (!isDatabaseBusy(error)) {
-                  args.progress(`watch: waiting to retire held crashed run #${runId} (${describe(error)})`);
-                }
-              }
-            }
-            await new Promise(resolve => setTimeout(resolve, 100));
-          }
-        })();
-      };
-
-      const runCrashRecovery = (initialState: "retry" | "held" | "gated", initialCrashReason: string): Promise<void> => {
-        let state: "retry" | "held" | "gated" = initialState;
-        let crashReason = initialCrashReason;
-        let attempt = 0;
-        let lastRebindWall = Date.now();
-        let lastRebindClock = args.clock().getTime();
-        const renewIfDue = (force: boolean): "ok" | "closed" | "busy" => {
-          const now = args.clock();
-          if (!force && Date.now() - lastRebindWall < 60_000 && now.getTime() - lastRebindClock < 60_000) {
-            return "ok";
-          }
-          const bound = tryRebindClaim();
-          if (bound === "ok") {
-            lastRebindWall = Date.now();
-            lastRebindClock = now.getTime();
-          }
-          return bound;
-        };
-        const waitCancellable = async (delayMs: number): Promise<boolean> => {
-          const until = Date.now() + delayMs;
-          while (Date.now() < until) {
-            if (args.shouldStop() || args.shouldHandoff()) return false;
-            if (!updateActivationGated(args.stateDir)) {
-              if (renewIfDue(false) === "closed") return false;
-            }
-            await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(10, until - Date.now()))));
-          }
-          return !args.shouldStop() && !args.shouldHandoff();
-        };
-        return (async () => {
-          for (;;) {
-            if (args.shouldStop() || args.shouldHandoff()) return;
-            if (updateActivationGated(args.stateDir)) {
-              if (!(await waitCancellable(250))) return;
-              continue;
-            }
-            if (state === "held") {
-              const heldBound = await rebindClaimWithBackoff();
-              if (heldBound === "closed" || heldBound === "stopped") return;
-              if (heldBound === "gated") {
-                state = "gated";
-                continue;
-              }
-              await runHeldWatcher(crashReason);
-              return;
-            }
-            if (state === "retry") {
-              const delay = Math.min(crashReplayRetryMs * (2 ** Math.min(attempt, 4)), 10_000);
-              attempt += 1;
-              if (!(await waitCancellable(delay))) return;
-            }
-            try {
-              const curRun = store.getRun(runId);
-              if (curRun === null || curRun.outcome !== null) {
-                if (!updateActivationGated(args.stateDir) && store.openRunProcessCount(runId, args.clock()) === 0) {
-                  removeRunHostRecord(args.stateDir, runId);
-                }
+            if (!rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock(), undefined, expectedOwner)) return;
+            expectedOwner = args.incarnation;
+            if (inspected.status === "crashed") {
+              const record = inspected.record;
+              const replay = await superviseRunHost(args.stateDir, record, {
+                ...runHostCustodyCallbacks(store, runId, args.clock, record),
+                alreadyRegistered: true,
+                ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
+                shouldHandoff: () => args.shouldStop() || args.shouldHandoff(),
+                deadlineMs: args.crashReplayDeadlineMs ?? 10_000,
+              });
+              if (replay.kind === "handed-off") return;
+              if (replay.kind === "crashed") {
+                const result = retireCrashedRunHost(store, runId, replay.reason, args.clock());
+                if (result.action === "held") throw Error(result.message);
+                if (result.action !== "noop") carried.retired++;
                 return;
               }
-            } catch (error) {
-              if (!isDatabaseBusy(error)) {
-                args.progress(`watch: waiting to retry crash custody replay for run #${runId} (${describe(error)})`);
-              }
-              state = "retry";
-              continue;
-            }
-            const preBound = await rebindClaimWithBackoff();
-            if (preBound === "closed" || preBound === "stopped") return;
-            if (preBound === "gated") {
-              state = "gated";
-              continue;
-            }
-            lastRebindWall = Date.now();
-            lastRebindClock = args.clock().getTime();
-            const outcome = await replayAndRetire(crashReplayDeadlineMs);
-            crashReason = outcome.reason;
-            if (outcome.state === "retired" || outcome.state === "stopped" || outcome.state === "exited") {
+            } else {
+              await settle(inspected);
               return;
             }
-            if (outcome.state === "held") {
-              state = "held";
-              continue;
-            }
-            if (outcome.state === "gated") {
-              state = "gated";
-              continue;
-            }
-            const postBound = await rebindClaimWithBackoff();
-            if (postBound === "closed" || postBound === "stopped") return;
-            if (postBound === "gated") {
-              state = "gated";
-              continue;
-            }
-            lastRebindWall = Date.now();
-            lastRebindClock = args.clock().getTime();
-            state = "retry";
           }
-        })();
-      };
-
-      if (updateActivationGated(args.stateDir)) {
-        tasks.push(runCrashRecovery("gated", initialReason));
-        continue;
+        } catch (error) {
+          if (store.isClosed || error instanceof RunHostHandedOff) return;
+          const problem = describe(error);
+          if (problem !== previousProblem) {
+            args.progress(`watch: run #${runId} remains held: ${problem}`);
+            try {
+              store.addRunNote(runId, "Toolroll", problem, args.clock());
+              previousProblem = problem;
+            } catch (writeError) { if (!isDatabaseBusy(writeError)) throw writeError; }
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, args.crashReplayRetryMs ?? 1000));
+        if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+        inspected = inspect();
       }
-
-      if (args.shouldStop() || args.shouldHandoff()) continue;
-      // Renew/bind the claim with backoff before crash replay so startup never proceeds to replay/retire or lets reap()
-      // release the claim while renewal is busy.
-      const preBind = await rebindClaimWithBackoff();
-      if (preBind === "closed" || preBind === "stopped") continue;
-      if (preBind === "gated") {
-        tasks.push(runCrashRecovery("gated", initialReason));
-        continue;
-      }
-      const outcome = await replayAndRetire(crashReplayDeadlineMs);
-      if (outcome.state === "held") {
-        const postBind = await rebindClaimWithBackoff();
-        if (postBind === "ok") tasks.push(runHeldWatcher(outcome.reason));
-        else if (postBind === "gated") tasks.push(runCrashRecovery("gated", outcome.reason));
-      } else if (outcome.state === "retry") {
-        // Keep retrying claim renewal with backoff before returning so reap() cannot release the claim while replay is pending.
-        const postBind = await rebindClaimWithBackoff();
-        if (postBind === "ok") tasks.push(runCrashRecovery("retry", outcome.reason));
-        else if (postBind === "gated") tasks.push(runCrashRecovery("gated", outcome.reason));
-      } else if (outcome.state === "gated") {
-        tasks.push(runCrashRecovery("gated", outcome.reason));
-      }
-      continue;
-    }
-
-    // status === "alive" || status === "exited"
-    const adoptCtx = readRunAdoptionContext(inspected.record.hostDir);
-    if (inspected.status === "alive") carried.adopted += 1;
-    else carried.closedOut += 1;
-    args.progress(`watch: ${inspected.status === "alive" ? "adopted live" : "closing out exited"} ${row.role} run #${runId} (host pid ${inspected.record.pid})`);
-
-    const adopt = { record: inspected.record, context: adoptCtx };
-    const settleTask = (async () => {
-      // Behind an update's activation gate nothing is settled: closing a run out consumes its handoff and commits its
-      // work, which a rollback's restored database could never see. The host keeps its events and exit record, so the
-      // version that ends up active (this one once the update commits, or the restored one) settles it from them.
-      // The claim is taken only then too, so a gated worker that is stopped for a rollback holds nothing to hand back.
-      while (updateActivationGated(args.stateDir)) {
-        if (args.shouldStop() || args.shouldHandoff()) return;
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      if (args.shouldStop() || args.shouldHandoff()) return;
-      if (!rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock())) return;
-      try {
-        if (row.role === "builder" && row.worktree !== null && row.branch !== null) {
-          const ref = store.lookupRef(row.task_id);
-          const result = await build(store, {
-            taskId: row.task_id,
-            taskRef: Number(row.task_ref),
-            runner: args.runner,
-            leaseId: row.lease_id,
-            runnerToken: args.token,
-            runId,
-            evidenceRoot: adoptCtx?.builder?.evidenceRoot ?? args.evidenceRoot,
-            worktree: row.worktree,
-            branch: row.branch,
-            now: args.clock(),
-            clock: args.clock,
-            provider: row.provider as ProviderId,
-            ...(row.model === null ? {} : { model: row.model }),
-            ...(adoptCtx?.builder?.permissionMode === undefined ? {} : { permissionMode: adoptCtx.builder.permissionMode }),
-            ...(adoptCtx?.builder?.skipPermissions === undefined ? {} : { skipPermissions: adoptCtx.builder.skipPermissions }),
-            ...(adoptCtx?.builder?.repairModel === undefined ? {} : { repairModel: adoptCtx.builder.repairModel }),
-            ...(adoptCtx?.builder?.maxTurns === undefined ? {} : { maxTurns: adoptCtx.builder.maxTurns }),
-            ...(adoptCtx?.builder?.timeoutMs === undefined ? {} : { timeoutMs: adoptCtx.builder.timeoutMs }),
-            ...(adoptCtx?.builder?.recoveredDraftRun === undefined ? {} : { recoveredDraftRun: adoptCtx.builder.recoveredDraftRun }),
-            ...(adoptCtx?.builder?.recoveredDraftKind === undefined ? {} : { recoveredDraftKind: adoptCtx.builder.recoveredDraftKind }),
-            ...(args.agentRunner === undefined ? {} : { agent: args.agentRunner }),
-            ...(args.gitRunner === undefined ? {} : { git: args.gitRunner }),
-            shouldStop: args.shouldStop,
-            shouldHandoff: args.shouldHandoff,
-            ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
-            adoptRunHost: adopt,
-          });
+    };
+    const settle = async (inspected: Extract<InspectedRunHost, { status: "alive" | "exited" }>) => {
+      const adoptCtx = readRunAdoptionContext(inspected.record.hostDir);
+      const adopt = { record: inspected.record, context: adoptCtx };
+      if (row.role === "builder" && row.worktree !== null && row.branch !== null) {
+        const ref = store.lookupRef(row.task_id);
+        const result = await build(store, {
+          taskId: row.task_id,
+          taskRef: Number(row.task_ref),
+          runner: args.runner,
+          leaseId: row.lease_id,
+          runnerToken: args.token,
+          runId,
+          evidenceRoot: adoptCtx?.builder?.evidenceRoot ?? args.evidenceRoot,
+          worktree: row.worktree,
+          branch: row.branch,
+          now: args.clock(),
+          clock: args.clock,
+          provider: row.provider as ProviderId,
+          ...(row.model === null ? {} : { model: row.model }),
+          ...(adoptCtx?.builder?.permissionMode === undefined ? {} : { permissionMode: adoptCtx.builder.permissionMode }),
+          ...(adoptCtx?.builder?.skipPermissions === undefined ? {} : { skipPermissions: adoptCtx.builder.skipPermissions }),
+          ...(adoptCtx?.builder?.repairModel === undefined ? {} : { repairModel: adoptCtx.builder.repairModel }),
+          ...(adoptCtx?.builder?.maxTurns === undefined ? {} : { maxTurns: adoptCtx.builder.maxTurns }),
+          ...(adoptCtx?.builder?.timeoutMs === undefined ? {} : { timeoutMs: adoptCtx.builder.timeoutMs }),
+          ...(adoptCtx?.builder?.recoveredDraftRun === undefined ? {} : { recoveredDraftRun: adoptCtx.builder.recoveredDraftRun }),
+          ...(adoptCtx?.builder?.recoveredDraftKind === undefined ? {} : { recoveredDraftKind: adoptCtx.builder.recoveredDraftKind }),
+          ...(args.agentRunner === undefined ? {} : { agent: args.agentRunner }),
+          ...(args.gitRunner === undefined ? {} : { git: args.gitRunner }),
+          shouldStop: args.shouldStop,
+          shouldHandoff: args.shouldHandoff,
+          ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
+          adoptRunHost: adopt,
+        });
+        await worktrees.release(row.worktree, args.clock());
+        disposeBuildOutcome({
+          store,
+          policy: "tick",
+          leaseId: row.lease_id,
+          runId,
+          taskId: row.task_id,
+          taskRef: Number(row.task_ref),
+          runner: args.runner,
+          repo: row.repo ?? args.repo,
+          branch: row.branch,
+          origin: ref?.origin ?? "direct",
+          provider: row.provider as ProviderId,
+          model: row.model,
+          worktreePath: row.worktree,
+          evidenceRoot: adoptCtx?.builder?.evidenceRoot ?? args.evidenceRoot,
+          clock: args.clock,
+        }, result);
+      } else if (row.role === "planner" && row.worktree !== null && row.branch !== null) {
+        const answers = store
+          .answeredDecisionsFor(row.task_id)
+          .map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
+        const sourced = plannerSourceOf(store, args.evidenceRoot, row.task_id, answers);
+        if (!sourced.ok) {
+          handBackRunForSwitch(store, runId, sourced.message, args.clock());
           await worktrees.release(row.worktree, args.clock());
-          disposeBuildOutcome({
-            store,
-            policy: "tick",
-            leaseId: row.lease_id,
-            runId,
-            taskId: row.task_id,
-            taskRef: Number(row.task_ref),
-            runner: args.runner,
-            repo: row.repo ?? args.repo,
-            branch: row.branch,
-            origin: ref?.origin ?? "direct",
-            provider: row.provider as ProviderId,
-            model: row.model,
-            worktreePath: row.worktree,
-            evidenceRoot: adoptCtx?.builder?.evidenceRoot ?? args.evidenceRoot,
-            clock: args.clock,
-          }, result);
-        } else if (row.role === "planner" && row.worktree !== null && row.branch !== null) {
-          const answers = store
-            .answeredDecisionsFor(row.task_id)
-            .map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
-          const sourced = plannerSourceOf(store, args.evidenceRoot, row.task_id, answers);
-          if (!sourced.ok) {
-            handBackRunForSwitch(store, runId, sourced.message, args.clock());
-            await worktrees.release(row.worktree, args.clock());
-            return;
-          }
-          const outcome = await planTask(store, {
-            taskId: row.task_id,
-            taskTitle: store.getTask(row.task_id)?.title ?? row.task_id,
-            taskRef: Number(row.task_ref),
-            runner: args.runner,
-            leaseId: row.lease_id,
-            runnerToken: args.token,
-            runId,
-            worktree: row.worktree,
-            branch: row.branch,
-            now: args.clock(),
-            clock: args.clock,
-            evidenceRoot: adoptCtx?.planner?.evidenceRoot ?? args.evidenceRoot,
-            answers,
-            source: sourced.source,
-            provider: row.provider as ProviderId,
-            ...(row.model === null ? {} : { model: row.model }),
-            ...(args.agentRunner === undefined ? {} : { agent: args.agentRunner }),
-            ...(args.gitRunner === undefined ? {} : { git: args.gitRunner }),
-            shouldStop: args.shouldStop,
-            shouldHandoff: args.shouldHandoff,
-            ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
-            adoptRunHost: adopt,
+          return;
+        }
+        const outcome = await planTask(store, {
+          taskId: row.task_id,
+          taskTitle: store.getTask(row.task_id)?.title ?? row.task_id,
+          taskRef: Number(row.task_ref),
+          runner: args.runner,
+          leaseId: row.lease_id,
+          runnerToken: args.token,
+          runId,
+          worktree: row.worktree,
+          branch: row.branch,
+          now: args.clock(),
+          clock: args.clock,
+          evidenceRoot: adoptCtx?.planner?.evidenceRoot ?? args.evidenceRoot,
+          answers,
+          source: sourced.source,
+          provider: row.provider as ProviderId,
+          ...(row.model === null ? {} : { model: row.model }),
+          ...(args.agentRunner === undefined ? {} : { agent: args.agentRunner }),
+          ...(args.gitRunner === undefined ? {} : { git: args.gitRunner }),
+          shouldStop: args.shouldStop,
+          shouldHandoff: args.shouldHandoff,
+          ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
+          adoptRunHost: adopt,
+        });
+        await worktrees.release(row.worktree, args.clock());
+        if (outcome.ok && "parked" in outcome) {
+          finalize(store, row.lease_id, {
+            kind: "park", runId, taskId: row.task_id, decision: outcome.parked.decision,
+            artifactIds: outcome.parked.artifactIds, repairRunId: outcome.parked.repairRunId, now: args.clock(),
           });
-          await worktrees.release(row.worktree, args.clock());
-          if (outcome.ok && "parked" in outcome) {
-            finalize(store, row.lease_id, {
-              kind: "park", runId, taskId: row.task_id, decision: outcome.parked.decision,
-              artifactIds: outcome.parked.artifactIds, repairRunId: outcome.parked.repairRunId, now: args.clock(),
-            });
-          } else if (outcome.ok) {
-            const sourceArtifact = store.artifactsFor(runId).find(a => a.kind === "plan-contract")?.id;
-            finalize(store, row.lease_id, {
-              kind: "plan", runId, taskId: row.task_id, plan: outcome.drafted.plan, artifact: outcome.drafted.artifact,
-              repairRunId: outcome.drafted.repairRunId, ...(sourced.ok ? { source: sourced.source } : {}),
-              ...(sourceArtifact === undefined ? {} : { sourceArtifact }), evidenceRoot: args.evidenceRoot, now: args.clock(),
-            });
-          } else {
-            finalize(store, row.lease_id, {
-              kind: "plan-failure", runId, taskId: row.task_id,
-              failure: outcome.kind === "malformed" ? "malformed" : "failure",
-              message: outcome.message, now: args.clock(),
-            });
-          }
-        } else if (row.role === "reviewer") {
-          await adoptReviewHost(store, adopt, {
-            runner: args.runner,
-            token: args.token,
-            root: adoptCtx?.reviewer?.evidenceRoot ?? args.evidenceRoot,
-            clock: args.clock,
-            watchIncarnation: args.incarnation,
-            ...(args.agentRunner === undefined ? {} : { agent: args.agentRunner }),
-            shouldStop: args.shouldStop,
-            shouldHandoff: args.shouldHandoff,
-            ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
+        } else if (outcome.ok) {
+          const sourceArtifact = store.artifactsFor(runId).find(a => a.kind === "plan-contract")?.id;
+          finalize(store, row.lease_id, {
+            kind: "plan", runId, taskId: row.task_id, plan: outcome.drafted.plan, artifact: outcome.drafted.artifact,
+            repairRunId: outcome.drafted.repairRunId, ...(sourced.ok ? { source: sourced.source } : {}),
+            ...(sourceArtifact === undefined ? {} : { sourceArtifact }), evidenceRoot: args.evidenceRoot, now: args.clock(),
+          });
+        } else {
+          finalize(store, row.lease_id, {
+            kind: "plan-failure", runId, taskId: row.task_id,
+            failure: outcome.kind === "malformed" ? "malformed" : "failure",
+            message: outcome.message, now: args.clock(),
           });
         }
-      } catch (error) {
-        if (error instanceof RunHostHandedOff) return;
-        args.progress(`watch: adopted run #${runId} ended with error — ${describe(error)}`);
+      } else if (row.role === "reviewer") {
+        await adoptReviewHost(store, adopt, {
+          runner: args.runner,
+          token: args.token,
+          root: adoptCtx?.reviewer?.evidenceRoot ?? args.evidenceRoot,
+          clock: args.clock,
+          watchIncarnation: args.incarnation,
+          ...(args.agentRunner === undefined ? {} : { agent: args.agentRunner }),
+          shouldStop: args.shouldStop,
+          shouldHandoff: args.shouldHandoff,
+          ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
+        });
       }
-    })();
-    tasks.push(settleTask);
+    };
+    tasks.push(job());
   }
   return { carried, tasks };
 }

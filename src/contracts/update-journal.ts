@@ -120,6 +120,10 @@ export const runtimeUpdateJournalSchema = z.object({
   /** Run hosts seen during a switch/rollback to a non-adopting runtime: kept across refusals and `update --resume`
    * so a vanishing or replaced pointer never bypasses proof that every original host identity has exited. */
   switchRunHosts: z.array(switchRunHostSchema).exactOptional(),
+  custody: z.array(z.object({
+    runId: z.number().int().positive(), lease: z.string(), generation: z.number().int().positive(),
+    launch: z.string(), workspace: z.string(), databaseGeneration: z.string(), applied: z.number().int().nonnegative(),
+  })).exactOptional(),
 });
 
 export type RuntimeUpdateJournalRecord = z.infer<typeof runtimeUpdateJournalSchema>;

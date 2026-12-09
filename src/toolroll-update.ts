@@ -34,9 +34,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import { adoptionCoversRepos, durableJson, isSqliteBusy, readWorkerAdoptionMarker, retrySqliteBusy, retrySqliteBusyAsync, settleLeftoverRecords, settleProcesslessUpdateClaims, sqliteLock, lockHeld, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
 import { activeUpdateWork } from "./update-gate.js";
-import { distSupportsAdopt, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, removeRunHostRecord, scanRunHosts, writeRunHostStop, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
-import { ownedProcessCount, runOwnerTag } from "./exec.js";
-import { worktreeProcessOccupancy } from "./worktree.js";
+import { distSupportsAdopt, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, scanRunHosts, superviseRunHost } from "./run-host.js";
+import { hostIdentityKey as custodyIdentityKey, runOccupancyProblem } from "./host-custody.js";
+import { runHostCustodyCallbacks } from "./process-custody.js";
 import { handBackRunForSwitch, Store, updateSafeSchema } from "./store.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
@@ -238,8 +238,8 @@ function save(j: RuntimeUpdateJournal, phase: RuntimePhase | null, detail: strin
   }
   j.detail = detail; j.updatedAt = now.toISOString();
   if (runtimeUpdateTerminal(j.phase)) j.finishedAt = now.toISOString();
-  durableJson(join(j.stageDir, "update.json"), j);
   durableJson(journalFile(j.stateDir), j);
+  durableJson(join(j.stageDir, "update.json"), j);
 }
 
 /** Every update, rollback, refusal and failure. Plain SQL any build can run,
@@ -785,6 +785,66 @@ function switchable(j: RuntimeUpdateJournal, system: UpdateSystem): { unit: stri
   return { unit, watches, links };
 }
 
+/** The updater's journal stays outside the database being replaced. The admission
+ * gate precedes this snapshot. A launch which had already crossed it is either
+ * bound here or still visibly awaiting publication. */
+function captureCustody(j: RuntimeUpdateJournal, now: Date): void {
+  const census = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
+  if (census.status !== "ok") throw new Refusal(`Cannot inventory run hosts: ${census.reason}`);
+  const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
+  try {
+    db.exec("BEGIN");
+    const rows = db.prepare(`SELECT r.id,r.lease_id,c.lease_generation,b.value binding
+      FROM run r JOIN claim c ON r.lease_id=c.lease_id
+      LEFT JOIN housekeeping_cursor b ON b.key='run_launch:'||r.id
+      LEFT JOIN service_cursor h ON h.key='host-reserved:'||r.id
+      WHERE r.outcome IS NULL AND (b.key IS NOT NULL OR h.value=1)`).all();
+    const obligations = [...(j.custody ?? [])];
+    for (const row of rows) {
+      const runId = Number(row.id);
+      const record = census.records.find(r => r.runId === runId && r.leaseId === row.lease_id);
+      const bound = JSON.parse(String(row.binding));
+      if (!record || !bound || bound.phase !== "host-launch-started" || record.pid !== bound.pid
+          || record.started !== bound.started || record.specDigest !== bound.specDigest)
+        throw new Refusal(`Run #${runId} has an incomplete launch record. Its claim remains held.`);
+      const identity = db.prepare("SELECT workspace_id,recovery_generation FROM workspace_identity WHERE singleton=1").get();
+      if (!identity) throw new Refusal("The source database identity is unavailable");
+      const launch = custodyIdentityKey(record);
+      const applied = Number(db.prepare("SELECT value FROM service_cursor WHERE key=?").get(`host-prefix:${runId}:${launch}`)?.value ?? 0);
+      const prior = obligations.find(o => o.runId === runId && o.launch === launch && o.lease === row.lease_id);
+      if (prior) prior.applied = Math.max(prior.applied, applied);
+      else obligations.push({runId, launch, lease: String(row.lease_id), generation: Number(row.lease_generation),
+        workspace: String(identity.workspace_id), databaseGeneration: String(identity.recovery_generation), applied});
+    }
+    for (const record of census.records) {
+      const run = db.prepare("SELECT outcome FROM run WHERE id=? AND lease_id=?").get(record.runId,record.leaseId);
+      if (!run || (run.outcome === null && !obligations.some(o => o.launch === custodyIdentityKey(record))))
+        throw new Refusal(`Run #${record.runId} has no matching database launch`);
+    }
+    j.custody = obligations;
+    save(j, null, j.detail, now);
+  } finally { db.close(); }
+}
+
+function verifyCustodyDatabase(j: RuntimeUpdateJournal, path: string): void {
+  if (!j.custody?.length) return;
+  const db = new (sqlite().DatabaseSync)(path, { readOnly: true });
+  try {
+    for (const obligation of j.custody) {
+      const row = db.prepare(`SELECT b.value, w.workspace_id,w.recovery_generation FROM run r
+        JOIN claim c ON c.lease_id=r.lease_id JOIN housekeeping_cursor b ON b.key='run_launch:'||r.id
+        JOIN workspace_identity w ON w.singleton=1 WHERE r.id=? AND r.lease_id=? AND c.lease_generation=?`)
+        .get(obligation.runId, obligation.lease, obligation.generation);
+      const applied = db.prepare("SELECT value FROM service_cursor WHERE key=?").get(`host-prefix:${obligation.runId}:${obligation.launch}`);
+      if (Number(applied?.value ?? 0) < obligation.applied)
+        throw new Refusal(`The selected database is missing applied events for run #${obligation.runId}.`);
+      if (!row || row.workspace_id !== obligation.workspace || row.recovery_generation !== obligation.databaseGeneration
+          || custodyIdentityKey({...JSON.parse(String(row.value)), runId: obligation.runId}) !== obligation.launch)
+        throw new Refusal(`The selected database cannot account for run #${obligation.runId}. Its recovery evidence is still held.`);
+    }
+  } finally { db.close(); }
+}
+
 /** Every change is recorded before it is made; `revert` undoes exactly those.
  * A rollback puts the earlier database back only once the service is gone. */
 async function switchRuntime(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<void> {
@@ -801,6 +861,7 @@ async function switchRuntime(j: RuntimeUpdateJournal, system: UpdateSystem): Pro
     await stopServices(j, system, main, watches);
     refuseWhileWatching(j, system, true);
     assertRestorable(j, j.restoreFrom, system);
+    verifyCustodyDatabase(j, j.restoreFrom.path);
     restoreDatabase(j, j.restoreFrom);
     j.switched.databaseRestored = true; save(j, "switching", j.detail, system.now());
   }
@@ -842,7 +903,7 @@ function refuseWhileWatching(j: RuntimeUpdateJournal, system: UpdateSystem, rest
   try {
     const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
     try { row = db.prepare("SELECT runner, repo FROM watch_lease WHERE expires_at > ? LIMIT 1").get(system.now().toISOString()); } finally { db.close(); }
-  } catch (error) { if (!restoring) throw error; row = undefined; }
+  } catch (error) { throw new Refusal(`Could not verify watch leases before switching: ${String(error)}`); }
   if (!row) return;
   const what = `toolroll up is running for ${String(row["repo"])} (${String(row["runner"])}).`;
   throw new Refusal(restoring ? `${what} The database was not put back under it; stop it first.` : `${what} Stop it first; ${j.kind === "update" ? "an update replaces the version it runs" : "a rollback replaces the database"}. Nothing was changed.`);
@@ -1027,7 +1088,13 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
   if (!lock) return { ok: false, phase: j.phase, message: `An updater is already working on the update to ${j.to.version}.`, journal: j };
   // What was read before the lock may be out of date: a stalled update released, or a cancel, in between.
   let saved: RuntimeUpdateJournal | null = null;
-  try { saved = readRuntimeUpdate(j.stateDir); } catch { saved = null; }
+  try {
+    saved = readRuntimeUpdate(j.stateDir);
+    if (saved?.id !== j.id) throw Error("The recorded update identity changed");
+  } catch (error) {
+    lock.close();
+    return { ok: false, phase: j.phase, message: `Cannot resume this update: ${String(error)}`, journal: j };
+  }
   if (saved?.id === j.id) {
     if (runtimeUpdateTerminal(saved.phase)) { lock.close(); return { ok: saved.phase === "complete" || saved.phase === "cancelled", phase: saved.phase, message: saved.detail, journal: saved }; }
     Object.assign(j, saved);
@@ -1082,17 +1149,16 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       // Target capability check (Milestone 8 / c7-rollback): if switching to a runtime that cannot adopt live run hosts
       // (a rollback or downgrade to an older release), stop live hosts at a safe point with work kept before switching.
       const targetAdopts = distSupportsAdopt(j.to.dist);
-      if (!targetAdopts) {
-        j.handoff = false;
-        await stopLiveRunHostsForSwitch(j, system, `Stopping before switching to ${j.to.version} (no live-host adoption)`);
-      } else {
-        j.handoff = true;
-      }
+      j.handoff = true;
+      j.activation = true;
       j.timing = { ...j.timing, stopStartedAt: j.timing?.stopStartedAt ?? system.now().toISOString() };
       step("backing-up", unit || watches.length > 0
         ? (targetAdopts ? "Stopping the worker (running agents stay alive), then taking the database snapshot." : "Stopping running work safely and the worker, then taking the database snapshot.")
         : "Taking the database snapshot.");
+      captureCustody(j, system.now());
       await stopServices(j, system, unit, watches);
+      captureCustody(j, system.now());
+      if (!targetAdopts) await stopLiveRunHostsForSwitch(j, system, `Stopping before switching to ${j.to.version}`);
       // The old worker is gone now: only a heartbeat or adoption record after this moment is the new worker's.
       j.timing = { ...j.timing, stoppedAt: system.now().toISOString() };
       save(j, null, j.detail, system.now());
@@ -1126,6 +1192,7 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
     }
     if (resumedAt <= at("switching")) {
       step("switching", `Switching to ${j.to.version}.`);
+      captureCustody(j, system.now());
       await switchRuntime(j, system);
     }
     if (resumedAt <= at("restarting")) {
@@ -1232,6 +1299,8 @@ async function restore(j: RuntimeUpdateJournal, system: UpdateSystem, finish: Fi
       assertRestorable(j, from, system);
       // A fresh copy before EVERY attempt that is about to replace the database, not only the first: a retry
       // after a failure earlier in the restore must not overwrite writes made since without keeping them.
+      captureCustody(j, system.now());
+      verifyCustodyDatabase(j, from.path);
       const moved = await keepAside(j); save(j, "rolling-back", j.detail, system.now());
       try {
         system.checkpoint?.("kept-aside");
@@ -1742,13 +1811,6 @@ type SeenRunHost = { runId: number; pid: number; started: string };
 const hostIdentityKey = (rec: SeenRunHost): string => `${rec.runId}:${rec.pid}:${rec.started}`;
 
 /** Whether `inspected` names the exact same host PID and start identity as `rec`. */
-function sameHostIdentity(rec: SeenRunHost, inspected: InspectedRunHost): boolean {
-  return inspected.status !== "storage-error"
-    && inspected.status !== "no-host"
-    && inspected.record.pid === rec.pid
-    && inspected.record.started === rec.started;
-}
-
 /** Persist every seen run-host identity into the update journal so a vanishing or replaced pointer cannot bypass death proof across refusals or `update --resume`. */
 function rememberSwitchRunHosts(j: RuntimeUpdateJournal, hosts: Iterable<SeenRunHost>, now: Date): SeenRunHost[] {
   const map = new Map<string, SeenRunHost>();
@@ -1770,171 +1832,55 @@ function rememberSwitchRunHosts(j: RuntimeUpdateJournal, hosts: Iterable<SeenRun
   return list;
 }
 
-/** Verify a previously seen run host's PID and start identity from the census are proven gone (never infer from a missing pointer). */
-function hostProcessProvenGone(rec: Pick<RunHostRecord, "pid" | "started">, probe: ProcessProbe): boolean {
-  if (!Number.isSafeInteger(rec.pid) || rec.pid <= 1 || rec.started.trim() === "") return false;
-  return processGone({ pid: rec.pid, role: "worker", started: rec.started }, probe);
-}
-
-/** Stop live detached run hosts at a safe point and hand back their runs with work kept & no strike before switching
- * to a runtime that does not support live-host adoption (Milestone 8 / c7-rollback). */
+/** Resolve each recorded launch through the normal custody reducer before the atomic hand-back. */
 async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: UpdateSystem, reason: string): Promise<void> {
-  const probe = system.hostProbe ?? realProcessProbe;
-  const census = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
-  if (census.status !== "ok") {
-    throw new Refusal(`Could not check live running agents before switch (${census.reason}). Nothing was stopped or changed.`);
-  }
-  const persisted = rememberSwitchRunHosts(j, census.records, system.now());
-  if (census.records.length === 0 && persisted.length === 0) return;
-  // Inspect every host (both newly scanned and previously persisted across resume) BEFORE requesting any stop
-  // so an unreadable, unsupported, crashed, vanished-while-live, or replaced-while-live host aborts cleanly.
-  const liveByKey = new Map<string, RunHostRecord>();
-  for (const rec of persisted) {
-    const inspected = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile);
-    if (inspected.status === "storage-error") {
-      throw new Refusal(`Could not inspect running agent #${rec.runId} before switch (${inspected.reason}). Nothing was stopped or changed.`);
-    }
-    if (inspected.status !== "no-host") {
-      rememberSwitchRunHosts(j, [inspected.record], system.now());
-    }
-    if (inspected.status === "unsupported-version") {
-      if (inspected.hostGone !== true) {
-        throw new Refusal(`Running agent #${rec.runId} uses an unsupported host protocol and is still active (${inspected.message}). Wait for it to exit before switching.`);
-      }
-      if (!sameHostIdentity(rec, inspected) && !hostProcessProvenGone(rec, probe)) {
-        throw new Refusal(`Running agent #${rec.runId} pointer changed while original host pid ${rec.pid} is not proven stopped. Nothing was stopped or changed.`);
-      }
-    } else if (inspected.status === "crashed") {
-      throw new Refusal(`Running agent #${rec.runId} crashed without an exit record (${inspected.reason}); let the adopting worker replay and retire it before switching.`);
-    } else if (inspected.status === "no-host") {
-      if (!hostProcessProvenGone(rec, probe)) {
-        throw new Refusal(`Running agent #${rec.runId} pointer disappeared while host pid ${rec.pid} is not proven stopped. Nothing was stopped or changed.`);
-      }
-    } else if (inspected.status === "exited") {
-      if (!sameHostIdentity(rec, inspected) && !hostProcessProvenGone(rec, probe)) {
-        throw new Refusal(`Running agent #${rec.runId} pointer changed while original host pid ${rec.pid} is not proven stopped. Nothing was stopped or changed.`);
-      }
-    } else if (inspected.status === "alive") {
-      if (!sameHostIdentity(rec, inspected) && !hostProcessProvenGone(rec, probe)) {
-        throw new Refusal(`Running agent #${rec.runId} pointer changed while original host pid ${rec.pid} is not proven stopped. Nothing was stopped or changed.`);
-      }
-      liveByKey.set(hostIdentityKey(inspected.record), inspected.record);
-    }
-  }
-  const live = [...liveByKey.values()];
-  for (const rec of live) {
-    try { writeRunHostStop(rec.hostDir, reason, "safe-point"); } catch { /* verified below before any hand-back */ }
-  }
-  const deadline = system.now().getTime() + (system.hostStopTimeoutMs ?? 15_000);
-  while (live.length > 0 && system.now().getTime() < deadline) {
-    const remaining = live.filter(rec => {
-      const inspected = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile);
-      if (inspected.status === "no-host") {
-        // A disappearing pointer is never proof of exit: keep waiting until original PID + start identity are proven gone.
-        return !hostProcessProvenGone(rec, probe);
-      }
-      if (inspected.status === "alive" || inspected.status === "storage-error") return true;
-      if (inspected.status === "unsupported-version" && inspected.hostGone !== true) return true;
-      // A pointer changed to a different host identity (even an already-exited or dead unsupported-version host)
-      // proves nothing about the original live host: keep waiting until the original identity is proven gone.
-      if (!sameHostIdentity(rec, inspected)) {
-        return !hostProcessProvenGone(rec, probe);
-      }
-      return false;
-    });
-    if (remaining.length === 0) break;
-    await system.sleep(100);
-  }
-  // Confirm every host actually stopped before handing back any claim or removing any pointer.
-  // If any host is still alive, unreadable (storage-error), crashed without exit.json, an active
-  // unsupported version, or had its pointer disappear or change without proven original host death, abort the switch.
-  const finalCensus = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
-  if (finalCensus.status !== "ok") {
-    throw new Refusal(`Could not confirm running agents stopped before switch (${finalCensus.reason}). Preserving live runs and stopping the switch.`);
-  }
-  const allSeen = rememberSwitchRunHosts(j, [...census.records, ...finalCensus.records], system.now());
-  const allRunIds = new Set<number>();
-  for (const rec of allSeen) allRunIds.add(rec.runId);
-  const blockers: string[] = [];
-  for (const rec of allSeen) {
-    const finalInspected = inspectRunHost(j.stateDir, rec.runId, probe, j.databaseFile);
-    if (finalInspected.status !== "storage-error" && finalInspected.status !== "no-host") {
-      rememberSwitchRunHosts(j, [finalInspected.record], system.now());
-      allRunIds.add(finalInspected.record.runId);
-    }
-    if (finalInspected.status === "alive") {
-      blockers.push(`run #${rec.runId} (pid ${finalInspected.record.pid} still alive)`);
-      if (!sameHostIdentity(rec, finalInspected) && !hostProcessProvenGone(rec, probe)) {
-        blockers.push(`run #${rec.runId} (original host pid ${rec.pid} is not proven stopped)`);
-      }
-    } else if (finalInspected.status === "storage-error") {
-      blockers.push(`run #${rec.runId} (storage error: ${finalInspected.reason})`);
-    } else if (finalInspected.status === "crashed") {
-      blockers.push(`run #${rec.runId} (crashed without exit.json: ${finalInspected.reason})`);
-    } else if (finalInspected.status === "unsupported-version") {
-      if (finalInspected.hostGone !== true) {
-        blockers.push(`run #${rec.runId} (unsupported protocol still active: ${finalInspected.message})`);
-      }
-      if (!sameHostIdentity(rec, finalInspected) && !hostProcessProvenGone(rec, probe)) {
-        blockers.push(`run #${rec.runId} (original host pid ${rec.pid} is not proven stopped)`);
-      }
-    } else if (finalInspected.status === "no-host") {
-      if (!hostProcessProvenGone(rec, probe)) {
-        blockers.push(`run #${rec.runId} (pointer disappeared while host pid ${rec.pid} is not proven stopped)`);
-      }
-    } else if (finalInspected.status === "exited") {
-      if (!sameHostIdentity(rec, finalInspected) && !hostProcessProvenGone(rec, probe)) {
-        blockers.push(`run #${rec.runId} (original host pid ${rec.pid} is not proven stopped)`);
-      }
-    }
-  }
-  if (blockers.length > 0) {
-    throw new Refusal(`Live running agent(s) did not stop before switching: ${blockers.join("; ")}. Preserving their claims and pointers; retry once they exit.`);
-  }
-  if (!existsSync(j.databaseFile)) {
-    if (j.switchRunHosts !== undefined) {
-      delete j.switchRunHosts;
-      save(j, null, j.detail, system.now());
-    }
-    return;
-  }
+  const inventory = () => {
+    const census = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
+    if (census.status !== "ok") throw new Refusal(`Could not inventory running agents before switch: ${census.reason}`);
+    return census.records;
+  };
+  const records = inventory();
+  const seen = rememberSwitchRunHosts(j, records, system.now());
+  if (!seen.length) return;
+  const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: false });
   try {
-    const db = new (sqlite().DatabaseSync)(j.databaseFile);
-    try {
-      db.exec("PRAGMA busy_timeout=500");
-      const store = new Store(db);
-      const unsettled: string[] = [];
-      for (const runId of allRunIds) {
-        const openProcs = store.openRunProcessCount(runId, system.now());
-        if (openProcs > 0) unsettled.push(`run #${runId} (${openProcs} witnessed process${openProcs === 1 ? "" : "es"} still unsettled)`);
-        const owned = ownedProcessCount(runOwnerTag(store, runId));
-        if (owned > 0) unsettled.push(`run #${runId} (${owned} owned subprocess${owned === 1 ? "" : "es"} still active)`);
-        const run = store.getRun(runId);
-        if (run?.outcome === null && run.worktree !== null) {
-          try {
-            const occ = worktreeProcessOccupancy(run.worktree);
-            if (occ.held) unsettled.push(`run #${runId} (workspace still held by process ${occ.by})`);
-          } catch {
-            unsettled.push(`run #${runId} (workspace occupancy could not be verified)`);
-          }
-        }
+    const store = new Store(db);
+    const launches = seen.map(rec => {
+      const inspected = inspectRunHost(j.stateDir, rec.runId, system.hostProbe ?? realProcessProbe, j.databaseFile);
+      if (inspected.status !== "alive" && inspected.status !== "exited")
+        throw new Refusal(`Cannot verify run #${rec.runId} before switching (${inspected.status}). Its claim remains held.`);
+      const record = inspected.record;
+      const bound = db.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(`run_launch:${rec.runId}`);
+      const identity = JSON.parse(String(bound?.value ?? null));
+      if (rec.pid !== record.pid || rec.started !== record.started || !identity
+          || identity.phase !== "host-launch-started" || identity.pid !== record.pid
+          || identity.started !== record.started || identity.specDigest !== record.specDigest
+          || store.getRun(rec.runId)?.leaseId !== record.leaseId)
+        throw new Refusal(`The saved identity for run #${rec.runId} differs from its host. Its claim remains held.`);
+      return record;
+    });
+    for (const record of launches) {
+      const result = await superviseRunHost(j.stateDir, record, {
+        ...runHostCustodyCallbacks(store, record.runId, system.now, record),
+        databaseFile: j.databaseFile,
+        alreadyRegistered: true,
+        deadlineMs: system.hostStopTimeoutMs ?? 15_000,
+        shouldStopRun: () => reason,
+      });
+      if (result.kind !== "exited") throw new Refusal(`Run #${record.runId} has no verified terminal record.`);
+    }
+    const final = inventory();
+    if (rememberSwitchRunHosts(j, final, system.now()).length !== seen.length
+        || final.some(rec => !launches.some(saved => custodyIdentityKey(saved) === custodyIdentityKey(rec))))
+      throw new Refusal("The run host inventory changed during the switch. Retry to settle the remaining launches.");
+    store.transact(() => {
+      for (const record of launches) {
+        const problem = runOccupancyProblem(store, record.runId, system.now());
+        if (problem) throw new Refusal(`Run #${record.runId} remains held: ${problem}`);
+        handBackRunForSwitch(store, record.runId, reason, system.now());
       }
-      if (unsettled.length > 0) {
-        throw new Refusal(`Stopped run host(s) still have active witnessed processes: ${unsettled.join("; ")}. Preserving their claims and pointers; retry once they exit.`);
-      }
-      for (const runId of allRunIds) {
-        handBackRunForSwitch(store, runId, reason, system.now());
-        removeRunHostRecord(j.stateDir, runId);
-      }
-    } finally { db.close(); }
-  } catch (err) {
-    if (err instanceof Refusal) throw err;
-    throw new Refusal(`Could not hand back stopped runs before switch (${err instanceof Error ? err.message : String(err)}). Preserving pointers; retry once the database is available.`);
-  }
-  if (j.switchRunHosts !== undefined) {
-    delete j.switchRunHosts;
-    save(j, null, j.detail, system.now());
-  }
+    });
+  } finally { db.close(); }
 }
 
 /** Verify the new worker wrote a recent heartbeat and completed startup adoption (when the target supports adoption and
@@ -1951,16 +1897,31 @@ export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
     const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
     try {
       const rows = db.prepare("SELECT name, heartbeat_at, repos FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string; repos: string }[];
+      for (const o of j.custody ?? []) {
+        const run = db.prepare("SELECT outcome FROM run WHERE id=? AND lease_id=?").get(o.runId,o.lease);
+        const sealed = db.prepare("SELECT value FROM service_cursor WHERE key=?").get(`host-sealed:${o.runId}:${o.launch}`);
+        if (run && run.outcome !== null && Number(sealed?.value) > 0) continue;
+        const receipt = db.prepare("SELECT value,updated_at FROM housekeeping_cursor WHERE key=?").get(`host-accepted:${j.id}:${o.launch}`);
+        if (!marker || !receipt || !(Date.parse(String(receipt.updated_at)) > sinceMs)) return false;
+        const accepted = JSON.parse(String(receipt.value));
+        if (!run || accepted.version !== j.to.version || accepted.lease !== o.lease || accepted.boot !== marker.boot
+            || accepted.runner !== marker.runner) return false;
+      }
       hasRunner = rows.length > 0;
       if (hasRunner && Number.isFinite(sinceMs)) {
-        const recent = rows.some(r => Date.parse(String(r.heartbeat_at)) > sinceMs);
+        const recent = rows.some(r => r.name === marker?.runner && Date.parse(String(r.heartbeat_at)) > sinceMs);
         if (!recent) return false;
       }
       // Every repo the adopting worker manages that has open runs to carry over must have finished its adoption, not
       // just the first one done. A bound repo with nothing open has nothing to adopt, and need not have started yet.
       const own = rows.find(r => r.name === marker?.runner);
       let bound: string[] = [];
-      try { const list = JSON.parse(String(own?.repos ?? "[]")) as unknown; bound = Array.isArray(list) ? list.filter((one): one is string => typeof one === "string") : []; } catch { bound = []; }
+      if (hasRunner && !own) return false;
+      try {
+        const list: unknown = JSON.parse(String(own?.repos ?? "[]"));
+        if (!Array.isArray(list) || list.some(one => typeof one !== "string")) return false;
+        bound = list;
+      } catch { return false; }
       const open = new Set(db.prepare("SELECT DISTINCT tr.repo repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL AND tr.repo IS NOT NULL").all().map(row => String(row["repo"])));
       repos = bound.filter(repo => open.has(repo));
     } finally { db.close(); }
@@ -2164,12 +2125,9 @@ async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSys
 
 /** On commit: the run-host records of runs now closed (kept behind the activation gate) are removed. */
 function pruneGatedRunHostRecords(j: RuntimeUpdateJournal): number {
-  const census = scanRunHosts(j.stateDir, { databaseFile: j.databaseFile });
-  if (census.status !== "ok" || census.records.length === 0) return 0;
-  const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
+  const db = new (sqlite().DatabaseSync)(j.databaseFile);
   try {
     db.exec("PRAGMA busy_timeout=1000");
-    const open = db.prepare("SELECT 1 FROM run WHERE id = ? AND outcome IS NULL");
-    return pruneClosedRunHostRecords(j.stateDir, runId => open.get(runId) !== undefined, j.databaseFile);
+    return pruneClosedRunHostRecords(j.stateDir, new Store(db), new Date());
   } finally { db.close(); }
 }
