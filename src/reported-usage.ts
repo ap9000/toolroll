@@ -53,7 +53,14 @@ export type ProviderReport = {
   tokensIn: number | null;
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
+  uncachedInputTokens?: number | null;
+  cacheTtl?: "5m" | "1h" | null;
+  usageReported?: boolean;
 };
+
+function safeTokenInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000 ? value : null;
+}
 
 /** What the session's own `system`/`init` events named: the one model they agree on, or that they disagree. */
 export type ClaudeInitModel = { model: string | null; conflict: boolean };
@@ -63,6 +70,17 @@ export type ClaudeInitModel = { model: string | null; conflict: boolean };
  * `modelUsage` counts only when it names exactly one model. */
 export function claudeResultReport(result: Record<string, unknown>, init: ClaudeInitModel = { model: null, conflict: false }): ProviderReport {
   const usage = usageOf({ provider: "claude", model: null, tokensIn: null, tokensOut: null, usageJson: usageJsonOf(result["usage"]) });
+  const rawUsage = typeof result["usage"] === "object" && result["usage"] !== null && !Array.isArray(result["usage"])
+    ? result["usage"] as Record<string, unknown>
+    : null;
+  const rawIn = rawUsage === null ? null : safeTokenInt(rawUsage["input_tokens"]);
+  const rawOut = rawUsage === null ? null : safeTokenInt(rawUsage["output_tokens"]);
+  const creation = rawUsage !== null && typeof rawUsage["cache_creation"] === "object" && rawUsage["cache_creation"] !== null && !Array.isArray(rawUsage["cache_creation"])
+    ? rawUsage["cache_creation"] as Record<string, unknown>
+    : null;
+  const t1h = creation === null ? 0 : (safeTokenInt(creation["ephemeral_1h_input_tokens"]) ?? 0);
+  const t5m = creation === null ? 0 : (safeTokenInt(creation["ephemeral_5m_input_tokens"]) ?? 0);
+  const cacheTtl: "5m" | "1h" | null = t1h > 0 ? "1h" : t5m > 0 ? "5m" : null;
   return {
     modelReported: init.conflict ? null : init.model ?? soleReportedModel(result["modelUsage"]),
     providerTurns: providerTurnsOf(result["num_turns"]),
@@ -70,6 +88,9 @@ export function claudeResultReport(result: Record<string, unknown>, init: Claude
     tokensIn: usage.in,
     cacheReadTokens: usage.cacheRead,
     cacheWriteTokens: usage.cacheWrite,
+    uncachedInputTokens: rawIn,
+    cacheTtl,
+    usageReported: rawIn !== null || rawOut !== null || usage.cacheRead !== null || usage.cacheWrite !== null,
   };
 }
 
@@ -77,7 +98,23 @@ export function claudeResultReport(result: Record<string, unknown>, init: Claude
  * model and no cost in `exec --json`, so those stay unknown. */
 export function codexUsageReport(usage: unknown): ProviderReport {
   const read = usageOf({ provider: "codex", model: null, tokensIn: null, tokensOut: null, usageJson: usageJsonOf(usage) });
-  return { modelReported: null, providerTurns: null, reportedCostUsd: null, tokensIn: read.in, cacheReadTokens: read.cacheRead, cacheWriteTokens: null };
+  const rawUsage = typeof usage === "object" && usage !== null && !Array.isArray(usage) ? usage as Record<string, unknown> : null;
+  const rawIn = rawUsage === null ? null : safeTokenInt(rawUsage["input_tokens"]);
+  const rawOut = rawUsage === null ? null : safeTokenInt(rawUsage["output_tokens"]);
+  const uncachedInputTokens = rawIn === null
+    ? null
+    : read.cacheRead !== null && rawIn >= read.cacheRead ? rawIn - read.cacheRead : rawIn;
+  return {
+    modelReported: null,
+    providerTurns: null,
+    reportedCostUsd: null,
+    tokensIn: read.in,
+    cacheReadTokens: read.cacheRead,
+    cacheWriteTokens: null,
+    uncachedInputTokens,
+    cacheTtl: null,
+    usageReported: rawIn !== null || rawOut !== null || read.cacheRead !== null,
+  };
 }
 
 function usageJsonOf(usage: unknown): string | null {

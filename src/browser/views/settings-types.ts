@@ -1,4 +1,5 @@
 import type { BrowserUpdates } from "../../browser-workspace.js";
+import type { LeadCacheSummary } from "../../lead-cache.js";
 import type { SavingsReport, SavingsRow } from "../../route-savings.js";
 import type {
   ApprovalRulesView,
@@ -729,6 +730,8 @@ export type SpendViewData = Omit<SpendView, "subagentNames" | "savings"> & {
   savings?: (Omit<SavingsReport, "rows"> & { rows: SpendSavingsRow[] }) | { error: string } | null;
   /** Direct Chat charges whose cost wasn't seen, each holding its key until a person accepts it. */
   chatCharges?: ReadonlyArray<{ turn: string; person: string; amount: string; source: string; endedAt: string }>;
+  /** 7-day Lead prompt-cache hit rate per path/provider/model, cold later steps, and baseline drop alerts. */
+  leadCache?: LeadCacheSummary | null;
 };
 
 /** Union of all Settings, Phone, Sessions, People, and Caps BrowserView payloads. */

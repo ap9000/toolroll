@@ -40,16 +40,16 @@ describe("the lead's bundle", () => {
     decide(WEB, "Use Stripe Checkout", "Hosted pages keep card data off our servers.\nWe looked at Adyen too.", T0);
     decide(WEB, "Ship on Tuesdays", "Support is fully staffed then. Fridays are quiet.", new Date(T0.getTime() + 60_000));
     const data = bundle();
-    expect(Object.keys(data).slice(2, 10)).toEqual(["me", "you", "aboutYou", "people", "channel", "needsYou", "projects", "rest"]);
+    expect(Object.keys(data)).toEqual([...Object.keys(data)].sort());
     expect(data.me).toEqual({ name: DEFAULT_LEAD_NAME, persona: DEFAULT_LEAD_PERSONA });
-    expect(data.you).toEqual({ firstName: "Alex", timeZone: "Europe/London", today: "Friday 2026-10-02 14:05" });
+    expect(data.you).toEqual({ firstName: "Alex", timeZone: "Europe/London", today: "Friday 2026-10-02" });
     expect(data.channel).toMatchObject({ id: "telegram", fit: expect.stringContaining("Telegram") });
     expect(data.needsYou.map((one: { title: string }) => one.title)).toEqual(["Fix the checkout button"]);
-    // Projects by name, never r1..rN alone; decisions newest first, each a title and its reason in one line.
+    // Projects by name, never r1..rN alone; decisions id-sorted for deterministic serialization, each a title and its reason in one line.
     expect(data.projects).toEqual([
       { repo: "r1", name: "web-shop", decisions: [
-        { id: 2, title: "Ship on Tuesdays", why: "Support is fully staffed then." },
         { id: 1, title: "Use Stripe Checkout", why: "Hosted pages keep card data off our servers." },
+        { id: 2, title: "Ship on Tuesdays", why: "Support is fully staffed then." },
       ] },
       { repo: "r2", name: "payments-api", decisions: [] },
     ]);
@@ -78,7 +78,7 @@ describe("the lead's bundle", () => {
       const data = sized(padding);
       if (data.rest.tasks.length > 0) { expect(data.projects[0].decisions).toHaveLength(8); expect(data.needsYou).toHaveLength(5); rest = true; continue; }
       const kept = data.projects[0].decisions.map((one: { id: number }) => one.id);
-      expect(kept).toEqual([8, 7, 6, 5, 4, 3, 2, 1].slice(0, kept.length));
+      expect(kept).toEqual([8, 7, 6, 5, 4, 3, 2, 1].slice(0, kept.length).reverse());
       if (data.needsYou.length < 5) {
         expect(data.projects.every((one: { decisions: unknown[] }) => one.decisions.length === 0)).toBe(true);
         expect(data.omissions.assignments).toBeGreaterThanOrEqual(5 - data.needsYou.length);
@@ -174,5 +174,25 @@ describe("the lead's bundle", () => {
     const serialized = JSON.stringify(data);
     expect(serialized).not.toContain("/repo/");
     expect(serialized).not.toContain("alex.pelletier");
+  });
+
+  test("deterministic serialization: sorted keys, id-sorted lists, and no minute clock in DATA", () => {
+    file("task-b", WEB, "Second task");
+    file("task-a", WEB, "First task");
+    decide(WEB, "Decision 1", "First reason.", T0);
+    decide(WEB, "Decision 2", "Second reason.", new Date(T0.getTime() + 60_000));
+    const doc1 = leadContext(store, [WEB, API], T0, { owner: "alex.pelletier", channel: "telegram", timeZone: "Europe/London", projectName: names });
+    const laterSameDay = new Date(T0.getTime() + 47 * 60_000);
+    const doc2 = leadContext(store, [WEB, API], laterSameDay, { owner: "alex.pelletier", channel: "telegram", timeZone: "Europe/London", projectName: names });
+    // Minute clock must not sit in DATA (date stays), so two turns 47 minutes apart on the same day produce byte-identical DATA.
+    expect(doc2).toBe(doc1);
+    const parsed = JSON.parse(doc1);
+    expect(parsed.you).toEqual({ firstName: "Alex", timeZone: "Europe/London", today: "Friday 2026-10-02" });
+    // Object keys are sorted lexicographically at every level.
+    expect(Object.keys(parsed)).toEqual([...Object.keys(parsed)].sort());
+    expect(Object.keys(parsed.you)).toEqual([...Object.keys(parsed.you)].sort());
+    // Lists whose order carries no meaning are id-sorted.
+    expect(parsed.needsYou.map((one: { id: string }) => one.id)).toEqual(["task-a", "task-b"]);
+    expect(parsed.projects[0].decisions.map((one: { id: number }) => one.id)).toEqual([1, 2]);
   });
 });

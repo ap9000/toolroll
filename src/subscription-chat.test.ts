@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { deterministicJson } from "./canonical-json.js";
 import { run } from "./exec.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import {
@@ -59,6 +60,25 @@ describe("subscription chat's isolated harness adapter", () => {
     const withStamp = composeSubscriptionLeadParts({ ...request("claude-subscription"), stepBudget: "[Step 2/8 · 205s left]" });
     expect(withStamp.systemPrompt).toBe(withoutStamp.systemPrompt);
     expect(withStamp.userMessage).toContain("[Step 2/8 · 205s left]");
+  });
+
+  test("deterministic serialization: tool schemas and CONVERSATION JSON sort object keys", () => {
+    const toolA = { name: "z_tool", description: "z", inputSchema: { type: "object", required: ["a"], properties: { z: { type: "string" }, a: { type: "number" } } } };
+    const toolB = { name: "z_tool", description: "z", inputSchema: { properties: { a: { type: "number" }, z: { type: "string" } }, required: ["a"], type: "object" } };
+    const partsA = composeSubscriptionLeadParts({
+      ...request("claude-subscription"),
+      tools: [toolA],
+      history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "z_tool", args: { b: 2, a: 1 } }] }],
+    });
+    const partsB = composeSubscriptionLeadParts({
+      ...request("claude-subscription"),
+      tools: [toolB],
+      history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "z_tool", args: { a: 1, b: 2 } }] }],
+    });
+    expect(partsA.systemPrompt).toBe(partsB.systemPrompt);
+    expect(partsA.userMessage).toBe(partsB.userMessage);
+    expect(partsA.systemPrompt).toContain('"properties":{"a":{"type":"number"},"z":{"type":"string"}}');
+    expect(partsA.userMessage).toContain('"args":{"a":1,"b":2}');
   });
 
   test("strict output accepts bounded calls and refuses smuggled or duplicate fields", () => {
@@ -304,7 +324,7 @@ describe("lead parity: every harness gets the same host tools and none of its ow
     ["grok-subscription", null],
   ] as const)("%s (agy: %s) is offered exactly the lead's host tools", async (provider, agy) => {
     const seen = await launch(provider, agy);
-    expect(seen.prompt).toContain(`AVAILABLE HOST TOOLS:\n${JSON.stringify(TOOLS)}`);
+    expect(seen.prompt).toContain(`AVAILABLE HOST TOOLS:\n${deterministicJson(TOOLS)}`);
     expect(seen.prompt).toContain("Do not use any harness tools or inspect the computer");
     expect(seen.cwd).not.toBe("");
   });

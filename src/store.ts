@@ -22,6 +22,7 @@ import { adoptRunHostSchema, runHostShapeProblem, V203_STEPS } from "./run-host-
 import { adoptEngineBaseSchema, engineBaseShapeProblem, V205_STEPS } from "./engine-schema.js";
 import { adoptEngineTriggersSchema, engineTriggersShapeProblem, V206_STEPS } from "./engine-triggers-schema.js";
 import { adoptTaskAgentsSchema, taskAgentsShapeProblem, V209_STEPS } from "./task-agents-schema.js";
+import { adoptLeadStep, leadStepShapeProblem, V210_STEPS } from "./lead-step-schema.js";
 import { inspectRunHost } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -295,15 +296,15 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 209;
+export const SCHEMA_VERSION = 210;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210]);
 /** v201, v202, v204, v207 and v208 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1644,7 +1645,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1695,6 +1696,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("engine-base", adoptEngineBaseSchema, engineBaseShapeProblem);
   runStep("engine-triggers", adoptEngineTriggersSchema, engineTriggersShapeProblem);
   runStep("task-agents", adoptTaskAgentsSchema, taskAgentsShapeProblem);
+  runStep("lead-step", adoptLeadStep, leadStepShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -12309,9 +12311,11 @@ export class Store {
   openLeadTurn(
     args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number; dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
       /** The personal queue claim this turn runs (lead-queue.ts): the only admission the backlog lets through. */
-      queueClaim?: { message: number; runner: string; generation: number } },
+      queueClaim?: { message: number; runner: string; generation: number };
+      /** A running quick reply in the same session/thread atomically handing off this operator message to main as a new reply. */
+      escalatedFrom?: { turn: number; generation: number; settledMicrousd: number; tokensIn: number; tokensOut: number } },
     now: Date,
-  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" } {
+  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" | "superseded" } {
     return this.transact(() => {
       // The binding (slice-1 review, finding 2): the session and the thread
       // are THIS approver's, under THIS credential, under one ceiling, and
@@ -12332,15 +12336,30 @@ export class Store {
       }
       const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
       if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
+      let handoffTurnId: number | null = null;
+      let handoffReservedInWindow = 0;
+      let handoffInWindow = false;
+      if (args.escalatedFrom !== undefined) {
+        const quickRow = this.getOne(
+          "SELECT id, reserved_microusd AS reserved, credential_key AS cred, created_at AS created FROM mate_turn WHERE id = ? AND generation = ? AND approver = ? AND session = ? AND thread = ? AND state = 'running' AND route = 'fast'",
+          args.escalatedFrom.turn, args.escalatedFrom.generation, args.approver, args.session, args.thread,
+        );
+        if (quickRow === undefined) return { ok: false as const, reason: "superseded" as const };
+        handoffTurnId = Number(quickRow["id"]);
+        const since7 = new Date(now.getTime() - 7 * 24 * 3_600_000).toISOString();
+        handoffInWindow = String(quickRow["cred"]) === args.credentialKey && String(quickRow["created"]) >= since7;
+        handoffReservedInWindow = handoffInWindow ? Number(quickRow["reserved"]) : 0;
+      }
+      const validHandoff = handoffTurnId !== null;
       const live = teamBinding
-        ? this.getOne("SELECT 1 FROM mate_turn WHERE thread=? AND state IN ('queued','running') LIMIT 1", args.thread)
-        : this.getOne("SELECT 1 FROM mate_turn WHERE approver=? AND state IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread) LIMIT 1", args.approver);
+        ? this.getOne("SELECT 1 FROM mate_turn WHERE thread=? AND state IN ('queued','running') AND (? IS NULL OR id != ?) LIMIT 1", args.thread, handoffTurnId, handoffTurnId)
+        : this.getOne("SELECT 1 FROM mate_turn WHERE approver=? AND state IN ('queued','running') AND (? IS NULL OR id != ?) AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread) LIMIT 1", args.approver, handoffTurnId, handoffTurnId);
       const liveChat = this.getOne("SELECT 1 FROM chat_turn WHERE approver=? AND state IN ('queued','running') AND mate_turn IS NULL LIMIT 1", args.approver);
       if (live !== undefined || liveChat !== undefined) return { ok: false as const, reason: "concurrent" as const };
       // v128: while something of this person's waits in the personal queue (or is claimed but not yet bound), the only
       // personal turn admitted is the one carrying the exact claim of the backlog's oldest message — a follow pass, a
       // channel turn or another send waits behind it. Team turns are counted per thread and are not held.
-      if (!teamBinding) {
+      if (!teamBinding && !validHandoff) {
         const oldest = this.getOne("SELECT message, runner, generation, status FROM lead_queue WHERE approver = ? AND (status = 'queued' OR (status = 'running' AND turn_id IS NULL)) ORDER BY message LIMIT 1", args.approver);
         if (oldest !== undefined) {
           const claim = args.queueClaim;
@@ -12348,10 +12367,27 @@ export class Store {
           if (!own) return { ok: false as const, reason: "backlog" as const };
         }
       }
-      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
+      if (!validHandoff && chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
-      if (session.spentMicrousd + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
-      if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      const handoffSettled = args.escalatedFrom?.settledMicrousd ?? 0;
+      if (session.spentMicrousd + handoffSettled + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
+      const effectiveWeekly = this.chatWeeklySpendMicrousd(args.credentialKey, now) - handoffReservedInWindow + (handoffInWindow ? handoffSettled : 0);
+      if (effectiveWeekly + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      // Atomic handoff: finalize the quick reply as answered ONLY inside the same transaction that admits main.
+      if (args.escalatedFrom !== undefined) {
+        const finalizedQuick = this.finalizeLeadTurn(
+          args.escalatedFrom.turn,
+          args.escalatedFrom.generation,
+          {
+            state: "answered",
+            settledMicrousd: args.escalatedFrom.settledMicrousd,
+            tokensIn: args.escalatedFrom.tokensIn,
+            tokensOut: args.escalatedFrom.tokensOut,
+          },
+          now,
+        );
+        if (!finalizedQuick) return { ok: false as const, reason: "superseded" as const };
+      }
       const inserted = this.runSql(`INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.session, args.thread, args.credentialKey, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
     });

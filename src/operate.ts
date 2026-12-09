@@ -25,6 +25,7 @@ import { adapterPolicy } from "./server/route-policy.js";
 import { UNSENT_REPLY_MS } from "./telegram.js";
 import { checkPublicCommand } from "./public-check.js";
 import { leadNameOf } from "./lead-identity.js";
+import { formatLeadCacheLines, leadCacheReport } from "./lead-cache.js";
 import { modelName, quickLeadModel } from "./lead-route.js";
 import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
@@ -55,7 +56,7 @@ import { joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { awaitWriter, loopSlicer, markWriterBusy, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
-import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
+import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
 import { LIFECYCLE_RETENTION_DAYS, NOTIFICATION_RETENTION_WORDS, notificationLifecyclePreview } from "./notification-retention.js";
@@ -11663,13 +11664,14 @@ function askTask(positional: readonly string[], flags: Map<string, string | true
   return succeed(write, json, "task ask", { id, person, why }, () => [`Asked ${person} about ${id}. It is theirs now, and its updates reach them.`]);
 }
 
-/** `lead token [--revoke]`: the owner (behind their password) mints the credential their lead acts with. */
+/** `lead token [--revoke]` / `lead say` / `lead cache [--days <n>]`. */
 async function leadCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
   const { store, write, json } = context;
   const [action, ...extra] = positional;
   if (action === "say") return leadSayCommand(extra, flags, context);
+  if (action === "cache") return leadCacheCommand(extra, flags, context);
   const command = "lead token";
-  if (action !== "token" || extra.length > 0) return fail(write, json, `lead ${action ?? ""}`.trim(), "usage", "`toolroll lead token [--revoke] --as <you> --token <password>` · `toolroll lead say \"<text>\" [--task <id>]` with the lead token", EXIT.usage);
+  if (action !== "token" || extra.length > 0) return fail(write, json, `lead ${action ?? ""}`.trim(), "usage", "`toolroll lead token [--revoke] --as <you> --token <password>` · `toolroll lead say \"<text>\" [--task <id>]` · `toolroll lead cache [--days <n>] [--json]`", EXIT.usage);
   for (const name of flags.keys()) if (!["as", "token", "revoke", "db", "json"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a lead token option.`, EXIT.usage);
   if (currentActor()?.lead === true) return fail(write, json, command, "refused", "A lead cannot mint lead tokens. The person it acts for runs this with their password.", EXIT.refused);
   const acting = await askCredentials(flags, context);
@@ -11687,6 +11689,24 @@ async function leadCommand(positional: readonly string[], flags: Map<string, str
     "Your lead passes it as --token <it> (or TOOLROLL_LEAD_TOKEN) on task and assignment commands. Its own work pings nobody;",
     "it reaches you when the lead asks you (task ask), when it fails with nothing left to try, or for a security alert.",
   ]);
+}
+
+/** `lead cache [--days <n>] [--json]`: 7-day Lead prompt-cache hit rate per path/provider/model, cold later steps, and baseline drop alerts. */
+function leadCacheCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): number {
+  const { store, write, json } = context;
+  const command = "lead cache";
+  for (const name of flags.keys()) if (!["days", "db", "json"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a lead cache option.`, EXIT.usage);
+  if (positional.length > 0) return fail(write, json, command, "usage", "`toolroll lead cache [--days <n>] [--json]`", EXIT.usage);
+  let days = 7;
+  const rawDays = flags.get("days");
+  if (rawDays !== undefined) {
+    if (rawDays === true || !/^\d+$/.test(rawDays)) return fail(write, json, command, "usage", "--days must be a whole number between 1 and 90.", EXIT.usage);
+    const parsed = Number(rawDays);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 90) return fail(write, json, command, "usage", "--days must be a whole number between 1 and 90.", EXIT.usage);
+    days = parsed;
+  }
+  const summary = leadCacheReport(store, context.clock(), days);
+  return succeed(write, json, command, summary, () => formatLeadCacheLines(summary));
 }
 
 /** `lead say "<text>" [--task <id>]` with the lead token: one short message in its person's chat from "Your lead".
@@ -13529,7 +13549,7 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
   const refused = (what: string) => fail(context.write, context.json, command, "refused", `An instance operator ${what}: pass --as and --token (or use the remembered login).`, EXIT.refused);
   const summary = (plan: CheckoutPlan): string[] => [
     `Task folders: ${plan.count}, ${bytesWords(plan.totalBytes)}. ${plan.waitingReview} waiting for review, ${plan.withChanges} with uncommitted changes.`,
-    plan.go.length === 0 ? "A clean up now would free nothing." : `A clean up now would free about ${bytesWords(plan.freeBytes)} (${plan.go.length} task folder${plan.go.length === 1 ? "" : "s"}): toolroll storage clean`,
+    plan.go.length === 0 ? (plan.scanning === true ? "Checking what can be cleaned up in the background." : "A clean up now would free nothing.") : `A clean up now would free about ${bytesWords(plan.freeBytes)} (${plan.go.length} task folder${plan.go.length === 1 ? "" : "s"}): toolroll storage clean`,
     `A finished task's clean folder is removed ${cleanupWords(plan.cleanup)}; its branch stays.`,
     idleCleanupWords(plan),
     ...uncommittedLines(plan),
@@ -13580,32 +13600,38 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
 
   if (action === "scan") {
     if (rest.length > 0) return fail(context.write, context.json, command, "usage", "Use storage scan.", EXIT.usage);
-    const scanned = await scanStorageSizesNow(store, context.databaseFile, depsRoot);
+    const scanned = await scanStorageSizesNow(store, context.databaseFile, depsRoot, pool, context.clock());
     return succeed(context.write, context.json, command, scanned, () => [
-      scanned.busy ? "A storage scan is already running." : `Updated cached storage sizes for ${scanned.measured} path${scanned.measured === 1 ? "" : "s"}.`,
+      scanned.busy ? "A storage scan is already running." : `Updated cached storage sizes for ${scanned.measured} path${scanned.measured === 1 ? "" : "s"} and checked ${scanned.inspected} checkout${scanned.inspected === 1 ? "" : "s"}.`,
     ]);
   }
   if (action === undefined) {
+    const reportDeadline = Date.now() + 3_000;
     const cacheFile = context.databaseFile === ":memory:" ? null : storageSizesFile(context.databaseFile);
     const cache = new StorageSizes();
     if (cacheFile !== null) cache.loadFrom(cacheFile);
-    const plan = await checkoutPlan(store, pool, context.clock(), { manual: true, sizes: cache, budgetMs: 2_500 });
+    const scanBusy = storageScanBusy(context.databaseFile);
+    const planBudget = scanBusy ? 0 : Math.max(0, Math.min(2_000, reportDeadline - Date.now()));
+    const plan = await checkoutPlan(store, pool, context.clock(), { manual: true, sizes: cache, budgetMs: planBudget, ...(scanBusy ? { cacheOnly: true } : {}) });
     const once = readOnceInventory(onceFile, context.databaseFile);
+    const reportBudget = scanBusy ? 0 : Math.max(0, Math.min(700, reportDeadline - Date.now()));
     const report = storageReportCached(store, context.databaseFile, {
-      checkoutNote: plan.go.length === 0 ? "nothing to clean up" : `about ${bytesWords(plan.freeBytes)} to clean up`,
+      checkoutNote: plan.go.length === 0 ? (plan.scanning === true || scanBusy ? "checking in the background" : "nothing to clean up") : `about ${bytesWords(plan.freeBytes)} to clean up`,
       cache,
       checkoutTotalBytes: plan.totalBytes,
-      budgetMs: 1_000,
+      budgetMs: reportBudget,
+      ...(scanBusy ? { cacheOnly: true } : {}),
     });
     const { staleBytes: _, ...temp } = leftovers(false);
     const sharedCopiesList = sharedUse(depsRoot, checkoutRows());
-    const sharedMeasured = await diskBytesCached(sharedCopiesList.map(one => one.dir), { cache, budgetMs: 500 });
+    const sharedBudget = scanBusy ? 0 : Math.max(0, Math.min(300, reportDeadline - Date.now()));
+    const sharedMeasured = await diskBytesCached(sharedCopiesList.map(one => one.dir), { cache, budgetMs: sharedBudget, ...(scanBusy ? { cacheOnly: true } : {}) });
     const shared = sharedCopiesList.map(one => ({ key: one.key, repo: one.repo, path: one.dir, bytes: sharedMeasured.sizes.get(one.dir) ?? 0, checkouts: one.checkouts.length, usedBy: one.checkouts, retired: one.retired, node: one.node, createdAt: one.createdAt, usedAt: one.usedAt }));
-    const scanning = plan.scanning === true || report.scanning || sharedMeasured.scanning;
-    if (cacheFile !== null) {
+    const scanning = scanBusy || plan.scanning === true || report.scanning || sharedMeasured.scanning;
+    if (cacheFile !== null && !scanBusy) {
       try { cache.saveTo(cacheFile); } catch { /* best-effort cache save */ }
     }
-    if (scanning && cacheFile !== null && process.env["VITEST"] === undefined) {
+    if (scanning && !scanBusy && cacheFile !== null && process.env["VITEST"] === undefined) {
       triggerBackgroundStorageScan(context.databaseFile);
     }
     const sweep = sweepFacts();
@@ -19359,15 +19385,17 @@ export async function probeSavedReposBounded<T>(
 }
 
 /**
- * Full storage size refresh for `toolroll storage scan` (single-flight via a non-blocking SQLite lock).
+ * Full storage size & checkout inspection refresh for `toolroll storage scan` (single-flight via a non-blocking SQLite lock).
  * Appended at EOF to preserve password-freshness.test.ts function ordinals.
  */
 async function scanStorageSizesNow(
   store: Store,
   databaseFile: string,
   depsRoot: string,
-): Promise<{ busy: boolean; measured: number; file: string | null }> {
-  if (databaseFile === ":memory:") return { busy: false, measured: 0, file: null };
+  pool: WorktreePool,
+  now: Date,
+): Promise<{ busy: boolean; measured: number; inspected: number; file: string | null }> {
+  if (databaseFile === ":memory:") return { busy: false, measured: 0, inspected: 0, file: null };
   const folder = dirname(databaseFile);
   const lockFile = join(folder, "storage-scan.lock.sqlite");
   let lock: { release(): void };
@@ -19376,7 +19404,7 @@ async function scanStorageSizesNow(
   } catch (error) {
     const code = (error as { cause?: { errcode?: unknown } })?.cause?.errcode;
     if (typeof code === "number" && ((code & 0xff) === 5 || (code & 0xff) === 6)) {
-      return { busy: true, measured: 0, file: storageSizesFile(databaseFile) };
+      return { busy: true, measured: 0, inspected: 0, file: storageSizesFile(databaseFile) };
     }
     throw error;
   }
@@ -19402,10 +19430,32 @@ async function scanStorageSizesNow(
     const measured = await diskBytesAsync(list);
     for (const [path, bytes] of measured) cache.record(path, bytes);
     cache.saveTo(cacheFile);
-    return { busy: false, measured: measured.size, file: cacheFile };
+    const inspected = await populateCheckoutInspectCache(store, pool, now, cache, {
+      concurrency: 2,
+      save: () => { try { cache.saveTo(cacheFile); } catch { /* best-effort periodic save */ } },
+    });
+    cache.saveTo(cacheFile);
+    return { busy: false, measured: measured.size, inspected, file: cacheFile };
   } finally {
     lock.release();
   }
+}
+
+/** Non-blocking probe for whether a background `toolroll storage scan` currently holds the scan lock. */
+function storageScanBusy(databaseFile: string): boolean {
+  if (databaseFile === ":memory:") return false;
+  const lockKey = join(dirname(databaseFile), "storage-scan.lock.sqlite");
+  if (!existsSync(`${lockKey}.lock.sqlite`)) return false;
+  let lock: { release(): void };
+  try {
+    lock = acquireDeploymentLock(lockKey, 0);
+  } catch (error) {
+    const code = (error as { cause?: { errcode?: unknown } })?.cause?.errcode;
+    if (typeof code === "number" && ((code & 0xff) === 5 || (code & 0xff) === 6)) return true;
+    return false;
+  }
+  lock.release();
+  return false;
 }
 
 /** Spawn a detached, single-flight `toolroll storage scan` to refresh cached sizes without blocking `toolroll storage`. */

@@ -87,6 +87,8 @@ struct SchedulerInner {
     last_reconcile: Instant,
     last_data_version: i64,
     last_auth_modes: AuthModesSnapshot,
+    /// Earliest future `task_dispatch_state.next_eval_at` (hold/claim expiry) so wake watcher fires promptly.
+    next_timer_iso: Option<String>,
 }
 
 pub struct Scheduler {
@@ -127,6 +129,7 @@ impl Scheduler {
                 last_reconcile: Instant::now(),
                 last_data_version: 0,
                 last_auth_modes: initial_auth,
+                next_timer_iso: None,
             }),
             sync_lock: tokio::sync::Mutex::new(()),
         })
@@ -250,6 +253,19 @@ impl Scheduler {
             return Ok(true);
         }
         let due_tasks = refresh_due_timers(&self.db, &self.home_dir).await?;
+        let next_timer_iso: Option<String> = self
+            .db
+            .read(Duration::from_secs(2), false, |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT MIN(next_eval_at) FROM task_dispatch_state WHERE next_eval_at IS NOT NULL",
+                        [],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .unwrap_or(None))
+            })
+            .await
+            .unwrap_or(None);
 
         let prev_schema = self
             .inner
@@ -277,6 +293,7 @@ impl Scheduler {
 
         if let Ok(mut g) = self.inner.lock() {
             g.last_data_version = data_version;
+            g.next_timer_iso = next_timer_iso;
             if let Some(gates) = refreshed_gates {
                 g.gates = gates;
                 // Gate change can unblock previously refused tasks (quota/budget/policy/mode/runner).
@@ -429,12 +446,26 @@ impl Scheduler {
     async fn rebuild_and_commit(&self, data_version: Option<i64>) -> Result<(), String> {
         let gates =
             rebuild_dispatch_projection(&self.db, &self.home_dir, &self.admission_open).await?;
+        let next_timer_iso: Option<String> = self
+            .db
+            .read(Duration::from_secs(2), false, |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT MIN(next_eval_at) FROM task_dispatch_state WHERE next_eval_at IS NOT NULL",
+                        [],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .unwrap_or(None))
+            })
+            .await
+            .unwrap_or(None);
         let current_auth = AuthModesSnapshot::read(&self.home_dir);
         if let Ok(mut g) = self.inner.lock() {
             g.gates = gates;
             g.initialized = true;
             g.last_reconcile = Instant::now();
             g.last_auth_modes = current_auth;
+            g.next_timer_iso = next_timer_iso;
             g.cooldowns.clear();
             if let Some(dv) = data_version {
                 g.last_data_version = dv;
@@ -452,7 +483,12 @@ impl Scheduler {
     }
 
     pub fn next_wake_hint_ms(&self) -> u64 {
-        self.compute_next_wake_ms(None, now_epoch_ms())
+        let timer = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.next_timer_iso.clone());
+        self.compute_next_wake_ms(timer.as_deref(), now_epoch_ms())
     }
 
     pub fn report_dispatch(&self, report: DispatchReport) {
@@ -516,15 +552,7 @@ impl Scheduler {
         let now_str = format_utc_ms(now_ms);
 
         // Snapshot scheduler memory state and purge expired pending/cooldown entries.
-        let (
-            gates,
-            capacity,
-            project_limits,
-            skip_refs,
-            pending_by_repo,
-            pending_total,
-            repo_order,
-        ) = {
+        let (gates, capacity, project_limits, skip_refs, pending_tasks, repo_order) = {
             let mut g = self
                 .inner
                 .lock()
@@ -549,13 +577,11 @@ impl Scheduler {
                 .unwrap_or(1)
                 .max(1) as usize;
             let mut skip = HashSet::new();
-            let mut p_by_repo: HashMap<String, usize> = HashMap::new();
-            let mut p_total = 0usize;
+            let mut p_tasks: Vec<(i64, String)> = Vec::new();
             for ((r, tr), slot) in &g.pending {
                 if r == runner {
                     skip.insert(*tr);
-                    p_total += 1;
-                    *p_by_repo.entry(slot.repo.clone()).or_insert(0) += 1;
+                    p_tasks.push((*tr, slot.repo.clone()));
                 }
             }
             for &tr in g.landing_holds.keys() {
@@ -572,8 +598,7 @@ impl Scheduler {
                 capacity,
                 g.project_limits.clone(),
                 skip,
-                p_by_repo,
-                p_total,
+                p_tasks,
                 repo_last,
             )
         };
@@ -582,34 +607,40 @@ impl Scheduler {
         let repos_owned = repos.to_vec();
         let now_str_read = now_str.clone();
 
-        // Single reader query: live claim counts by repo + 2-pass covering-index pop + oldest ready age + next wake.
+        // Single reader query: deduplicated active task_refs (union of live claims and pending dispatches)
+        // + 2-pass covering-index pop + oldest ready age + next wake.
         let (picked, oldest_age_ms, next_timer_iso): (Option<DispatchCandidate>, u64, Option<String>) =
             self.db
                 .read(Duration::from_secs(3), false, move |conn| {
-                    // 1. Live claim counts for this runner by repo.
-                    let mut live_by_repo: HashMap<String, usize> = HashMap::new();
-                    let mut live_total = 0usize;
+                    // 1. Deduplicated active task_refs for this runner (a task in BOTH `claim` and `g.pending` counts ONCE!).
+                    let mut active_refs: HashSet<i64> = HashSet::new();
+                    let mut active_by_repo: HashMap<String, usize> = HashMap::new();
                     {
                         let mut stmt = conn
                             .prepare(
-                                "SELECT COALESCE(tr.repo, ''), COUNT(*) FROM claim c
+                                "SELECT c.task_ref, COALESCE(tr.repo, '') FROM claim c
                                  JOIN task_ref tr ON tr.id = c.task_ref
                                  WHERE c.runner = ?1 AND c.released_at IS NULL AND c.expires_at > ?2
-                                   AND c.lease_generation = (SELECT MAX(c2.lease_generation) FROM claim c2 WHERE c2.task_ref = c.task_ref)
-                                 GROUP BY tr.repo",
+                                   AND c.lease_generation = (SELECT MAX(c2.lease_generation) FROM claim c2 WHERE c2.task_ref = c.task_ref)",
                             )
                             .map_err(|e| format!("live claims by repo: {e}"))?;
                         let rows = stmt
                             .query_map(params![&runner_owned, &now_str_read], |r| {
-                                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
                             })
                             .map_err(|e| format!("live claims map: {e}"))?;
                         for row in rows.flatten() {
-                            let cnt = row.1.max(0) as usize;
-                            live_total += cnt;
-                            live_by_repo.insert(row.0, cnt);
+                            if active_refs.insert(row.0) {
+                                *active_by_repo.entry(row.1).or_insert(0) += 1;
+                            }
                         }
                     }
+                    for (tr, repo) in &pending_tasks {
+                        if active_refs.insert(*tr) {
+                            *active_by_repo.entry(repo.clone()).or_insert(0) += 1;
+                        }
+                    }
+                    let active_total = active_refs.len();
 
                     // Compute oldest eligible task age gauge.
                     let oldest_ready_at: Option<String> = conn
@@ -633,15 +664,14 @@ impl Scheduler {
                         )
                         .unwrap_or(None);
 
-                    if live_total + pending_total >= capacity {
+                    if active_total >= capacity {
                         return Ok((None, oldest_age, next_timer));
                     }
 
                     // 2. Fair-share ordering of candidate repos: fewest active builds first, then least-recently served.
                     let mut eligible_repos: Vec<(usize, u64, String)> = Vec::new();
                     for repo in &repos_owned {
-                        let active_here = live_by_repo.get(repo).copied().unwrap_or(0)
-                            + pending_by_repo.get(repo).copied().unwrap_or(0);
+                        let active_here = active_by_repo.get(repo).copied().unwrap_or(0);
                         let limit = project_limits
                             .get(repo)
                             .copied()
@@ -678,8 +708,9 @@ impl Scheduler {
             .metrics()
             .set_oldest_eligible_task_age_ms(oldest_age_ms);
 
-        if let Some(ref cand) = picked {
-            if let Ok(mut g) = self.inner.lock() {
+        if let Ok(mut g) = self.inner.lock() {
+            g.next_timer_iso = next_timer_iso.clone();
+            if let Some(ref cand) = picked {
                 g.serve_seq += 1;
                 let seq = g.serve_seq;
                 g.repo_last_served.insert(cand.repo.clone(), seq);
@@ -1162,6 +1193,174 @@ mod tests {
             .expect("claude task must unblock after auth-mode file switches to api-key");
         assert_eq!(cand.task_id, "t-claude");
         assert_eq!(cand.auth_key, "api-key");
+
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression for shadow dispatch-proof latency failure (0.9.157):
+    /// A popped task that already acquired its live SQLite `claim` (while still in-flight before
+    /// `/v1/dispatch/report`) MUST be counted ONCE against runner capacity and project concurrency,
+    /// not twice (once in `claim` and once in `g.pending`).
+    #[tokio::test]
+    async fn pop_does_not_double_count_pending_task_that_already_acquired_claim() {
+        let dir = std::env::temp_dir().join(format!("tr-sched-cap-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, assigned_runner TEXT, plan TEXT, deliverable TEXT);
+                 CREATE TABLE task_scope (task_id TEXT PRIMARY KEY, digest TEXT NOT NULL, approved_at TEXT, approved_digest TEXT, approved_route_json TEXT, proposed_route_json TEXT, approved_profile_json TEXT, approved_chain_json TEXT);
+                 CREATE TABLE task_archive (task_ref INTEGER PRIMARY KEY);
+                 CREATE TABLE hold (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, reason TEXT NOT NULL, until TEXT, held_at TEXT NOT NULL);
+                 CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, lease_generation INTEGER NOT NULL, runner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, released_at TEXT);
+                 CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
+                 CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
+                 CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
+                 CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
+                 CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
+                 CREATE TABLE provider_readiness (runner TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL, probe TEXT);
+                 CREATE TABLE provider_auth_pause (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, opened_at TEXT NOT NULL, lifted_at TEXT, last_trial_at TEXT);
+                 CREATE TABLE task_dispatch_state (
+                   task_ref INTEGER PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, repo TEXT, runner_slot TEXT NOT NULL DEFAULT '',
+                   priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, state TEXT NOT NULL, dispatch_role TEXT,
+                   blocker_code TEXT, next_eval_at TEXT, provider_key TEXT NOT NULL DEFAULT '', auth_key TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+                 );
+                 CREATE INDEX task_dispatch_ready_slot_idx ON task_dispatch_state (repo, runner_slot, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_ready_provider_idx ON task_dispatch_state (repo, runner_slot, provider_key, auth_key, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_next_eval_idx ON task_dispatch_state (next_eval_at) WHERE next_eval_at IS NOT NULL;
+                 CREATE TABLE engine_dirty (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key_id TEXT NOT NULL, created_at TEXT NOT NULL);
+                 CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 INSERT INTO runner VALUES ('mac', 2, '[\"/repo\"]', NULL);
+                 INSERT INTO task VALUES ('t-1', 'First', 'queued', '2026-12-07T00:00:01.000Z', '2026-12-07T00:00:01.000Z', 0);
+                 INSERT INTO task VALUES ('t-2', 'Second', 'queued', '2026-12-07T00:00:02.000Z', '2026-12-07T00:00:02.000Z', 0);
+                 INSERT INTO task VALUES ('t-3', 'Third', 'queued', '2026-12-07T00:00:03.000Z', '2026-12-07T00:00:03.000Z', 0);
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't-1', '/repo');
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (2, 'built-in', 't-2', '/repo');
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (3, 'built-in', 't-3', '/repo');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t-1', 'd1', '2026-12-07T00:00:01.000Z', 'd1');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t-2', 'd2', '2026-12-07T00:00:02.000Z', 'd2');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t-3', 'd3', '2026-12-07T00:00:03.000Z', 'd3');",
+            )
+            .unwrap();
+        }
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let sched = Scheduler::new(db.clone(), dir.clone(), home.clone());
+        let repos = vec!["/repo".to_string()];
+
+        // 1. Pop t-1 (enters g.pending).
+        let p1 = sched.pop_next_for("mac", &repos).await.expect("pop1");
+        let c1 = p1.candidate.expect("t-1 must pop");
+        assert_eq!(c1.task_id, "t-1");
+
+        // 2. Simulate DispatchWorker claiming t-1 in SQLite BEFORE t-1 finishes and calls report_dispatch.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let now_ms = now_epoch_ms();
+            let now_s = format_utc_ms(now_ms);
+            let exp_s = format_utc_ms(now_ms + 900_000);
+            conn.execute(
+                "INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at)
+                 VALUES ('lease-1', ?1, 1, 'mac', ?2, ?3, ?2)",
+                params![c1.task_ref, &now_s, &exp_s],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO engine_dirty (kind, key_id, created_at) VALUES ('task', ?1, ?2)",
+                params![c1.task_ref.to_string(), &now_s],
+            )
+            .unwrap();
+        }
+
+        // 3. Runner has capacity=2 and project concurrency=2: only 1 distinct task (t-1) is active,
+        //    so t-2 MUST pop immediately while t-1 is still running!
+        let p2 = sched.pop_next_for("mac", &repos).await.expect("pop2");
+        let c2 = p2
+            .candidate
+            .expect("t-2 must pop while t-1 is both pending and claimed (capacity 2)");
+        assert_eq!(c2.task_id, "t-2");
+
+        // 4. Now 2 distinct tasks (t-1, t-2) are active -> t-3 MUST wait (capacity 2 respected).
+        let p3 = sched.pop_next_for("mac", &repos).await.expect("pop3");
+        assert!(
+            p3.candidate.is_none(),
+            "t-3 must wait when 2 distinct tasks are active"
+        );
+
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wake watcher hint must honor the earliest `task_dispatch_state.next_eval_at` timer
+    /// (e.g. a hold expiring in <1s) instead of defaulting to 5000ms.
+    #[tokio::test]
+    async fn next_wake_hint_honors_earliest_next_eval_at_timer() {
+        let dir = std::env::temp_dir().join(format!("tr-sched-wake-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let now_ms = now_epoch_ms();
+            let hold_until = format_utc_ms(now_ms + 700);
+            let now_s = format_utc_ms(now_ms);
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, assigned_runner TEXT, plan TEXT, deliverable TEXT);
+                 CREATE TABLE task_scope (task_id TEXT PRIMARY KEY, digest TEXT NOT NULL, approved_at TEXT, approved_digest TEXT, approved_route_json TEXT, proposed_route_json TEXT, approved_profile_json TEXT, approved_chain_json TEXT);
+                 CREATE TABLE task_archive (task_ref INTEGER PRIMARY KEY);
+                 CREATE TABLE hold (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, reason TEXT NOT NULL, until TEXT, held_at TEXT NOT NULL);
+                 CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, lease_generation INTEGER NOT NULL, runner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, released_at TEXT);
+                 CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
+                 CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
+                 CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
+                 CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
+                 CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
+                 CREATE TABLE provider_readiness (runner TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL, probe TEXT);
+                 CREATE TABLE provider_auth_pause (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, opened_at TEXT NOT NULL, lifted_at TEXT, last_trial_at TEXT);
+                 CREATE TABLE task_dispatch_state (
+                   task_ref INTEGER PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, repo TEXT, runner_slot TEXT NOT NULL DEFAULT '',
+                   priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, state TEXT NOT NULL, dispatch_role TEXT,
+                   blocker_code TEXT, next_eval_at TEXT, provider_key TEXT NOT NULL DEFAULT '', auth_key TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+                 );
+                 CREATE INDEX task_dispatch_ready_slot_idx ON task_dispatch_state (repo, runner_slot, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_ready_provider_idx ON task_dispatch_state (repo, runner_slot, provider_key, auth_key, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_next_eval_idx ON task_dispatch_state (next_eval_at) WHERE next_eval_at IS NOT NULL;
+                 CREATE TABLE engine_dirty (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key_id TEXT NOT NULL, created_at TEXT NOT NULL);
+                 CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 INSERT INTO runner VALUES ('mac', 2, '[\"/repo\"]', NULL);
+                 INSERT INTO task VALUES ('t-held', 'Held', 'queued', '2026-12-07T00:00:01.000Z', '2026-12-07T00:00:01.000Z', 0);
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't-held', '/repo');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t-held', 'd1', '2026-12-07T00:00:01.000Z', 'd1');",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO hold (task_ref, owner_kind, owner_id, reason, until, held_at) VALUES (1, 'operator', '1', 'short hold', ?1, ?2)",
+                params![&hold_until, &now_s],
+            )
+            .unwrap();
+        }
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let sched = Scheduler::new(db.clone(), dir.clone(), home.clone());
+        sched.sync_state().await.expect("sync");
+        let hint = sched.next_wake_hint_ms();
+        assert!(
+            hint <= 1_000,
+            "next_wake_hint_ms must wake near the 700ms hold expiry, got {hint}ms"
+        );
 
         db.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

@@ -24,9 +24,10 @@ import { Buffer } from "node:buffer";
 import { leadToolFailureReason, leadToolLabel, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
 import { createHash } from "node:crypto";
 import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, LeadThread, LeadTurnEvidence, Store, SubscriptionChatProviderId } from "./store.js";
-import { leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
-import type { LeadFailureDetail, LeadRoute } from "./lead-latency-schema.js";
-import { quickAdvertises, quickLeadModel, quickRoute, quickStepEscalates, routeWords } from "./lead-route.js";
+import { briefly, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
+import type { LeadFailureDetail } from "./lead-latency-schema.js";
+import { leadReplyPlan, quickAdvertises, quickLeadModel, quickStepEscalates, routeWords } from "./lead-route.js";
+import { leadPrefixSha, recordLeadStepBestEffort, type LeadCacheTtl, type LeadStepInput } from "./lead-cache.js";
 import { RESULT_IMAGES_PER_TURN_CAP } from "./chat-evidence.js";
 import type { Integration } from "./integrations.js";
 import type { VerifiedApprover } from "./principal.js";
@@ -47,8 +48,10 @@ import {
   cacheWorstPrice,
   settleWithCache,
   subscriptionCredentialKey,
+  supportsAnthropicDeferredTools,
   type LeadHistoryMessage,
   type LeadImageAttachment,
+  type LeadProviderAnswer,
   type LeadToolSchema,
 } from "./converse.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
@@ -59,7 +62,8 @@ import { repoPathOf, LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCH
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
 import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadEffort, type SubscriptionLeadRunner } from "./subscription-chat.js";
-import { LEAD_REPLY_LIMITS, leadContextData, type LeadChannel } from './lead-context.js';
+import { LEAD_REPLY_LIMITS, leadContextData, localTimeOf, type LeadChannel } from './lead-context.js';
+import { deterministicJson } from "./canonical-json.js";
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
 import { attachmentDataSection, attachmentNotes, turnAttachments, type AttachmentDataEntry, type AttachmentFiles } from "./companion/attachments.js";
@@ -286,12 +290,12 @@ function settleBy<T>(work: Promise<T>, ms: number): Promise<T | typeof LATE> {
 
 const READ_TOOLS = new Set(["get_brief", "get_project_context", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates"]);
 
-/** One-line per-step budget stamp placed after the cache breakpoint so Lead knows its step & clock headroom. */
-function leadStepBudget(step: number, maxSteps: number, remainingMs: number): string {
+/** One-line per-step volatile tail placed after the last cache breakpoint: step headroom, wall clock, and current local time. */
+function leadStepBudget(step: number, maxSteps: number, remainingMs: number, localTime: string): string {
   const secondsLeft = Math.max(0, Math.ceil(remainingMs / 1000));
   const reduced = maxSteps < LEAD_MAX_STEPS ? " (budget-reduced)" : "";
   const finalNote = step >= maxSteps ? " · final step: reply now without calling tools" : "";
-  return `[Step ${step}/${maxSteps}${reduced} · ${secondsLeft}s left${finalNote}]`;
+  return `[Step ${step}/${maxSteps}${reduced} · ${secondsLeft}s left · ${localTime}${finalNote}]`;
 }
 
 /** The last messages of the thread as provider-neutral history, newest kept first until the byte cap. */
@@ -387,11 +391,13 @@ function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
       for (const call of entry.calls) {
         if (hasSecretInDecodedValue(call.args)) return true;
       }
-    } else {
+    } else if (entry.role === "tool") {
       if (scanForSecrets(entry.result).length > 0) return true;
       try {
         if (hasSecretInDecodedValue(JSON.parse(entry.result))) return true;
       } catch { /* non-JSON tool result already scanned raw above */ }
+    } else {
+      if (entry.tools.some(name => scanForSecrets(name).length > 0)) return true;
     }
   }
   return false;
@@ -399,16 +405,67 @@ function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
 
 /** A tool result as the model sees it, measured as embedded; over the cap it becomes a typed refusal. */
 function capped(value: unknown): string {
-  const text = JSON.stringify(value);
+  const text = deterministicJson(value);
   if (toolResultBytes(text) <= LEAD_TOOL_RESULT_CAP_BYTES) return text;
-  return JSON.stringify({ ok: false, message: "that result is over the size cap — ask for less: one project, one state, or a smaller limit" });
+  return deterministicJson({ ok: false, message: "that result is over the size cap — ask for less: one project, one state, or a smaller limit" });
+}
+
+type QuickEscalationHandoff = {
+  fromTurn: number;
+  fromGeneration: number;
+  fromSettledMicrousd: number;
+  fromReservedMicrousd: number;
+  fromTokensIn: number;
+  fromTokensOut: number;
+  operatorMessageId: number;
+  startedAtMs: number;
+};
+
+function failureForHandoffRefusal(refused: LeadRefusal): LeadFailure {
+  if (refused === "latched") return "latched";
+  if (refused === "over-budget" || refused === "session-exhausted" || refused === "monthly-budget") return "over-reservation";
+  if (refused === "secret-in-context" || refused === "secret-in-message") return "secret-refused";
+  if (refused === "standing" || refused === "ceiling-changed" || refused === "not-yours" || refused === "session-ended" || refused === "thread-closed" || refused === "channel" || refused === "policy") return "revoked";
+  return "provider-error";
 }
 
 export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome> {
+  return runLeadTurnOnce(input);
+}
+
+async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHandoff): Promise<LeadTurnOutcome> {
   const { store, who, session, thread, config } = input;
   const clock = input.clock ?? (() => new Date());
   const fetcher = input.fetcher ?? fetch;
-  const refuse = (refused: LeadRefusal): LeadTurnOutcome => ({ ok: false, refused, message: LEAD_REFUSAL_COPY[refused] });
+  let handoffCommitted = false;
+  let handoffSettled = false;
+  const failHandoffQuick = (failed: LeadFailure, messageText: string): LeadTurnOutcome => {
+    if (handoff === undefined) throw new Error("failHandoffQuick without handoff");
+    if (!handoffSettled) {
+      handoffSettled = true;
+      const saved = store.finalizeLeadTurn(
+        handoff.fromTurn,
+        handoff.fromGeneration,
+        {
+          state: "failed",
+          settledMicrousd: handoff.fromSettledMicrousd,
+          tokensIn: handoff.fromTokensIn,
+          tokensOut: handoff.fromTokensOut,
+          failureReason: failed,
+        },
+        clock(),
+      );
+      store.dropLeadAsk(handoff.fromTurn);
+      if (!saved) return { ok: false, turn: handoff.fromTurn, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+    }
+    return { ok: false, turn: handoff.fromTurn, failed, message: messageText, unknownSpend: false };
+  };
+  const refuse = (refused: LeadRefusal, messageText?: string): LeadTurnOutcome => {
+    const words = messageText ?? LEAD_REFUSAL_COPY[refused];
+    if (handoff !== undefined) return failHandoffQuick(failureForHandoffRefusal(refused), words);
+    return { ok: false, refused, message: words };
+  };
+  try {
 
   const message = input.message.trim();
   if (message === "" || message.length > LEAD_MESSAGE_MAX_CHARS) return refuse("empty-message");
@@ -420,7 +477,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   if (session.ceilingDigest !== who.ceilingDigest || thread.ceilingDigest !== who.ceilingDigest) return refuse("ceiling-changed");
   // Sprint 8: the lead and project chats run on a provider and model the organisation policy allows, or not at all.
   const disallowed = store.agentPolicyRefusal(config.provider, config.model);
-  if (disallowed !== null) return { ok: false, refused: "policy", message: disallowed };
+  if (disallowed !== null) return refuse("policy", disallowed);
   const directProvider = isDirectChatProvider(config.provider) ? config.provider : null;
   const subscriptionProvider = directProvider === null ? config.provider as SubscriptionChatProviderId : null;
   const direct = directProvider !== null;
@@ -444,27 +501,53 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   if (liveSession?.approver !== who.name || (liveThread?.approver !== who.name && !sharedThread) || liveSession.credentialKey !== credentialKey) return refuse("not-yours");
   // A queued message binds only from a shared team thread, or as the exact personal queue claim of this person's own
   // thread (its row is this approver's, in this thread, claimed under that runner and generation).
-  const personalQueued = input.queueClaim !== undefined && input.queueClaim.message === input.queuedMessageId &&
-    store.handle.prepare("SELECT 1 FROM lead_queue WHERE message = ? AND approver = ? AND thread = ? AND status = 'running' AND runner = ? AND generation = ? AND turn_id IS NULL")
-      .get(input.queueClaim.message, who.name, thread.id, input.queueClaim.runner, input.queueClaim.generation) !== undefined;
+  const personalQueued = input.queueClaim !== undefined && input.queueClaim.message === input.queuedMessageId && (
+    handoff !== undefined
+      ? store.handle.prepare("SELECT 1 FROM lead_queue WHERE message = ? AND approver = ? AND thread = ? AND status = 'running' AND runner = ? AND generation = ? AND turn_id = ?")
+        .get(input.queueClaim.message, who.name, thread.id, input.queueClaim.runner, input.queueClaim.generation, handoff.fromTurn) !== undefined
+      : store.handle.prepare("SELECT 1 FROM lead_queue WHERE message = ? AND approver = ? AND thread = ? AND status = 'running' AND runner = ? AND generation = ? AND turn_id IS NULL")
+        .get(input.queueClaim.message, who.name, thread.id, input.queueClaim.runner, input.queueClaim.generation) !== undefined
+  );
   if (input.queuedMessageId !== undefined && ((!sharedThread && !personalQueued) || !Number.isSafeInteger(input.queuedMessageId) || input.onAdmitted === undefined)) return refuse('invalid-request');
   if (liveSession.endedAt !== null) return refuse("session-ended");
   if (liveThread.closedAt !== null) return refuse("thread-closed");
   if (liveSession.ceilingDigest !== who.ceilingDigest || liveThread.ceilingDigest !== who.ceilingDigest) return refuse("ceiling-changed");
   const digest = createHash("sha256").update(JSON.stringify([thread.id, message, input.context ?? null, ...(input.replyImage === undefined ? [] : [input.replyImage]),
     ...(input.attachmentFiles === undefined ? [] : [{ attachments: createHash("sha256").update(JSON.stringify(input.attachmentFiles)).digest("hex") }])])).digest("hex");
-  const receipt = request === undefined ? null : store.leadRequestReceipt(session.id, request);
+  const receipt = handoff !== undefined || request === undefined ? null : store.leadRequestReceipt(session.id, request);
   if (receipt !== null) return receipt.digest === digest ? { ok: true, replayed: true, turn: receipt.turn } : refuse("request-changed");
   // The channel's standing, proved before anything is admitted or sent.
-  if (input.revalidate !== undefined && !(await input.revalidate()).ok) return refuse("channel");
+  if (input.revalidate !== undefined) {
+    const channel = await input.revalidate();
+    if (!channel.ok) {
+      return handoff !== undefined
+        ? failHandoffQuick("revoked", LEAD_CHANNEL_COPY[channel.reason] ?? LEAD_CHANNEL_COPY["access-changed"])
+        : refuse("channel");
+    }
+  }
 
-  // Which model answers (responsive-chat.md §8), decided once, before the turn: the faster one only for a plain read
-  // question with quick answers on; everything else on the configured model, as before.
+  // Route, model and effort are decided ONCE before step 1 and stay fixed for the whole reply.
+  // If quick can't answer, it finishes its own reply cleanly and hands off to main as a new reply (`handoff`).
   const quickOn = leadQuickAnswersOn(store);
   const quickModel = quickOn ? quickLeadModel(store) : config.model;
-  let route: LeadRoute = quickRoute({ enabled: quickOn, provider: config.provider, mainModel: config.model, message,
-    hasContext: input.context !== undefined, hasReplyImage: input.replyImage !== undefined || (input.images !== undefined && input.images.length > 0), askOpen: quickOn && leadAskAwaitsAnswer(store, thread.id, clock()),
-    quickModel, quickAllowed: quickOn && store.agentPolicyRefusal(config.provider, quickModel) === null }).route;
+  const replyPlan = leadReplyPlan({
+    enabled: quickOn,
+    provider: config.provider,
+    mainModel: config.model,
+    message,
+    hasContext: input.context !== undefined,
+    hasReplyImage: input.replyImage !== undefined || (input.images !== undefined && input.images.length > 0),
+    askOpen: quickOn && leadAskAwaitsAnswer(store, thread.id, clock()),
+    quickModel,
+    quickAllowed: quickOn && store.agentPolicyRefusal(config.provider, quickModel) === null,
+    direct,
+    ...(input.effort === undefined ? {} : { explicitEffort: input.effort }),
+    handoffToMain: handoff !== undefined,
+  });
+  const route = replyPlan.route;
+  const isQuick = route === "fast";
+  const stepModel = replyPlan.model;
+  const replyEffort = replyPlan.effort;
 
   let now = clock();
   store.sweepStaleLeadTurns(now);
@@ -491,7 +574,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
   const turnImages = input.images !== undefined && input.images.length > 0 ? input.images : undefined;
   const history: LeadHistoryMessage[] = [
-    ...historyFor(store, thread.id, input.queuedMessageId, input.queuedMessageId !== undefined && !personalQueued),
+    ...historyFor(store, thread.id, handoff?.operatorMessageId ?? input.queuedMessageId, input.queuedMessageId !== undefined && !personalQueued),
     { role: "operator", text: historyMessage, ...(turnImages === undefined ? {} : { images: turnImages }) },
   ];
   const dataAnchor = history.length - 1;
@@ -506,21 +589,46 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   // Standing Directions: active global + active project rules, always injected whole (never RAG-filtered or truncated)
   // right after the static system prefix so P2 prompt caching stays high.
   const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
-  const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && config.model.startsWith("anthropic/"));
+  const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && stepModel.startsWith("anthropic/"));
+  // Supported direct Anthropic models declare EVERY tool up front (non-core tools with `defer_loading: true`) and offer
+  // tools found by `find_tools` via mid-conversation `tool_addition` system messages so `tools[]` never changes mid-reply.
+  const useDeferredToolAdditions = direct && !isQuick && supportsAnthropicDeferredTools(directProvider as DirectChatProviderId, stepModel);
+  const allToolsOrdered: readonly LeadToolSchema[] = useDeferredToolAdditions
+    ? [
+        ...LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)),
+        ...LEAD_TOOL_SCHEMAS.filter(one => !LEAD_CORE_TOOLS.has(one.name)),
+      ]
+    : LEAD_TOOL_SCHEMAS;
+  const deferredToolNames: ReadonlySet<string> = useDeferredToolAdditions
+    ? new Set(LEAD_TOOL_SCHEMAS.filter(one => !LEAD_CORE_TOOLS.has(one.name)).map(one => one.name))
+    : new Set();
   const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } => {
     if (!direct) throw new Error("not a direct chat provider");
-    // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint, system the second,
-    // history before DATA the third, and the growing tail the fourth (docs/plans/token-efficiency.md #2).
+    // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint (or all tools on the
+    // fixed-tools deferred path), system the second, history before DATA the third, and the growing tail the fourth.
     const cache = anthropicCached ? { coreTools: tools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length } : undefined;
-    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, dataAnchor, ...(cache === undefined ? {} : { cache }), ...(stepBudget === undefined ? {} : { stepBudget }) });
+    return composeLeadRequest({
+      provider: directProvider as DirectChatProviderId,
+      model: stepModel,
+      key,
+      system: LEAD_CONTRACT,
+      ...(standingDirections === "" ? {} : { standingDirections }),
+      dataDocument: document,
+      history: includeImages ? history : historyTextOnly(),
+      tools,
+      dataAnchor,
+      ...(cache === undefined ? {} : { cache }),
+      ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : {}),
+      ...(stepBudget === undefined ? {} : { stepBudget }),
+    });
   };
   const composeSubscription = (tools: readonly LeadToolSchema[], coreToolsCount?: number, stepBudget?: string): string =>
     composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history, tools, ...(coreToolsCount === undefined ? {} : { coreToolsCount }), ...(stepBudget === undefined ? {} : { stepBudget }) });
   // The reservation-only base: the FULL registry + worst-case step budget line, serialized as a request would be, so
   // any tool found later and the per-step stamp are already covered by the worst case. What is sent each round is
   // smaller (the advertised set) and is scanned whole before every dispatch.
-  const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS);
-  const base = direct ? composeDirect("", LEAD_TOOL_SCHEMAS, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
+  const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS, localTimeOf(now, contextData.you.timeZone));
+  const base = direct ? composeDirect("", allToolsOrdered, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
   if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history) || scanForSecrets(base).length > 0) return refuse("secret-in-context");
   // Fit the bounded tool loop to the already-authorized remaining allowance.
   // Context/history growth must not demand a larger budget for a simple reply.
@@ -533,14 +641,16 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   const reservePrice = direct && anthropicCached ? cacheWorstPrice(price as NonNullable<typeof price>) : price;
   const reserveFor = (steps: number) => direct ? leadWorstCaseForPrice(reservePrice as NonNullable<typeof price>, baseBytes, { steps, maxOutputTokens, thinkingCap }) : 0;
   if (direct) {
-    const remaining = Math.min(liveSession.ceilingMicrousd - liveSession.spentMicrousd,
-      config.weeklyCeilingMicrousd - store.chatWeeklySpendMicrousd(credentialKey, now));
+    const sessionSpent = liveSession.spentMicrousd + (handoff?.fromSettledMicrousd ?? 0);
+    const weeklySpent = Math.max(0, store.chatWeeklySpendMicrousd(credentialKey, now) - (handoff?.fromReservedMicrousd ?? 0) + (handoff?.fromSettledMicrousd ?? 0));
+    const remaining = Math.min(liveSession.ceilingMicrousd - sessionSpent,
+      config.weeklyCeilingMicrousd - weeklySpent);
     while (maxSteps > 1 && reserveFor(maxSteps) > remaining) maxSteps--;
   }
   const reserved = reserveFor(maxSteps);
 
   const admitted = store.transact(() => {
-    const existing = request === undefined ? null : store.leadRequestReceipt(session.id, request);
+    const existing = handoff !== undefined || request === undefined ? null : store.leadRequestReceipt(session.id, request);
     if (existing !== null) return existing.digest === digest
       ? { ok: true as const, replayed: true as const, turnId: existing.turn }
       : { ok: false as const, reason: "request-changed" as const };
@@ -556,6 +666,15 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
         deadlineMs: TURN_WALL_CLOCK_MS + 10_000,
         provider: config.provider,
         ...(input.queueClaim === undefined ? {} : { queueClaim: input.queueClaim }),
+        ...(handoff === undefined ? {} : {
+          escalatedFrom: {
+            turn: handoff.fromTurn,
+            generation: handoff.fromGeneration,
+            settledMicrousd: handoff.fromSettledMicrousd,
+            tokensIn: handoff.fromTokensIn,
+            tokensOut: handoff.fromTokensOut,
+          },
+        }),
       },
       now,
     );
@@ -565,7 +684,24 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     if (!started.ok) throw new Error("new lead turn could not start");
     setLeadTurnRoute(store, turnId, started.generation, route);
     let messageId: number;
-    if (input.queuedMessageId === undefined) {
+    if (handoff !== undefined) {
+      // Atomic handoff from the running quick reply: rebind the already-admitted operator message (and queue/receipt links)
+      // to the new main reply inside the exact same transaction that settled quick and started main.
+      const rebound = store.handle.prepare("UPDATE lead_message SET turn=? WHERE id=? AND thread=? AND role='operator' AND turn=?")
+        .run(turnId, handoff.operatorMessageId, thread.id, handoff.fromTurn);
+      if (Number(rebound.changes) !== 1) throw new Error("The operator message changed before handoff.");
+      if (input.queueClaim !== undefined) {
+        const reboundQueue = store.handle.prepare("UPDATE lead_queue SET turn_id=? WHERE message=? AND turn_id=? AND status='running' AND runner=? AND generation=?")
+          .run(turnId, input.queueClaim.message, handoff.fromTurn, input.queueClaim.runner, input.queueClaim.generation);
+        if (Number(reboundQueue.changes) !== 1) throw new Error("The queued message changed before handoff.");
+      }
+      if (request !== undefined) {
+        const reboundReceipt = store.handle.prepare("UPDATE mutation SET result=? WHERE idempotency_key=? AND operation='mate-send'")
+          .run(JSON.stringify({ digest, turn: turnId }), `mate-send:${session.id}:${request}`);
+        if (Number(reboundReceipt.changes) !== 1) throw new Error("The request receipt changed before handoff.");
+      }
+      messageId = handoff.operatorMessageId;
+    } else if (input.queuedMessageId === undefined) {
       messageId = store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: input.queuedText ?? message }, now);
     } else {
       // Binding admits it: the same statement clears pending, so it joins history exactly when its turn exists (v128).
@@ -574,15 +710,27 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       if (Number(bound.changes) !== 1) throw new Error('The queued message changed before admission.');
       messageId = input.queuedMessageId;
     }
-    input.onAdmitted?.(turnId, messageId);
-    if (request !== undefined) store.replay({ idempotencyKey: `mate-send:${session.id}:${request}`, actor: who.name, at: now }, "mate-send", () => ({ digest, turn: turnId }));
+    if (handoff === undefined) {
+      input.onAdmitted?.(turnId, messageId);
+      if (request !== undefined) store.replay({ idempotencyKey: `mate-send:${session.id}:${request}`, actor: who.name, at: now }, "mate-send", () => ({ digest, turn: turnId }));
+    }
     return { ok: true as const, turnId, messageId, generation: started.generation };
   });
-  if (!admitted.ok) return refuse(admitted.reason);
+  if (!admitted.ok) {
+    if (admitted.reason === "superseded" && handoff !== undefined) {
+      handoffSettled = true;
+      return { ok: false, turn: handoff.fromTurn, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+    }
+    return refuse(admitted.reason === "superseded" ? "concurrent" : admitted.reason);
+  }
+  if (handoff !== undefined) {
+    handoffCommitted = true;
+    handoffSettled = true;
+  }
   if ("replayed" in admitted) return { ok: true, replayed: true, turn: admitted.turnId };
   // Idle turns bind console attachments inside `onAdmitted` once `messageId` exists: refresh DATA handles from
   // `pending.<n>` to `<messageId>.<n>` so `get_attachment` resolves them cleanly during the turn.
-  if (input.queuedMessageId === undefined && input.attachments !== undefined) {
+  if (handoff === undefined && input.queuedMessageId === undefined && input.attachments !== undefined) {
     const bound = turnAttachments(store, input.attachments, admitted.messageId);
     if (bound.entries.length > 0) {
       activeAttachmentFiles = bound.entries;
@@ -592,7 +740,27 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   }
   const turnId = admitted.turnId;
   const started = { generation: admitted.generation };
-  const turnStartedAt = now.getTime();
+  const turnStartedAt = handoff?.startedAtMs ?? now.getTime();
+  // Defer telemetry until the reply promise and its callers have settled, including quick-to-main handoffs.
+  const pendingLedger: LeadStepInput[] = [];
+  const flushStepLedger = (): void => {
+    if (pendingLedger.length === 0) return;
+    setImmediate(() => {
+      try {
+        briefly(store, () => {
+          const state = store.getLeadTurn(turnId)?.state;
+          if (state !== "answered" && state !== "failed") return;
+          for (const entry of pendingLedger.splice(0)) {
+            const recorded = recordLeadStepBestEffort(store, entry);
+            if (!recorded.ok && recorded.busy) break;
+          }
+        }, 0);
+      } catch (error) {
+        try { console.warn(`lead-cache: skipped telemetry for reply ${turnId}: ${String(error)}`); } catch { /* logging never throws */ }
+      }
+    });
+  };
+  try {
   const progress = (event: LeadProgress): void => { try { input.onProgress?.(event); } catch { /* a watcher never breaks the turn */ } };
   progress({ kind: "started", turn: turnId });
   /** Text that looked like a secret was held back: every preview closes, once (responsive-chat.md §2.1). */
@@ -688,31 +856,33 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     now = clock();
     const remainingMs = TURN_WALL_CLOCK_MS - (now.getTime() - turnStartedAt);
     if (remainingMs <= 0) return timedOut(false);
-    // This request's advertised tools: fixed for the request; a tool found in its reply is advertised from the next one.
-    // A quick step (§8) advertises the reads, and find_tools as its way to ask for more, on the faster model.
-    const quick = route === "fast";
-    const stepModel = quick ? quickModel : config.model;
-    const advertised = quick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
-    const coreToolsCount = quick ? advertised.length : advertised.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
-    const advertisedNames = new Set(advertised.map(one => one.name));
-    // Anthropic prefix-check rule: signed thinking blocks are bound to the tools array and model that produced them.
-    // Whenever find_tools expands the tools array (or a quick step escalates to the main model), drop earlier signed
-    // thinking blocks from history so we never replay a signature against a changed tools prefix.
-    const advertisedPrefix = `${stepModel}\0${advertised.map(one => one.name).join(",")}`;
-    if (lastAdvertisedPrefix !== null && advertisedPrefix !== lastAdvertisedPrefix) {
-      stripAssistantThinking(history);
+    // Tools available to execute in this step: core tools plus any tools `find_tools` found in earlier steps.
+    // Model and effort (`stepModel`, `replyEffort`) are fixed for the whole reply before step 1.
+    const activeTools = isQuick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
+    // On supported direct Anthropic models, the wire `tools` array stays fixed (every Lead tool declared up front with
+    // `defer_loading` on non-core ones) and newly found tools are offered via `tool_addition` system messages.
+    const wireTools = useDeferredToolAdditions ? allToolsOrdered : activeTools;
+    const coreToolsCount = isQuick ? wireTools.length : wireTools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
+    const advertisedNames = new Set(activeTools.map(one => one.name));
+    // Fallback path (models without `tool_addition` support): `find_tools` expands `tools[]` mid-reply, so drop earlier
+    // signed thinking blocks bound to the old tools prefix. Supported models keep `tools[]` fixed and never strip thinking.
+    if (!useDeferredToolAdditions) {
+      const advertisedPrefix = `${stepModel}\0${wireTools.map(one => one.name).join(",")}`;
+      if (lastAdvertisedPrefix !== null && advertisedPrefix !== lastAdvertisedPrefix) {
+        stripAssistantThinking(history);
+      }
+      lastAdvertisedPrefix = advertisedPrefix;
     }
-    lastAdvertisedPrefix = advertisedPrefix;
-    const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs);
+    const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs, localTimeOf(now, contextData.you.timeZone));
     // Scan decoded text (including multiline DATA fields, attachments, thinking blocks, tool args, and decoded tool
     // results) BEFORE JSON serialization so `\n`/`\t` JSON escapes cannot mask word boundaries in `scanForSecrets`,
     // while keeping signed thinking blocks untouched when clean.
     if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history)) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
-    const request = direct ? composeDirect(input.key as string, advertised, true, stepBudget) : composeSubscription(advertised, coreToolsCount, stepBudget);
+    const request = direct ? composeDirect(input.key as string, wireTools, true, stepBudget) : composeSubscription(wireTools, coreToolsCount, stepBudget);
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
-    const outboundForScan = direct ? composeDirect(input.key as string, advertised, false, stepBudget).body : (request as string);
+    const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, stepBudget).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
     if (scanForSecrets(outboundForScan).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
@@ -730,6 +900,71 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     steps++;
     progress({ kind: "step", turn: turnId, step: steps, ...(nextReason === undefined ? {} : { reason: nextReason }) });
     nextReason = undefined;
+    const stepStartedAt = now;
+    const stepStartWallMs = Date.now();
+    const prefixSha = leadPrefixSha({
+      contract: LEAD_CONTRACT,
+      tools: wireTools,
+      directions: standingDirections,
+      ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : {}),
+    });
+    const queueStepLedger = (answer: LeadProviderAnswer | null): void => {
+      const clockElapsed = now.getTime() - stepStartedAt.getTime();
+      const stepMs = clockElapsed > 0 ? clockElapsed : Math.max(0, Date.now() - stepStartWallMs);
+      const modelName = stepModel === "default" ? (answer?.modelReported ?? stepModel) : stepModel;
+      if (answer === null) {
+        pendingLedger.push({
+          replyId: turnId,
+          step: steps,
+          path: replyPlan.path,
+          provider: config.provider,
+          model: modelName,
+          effort: replyEffort,
+          cacheRead: null,
+          cacheWrite: null,
+          uncachedIn: null,
+          output: null,
+          ttl: null,
+          prefixSha,
+          startedAt: stepStartedAt,
+          ms: stepMs,
+        });
+        return;
+      }
+      const hasAnyUsage = answer.usageReported === false
+        ? false
+        : answer.usageReported === true
+          || direct
+          || answer.cacheReadTokens !== undefined
+          || answer.cacheWriteTokens !== undefined
+          || answer.tokensIn > 0
+          || answer.tokensOut > 0;
+      const cacheRead = hasAnyUsage ? (answer.cacheReadTokens ?? null) : null;
+      const cacheWrite = hasAnyUsage ? (answer.cacheWriteTokens ?? null) : null;
+      const uncachedIn = !hasAnyUsage
+        ? null
+        : answer.uncachedInputTokens !== undefined
+          ? answer.uncachedInputTokens
+          : Math.max(0, answer.tokensIn - (answer.cacheReadTokens ?? 0) - (answer.cacheWriteTokens ?? 0));
+      const output = hasAnyUsage ? answer.tokensOut : null;
+      const ttl: LeadCacheTtl | null = answer.cacheTtl ?? (direct && anthropicCached ? "5m" : null);
+      pendingLedger.push({
+        replyId: turnId,
+        step: steps,
+        path: replyPlan.path,
+        provider: config.provider,
+        model: modelName,
+        effort: replyEffort,
+        cacheRead,
+        cacheWrite,
+        uncachedIn,
+        output,
+        ttl,
+        prefixSha,
+        startedAt: stepStartedAt,
+        ms: stepMs,
+      });
+    };
     const requestBytes = Buffer.byteLength(outbound, "utf8");
     let result: Awaited<ReturnType<typeof performLeadRequest>> | { ok: false; problem: string; quiet?: boolean };
     // The turn owns its deadline (lead-stall, release check 2438): at the deadline the request is aborted, which ends a
@@ -754,9 +989,9 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
           ...(standingDirections === "" ? {} : { standingDirections }),
           dataDocument: document,
           history,
-          tools: advertised,
+          tools: wireTools,
           coreToolsCount,
-          effort: input.effort ?? (quick ? "low" : "medium"),
+          effort: replyEffort ?? "medium",
           stepBudget,
           timeoutMs: remainingMs,
           signal: controller.signal,
@@ -775,6 +1010,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
         const detail: LeadFailureDetail | null = result.problem === "timeout" ? (quiet === true ? "timeout-silent" : quiet === false ? "timeout-output" : null)
           : result.problem === "not-found" ? "not-installed" : result.problem === "malformed-reply" ? null : "sign-in";
         finishStep({ state: "failed", failureReason: result.problem === "timeout" ? "timeout" : result.problem === "malformed-reply" ? "malformed-reply" : "provider-error", settledMicrousd: 0, failureDetail: detail });
+        queueStepLedger(null);
         const message =
           result.problem === "not-found"
             ? LEAD_FAILURE_COPY.notInstalled
@@ -789,17 +1025,21 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       if (result.problem.startsWith("status-")) {
         // The provider ANSWERED with an error: nothing billed for this step.
         finishStep({ state: "failed", failureReason: "provider-error", settledMicrousd: 0, failureDetail: "refused" });
+        queueStepLedger(null);
         return fail("provider-error", LEAD_FAILURE_COPY.refused, false, "refused");
       }
       if (result.problem === "timeout") {
         finishStep({ state: "failed", failureReason: "timeout", settledMicrousd: null, unknownSpend: true });
+        queueStepLedger(null);
         return timedOut(true);
       }
       if (result.problem === "network") {
         finishStep({ state: "failed", failureReason: "provider-error", settledMicrousd: null, unknownSpend: true, failureDetail: "lost" });
+        queueStepLedger(null);
         return fail("provider-error", LEAD_FAILURE_COPY.lostUnknownCost, true, "lost");
       }
       finishStep({ state: "failed", failureReason: "malformed-reply", settledMicrousd: null, unknownSpend: true });
+      queueStepLedger(null);
       return fail("malformed-reply", LEAD_FAILURE_COPY.unreadableUnknownCost, true);
     }
     const answer = result.answer;
@@ -812,6 +1052,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     // malformed reply with unknown cost, never a number to settle by.
     if (direct && answer.tokensIn > requestBytes) {
       finishStep({ state: "failed", failureReason: "malformed-reply", settledMicrousd: null, unknownSpend: true });
+      queueStepLedger(answer);
       return fail("malformed-reply", LEAD_FAILURE_COPY.unreadableUnknownCost, true);
     }
     // The pinned math, or the provider's own reported charge when HIGHER.
@@ -824,6 +1065,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     // or the session's ceiling.
     if (direct && settled + stepSettled > reserved) {
       finishStep({ state: "failed", failureReason: "over-budget", settledMicrousd: null, unknownSpend: true });
+      queueStepLedger(answer);
       return fail("over-reservation", LEAD_FAILURE_COPY.overReserved, true);
     }
     finishStep({ state: "answered", tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, settledMicrousd: stepSettled, replyBytes: Buffer.byteLength(answer.text, "utf8"),
@@ -833,6 +1075,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       billingReported: answer.billingReported ?? null,
       // v158: the tools this step asked for, names only (responsive-chat.md §7.2), so the next latency call is data-driven.
       tools: answer.calls.map(one => one.name) });
+    queueStepLedger(answer);
     tokensIn += answer.tokensIn;
     tokensOut += answer.tokensOut;
     if (answer.cacheReadTokens === undefined) cacheKnown = false; else cacheRead += answer.cacheReadTokens;
@@ -845,13 +1088,19 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     const changed = guard(await revalidated());
     if (changed !== null) return changed;
 
-    // A quick step that asked for more than a read (§8): its calls are discarded unrun, and the configured model takes the
-    // reply over from the same history, for this step and every later one. Steps and the turn's deadline still bind.
-    if (route === "fast" && quickStepEscalates(answer.calls)) {
-      route = "escalated";
-      setLeadTurnRoute(store, turnId, started.generation, route);
-      lastText = "";
-      continue;
+    // A quick step that asked for more than a read: discard its calls unrun and hand off atomically to the main model.
+    // Quick stays `running` until main durably takes over in one SQLite transaction (never "answered" with no answer).
+    if (isQuick && quickStepEscalates(answer.calls)) {
+      return await runLeadTurnOnce(input, {
+        fromTurn: turnId,
+        fromGeneration: started.generation,
+        fromSettledMicrousd: settled,
+        fromReservedMicrousd: reserved,
+        fromTokensIn: tokensIn,
+        fromTokensOut: tokensOut,
+        operatorMessageId: admitted.messageId,
+        startedAtMs: turnStartedAt,
+      });
     }
 
     const assistantEntry = (calls: typeof answer.calls): LeadHistoryMessage => ({
@@ -888,6 +1137,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       if (!isLeadTool(call.name)) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
     }
     history.push(assistantEntry(answer.calls));
+    const foundBeforeStep = useDeferredToolAdditions ? new Set(findTools.found) : null;
     for (const [index, call] of answer.calls.entries()) {
       if (index > 0) {
         const changed = guard(await revalidated());
@@ -991,6 +1241,14 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       }
       history.push({ role: "tool", callId: call.id, name: call.name, result: capped(toolPayload) });
     }
+    if (foundBeforeStep !== null) {
+      const newlyFound = [...findTools.found]
+        .filter(name => !foundBeforeStep.has(name) && deferredToolNames.has(name))
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      if (newlyFound.length > 0) {
+        history.push({ role: "tool_addition", tools: newlyFound });
+      }
+    }
   }
   if (reply === null) {
     stoppedAtCap = true;
@@ -1007,4 +1265,13 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   const finalized = store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: { text: reply, activity } }, now);
   if (!finalized) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
   return { ok: true, turn: turnId, reply, activity, proposals, steps, stoppedAtCap, settledMicrousd: settled };
+  } finally {
+    flushStepLedger();
+  }
+  } catch (error) {
+    if (handoff !== undefined && !handoffCommitted && !handoffSettled) {
+      try { failHandoffQuick("provider-error", LEAD_FAILURE_COPY.refused); } catch { /* leave running for stale-turn sweep */ }
+    }
+    throw error;
+  }
 }

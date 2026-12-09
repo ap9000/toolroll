@@ -40,7 +40,7 @@ import { slimBytes, storageSizes } from "./storage.js";
 import { loopSlicer } from "./loop-yield.js";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
-import { checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
+import { checkoutBusy, checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
 
 export type Runner = (
   file: string,
@@ -970,6 +970,24 @@ export class WorktreePool {
   }
 
   /**
+   * Read-only bounded inspection for budgeted summaries (`toolroll storage`): never waits indefinitely on git-views
+   * locks or subprocesses, and returns `"timed-out"` instead of `"unreadable"` when the deadline or lock budget fires.
+   * Never used for deletion decisions.
+   */
+  async inspectBounded(row: WorktreeRow, bounds: { lockTimeoutMs?: number; deadlineMs?: number }): Promise<"clean" | KeptWhy | "timed-out"> {
+    if (bounds.deadlineMs !== undefined && Date.now() >= bounds.deadlineMs) return "timed-out";
+    let hitBudget = false;
+    const raw = teardownGit(this.runner, { repo: row.repo }, bounds.lockTimeoutMs, "git", bounds.deadlineMs);
+    const git: Git = async (cwd, args) => {
+      const res = await raw(cwd, args);
+      if (checkoutBusy(res) || res.timedOut || (bounds.deadlineMs !== undefined && Date.now() >= bounds.deadlineMs)) hitBudget = true;
+      return res;
+    };
+    const found = await this.inspect(row.path, git);
+    return found === "unreadable" && hitBudget ? "timed-out" : found;
+  }
+
+  /**
    * Whether a checkout a task may still come back to can go, beyond `inspect`: a later lease of its branch must make the
    * same checkout, and every commit its task recorded must outlive it (git's garbage collection counts a worktree's HEAD
    * and reflog; once they go only a branch holds a commit). So: the folder is the pool's own, the checkout belongs to its
@@ -977,9 +995,26 @@ export class WorktreePool {
    * `heads` commit is on a branch, and no ref lives only in this worktree. Reads only; anything unreadable keeps it.
    */
   async proveRecreatable(row: WorktreeRow, heads: readonly string[]): Promise<"clean" | KeptWhy> {
+    return this.proveRecreatableWith(row, heads, teardownGit(this.runner, { repo: row.repo }));
+  }
+
+  /** Bounded variant of `proveRecreatable` for budgeted summaries (`toolroll storage`); never used for deletion. */
+  async proveRecreatableBounded(row: WorktreeRow, heads: readonly string[], bounds: { lockTimeoutMs?: number; deadlineMs?: number }): Promise<"clean" | KeptWhy | "timed-out"> {
+    if (bounds.deadlineMs !== undefined && Date.now() >= bounds.deadlineMs) return "timed-out";
+    let hitBudget = false;
+    const raw = teardownGit(this.runner, { repo: row.repo }, bounds.lockTimeoutMs, "git", bounds.deadlineMs);
+    const git: Git = async (cwd, args) => {
+      const res = await raw(cwd, args);
+      if (checkoutBusy(res) || res.timedOut || (bounds.deadlineMs !== undefined && Date.now() >= bounds.deadlineMs)) hitBudget = true;
+      return res;
+    };
+    const found = await this.proveRecreatableWith(row, heads, git);
+    return found === "unreadable" && hitBudget ? "timed-out" : found;
+  }
+
+  private async proveRecreatableWith(row: WorktreeRow, heads: readonly string[], git: Git): Promise<"clean" | KeptWhy> {
     if (quietAfterIncident(row.path)) return "unreadable";
     if (row.branch === "unknown" || !insidePool(this.options.root, row.path) || heads.some(one => !/^[0-9a-f]{40,64}$/.test(one))) return "unreadable";
-    const git = teardownGit(this.runner, { repo: row.repo });
     const head = await git(row.path, [...READ_ONLY, "symbolic-ref", "-q", "HEAD"]);
     if (head.code === 1) return "not on its branch";
     if (head.code !== 0) return "unreadable";
@@ -1003,9 +1038,11 @@ export class WorktreePool {
    * made after that). Only the working copy goes: its branch, and so every commit,
    * stays, and a later lease of the same branch makes a new one. At most `max` go per pass. Every git command goes
    * through `git` when given: landed cleanup passes its hardened teardown git (teardown-git.ts). `proof` is asked last,
-   * inside the reservation, for what `inspect` doesn't cover (idle cleanup: `proveRecreatable`).
+   * inside the reservation, for what `inspect` doesn't cover (idle cleanup: `proveRecreatable`). `finalCheck`, when
+   * provided, runs synchronously AFTER all awaited proofs and Git inspections, immediately before protocol-file cleanup
+   * and `git worktree remove`, under the SAME reservation; returning `false` aborts removal cleanly.
    */
-  async prune(rows: readonly WorktreeRow[], wanted: (row: WorktreeRow, fresh: boolean) => boolean | Promise<boolean>, max = Infinity, git: Git = this.teardown, proof?: (row: WorktreeRow) => Promise<"clean" | KeptWhy>): Promise<{ removed: WorktreeRow[]; kept: { path: string; why: KeptWhy }[] }> {
+  async prune(rows: readonly WorktreeRow[], wanted: (row: WorktreeRow, fresh: boolean) => boolean | Promise<boolean>, max = Infinity, git: Git = this.teardown, proof?: (row: WorktreeRow) => Promise<"clean" | KeptWhy>, finalCheck?: (row: WorktreeRow) => boolean): Promise<{ removed: WorktreeRow[]; kept: { path: string; why: KeptWhy }[] }> {
     const removed: WorktreeRow[] = [];
     const kept: { path: string; why: KeptWhy }[] = [];
     const idle = (row: WorktreeRow | null, releasedAt: string) =>
@@ -1034,7 +1071,15 @@ export class WorktreePool {
         if (!(typeof allowed === "boolean" ? allowed : await allowed)) continue;
         const proven = proof === undefined ? "clean" : await proof(now as WorktreeRow);
         if (proven !== "clean") { kept.push({ path: row.path, why: proven }); continue; }
-        const gone = await this.removeCleanCopy(row, git);
+        const releasedAt = row.releasedAt;
+        const stillAllowed = (): boolean => {
+          const latest = this.store.getWorktree(row.path);
+          if (!idle(latest, releasedAt)) return false;
+          return finalCheck === undefined ? true : finalCheck(latest as WorktreeRow);
+        };
+        if (!stillAllowed()) continue;
+        const gone = await this.removeCleanCopy(row, git, stillAllowed);
+        if (gone === "aborted") continue;
         if (gone !== "removed") { kept.push({ path: row.path, why: gone }); continue; }
         removed.push(row);
       } finally { await release(); busy.delete(row.path); }
@@ -1123,16 +1168,23 @@ export class WorktreePool {
    * removed without --force, so git itself refuses an edit made since. Only Toolroll's own files go first, because
    * git's check would count them.
    */
-  private async removeCleanCopy(row: WorktreeRow, git: Git): Promise<"removed" | KeptWhy> {
+  private async removeCleanCopy(row: WorktreeRow, git: Git, beforeRemove?: () => boolean): Promise<"removed" | "aborted" | KeptWhy> {
     const found = await this.inspect(row.path, git);
     if (found !== "clean") return found;
     const status = await git(row.path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
     if (status.code !== 0) return "unreadable";
-    for (const line of status.stdout.split("\n")) {
-      const name = line.startsWith("?? ") ? line.slice(3).trim() : "";
-      if (name === MARKER || (name !== "" && looksLikeProtocolFile(name))) rmSync(join(row.path, name), { recursive: true, force: true });
-    }
-    const gone = await git(row.repo, ["worktree", "remove", row.path]);
+    // Check now, then again inside teardownGit after its awaited preflight, before touching any files.
+    if (beforeRemove !== undefined && !beforeRemove()) return "aborted";
+    let aborted = false;
+    const gone = await git(row.repo, ["worktree", "remove", row.path], () => {
+      if (beforeRemove !== undefined && !beforeRemove()) { aborted = true; return false; }
+      for (const line of status.stdout.split("\n")) {
+        const name = line.startsWith("?? ") ? line.slice(3).trim() : "";
+        if (name === MARKER || (name !== "" && looksLikeProtocolFile(name))) rmSync(join(row.path, name), { recursive: true, force: true });
+      }
+      return true;
+    });
+    if (aborted) return "aborted";
     if (gone.code !== 0) return (await this.isDirty(row.path, false, git)) === false ? "git refused" : "has changes";
     this.forgetRemoved(row);
     return "removed";
@@ -1177,7 +1229,7 @@ export class WorktreePool {
   }
 
   /** All disposal and inspection paths share the hardened teardown boundary. */
-  private readonly teardown: Git = (cwd, args) => teardownGit(this.runner)(cwd, args);
+  private readonly teardown: Git = (cwd, args, beforeRemove) => teardownGit(this.runner)(cwd, args, beforeRemove);
 
   private git(
     cwd: string,
