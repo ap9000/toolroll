@@ -595,7 +595,7 @@ test("HO1: handing off a running task stops it, starts again on the new builder,
   expect(JSON.parse(scope.approvedRouteJson!).legs.find((one: { phase: string }) => one.phase === "build")).toMatchObject({ provider: "claude", model: "claude-opus-5-5" });
   const notes = world.store.listSteerNotes(ref);
   expect(notes).toHaveLength(1);
-  expect(notes[0]!.note).toContain("[Agent Handoff Packet v1]");
+  expect(notes[0]!.note).toContain("[Handoff Brief v2");
   expect(notes[0]!.note).toContain("Pick up the failing date test.");
   expect(world.store.stopOf(build.run)?.resumedAt).not.toBeNull();
 });

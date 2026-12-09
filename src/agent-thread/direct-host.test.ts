@@ -114,7 +114,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(host.getThread("alex", s.thread.id)?.thread.provider).toBe("codex");
       const f = await host.sendMessage({ owner: "alex", threadId: s.thread.id, requestId: "4".repeat(32), prompt: "Continue with Codex" });
       expect(f.ok).toBe(true); if (f.ok) expect(f.turn.switchedFromProvider).toBe("claude");
-      expect(prompts[1]).toContain("[Agent Handoff Packet v1]"); expect(prompts[1]).toContain("First question"); expect(prompts[1]).toContain("Continue with Codex");
+      expect(prompts[1]).toContain("[Handoff Brief v2"); expect(prompts[1]).toContain("First question"); expect(prompts[1]).toContain("Continue with Codex");
       host.stopThread("alex", s.thread.id); writeFileSync(join(s.thread.clonePath, "new-feature.ts"), "export const x = 1;\n");
       const delBlocked = host.deleteThread({ owner: "alex", threadId: s.thread.id });
       expect(delBlocked.ok).toBe(false); if (!delBlocked.ok) expect(delBlocked).toMatchObject({ status: 409, code: "unmerged_changes" });
