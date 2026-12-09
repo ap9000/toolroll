@@ -170,6 +170,9 @@ export function requestDeferredProjectRetry(store: Store, path: string, now: Dat
 /** Called by the worker: returns true once when a person asked to re-check `path` right now. */
 export function consumeDeferredProjectRetry(store: Store, path: string): boolean {
   const key = factKey(path);
+  const pre = store.installationFact(key);
+  const preBlock = pre === null ? null : parseBlock(key, pre);
+  if (preBlock === null || !isDeferredRetryPending(preBlock)) return false;
   return store.transact(() => {
     const raw = store.installationFact(key);
     const block = raw === null ? null : parseBlock(key, raw);

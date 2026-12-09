@@ -415,6 +415,7 @@ export function applyTidy(store: Store, now: Date, input: { by: string; days: nu
 /** Tidy on its own (the worker's reconcile pass): its automatic rules only, at most `limit` tasks, in one write
  * transaction. Idempotent: what is put away is skipped next time, and a restored task is never put away again. */
 export function runTidy(store: Store, now: Date, releases: ReleaseFacts, limit = TIDY_PASS_LIMIT, access?: WorkSummaryAccess): TidyItem[] {
+  if (tidyPreview(store, now, { releases, days: null, ...(access === undefined ? {} : { access }) }).length === 0) return [];
   return store.transact(() => {
     const archived: TidyItem[] = [];
     for (const item of tidyPreview(store, now, { releases, days: null, ...(access === undefined ? {} : { access }) }).slice(0, limit)) {

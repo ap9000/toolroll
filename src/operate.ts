@@ -2806,7 +2806,9 @@ async function tickCommand(
   // what acts on them. Single-task engine dispatches skip repo-wide housekeeping
   // scans (housekeeping ticks own them).
   if (targetTaskRef === null) {
+    if (context.offLoop !== true && watchOwner !== undefined && writerRecentlyBusy(store)) throw new WriterBusy();
     await probeRepo(store, repo, runner, clock());
+    if (context.offLoop !== true && watchOwner !== undefined && writerRecentlyBusy(store)) throw new WriterBusy();
     // A model pick kept for when its run ended applies before the ready set is read, so the next run is the one it named.
     applyPendingAgentChanges(store, clock());
   }
@@ -7349,9 +7351,9 @@ async function runWatchLoop(args: {
           if (busyBeats > 0) progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
           wakes.poke();
         }
-        if (pendingAdoptionMarker !== null && !heartbeatStopped && !leaseLost && !stopping()) {
+        if (pendingAdoptionMarker !== null && !heartbeatStopped && !leaseLost && !stopping() && !writerRecentlyBusy(store)) {
           try {
-            const runnerBeat = briefly(store, () => heartbeatRunner(store, runner, token, context.clock()), 50);
+            const runnerBeat = briefly(store, () => heartbeatRunner(store, runner, token, context.clock()), 25);
             if (runnerBeat.ok) {
               if (!stopping()) recordWorkerAdoptionDone(stateDir, pendingAdoptionMarker, context.clock());
               pendingAdoptionMarker = null;
@@ -7364,7 +7366,10 @@ async function runWatchLoop(args: {
               progress(`watch: ${runner} on ${repo}: ${renewalRefusedWords(runnerBeat.reason)} — stopping without admitting more work`);
               return;
             }
-          } catch { /* retry on next beat */ }
+          } catch (error) {
+            if (isDatabaseBusy(error)) markWriterBusy(store);
+            /* retry on next beat */
+          }
         }
         busyBeats = 0;
         scheduleBeat(nextBeatMs);
@@ -7443,10 +7448,12 @@ async function runWatchLoop(args: {
     if (!staleStatusesRepaired) {
       staleStatusesRepaired = true;
       try {
-        const repaired = briefly(store, () => repairStaleStatuses(store, new Date(), { countReady: false }));
+        if (writerRecentlyBusy(store)) throw new WriterBusy();
+        const repaired = briefly(store, () => repairStaleStatuses(store, new Date(), { countReady: false }), 25);
         if (repaired.exitsRecorded > 0) progress(`watch: recorded ${repaired.exitsRecorded} finished process exit(s) left open by an earlier version`);
       } catch (error) {
         if (!isDatabaseBusy(error)) throw error;
+        markWriterBusy(store);
         // Busy at startup: reconcileGatePart records finished exits on its first pass too.
         staleStatusesRepaired = false;
       }
@@ -7634,7 +7641,14 @@ async function runWatchLoop(args: {
       // Their writes are synchronous: begun once no other process holds the write lock, or this round is let go as busy
       // (retried in seconds) instead of waiting it out with the whole worker stopped (loop-yield.ts).
       await awaitWriter(store);
-      const gated = await loopLag.during("reconcile:gate", () => reconcileGatePart(passFlags(), maintenanceContext, awaitWriter));
+      if (writerRecentlyBusy(store)) throw new WriterBusy();
+      let gated: Awaited<ReturnType<typeof reconcileGatePart>>;
+      try {
+        gated = await loopLag.during("reconcile:gate", () => reconcileGatePart(passFlags(), maintenanceContext, awaitWriter));
+      } catch (error) {
+        if (isDatabaseBusy(error)) markWriterBusy(store);
+        throw error;
+      }
       if (!gated.ok) throw new Error(maintenanceLines.join(" "));
       if (reconciliationFailure !== null) progress("watch: reconciliation recovered — new work may resume");
       const recovered = !reconciliationReady;
@@ -7649,6 +7663,7 @@ async function runWatchLoop(args: {
         if (afterFailure !== null) progress("watch: reconciliation cleanup recovered");
         afterFailure = null;
       } catch (error) {
+        if (isDatabaseBusy(error)) markWriterBusy(store);
         // The watch is letting go: the rest of this pass belongs to whichever watch holds the project next.
         if (error instanceof AfterPartStopped) return;
         const detail = describe(error);
@@ -7708,7 +7723,7 @@ async function runWatchLoop(args: {
       // Each step gives the worker's one loop a turn once a slice of synchronous work has gone by (loop-yield.ts), and
       // the writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait.
       const turn = loopSlicer();
-      await writerFree(store, WRITER_WAIT_MS);
+      if (!(await writerFree(store, WRITER_WAIT_MS)) || writerRecentlyBusy(store)) return;
       await loopLag.during("followUps", () => projectChecks(localFollowUps.mine, turn));
       await turn();
       await followUpPart("orphans", FOLLOW_UP_EVERY_MS, () => projectChecks(localFollowUps.orphan, turn));
@@ -7825,26 +7840,32 @@ async function runWatchLoop(args: {
     run: async () => {
       if (paused()) return;
       await awaitWriter(store);
-      await loopLag.during("publish", async () => {
-        // Built work goes out in the same window it was built: the pass is one
-        // SELECT when nothing is owed, and each phase is durable if we crash.
-        // Except under a stop (audit IV-1): once the signal lands, nothing
-        // more is published this incarnation — the durable intent keeps the
-        // work safe for the successor.
-        if (!admissionStopped() && store.pendingPublications().length > 0) {
-          const published = await publishPass(store, {
-            repo,
-            evidenceRoot: context.evidenceRoot,
-            ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
-          });
-          if (published.pushed + published.opened + published.adopted + published.failed > 0) {
-            progress(
-              `watch: published — pushed ${published.pushed}, opened ${published.opened}, adopted ${published.adopted}` +
-                (published.failed > 0 ? `, gave up on ${published.failed}` : ""),
-            );
+      if (writerRecentlyBusy(store)) throw new WriterBusy();
+      try {
+        await loopLag.during("publish", async () => {
+          // Built work goes out in the same window it was built: the pass is one
+          // SELECT when nothing is owed, and each phase is durable if we crash.
+          // Except under a stop (audit IV-1): once the signal lands, nothing
+          // more is published this incarnation — the durable intent keeps the
+          // work safe for the successor.
+          if (!admissionStopped() && store.pendingPublications().length > 0) {
+            const published = await publishPass(store, {
+              repo,
+              evidenceRoot: context.evidenceRoot,
+              ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
+            });
+            if (published.pushed + published.opened + published.adopted + published.failed > 0) {
+              progress(
+                `watch: published — pushed ${published.pushed}, opened ${published.opened}, adopted ${published.adopted}` +
+                  (published.failed > 0 ? `, gave up on ${published.failed}` : ""),
+              );
+            }
           }
-        }
-      });
+        });
+      } catch (error) {
+        if (isDatabaseBusy(error)) markWriterBusy(store);
+        throw error;
+      }
     },
   });
   publishBeat = localPublishBeat;
@@ -7859,7 +7880,7 @@ async function runWatchLoop(args: {
       if (store.isDemo() || context.agentRunner !== undefined) return;
       await storePart("codeMap", 60_000, "codeMap", async () => {
         await refreshCodeMaps(store, { scratch: join(context.evidenceRoot, ".code-map"), clock: context.clock });
-        await writerFree(store, WRITER_WAIT_MS);
+        if (!(await writerFree(store, WRITER_WAIT_MS)) || writerRecentlyBusy(store)) return;
         sweepDeliveries(store);
       });
     },
@@ -7883,7 +7904,7 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: flow cards couldn't move — ${describe(error)}; they try again shortly`),
     run: async () => {
       if (paused()) return;
-      await writerFree(store, WRITER_WAIT_MS);
+      if (!(await writerFree(store, WRITER_WAIT_MS)) || writerRecentlyBusy(store)) return;
       await loopLag.during("flowMoves", async () => {
         const moved = moveCards(store, repo, context.clock(), context.evidenceRoot);
         flowsDid(moved.moved, moved.filed.length, `moved ${moved.moved} flow card(s), filed ${moved.filed.length} task(s)`);
@@ -8013,6 +8034,7 @@ async function runWatchLoop(args: {
             })();
         } catch (error) {
           if (!isDatabaseBusy(error)) throw error;
+          markWriterBusy(store);
           busy = true;
           brokeCount++;
           tickBroke = true;
@@ -8079,7 +8101,13 @@ async function runWatchLoop(args: {
 
       // v103: seal whatever the ledger gained since the last pass into its chain (when housekeeper runs ticks, it seals
       // off-loop on the housekeeping thread so the worker control loop avoids sync ledger writes).
-      if (!busy && housekeeper === null) try { briefly(store, () => store.sealLedger()); } catch (error) { if (!isDatabaseBusy(error)) progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
+      if (!busy && housekeeper === null && !writerRecentlyBusy(store)) {
+        try { briefly(store, () => store.sealLedger(), 25); }
+        catch (error) {
+          if (isDatabaseBusy(error)) markWriterBusy(store);
+          else progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`);
+        }
+      }
 
       // Web push and outgoing webhooks ride the service's own delivery beat (joinServiceBeats, live-wakeups.md):
       // every 5 s, and at once when the wake moves with new rows, never behind a build on this path.
@@ -9290,14 +9318,15 @@ async function upCommand(
     // A runner with no projects still stays visibly alive while the UI waits for the first addition; the worker's
     // loops also renew it with their leases. Across a worker restart this keeps the name held.
     runnerHeartbeat = setInterval(() => {
-      if (stopping) return;
+      if (stopping || writerRecentlyBusy(store)) return;
       let beat: ReturnType<typeof heartbeatRunner>;
       try {
         // A short wait at the lock (Store.briefly), and a busy database skips this beat (self-healing, item 4): a throw
         // here, from a timer, used to end the whole controller.
-        beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()));
+        beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()), 25);
       } catch (error) {
-        if (isDatabaseBusy(error) || stopping) return;
+        if (isDatabaseBusy(error)) { markWriterBusy(store); return; }
+        if (stopping) return;
         fatal = `the builder's heartbeat could not be recorded (${describe(error)})`;
         stop();
         return;
@@ -14441,7 +14470,11 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
   try {
     if (!stopEarly) {
       try { reportLifecycle(store, lifecycleComponent, "started", lifecycleHolder, clock(), { pid: process.pid }); lifecycleStarted = true; } catch { /* reporting never stops the console */ }
-      lifecycleBeat = setInterval(() => { if (draining) return; try { beatLifecycle(store, lifecycleComponent, lifecycleHolder, clock()); } catch { /* the next beat tries again */ } }, RUNNER_HEARTBEAT_MS);
+      lifecycleBeat = setInterval(() => {
+        if (draining || writerRecentlyBusy(store)) return;
+        try { briefly(store, () => beatLifecycle(store, lifecycleComponent, lifecycleHolder, clock()), 25); }
+        catch (error) { if (isDatabaseBusy(error)) markWriterBusy(store); /* the next beat tries again */ }
+      }, RUNNER_HEARTBEAT_MS);
       lifecycleBeat.unref?.();
       port.onMessage(message => {
         if (message.type === "repos") {
@@ -15185,13 +15218,14 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       } else if (!stopping) {
         let retryingBeat = false;
         zeroLoopMarkerTimer = setInterval(() => {
-          if (retryingBeat || stopping || fatal !== null) {
+          if (stopping || fatal !== null) {
             if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
             return;
           }
+          if (retryingBeat || writerRecentlyBusy(store)) return;
           retryingBeat = true;
           try {
-            const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()), 50);
+            const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()), 25);
             if (beat.ok) {
               if (!stopping && fatal === null) recordWorkerAdoptionDone(stateDir, marker, clock());
               if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
@@ -15200,7 +15234,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
               stop();
             }
           } catch (error) {
-            if (!isDatabaseBusy(error) && !stopping) {
+            if (isDatabaseBusy(error)) markWriterBusy(store);
+            else if (!stopping) {
               fatal = `the builder heartbeat failed during startup (${describe(error)})`;
               stop();
             }
@@ -18587,6 +18622,7 @@ async function reconcileGatePart(
   // (SIGTERM, then SIGKILL after 10 s) and the ledger names it. Never the live service.
   const closedRuns = await closeOutRuns(store, clock, { repo });
   await writable(store);
+  if (context.offLoop !== true && writerRecentlyBusy(store)) throw new WriterBusy();
   // A finished run's processes that have since gone get their exits recorded,
   // so its task stops waiting on a person by itself.
   store.recordFinishedRunExits(clock());
@@ -18600,6 +18636,7 @@ async function reconcileGatePart(
   // asked to confirm a build stopped, so a release waiting on its check moves on by itself.
   await proveFinishedRunsStopped(store, clock);
   await writable(store);
+  if (context.offLoop !== true && writerRecentlyBusy(store)) throw new WriterBusy();
   store.settleQuiescentStops(clock());
   // A model pick kept for when its run ended (or stopped) applies now, as the person who picked it (local-owner-acts.ts).
   applyPendingAgentChanges(store, clock());
@@ -18930,6 +18967,7 @@ export function hostHousekeeping(port: import("node:worker_threads").MessagePort
  */
 async function reviewBeatPass(store: Store, args: { runner: string; token: string; repos: readonly string[]; clock: () => Date; evidenceRoot: string }, startReviews: (repos: string[]) => void): Promise<string[]> {
   await awaitWriter(store);
+  if (writerRecentlyBusy(store)) throw new WriterBusy();
   try {
     store.expireOverdueDecisions(args.clock());
     const auth = authenticate(store, args.runner, args.token);

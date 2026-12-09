@@ -29,7 +29,7 @@ import { resetFlexibleSignInsForRestore } from "./agent-thread/sign-in.js";
 import { retireRestoredAuthority, type RestoreRetirementSummary } from "./restore-retirement.js";
 import { hostedRelayRoomOf } from "./companion/access.js";
 import { forgetMachineOnRelay } from "./companion/service.js";
-import { writerFree } from "./loop-yield.js";
+import { markWriterBusy, writerFree } from "./loop-yield.js";
 import { updateActivationGated } from "./update-primitives.js";
 
 /** A scheduled backup's name: the database it came from (see `databaseTag`), then when it was made. Backups made
@@ -231,7 +231,7 @@ export function startBackups(store: Store, databaseFile: string, everyMs = 60_00
         await backupPass(store, databaseFile, holder, () => new Date(), { allowCopy });
       }
     } catch (error) {
-      if (isDatabaseBusy(error)) nextMs = 250;
+      if (isDatabaseBusy(error)) { markWriterBusy(store); nextMs = 250; }
     }
     if (!stopped) { timer = setTimeout(() => void pass(), nextMs); timer.unref?.(); }
   };
@@ -242,7 +242,7 @@ export function startBackups(store: Store, databaseFile: string, everyMs = 60_00
     if (timer !== null) clearTimeout(timer);
     timer = null;
     if ((store.raw() as { isOpen?: boolean }).isOpen === false) return;
-    try { store.releaseBackupLease(holder); } catch { /* the lease runs out on its own */ }
+    try { briefly(store, () => store.releaseBackupLease(holder), 25); } catch { /* the lease runs out on its own */ }
   };
 }
 

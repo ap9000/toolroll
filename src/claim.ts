@@ -2088,6 +2088,7 @@ export function currentClaim(store: Store, taskRef: number, now: Date): Claim | 
 export function reap(store: Store, now: Date): Claim[] {
   const stamp = now.toISOString();
   const db = store.handle;
+  if (db.prepare("SELECT 1 FROM claim WHERE released_at IS NULL AND expires_at <= ? LIMIT 1").get(stamp) === undefined) return [];
 
   // One transaction, so the list returned is exactly the list released — a
   // lease expiring between the read and the write belongs to the next reap.

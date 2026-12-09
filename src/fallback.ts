@@ -268,6 +268,7 @@ function settleWalk(store: Store, walk: WalkRow, now: Date): void {
 /** Each tick, before any dispatch: settle every open walk. */
 export function reconcileWalks(store: Store, now: Date): void {
   if (!hasTables(store)) return;
+  if (store.handle.prepare("SELECT 1 FROM fallback_walk WHERE state = 'open' LIMIT 1").get() === undefined) return;
   store.transact(() => {
     for (const row of store.handle.prepare("SELECT * FROM fallback_walk WHERE state = 'open' ORDER BY id").all()) settleWalk(store, walkOf(row)!, now);
   });
