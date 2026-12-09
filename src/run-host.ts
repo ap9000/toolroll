@@ -924,6 +924,7 @@ function dispatchHostEvent(ev: RunHostEvent, callbacks: SuperviseRunHostCallback
   const positivePid = (v: number) => Number.isSafeInteger(v) && v > 1;
   if (typeof ev.at !== "string" || !Number.isFinite(Date.parse(ev.at))) throw Error("Invalid host event time");
   switch (ev.kind) {
+    case "unknown-process": break;
     case "agent-spawned": case "descendant": case "descendant-exit":
       if (!positivePid(ev.pid) || typeof ev.group !== "boolean") throw Error("Invalid process witness");
       break;
@@ -1164,6 +1165,7 @@ export async function superviseRunHost(
           if (stopReason !== null) {
             stopInFlight = true;
             void engine.request("POST", `/v1/supervise/runs/${runId}/stop`, {
+              launchKey: `run_host_cursor:${runId}:${hostIdentityKey(record)}`,
               reason: stopReason,
               mode: "safe-point",
             }, 5_000).then(res => {

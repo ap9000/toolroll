@@ -1128,17 +1128,37 @@ impl SupervisionHandle {
         reason: impl Into<String>,
         mode: StopMode,
     ) -> Result<(), String> {
-        let reason = reason.into();
-        let binding = self.ctx.load_launch_binding(run_id).await?;
-        let record = write_run_host_stop_verified(
-            &self.ctx.config.state_dir,
-            run_id,
-            &binding,
-            &reason,
-            mode,
-            self.ctx.probe.as_ref(),
-        )
-        .map_err(|e| e.to_string())?;
+        self.request_bound_stop(run_id, reason.into(), mode, None)
+            .await
+    }
+
+    async fn request_bound_stop(
+        &self,
+        run_id: i64,
+        reason: String,
+        mode: StopMode,
+        expected: Option<String>,
+    ) -> Result<(), String> {
+        let ctx = self.ctx.clone();
+        let delivered = self.ctx.db.write_immediate(WritePriority::P0, move |txn| {
+            let binding = read_cursor_json::<DurableLaunchRecord>(txn, &format!("run_launch:{run_id}"))?
+                .ok_or("missing stop target")?.require_binding()?;
+            let launch = launch_cursor_key_from_binding(run_id, &binding);
+            if expected.as_ref().is_some_and(|key| key != &launch) { return Err("stop target changed".into()); }
+            let id = sha256_hex(serde_json::to_string(&(&reason,mode)).map_err(|e|e.to_string())?.as_bytes());
+            let receipt = format!("{launch}:stop:{id}");
+            if read_cursor_json::<i64>(txn,&receipt)?.is_some() { return Ok(None); }
+            let record = write_run_host_stop_verified(&ctx.config.state_dir,run_id,&binding,&reason,mode,ctx.probe.as_ref())
+                .map_err(|e|e.to_string())?;
+            let payload = json!({"runId":run_id,"taskRef":record.task_ref,"taskId":record.task_id,"reason":reason,"mode":mode});
+            let at = now_iso_utc();
+            let seq = insert_engine_event_tx(txn, "run_host.stop_requested",Some(record.task_ref),Some(run_id),&payload,&at)?;
+            upsert_cursor_json(txn,&receipt,&seq,&at)?;
+            Ok(Some(SupervisionEvent {seq,kind:"run_host.stop_requested".into(),run_id:Some(run_id),payload}))
+        }).await?;
+        if let Some(event) = delivered {
+            let _ = self.ctx.event_tx.send(event);
+        }
         if let Ok(mut set) = self.ctx.stop_requested.lock() {
             set.insert(run_id);
         }
@@ -1147,17 +1167,6 @@ impl SupervisionHandle {
                 s.stop_requested = true;
             }
         }
-        self.ctx
-            .emit_event(
-                "run_host.stop_requested",
-                Some(record.task_ref),
-                Some(run_id),
-                json!({
-                    "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id,
-                    "reason": reason, "mode": mode,
-                }),
-            )
-            .await?;
         Ok(())
     }
 
@@ -2547,6 +2556,8 @@ struct ProveHolderGoneReq {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StopRunReq {
     #[serde(default)]
+    launch_key: Option<String>,
+    #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
     mode: Option<StopMode>,
@@ -2756,10 +2767,11 @@ pub async fn handle_supervision_route(
                     }
                 };
                 let res = handle
-                    .request_stop(
+                    .request_bound_stop(
                         run_id,
                         req.reason.unwrap_or_else(|| "operator stop".to_string()),
                         req.mode.unwrap_or(StopMode::SafePoint),
+                        req.launch_key,
                     )
                     .await;
                 return Some(match res {
@@ -3869,6 +3881,23 @@ mod tests {
             .await
             .expect("stop succeeds");
         assert!(host_dir.join("stop.json").exists());
+        handle
+            .request_stop(501, "stop", StopMode::SafePoint)
+            .await
+            .expect("lost reply can retry");
+        let stops: i64 = db.read(Duration::from_secs(2), false, |c| c.query_row(
+            "SELECT COUNT(*) FROM engine_event WHERE kind='run_host.stop_requested' AND run_id=501", [], |row|row.get(0)
+        ).map_err(|e|e.to_string())).await.unwrap();
+        assert_eq!(stops, 1);
+        assert!(handle
+            .request_bound_stop(
+                501,
+                "other".into(),
+                StopMode::Hard,
+                Some("different-launch".into())
+            )
+            .await
+            .is_err());
 
         let mut f = std::fs::OpenOptions::new()
             .create(true)
@@ -3923,6 +3952,59 @@ mod tests {
         let _ = task.await;
         db.shutdown();
         let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn console_summary_omits_private_fields_and_rejects_nested_scalars() {
+        let private = "/private/custody-sentinel";
+        let summary = TrackedRunSummary {
+            run_id: 5,
+            task_ref: 3,
+            task_id: "build".into(),
+            role: "builder".into(),
+            provider: "codex".into(),
+            pid: 123,
+            started: private.into(),
+            spec_digest: private.into(),
+            last_seq: 4,
+            applied_seq: 2,
+            status: SupervisedStatus::StorageError,
+            stop_requested: false,
+            exit: None,
+            event_gap: Some(EventGap {
+                committed_seq: 2,
+                exit_last_seq: 4,
+                reason: Some(private.into()),
+            }),
+            host_gone: None,
+            detail: Some(private.into()),
+        };
+        assert_eq!(
+            summary_for_role(Role::Console, &summary),
+            json!({
+                "runId":5,"taskRef":3,"taskId":"build","role":"builder","provider":"codex","lastSeq":4,
+                "status":"storage-error","stopRequested":false,"eventGap":{"committedSeq":2,"exitLastSeq":4}
+            })
+        );
+        assert_eq!(
+            summary_for_role(Role::Executor, &summary)["detail"],
+            private
+        );
+        let malformed = json!({"runId":{"path":private},"taskId":[private],"detail":private});
+        for kind in CONSOLE_SUMMARY_KINDS {
+            assert_eq!(
+                filter_role_event(Role::Console, 11, kind, &malformed)
+                    .unwrap()
+                    .payload,
+                json!({"engineEventSeq":11})
+            );
+            assert_eq!(
+                filter_role_event(Role::Executor, 11, kind, &malformed)
+                    .unwrap()
+                    .payload["detail"],
+                private
+            );
+        }
     }
 
     #[tokio::test]

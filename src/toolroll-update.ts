@@ -1886,7 +1886,8 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
 /** Verify the new worker wrote a recent heartbeat and completed startup adoption (when the target supports adoption and
  * a worker runner is registered). Console-only installs with no runner return true immediately. */
 export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
-  if (!distSupportsAdopt(j.to.dist)) return true;
+  const adopts = distSupportsAdopt(j.to.dist);
+  if (!adopts && !j.custody?.length) return true;
   // Counted only after stopServices returned: the old worker's last heartbeat (or adoption record) never passes.
   const since = j.timing?.stoppedAt ?? j.timing?.stopStartedAt ?? j.startedAt;
   const sinceMs = Date.parse(since);
@@ -1897,16 +1898,20 @@ export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
     const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
     try {
       const rows = db.prepare("SELECT name, heartbeat_at, repos FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string; repos: string }[];
+      if (j.custody?.length) verifyCustodyDatabase(j, j.databaseFile);
       for (const o of j.custody ?? []) {
         const run = db.prepare("SELECT outcome FROM run WHERE id=? AND lease_id=?").get(o.runId,o.lease);
         const sealed = db.prepare("SELECT value FROM service_cursor WHERE key=?").get(`host-sealed:${o.runId}:${o.launch}`);
-        if (run && run.outcome !== null && Number(sealed?.value) > 0) continue;
+        const released = db.prepare("SELECT value FROM service_cursor WHERE key=?").get(`host-quiescent:${o.runId}`);
+        if (run && run.outcome !== null && Number(sealed?.value) > 0 && released?.value === 1) continue;
+        if (!adopts) return false;
         const receipt = db.prepare("SELECT value,updated_at FROM housekeeping_cursor WHERE key=?").get(`host-accepted:${j.id}:${o.launch}`);
         if (!marker || !receipt || !(Date.parse(String(receipt.updated_at)) > sinceMs)) return false;
         const accepted = JSON.parse(String(receipt.value));
         if (!run || accepted.version !== j.to.version || accepted.lease !== o.lease || accepted.boot !== marker.boot
             || accepted.runner !== marker.runner) return false;
       }
+      if (!adopts) return true;
       hasRunner = rows.length > 0;
       if (hasRunner && Number.isFinite(sinceMs)) {
         const recent = rows.some(r => r.name === marker?.runner && Date.parse(String(r.heartbeat_at)) > sinceMs);
@@ -2114,7 +2119,7 @@ async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSys
     ...j.switched ? { switched: { ...j.switched, links: j.switched.links.filter(link => realOr(resolve(dirname(link.path), link.previous)) === backTo) } } : {},
     timing: { ...j.timing, stoppedAt: j.timing?.restoreStoppedAt ?? j.timing?.stoppedAt ?? null },
   };
-  if (!restarted) return true;
+  if (!restarted) return !j.custody?.length || workerAdoptedIfApplicable(view);
   const deadline = system.now().getTime() + (system.healthTimeoutMs ?? 90_000);
   for (;;) {
     if (await system.healthy(view)) return true;
