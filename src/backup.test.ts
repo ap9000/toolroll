@@ -494,3 +494,11 @@ test("restore rotates recovery_generation while preserving workspace_id, and ret
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+test("backupPass with allowCopy=false claims the backup lease without running a scheduled copy", async () => {
+  store.setBackupSettings({ enabled: true, everyHours: 1, keep: 3, folder: null }, "alex", NOW);
+  const out = await backupPass(store, file, "console-startup", () => NOW, { allowCopy: false });
+  expect(out).toBeNull();
+  expect(store.backupLease(NOW)).not.toBeNull();
+  expect(store.backupRuns()).toHaveLength(0);
+});

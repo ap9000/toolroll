@@ -26,8 +26,45 @@ export function loopSlicer(sliceMs: number = LOOP_SLICE_MS): () => Promise<void>
 
 /** How often writerFree looks at SQLite's write lock again while another connection holds it. */
 const WRITER_POLL_MS = 25;
+/** Faster poll interval for high-priority writers (watch lease proofs) so they win the lock before background passes. */
+const HIGH_PRIORITY_POLL_MS = 10;
 /** When a writerFree in this process last found each connection's write lock held by another. */
 const lastBusy = new WeakMap<object, number>();
+/** Number of high-priority writers (lease proofs) currently waiting on each connection's write lock. */
+const priorityWaiters = new WeakMap<object, number>();
+
+export type WriterPriority = "high" | "normal";
+
+/** Record that another process currently holds `store`'s write lock so sibling loops on this event loop yield
+ * off-loop right away instead of each hitting a synchronous `SQLITE_BUSY` wait back-to-back. */
+export function markWriterBusy(store: Pick<Store, "raw">): void {
+  if (typeof store.raw !== "function") return;
+  lastBusy.set(store.raw() as object, performance.now());
+}
+
+/** True when another pass on this connection observed SQLite's write lock held within `windowMs`. */
+export function writerRecentlyBusy(store: Pick<Store, "raw">, windowMs: number = HIGH_PRIORITY_POLL_MS): boolean {
+  if (typeof store.raw !== "function") return false;
+  const busyAt = lastBusy.get(store.raw() as object);
+  return busyAt !== undefined && performance.now() - busyAt < windowMs;
+}
+
+/**
+ * Mark a high-priority writer (e.g. a watch lease renewal) active on `store`'s connection while `body` runs:
+ * normal-priority `writerFree` / `awaitWriter` callers on the same connection yield instead of racing ahead of it.
+ */
+export async function withPriorityWriter<T>(store: Pick<Store, "raw">, body: () => Promise<T>): Promise<T> {
+  if (typeof store.raw !== "function") return body();
+  const db = store.raw() as object;
+  priorityWaiters.set(db, (priorityWaiters.get(db) ?? 0) + 1);
+  try {
+    return await body();
+  } finally {
+    const remaining = (priorityWaiters.get(db) ?? 1) - 1;
+    if (remaining <= 0) priorityWaiters.delete(db);
+    else priorityWaiters.set(db, remaining);
+  }
+}
 
 /**
  * Waits, without holding the event loop, until no other connection holds the database's write lock, or `budgetMs` has
@@ -36,20 +73,38 @@ const lastBusy = new WeakMap<object, number>();
  * stretch of synchronous writes looks first, so they rarely wait at all. It promises nothing (another process may take
  * the lock right after) and changes nothing: true when the lock was free (or this connection already holds it), false
  * when the budget ran out; either way the caller goes on exactly as before, its statements keeping their own wait.
+ *
+ * Normal-priority callers also yield while a high-priority writer (lease proof) is waiting on the same connection.
  */
-export async function writerFree(store: Pick<Store, "raw">, budgetMs = 15_000): Promise<boolean> {
+export async function writerFree(
+  store: Pick<Store, "raw">,
+  budgetMs = 15_000,
+  options: { priority?: WriterPriority } = {},
+): Promise<boolean> {
   if (typeof store.raw !== "function") return true;
   const db = store.raw() as Database & { isTransaction?: boolean };
   if (db.isTransaction === true) return true;
+  const high = options.priority === "high";
+  const pollMs = high ? HIGH_PRIORITY_POLL_MS : WRITER_POLL_MS;
   const deadline = performance.now() + budgetMs;
+  let waited = false;
   for (;;) {
-    let busy = false;
-    // While the lock is held, one look per poll for the whole process, not one per waiting pass (a dozen project loops
-    // waiting together each probed every 25 ms): a busy look another pass made within the poll answers for this one.
-    const busyAt = lastBusy.get(db);
-    if (busyAt !== undefined && performance.now() - busyAt < WRITER_POLL_MS) {
+    // Yield to waiting high-priority lease proofs before competing for SQLite's write lock.
+    if (!high && (priorityWaiters.get(db) ?? 0) > 0) {
+      waited = true;
       if (performance.now() >= deadline) return false;
       await new Promise(done => setTimeout(done, WRITER_POLL_MS));
+      continue;
+    }
+    let busy = false;
+    // While the lock is held, one look per poll for normal callers, not one per waiting pass (a dozen project loops
+    // waiting together each probed every 25 ms): a busy look another pass made within the poll answers for this one.
+    // High-priority callers probe at their shorter interval so they catch the moment the lock frees.
+    const busyAt = lastBusy.get(db);
+    if (busyAt !== undefined && performance.now() - busyAt < pollMs) {
+      waited = true;
+      if (performance.now() >= deadline) return false;
+      await new Promise(done => setTimeout(done, pollMs));
       continue;
     }
     try {
@@ -65,10 +120,16 @@ export async function writerFree(store: Pick<Store, "raw">, budgetMs = 15_000): 
         db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(wait))}`);
       }
     } catch { return true; /* a connection that can't be asked: its statements say what's wrong */ }
-    if (!busy) { lastBusy.delete(db); return true; }
+    if (!busy) {
+      lastBusy.delete(db);
+      // Give timers and I/O a turn when waking after contention so waiting passes don't stack synchronously.
+      if (waited && !high) await loopTurn();
+      return true;
+    }
+    waited = true;
     lastBusy.set(db, performance.now());
     if (performance.now() >= deadline) return false;
-    await new Promise(done => setTimeout(done, WRITER_POLL_MS));
+    await new Promise(done => setTimeout(done, pollMs));
   }
 }
 

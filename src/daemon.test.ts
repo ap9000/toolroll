@@ -107,6 +107,7 @@ describe("the daemon plan", () => {
     expect(made.unitContent).not.toContain("<key>Crashed</key>");
     expect(made.unitContent).toContain("<key>ThrottleInterval</key>");
     expect(made.unitContent).toContain("<key>ExitTimeOut</key>");
+    expect(made.unitContent).toMatch(/<key>ProcessType<\/key>\s*<string>Interactive<\/string>/);
   });
 
   test("the containment policy rides the baked watch flags like any other", () => {

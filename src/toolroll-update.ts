@@ -125,6 +125,8 @@ export type UpdateSystem = {
   restartService: (unit: string) => Promise<void>;
   processAlive: (pid: number) => boolean;
   healthy: (j: RuntimeUpdateJournal) => Promise<boolean>;
+  /** Optional plain diagnostic naming which sub-check last failed inside `healthy(j)`. */
+  lastHealthFailure?: (j: RuntimeUpdateJournal) => string | null;
   healthTimeoutMs?: number;
   /** How long stopped service processes may take to exit. */
   exitTimeoutMs?: number;
@@ -675,6 +677,17 @@ export function pointUnitAt(text: string, from: string, to: string): string {
   return text.replace(new RegExp(runtimes.map(one => one.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), () => to);
 }
 
+/** Ensure a macOS launchd plist sets ProcessType=Interactive when unspecified: omitting ProcessType lets macOS
+ * throttle CPU, disk I/O, and timer wakeups (stretching startup by 10-30x under host load). Existing explicit
+ * ProcessType values and non-plist units (systemd) are left untouched. */
+export function ensureLaunchdInteractive(text: string): string {
+  if (!text.includes("<plist") || /<key>\s*ProcessType\s*<\/key>/.test(text)) return text;
+  const closeMatch = /([ \t]*<\/dict>\s*<\/plist>)/.exec(text);
+  if (closeMatch === null) return text;
+  const indent = text.includes("\t<key>") ? "\t" : "  ";
+  return `${text.slice(0, closeMatch.index)}${indent}<key>ProcessType</key>\n${indent}<string>Interactive</string>\n${text.slice(closeMatch.index)}`;
+}
+
 /** The Node a service definition runs (the first argument of its command, which runs the script after it), or null
  * when it names none: a desktop app's own runtime, or a command whose first argument runs no script. */
 export function unitNode(text: string): string | null {
@@ -817,7 +830,8 @@ async function switchRuntime(j: RuntimeUpdateJournal, system: UpdateSystem): Pro
   for (const one of [j.switched.unit, ...j.switched.watches ?? []]) {
     if (!one) continue;
     const pointed = pointUnitAt(readFileSync(one.saved, "utf8"), j.from.dist, j.to.dist);
-    writeFileDurably(one.path, j.node === undefined ? pointed : pointUnitNode(pointed, j.node), 0o644);
+    const updated = j.node === undefined ? pointed : pointUnitNode(pointed, j.node);
+    writeFileDurably(one.path, ensureLaunchdInteractive(updated), 0o644);
   }
   for (const link of j.switched.links) pointLink(link.path, join(j.to.dist, "bin.js"));
 }
@@ -1147,7 +1161,13 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       healthy = await system.healthy(j);
       if (!healthy) await system.sleep(1000);
     } while (!healthy && system.now().getTime() < deadline);
-    if (!healthy) throw Error(`Toolroll ${j.to.version} did not pass its health check.`);
+    if (!healthy) {
+      const why = system.lastHealthFailure?.(j) ?? null;
+      const message = why === null
+        ? `Toolroll ${j.to.version} did not pass its health check.`
+        : `Toolroll ${j.to.version} did not pass its health check (${why}).`;
+      throw Error(message);
+    }
     // Commit: record stop-to-healthy timing and adoption summary, lift the activation gate and handoff flag.
     const healthyNow = system.now();
     const stopStartMs = j.timing?.stopStartedAt ? Date.parse(j.timing.stopStartedAt) : NaN;
@@ -1253,11 +1273,17 @@ async function restore(j: RuntimeUpdateJournal, system: UpdateSystem, finish: Fi
     j.activation = false;
     save(j, "rolling-back", `${why} Starting ${j.from.version} again and checking it.`, system.now());
     for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit);
-    const restoredHealthy = await restoredRuntimeHealthy(j, system, main !== null || watches.length > 0);
+    const restoredCheck = await restoredRuntimeHealthy(j, system, main !== null || watches.length > 0);
     j.handoff = false;
-    if (!restoredHealthy) {
+    if (!restoredCheck.ok) {
       save(j, "rolling-back", j.detail, system.now());
-      return finish(false, "needs-attention", `${why} Toolroll ${j.from.version} and its database were put back, but it did not pass its health check. Run toolroll update --resume to try again; the backup is kept at ${j.backupPath ?? "(none)"}.`, `toolroll ${noun} failed`, "needs attention", `${verb}: ${why} / the restored runtime failed its health check`.slice(0, 300));
+      const checkOutcome = restoredCheck.why === null
+        ? "it did not pass its health check."
+        : `it did not pass its health check (${restoredCheck.why}).`;
+      const failureReason = restoredCheck.why === null
+        ? "the restored runtime failed its health check"
+        : `the restored runtime failed its health check (${restoredCheck.why})`;
+      return finish(false, "needs-attention", `${why} Toolroll ${j.from.version} and its database were put back, but ${checkOutcome} Run toolroll update --resume to try again; the backup is kept at ${j.backupPath ?? "(none)"}.`, `toolroll ${noun} failed`, "needs attention", `${verb}: ${why} / ${failureReason}`.slice(0, 300));
     }
     const copies = keptOf(j), readable = copies.filter(one => !one.unreadable).map(one => one.path), unreadable = copies.filter(one => one.unreadable).map(one => one.path);
     const kept = (unreadable.length > 0 ? ` The live database could not be read, so it was left as it was at ${unreadable.join(" and ")}.` : "") + (readable.length > 0 ? ` Anything written since the backup is kept in ${readable.join(" and ")}.` : "");
@@ -1558,6 +1584,11 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
   if ((seams.platform ?? process.platform) === "linux") return { ...machineSystem(home, env, { ...seams, platform: "darwin" }), ...systemdLaptopService(home, sh, supervise, seams) };
   const labelOf = (unit: string) => basename(unit, ".plist");
   const domain = `gui/${typeof process.getuid === "function" ? process.getuid() : userInfo().uid}`;
+  const healthReason = new WeakMap<RuntimeUpdateJournal, string>();
+  const failHealth = (j: RuntimeUpdateJournal, why: string): false => {
+    healthReason.set(j, why);
+    return false;
+  };
   const definition = (unit: string) => {
     const content = readFileSync(unit, "utf8");
     const logPath = content.match(/<key>StandardOutPath<\/key>\s*<string>([^<]+)<\/string>/)?.[1] ?? join(dirname(unit), `${labelOf(unit)}.log`);
@@ -1653,22 +1684,26 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
       if (!started.ok) throw Error(`launchctl could not start the service: ${started.message}`);
     },
     processAlive: seams.alive ?? processAlive,
+    lastHealthFailure: j => healthReason.get(j) ?? null,
     healthy: async j => {
       const version = sh(process.execPath, [join(j.to.dist, "bin.js"), "--version"], { timeout: 30_000 });
-      if (version.status !== 0 || version.stdout.trim() !== j.to.version) return false;
-      for (const link of j.switched?.links ?? []) { try { if (realpathSync(link.path) !== realpathSync(join(j.to.dist, "bin.js"))) return false; } catch { return false; } }
+      if (version.status !== 0 || version.stdout.trim() !== j.to.version) return failHealth(j, `CLI version check did not report ${j.to.version}`);
+      for (const link of j.switched?.links ?? []) { try { if (realpathSync(link.path) !== realpathSync(join(j.to.dist, "bin.js"))) return failHealth(j, `command link ${link.path} does not point to ${j.to.version}`); } catch { return failHealth(j, `command link ${link.path} could not be resolved`); } }
       const unit = j.switched?.unit?.path;
-      if (!unit) return true;
+      if (!unit) { healthReason.delete(j); return true; }
       const printed = await supervise("launchctl", ["print", `${domain}/${labelOf(unit)}`]);
       const pid = Number(printed.stdout.match(/\n\s*pid = (\d+)/)?.[1]);
-      if (!(pid > 1) || !printed.stdout.includes("state = running")) return false;
-      if (!sh("/bin/ps", ["-p", String(pid), "-o", "command="]).stdout.includes(j.to.dist)) return false;
+      if (!(pid > 1) || !printed.stdout.includes("state = running")) return failHealth(j, `launchd service ${labelOf(unit)} is not running`);
+      if (!sh("/bin/ps", ["-p", String(pid), "-o", "command="]).stdout.includes(j.to.dist)) return failHealth(j, `service process ${pid} is not running ${j.to.version}`);
       const port = readFileSync(unit, "utf8").match(/<string>--port<\/string>\s*<string>(\d+)<\/string>/)?.[1];
       if (port) {
         const answered = await fetch(`http://127.0.0.1:${port}/login`, { redirect: "manual", signal: AbortSignal.timeout(5000) }).catch(() => null);
-        if (answered === null || answered.status >= 500) return false;
+        if (answered === null || answered.status >= 500) return failHealth(j, `console did not answer http://127.0.0.1:${port}/login`);
       }
-      return workerAdoptedIfApplicable(j);
+      const adoption = workerAdoptionCheck(j);
+      if (!adoption.ok) return failHealth(j, adoption.why);
+      healthReason.delete(j);
+      return true;
     },
   };
 }
@@ -1776,9 +1811,9 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
 }
 
 /** Verify the new worker wrote a recent heartbeat and completed startup adoption (when the target supports adoption and
- * a worker runner is registered). Console-only installs with no runner return true immediately. */
-export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
-  if (!distSupportsAdopt(j.to.dist)) return true;
+ * a worker runner is registered). Console-only installs with no runner return ok immediately. */
+function workerAdoptionCheck(j: RuntimeUpdateJournal): { ok: true } | { ok: false; why: string } {
+  if (!distSupportsAdopt(j.to.dist)) return { ok: true };
   // Counted only after stopServices returned: the old worker's last heartbeat (or adoption record) never passes.
   const since = j.timing?.stoppedAt ?? j.timing?.stopStartedAt ?? j.startedAt;
   const sinceMs = Date.parse(since);
@@ -1788,11 +1823,12 @@ export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
   try {
     const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
     try {
+      db.exec("PRAGMA busy_timeout=1000");
       const rows = db.prepare("SELECT name, heartbeat_at, repos FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string; repos: string }[];
       hasRunner = rows.length > 0;
       if (hasRunner && Number.isFinite(sinceMs)) {
         const recent = rows.some(r => Date.parse(String(r.heartbeat_at)) > sinceMs);
-        if (!recent) return false;
+        if (!recent) return { ok: false, why: "worker has not recorded a fresh heartbeat yet" };
       }
       // Every repo the adopting worker manages that has open runs to carry over must have finished its adoption, not
       // just the first one done. A bound repo with nothing open has nothing to adopt, and need not have started yet.
@@ -1802,10 +1838,16 @@ export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
       const open = new Set(db.prepare("SELECT DISTINCT tr.repo repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL AND tr.repo IS NOT NULL").all().map(row => String(row["repo"])));
       repos = bound.filter(repo => open.has(repo));
     } finally { db.close(); }
-  } catch { return false; }
-  if (!hasRunner) return true;
-  if (marker === null || marker.version !== j.to.version) return false;
-  return adoptionCoversRepos(marker, repos, sinceMs);
+  } catch { return { ok: false, why: "database could not be read while checking worker heartbeat" }; }
+  if (!hasRunner) return { ok: true };
+  if (marker === null || marker.version !== j.to.version) return { ok: false, why: `worker has not written startup adoption marker for ${j.to.version} yet` };
+  return adoptionCoversRepos(marker, repos, sinceMs)
+    ? { ok: true }
+    : { ok: false, why: `worker startup adoption has not finished for all repositories with open runs` };
+}
+
+export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
+  return workerAdoptionCheck(j).ok;
 }
 
 // ---- the laptop service under systemd (easy-start D) --------------------------------------------------------------
@@ -1985,7 +2027,7 @@ async function keptRunHostTrees(j: RuntimeUpdateJournal, system: UpdateSystem): 
 /** After a restore: the previous runtime, started again, passes the same health check the update would have (its
  * version, its commands, its service, its console, and its worker adopting every live run after the failed worker
  * stopped). With no service here, the commands alone are checked. */
-async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSystem, restarted: boolean): Promise<boolean> {
+async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSystem, restarted: boolean): Promise<{ ok: true } | { ok: false; why: string | null }> {
   // Links put back to another runtime than `from` (the command's own, when the service ran another build) are checked
   // by their own restore, not against `from`.
   const backTo = realOr(join(j.from.dist, "bin.js"));
@@ -1994,11 +2036,11 @@ async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSys
     ...j.switched ? { switched: { ...j.switched, links: j.switched.links.filter(link => realOr(resolve(dirname(link.path), link.previous)) === backTo) } } : {},
     timing: { ...j.timing, stoppedAt: j.timing?.restoreStoppedAt ?? j.timing?.stoppedAt ?? null },
   };
-  if (!restarted) return true;
+  if (!restarted) return { ok: true };
   const deadline = system.now().getTime() + (system.healthTimeoutMs ?? 90_000);
   for (;;) {
-    if (await system.healthy(view)) return true;
-    if (system.now().getTime() >= deadline) return false;
+    if (await system.healthy(view)) return { ok: true };
+    if (system.now().getTime() >= deadline) return { ok: false, why: system.lastHealthFailure?.(view) ?? null };
     await system.sleep(1000);
   }
 }

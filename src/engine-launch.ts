@@ -711,12 +711,18 @@ export class OwnEngine implements EngineChannel {
     this.emitLocal({ event: "dispatch.ready", payload: { reason: "restart" } });
   }
 
-  async stop(): Promise<void> {
+  /** Suppress automatic restarts once the owning worker starts shutting down, so a SIGTERM that reaches
+   * `toolroll-engine` before the worker finishes draining never spawns a replacement mid-shutdown. */
+  suppressRestarts(): void {
     this.stopped = true;
     if (this.restartTimer !== null) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
+  }
+
+  async stop(): Promise<void> {
+    this.suppressRestarts();
     this.startingClient?.close();
     this.client.close();
     await this.engine.stop();

@@ -615,4 +615,52 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       observer?.close();
     }
   });
+
+  test("lease proof absorbs a transient SQLite write lock (>250 ms) off-loop without dropping custody", async () => {
+    const runnerToken = registerRunner(db, "builder-1", repo, new Date());
+    let stop = false;
+    const running = runOperate(
+      "watch",
+      [
+        "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", join(base, "pool"),
+        "--for", "120000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000",
+      ],
+      line => lines.push(line),
+      { databaseFile: db, shouldStop: () => stop, watchHeartbeatMs: 1_200 },
+    );
+    let observer = null as ReturnType<typeof openStore> | null;
+    let holder: ReturnType<typeof lockHolder> | null = null;
+    const readHeartbeat = (store: ReturnType<typeof openStore>): string | null => {
+      const row = store.handle.prepare("SELECT heartbeat_at FROM watch_lease WHERE runner = ? AND repo = ?").get("builder-1", repo) as { heartbeat_at?: string } | undefined;
+      return typeof row?.heartbeat_at === "string" ? row.heartbeat_at : null;
+    };
+    try {
+      await until(() => {
+        try {
+          observer ??= openStore(db);
+          return readHeartbeat(observer) !== null;
+        } catch { return false; }
+      });
+      const initialBeat = readHeartbeat(observer!)!;
+      const acquiredMs = Date.parse(initialBeat);
+      // Hold an external write lock across the scheduled 1.2 s beat for ~350 ms past the beat time:
+      // longer than the old 250 ms single-shot wait, well within the new multi-slice off-loop retry budget (600 ms).
+      holder = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE repo = ?", [repo]);
+      await holder.locked;
+      await until(() => Date.now() - acquiredMs >= 1_550);
+      await holder.release();
+      holder = null;
+      await until(() => {
+        const beat = readHeartbeat(observer!);
+        return beat !== null && beat !== initialBeat;
+      });
+      expect(lines.filter(line => /can't prove it still holds the project/.test(line)), lines.join("\n")).toEqual([]);
+      expect(lines.filter(line => /event loop blocked for /.test(line)), lines.join("\n")).toEqual([]);
+    } finally {
+      await holder?.release().catch(() => {});
+      stop = true;
+      await running;
+      observer?.close();
+    }
+  });
 });

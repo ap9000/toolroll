@@ -19,7 +19,7 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore } from "./store.js";
 import { mixedRuntimeWords } from "./release.js";
-import { commandRuntime, consoleDriftWords, lastCompletedUpdate, machineSystem, pointUnitAt, prepareRuntimeRollback, prepareRuntimeUpdate, readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateCancel, resumeRuntimeUpdate, serviceDrift, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
+import { commandRuntime, consoleDriftWords, ensureLaunchdInteractive, lastCompletedUpdate, machineSystem, pointUnitAt, prepareRuntimeRollback, prepareRuntimeUpdate, readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateCancel, resumeRuntimeUpdate, serviceDrift, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FormToken } from "./browser/ui/index.js";
@@ -227,6 +227,15 @@ test("a unit is pointed at the new runtime in one pass: every runtime its comman
   expect(unitRuntimes(text)).toEqual(["/s/a/dist"]);
   expect(pointUnitAt(text, "/g/dist", "/r/$&/dist")).toBe(text.split("/s/a/dist").join("/r/$&/dist"));
   expect(serviceDrift(null, { version: "1.0.0", dist: "/r" })).toBeNull();
+
+  const legacyPlist = `<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.standing-orders.browser</string>\n</dict>\n</plist>\n`;
+  const upgraded = ensureLaunchdInteractive(legacyPlist);
+  expect(upgraded).toMatch(/\t<key>ProcessType<\/key>\n\t<string>Interactive<\/string>\n<\/dict>/);
+  expect(ensureLaunchdInteractive(upgraded)).toBe(upgraded);
+  const custom = legacyPlist.replace("</dict>", "\t<key>ProcessType</key>\n\t<string>Adaptive</string>\n</dict>");
+  expect(ensureLaunchdInteractive(custom)).toBe(custom);
+  const systemd = "[Unit]\nDescription=Toolroll\n[Service]\nExecStart=/usr/bin/node /dist/cli.js up\n";
+  expect(ensureLaunchdInteractive(systemd)).toBe(systemd);
 });
 
 test("the release preflight's mixed-runtime stop names the command that fixes it, and says when the command is newer", () => {

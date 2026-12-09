@@ -213,9 +213,17 @@ function queueReason(row: Record<string, unknown>): string {
  * a status is stored, so recording every exit that can now be proven and
  * re-deriving each open task's headline from the shared projection clears
  * them. What can't be proven stays as it was. */
-export function repairStaleStatuses(store: Store, now: Date): { exitsRecorded: number; readyForReview: number } {
+export function repairStaleStatuses(
+  store: Store,
+  now: Date,
+  options: { countReady?: boolean } = {},
+): { exitsRecorded: number; readyForReview: number } {
   const exitsRecorded = store.recordFinishedRunExits(now);
-  return { exitsRecorded, readyForReview: workReadyForReview(store, now, { principal: "operator", repos: null, includeUnplaced: true }, 0).count };
+  // Skip the whole-database workReadyForReview scan when callers (e.g. worker startup) do not display the count.
+  const readyForReview = options.countReady === false
+    ? 0
+    : workReadyForReview(store, now, { principal: "operator", repos: null, includeUnplaced: true }, 0).count;
+  return { exitsRecorded, readyForReview };
 }
 
 /** `viewer`: the person asking (the lead asks as its person); null when nobody is known, which shows no lead.

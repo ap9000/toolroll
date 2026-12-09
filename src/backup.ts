@@ -29,6 +29,8 @@ import { resetFlexibleSignInsForRestore } from "./agent-thread/sign-in.js";
 import { retireRestoredAuthority, type RestoreRetirementSummary } from "./restore-retirement.js";
 import { hostedRelayRoomOf } from "./companion/access.js";
 import { forgetMachineOnRelay } from "./companion/service.js";
+import { writerFree } from "./loop-yield.js";
+import { updateActivationGated } from "./update-primitives.js";
 
 /** A scheduled backup's name: the database it came from (see `databaseTag`), then when it was made. Backups made
  * before the tag was added have none, and ones made before 0.9.105 start `standing-orders-` (still listed and pruned).
@@ -193,10 +195,21 @@ export function backupDue(store: Store, now: Date): boolean {
   return last === undefined || now.getTime() - Date.parse(last.startedAt) >= Math.min(every, 60 * 60_000);
 }
 
+/** Defer the first heavy scheduled online backup copy past the startup / update health window, while still claiming
+ * the console's backup lease immediately so `toolroll restore` knows the console is running. */
+const INITIAL_SCHEDULED_BACKUP_DELAY_MS = 60_000;
+
 /** One pass of the loop beside the console: renew the lease (a restore sees it), and back up when due. */
-export async function backupPass(store: Store, databaseFile: string, holder: string, clock: () => Date = () => new Date()): Promise<BackupOutcome | null> {
+export async function backupPass(
+  store: Store,
+  databaseFile: string,
+  holder: string,
+  clock: () => Date = () => new Date(),
+  options: { allowCopy?: boolean } = {},
+): Promise<BackupOutcome | null> {
   const now = clock();
   if (!store.holdBackupLease(holder, now, new Date(now.getTime() + LEASE_MS))) return null;
+  if (options.allowCopy === false) return null;
   if (!backupDue(store, now)) return null;
   return backupNow(store, databaseFile, "scheduled", clock);
 }
@@ -204,10 +217,21 @@ export async function backupPass(store: Store, databaseFile: string, holder: str
 /** The loop beside the console: a pass a minute. */
 export function startBackups(store: Store, databaseFile: string, everyMs = 60_000): () => void {
   const holder = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
+  const startedAt = Date.now();
+  const stateDir = dirname(databaseFile);
   let stopped = false, timer: NodeJS.Timeout | null = null;
   const pass = async () => {
     if (stopped) return;
-    try { await backupPass(store, databaseFile, holder); } catch { /* the next pass tries again */ }
+    try {
+      // Wait off-loop before writing the lease, and hold off heavy scheduled backup copies during the initial startup
+      // / update activation-gate window so startup never competes with a full-DB copy and integrity check.
+      if (await writerFree(store, 1_000)) {
+        if (!stopped) {
+          const allowCopy = Date.now() - startedAt >= INITIAL_SCHEDULED_BACKUP_DELAY_MS && !updateActivationGated(stateDir);
+          await backupPass(store, databaseFile, holder, () => new Date(), { allowCopy });
+        }
+      }
+    } catch { /* the next pass tries again */ }
     if (!stopped) { timer = setTimeout(() => void pass(), everyMs); timer.unref?.(); }
   };
   timer = setTimeout(() => void pass(), 2_000);

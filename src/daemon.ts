@@ -192,6 +192,8 @@ ${environment}
   <integer>15</integer>
   <key>ExitTimeOut</key>
   <integer>60</integer>
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>${xml(args.logPath)}</string>
   <key>StandardErrorPath</key>

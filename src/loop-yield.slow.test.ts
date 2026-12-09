@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { reconcileLanded, type Git } from "./landed-cleanup.js";
-import { loopSlicer, writerFree } from "./loop-yield.js";
+import { loopSlicer, withPriorityWriter, writerFree } from "./loop-yield.js";
 import type { RemoteMains } from "./remote-main.js";
 import { openStore, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
@@ -114,5 +114,37 @@ describe("the worker's reconcile passes never hold the event loop", () => {
       while (performance.now() < until) await slice();
     } finally { clearInterval(canary); }
     expect(turns).toBeGreaterThan(0);
+  });
+
+  test("withPriorityWriter yields normal-priority writerFree callers while a high-priority lease proof waits", async () => {
+    const file = join(base, "orders.db");
+    store = openStore(file);
+    const holder = new DatabaseSync(file);
+    holder.exec("BEGIN IMMEDIATE");
+    const order: string[] = [];
+    let released = false;
+    try {
+      const high = withPriorityWriter(store, async () => {
+        const ok = await writerFree(store!, 5_000, { priority: "high" });
+        order.push(`high:${ok}`);
+        // Stay inside priority section briefly on the same turn so any racing normal waiter must stay queued.
+        await new Promise(r => setImmediate(r));
+        return ok;
+      });
+      const normal = writerFree(store, 5_000).then(ok => {
+        order.push(`normal:${ok}`);
+        return ok;
+      });
+      // Give both waiters a poll cycle while locked, then release the external writer.
+      await new Promise(r => setTimeout(r, 40)); // guard: bound settle wait so both waiters enter their poll loop before lock release
+      holder.exec("ROLLBACK");
+      released = true;
+      expect(await high).toBe(true);
+      expect(await normal).toBe(true);
+      expect(order).toEqual(["high:true", "normal:true"]);
+    } finally {
+      if (!released) holder.exec("ROLLBACK");
+      holder.close();
+    }
   });
 });
