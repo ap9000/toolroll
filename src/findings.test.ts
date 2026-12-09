@@ -389,7 +389,7 @@ describe("Slice 1 — bound closeFinding, candidateReviewStanding, cross-file fi
     // Before reviewer verifies run2, BOTH blockers remain unresolved even with builder replies.
     store.handle.prepare(`INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, state, reviewed_head, queued_at, finished_at)
       VALUES (?, 't-1', '/repo', 'primary', 'full', 'reviewed', ?, ?, ?)`).run(run2, head, at(4).toISOString(), at(5).toISOString());
-    expect(candidateReviewStanding(store, run2, head, "scope-1").unresolvedBlockers.map(b => b.id).sort()).toEqual([funcId, secId].sort());
+    expect(candidateReviewStanding(store, run2, head, "scope-1").unresolvedBlockers.map(b => b.id ?? 0).sort((a, b) => a - b)).toEqual([funcId, secId].sort((a, b) => a - b));
 
     // Clean reviewer verification on run2: functional auto-closes with verified_sha=head; trust-boundary only becomes proposed-close and stays blocking.
     reconcileVerifiedBlockersOnCleanReview(store, { taskId: "t-1", sourceRunId: run2, reviewerRunId: 999, reviewedHead: head, currentHigh: [] }, at(6));

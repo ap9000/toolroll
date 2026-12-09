@@ -36,12 +36,12 @@ export const CHECK_ACTION = "Find the cause of this failed check. Fix it and say
 /** `lead`: words the lead (a model) drafted, sent only once a person confirmed them; `sent_by` is that person. They are
  * never recorded as the person's own words. */
 export type FindingSource = "build-review" | "person" | "lead" | "check-failure";
-export type FindingTier = "blocker" | "follow-up";
-export type InvariantClass = "trust-boundary" | "functional";
-export type FindingClosureState = "proposed-close";
-export type FindingEscalation = "lead" | "person";
+type FindingTier = "blocker" | "follow-up";
+type InvariantClass = "trust-boundary" | "functional";
+type FindingClosureState = "proposed-close";
+type FindingEscalation = "lead" | "person";
 export type ReviewPassKind = "primary" | "final";
-export type ReviewPassMode = "full" | "incremental";
+type ReviewPassMode = "full" | "incremental";
 
 type FindingState = "open" | "accepted" | "rejected" | "with-person" | "closed";
 type FindingAnswer = {
@@ -93,7 +93,7 @@ export type FindingEvent = {
   at: string;
 };
 
-export type ReviewPassView = {
+type ReviewPassView = {
   id: number;
   sourceRun: number;
   taskId: string;
@@ -113,7 +113,7 @@ export type ReviewPassView = {
   finishedAt: string | null;
 };
 
-export type CandidateBlocker = {
+type CandidateBlocker = {
   id: number | null;
   sourceKey: string | null;
   file: string | null;
@@ -285,7 +285,7 @@ function reviewPassOf(row: Record<string, unknown>): ReviewPassView {
 }
 
 /** All review passes recorded for a source run, newest first. Empty on pre-v211 databases. */
-export function reviewPassesOf(store: Pick<Store, "handle">, sourceRunId: number): ReviewPassView[] {
+function reviewPassesOf(store: Pick<Store, "handle">, sourceRunId: number): ReviewPassView[] {
   return readingFleet(
     () => store.handle.prepare("SELECT * FROM review_pass WHERE source_run = ? ORDER BY id DESC").all(sourceRunId).map(reviewPassOf),
     [],

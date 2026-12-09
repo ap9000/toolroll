@@ -659,7 +659,7 @@ function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: 
  * run, send back on HIGH findings while send-backs remain, settle `build_review`, record HIGH findings, and file one
  * idempotent unapproved plan-first follow-up task for remaining MEDIUM/LOW findings whenever the pass does not send back.
  */
-export function settleReviewPass(
+function settleReviewPass(
   store: Store,
   input: { reviewerRunId: number; sourceRunId: number; taskId: string; repo: string; root: string; findings: BuildFinding[]; clock: () => Date; passKind?: ReviewPassKind; requestId?: number | null },
 ): BuildReviewReport {
