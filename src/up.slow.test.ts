@@ -538,6 +538,7 @@ describe("toolroll up", () => {
       return { running, episodes, said, stop };
     };
     const runnerRepos = (name: string) => { const store = openStore(db); try { return store.getRunner(name)?.runner.repos ?? []; } finally { store.close(); } };
+    const runnerDeferredRepos = (name: string) => { const store = openStore(db); try { return store.getRunner(name)?.runner.deferredRepos ?? []; } finally { store.close(); } };
 
     test("with nothing else to serve it still starts, then connects the project once it's back", async ({ onTestFinished }) => {
       const [p9] = await freePorts(1);
@@ -545,11 +546,13 @@ describe("toolroll up", () => {
       onTestFinished(async () => { await up.stop(); });
       await up.said(line => line.startsWith("{"));
       expect(envelope()).toMatchObject({ ok: true, repos: [] });
-      expect(runnerRepos(String(envelope()["runner"]))).toContain(later);
+      expect(runnerRepos(String(envelope()["runner"]))).toEqual([]);
+      expect(runnerDeferredRepos(String(envelope()["runner"]))).toContain(later);
       makeRepo(later);
       await up.said(line => line.includes(`saved project is back — connecting ${later}`));
       await vi.waitFor(() => expect(up.episodes).toContain(later), { timeout: 10_000 });
       expect(runnerRepos(String(envelope()["runner"]))).toEqual([later]);
+      expect(runnerDeferredRepos(String(envelope()["runner"]))).toEqual([]);
       expect(await up.stop()).toBe(0);
     });
 

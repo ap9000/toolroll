@@ -224,7 +224,7 @@ export function startBackups(store: Store, databaseFile: string, everyMs = 60_00
     if (stopped) return;
     let nextMs = everyMs;
     try {
-      if (!(await writerFree(store, 100, { priority: "high" }))) {
+      if (!(await writerFree(store, 100, { priority: "high", shouldStop: () => stopped }))) {
         nextMs = 250;
       } else if (!stopped) {
         const allowCopy = Date.now() - startedAt >= INITIAL_SCHEDULED_BACKUP_DELAY_MS && !updateActivationGated(stateDir);
@@ -240,6 +240,8 @@ export function startBackups(store: Store, databaseFile: string, everyMs = 60_00
   return () => {
     stopped = true;
     if (timer !== null) clearTimeout(timer);
+    timer = null;
+    if ((store.raw() as { isOpen?: boolean }).isOpen === false) return;
     try { store.releaseBackupLease(holder); } catch { /* the lease runs out on its own */ }
   };
 }

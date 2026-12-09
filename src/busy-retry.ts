@@ -44,7 +44,7 @@ export async function retryWriteOnBusy<T>(
         if (remaining <= 0 || options.shouldStop?.() === true) break;
         const waitMs = Math.min(delayMs, remaining);
         const start = performance.now();
-        const free = await writerFree(store, waitMs);
+        const free = await writerFree(store, waitMs, options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop });
         const waited = performance.now() - start;
         delayMs = Math.min(maxDelayMs, delayMs * 2);
         if (free) {

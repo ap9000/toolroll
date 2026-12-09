@@ -522,3 +522,23 @@ test("a busy first console lease claim retries before the next backup pass", asy
     probe.mockRestore();
   }
 });
+
+test("stopping startBackups during a busy retry does not touch the store after close", async () => {
+  const writer = new DatabaseSync(file);
+  writer.exec("BEGIN IMMEDIATE");
+  const probe = vi.spyOn(store.raw(), "exec");
+  const stop = startBackups(store, file);
+  try {
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledWith("BEGIN IMMEDIATE"), { timeout: 5_000 });
+    stop();
+    store.close();
+    const afterClose = probe.mock.calls.length;
+    writer.exec("ROLLBACK");
+    await new Promise(done => setTimeout(done, 150)); // guard: bound window past writerFree's 100 ms budget after stop()
+    expect(probe.mock.calls.length).toBe(afterClose);
+  } finally {
+    try { writer.close(); } catch { /* already closed */ }
+    stop();
+    probe.mockRestore();
+  }
+});

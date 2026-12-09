@@ -10,6 +10,7 @@ import { mkdtemp, rm, mkdir, writeFile, chmod } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -791,6 +792,38 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       expect(said(/watch stopped, but could not commit/)).toBe(true);
       expect(code, lines.join("\n")).toBe(EXIT.failed);
       expect(said(/Toolroll stopped\./)).toBe(false);
+    } finally {
+      await storm?.release().catch(() => {});
+      if (!done) process.emit("SIGINT");
+      await running.catch(() => EXIT.failed);
+      observer?.close();
+    }
+  });
+
+  test("up closes its console before closing the store even when SQLite stays locked past runner sign-off", async () => {
+    const port = await freePort();
+    let done = false;
+    const running = runOperate("up", ["--repo", repo, "--port", String(port), "--for", "120000"], line => lines.push(line), {
+      databaseFile: db, upSeams: { terminal: false, env: {} }, watchHeartbeatMs: 100, loopRelaunchMs: 50, watchShutdownWriteMs: 300,
+    }).finally(() => { done = true; });
+    let observer = null as ReturnType<typeof openStore> | null;
+    let storm: ReturnType<typeof lockHolder> | null = null;
+    try {
+      await until(() => { try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; } });
+      const held = live(observer!)!;
+      // Keep SQLite write-locked through both the worker's shutdown deadline and up's runner retirement until after
+      // `up` returns and closes its shared store: the console must already be closed so its timers never touch it.
+      storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", [held.runner]);
+      await storm.locked;
+      process.emit("SIGINT");
+      const code = await running;
+      expect(code, lines.join("\n")).toBe(EXIT.failed);
+      await new Promise<void>((resolve, reject) => {
+        const probe = createServer();
+        probe.once("error", reject);
+        probe.listen(port, "127.0.0.1", () => probe.close(() => resolve()));
+      });
+      await new Promise(resolve => setTimeout(resolve, 250)); // guard: bound post-close window past multiple 80 ms console poll ticks
     } finally {
       await storm?.release().catch(() => {});
       if (!done) process.emit("SIGINT");

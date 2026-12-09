@@ -7238,10 +7238,15 @@ async function runWatchLoop(args: {
   let heartbeatStopped = false;
   let busyBeats = 0;
   let beating = false;
+  let beatInFlight: Promise<void> | null = null;
+  let cancelBeatWait: (() => void) | null = null;
   const scheduleBeat = (ms: number): void => {
     if (heartbeatStopped || leaseLost) return;
     if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
-    heartbeatTimer = setTimeout(() => { void beat(); }, ms);
+    heartbeatTimer = setTimeout(() => {
+      const running = beat().finally(() => { if (beatInFlight === running) beatInFlight = null; });
+      beatInFlight = running;
+    }, ms);
     heartbeatTimer.unref?.();
   };
   async function beat(): Promise<void> {
@@ -7259,7 +7264,7 @@ async function runWatchLoop(args: {
       const attempt = await withPriorityWriter(store, async (): Promise<{ answer: WatchRenewal | null; problem: string | null; busy: boolean }> => {
         for (;;) {
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
-          const free = await writerFree(store, 0, { priority: "high" });
+          const free = await writerFree(store, 0, { priority: "high", shouldStop: () => heartbeatStopped || leaseLost });
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
           if (free && !writerRecentlyBusy(store)) {
             try {
@@ -7280,7 +7285,17 @@ async function runWatchLoop(args: {
           if (performance.now() >= leaseDeadline) {
             return { answer: null, problem: null, busy: true };
           }
-          await new Promise<void>(done => setTimeout(done, 25));
+          await new Promise<void>(done => {
+            if (heartbeatStopped || leaseLost) { done(); return; }
+            const finish = (): void => {
+              clearTimeout(timer);
+              if (cancelBeatWait === finish) cancelBeatWait = null;
+              done();
+            };
+            const timer = setTimeout(finish, 25);
+            timer.unref?.();
+            cancelBeatWait = finish;
+          });
         }
       });
       const { answer, problem, busy } = attempt;
@@ -7321,10 +7336,12 @@ async function runWatchLoop(args: {
     ? Math.max(1_000, heartbeatEveryMs - Math.floor(Math.random() * Math.min(3_000, Math.floor(heartbeatEveryMs / 4))))
     : heartbeatEveryMs;
   scheduleBeat(firstBeatMs);
-  const stopHeartbeat = (): void => {
+  const stopHeartbeat = async (): Promise<void> => {
     heartbeatStopped = true;
     if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
     heartbeatTimer = null;
+    cancelBeatWait?.();
+    if (beatInFlight !== null) await beatInFlight;
   };
   // Self-healing, item 6: what `up`'s watchdog reads of this loop (WorkerLoopHealth): custody proved, the last pass,
   // whether it is stopping, and which cleanup step it is in.
@@ -8066,7 +8083,7 @@ async function runWatchLoop(args: {
     await step("the model check", () => modelWatch.stop());
     followUps.leave();
     await step("deliveries and fast CI", () => leaveServiceBeats());
-    stopHeartbeat();
+    await step("the lease heartbeat", () => stopHeartbeat());
     await step("the housekeeping thread", async () => { await housekeeper?.release(); });
     loopLag.stop();
     followController.abort();
@@ -8919,6 +8936,7 @@ async function upCommand(
   // A stop that can't finish (a role that ignores its stop, a drain that hangs) still signs off: past the worker's own
   // drain bound and a margin, both roles' process trees are stopped outright, the runner is retired, and `up` ends. A
   // service's launchd window (ExitTimeOut 60 s, controller-service's 55 s) is longer than this at the default grace.
+  let forcedTriggered = false;
   let resolveForced: () => void = () => {};
   const forced = new Promise<void>(resolveForce => (resolveForced = resolveForce));
   let forceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -8934,6 +8952,7 @@ async function upCommand(
     // (now + the forced-stop bound) instead of a heartbeat window.
     try { if (runnerName !== "") drainRunnerIfCurrent(store, runnerName, runnerToken, clock(), new Date(clock().getTime() + stopDeadlineMs)); } catch { /* the heartbeat bound still holds */ }
     forceTimer = setTimeout(() => {
+      forcedTriggered = true;
       fatal ??= `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s; its console and worker were stopped outright`;
       workerRole?.kill();
       consoleRole?.kill();
@@ -9000,229 +9019,257 @@ async function upCommand(
   if (!consoleReady.ok) {
     if (forceTimer !== undefined) clearTimeout(forceTimer);
     dropSignals();
-    retireRunnerIfCurrent(store, runnerName, runnerToken, clock());
+    try { briefly(store, () => retireRunnerIfCurrent(store, runnerName, runnerToken, clock()), 250); } catch { /* best effort on failed start */ }
+    await consoleRole.done;
     if (consoleReady.reason === "port-busy") return fail(write, json, "up", "port-busy", `${consoleReady.detail} — the port was taken while starting; try again`, EXIT.refused);
     return fail(write, json, "up", "failed", `the console could not start (${consoleReady.detail}) — nothing was left running`, EXIT.failed);
   }
   const url = consoleReady.url;
-
-  if (!stopping) {
-    workerRole = startUpRole({
-      role: "worker", split, context, build, onSpawned: pid => roleSpawned("worker", pid),
-      // The worker drains its builds for the stop grace, then stops them; past that it is stopped outright.
-      shutdownMs: Math.max(1, stopGraceMs) + 15_000,
-      // Self-healing, item 6: a worker that stops answering is stopped and started again, unless an update or this
-      // builder's own drain is under way.
-      watchdog: {
-        graceMs: stopGraceMs, say: line => roleLine("worker")(line),
-        ...(context.upSeams?.watchdogSilenceMs === undefined ? {} : { silenceMs: context.upSeams.watchdogSilenceMs }),
-        paused: () => briefly(store, () => {
-          if (updateAdmissionPaused(store.raw()) || updateActivationGated(dirname(context.databaseFile)) || updateHostHandoffActive(dirname(context.databaseFile))) return true;
-          const own = store.getRunner(runnerName)?.runner;
-          return own !== undefined && drainOf(store, own, clock()) !== null;
-        }),
-      },
-      start: generation => ({
-        type: "start", role: "worker", databaseFile: context.databaseFile, containment: containmentFlag, build,
-        config: {
-          runner: runnerName, token: runnerToken, repos: generation === 1 ? [...repos] : [...currentRepos], pinnedRepos: [...pinnedRepos], projectRoots, registryPath, pool,
-          // What this start still holds for its saved projects that were away: a restarted worker never gets back an
-          // authority an earlier one gave up (connected, or removed from the saved list).
-          deferredRepos: [...deferredRepos], deferredGenerations: { ...deferredGenerations }, repoLines,
-          forMs: forGiven === undefined ? null : Number(forGiven), publicUrl: publicUrlFlag ?? null, stopGraceMs, verbose: flags.has("verbose"),
-          terminal: context.upSeams?.terminal ?? process.stdout.isTTY === true,
-          // A restart waits out a crashed predecessor's lease (at most a minute), then recovers it: as a fresh `up` after a crash.
-          leaseWaitMs: split ? WATCH_LEASE_MS + 15_000 : 0,
-        },
-      }),
-      onMessage: message => {
-        if (message.type === "log") roleLine("worker")(message.line);
-        else if (message.type === "deferred") {
-          // Only ever narrows: a worker's word can't give back an authority this start no longer holds.
-          const narrowed = upNarrowDeferred(deferredRepos, message.repos);
-          deferredRepos.length = 0;
-          deferredRepos.push(...narrowed);
-          consoleRole?.send({ type: "deferred", repos: [...deferredRepos] });
-        }
-        else if (message.type === "repos") {
-          // The console's admitted projects widen only to what the builder is bound to in the store (the worker binds
-          // through the authenticated door before it reports): a worker's word alone admits nothing.
-          const bound = new Set(store.getRunner(runnerName)?.runner.repos ?? []);
-          currentRepos = message.repos.filter(repo => bound.has(repo));
-          consoleRole?.send({ type: "repos", repos: [...currentRepos] });
-        }
-      },
-      onReady: (_, again) => { if (again) roleLine("worker")("started again: its builds and checks continue"); },
-      onEnded: (detail, restarting) => {
-        // A builder whose credential no longer proves can't come back by restarting: the whole `up` stops, and the
-        // service's next start registers it again, as before the split.
-        if (restarting && authenticate(store, runnerName, runnerToken).ok) {
-          roleLine("worker")(`${detail}; starting it again — its interrupted builds are recovered first`);
-          return;
-        }
-        if (!stopping) {
-          fatal = restarting ? `the builder identity changed (${detail})` : detail;
-          stop();
-        }
-      },
-    });
-    const workerReady = await workerRole.ready;
-    if (!workerReady.ok && fatal === null) {
-      fatal = workerReady.detail;
-      stop();
-    }
-  }
-
-  // A runner with no projects still stays visibly alive while the UI waits for the first addition; the worker's
-  // loops also renew it with their leases. Across a worker restart this keeps the name held.
-  const runnerHeartbeat = setInterval(() => {
-    let beat: ReturnType<typeof heartbeatRunner>;
-    try {
-      // A short wait at the lock (Store.briefly), and a busy database skips this beat (self-healing, item 4): a throw
-      // here, from a timer, used to end the whole controller.
-      beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()));
-    } catch (error) {
-      if (isDatabaseBusy(error) || stopping) return;
-      fatal = `the builder's heartbeat could not be recorded (${describe(error)})`;
-      stop();
-      return;
-    }
-    if (!beat.ok && !stopping) {
-      fatal = `the builder identity changed (${beat.reason})`;
-      stop();
-    }
-  }, RUNNER_HEARTBEAT_MS);
-  runnerHeartbeat.unref?.();
-
-  // 9. Readiness, then the ONE startup envelope / greeting (finding 11/20).
+  let runnerHeartbeat: ReturnType<typeof setInterval> | undefined;
   /** The greeting's sign-in page, while it is still there (eight k1). */
   let removeSignInPageNow = (): void => {};
-  const approverPlan2 = approver as UpApprover;
-  const terminal = !agentRunning && (context.upSeams?.terminal ?? process.stdout.isTTY === true);
-  const upHandoff = buildHandoff({
-    url,
-    login: { account: approverPlan2.passwordFile === null ? approverPlan2.approver : loginAccount(approverPlan2.passwordFile) ?? approverPlan2.approver, file: approverPlan2.passwordFile },
-  });
-  recordUpConsoleUrl(dirname(context.databaseFile), url, clock());
-  let firstRunDetection: FirstRunDetection | null = null;
-  if (fatal === null && !stopping && store.firstSuccessAt(clock()) === null && !store.isDemo()) {
-    firstRunDetection = await (context.upSeams?.detectFirstRun ?? (() => detectFirstRunAgents({ env: context.upSeams?.env ?? process.env, home: context.upSeams?.home ?? homedir() })))().catch(() => null);
-    if (firstRunDetection !== null) autoSelectFirstRunDefault(store, firstRunDetection, clock());
-  }
-  if (fatal === null && !stopping) {
-    if (json) {
-      write(
-        envelopeJson({
-          ok: true,
-          command: "up",
-          url,
-          repos,
-          runner: runnerName,
-          approver: approverPlan2.approver,
-          approvers: approverPlan2.approvers,
-          approverVerified: approverPlan2.verified,
-          ...(approverPlan2.passwordFile === null ? {} : { passwordFile: approverPlan2.passwordFile }),
-          handoff: upHandoff,
-          ...(firstRunDetection === null ? {} : { detectedAgents: { recommendedDefault: firstRunDetection.recommendedDefault, readinessSummary: firstRunDetection.readinessSummary, ready: firstRunDetection.readyAgents.map(one => one.id) } }),
+  let closed: { problem: string | null } = { problem: null };
+
+  try {
+    if (!stopping) {
+      workerRole = startUpRole({
+        role: "worker", split, context, build, onSpawned: pid => roleSpawned("worker", pid),
+        // The worker drains its builds for the stop grace, then stops them; past that it is stopped outright.
+        shutdownMs: Math.max(1, stopGraceMs) + 15_000,
+        // Self-healing, item 6: a worker that stops answering is stopped and started again, unless an update or this
+        // builder's own drain is under way.
+        watchdog: {
+          graceMs: stopGraceMs, say: line => roleLine("worker")(line),
+          ...(context.upSeams?.watchdogSilenceMs === undefined ? {} : { silenceMs: context.upSeams.watchdogSilenceMs }),
+          paused: () => briefly(store, () => {
+            if (updateAdmissionPaused(store.raw()) || updateActivationGated(dirname(context.databaseFile)) || updateHostHandoffActive(dirname(context.databaseFile))) return true;
+            const own = store.getRunner(runnerName)?.runner;
+            return own !== undefined && drainOf(store, own, clock()) !== null;
+          }),
+        },
+        start: generation => ({
+          type: "start", role: "worker", databaseFile: context.databaseFile, containment: containmentFlag, build,
+          config: {
+            runner: runnerName, token: runnerToken, repos: generation === 1 ? [...repos] : [...currentRepos], pinnedRepos: [...pinnedRepos], projectRoots, registryPath, pool,
+            // What this start still holds for its saved projects that were away: a restarted worker never gets back an
+            // authority an earlier one gave up (connected, or removed from the saved list).
+            deferredRepos: [...deferredRepos], deferredGenerations: { ...deferredGenerations }, repoLines,
+            forMs: forGiven === undefined ? null : Number(forGiven), publicUrl: publicUrlFlag ?? null, stopGraceMs, verbose: flags.has("verbose"),
+            terminal: context.upSeams?.terminal ?? process.stdout.isTTY === true,
+            // A restart waits out a crashed predecessor's lease (at most a minute), then recovers it: as a fresh `up` after a crash.
+            leaseWaitMs: split ? WATCH_LEASE_MS + 15_000 : 0,
+          },
         }),
-      );
-    } else if (!terminal) {
-      // No person at a terminal: an agent started this. It gets the
-      // handoff to relay, never the password, and no browser opens.
-      write("");
-      for (const line of handoffLines(upHandoff, { local: approverPlan2.startAuthority === "local" })) write(line);
-      write("Run `toolroll onboard` inside a repository to add it and install the Toolroll skill for your agent.");
-    } else {
-      // Three lines (onboarding): where it is, that it opens signed in, and what to do if it doesn't. The browser gets a
-      // one-time sign-in link (single use, ten minutes, this computer only); it is never printed. The password stays
-      // saved beside the database, for later and for other devices, and is never printed either.
-      const account = approverPlan2.approver;
-      const localStart = approverPlan2.startAuthority === "local";
-      // The console mints it (its sign-in secrets stay there); it comes back only to be opened, never printed. Its kind
-      // is this start's authority: a local start asks for a local owner's link (it names no account), a full one for the
-      // account's; the console mints only the kind it was started with.
-      const request = upLinkRequest(approverPlan2.startAuthority, account);
-      // Eight k1: the link reaches the browser only through a 0600 page in the database's private run folder, opened by
-      // the platform's own opener with the page's path as its one argument — never in any program's arguments, never
-      // through TOOLROLL_BROWSER_COMMAND (sign-in-page.ts). No opener here, or a run folder that isn't this user's
-      // alone: nothing is minted, and the greeting says how to sign in instead.
-      const pageParent = instanceRunDir(context.databaseFile);
-      const hasOpener = platformOpener(context.upSeams?.signInPlatform) !== null;
-      const canOpen = hasOpener && prepareRunDir(pageParent) === null;
-      // The page goes no later than the link's own deadline, counted from before it is minted.
-      const linkExpiresAt = Date.now() + SIGN_IN_LINK_MS;
-      const link = request === null || flags.has("no-open") || !canOpen ? null : await new Promise<string | null>(resolveLink => {
-        const id = ++linkRequests;
-        const timer = setTimeout(() => { pendingLinks.delete(id); resolveLink(null); }, 10_000);
-        pendingLinks.set(id, value => { clearTimeout(timer); resolveLink(value); });
-        consoleRole?.send({ type: "sign-in-link", id, ...request });
+        onMessage: message => {
+          if (message.type === "log") roleLine("worker")(message.line);
+          else if (message.type === "deferred") {
+            // Only ever narrows: a worker's word can't give back an authority this start no longer holds.
+            const narrowed = upNarrowDeferred(deferredRepos, message.repos);
+            deferredRepos.length = 0;
+            deferredRepos.push(...narrowed);
+            consoleRole?.send({ type: "deferred", repos: [...deferredRepos] });
+          }
+          else if (message.type === "repos") {
+            // The console's admitted projects widen only to what the builder is bound to in the store (the worker binds
+            // through the authenticated door before it reports): a worker's word alone admits nothing.
+            const bound = new Set(store.getRunner(runnerName)?.runner.repos ?? []);
+            currentRepos = message.repos.filter(repo => bound.has(repo));
+            consoleRole?.send({ type: "repos", repos: [...currentRepos] });
+          }
+        },
+        onReady: (_, again) => { if (again) roleLine("worker")("started again: its builds and checks continue"); },
+        onEnded: (detail, restarting) => {
+          // A builder whose credential no longer proves can't come back by restarting: the whole `up` stops, and the
+          // service's next start registers it again, as before the split.
+          if (restarting && authenticate(store, runnerName, runnerToken).ok) {
+            roleLine("worker")(`${detail}; starting it again — its interrupted builds are recovered first`);
+            return;
+          }
+          if (!stopping) {
+            fatal = restarting ? `the builder identity changed (${detail})` : detail;
+            stop();
+          }
+        },
       });
-      // Every start says where the saved password is and the exact command that shows it, browser or not (Settings
-      // revamp S4, D2). Only the path is printed, never what the file holds: absolute (a relative --db names this
-      // directory), single-quoted (no ~ or $ expands), after `--` (a leading dash is never an option).
-      const saved = approverPlan2.passwordFile === null ? null : resolve(approverPlan2.passwordFile);
-      const showCommand = saved === null ? null : `cat -- '${saved.replaceAll("'", "'\\''")}'`;
-      const signInWords = account === null
-        ? `sign in as one of ${approverPlan2.approvers.join(", ")}`
-        : showCommand === null ? `sign in as ${account} with your password` : `sign in as ${account}`;
-      // The page goes once the console's ledger records this sign-in, when the link expires, or when `up` stops.
-      const opened = link === null ? false : await (async () => {
-        const outcome = localStart ? "local link" as const : "one-time link" as const;
-        const page = await openSignInLink(new URL(link, url).toString(), {
-          parent: pageParent, spent: ledgerSpent(store, outcome, localStart ? null : account), expiresAt: linkExpiresAt,
-          ...(context.upSeams?.signInOpener === undefined ? {} : { opener: context.upSeams.signInOpener }),
-          ...(context.upSeams?.signInPlatform === undefined ? {} : { platform: context.upSeams.signInPlatform }),
-        });
-        removeSignInPageNow = page.stop;
-        return page.opened;
-      })();
-      write("");
-      write(`Toolroll is on ${url}`);
-      if (localStart) {
-        // Local mode (easy-start C4): there is no password to point at; a new start opens a new one-time link.
-        if (opened) {
-          write("Opening it in your browser now, already signed in.");
-          write("If it doesn't open, stop it with Ctrl-C and run the same command again.");
-        } else if (flags.has("no-open")) write("To sign in from this computer's browser, run the same command again without --no-open.");
-        // No opener Toolroll can hand a page to (Windows): no link was minted; a password is the way in.
-        else if (!hasOpener) write(`${NO_SAFE_OPENER.charAt(0).toUpperCase()}${NO_SAFE_OPENER.slice(1)}.`);
-        else write("Your browser didn't open. Stop it with Ctrl-C and run the same command again.");
-      } else if (opened) {
-        write("Opening it in your browser now, already signed in.");
-        write(`If it doesn't open, go to that address and ${signInWords}.`);
-      } else {
-        write(`${signInWords.charAt(0).toUpperCase()}${signInWords.slice(1)}.`);
-      }
-      if (showCommand !== null) write(`Your password: run \`${showCommand}\``);
-      if (!opened) write("Ctrl-C stops it.");
-      if (firstRunDetection !== null) {
-        write("");
-        for (const line of formatFirstRunAgentsTable(firstRunDetection)) write(line);
+      const workerReady = await workerRole.ready;
+      if (!workerReady.ok && fatal === null) {
+        fatal = workerReady.detail;
+        stop();
       }
     }
-  }
-  // A bounded run (--for) counts from readiness, so a slow start never eats the window it asked for.
-  if (forGiven !== undefined && !stopping) {
-    runTimer = setTimeout(stop, Number(forGiven));
-    runTimer.unref?.();
-  }
 
-  // 10. Supervise to the end: the worker drains first (its builds finish or are saved), the builder retires, and
-  // only then does the console stop serving.
-  await stopped;
-  // An unspent sign-in page goes as `up` stops (eight k1).
-  removeSignInPageNow();
-  const workerClosed = workerRole === null
-    ? { problem: null }
-    : await Promise.race([workerRole.done, forced.then(() => ({ problem: null }))]);
-  if (workerClosed.problem !== null && fatal === null) fatal = workerClosed.problem;
-  clearInterval(runnerHeartbeat);
-  if (runTimer !== undefined) clearTimeout(runTimer);
-  dropSignals();
-  retireRunnerIfCurrent(store, runnerName, runnerToken, clock());
-  consoleRole.stop();
-  const closed = await Promise.race([consoleRole.done, forced.then(() => ({ problem: null }))]);
-  if (forceTimer !== undefined) clearTimeout(forceTimer);
+    // A runner with no projects still stays visibly alive while the UI waits for the first addition; the worker's
+    // loops also renew it with their leases. Across a worker restart this keeps the name held.
+    runnerHeartbeat = setInterval(() => {
+      if (stopping) return;
+      let beat: ReturnType<typeof heartbeatRunner>;
+      try {
+        // A short wait at the lock (Store.briefly), and a busy database skips this beat (self-healing, item 4): a throw
+        // here, from a timer, used to end the whole controller.
+        beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()));
+      } catch (error) {
+        if (isDatabaseBusy(error) || stopping) return;
+        fatal = `the builder's heartbeat could not be recorded (${describe(error)})`;
+        stop();
+        return;
+      }
+      if (!beat.ok && !stopping) {
+        fatal = `the builder identity changed (${beat.reason})`;
+        stop();
+      }
+    }, RUNNER_HEARTBEAT_MS);
+    runnerHeartbeat.unref?.();
+
+    // 9. Readiness, then the ONE startup envelope / greeting (finding 11/20).
+    const approverPlan2 = approver as UpApprover;
+    const terminal = !agentRunning && (context.upSeams?.terminal ?? process.stdout.isTTY === true);
+    const upHandoff = buildHandoff({
+      url,
+      login: { account: approverPlan2.passwordFile === null ? approverPlan2.approver : loginAccount(approverPlan2.passwordFile) ?? approverPlan2.approver, file: approverPlan2.passwordFile },
+    });
+    recordUpConsoleUrl(dirname(context.databaseFile), url, clock());
+    let firstRunDetection: FirstRunDetection | null = null;
+    if (fatal === null && !stopping && store.firstSuccessAt(clock()) === null && !store.isDemo()) {
+      firstRunDetection = await (context.upSeams?.detectFirstRun ?? (() => detectFirstRunAgents({ env: context.upSeams?.env ?? process.env, home: context.upSeams?.home ?? homedir() })))().catch(() => null);
+      if (firstRunDetection !== null && !stopping) autoSelectFirstRunDefault(store, firstRunDetection, clock());
+    }
+    if (fatal === null && !stopping) {
+      if (json) {
+        write(
+          envelopeJson({
+            ok: true,
+            command: "up",
+            url,
+            repos,
+            runner: runnerName,
+            approver: approverPlan2.approver,
+            approvers: approverPlan2.approvers,
+            approverVerified: approverPlan2.verified,
+            ...(approverPlan2.passwordFile === null ? {} : { passwordFile: approverPlan2.passwordFile }),
+            handoff: upHandoff,
+            ...(firstRunDetection === null ? {} : { detectedAgents: { recommendedDefault: firstRunDetection.recommendedDefault, readinessSummary: firstRunDetection.readinessSummary, ready: firstRunDetection.readyAgents.map(one => one.id) } }),
+          }),
+        );
+      } else if (!terminal) {
+        // No person at a terminal: an agent started this. It gets the
+        // handoff to relay, never the password, and no browser opens.
+        write("");
+        for (const line of handoffLines(upHandoff, { local: approverPlan2.startAuthority === "local" })) write(line);
+        write("Run `toolroll onboard` inside a repository to add it and install the Toolroll skill for your agent.");
+      } else {
+        // Three lines (onboarding): where it is, that it opens signed in, and what to do if it doesn't. The browser gets a
+        // one-time sign-in link (single use, ten minutes, this computer only); it is never printed. The password stays
+        // saved beside the database, for later and for other devices, and is never printed either.
+        const account = approverPlan2.approver;
+        const localStart = approverPlan2.startAuthority === "local";
+        // The console mints it (its sign-in secrets stay there); it comes back only to be opened, never printed. Its kind
+        // is this start's authority: a local start asks for a local owner's link (it names no account), a full one for the
+        // account's; the console mints only the kind it was started with.
+        const request = upLinkRequest(approverPlan2.startAuthority, account);
+        // Eight k1: the link reaches the browser only through a 0600 page in the database's private run folder, opened by
+        // the platform's own opener with the page's path as its one argument — never in any program's arguments, never
+        // through TOOLROLL_BROWSER_COMMAND (sign-in-page.ts). No opener here, or a run folder that isn't this user's
+        // alone: nothing is minted, and the greeting says how to sign in instead.
+        const pageParent = instanceRunDir(context.databaseFile);
+        const hasOpener = platformOpener(context.upSeams?.signInPlatform) !== null;
+        const canOpen = hasOpener && prepareRunDir(pageParent) === null;
+        // The page goes no later than the link's own deadline, counted from before it is minted.
+        const linkExpiresAt = Date.now() + SIGN_IN_LINK_MS;
+        const link = request === null || flags.has("no-open") || !canOpen ? null : await new Promise<string | null>(resolveLink => {
+          const id = ++linkRequests;
+          const timer = setTimeout(() => { pendingLinks.delete(id); resolveLink(null); }, 10_000);
+          pendingLinks.set(id, value => { clearTimeout(timer); resolveLink(value); });
+          consoleRole?.send({ type: "sign-in-link", id, ...request });
+        });
+        // Every start says where the saved password is and the exact command that shows it, browser or not (Settings
+        // revamp S4, D2). Only the path is printed, never what the file holds: absolute (a relative --db names this
+        // directory), single-quoted (no ~ or $ expands), after `--` (a leading dash is never an option).
+        const saved = approverPlan2.passwordFile === null ? null : resolve(approverPlan2.passwordFile);
+        const showCommand = saved === null ? null : `cat -- '${saved.replaceAll("'", "'\\''")}'`;
+        const signInWords = account === null
+          ? `sign in as one of ${approverPlan2.approvers.join(", ")}`
+          : showCommand === null ? `sign in as ${account} with your password` : `sign in as ${account}`;
+        // The page goes once the console's ledger records this sign-in, when the link expires, or when `up` stops.
+        const opened = link === null ? false : await (async () => {
+          const outcome = localStart ? "local link" as const : "one-time link" as const;
+          const page = await openSignInLink(new URL(link, url).toString(), {
+            parent: pageParent, spent: ledgerSpent(store, outcome, localStart ? null : account), expiresAt: linkExpiresAt,
+            ...(context.upSeams?.signInOpener === undefined ? {} : { opener: context.upSeams.signInOpener }),
+            ...(context.upSeams?.signInPlatform === undefined ? {} : { platform: context.upSeams.signInPlatform }),
+          });
+          removeSignInPageNow = page.stop;
+          return page.opened;
+        })();
+        write("");
+        write(`Toolroll is on ${url}`);
+        if (localStart) {
+          // Local mode (easy-start C4): there is no password to point at; a new start opens a new one-time link.
+          if (opened) {
+            write("Opening it in your browser now, already signed in.");
+            write("If it doesn't open, stop it with Ctrl-C and run the same command again.");
+          } else if (flags.has("no-open")) write("To sign in from this computer's browser, run the same command again without --no-open.");
+          // No opener Toolroll can hand a page to (Windows): no link was minted; a password is the way in.
+          else if (!hasOpener) write(`${NO_SAFE_OPENER.charAt(0).toUpperCase()}${NO_SAFE_OPENER.slice(1)}.`);
+          else write("Your browser didn't open. Stop it with Ctrl-C and run the same command again.");
+        } else if (opened) {
+          write("Opening it in your browser now, already signed in.");
+          write(`If it doesn't open, go to that address and ${signInWords}.`);
+        } else {
+          write(`${signInWords.charAt(0).toUpperCase()}${signInWords.slice(1)}.`);
+        }
+        if (showCommand !== null) write(`Your password: run \`${showCommand}\``);
+        if (!opened) write("Ctrl-C stops it.");
+        if (firstRunDetection !== null) {
+          write("");
+          for (const line of formatFirstRunAgentsTable(firstRunDetection)) write(line);
+        }
+      }
+    }
+    // A bounded run (--for) counts from readiness, so a slow start never eats the window it asked for.
+    if (forGiven !== undefined && !stopping) {
+      runTimer = setTimeout(stop, Number(forGiven));
+      runTimer.unref?.();
+    }
+
+    // 10. Supervise to the end: the worker drains first (its builds finish or are saved), the builder retires, and
+    // only then does the console stop serving.
+    await stopped;
+  } catch (error) {
+    fatal ??= describe(error);
+    stop();
+  } finally {
+    // An unspent sign-in page goes as `up` stops (eight k1).
+    removeSignInPageNow();
+    if (!stopping) stop();
+    const workerClosed = workerRole === null
+      ? { problem: null }
+      : await Promise.race([workerRole.done, forced.then(() => ({ problem: null }))]);
+    if (workerClosed.problem !== null && fatal === null) fatal = workerClosed.problem;
+    if (runnerHeartbeat !== undefined) clearInterval(runnerHeartbeat);
+    if (runTimer !== undefined) clearTimeout(runTimer);
+    dropSignals();
+    // Always stop and await the console even if retiring the runner fails under a SQLite write lock: in single-process
+    // mode `runOperate` closes `store` immediately on return, so a skipped `consoleRole.stop()` leaves the console's
+    // background timers firing against a closed database.
+    try {
+      const retired = forcedTriggered
+        ? { ok: true as const, value: briefly(store, () => retireRunnerIfCurrent(store, runnerName, runnerToken, clock()), 0) }
+        : await retryWriteOnBusy(store, () => retireRunnerIfCurrent(store, runnerName, runnerToken, clock()), {
+            budgetMs: 1_000,
+            shouldStop: () => forcedTriggered,
+          });
+      if (!retired.ok && fatal === null) fatal = `the builder could not sign off (${describe(retired.error)})`;
+    } catch (error) {
+      if (fatal === null) fatal = `the builder could not sign off (${describe(error)})`;
+    }
+    consoleRole.stop();
+    closed = await Promise.race([consoleRole.done, forced.then(() => ({ problem: null }))]);
+    if (!split) {
+      if (workerRole !== null) await workerRole.done;
+      await consoleRole.done;
+    }
+    if (forceTimer !== undefined) clearTimeout(forceTimer);
+  }
   // With nobody left to wait for it, `up` ends once it has signed off, whatever handle lingers.
   if (parentGone) setTimeout(() => process.exit(fatal === null ? EXIT.ok : EXIT.failed), 1_000).unref?.();
   // A live terminal that couldn't be proved stopped (or any other close failure) is said, never "stopped".
@@ -14190,65 +14237,75 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
     codingClosed = true;
     console_.server.closeCoding().catch(() => {});
   };
-  if (stopEarly) {
-    draining = true;
-    closeCoding();
-    let closeProblem: string | null = null;
-    await new Promise<void>(done => console_.server.close(error => { closeProblem = error === undefined || error === null ? null : (error as Error).message; done(); }));
-    port.send({ type: "closed", problem: closeProblem });
-    return closeProblem === null ? EXIT.ok : EXIT.failed;
-  }
   const lifecycleComponent = consoleComponent(config.host, console_.port);
   const lifecycleHolder = `${process.pid}:${randomUUID().slice(0, 8)}`;
-  try { reportLifecycle(store, lifecycleComponent, "started", lifecycleHolder, clock(), { pid: process.pid }); } catch { /* reporting never stops the console */ }
-  const lifecycleBeat = setInterval(() => { try { beatLifecycle(store, lifecycleComponent, lifecycleHolder, clock()); } catch { /* the next beat tries again */ } }, RUNNER_HEARTBEAT_MS);
-  lifecycleBeat.unref?.();
-  port.onMessage(message => {
-    if (message.type === "repos") {
-      activeRepos.clear();
-      for (const repo of message.repos) activeRepos.add(repo);
-    } else if (message.type === "deferred") {
-      // Only ever narrows: a deferred line removed or connected never re-enters this console's scope.
-      const keep = new Set(message.repos);
-      for (const one of [...activeDeferred]) if (!keep.has(one)) activeDeferred.delete(one);
-    } else if (message.type === "stopping") {
-      draining = true;
-      try { reportLifecycle(store, lifecycleComponent, "draining", lifecycleHolder, clock(), { drainUntil: new Date(clock().getTime() + 60_000) }); } catch { /* the flag above still answers */ }
-      closeCoding();
-    }
-    else if (message.type === "sign-in-link") {
-      let link: string | null = null;
-      try { link = consoleSignInLink(console_.server, config.startAuthority, message); } catch { link = null; }
-      port.send({ type: "sign-in-link", id: message.id, link });
-    }
-  });
-
-  // Cockpit B1: who this console is, for bare `toolroll` to prove before it attaches: a fresh secret in the database
-  // (behind the agent fence), and a discovery-only socket beside it. A socket that can't open only means attaching
-  // isn't offered; the console runs either way. The socket is taken FIRST: only the console that owns it publishes a
-  // record. A second console on the same database (another port) never replaces the first one's record.
+  let lifecycleStarted = false;
+  let lifecycleBeat: ReturnType<typeof setInterval> | undefined;
+  let instanceSocket: Awaited<ReturnType<typeof openInstanceSocket>> | null = null;
   let mintedSecret: string | null = null;
-  const instanceSocket = await openInstanceSocket(context.databaseFile,
-    { pid: process.pid, build: packageVersion(), database: context.databaseFile, port: console_.port }, () => mintedSecret,
-    // Easy start D: `toolroll open`'s link verb. mintLocalLink names no account and mints only while local mode is on.
-    () => console_.server.mintLocalLink());
-  if (instanceSocket.ok) {
-    mintedSecret = await claimInstance(store, context.databaseFile, { pid: process.pid, port: console_.port, build: packageVersion(), socket: instanceSocket.name, keyEpoch: console_.server.keyEpoch }, clock());
-    instanceSecret = mintedSecret;
-    if (mintedSecret === null) progress("attach: another console is running on this database — `toolroll` in a repository opens that one");
-  } else progress(`attach: ${instanceSocket.problem} — \`toolroll\` in a repository won't find this console`);
-
-  port.send({ type: "ready", role: "console", build, pid: process.pid, url: console_.url, port: console_.port });
-  await stopped;
-  draining = true;
-  closeCoding();
-  clearInterval(lifecycleBeat);
-  if (instanceSocket.ok) instanceSocket.close();
-  if (mintedSecret !== null) clearInstance(store, mintedSecret);
   let closeProblem: string | null = null;
-  await new Promise<void>(done => console_.server.close(error => { closeProblem = error === undefined || error === null ? null : (error as Error).message; done(); }));
-  try { reportLifecycle(store, lifecycleComponent, "stopped", lifecycleHolder, clock()); } catch { /* a stale row lapses with its heartbeat */ }
-  port.send({ type: "closed", problem: closeProblem });
+  try {
+    if (!stopEarly) {
+      try { reportLifecycle(store, lifecycleComponent, "started", lifecycleHolder, clock(), { pid: process.pid }); lifecycleStarted = true; } catch { /* reporting never stops the console */ }
+      lifecycleBeat = setInterval(() => { if (draining) return; try { beatLifecycle(store, lifecycleComponent, lifecycleHolder, clock()); } catch { /* the next beat tries again */ } }, RUNNER_HEARTBEAT_MS);
+      lifecycleBeat.unref?.();
+      port.onMessage(message => {
+        if (message.type === "repos") {
+          activeRepos.clear();
+          for (const repo of message.repos) activeRepos.add(repo);
+        } else if (message.type === "deferred") {
+          // Only ever narrows: a deferred line removed or connected never re-enters this console's scope.
+          const keep = new Set(message.repos);
+          for (const one of [...activeDeferred]) if (!keep.has(one)) activeDeferred.delete(one);
+        } else if (message.type === "stopping") {
+          draining = true;
+          try { reportLifecycle(store, lifecycleComponent, "draining", lifecycleHolder, clock(), { drainUntil: new Date(clock().getTime() + 60_000) }); } catch { /* the flag above still answers */ }
+          closeCoding();
+        }
+        else if (message.type === "sign-in-link") {
+          let link: string | null = null;
+          try { link = consoleSignInLink(console_.server, config.startAuthority, message); } catch { link = null; }
+          port.send({ type: "sign-in-link", id: message.id, link });
+        }
+      });
+
+      // Cockpit B1: who this console is, for bare `toolroll` to prove before it attaches: a fresh secret in the database
+      // (behind the agent fence), and a discovery-only socket beside it. A socket that can't open only means attaching
+      // isn't offered; the console runs either way. The socket is taken FIRST: only the console that owns it publishes a
+      // record. A second console on the same database (another port) never replaces the first one's record.
+      instanceSocket = await openInstanceSocket(context.databaseFile,
+        { pid: process.pid, build: packageVersion(), database: context.databaseFile, port: console_.port }, () => mintedSecret,
+        // Easy start D: `toolroll open`'s link verb. mintLocalLink names no account and mints only while local mode is on.
+        () => console_.server.mintLocalLink());
+      if (instanceSocket.ok && !stopEarly) {
+        try {
+          mintedSecret = await claimInstance(store, context.databaseFile, { pid: process.pid, port: console_.port, build: packageVersion(), socket: instanceSocket.name, keyEpoch: console_.server.keyEpoch }, clock());
+        } catch {
+          mintedSecret = null;
+        }
+        instanceSecret = mintedSecret;
+        if (mintedSecret === null) progress("attach: another console is running on this database — `toolroll` in a repository opens that one");
+      } else if (!instanceSocket.ok) progress(`attach: ${instanceSocket.problem} — \`toolroll\` in a repository won't find this console`);
+
+      if (!stopEarly) {
+        port.send({ type: "ready", role: "console", build, pid: process.pid, url: console_.url, port: console_.port });
+        await stopped;
+      }
+    }
+  } finally {
+    draining = true;
+    closeCoding();
+    if (lifecycleBeat !== undefined) clearInterval(lifecycleBeat);
+    if (instanceSocket?.ok) instanceSocket.close();
+    if (mintedSecret !== null) {
+      try { briefly(store, () => clearInstance(store, mintedSecret!), 50); } catch { /* the next start replaces or clears it */ }
+    }
+    await new Promise<void>(done => console_.server.close(error => { closeProblem = error === undefined || error === null ? null : (error as Error).message; done(); }));
+    if (lifecycleStarted) {
+      try { briefly(store, () => reportLifecycle(store, lifecycleComponent, "stopped", lifecycleHolder, clock()), 50); } catch { /* a stale row lapses with its heartbeat */ }
+    }
+    port.send({ type: "closed", problem: closeProblem });
+  }
   return closeProblem === null ? EXIT.ok : EXIT.failed;
 }
 
@@ -14578,345 +14635,372 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     await ready;
   };
 
-  // Before any new work: every watch a predecessor left needing recovery on a project this start doesn't name — one
-  // being removed when it died — is taken over (its incarnation recovered in that step) and let go. Only projects the
-  // store still binds to this runner; the start's own projects recover in their own loops below (round 1, finding 2).
-  const named = new Set([...config.repos, ...(config.deferredRepos ?? [])]);
-  const runnerNow = store.getRunner(runnerName)?.runner;
-  const verifiedBoundNow = new Set(runnerNow?.repos ?? []);
-  const deferredBoundNow = new Set(runnerNow?.deferredRepos ?? []);
-  const draining = [...new Set(predecessorWatches(store, runnerName, clock()).map(one => one.repo))].filter(
-    repo => !named.has(repo) && (verifiedBoundNow.has(repo) || deferredBoundNow.has(repo)),
-  );
-  for (const repo of draining) progress(`${projectName(repo)} was being removed when the previous worker stopped: recovering its work first`);
-  await Promise.all(draining.map(repo => launchRepo(repo, false, true, false, !verifiedBoundNow.has(repo))));
-  const openRepos = new Set(store.handle.prepare(
-    "SELECT DISTINCT tr.repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL",
-  ).all().map(row => row["repo"]));
-  const adoptionRepos = (config.deferredRepos ?? []).filter(repo => openRepos.has(repo) && (deferredBoundNow.has(repo) || verifiedBoundNow.has(repo)));
-  const startupRepos = [...new Set([...config.repos, ...adoptionRepos])];
-  await Promise.all(startupRepos.map(repo => launchRepo(repo, false)));
-  // When startup launches zero watch loops (e.g. every saved repo is deferred and none has an open run), prune closed
-  // run-host records when not gated, refresh the runner heartbeat, and record the adoption marker so the update's
-  // health check sees that this worker established an empty adoption set. Skip global claim cleanup here so an idle
-  // worker starting up cannot release another runner's freshly taken claim before it opens its run.
-  if (draining.length === 0 && startupRepos.length === 0 && fatal === null && !stopping && context.databaseFile !== ":memory:") {
-    const stateDir = dirname(context.databaseFile);
-    if (!startupAdoptionSwept.has(store)) {
-      startupAdoptionSwept.add(store);
-      if (!updateActivationGated(stateDir)) {
-        try { pruneClosedRunHostRecords(stateDir, runId => store.getRun(runId)?.outcome === null); } catch { /* the next start tries again */ }
-      }
-    }
-    let beatOk = true;
-    try {
-      const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()));
-      if (!beat.ok) {
-        beatOk = false;
-        fatal = `the builder identity changed during startup (${beat.reason})`;
-        stop();
-      }
-    } catch { /* next beat retries */ }
-    if (beatOk && !stopping) {
-      recordWorkerAdoptionDone(stateDir, { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } }, clock());
-    }
-  }
-
-  // Telegram: one follower for the whole service, never one per project loop. Replies and notifications go out from
-  // it, over the same transport in the same cycle. A token saved while the service runs connects within seconds; a
-  // follower that dies is started again.
-  const telegramController = new AbortController();
-  followControllers.push(telegramController);
-  if (stopping) telegramController.abort();
-  const telegramSupervisor = (async (): Promise<void> => {
-    const pause = (ms: number) => new Promise<void>(resolvePause => {
-      const timer = setTimeout(done, ms);
-      function done(): void { clearTimeout(timer); telegramController.signal.removeEventListener("abort", done); resolvePause(); }
-      // An aborted signal never fires again: without this a stop waited the whole pause.
-      if (telegramController.signal.aborted) done();
-      else telegramController.signal.addEventListener("abort", done, { once: true });
-    });
-    while (!stopping && !telegramController.signal.aborted) {
-      const follower = startTelegramFollower({
-        context, publicUrl: config.publicUrl ?? undefined, signal: telegramController.signal, progress, label: "telegram:",
-        died: { prefix: "", next: "starting it again" }, owner: `service-${randomUUID()}`,
-      });
-      if (follower !== null) await follower;
-      // Without a token (or on a fenced network) look again shortly; the fence line is said once.
-      if (follower === null && loadBotToken(process.env, context.telegramTokenFile) !== null) break;
-      await pause(follower === null ? 2_000 : 5_000);
-    }
-  })();
-
-  // The start's own projects and folders were resolved by `up`: taken as they are, never read again on this thread.
-  const dynamicCeiling = resolveCeiling(config.repos, config.projectRoots, path => resolve(path)).ceiling;
-  const rejected = new Set<string>();
-  /** When each refused saved line was last proved, and whether its admission was recorded then. */
-  const refused = new Map<string, { at: number; recorded: boolean }>();
-  // Saved lines' identities, resolved off the thread under a deadline (project-identity.ts): a line whose folder
-  // doesn't answer is skipped this pass, and never holds up the others.
-  const lineIdentities = projectIdentities();
-  /** The saved line(s) each active project came from: `up`'s proof for the start's own, the line admitted for later ones. */
-  const admittedLines = new Map<string, string[]>(Object.entries(config.repoLines ?? {}));
-  const initialPermissionBlocked = (() => {
-    try { return listDeferredProjectBlocks(store).map(one => one.path); } catch { return []; }
-  })();
-  const releaseDeferredBinding = (repo: string): void => {
-    if (activeRepos.has(repo)) return;
-    if (loopResults.has(repo)) releasedRepos.add(repo);
-    else {
-      const removed = removeRunnerRepoAuthed(store, { name: runnerName, token: runnerToken, repo }, clock());
-      if (!removed.ok) throw new Error(`could not remove ${repo} from the worker (${removed.reason})`);
-    }
-  };
-  const deferred = upDeferredRetry(
-    config.deferredRepos ?? [],
-    async input => {
-      const probed = await proveSavedOffLoop(input);
-      return probed.kind === "ok" ? { kind: "ok" as const, value: { line: probed.line, root: probed.root } } : probed;
-    },
-    5_000,
-    Date.now,
-    DEFERRED_RETRY_MAX_MS,
-    {
-      permissionEveryMs: DEFERRED_PERMISSION_RETRY_MS,
-      initialPermissionBlocked,
-      onPermissionDenied: (input, detail) => {
-        try {
-          const noticed = briefly(store, () => recordDeferredProjectBlocked(store, { path: input, detail, now: clock() }));
-          if (noticed.surfaced) progress(noticed.message);
-        } catch { /* advisory when database is busy */ }
-      },
-      onRemoved: input => {
-        releaseDeferredBinding(input);
-        try { briefly(store, () => clearDeferredProjectBlocked(store, input)); } catch { /* advisory */ }
-      },
-    },
-  );
-  const deferredGenerations = config.deferredGenerations ?? {};
-  const reportDeferred = (): void => port.send({ type: "deferred", repos: deferred.list() });
-  // The saved-projects pass, named in the worker's event-loop monitor (loop-lag.ts) like every other pass.
-  const registryLag = joinLoopLag("registry", line => progress(`watch: ${line}`));
-  const registrySupervisor = (async (): Promise<void> => {
-    const sleep = (ms: number) => new Promise(resolveSleep => setTimeout(resolveSleep, ms));
-    while (!stopping) {
-      const loaded = await loadProjectRegistry(registryPath);
-      if ("error" in loaded) {
-        fatal = loaded.error;
-        stop();
-        break;
-      }
-      // A saved line removed while this start runs takes the start's authority for it with it, for good.
-      if (deferred.keepOnly(loaded.repos)) reportDeferred();
-      const plain = loaded.repos.filter(one => !deferred.has(one));
-      await lineIdentities.refresh(plain);
-      // Removed from the saved list: stop building it and take it out of the console. A pinned start keeps its own.
-      // Each project is judged by its own saved line (the one it was proved or admitted from, or itself), never by
-      // whether some other folder answered: an unrelated folder that is away never keeps a removed project building.
-      const saved = new Set(loaded.repos);
-      let removed = false;
-      for (const repo of [...activeRepos]) {
-        const lines = admittedLines.get(repo) ?? [repo];
-        if (stopping || pinnedRepos.has(repo) || saved.has(repo) || lines.some(line => saved.has(line))) continue;
-        activeRepos.delete(repo);
-        removed = true;
-        releasedRepos.add(repo);
-        if (!loopResults.has(repo)) releasedRepos.delete(repo);
-      }
-      if (removed) reportRepos();
-      for (const candidate of loaded.repos) {
-        if (stopping) break;
-        // Skipped at start because it didn't answer: connected on the start's own authority once it does.
-        if (deferred.has(candidate)) {
-          try { if (briefly(store, () => consumeDeferredProjectRetry(store, candidate))) deferred.retryNow(candidate); } catch { /* busy: try next beat */ }
-          if (deferred.isDue(candidate)) await registryLag.during("deferred", () => connectDeferred(candidate));
-          continue;
-        }
-        const canonical = lineIdentities.known(candidate);
-        // Not answered yet: looked at again on the next pass.
-        if (canonical === undefined) continue;
-        // Still letting go of an earlier removal: it rejoins on the next pass after its watch has stopped.
-        if (canonical !== null && (activeRepos.has(canonical) || releasedRepos.has(canonical))) continue;
-        // Refused a moment ago and nothing about its admission changed: its folder is proved again (a git process)
-        // every REFUSED_RETRY_MS, not on every 500 ms pass.
-        const refusedAt = refused.get(candidate);
-        if (refusedAt !== undefined && Date.now() - refusedAt.at < REFUSED_RETRY_MS && refusedAt.recorded === admissionRecorded(store, canonical ?? candidate)) continue;
-        const approvedAdditions = context.additionalProjectRepos?.() ?? [];
-        // A start serving nothing yet (its saved projects all away) is an empty ceiling, never the unscoped mode: a
-        // name that matches no path stands in, so a line saved later still needs its recorded admission.
-        const admittedRepos = [...dynamicCeiling.repos, ...approvedAdditions];
-        const admittedCeiling = { repos: admittedRepos.length === 0 && dynamicCeiling.roots.length === 0 ? ["/\0nothing-admitted"] : admittedRepos, roots: dynamicCeiling.roots, canon: (path: string) => lineIdentities.known(path) ?? null };
-        // A project added after this start (`repos add`, the lead, the console) carries its recorded admission; a
-        // registry line alone is not authority. Either way the folder is proved to be that Git checkout again.
-        const proving: string = canonical ?? "";
-        const allowed = canonical !== null && await registryLag.during("projects", async () =>
-          ((await authorizedProject(admittedCeiling, proving)) || admissionRecorded(store, proving)) &&
-          (await proveRepo(proving)) === proving);
-        if (!allowed) {
-          if (!rejected.has(candidate)) {
-            rejected.add(candidate);
-            progress(`project not connected — ${candidate} isn't a Git repository added with \`toolroll repos add\` or the console`);
-          }
-          refused.set(candidate, { at: Date.now(), recorded: admissionRecorded(store, canonical ?? candidate) });
-          continue;
-        }
-        rejected.delete(candidate);
-        refused.delete(candidate);
-        admittedLines.set(canonical, [...new Set([...admittedLines.get(canonical) ?? [], candidate])]);
-        await launchRepo(canonical, true);
-      }
-      if (!stopping) await sleep(500);
-    }
-  })().catch(error => {
-    fatal = `the project registry stopped (${describe(error)})`;
-    stop();
-  }).finally(() => registryLag.stop());
-  /**
-   * A saved project the start couldn't reach, back now: connected only as the very folder that was saved (a parent
-   * checkout found because the saved one lost its .git is another project, needing its own admission), and only while
-   * the line is still saved, checked under the saved list's lock with the binding made inside it, so a removal racing
-   * the proof always wins.
-   */
-  async function connectDeferred(candidate: string): Promise<void> {
-    const proved = await deferred.retry(candidate);
-    if (proved === null || stopping) return;
-    // Only the very folder that was saved: the saved line must still resolve to itself, and git's checkout must be that
-    // folder. A parent checkout, or the saved path now leading somewhere else, is another project needing admission.
-    if (proved.line !== candidate || proved.root !== candidate) {
-      releaseDeferredBinding(candidate);
-      deferred.revoke(candidate);
-      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
-      reportDeferred();
-      progress(proved.root !== proved.line
-        ? `saved project not connected — ${candidate} came back as part of ${proved.root}; add it again to connect it`
-        : `saved project not connected — ${candidate} now leads to ${proved.line}; add it again to connect it`);
-      return;
-    }
-    const root = candidate;
-    if (activeRepos.has(root) || releasedRepos.has(root)) {
-      deferred.revoke(candidate);
-      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
-      reportDeferred();
-      return;
-    }
-    // Bound under the saved list's lock: the line is still saved AND has not been removed since this start read it
-    // (its removal count unchanged, so a removal and a save again during the proof still counts as removed).
-    let launching: Promise<void> | null = null;
-    let removedSince = false;
-    await updateProjectRegistry(registryPath, current => {
-      if (stopping || !deferred.has(candidate)) return current;
-      const count = registryRemovals(registryPath)?.[candidate] ?? (registryRemovals(registryPath) === null ? -2 : 0);
-      if (!current.repos.includes(candidate) || count !== deferredGenerations[candidate]) {
-        deferred.revoke(candidate);
-        releaseDeferredBinding(candidate);
-        removedSince = true;
-        return current;
-      }
-      deferred.revoke(candidate);
-      admittedLines.set(root, [candidate]);
-      launching = launchRepo(root, true);
-      return current;
-    });
-    if (removedSince) {
-      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
-      reportDeferred();
-      progress(`saved project not connected — ${candidate} was removed while it was away; add it again to connect it`);
-      return;
-    }
-    if (launching === null) return;
-    try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
-    reportDeferred();
-    progress(`saved project is back — connecting ${root}`);
-    await launching;
-  }
-
-  // Provider readiness (v47): this machine's non-spending observations, recorded under its own runner name at start
-  // and again every two minutes — so every route projection can say ready / unavailable / unknown per provider, the
-  // dispatch gate can halt a leg this machine cannot run, and an agent signed in after the start (a first run: install
-  // Toolroll, then `claude auth login`) is seen without a restart and its waiting tasks start. Production only: a
-  // test's injected agent runner is a fake, and its readiness would be a fiction.
+  let telegramSupervisor: Promise<void> | null = null;
+  let registrySupervisor: Promise<void> | null = null;
   let readinessTimer: ReturnType<typeof setInterval> | undefined;
   let initialReadinessTimer: ReturnType<typeof setTimeout> | undefined;
-  if (context.agentRunner === undefined) {
-    const READINESS_EVERY_MS = 2 * 60_000;
-    let observing = false;
-    const observeReadiness = (): void => {
-      if (observing || stopping) return;
-      observing = true;
-      void observeProviderReadiness((file, args, options) => run(file, args, { timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }), process.env, PROVIDER_IDS, provider => store.acpAttestationFor(provider, runnerName))
-        .then(async observed => {
-          if (stopping) return;
-          if (await writerFree(store, 1_000)) {
-            if (!stopping) briefly(store, () => reportProviderReadinessAuthed(store, { name: runnerName, token: runnerToken, observations: observed }, clock()), 50);
-          }
-        })
-        .catch(() => {
-          // A probe that cannot run leaves readiness as it was — never a fiction.
-        })
-        .finally(() => { observing = false; });
+  let stopLiveBackups: (() => Promise<void>) | null = null;
+  let aliveTimer: ReturnType<typeof setInterval> | undefined;
+  try {
+    // Before any new work: every watch a predecessor left needing recovery on a project this start doesn't name — one
+    // being removed when it died — is taken over (its incarnation recovered in that step) and let go. Only projects the
+    // store still binds to this runner; the start's own projects recover in their own loops below (round 1, finding 2).
+    const named = new Set([...config.repos, ...(config.deferredRepos ?? [])]);
+    const runnerNow = store.getRunner(runnerName)?.runner;
+    const verifiedBoundNow = new Set(runnerNow?.repos ?? []);
+    const deferredBoundNow = new Set(runnerNow?.deferredRepos ?? []);
+    const draining = [...new Set(predecessorWatches(store, runnerName, clock()).map(one => one.repo))].filter(
+      repo => !named.has(repo) && (verifiedBoundNow.has(repo) || deferredBoundNow.has(repo)),
+    );
+    for (const repo of draining) progress(`${projectName(repo)} was being removed when the previous worker stopped: recovering its work first`);
+    await Promise.all(draining.map(repo => launchRepo(repo, false, true, false, !verifiedBoundNow.has(repo))));
+    const openRepos = new Set(store.handle.prepare(
+      "SELECT DISTINCT tr.repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL",
+    ).all().map(row => row["repo"]));
+    const adoptionRepos = (config.deferredRepos ?? []).filter(repo => openRepos.has(repo) && (deferredBoundNow.has(repo) || verifiedBoundNow.has(repo)));
+    const startupRepos = [...new Set([...config.repos, ...adoptionRepos])];
+    await Promise.all(startupRepos.map(repo => launchRepo(repo, false)));
+    // When startup launches zero watch loops (e.g. every saved repo is deferred and none has an open run), prune closed
+    // run-host records when not gated, refresh the runner heartbeat, and record the adoption marker so the update's
+    // health check sees that this worker established an empty adoption set. Skip global claim cleanup here so an idle
+    // worker starting up cannot release another runner's freshly taken claim before it opens its run.
+    if (draining.length === 0 && startupRepos.length === 0 && fatal === null && !stopping && context.databaseFile !== ":memory:") {
+      const stateDir = dirname(context.databaseFile);
+      if (!startupAdoptionSwept.has(store)) {
+        startupAdoptionSwept.add(store);
+        if (!updateActivationGated(stateDir)) {
+          try { pruneClosedRunHostRecords(stateDir, runId => store.getRun(runId)?.outcome === null); } catch { /* the next start tries again */ }
+        }
+      }
+      let beatOk = true;
+      try {
+        const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()));
+        if (!beat.ok) {
+          beatOk = false;
+          fatal = `the builder identity changed during startup (${beat.reason})`;
+          stop();
+        }
+      } catch { /* next beat retries */ }
+      if (beatOk && !stopping) {
+        recordWorkerAdoptionDone(stateDir, { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } }, clock());
+      }
+    }
+
+    // Telegram: one follower for the whole service, never one per project loop. Replies and notifications go out from
+    // it, over the same transport in the same cycle. A token saved while the service runs connects within seconds; a
+    // follower that dies is started again.
+    const telegramController = new AbortController();
+    followControllers.push(telegramController);
+    if (stopping) telegramController.abort();
+    telegramSupervisor = (async (): Promise<void> => {
+      const pause = (ms: number) => new Promise<void>(resolvePause => {
+        const timer = setTimeout(done, ms);
+        function done(): void { clearTimeout(timer); telegramController.signal.removeEventListener("abort", done); resolvePause(); }
+        // An aborted signal never fires again: without this a stop waited the whole pause.
+        if (telegramController.signal.aborted) done();
+        else telegramController.signal.addEventListener("abort", done, { once: true });
+      });
+      while (!stopping && !telegramController.signal.aborted) {
+        const follower = startTelegramFollower({
+          context, publicUrl: config.publicUrl ?? undefined, signal: telegramController.signal, progress, label: "telegram:",
+          died: { prefix: "", next: "starting it again" }, owner: `service-${randomUUID()}`,
+        });
+        if (follower !== null) await follower;
+        // Without a token (or on a fenced network) look again shortly; the fence line is said once.
+        if (follower === null && loadBotToken(process.env, context.telegramTokenFile) !== null) break;
+        await pause(follower === null ? 2_000 : 5_000);
+      }
+    })();
+
+    // The start's own projects and folders were resolved by `up`: taken as they are, never read again on this thread.
+    const dynamicCeiling = resolveCeiling(config.repos, config.projectRoots, path => resolve(path)).ceiling;
+    const rejected = new Set<string>();
+    /** When each refused saved line was last proved, and whether its admission was recorded then. */
+    const refused = new Map<string, { at: number; recorded: boolean }>();
+    // Saved lines' identities, resolved off the thread under a deadline (project-identity.ts): a line whose folder
+    // doesn't answer is skipped this pass, and never holds up the others.
+    const lineIdentities = projectIdentities();
+    /** The saved line(s) each active project came from: `up`'s proof for the start's own, the line admitted for later ones. */
+    const admittedLines = new Map<string, string[]>(Object.entries(config.repoLines ?? {}));
+    const initialPermissionBlocked = (() => {
+      try { return listDeferredProjectBlocks(store).map(one => one.path); } catch { return []; }
+    })();
+    const releaseDeferredBinding = (repo: string): void => {
+      if (stopping || activeRepos.has(repo)) return;
+      if (loopResults.has(repo)) releasedRepos.add(repo);
+      else {
+        const removed = removeRunnerRepoAuthed(store, { name: runnerName, token: runnerToken, repo }, clock());
+        if (!removed.ok) throw new Error(`could not remove ${repo} from the worker (${removed.reason})`);
+      }
     };
-    // Defer the initial CLI readiness probes briefly past worker startup so subprocess spawns and DB writes do not
-    // contend with startup adoption and lease acquisition.
-    initialReadinessTimer = setTimeout(observeReadiness, 5_000);
-    initialReadinessTimer.unref?.();
-    readinessTimer = setInterval(observeReadiness, READINESS_EVERY_MS);
-    readinessTimer.unref?.();
-  }
-  try { notifyVersionLive(context.store, dirname(context.databaseFile), PACKAGE_VERSION, clock()); } catch { /* A display fact; never blocks the worker. */ }
-  recordRunnerVersion(dirname(context.databaseFile), runnerName, PACKAGE_VERSION, clock());
-  // v137: the continuous database copy, off the hot path (live-backup.ts: a worker thread copies, checks and hashes).
-  // Never inside a project or a build checkout. A test's injected agent runner means a test: no background copies.
-  const stopLiveBackups = context.agentRunner === undefined
-    ? startLiveBackups(store, context.databaseFile, () => [...new Set([...activeRepos, ...store.knownRepos(), pool])])
-    : null;
-
-  // Ready once every project's loop holds its lease; a loop that failed to start ends this worker instead.
-  if (fatal === null && !stopping) port.send({ type: "ready", role: "worker", build, pid: process.pid, url: null, port: null });
-
-  // Self-healing, item 6: the worker's word to `up` that its event loop runs, with each project loop's state, every
-  // few seconds; `up` restarts a worker that stops saying it. A project loop whose cleanup (past its builds) hasn't
-  // ended long after its grace is wedged: the worker stops, and its deadline ends it once its builds are proved stopped.
-  const cleanupSince = new Map<string, { stage: string; at: number }>();
-  const aliveTimer = setInterval(() => {
-    const repos = [...loopHealth.entries()].filter(([repo]) => loopResults.has(repo)).map(([, read]) => read());
-    port.send({ type: "alive", stopping, repos, liveBuilds: liveProviderCount() });
-    if (stopping) return;
-    for (const one of repos) {
-      if (one.cleanup === null || one.cleanup === "its builds") { cleanupSince.delete(one.repo); continue; }
-      const since = cleanupSince.get(one.repo);
-      if (since === undefined || since.stage !== one.cleanup) { cleanupSince.set(one.repo, { stage: one.cleanup, at: Date.now() }); continue; }
-      if (Date.now() - since.at < config.stopGraceMs + SHUTDOWN_DEADLINE_MS) continue;
-      fatal = `${prefix(one.repo)}its loop stopped but never finished stopping (still waiting on ${one.cleanup})`;
-      stop();
-      return;
+    const deferred = upDeferredRetry(
+      config.deferredRepos ?? [],
+      async input => {
+        const probed = await proveSavedOffLoop(input);
+        return probed.kind === "ok" ? { kind: "ok" as const, value: { line: probed.line, root: probed.root } } : probed;
+      },
+      5_000,
+      Date.now,
+      DEFERRED_RETRY_MAX_MS,
+      {
+        permissionEveryMs: DEFERRED_PERMISSION_RETRY_MS,
+        initialPermissionBlocked,
+        onPermissionDenied: (input, detail) => {
+          if (stopping) return;
+          try {
+            const noticed = briefly(store, () => recordDeferredProjectBlocked(store, { path: input, detail, now: clock() }));
+            if (noticed.surfaced) progress(noticed.message);
+          } catch { /* advisory when database is busy */ }
+        },
+        onRemoved: input => {
+          if (stopping) return;
+          releaseDeferredBinding(input);
+          try { briefly(store, () => clearDeferredProjectBlocked(store, input)); } catch { /* advisory */ }
+        },
+      },
+    );
+    const deferredGenerations = config.deferredGenerations ?? {};
+    const reportDeferred = (): void => port.send({ type: "deferred", repos: deferred.list() });
+    // The saved-projects pass, named in the worker's event-loop monitor (loop-lag.ts) like every other pass.
+    const registryLag = joinLoopLag("registry", line => progress(`watch: ${line}`));
+    registrySupervisor = (async (): Promise<void> => {
+      while (!stopping) {
+        const loaded = await loadProjectRegistry(registryPath);
+        if (stopping) break;
+        if ("error" in loaded) {
+          fatal = loaded.error;
+          stop();
+          break;
+        }
+        // A saved line removed while this start runs takes the start's authority for it with it, for good.
+        if (deferred.keepOnly(loaded.repos)) reportDeferred();
+        const plain = loaded.repos.filter(one => !deferred.has(one));
+        await lineIdentities.refresh(plain);
+        if (stopping) break;
+        // Removed from the saved list: stop building it and take it out of the console. A pinned start keeps its own.
+        // Each project is judged by its own saved line (the one it was proved or admitted from, or itself), never by
+        // whether some other folder answered: an unrelated folder that is away never keeps a removed project building.
+        const saved = new Set(loaded.repos);
+        let removed = false;
+        for (const repo of [...activeRepos]) {
+          const lines = admittedLines.get(repo) ?? [repo];
+          if (stopping || pinnedRepos.has(repo) || saved.has(repo) || lines.some(line => saved.has(line))) continue;
+          activeRepos.delete(repo);
+          removed = true;
+          releasedRepos.add(repo);
+          if (!loopResults.has(repo)) releasedRepos.delete(repo);
+        }
+        if (removed) reportRepos();
+        for (const candidate of loaded.repos) {
+          if (stopping) break;
+          // Skipped at start because it didn't answer: connected on the start's own authority once it does.
+          if (deferred.has(candidate)) {
+            try { if (briefly(store, () => consumeDeferredProjectRetry(store, candidate))) deferred.retryNow(candidate); } catch { /* busy: try next beat */ }
+            if (deferred.isDue(candidate)) await registryLag.during("deferred", () => connectDeferred(candidate));
+            continue;
+          }
+          const canonical = lineIdentities.known(candidate);
+          // Not answered yet: looked at again on the next pass.
+          if (canonical === undefined) continue;
+          // Still letting go of an earlier removal: it rejoins on the next pass after its watch has stopped.
+          if (canonical !== null && (activeRepos.has(canonical) || releasedRepos.has(canonical))) continue;
+          // Refused a moment ago and nothing about its admission changed: its folder is proved again (a git process)
+          // every REFUSED_RETRY_MS, not on every 500 ms pass.
+          const refusedAt = refused.get(candidate);
+          if (refusedAt !== undefined && Date.now() - refusedAt.at < REFUSED_RETRY_MS && refusedAt.recorded === admissionRecorded(store, canonical ?? candidate)) continue;
+          const approvedAdditions = context.additionalProjectRepos?.() ?? [];
+          // A start serving nothing yet (its saved projects all away) is an empty ceiling, never the unscoped mode: a
+          // name that matches no path stands in, so a line saved later still needs its recorded admission.
+          const admittedRepos = [...dynamicCeiling.repos, ...approvedAdditions];
+          const admittedCeiling = { repos: admittedRepos.length === 0 && dynamicCeiling.roots.length === 0 ? ["/\0nothing-admitted"] : admittedRepos, roots: dynamicCeiling.roots, canon: (path: string) => lineIdentities.known(path) ?? null };
+          // A project added after this start (`repos add`, the lead, the console) carries its recorded admission; a
+          // registry line alone is not authority. Either way the folder is proved to be that Git checkout again.
+          const proving: string = canonical ?? "";
+          const allowed = canonical !== null && await registryLag.during("projects", async () =>
+            ((await authorizedProject(admittedCeiling, proving)) || admissionRecorded(store, proving)) &&
+            (await proveRepo(proving)) === proving);
+          if (stopping) break;
+          if (!allowed) {
+            if (!rejected.has(candidate)) {
+              rejected.add(candidate);
+              progress(`project not connected — ${candidate} isn't a Git repository added with \`toolroll repos add\` or the console`);
+            }
+            refused.set(candidate, { at: Date.now(), recorded: admissionRecorded(store, canonical ?? candidate) });
+            continue;
+          }
+          rejected.delete(candidate);
+          refused.delete(candidate);
+          admittedLines.set(canonical, [...new Set([...admittedLines.get(canonical) ?? [], candidate])]);
+          await launchRepo(canonical, true);
+        }
+        if (!stopping) await relaunchPause(500);
+      }
+    })().catch(error => {
+      if (!stopping) {
+        fatal = `the project registry stopped (${describe(error)})`;
+        stop();
+      }
+    }).finally(() => registryLag.stop());
+    /**
+     * A saved project the start couldn't reach, back now: connected only as the very folder that was saved (a parent
+     * checkout found because the saved one lost its .git is another project, needing its own admission), and only while
+     * the line is still saved, checked under the saved list's lock with the binding made inside it, so a removal racing
+     * the proof always wins.
+     */
+    async function connectDeferred(candidate: string): Promise<void> {
+      const proved = await deferred.retry(candidate);
+      if (proved === null || stopping) return;
+      // Only the very folder that was saved: the saved line must still resolve to itself, and git's checkout must be that
+      // folder. A parent checkout, or the saved path now leading somewhere else, is another project needing admission.
+      if (proved.line !== candidate || proved.root !== candidate) {
+        releaseDeferredBinding(candidate);
+        deferred.revoke(candidate);
+        try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
+        reportDeferred();
+        progress(proved.root !== proved.line
+          ? `saved project not connected — ${candidate} came back as part of ${proved.root}; add it again to connect it`
+          : `saved project not connected — ${candidate} now leads to ${proved.line}; add it again to connect it`);
+        return;
+      }
+      const root = candidate;
+      if (activeRepos.has(root) || releasedRepos.has(root)) {
+        deferred.revoke(candidate);
+        try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
+        reportDeferred();
+        return;
+      }
+      // Bound under the saved list's lock: the line is still saved AND has not been removed since this start read it
+      // (its removal count unchanged, so a removal and a save again during the proof still counts as removed).
+      let launching: Promise<void> | null = null;
+      let removedSince = false;
+      await updateProjectRegistry(registryPath, current => {
+        if (stopping || !deferred.has(candidate)) return current;
+        const count = registryRemovals(registryPath)?.[candidate] ?? (registryRemovals(registryPath) === null ? -2 : 0);
+        if (!current.repos.includes(candidate) || count !== deferredGenerations[candidate]) {
+          deferred.revoke(candidate);
+          releaseDeferredBinding(candidate);
+          removedSince = true;
+          return current;
+        }
+        deferred.revoke(candidate);
+        admittedLines.set(root, [candidate]);
+        launching = launchRepo(root, true);
+        return current;
+      });
+      if (stopping) return;
+      if (removedSince) {
+        try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
+        reportDeferred();
+        progress(`saved project not connected — ${candidate} was removed while it was away; add it again to connect it`);
+        return;
+      }
+      if (launching === null) return;
+      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
+      reportDeferred();
+      progress(`saved project is back — connecting ${root}`);
+      await launching;
     }
-  }, WORKER_ALIVE_EVERY_MS);
-  aliveTimer.unref?.();
 
-  await stopped;
-  if (initialReadinessTimer !== undefined) clearTimeout(initialReadinessTimer);
-  if (readinessTimer !== undefined) clearInterval(readinessTimer);
-  await registrySupervisor;
-  await Promise.all(relaunches.values());
-  const endedLoops = await Promise.all(loopResults.values());
-  if (fatal === null) {
-    const failedShutdown = endedLoops.find(one => !one.result.ok && one.result.reason === "shutdown-failed");
-    if (failedShutdown !== undefined && !failedShutdown.result.ok) {
-      fatal = `${prefix(failedShutdown.repo)}${failedShutdown.result.detail}`;
+    // Provider readiness (v47): this machine's non-spending observations, recorded under its own runner name at start
+    // and again every two minutes — so every route projection can say ready / unavailable / unknown per provider, the
+    // dispatch gate can halt a leg this machine cannot run, and an agent signed in after the start (a first run: install
+    // Toolroll, then `claude auth login`) is seen without a restart and its waiting tasks start. Production only: a
+    // test's injected agent runner is a fake, and its readiness would be a fiction.
+    if (context.agentRunner === undefined) {
+      const READINESS_EVERY_MS = 2 * 60_000;
+      let observing = false;
+      const observeReadiness = (): void => {
+        if (observing || stopping) return;
+        observing = true;
+        void observeProviderReadiness(
+          (file, args, options) => run(file, args, { timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }),
+          process.env,
+          PROVIDER_IDS,
+          provider => stopping ? null : store.acpAttestationFor(provider, runnerName),
+        )
+          .then(async observed => {
+            if (stopping) return;
+            if (await writerFree(store, 1_000, { shouldStop: () => stopping })) {
+              if (!stopping) briefly(store, () => reportProviderReadinessAuthed(store, { name: runnerName, token: runnerToken, observations: observed }, clock()), 50);
+            }
+          })
+          .catch(() => {
+            // A probe that cannot run leaves readiness as it was — never a fiction.
+          })
+          .finally(() => { observing = false; });
+      };
+      // Defer the initial CLI readiness probes briefly past worker startup so subprocess spawns and DB writes do not
+      // contend with startup adoption and lease acquisition.
+      initialReadinessTimer = setTimeout(observeReadiness, 5_000);
+      initialReadinessTimer.unref?.();
+      readinessTimer = setInterval(observeReadiness, READINESS_EVERY_MS);
+      readinessTimer.unref?.();
     }
+    try { notifyVersionLive(context.store, dirname(context.databaseFile), PACKAGE_VERSION, clock()); } catch { /* A display fact; never blocks the worker. */ }
+    recordRunnerVersion(dirname(context.databaseFile), runnerName, PACKAGE_VERSION, clock());
+    // v137: the continuous database copy, off the hot path (live-backup.ts: a worker thread copies, checks and hashes).
+    // Never inside a project or a build checkout. A test's injected agent runner means a test: no background copies.
+    stopLiveBackups = context.agentRunner === undefined
+      ? startLiveBackups(store, context.databaseFile, () => [...new Set([...activeRepos, ...store.knownRepos(), pool])])
+      : null;
+
+    // Ready once every project's loop holds its lease; a loop that failed to start ends this worker instead.
+    if (fatal === null && !stopping) port.send({ type: "ready", role: "worker", build, pid: process.pid, url: null, port: null });
+
+    // Self-healing, item 6: the worker's word to `up` that its event loop runs, with each project loop's state, every
+    // few seconds; `up` restarts a worker that stops saying it. A project loop whose cleanup (past its builds) hasn't
+    // ended long after its grace is wedged: the worker stops, and its deadline ends it once its builds are proved stopped.
+    const cleanupSince = new Map<string, { stage: string; at: number }>();
+    aliveTimer = setInterval(() => {
+      const repos = [...loopHealth.entries()].filter(([repo]) => loopResults.has(repo)).map(([, read]) => read());
+      port.send({ type: "alive", stopping, repos, liveBuilds: liveProviderCount() });
+      if (stopping) return;
+      for (const one of repos) {
+        if (one.cleanup === null || one.cleanup === "its builds") { cleanupSince.delete(one.repo); continue; }
+        const since = cleanupSince.get(one.repo);
+        if (since === undefined || since.stage !== one.cleanup) { cleanupSince.set(one.repo, { stage: one.cleanup, at: Date.now() }); continue; }
+        if (Date.now() - since.at < config.stopGraceMs + SHUTDOWN_DEADLINE_MS) continue;
+        fatal = `${prefix(one.repo)}its loop stopped but never finished stopping (still waiting on ${one.cleanup})`;
+        stop();
+        return;
+      }
+    }, WORKER_ALIVE_EVERY_MS);
+    aliveTimer.unref?.();
+
+    await stopped;
+  } catch (error) {
+    fatal ??= describe(error);
+    stop();
+  } finally {
+    if (!stopping) stop();
+    if (initialReadinessTimer !== undefined) clearTimeout(initialReadinessTimer);
+    if (readinessTimer !== undefined) clearInterval(readinessTimer);
+    for (const timer of stillTimers.values()) clearTimeout(timer);
+    stillTimers.clear();
+    if (registrySupervisor !== null) await registrySupervisor;
+    await Promise.all(relaunches.values());
+    const endedLoops = await Promise.all(loopResults.values());
+    if (fatal === null) {
+      const failedShutdown = endedLoops.find(one => !one.result.ok && one.result.reason === "shutdown-failed");
+      if (failedShutdown !== undefined && !failedShutdown.result.ok) {
+        fatal = `${prefix(failedShutdown.repo)}${failedShutdown.result.detail}`;
+      }
+    }
+    await engineDispatch?.close();
+    await stopLiveBackups?.();
+    // The follower was aborted with the stop. A send or a chat turn it is still finishing keeps its own durable record;
+    // the service does not wait past this for it.
+    if (telegramSupervisor !== null) {
+      await new Promise<void>(done => {
+        const timer = setTimeout(done, TELEGRAM_STOP_WAIT_MS);
+        const finish = (): void => { clearTimeout(timer); done(); };
+        void telegramSupervisor!.then(finish, finish);
+      });
+    }
+    if (graceTimer !== undefined) clearTimeout(graceTimer);
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+    if (aliveTimer !== undefined) clearInterval(aliveTimer);
   }
-  await engineDispatch?.close();
-  await stopLiveBackups?.();
-  // The follower was aborted with the stop. A send or a chat turn it is still finishing keeps its own durable record;
-  // the service does not wait past this for it.
-  await new Promise<void>(done => {
-    const timer = setTimeout(done, TELEGRAM_STOP_WAIT_MS);
-    const finish = (): void => { clearTimeout(timer); done(); };
-    void telegramSupervisor.then(finish, finish);
-  });
-  if (graceTimer !== undefined) clearTimeout(graceTimer);
-  if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
-  clearInterval(aliveTimer);
   if (fatal !== null) {
     port.send({ type: "fatal", detail: fatal });
     return EXIT.failed;

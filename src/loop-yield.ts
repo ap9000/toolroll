@@ -79,16 +79,24 @@ export async function withPriorityWriter<T>(store: Pick<Store, "raw">, body: () 
 export async function writerFree(
   store: Pick<Store, "raw">,
   budgetMs = 15_000,
-  options: { priority?: WriterPriority } = {},
+  options: { priority?: WriterPriority; shouldStop?: () => boolean } = {},
 ): Promise<boolean> {
+  if (options.shouldStop?.() === true) return false;
   if (typeof store.raw !== "function") return true;
-  const db = store.raw() as Database & { isTransaction?: boolean };
-  if (db.isTransaction === true) return true;
+  const db = store.raw() as Database & { isTransaction?: boolean; isOpen?: boolean };
+  const isClosed = (): boolean => db.isOpen === false;
+  if (isClosed()) return false;
+  try {
+    if (db.isTransaction === true) return true;
+  } catch {
+    return false;
+  }
   const high = options.priority === "high";
   const pollMs = high ? HIGH_PRIORITY_POLL_MS : WRITER_POLL_MS;
   const deadline = performance.now() + budgetMs;
   let waited = false;
   for (;;) {
+    if (options.shouldStop?.() === true || isClosed()) return false;
     // Yield to waiting high-priority lease proofs before competing for SQLite's write lock.
     if (!high && (priorityWaiters.get(db) ?? 0) > 0) {
       waited = true;
@@ -117,14 +125,14 @@ export async function writerFree(
         // SQLITE_BUSY in any extended form: someone else writes now. Anything else is the caller's statements' to meet.
         busy = (Number((error as { errcode?: unknown } | null)?.errcode) & 0xff) === 5;
       } finally {
-        db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(wait))}`);
+        if (!isClosed()) db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(wait))}`);
       }
-    } catch { return true; /* a connection that can't be asked: its statements say what's wrong */ }
+    } catch { return !isClosed(); /* closed: stop waiting; otherwise let the caller's statements say what's wrong */ }
     if (!busy) {
       lastBusy.delete(db);
       // Give timers and I/O a turn when waking after contention so waiting passes don't stack synchronously.
       if (waited && !high) await loopTurn();
-      return true;
+      return options.shouldStop?.() !== true && !isClosed();
     }
     waited = true;
     lastBusy.set(db, performance.now());
