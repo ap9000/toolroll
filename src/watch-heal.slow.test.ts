@@ -23,6 +23,10 @@ import { DispatchCoordinator } from "./dispatch-worker.js";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
 import { openStore, watchLeaseRow } from "./store.js";
+import { acquire } from "./claim.js";
+import { registerRunnerIfIdle } from "./runner.js";
+import { recordDeferredProjectBlocked, requestDeferredProjectRetry } from "./deferred-project-access.js";
+import { workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
 import type { Runner } from "./builder.js";
 import { OK, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
@@ -126,45 +130,139 @@ describe("self-healing: the watch survives a busy storm", () => {
     ...extraArgs,
   ], line => lines.push(line), { databaseFile: db, agentRunner: agent, shouldStop: stop, watchHeartbeatMs: 200, ...extra });
 
-  test("a worker adopts a saved project's live host while its checkout is still offline", async () => {
+  test("a worker adopts a saved project's live host while its checkout is still offline and denies claims until verified", async () => {
     const offline = join(base, "unmounted");
+    const returning = join(base, "returning");
     const registryPath = join(base, "repos.json");
-    expect(await updateRepos(registryPath, () => [offline])).toMatchObject({ ok: true });
-    const now = new Date();
-    const token = registerRunner(db, "builder-1", offline, now);
+    expect(await updateRepos(registryPath, () => [offline, returning])).toMatchObject({ ok: true });
+    const dist = join(base, "dist");
+    await mkdir(dist, { recursive: true });
+    await writeFile(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true }));
+    const before = new Date(Date.now() - 1_000);
     const store = openStore(db);
+    const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [], deferredRepos: [offline, returning], now: before });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) { store.close(); return; }
+    const token = reg.token;
+    recordDeferredProjectBlocked(store, { path: returning, detail: "EPERM: operation not permitted", now: before, platform: "darwin" });
     const taskId = "carried";
-    store.createTask({ id: taskId, title: "Continue the build" }, now);
+    store.createTask({ id: taskId, title: "Continue the build" }, before);
     const taskRef = store.refFor("built-in", taskId).id;
     store.placeTask(taskRef, offline);
+    store.createTask({ id: "queued-offline", title: "Wait for offline verification" }, before);
+    const offlineQueuedRef = store.refFor("built-in", "queued-offline").id;
+    store.placeTask(offlineQueuedRef, offline);
+    store.createTask({ id: "queued-returning", title: "Wait for returning verification" }, before);
+    const returningQueuedRef = store.refFor("built-in", "queued-returning").id;
+    store.placeTask(returningQueuedRef, returning);
     const branch = "toolroll/carried";
     const worktree = join(pool, taskId);
     const runId = Number(store.handle.prepare(
       "INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at,provider_started_at) VALUES(?, 'carried', 'builder-1', 'builder', ?, ?, ?, ?)",
-    ).run(taskRef, branch, worktree, now.toISOString(), now.toISOString()).lastInsertRowid);
+    ).run(taskRef, branch, worktree, before.toISOString(), before.toISOString()).lastInsertRowid);
     const hostDir = createRunHostDir(base, runId);
     const spec = writeRunHostSpec({ v: 1, runId, runtimeDist: base, hostDir, transport: "plain", file: process.execPath,
       args: [], env: {}, secretEnv: [], owner: "builder" });
     writeRunHostRecord(base, { v: 1, runId, hostDir, specPath: spec.specPath, specDigest: spec.digest, runtimeDist: base,
       pid: fakePid(1), started: "fixture", role: "builder", provider: "claude", model: null, taskRef, taskId,
-      leaseId: "carried", branch, worktree, phase: "build", lastSeq: 0, createdAt: now.toISOString() });
+      leaseId: "carried", branch, worktree, phase: "build", lastSeq: 0, createdAt: before.toISOString() });
+    const journal: RuntimeUpdateJournal = {
+      version: 1, id: "upd-deferred-open", stateDir: base, stageDir: join(base, "stage"), kind: "update",
+      databaseFile: db, from: { version: "0.9.154", dist }, to: { version: PACKAGE_VERSION, dist },
+      when: "now", at: null, actor: "alex", phase: "health", detail: "", steps: [],
+      startedAt: before.toISOString(), updatedAt: before.toISOString(),
+      timing: { stoppedAt: before.toISOString() },
+    };
+    expect(workerAdoptedIfApplicable(journal)).toBe(false);
     const channel = memoryChannel("worker");
     const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
     const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
     const host = vi.spyOn(realProcessProbe, "exists").mockReturnValue("present");
     const running = runOperate("up", [], line => lines.push(line), { databaseFile: db, agentRunner: agent,
       upRole: { port: channel.port, start: { type: "start", role: "worker", build, containment: null, databaseFile: db,
-        config: { runner: "builder-1", token, repos: [], deferredRepos: [offline], pinnedRepos: [], projectRoots: [],
+        config: { runner: "builder-1", token, repos: [], deferredRepos: [offline, returning], deferredGenerations: { [offline]: 0, [returning]: 0 }, pinnedRepos: [], projectRoots: [],
           registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0 } } },
     });
     try {
       await Promise.race([ready, running.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
       expect(readWorkerAdoptionMarker(base)?.repos[offline]?.carried.adopted).toBe(1);
       expect(store.liveWatchLeaseOf("builder-1", new Date())?.repo).toBe(offline);
+      expect(workerAdoptedIfApplicable(journal)).toBe(true);
+      // While checkouts are still deferred (unverified), authenticated claims must refuse for both.
+      expect(acquire(store, offlineQueuedRef, "builder-1", { token, now: new Date() }))
+        .toMatchObject({ ok: false, reason: "unauthorized-repo", repo: offline });
+      expect(acquire(store, returningQueuedRef, "builder-1", { token, now: new Date() }))
+        .toMatchObject({ ok: false, reason: "unauthorized-repo", repo: returning });
+      // Once `returning` comes back and its probe succeeds, it becomes claimable while `offline` remains deferred.
+      await initRepo(args => git(args, returning), returning);
+      requestDeferredProjectRetry(store, returning, new Date());
+      await until(() => store.getRunner("builder-1")?.runner.repos.includes(returning) === true);
+      expect(store.getRunner("builder-1")?.runner.deferredRepos).toEqual([offline]);
+      expect(acquire(store, returningQueuedRef, "builder-1", { token, now: new Date() })).toMatchObject({ ok: true });
+      expect(acquire(store, offlineQueuedRef, "builder-1", { token, now: new Date() }))
+        .toMatchObject({ ok: false, reason: "unauthorized-repo", repo: offline });
     } finally {
       channel.parent.stop(false);
       await running;
       host.mockRestore();
+      store.close();
+    }
+  });
+
+  test("a worker with all repositories deferred and no open runs writes the startup adoption marker for update health", async () => {
+    const blocked = join(base, "blocked");
+    const registryPath = join(base, "repos.json");
+    expect(await updateRepos(registryPath, () => [blocked])).toMatchObject({ ok: true });
+    const dist = join(base, "dist");
+    await mkdir(dist, { recursive: true });
+    await writeFile(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true }));
+    const before = new Date(Date.now() - 1_000);
+    const store = openStore(db);
+    const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [], deferredRepos: [blocked], now: before });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) { store.close(); return; }
+    // Simulate a previously permission-blocked project whose next probe is 30 minutes away.
+    recordDeferredProjectBlocked(store, { path: blocked, detail: "EPERM: operation not permitted", now: before, platform: "darwin" });
+    const channel = memoryChannel("worker");
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+    const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
+    const running = runOperate("up", [], line => lines.push(line), { databaseFile: db, agentRunner: agent,
+      upRole: { port: channel.port, start: { type: "start", role: "worker", build, containment: null, databaseFile: db,
+        config: { runner: "builder-1", token: reg.token, repos: [], deferredRepos: [blocked], deferredGenerations: { [blocked]: 0 }, pinnedRepos: [], projectRoots: [],
+          registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0 } } },
+    });
+    try {
+      await Promise.race([ready, running.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
+      expect(store.liveWatchLeaseOf("builder-1", new Date())).toBeNull();
+      const marker = readWorkerAdoptionMarker(base);
+      expect(marker).toMatchObject({
+        version: PACKAGE_VERSION,
+        runner: "builder-1",
+        carried: { adopted: 0, closedOut: 0, retired: 0 },
+      });
+      expect(Date.parse(marker!.at)).toBeGreaterThan(before.getTime());
+      expect(workerAdoptedIfApplicable({
+        version: 1,
+        id: "upd-zero-loops",
+        stateDir: base,
+        stageDir: join(base, "stage"),
+        kind: "update",
+        databaseFile: db,
+        from: { version: "0.9.154", dist },
+        to: { version: PACKAGE_VERSION, dist },
+        when: "now",
+        at: null,
+        actor: "alex",
+        phase: "health",
+        detail: "",
+        steps: [],
+        startedAt: before.toISOString(),
+        updatedAt: before.toISOString(),
+        timing: { stoppedAt: before.toISOString() },
+      })).toBe(true);
+    } finally {
+      channel.parent.stop(false);
+      await running;
       store.close();
     }
   });

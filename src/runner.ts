@@ -51,6 +51,8 @@ export type Runner = {
   /** How many tasks it will hold at once. */
   capacity: number;
   repos: string[];
+  /** Saved repos whose checkout has not been verified yet: adoption-only, never claim authority. */
+  deferredRepos?: string[];
   agents: string[];
   registeredAt: string;
   heartbeatAt: string;
@@ -138,11 +140,15 @@ function registerWithDeferredRepos(store: Store, options: RegisterOptions, defer
           worktrees: store.releaseWorktreesOf(name, now),
         };
 
+  const verifiedRepos = [...new Set(canonicalRepos(repos))];
+  const verifiedSet = new Set(verifiedRepos);
+  const deferredOnly = [...new Set(deferredRepos.filter(repo => repo !== "" && !verifiedSet.has(repo)))];
   const proposed: Runner = {
     name,
     host,
     capacity,
-    repos: [...new Set([...canonicalRepos(repos), ...deferredRepos])],
+    repos: verifiedRepos,
+    ...(deferredOnly.length > 0 ? { deferredRepos: deferredOnly } : {}),
     agents: [...agents],
     registeredAt: now.toISOString(),
     heartbeatAt: now.toISOString(),
@@ -217,13 +223,22 @@ export function addRunnerReposAuthed(
   return store.transact(() => {
     const auth = authenticate(store, args.name, args.token);
     if (!auth.ok) return auth;
-    const repos = [...new Set([...auth.runner.repos, ...canonicalRepos(args.repos)])].sort();
-    const bound = store.bindRunnerRepos(args.name, repos, now);
+    const added = canonicalRepos(args.repos);
+    const repos = [...new Set([...auth.runner.repos, ...added])].sort();
+    const promoted = new Set([...repos, ...args.repos]);
+    const nextDeferred = (auth.runner.deferredRepos ?? []).filter(one => !promoted.has(one));
+    const bound = store.bindRunnerRepos(args.name, repos, now, nextDeferred);
     if (!bound.ok) return { ok: false as const, reason: bound.reason };
     store.touchRunner(args.name, now);
+    const { deferredRepos: _oldDeferred, ...rest } = auth.runner;
     return {
       ok: true as const,
-      runner: { ...auth.runner, repos: bound.repos, heartbeatAt: now.toISOString() },
+      runner: {
+        ...rest,
+        repos: bound.repos,
+        ...(bound.deferredRepos.length > 0 ? { deferredRepos: bound.deferredRepos } : {}),
+        heartbeatAt: now.toISOString(),
+      },
     };
   });
 }
@@ -241,9 +256,19 @@ export function removeRunnerRepoAuthed(
   return store.transact(() => {
     const auth = authenticate(store, args.name, args.token);
     if (!auth.ok) return auth;
-    const bound = store.bindRunnerRepos(args.name, auth.runner.repos.filter(one => one !== args.repo), now);
+    const nextRepos = auth.runner.repos.filter(one => one !== args.repo);
+    const nextDeferred = (auth.runner.deferredRepos ?? []).filter(one => one !== args.repo);
+    const bound = store.bindRunnerRepos(args.name, nextRepos, now, nextDeferred);
     if (!bound.ok) return { ok: false as const, reason: bound.reason };
-    return { ok: true as const, runner: { ...auth.runner, repos: bound.repos } };
+    const { deferredRepos: _oldDeferred, ...rest } = auth.runner;
+    return {
+      ok: true as const,
+      runner: {
+        ...rest,
+        repos: bound.repos,
+        ...(bound.deferredRepos.length > 0 ? { deferredRepos: bound.deferredRepos } : {}),
+      },
+    };
   });
 }
 
@@ -377,7 +402,11 @@ export function acquireWatchLeaseAuthed(
     // Watching a repo is a runner road like any other (MCP spec v6,
     // round-4 finding 1): membership is proven in the same transaction
     // as the lease, before any repo activity rides it.
-    if (!auth.runner.repos.includes(args.exactRepo ? args.repo : canonicalProject(args.repo) ?? resolve(args.repo))) {
+    // Verified repos authorize ordinary watches; deferred (unverified) repos authorize exact-path adoption watches only.
+    const authorized = args.exactRepo
+      ? auth.runner.repos.includes(args.repo) || (auth.runner.deferredRepos ?? []).includes(args.repo)
+      : auth.runner.repos.includes(canonicalProject(args.repo) ?? resolve(args.repo));
+    if (!authorized) {
       return { ok: false as const, reason: "unauthorized-repo" as const };
     }
     const got = store.acquireWatchLease(args.runner, args.repo, args.owner, args.ttlMs, now);
@@ -741,9 +770,11 @@ export function renewWatchLeaseAuthed(
 }
 
 /** Whether `repo` is still one of the runner's bound projects: its exact spelling first (a worker's loops use the path
- * they bound), else its canonical path. A folder that can't be looked at now proves nothing: not bound. */
+ * they bound, including exact-path adoption watches for deferred repos), else its canonical path for verified repos.
+ * A folder that can't be looked at now proves nothing: not bound. */
 function boundTo(runner: Runner, repo: string): boolean {
   if (runner.repos.includes(repo)) return true;
+  if (runner.deferredRepos?.includes(repo)) return true;
   try {
     return runner.repos.includes(canonicalProject(repo) ?? resolve(repo));
   } catch {

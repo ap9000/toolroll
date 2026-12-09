@@ -35,7 +35,7 @@ import { createRequire } from "node:module";
 import { adoptionCoversRepos, durableJson, isSqliteBusy, readWorkerAdoptionMarker, retrySqliteBusy, retrySqliteBusyAsync, settleLeftoverRecords, settleProcesslessUpdateClaims, sqliteLock, lockHeld, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
 import { activeUpdateWork } from "./update-gate.js";
 import { distSupportsAdopt, inspectRunHost, listRunHostRecords, liveRunHostPids, liveRunHostRuntimes, pruneClosedRunHostRecords, removeRunHostRecord, writeRunHostStop } from "./run-host.js";
-import { handBackRunForSwitch, Store, updateSafeSchema } from "./store.js";
+import { handBackRunForSwitch, readRunnerDeferredRepos, Store, updateSafeSchema } from "./store.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
 import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
@@ -1824,19 +1824,22 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal): { ok: true } | { ok: fals
     const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
     try {
       db.exec("PRAGMA busy_timeout=1000");
-      const rows = db.prepare("SELECT name, heartbeat_at, repos FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string; repos: string }[];
+      const rows = db.prepare("SELECT name, heartbeat_at, repos, registered_at FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string; repos: string; registered_at: string }[];
       hasRunner = rows.length > 0;
       if (hasRunner && Number.isFinite(sinceMs)) {
         const recent = rows.some(r => Date.parse(String(r.heartbeat_at)) > sinceMs);
         if (!recent) return { ok: false, why: "worker has not recorded a fresh heartbeat yet" };
       }
-      // Every repo the adopting worker manages that has open runs to carry over must have finished its adoption, not
-      // just the first one done. A bound repo with nothing open has nothing to adopt, and need not have started yet.
+      // Every repo the adopting worker manages (verified or deferred for adoption) that has open runs to carry over
+      // must have finished its adoption, not just the first one done. A repo with nothing open has nothing to adopt,
+      // and need not have started yet.
       const own = rows.find(r => r.name === marker?.runner);
       let bound: string[] = [];
       try { const list = JSON.parse(String(own?.repos ?? "[]")) as unknown; bound = Array.isArray(list) ? list.filter((one): one is string => typeof one === "string") : []; } catch { bound = []; }
+      const deferred = own === undefined ? [] : readRunnerDeferredRepos(db, own.name, own.registered_at);
+      const managed = [...new Set([...bound, ...deferred])];
       const open = new Set(db.prepare("SELECT DISTINCT tr.repo repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL AND tr.repo IS NOT NULL").all().map(row => String(row["repo"])));
-      repos = bound.filter(repo => open.has(repo));
+      repos = managed.filter(repo => open.has(repo));
     } finally { db.close(); }
   } catch { return { ok: false, why: "database could not be read while checking worker heartbeat" }; }
   if (!hasRunner) return { ok: true };

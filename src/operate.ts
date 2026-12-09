@@ -7099,6 +7099,8 @@ async function runWatchLoop(args: {
   progress: (line: string) => void;
   /** A saved checkout with open runs can adopt now and start ordinary work once its folder is proved. */
   waitingForFolder?: () => boolean;
+  /** Match the exact saved path for an adoption/drain watch on a deferred repo without canonical resolution. */
+  exactRepo?: boolean;
   /** The caller's admission fence — true stops the loop at the next gate. */
   isStopping: () => boolean;
   /** Hands the caller the follower's controller so its stop can abort the long poll. */
@@ -7135,9 +7137,10 @@ async function runWatchLoop(args: {
 
   // The owner carries lifetime without changing the lease schema. Bounded watches cannot host automatic sweeps.
   const incarnation = `${runFor === null ? "toolroll-service:" : ""}${randomUUID()}`;
+  const exactRepo = args.exactRepo === true || args.waitingForFolder !== undefined;
   let lease = acquireWatchLeaseAuthed(
     store,
-    { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo: args.waitingForFolder !== undefined },
+    { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo },
     new Date(),
   );
   // Only expiry hands the lease over (store.acquireWatchLease): a predecessor still renewing keeps it, and the takeover
@@ -7149,7 +7152,7 @@ async function runWatchLoop(args: {
     if (!saidWaiting) progress(`watch: ${repo} is still held by the previous worker until ${lease.until ?? "its lease lapses"}; taking it over then`);
     saidWaiting = true;
     await new Promise(resolve => setTimeout(resolve, 1_000));
-    lease = acquireWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo: args.waitingForFolder !== undefined }, new Date());
+    lease = acquireWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo }, new Date());
   }
   if (!lease.ok) {
     return {
@@ -14478,7 +14481,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     relaunches.set(repo, pending);
   };
 
-  const launchRepo = async (repo: string, bind: boolean, drain = false, relaunching = false): Promise<void> => {
+  const launchRepo = async (repo: string, bind: boolean, drain = false, relaunching = false, exactRepo = false): Promise<void> => {
     if (stopping) return;
     let readyAt: number | null = null;
     // A predecessor's watch on a project this start doesn't name (it was being removed): take it over, recovering what
@@ -14497,12 +14500,17 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         store.upsertProject(repo, projectName(repo), clock());
       }
     }
-    if (loopResults.has(repo)) return; // An adoption watch resumes as soon as its folder joins activeRepos.
+    if (loopResults.has(repo)) {
+      // An adoption watch resumes as soon as its folder joins activeRepos.
+      wakeHubFor(store, read => briefly(store, read)).poke();
+      return;
+    }
     let markReady: () => void = () => {};
     const ready = new Promise<void>(resolveReady => (markReady = resolveReady));
     const loop = runWatchLoop({
       flags: loopFlagsFor(repo),
       ...(!drain && !activeRepos.has(repo) ? { waitingForFolder: () => !activeRepos.has(repo) } : {}),
+      ...(exactRepo ? { exactRepo: true } : {}),
       context,
       runner: runnerName,
       token: runnerToken,
@@ -14574,15 +14582,45 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   // being removed when it died — is taken over (its incarnation recovered in that step) and let go. Only projects the
   // store still binds to this runner; the start's own projects recover in their own loops below (round 1, finding 2).
   const named = new Set([...config.repos, ...(config.deferredRepos ?? [])]);
-  const boundNow = new Set(store.getRunner(runnerName)?.runner.repos ?? []);
-  const draining = [...new Set(predecessorWatches(store, runnerName, clock()).map(one => one.repo))].filter(repo => !named.has(repo) && boundNow.has(repo));
+  const runnerNow = store.getRunner(runnerName)?.runner;
+  const verifiedBoundNow = new Set(runnerNow?.repos ?? []);
+  const deferredBoundNow = new Set(runnerNow?.deferredRepos ?? []);
+  const draining = [...new Set(predecessorWatches(store, runnerName, clock()).map(one => one.repo))].filter(
+    repo => !named.has(repo) && (verifiedBoundNow.has(repo) || deferredBoundNow.has(repo)),
+  );
   for (const repo of draining) progress(`${projectName(repo)} was being removed when the previous worker stopped: recovering its work first`);
-  await Promise.all(draining.map(repo => launchRepo(repo, false, true)));
+  await Promise.all(draining.map(repo => launchRepo(repo, false, true, false, !verifiedBoundNow.has(repo))));
   const openRepos = new Set(store.handle.prepare(
     "SELECT DISTINCT tr.repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL",
   ).all().map(row => row["repo"]));
-  const adoptionRepos = (config.deferredRepos ?? []).filter(repo => openRepos.has(repo) && boundNow.has(repo));
-  await Promise.all([...new Set([...config.repos, ...adoptionRepos])].map(repo => launchRepo(repo, false)));
+  const adoptionRepos = (config.deferredRepos ?? []).filter(repo => openRepos.has(repo) && (deferredBoundNow.has(repo) || verifiedBoundNow.has(repo)));
+  const startupRepos = [...new Set([...config.repos, ...adoptionRepos])];
+  await Promise.all(startupRepos.map(repo => launchRepo(repo, false)));
+  // When startup launches zero watch loops (e.g. every saved repo is deferred and none has an open run), run the
+  // one-time startup sweeps, refresh the runner heartbeat, and record the adoption marker so the update's health
+  // check sees that this worker established an empty adoption set.
+  if (draining.length === 0 && startupRepos.length === 0 && fatal === null && !stopping && context.databaseFile !== ":memory:") {
+    const stateDir = dirname(context.databaseFile);
+    if (!startupAdoptionSwept.has(store)) {
+      startupAdoptionSwept.add(store);
+      if (!updateActivationGated(stateDir)) {
+        try { pruneClosedRunHostRecords(stateDir, runId => store.getRun(runId)?.outcome === null); } catch { /* the next start tries again */ }
+      }
+      try { settleProcesslessClaims(store, clock(), { underHold: true, graceMs: 0 }); } catch { /* best effort on startup */ }
+    }
+    let beatOk = true;
+    try {
+      const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()));
+      if (!beat.ok) {
+        beatOk = false;
+        fatal = `the builder identity changed during startup (${beat.reason})`;
+        stop();
+      }
+    } catch { /* next beat retries */ }
+    if (beatOk && !stopping) {
+      recordWorkerAdoptionDone(stateDir, { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } }, clock());
+    }
+  }
 
   // Telegram: one follower for the whole service, never one per project loop. Replies and notifications go out from
   // it, over the same transport in the same cycle. A token saved while the service runs connects within seconds; a
@@ -17940,7 +17978,8 @@ async function adoptStartupRunsForRepo(
     } catch { /* best effort on startup */ }
   }
 
-  const registeredRepos = new Set(store.getRunner(args.runner)?.runner.repos ?? []);
+  const runnerRow = store.getRunner(args.runner)?.runner;
+  const registeredRepos = new Set([...(runnerRow?.repos ?? []), ...(runnerRow?.deferredRepos ?? [])]);
   const openRows = store.handle.prepare(
     `SELECT r.id, r.task_ref, r.role, r.lease_id, r.provider, r.model, r.branch, r.worktree, tr.external_id AS task_id, tr.repo
      FROM run r

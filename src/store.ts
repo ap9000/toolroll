@@ -4894,8 +4894,14 @@ export class Store {
         const reviewerMs = latestReviewer?.started_at == null ? Number.NaN : Date.parse(latestReviewer.started_at);
         if (Number.isFinite(reviewerMs)) lowerBounds.push(reviewerMs + 1);
         const registeredAt = new Date(Math.max(...lowerBounds)).toISOString();
+        const verifiedRepos = [...runner.repos];
+        const verifiedSet = new Set(verifiedRepos);
+        const deferredRepos = [...new Set((runner.deferredRepos ?? []).filter(repo => repo !== "" && !verifiedSet.has(repo)))];
+        const { deferredRepos: _ignoredDeferred, ...runnerBase } = runner;
         const saved: Runner = {
-          ...runner,
+          ...runnerBase,
+          repos: verifiedRepos,
+          ...(deferredRepos.length > 0 ? { deferredRepos } : {}),
           registeredAt,
           // Registration supplies equal timestamps. Preserve an explicitly
           // different heartbeat for fixture callers, but move the ordinary
@@ -4925,6 +4931,7 @@ export class Store {
             saved.registeredAt,
             saved.heartbeatAt,
           );
+        writeRunnerDeferredRepos(this.db, saved.name, saved.registeredAt, deferredRepos);
         return saved;
       }),
     );
@@ -4937,15 +4944,23 @@ export class Store {
    * all stand. The caller has already authenticated the operator; a
    * retired runner refuses (retire is final; re-register instead).
    */
-  bindRunnerRepos(name: string, repos: readonly string[], now: Date,): { ok: true; repos: string[] } | { ok: false; reason: "unknown" | "retired" } {
+  bindRunnerRepos(
+    name: string,
+    repos: readonly string[],
+    now: Date,
+    deferredRepos?: readonly string[],
+  ): { ok: true; repos: string[]; deferredRepos: string[] } | { ok: false; reason: "unknown" | "retired" } {
     return this.transact(() => {
       const found = this.getRunner(name);
       if (found === null) return { ok: false as const, reason: "unknown" as const };
       if (found.runner.retiredAt !== null) return { ok: false as const, reason: "retired" as const };
       const bound = [...repos];
+      const boundSet = new Set(bound);
+      const deferred = [...new Set((deferredRepos ?? []).filter(one => one !== "" && !boundSet.has(one)))];
       this.runSql("UPDATE runner SET repos = ? WHERE name = ?", JSON.stringify(bound), name);
+      writeRunnerDeferredRepos(this.db, name, found.runner.registeredAt, deferred);
       void now;
-      return { ok: true as const, repos: bound };
+      return { ok: true as const, repos: bound, deferredRepos: deferred };
     });
   }
 
@@ -4970,10 +4985,18 @@ export class Store {
   getRunner(name: string): { runner: Runner; credentialHash: string } | null {
     const row = this.db.prepare("SELECT * FROM runner WHERE name = ?").get(name);
     if (row === undefined) return null;
-    return { runner: readRunner(row), credentialHash: String(row["credential_hash"]) };
+    const runner = readRunner(row);
+    const deferredRepos = runner.retiredAt === null ? readRunnerDeferredRepos(this.db, runner.name, runner.registeredAt) : [];
+    return { runner: deferredRepos.length > 0 ? { ...runner, deferredRepos } : runner, credentialHash: String(row["credential_hash"]) };
   }
 
-  listRunners(): Runner[] { return this.mapAll("SELECT * FROM runner ORDER BY name", readRunner); }
+  listRunners(): Runner[] {
+    return this.mapAll("SELECT * FROM runner ORDER BY name", row => {
+      const runner = readRunner(row);
+      const deferredRepos = runner.retiredAt === null ? readRunnerDeferredRepos(this.db, runner.name, runner.registeredAt) : [];
+      return deferredRepos.length > 0 ? { ...runner, deferredRepos } : runner;
+    });
+  }
 
   touchRunner(name: string, now: Date): void { this.runSql("UPDATE runner SET heartbeat_at = ? WHERE name = ? AND retired_at IS NULL", now.toISOString(), name); }
 
@@ -4981,10 +5004,11 @@ export class Store {
     return this.once(
       mutation,
       "retireRunner",
-      () => {
+      () => this.transact(() => {
         const { changes } = this.runSql("UPDATE runner SET retired_at = ? WHERE name = ? AND retired_at IS NULL", now.toISOString(), name);
+        if (Number(changes) > 0) this.runSql("DELETE FROM installation_fact WHERE key = ?", `${RUNNER_DEFERRED_REPOS_PREFIX}${name}`);
         return Number(changes) > 0;
-      },
+      }),
       retired => retired,
     );
   }
@@ -6814,7 +6838,7 @@ export class Store {
       const found = this.getRunner(run.runner);
       if (found === null || found.runner.retiredAt !== null) return false;
       const repo = this.refForId(run.taskRef)?.repo ?? null;
-      if (repo === null || !found.runner.repos.includes(repo)) return false;
+      if (repo === null || !found.runner.repos.includes(repo) || (found.runner.deferredRepos?.includes(repo) ?? false)) return false;
       // Reviewer runs are the one role that holds NO task claim by design
       // — they run after the build, on a task whose lease is settled, under
       // admitReview's own single-winner admission (its synthetic lease id
@@ -18029,4 +18053,39 @@ export function failAbandonedAcpCheck(
       at,
     ).changes) === 1;
   });
+}
+
+const RUNNER_DEFERRED_REPOS_PREFIX = "runner-deferred-repos:";
+
+/**
+ * Read a runner's unverified, adoption-only deferred repositories bound to its exact registration incarnation
+ * (`registeredAt`). Fails closed to an empty list when absent, malformed, or from another incarnation.
+ * Appended at the end of src/store.ts so reviewed functions above keep their ordinals (password-freshness.test.ts).
+ */
+export function readRunnerDeferredRepos(db: Database, name: string, registeredAt: string): string[] {
+  const row = db.prepare("SELECT value FROM installation_fact WHERE key = ?").get(`${RUNNER_DEFERRED_REPOS_PREFIX}${name}`) as { value?: unknown } | undefined;
+  if (typeof row?.value !== "string") return [];
+  try {
+    const parsed = JSON.parse(row.value) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+    const obj = parsed as Record<string, unknown>;
+    if (obj["registeredAt"] !== registeredAt || !Array.isArray(obj["repos"])) return [];
+    return obj["repos"].every((one): one is string => typeof one === "string" && one !== "") ? [...obj["repos"]] : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRunnerDeferredRepos(db: Database, name: string, registeredAt: string, repos: readonly string[]): void {
+  const key = `${RUNNER_DEFERRED_REPOS_PREFIX}${name}`;
+  const unique = [...new Set(repos.filter(one => one !== ""))];
+  if (unique.length === 0) {
+    db.prepare("DELETE FROM installation_fact WHERE key = ?").run(key);
+  } else {
+    db.prepare("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES (?, ?, ?)").run(
+      key,
+      JSON.stringify({ registeredAt, repos: unique }),
+      registeredAt,
+    );
+  }
 }
