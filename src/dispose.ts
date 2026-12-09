@@ -41,6 +41,8 @@ import { classifyGateFailure, describeGateFailure, gateFailureSummary, type Gate
 import { propose, approve, liveReleaseOf, releaseCheckScope } from "./scope.js";
 import { headWithin } from "./names.js";
 import { recordExecClass } from "./route-store.js";
+import { changedFilesOf } from "./result-completion.js";
+import { recordWorkerDoneReceipt, type WorkerDoneCheckStatus } from "./worker-receipt.js";
 
 /**
  * Which road is disposing. 'tick' = the unattended loop: full task
@@ -154,6 +156,46 @@ export function maybeRequestAutoReview(store: Store, repo: string, runId: number
     if (run === null || !regateAttempt(store, run)) return;
   }
   queueBuildReview(store, repo, runId, root, now);
+}
+
+/** Emit a typed worker done receipt (`outcome`, verified `files`, real `checks`, `head`) to wake Lead via WakeHub. */
+function emitWorkerDoneReceipt(
+  store: Store,
+  repo: string,
+  evRoot: string,
+  taskId: string,
+  runId: number,
+  outcome: "succeeded" | "failed",
+  now: Date,
+): void {
+  try {
+    const files = outcome === "succeeded" ? (changedFilesOf(store, runId, evRoot) ?? []) : [];
+    const check = store.runCheckFor(runId);
+    const status: WorkerDoneCheckStatus = check === null
+      ? "not-run"
+      : check.status === "passed"
+        ? "passed"
+        : check.status === "failed"
+          ? "failed"
+          : "pending";
+    const command = store.liveVerifyCommand(repo)?.command ?? null;
+    const head = store.getRun(runId)?.headRevision ?? null;
+    recordWorkerDoneReceipt(
+      store,
+      {
+        taskId,
+        runId,
+        repo,
+        outcome,
+        files,
+        checks: { status, exitCode: check?.exitCode ?? null, command },
+        head,
+      },
+      now,
+    );
+  } catch {
+    /* receipt emission never compromises a settled build outcome */
+  }
 }
 
 export function disposeBuildOutcome(context: DisposeContext, result: BuildResult): Disposition {
@@ -295,7 +337,9 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
       store.resetStrikes(taskRef);
       store.clearQuota(runner, provider, model ?? "");
       maybeRequestAutoReview(store, repo, runId, result.committed, result.noChange === true, clock(), context.evidenceRoot);
-      followBuiltRun(store, repo, context.evidenceRoot ?? evidenceRoot(homedir()), runId, worktreePath, clock());
+      const evRoot = context.evidenceRoot ?? evidenceRoot(homedir());
+      followBuiltRun(store, repo, evRoot, runId, worktreePath, clock());
+      emitWorkerDoneReceipt(store, repo, evRoot, taskId, runId, "succeeded", clock());
       return { kind: "built", committed: result.committed, noChange: result.noChange === true };
     }
     store.transact(() => {
@@ -354,6 +398,7 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
     const outcome = STANDALONE_BROKE_REASONS.has(result.reason) ? "failed" : "refused";
     if (outcome === "failed") recordExecClass(store, runId, result.reason);
     store.finishRun(runId, { outcome, reason: result.reason, now: clock() });
+    if (outcome === "failed") emitWorkerDoneReceipt(store, repo, context.evidenceRoot ?? evidenceRoot(homedir()), taskId, runId, "failed", clock());
     return { kind: "recorded", outcome };
   }
 
@@ -424,6 +469,7 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
     if (result.agentSaid !== undefined && result.agentSaid.length > 0) recordAgentSaid(store, runId, result.agentSaid);
     if (leaseId === undefined) {
       store.finishRun(runId, { outcome: "failed", reason: result.reason, now: clock() });
+      emitWorkerDoneReceipt(store, repo, context.evidenceRoot ?? evidenceRoot(homedir()), taskId, runId, "failed", clock());
       return { kind: "failed", failureClass, disposition: null, strikes: null, sealed: false, closedState: null };
     }
     const sealed = finalize(store, leaseId, {
@@ -435,6 +481,9 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
       worktree: worktreePath,
       now: clock(),
     });
+    if (sealed.ok && sealed.disposition === "closed") {
+      emitWorkerDoneReceipt(store, repo, context.evidenceRoot ?? evidenceRoot(homedir()), taskId, runId, "failed", clock());
+    }
     return {
       kind: "failed",
       failureClass,
