@@ -4,6 +4,26 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.158 — 2026-12-09
+
+The Rust engine supervises live runs natively; Lead handoffs, results, and wakes are typed and immediate.
+
+### New
+- Worker run supervision, detached run-host watching, and process liveness/occupancy checks now run in the bundled
+  Rust engine (`toolroll-engine`), while runs started before the upgrade stay on the legacy supervisor until they exit.
+- Completed and failed builds emit compact, verified done receipts that wake the Lead immediately via `WakeHub` instead
+  of waiting on a full-queue sweep, speeding up automatic follow-through in Lead chat.
+
+### Changed
+- Task handoffs (`toolroll task handoff` and Lead proposals) use a single typed intent brief and a strict, bounded
+  `HandoffResult` contract; agent `findingReplies` are recorded on the task page without ever auto-closing blockers.
+- Review findings and pass history (`primary` and `final`) are now tracked per candidate revision in a unified schema
+  (v211), scoping review gates and `close_finding` actions to the exact candidate while staying rollback-safe.
+
+### Fixed
+- Run custody, hosted lease fencing, crash-replay settlement, and service-stopped review handbacks stay bound to the
+  exact launch and claim generation across worker restarts, `toolroll update`, and rollbacks.
+
 ## 0.9.157 — 2026-12-09
 
 Fenced follow-up checks, warm Lead prompt caches, and fast self-cleaning storage.
