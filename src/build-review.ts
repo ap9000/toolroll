@@ -167,7 +167,7 @@ function mayResend(store: Store, taskId: string): boolean {
 
 /** The follow-up goal: every MEDIUM/LOW finding on its own line, cut to the task text limit with a count of the rest. */
 function followUpGoalOf(taskId: string, runId: number, findings: readonly BuildFinding[]): string {
-  const head = `The automatic review of ${taskId} (build #${runId}), after its automatic send-backs, left these findings to fix or answer:`;
+  const head = `The automatic review of ${taskId} (build #${runId}) left these findings to fix or answer:`;
   const fits = (text: string) => text.length <= TASK_TEXT_LIMITS.text && Buffer.byteLength(text, "utf8") <= TASK_TEXT_LIMITS.textBytes;
   const lines = findings.map(one => `- ${one.severity} ${one.file}:${one.line} — ${one.scenario}`);
   for (let shown = lines.length; shown >= 0; shown--) {
@@ -178,14 +178,28 @@ function followUpGoalOf(taskId: string, runId: number, findings: readonly BuildF
   return head;
 }
 
+/** A follow-up filed by automatic review (or any revision in its family) never auto-spawns grandchild follow-ups. */
+function isReviewFollowUpFamily(store: Store, taskId: string): boolean {
+  const seen = new Set<string>();
+  let cursor: string | null = taskId;
+  while (cursor !== null && seen.size < 64 && !seen.has(cursor)) {
+    seen.add(cursor);
+    if (store.filedViaOf(cursor) === "automatic-review") return true;
+    cursor = store.lookupRef(cursor)?.revisionOf ?? null;
+  }
+  const family = store.taskFamilyOf(taskId, null, true);
+  return family !== null && family.problem === null && store.filedViaOf(family.root.id) === "automatic-review";
+}
+
 /**
- * When a revision's review ends the send-back loop, its MEDIUM and LOW findings become one follow-up task in the
- * same project: plan first, filed under the automatic reviewer (never a mode's signer), so it waits for its normal plan
- * approval. Idempotent per reviewed run. Never at the review's expense: a refusal or error rolls back only itself.
+ * When a review ends without sending the build back (clean Round 1, post-send-back, or adopted host), its MEDIUM and
+ * LOW findings become one follow-up task in the same project: plan first, filed under the automatic reviewer (never a
+ * mode's signer), so it waits for its normal plan approval. Idempotent per reviewed run, guarded against recursion,
+ * and never at the review's expense: a refusal or error rolls back only itself.
  */
 export function fileReviewFollowUp(store: Store, input: { run: number; taskId: string; repo: string; findings: readonly BuildFinding[] }, now: Date): string | null {
   const listed = input.findings.filter(one => one.severity !== "HIGH");
-  if (listed.length === 0) return null;
+  if (listed.length === 0 || input.repo === "" || isReviewFollowUpFamily(store, input.taskId)) return null;
   try {
     return store.transact(() => store.savepoint(() => {
       const earlier = reviewFollowUpOf(store, input.run);
@@ -552,6 +566,35 @@ function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: 
   return { run: request.run, outcome: "not-reviewed", detail: words };
 }
 
+/**
+ * Unified settlement for a completed reviewer pass (both normal exit and adopted detached hosts): finish the reviewer
+ * run, send back on HIGH findings while send-backs remain, settle `build_review`, record HIGH findings, and file one
+ * idempotent unapproved plan-first follow-up task for remaining MEDIUM/LOW findings whenever the pass does not send back.
+ */
+export function settleReviewPass(
+  store: Store,
+  input: { reviewerRunId: number; sourceRunId: number; taskId: string; repo: string; root: string; findings: BuildFinding[]; clock: () => Date },
+): BuildReviewReport {
+  const { reviewerRunId, sourceRunId, taskId, repo, root, findings, clock } = input;
+  const high = findings.filter(one => one.severity === "HIGH");
+  // The reviewer's ending, the send-back, the settled row, and any follow-up commit together.
+  const settled = store.transact(() => {
+    store.finishRun(reviewerRunId, { outcome: "no-change", reason: "reviewed", now: clock() });
+    const sent = high.length > 0 && mayResend(store, taskId) ? sendBack(store, root, sourceRunId, taskId, repo, high, clock()) : null;
+    const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
+    const sentBackAs = sent?.ok ? sent.id : null;
+    settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(problem === null ? {} : { reason: problem }) }, clock());
+    recordReviewFindings(store, { run: sourceRunId, taskId, sentBackAs, high }, clock());
+    const followUp = sentBackAs === null ? fileReviewFollowUp(store, { run: sourceRunId, taskId, repo, findings }, clock()) : null;
+    return { sentBackAs, problem, followUp };
+  });
+  const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
+  const detail = [counted, ...(settled.problem === null ? [] : [settled.problem]), ...(settled.followUp === null ? [] : [`follow-up ${settled.followUp}`])].join("; ");
+  return settled.sentBackAs === null
+    ? { run: sourceRunId, outcome: "reviewed", detail }
+    : { run: sourceRunId, outcome: "sent-back", detail: `${counted}; sent back as ${settled.sentBackAs}` };
+}
+
 async function runAdmittedReview(
   store: Store,
   request: OpenReviewRequest,
@@ -582,26 +625,15 @@ async function runAdmittedReview(
       });
       return { run: request.run, outcome: "not-reviewed", detail: reviewed.words };
     }
-    const high = reviewed.findings.filter(one => one.severity === "HIGH");
-    const findings = reviewed.findings;
-    // The reviewer's ending, the send-back and the settled row commit together.
-    const settled = store.transact(() => {
-      store.finishRun(admitted.reviewerRunId, { outcome: "no-change", reason: "reviewed", now: clock() });
-      // A HIGH sends the build back while the family has automatic send-backs left (AUTO_SEND_BACKS). The review that ends
-      // the loop on a revision files its MEDIUM/LOW as one follow-up task.
-      const revisionRound = sendBacksUsed(store, request.taskId) > 0;
-      const sent = high.length > 0 && mayResend(store, request.taskId) ? sendBack(store, options.root, request.run, request.taskId, admitted.repo, high, clock()) : null;
-      const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
-      settle(store, request.run, "reviewed", { findings, sentBackAs: sent?.ok ? sent.id : null, ...(problem === null ? {} : { reason: problem }) }, clock());
-      recordReviewFindings(store, { run: request.run, taskId: request.taskId, sentBackAs: sent?.ok ? sent.id : null, high }, clock());
-      const followUp = revisionRound && sent === null ? fileReviewFollowUp(store, { run: request.run, taskId: request.taskId, repo: admitted.repo, findings }, clock()) : null;
-      return { sentBackAs: sent?.ok ? sent.id : null, problem, followUp };
+    return settleReviewPass(store, {
+      reviewerRunId: admitted.reviewerRunId,
+      sourceRunId: request.run,
+      taskId: request.taskId,
+      repo: admitted.repo,
+      root: options.root,
+      findings: reviewed.findings,
+      clock,
     });
-    const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
-    const detail = [counted, ...(settled.problem === null ? [] : [settled.problem]), ...(settled.followUp === null ? [] : [`follow-up ${settled.followUp}`])].join("; ");
-    return settled.sentBackAs === null
-      ? { run: request.run, outcome: "reviewed", detail }
-      : { run: request.run, outcome: "sent-back", detail: `${counted}; sent back as ${settled.sentBackAs}` };
   } catch (error) {
     if (error instanceof RunHostHandedOff) {
       return { run: request.run, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };
@@ -658,20 +690,15 @@ export async function adoptReviewHost(
       });
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: reviewed.words };
     }
-    const high = reviewed.findings.filter(one => one.severity === "HIGH");
-    const findings = reviewed.findings;
-    const settled = store.transact(() => {
-      store.finishRun(run.id, { outcome: "no-change", reason: "reviewed", now: clock() });
-      const sent = high.length > 0 && mayResend(store, adopt.record.taskId) ? sendBack(store, rev.evidenceRoot ?? options.root, rev.sourceRunId, adopt.record.taskId, repo, high, clock()) : null;
-      const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
-      settle(store, rev.sourceRunId, "reviewed", { findings, sentBackAs: sent?.ok ? sent.id : null, ...(problem === null ? {} : { reason: problem }) }, clock());
-      recordReviewFindings(store, { run: rev.sourceRunId, taskId: adopt.record.taskId, sentBackAs: sent?.ok ? sent.id : null, high }, clock());
-      return { sentBackAs: sent?.ok ? sent.id : null, problem };
+    return settleReviewPass(store, {
+      reviewerRunId: run.id,
+      sourceRunId: rev.sourceRunId,
+      taskId: adopt.record.taskId,
+      repo,
+      root: rev.evidenceRoot ?? options.root,
+      findings: reviewed.findings,
+      clock,
     });
-    const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
-    return settled.sentBackAs === null
-      ? { run: rev.sourceRunId, outcome: "reviewed", detail: settled.problem === null ? counted : `${counted}; ${settled.problem}` }
-      : { run: rev.sourceRunId, outcome: "sent-back", detail: `${counted}; sent back as ${settled.sentBackAs}` };
   } catch (error) {
     if (error instanceof RunHostHandedOff) {
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };

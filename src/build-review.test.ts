@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildChecksSections } from "./server/settings.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -21,7 +21,8 @@ import { addApprover, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
 import { register } from "./runner.js";
@@ -526,11 +527,16 @@ describe("MEDIUM and LOW never block (c3)", () => {
     maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
     const medium: BuildFinding = { severity: "MEDIUM", file: "src/payouts.ts", line: 1, scenario: "A negative payout passes the limit check." };
     const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 1, scenario: "The limit has no unit in its name." };
-    expect(await pass(reviewer([medium, low]))).toEqual([{ run, outcome: "reviewed", detail: "2 findings, 0 high" }]);
+    const reports = await pass(reviewer([medium, low]));
+    const [followUp] = followUpTasks();
+    expect(followUp).toBeTruthy();
+    expect(reports).toEqual([{ run, outcome: "reviewed", detail: `2 findings, 0 high; follow-up ${followUp}` }]);
     expect(store.revisionsFromRun(run)).toEqual([]);
-    // First round: no follow-up task is filed for them.
-    expect(followUpTasks()).toEqual([]);
-    expect(assignment("work")).toMatchObject({ state: "ready-to-check", review: { followUps: [medium, low], high: [], followUpTask: null } });
+    // Clean first round files one unapproved plan-first follow-up task.
+    expect(followUpTasks()).toEqual([followUp]);
+    expect(store.lookupRef(followUp!)).toMatchObject({ repo: REPO, plan: "requested" });
+    expect(store.getScope(followUp!)?.approvedBy).toBeNull();
+    expect(assignment("work")).toMatchObject({ state: "ready-to-check", review: { followUps: [medium, low], high: [], followUpTask: followUp } });
     store.close();
 
     const cli = async (command: string, args: string[], json = true) => {
@@ -605,6 +611,131 @@ describe("MEDIUM and LOW never block (c3)", () => {
     expect(followUpTasks()).toEqual([]);
     expect(buildReviewOf(store, second)).toMatchObject({ state: "reviewed", followUps: [race], followUpTask: null });
     expect(assignment("work")).toMatchObject({ state: "ready-to-check" });
+  });
+
+  test("adoptReviewHost settles through the same path and files the follow-up task", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("adopted-work");
+    const sourceRun = finishedBuild("adopted-work");
+    maybeRequestAutoReview(store, REPO, sourceRun, true, false, now(), root);
+    const request = store.openReviewRequests()[0]!;
+    const admitted = store.admitReview(request.id, { runner: "builder-1", token: "tok-builder-1", provider: "claude", model: "opus" }, now());
+    if (!admitted.ok) throw new Error(admitted.reason);
+    store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(admitted.reviewerRunId, sourceRun);
+
+    const reviewerRun = store.getRun(admitted.reviewerRunId)!;
+    const hostDir = createRunHostDir(dir, reviewerRun.id);
+    const spec = writeRunHostSpec({
+      v: 1,
+      runId: reviewerRun.id,
+      runtimeDist: dir,
+      hostDir,
+      transport: "plain",
+      file: process.execPath,
+      args: [],
+      env: {},
+      secretEnv: [],
+      owner: "reviewer",
+    });
+    const record: RunHostRecord = {
+      v: 1,
+      runId: reviewerRun.id,
+      hostDir,
+      specPath: spec.specPath,
+      specDigest: spec.digest,
+      runtimeDist: dir,
+      pid: fakePid(9),
+      started: "fixture",
+      role: "reviewer",
+      provider: reviewerRun.provider,
+      model: reviewerRun.model,
+      taskRef: reviewerRun.taskRef,
+      taskId: "adopted-work",
+      leaseId: reviewerRun.leaseId,
+      branch: null,
+      worktree: null,
+      phase: "review",
+      lastSeq: 0,
+      createdAt: now().toISOString(),
+    };
+    writeRunHostRecord(dir, record);
+    const exitRecord: RunHostExitRecord = {
+      v: 1,
+      runId: reviewerRun.id,
+      hostPid: record.pid,
+      hostStarted: record.started,
+      specDigest: spec.digest,
+      code: 0,
+      timedOut: false,
+      notFound: false,
+      stopped: false,
+      stoppedByPlane: false,
+      stdout: JSON.stringify({ structured_output: { version: 1, findings: [race, low] }, session_id: "adopted-rev-1" }),
+      stderr: "",
+      sessionId: "adopted-rev-1",
+      lastSeq: 0,
+      egressCounts: null,
+      finishedAt: now().toISOString(),
+      error: null,
+    };
+    writeFileSync(runHostExitPath(hostDir), JSON.stringify(exitRecord), { mode: 0o600 });
+
+    const report = await adoptReviewHost(store, {
+      record,
+      context: {
+        v: 1,
+        runId: reviewerRun.id,
+        role: "reviewer",
+        taskId: "adopted-work",
+        taskRef: reviewerRun.taskRef,
+        leaseId: reviewerRun.leaseId,
+        runner: "builder-1",
+        provider: reviewerRun.provider,
+        model: reviewerRun.model,
+        branch: null,
+        worktree: null,
+        baseRevision: null,
+        reviewer: { requestId: request.id, sourceRunId: sourceRun, evidenceRoot: root },
+      },
+    }, { runner: "builder-1", token: "tok-builder-1", root, clock: now });
+
+    const [followUp] = followUpTasks();
+    expect(followUp).toBeTruthy();
+    expect(report).toEqual({ run: sourceRun, outcome: "reviewed", detail: `2 findings, 0 high; follow-up ${followUp}` });
+    expect(buildReviewOf(store, sourceRun)).toMatchObject({ state: "reviewed", sentBackAs: null, followUps: [race, low], followUpTask: followUp });
+    expect(store.lookupRef(followUp!)).toMatchObject({ repo: REPO, plan: "requested" });
+    expect(store.getScope(followUp!)?.approvedBy).toBeNull();
+  });
+
+  test("recursion guard: automatic-review follow-up tasks (and their revisions) never auto-spawn grandchild follow-ups", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("root-work");
+    const rootRun = finishedBuild("root-work");
+    maybeRequestAutoReview(store, REPO, rootRun, true, false, now(), root);
+    await pass(reviewer([race]));
+    const [followUp] = followUpTasks();
+    expect(followUp).toBeTruthy();
+
+    // Approve, build, and review the follow-up task itself: MEDIUM/LOW must not spawn a grandchild follow-up.
+    const scope = store.getScope(followUp!)!;
+    expect(approve(store, followUp!, "alex", now(), scope.digest, token).ok).toBe(true);
+    const childRun = finishedBuild(followUp!);
+    maybeRequestAutoReview(store, REPO, childRun, true, false, now(), root);
+    const childReport = await pass(reviewer([low]));
+    expect(childReport).toEqual([{ run: childRun, outcome: "reviewed", detail: "1 finding, 0 high" }]);
+    expect(followUpTasks()).toEqual([followUp]);
+    expect(buildReviewOf(store, childRun)).toMatchObject({ state: "reviewed", followUps: [low], followUpTask: null });
+
+    // Even a revision in that follow-up task's family must not spawn a grandchild follow-up.
+    store.createTask({ id: "follow-up-rev", title: "Revision of follow-up" }, now());
+    const revRef = store.refFor("built-in", "follow-up-rev").id;
+    store.placeTask(revRef, REPO);
+    store.handle.prepare("UPDATE task_ref SET revision_of = ? WHERE id = ?").run(followUp!, revRef);
+    propose(store, { taskId: "follow-up-rev", goal: "Revise follow-up", acceptance: [{ id: "c1", statement: "Done", how: null, evidence: ["check"] }], now: now() });
+    expect(approve(store, "follow-up-rev", "alex", now(), store.getScope("follow-up-rev")!.digest, token).ok).toBe(true);
+    const revRun = finishedBuild("follow-up-rev");
+    expect(fileReviewFollowUp(store, { run: revRun, taskId: "follow-up-rev", repo: REPO, findings: [low] }, now())).toBeNull();
+    expect(followUpTasks()).toEqual([followUp]);
   });
 });
 
