@@ -23,7 +23,7 @@ import { DispatchCoordinator } from "./dispatch-worker.js";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
 import { openStore, watchLeaseRow } from "./store.js";
-import { acquire } from "./claim.js";
+import { acquire, currentClaim } from "./claim.js";
 import { registerRunnerIfIdle } from "./runner.js";
 import { recordDeferredProjectBlocked, requestDeferredProjectRetry } from "./deferred-project-access.js";
 import { workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
@@ -260,6 +260,54 @@ describe("self-healing: the watch survives a busy storm", () => {
         updatedAt: before.toISOString(),
         timing: { stoppedAt: before.toISOString() },
       })).toBe(true);
+    } finally {
+      channel.parent.stop(false);
+      await running;
+      store.close();
+    }
+  });
+
+  test("a zero-loop worker startup leaves another runner's fresh claim intact", async () => {
+    const blocked = join(base, "blocked");
+    const registryPath = join(base, "repos.json");
+    expect(await updateRepos(registryPath, () => [blocked])).toMatchObject({ ok: true });
+    const before = new Date(Date.now() - 1_000);
+    const now = new Date();
+    const store = openStore(db);
+    const idleReg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [], deferredRepos: [blocked], now: before });
+    expect(idleReg.ok).toBe(true);
+    const otherReg = registerRunnerIfIdle(store, { name: "builder-2", host: "other", repos: [repo], now });
+    expect(otherReg.ok).toBe(true);
+    if (!idleReg.ok || !otherReg.ok) { store.close(); return; }
+    recordDeferredProjectBlocked(store, { path: blocked, detail: "EPERM: operation not permitted", now: before, platform: "darwin" });
+    store.createTask({ id: "other-fresh", title: "Freshly claimed by another runner" }, now);
+    const otherTaskRef = store.refFor("built-in", "other-fresh").id;
+    store.placeTask(otherTaskRef, repo);
+    const claimed = acquire(store, otherTaskRef, "builder-2", { token: otherReg.token, now });
+    expect(claimed.ok).toBe(true);
+    if (!claimed.ok) { store.close(); return; }
+    expect(store.setTaskState("other-fresh", "running", now)).toMatchObject({ ok: true });
+    const channel = memoryChannel("worker");
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+    const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
+    const running = runOperate("up", [], line => lines.push(line), { databaseFile: db, agentRunner: agent,
+      upRole: { port: channel.port, start: { type: "start", role: "worker", build, containment: null, databaseFile: db,
+        config: { runner: "builder-1", token: idleReg.token, repos: [], deferredRepos: [blocked], deferredGenerations: { [blocked]: 0 }, pinnedRepos: [], projectRoots: [],
+          registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0 } } },
+    });
+    try {
+      await Promise.race([ready, running.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
+      expect(store.liveWatchLeaseOf("builder-1", new Date())).toBeNull();
+      expect(readWorkerAdoptionMarker(base)).toMatchObject({
+        version: PACKAGE_VERSION,
+        runner: "builder-1",
+        carried: { adopted: 0, closedOut: 0, retired: 0 },
+      });
+      expect(currentClaim(store, otherTaskRef, new Date())).toMatchObject({
+        leaseId: claimed.claim.leaseId,
+        runner: "builder-2",
+      });
+      expect(store.getTask("other-fresh")?.state).toBe("running");
     } finally {
       channel.parent.stop(false);
       await running;

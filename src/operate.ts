@@ -14596,9 +14596,10 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const adoptionRepos = (config.deferredRepos ?? []).filter(repo => openRepos.has(repo) && (deferredBoundNow.has(repo) || verifiedBoundNow.has(repo)));
   const startupRepos = [...new Set([...config.repos, ...adoptionRepos])];
   await Promise.all(startupRepos.map(repo => launchRepo(repo, false)));
-  // When startup launches zero watch loops (e.g. every saved repo is deferred and none has an open run), run the
-  // one-time startup sweeps, refresh the runner heartbeat, and record the adoption marker so the update's health
-  // check sees that this worker established an empty adoption set.
+  // When startup launches zero watch loops (e.g. every saved repo is deferred and none has an open run), prune closed
+  // run-host records when not gated, refresh the runner heartbeat, and record the adoption marker so the update's
+  // health check sees that this worker established an empty adoption set. Skip global claim cleanup here so an idle
+  // worker starting up cannot release another runner's freshly taken claim before it opens its run.
   if (draining.length === 0 && startupRepos.length === 0 && fatal === null && !stopping && context.databaseFile !== ":memory:") {
     const stateDir = dirname(context.databaseFile);
     if (!startupAdoptionSwept.has(store)) {
@@ -14606,7 +14607,6 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       if (!updateActivationGated(stateDir)) {
         try { pruneClosedRunHostRecords(stateDir, runId => store.getRun(runId)?.outcome === null); } catch { /* the next start tries again */ }
       }
-      try { settleProcesslessClaims(store, clock(), { underHold: true, graceMs: 0 }); } catch { /* best effort on startup */ }
     }
     let beatOk = true;
     try {
