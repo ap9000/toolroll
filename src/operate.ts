@@ -4542,6 +4542,7 @@ export async function startConsole(options: {
   projectRoots?: string[];
   currentRepos?: () => readonly string[];
   admittedRepos?: () => readonly string[];
+  deferredRepos?: () => readonly string[];
   publicUrl?: string;
   registryPath?: string;
   upConsole?: boolean;
@@ -4589,6 +4590,7 @@ export async function startConsole(options: {
     ...(options.projectRoots === undefined ? {} : { projectRoots: options.projectRoots }),
     ...(options.currentRepos === undefined ? {} : { currentRepos: options.currentRepos }),
     ...(options.admittedRepos === undefined ? {} : { admittedRepos: options.admittedRepos }),
+    ...(options.deferredRepos === undefined ? {} : { deferredRepos: options.deferredRepos }),
     ...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
     ...(options.registryPath === undefined ? {} : { registryPath: options.registryPath }),
     ...(options.upConsole === undefined ? {} : { upConsole: options.upConsole }),
@@ -8918,7 +8920,7 @@ async function upCommand(
 
   const consoleConfig: UpConsoleConfig = {
     host: hostFlag, port, allowedHosts: allowFlag === undefined ? null : allowFlag.split(",").map(one => one.trim()).filter(one => one !== ""),
-    publicUrl: publicUrlFlag ?? null, localRunner: runnerName, poolRoot: pool, repos: [...repos], projectRoots, registryPath, editor: editorGiven !== undefined,
+    publicUrl: publicUrlFlag ?? null, localRunner: runnerName, poolRoot: pool, repos: [...repos], projectRoots, deferredRepos: [...deferredRepos], registryPath, editor: editorGiven !== undefined,
     startAuthority: (approver as UpApprover | null)?.startAuthority ?? "none",
   };
   const pendingLinks = new Map<number, (link: string | null) => void>();
@@ -8929,13 +8931,13 @@ async function upCommand(
   };
   consoleRole = startUpRole({
     role: "console", split, context, build, shutdownMs: 15_000, onSpawned: pid => roleSpawned("console", pid),
-    start: () => ({ type: "start", role: "console", databaseFile: context.databaseFile, containment: containmentFlag, build, config: { ...consoleConfig, repos: [...currentRepos] } }),
+    start: () => ({ type: "start", role: "console", databaseFile: context.databaseFile, containment: containmentFlag, build, config: { ...consoleConfig, repos: [...currentRepos], deferredRepos: [...deferredRepos] } }),
     onMessage: message => {
       if (message.type === "log") roleLine("console")(message.line);
       else if (message.type === "sign-in-link") { pendingLinks.get(message.id)?.(message.link); pendingLinks.delete(message.id); }
     },
     // A restarted console is told what the worker serves now.
-    onReady: (_, again) => { if (again) { roleLine("console")("started again"); consoleRole?.send({ type: "repos", repos: [...currentRepos] }); } },
+    onReady: (_, again) => { if (again) { roleLine("console")("started again"); consoleRole?.send({ type: "repos", repos: [...currentRepos] }); consoleRole?.send({ type: "deferred", repos: [...deferredRepos] }); } },
     onEnded: (detail, restarting) => {
       if (restarting) roleLine("console")(`${detail}; starting it again`);
       else if (!stopping) { fatal = detail; stop(); }
@@ -8986,6 +8988,7 @@ async function upCommand(
           const narrowed = upNarrowDeferred(deferredRepos, message.repos);
           deferredRepos.length = 0;
           deferredRepos.push(...narrowed);
+          consoleRole?.send({ type: "deferred", repos: [...deferredRepos] });
         }
         else if (message.type === "repos") {
           // The console's admitted projects widen only to what the builder is bound to in the store (the worker binds
@@ -14084,6 +14087,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
   // Mutated only by the worker's word (relayed by `up`): the console's project rail and unified chat follow the live
   // builder instead of freezing at process start.
   const activeRepos = new Set<string>(config.repos);
+  const activeDeferred = new Set<string>(config.deferredRepos ?? []);
   // Cockpit B1: this start's instance secret, minted once it is listening; the console answers its challenges with it.
   let instanceSecret: string | null = null;
   // v137: this console's lifecycle (service_lifecycle "console:<port>"): started, a short heartbeat, draining once
@@ -14108,6 +14112,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
       repos: config.repos,
       currentRepos: () => [...activeRepos],
       admittedRepos: () => [...activeRepos],
+      deferredRepos: () => [...activeDeferred],
       upConsole: true,
       registryPath: config.registryPath,
       // The machine registry is the source of truth (Settings → Projects saves there; `up` enrolled this start's folders
@@ -14137,6 +14142,10 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
     if (message.type === "repos") {
       activeRepos.clear();
       for (const repo of message.repos) activeRepos.add(repo);
+    } else if (message.type === "deferred") {
+      // Only ever narrows: a deferred line removed or connected never re-enters this console's scope.
+      const keep = new Set(message.repos);
+      for (const one of [...activeDeferred]) if (!keep.has(one)) activeDeferred.delete(one);
     } else if (message.type === "stopping") {
       draining = true;
       try { reportLifecycle(store, lifecycleComponent, "draining", lifecycleHolder, clock(), { drainUntil: new Date(clock().getTime() + 60_000) }); } catch { /* the flag above still answers */ }

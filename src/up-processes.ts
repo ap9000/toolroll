@@ -27,6 +27,8 @@ export type UpConsoleConfig = {
   poolRoot: string;
   repos: string[];
   projectRoots: string[];
+  /** Saved project lines this `up` start deferred because their folder could not be read yet. */
+  deferredRepos?: string[];
   registryPath: string;
   editor: boolean;
   /** Easy-start C4: how `up` itself was authorised at this start ("full": a password verified; "local": local mode's
@@ -68,6 +70,7 @@ export type UpRoleStart =
 
 export type ParentToRole =
   | { type: "repos"; repos: string[] }
+  | { type: "deferred"; repos: string[] }
   | { type: "stopping" }
   | { type: "hard-stop" }
   /** A full link names its account; a local one names none (the console reads local mode's owner itself). */
@@ -116,6 +119,7 @@ export function parentMessage(value: unknown): ParentToRole | null {
   if (!isObject(value)) return null;
   switch (value["type"]) {
     case "repos": return texts(value["repos"]) ? { type: "repos", repos: [...value["repos"]] } : null;
+    case "deferred": return texts(value["repos"]) ? { type: "deferred", repos: [...value["repos"]] } : null;
     case "stopping": return { type: "stopping" };
     case "hard-stop": return { type: "hard-stop" };
     case "sign-in-link": {
@@ -168,10 +172,10 @@ export function startMessage(value: unknown): UpRoleStart | null {
   if (!isObject(config)) return null;
   const base = { type: "start" as const, databaseFile: value["databaseFile"], containment: value["containment"] as string | null, build: value["build"] };
   if (value["role"] === "console") {
-    const keys = ["host", "port", "allowedHosts", "publicUrl", "localRunner", "poolRoot", "repos", "projectRoots", "registryPath", "editor", "startAuthority"];
+    const keys = ["host", "port", "allowedHosts", "publicUrl", "localRunner", "poolRoot", "repos", "projectRoots", "deferredRepos", "registryPath", "editor", "startAuthority"];
     if (Object.keys(config).some(key => !keys.includes(key))) return null;
     if (!nonEmpty(config["host"], 253) || !whole(config["port"], 0, 65_535) || !orNull(config["allowedHosts"], texts) || !orNull(config["publicUrl"], (one): one is string => nonEmpty(one, 2_048)) ||
-      !nonEmpty(config["localRunner"], 256) || !nonEmpty(config["poolRoot"], 4_096) || !texts(config["repos"]) || !texts(config["projectRoots"]) || !nonEmpty(config["registryPath"], 4_096) || typeof config["editor"] !== "boolean" ||
+      !nonEmpty(config["localRunner"], 256) || !nonEmpty(config["poolRoot"], 4_096) || !texts(config["repos"]) || !texts(config["projectRoots"]) || (config["deferredRepos"] !== undefined && !texts(config["deferredRepos"])) || !nonEmpty(config["registryPath"], 4_096) || typeof config["editor"] !== "boolean" ||
       !(config["startAuthority"] === "full" || config["startAuthority"] === "local" || config["startAuthority"] === "none")) return null;
     return { ...base, role: "console", config: config as unknown as UpConsoleConfig };
   }

@@ -198,6 +198,9 @@ export type ServeOptions = {
    * added since (`repos add`, the lead, the console) and minus those removed. When given it replaces `repos` as
    * the exact part of the ceiling, so an addition or removal shows without a restart. */
   admittedRepos?: () => readonly string[];
+  /** Saved project lines this `up` start deferred because their folder could not be read yet (monotonically narrowed
+   * as they connect or are removed). Never widens `liveCeiling()`; scopes blocked-project listing and retry/remove. */
+  deferredRepos?: () => readonly string[];
   connectionProbe?: typeof execRun;
   /** The console's background checks (docs/plans/get-side-effects.md): sign-in checks, integration checks, model
    * lists and the tidy-ups pages used to do. On for `up` and `serve`; a test turns them on, and `backgroundChecksMs` sets

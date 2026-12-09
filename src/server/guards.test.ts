@@ -65,7 +65,7 @@ test('the shared gate checks the resolved resource against instance and account 
   for (const projects of [null, ['/allowed']]) {
     const { guards, who, request, response } = fixture(projects);
     const check = () => {
-      for (const [method, path] of [['GET', '/t/other'], ['GET', '/r/7'], ['GET', '/d/7'], ['GET', '/flows/7/export'], ['POST', '/tasks/add']]) {
+      for (const [method, path] of [['GET', '/t/other'], ['GET', '/r/7'], ['GET', '/d/7'], ['GET', '/flows/7/export'], ['POST', '/tasks/add'], ['POST', '/projects/retry-access']]) {
         const row = matchRoute(method!, path!)!;
         expect(guards.projectRequestAllowed(row, row.project, new URL(path!, 'http://local'), who, request, response, new URLSearchParams({ repo: '/outside' })), row.id).toBe(false);
       }

@@ -378,7 +378,10 @@ describe("a laptop's local owner", () => {
 
 describe("unreadable deferred project needs-you and Try again", () => {
   test("surfaces on /projects and Work, lets an instance operator trigger Try again or Remove, and refuses others/unknown paths", async () => {
+    const shelf = join(home, "Developer", "shelf");
     const blockedPath = join(home, "Documents", "standing-orders");
+    await close();
+    await boot([join(home, "Developer")], { admittedRepos: () => [shelf], deferredRepos: () => [blockedPath] });
     await updateRepos(registry, repos => addRepos(repos, [blockedPath]));
     const recorded = recordDeferredProjectBlocked(store, { path: blockedPath, detail: "EPERM: operation not permitted", now: new Date(), platform: "darwin" });
     expect(recorded.surfaced).toBe(true);
@@ -396,11 +399,12 @@ describe("unreadable deferred project needs-you and Try again", () => {
     expect(workPage.status).toBe(200);
     expect(workPage.body).toContain("project-access:");
 
-    // Viewer, project-limited account, bearer token, and unknown paths are refused.
+    // Viewer, project-limited account, bearer token, out-of-scope path, and in-scope non-blocked path are refused.
     expect((await post("/projects/retry-access", vera, { repo: blockedPath, action: "retry" })).status).toBe(403);
     expect((await post("/projects/retry-access", lim, { repo: blockedPath, action: "retry" })).status).toBe(403);
     expect((await post("/projects/retry-access", null, { repo: blockedPath, action: "retry" }, { authorization: `Bearer ${actToken}` })).status).toBe(403);
-    expect((await post("/projects/retry-access", alex, { repo: "/not/blocked", action: "retry" })).status).toBe(404);
+    expect((await post("/projects/retry-access", alex, { repo: "/not/blocked", action: "retry" })).status).toBe(403);
+    expect((await post("/projects/retry-access", alex, { repo: shelf, action: "retry" })).status).toBe(404);
 
     // Operator Try again requests immediate re-check.
     const retried = await post("/projects/retry-access", alex, { repo: blockedPath, action: "retry" });
@@ -414,5 +418,42 @@ describe("unreadable deferred project needs-you and Try again", () => {
     expect(removed.status).toBe(303);
     expect(getDeferredProjectBlock(store, blockedPath)).toBeNull();
     expect(await savedRepos()).not.toContain(blockedPath);
+  });
+
+  test("project-limited console hides blocked projects outside its scope and refuses retry/remove on them", async () => {
+    const allowedBlocked = join(home, "Developer", "shelf");
+    const outsideBlocked = join(home, "Documents", "outside-secret");
+    await close();
+    await boot([], { admittedRepos: () => [allowedBlocked] });
+    await updateRepos(registry, repos => addRepos(repos, [allowedBlocked, outsideBlocked]));
+    recordDeferredProjectBlocked(store, { path: allowedBlocked, detail: "EPERM: operation not permitted", now: new Date(), platform: "darwin" });
+    recordDeferredProjectBlocked(store, { path: outsideBlocked, detail: "EPERM: operation not permitted", now: new Date(), platform: "darwin" });
+
+    // Console is scoped strictly to allowedBlocked (no deferredRepos granting outside-secret).
+    const alex = await login("alex");
+
+    const projectsPage = await get("/projects", alex.cookie);
+    expect(projectsPage.status).toBe(200);
+    expect(projectsPage.body).toContain("shelf");
+    expect(projectsPage.body).not.toContain("outside-secret");
+
+    const workPage = await get("/?view=needs-you", alex.cookie);
+    expect(workPage.status).toBe(200);
+    expect(workPage.body).toContain(`project-access:${allowedBlocked}`);
+    expect(workPage.body).not.toContain("outside-secret");
+
+    // Both retry and remove on the out-of-scope blocked project are refused (403) and leave both the block and registry untouched.
+    const retryRes = await post("/projects/retry-access", alex, { repo: outsideBlocked, action: "retry" });
+    expect(retryRes.status).toBe(403);
+    expect(isDeferredRetryPending(getDeferredProjectBlock(store, outsideBlocked)!)).toBe(false);
+
+    const removeRes = await post("/projects/retry-access", alex, { repo: outsideBlocked, action: "remove" });
+    expect(removeRes.status).toBe(403);
+    expect(getDeferredProjectBlock(store, outsideBlocked)).not.toBeNull();
+    expect(await savedRepos()).toContain(outsideBlocked);
+
+    // An in-scope blocked project still works cleanly.
+    expect((await post("/projects/retry-access", alex, { repo: allowedBlocked, action: "retry" })).status).toBe(303);
+    expect(isDeferredRetryPending(getDeferredProjectBlock(store, allowedBlocked)!)).toBe(true);
   });
 });

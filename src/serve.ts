@@ -316,6 +316,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get passwordAllowed() { return passwordAllowed; },
     get sessions() { return sessions; },
     get browserKeys() { return browserKeys; },
+    get deferredProjectVisible() { return deferredProjectVisible; },
   });
 
   const { store, evidenceRoot } = options;
@@ -765,6 +766,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const gone = goneRepos(), shown = visibleNow();
     return [...new Set([...(admissionList() ?? []), ...managedRepos(), ...store.knownRepos()])].filter(one => shown(one) && !gone.has(one));
   };
+  /** Unreadable deferred projects that belong to this `up` console (narrowed by `up`, never widening `liveCeiling()`). */
+  const deferredProjectVisible = (repo: string): boolean => {
+    if (deletedRepos.has(repo) || restricted()) return false;
+    const deferred = options.deferredRepos?.();
+    if (deferred === undefined || !deferred.includes(repo)) return false;
+    const actor = requestContext.getStore()?.actor;
+    return actor === undefined || store.accountCanAccess(actor, repo);
+  };
+  /** Whether a stored blocked-project notice is within this console's configured project scope (or its own `up` deferred set). */
+  const blockedProjectVisible = (repo: string): boolean => !deletedRepos.has(repo) && (visible(repo) || deferredProjectVisible(repo));
 
   const server = createServer((request, response) => {
     instrumentRequest(store.telemetry, request, response);
@@ -2488,7 +2499,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     codingActorAllowed, codingProjectAllowed, store, sendScreen, chromeFor, visible, managedRepos, unscopedMode, admissionList, routeViewOf,
     workAccess, evidenceRoot, firstRunStepsNow, restricted, revisionDocOf, familyOf, failureOf, dockedConversation, planViewOf, mintApprovalNonce,
     planContractViewOf, familiesInView, runIsTaskResult, explainAttempt, taskChatFocus, familyTasksInView, clock, taskRooms, identify, liveCeiling,
-    taskScreen, runVisible, runIsLive, options, reviewFactsFor, resultDetailOf, taskRepoOf, ceiling, taskViewData, consoleProjects, flowRooms,
+    taskScreen, runVisible, runIsLive, options, reviewFactsFor, resultDetailOf, taskRepoOf, ceiling, taskViewData, consoleProjects, blockedProjectVisible, flowRooms,
     providerHome, toolHome, leadPrincipal, chatScopeOf, liveTurns, personalQueue, leadConversationRows, demoLeadHere, teamBrowserReply, team,
     teamChatProvider, pullRequestTargetOf, chatEnablement, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds,
     sharedIndexPage, chatKeyFor, chatCatalog, chatCatalogKnown, checkLocalAgents, localAgentsSettled, agentSignInCommand, connectionCheck,

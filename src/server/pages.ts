@@ -112,7 +112,7 @@ const PICKER_PLACES = ["Developer", "Documents", "code", "Projects"] as const;
 export type WorkListDeps = { listFor: (ctx: HandlerContext) => Promise<WorkList | null>; showOrder: (ctx: HandlerContext) => Promise<void> };
 
 export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) {
-  const { identities, clock, lastChecks, store, visible, consoleProjects, restricted, ceiling, options, projectFamilyPeek, sendScreen, chromeFor, unscopedMode, admissionList, taskRepoOf, runVisible, evidenceRoot, workAccess, identify, liveCeiling, sessions, deletedRepos, authenticateApprover, authenticateCredential, consumeApprovalNonce, projectOf, lookupSession, firstRunStepsNow, outsideAdmissions } = runtime;
+  const { identities, clock, lastChecks, store, visible, consoleProjects, blockedProjectVisible, restricted, ceiling, options, projectFamilyPeek, sendScreen, chromeFor, unscopedMode, admissionList, taskRepoOf, runVisible, evidenceRoot, workAccess, identify, liveCeiling, sessions, deletedRepos, authenticateApprover, authenticateCredential, consumeApprovalNonce, projectOf, lookupSession, firstRunStepsNow, outsideAdmissions } = runtime;
 
   // The filesystem browser (operator request): pick a project folder by
   // looking, not typing. CONFINED to exactly what opening allows —
@@ -618,10 +618,12 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   async function projectsRetryAccess(ctx: HandlerContext): Promise<void> {
     const { who, response, posted, now } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.projectsRetryAccess);
-    const repo = body.get("repo") ?? "";
+    const repo = (body.get("repo") ?? "").trim();
     const action = body.get("action") ?? "retry";
+    if (repo !== "" && !blockedProjectVisible(repo)) return refuse(response, who, 403, "That project is outside your access.", "/projects");
     const block = repo === "" ? null : getDeferredProjectBlock(store, repo);
     if (block === null) return refuse(response, who, 404, "That project is not waiting on folder access.", "/projects");
+    if (!blockedProjectVisible(block.path)) return refuse(response, who, 403, "That project is outside your access.", "/projects");
     if (action === "remove") {
       const released = await releaseProject(store, { registryFile: options.registryPath ?? null, path: block.path, actor: { label: who.name, origin: "console" }, now });
       if (!released.ok) return redirect(response, `/projects?problem=${encodeURIComponent(`${projectName(block.path)} wasn't removed: ${released.message}`)}`);
@@ -1008,7 +1010,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       pathValue: typed,
     };
     const blocked: BrowserBlockedProject[] = who.via === "cookie" && who.role === "approver" && !restricted()
-      ? listDeferredProjectBlocks(store).map(one => ({
+      ? listDeferredProjectBlocks(store).filter(one => blockedProjectVisible(one.path)).map(one => ({
           path: one.path,
           name: projectName(one.path),
           shortPath: shortPathOf(one.path),
@@ -1308,7 +1310,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const approver = who.role === "approver";
     const steps = withBuilderStep(firstRunStepsNow(now), builderReadyFor(store, firstRunBuilderRepo(store, project, visible, runtime.managedRepos()), now));
     return { ...releaseAsks(store, now, access, project, approver), flows: flowAsks(store, consoleProjects(), { name: who.name, approver }, project),
-      setup: setupAsks(steps, approver), projects: blockedProjectAsks(store, project, approver && !restricted()) };
+      setup: setupAsks(steps, approver), projects: blockedProjectAsks(store, project, approver && !restricted(), blockedProjectVisible) };
   }
 
   // ---- Adding a repository: the picker and the checks every addition passes ---------------------------------------

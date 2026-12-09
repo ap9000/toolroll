@@ -112,10 +112,10 @@ const SETUP_TITLES: Readonly<Record<FirstRunStep["key"], string>> = {
 
 /** Saved projects whose folder the service cannot read (e.g. macOS privacy protection): surfaced once as needs-you
  * for instance operators/approvers until they grant access (Try again) or remove the project. */
-export function blockedProjectAsks(store: Store, project: string | null, approver: boolean): HomeAskRow[] {
+export function blockedProjectAsks(store: Store, project: string | null, approver: boolean, allow: (repo: string) => boolean = () => true): HomeAskRow[] {
   if (!approver) return [];
   return listDeferredProjectBlocks(store)
-    .filter(block => project === null || block.path === project)
+    .filter(block => (project === null || block.path === project) && allow(block.path))
     .map(block => ({
       id: `project-access:${block.path}`,
       title: `${projectName(block.path)} can’t be read`,
