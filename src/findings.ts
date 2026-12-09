@@ -692,9 +692,9 @@ export function saveFindingAnswer(store: Store, runId: number, answer: FindingAn
 export type HandoffFindingReplyInput = {
   findingId: number;
   reply: "fixed" | "disagree" | "question";
-  sha?: string;
-  reason?: string;
-  file?: string;
+  sha?: string | undefined;
+  reason?: string | undefined;
+  file?: string | undefined;
 };
 
 /**

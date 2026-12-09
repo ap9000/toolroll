@@ -87,7 +87,7 @@ import { missingCapability } from "./dispatch.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { keepCheckTimeline } from "./latency-timeline.js";
 import { MARKER as LEASE_MARKER } from "./worktree.js";
-import { parseDecision, parseHandoff, repairPrompt, HEADLESS_RULE, HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_LIST_CAP, HANDOFF_REPORT_CAP, handoffReportOf, HANDOFF_PAYLOAD_CAP, type ParsedDecision, type Problem } from "./decision.js";
+import { parseDecision, parseHandoff, repairPrompt, HEADLESS_RULE, HANDOFF_CONCLUSION_CAP, HANDOFF_CONCLUSION_MAX_TOKENS, HANDOFF_ITEM_CAP, HANDOFF_LIST_CAP, HANDOFF_REPORT_CAP, handoffReportOf, HANDOFF_PAYLOAD_CAP, isSafeHandoffPath, type ParsedDecision, type ParsedHandoff, type Problem } from "./decision.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fencedCommands, invokeAgent, RunHostHandedOff, type AgentOutcome, type InvokeResult } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
@@ -134,7 +134,8 @@ import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "
 import { openStatusFile, pulseAgentBoard, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
 import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
-import { parseHandoffArtifact, type HandoffArtifact } from "./contracts/handoff.js";
+import { parseHandoffArtifact, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
+import { ingestHandoffFindingReplies } from "./findings.js";
 import { captureReviewContext } from "./review-context.js";
 import {
   authoritySnapshotDigest,
@@ -1848,10 +1849,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       if (sinceHead.code !== 0 || sinceBase.code !== 0) return { ok: false, reason: "git", message: firstLine(sinceHead.stderr || sinceBase.stderr) };
       const unchanged = sinceHead.stdout.split("\0").filter(Boolean).length === 0;
       writeFileSync(join(worktree, done), JSON.stringify({
-        version: 1,
+        version: 2,
         status: unchanged ? "no-change" : "completed",
+        outcome: "succeeded",
         conclusion: `Prepared candidate ${prepared} was checked out by the machine; no agent ran. ${unchanged ? "The branch already matched it." : "The sealed diff spans this task's base to that candidate."}`,
-        changes: sinceBase.stdout.split("\0").filter(Boolean).slice(0, HANDOFF_LIST_CAP),
+        changes: sinceBase.stdout.split("\0").filter(Boolean).slice(0, HANDOFF_LIST_CAP).map(path => ({ path, summary: "included in prepared candidate" })),
         verification: [],
         followUps: [],
       }, null, 2), { mode: 0o600 });
@@ -2209,6 +2211,39 @@ function routeProvenanceOf(store: Store, runId: number): { route: NonNullable<Ha
   return stamped === null ? {} : { route: { digest: stamped.routeDigest, phase: stamped.phase, provider: stamped.provider, model: stamped.model, chosen: stamped.chosen } };
 }
 
+/** Build the typed Wave 2 HandoffResult stamped with Toolroll's verified git head and artifact store paths. */
+function typedHandoffResultOf(
+  store: Store,
+  runId: number,
+  handoff: ParsedHandoff,
+  head: { branch: string; sha: string },
+): HandoffResult {
+  const artifacts: string[] = [];
+  const seen = new Set<string>();
+  const addPath = (raw: string) => {
+    const clean = raw.trim();
+    if (!isSafeHandoffPath(clean) || seen.has(clean) || artifacts.length >= 32) return;
+    seen.add(clean);
+    artifacts.push(clean);
+  };
+  for (const art of store.artifactsFor(runId)) addPath(art.key);
+  for (const ref of handoff.artifacts) addPath(ref);
+  return {
+    outcome: handoff.outcome,
+    conclusion: handoff.conclusion,
+    changes: handoff.typedChanges,
+    verification: handoff.typedVerification,
+    decisions: handoff.decisions,
+    assumptions: handoff.assumptions,
+    notDone: handoff.notDone,
+    risks: handoff.risks,
+    followUps: handoff.followUps,
+    artifacts,
+    head: { branch: head.branch, sha: head.sha },
+    ...(handoff.findingReplies.length === 0 ? {} : { findingReplies: handoff.findingReplies }),
+  };
+}
+
 async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
   // The canonical input is consumed before parking, committing, or returning
   // a no-change result. Leaving it behind would make the next lease dirty.
@@ -2460,8 +2495,12 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
       verification: handoff.verification,
       followUps: handoff.followUps,
       ...handoffReportOf(handoff),
+      result: typedHandoffResultOf(store, request.runId, handoff, { branch, sha: baseRevision }),
       freshness: { stampedAt: clock().toISOString(), currentAsOf: baseRevision },
     }, clock());
+    if (handoff.findingReplies.length > 0) {
+      try { ingestHandoffFindingReplies(store, request.runId, handoff.findingReplies, clock()); } catch { /* untrusted replies never fail a run */ }
+    }
     if (observation) {
       try {
         const mailbox = readMailbox(join(worktree, OBSERVATION_MAILBOX), 16 * 1024);
@@ -2558,8 +2597,12 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         verification: handoff.verification,
         followUps: handoff.followUps,
         ...handoffReportOf(handoff),
+        result: typedHandoffResultOf(store, request.runId, handoff, { branch, sha: head }),
         freshness: { stampedAt: clock().toISOString(), currentAsOf: head },
       }, clock());
+      if (handoff.findingReplies.length > 0) {
+        try { ingestHandoffFindingReplies(store, request.runId, handoff.findingReplies, clock()); } catch { /* untrusted replies never fail a run */ }
+      }
 
       // The proof (Priority 2): read after the handoff, re-run the
       // repository's approved verification command, and adjudicate — all
@@ -4497,11 +4540,16 @@ function brief(
     "- When you finish — and you must always end explicitly, unless you",
     `  parked — write ONE file named exactly ${done} in the worktree root:`,
     '    { "version": 2, "status": "completed" | "no-change" | "failed",',
-    `      "conclusion": "<short outcome or blocker, at most ${HANDOFF_CONCLUSION_CAP} characters>" }`,
-    `  Optional changes, verification and followUps lists may add useful caveats:`,
-    `  at most ${HANDOFF_LIST_CAP} items each, ${HANDOFF_ITEM_CAP} characters per item. The conclusion is the operator's`,
+    '      "outcome": "succeeded" | "failed",',
+    `      "conclusion": "<outcome or blocker, at most ${HANDOFF_CONCLUSION_MAX_TOKENS.toLocaleString("en-US")} tokens (${HANDOFF_CONCLUSION_CAP} chars)>",`,
+    '      "changes": [{ "path": "<rel-path>", "summary": "<what changed>" }],',
+    '      "verification": [{ "command": "<cmd>", "status": "passed" | "failed", "logRef": "<path or empty>" }],',
+    '      "artifacts": ["<relative artifact path, never pasted contents>"],',
+    '      "findingReplies": [{ "findingId": 1, "reply": "fixed" | "disagree" | "question", "sha": "<sha>", "reason": "<why>" }] }',
+    `  Optional changes, verification, followUps, artifacts and findingReplies lists add structured context`,
+    `  (at most ${HANDOFF_LIST_CAP} display items each, ${HANDOFF_ITEM_CAP} characters per item). The conclusion is the operator's`,
     "  compact result, not a transcript: never include a preamble, file dump,",
-    "  or repeated explanation. The machine stores full diffs separately.",
+    "  or repeated explanation. The machine stamps head {branch, sha} and stores full diffs separately.",
     "  Also tell the person who reviews this what they can't see in the diff,",
     `  in four optional lists of at most ${HANDOFF_REPORT_CAP} short lines each: "decisions" (choices`,
     '  you made that they might have made differently), "assumptions" (what you',
