@@ -22,7 +22,7 @@ const fileIn = (name: string) => { const dir = mkdtempSync(join(tmpdir(), "toolr
 const T0 = "2026-12-02T00:00:00.000Z";
 const NOW = new Date(T0);
 const TABLES = V196_WIDENED.map(([table]) => table);
-const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", ...V196_STEPS, "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries", "engine-base", "engine-triggers"];
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", ...V196_STEPS, "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries", "engine-base", "engine-triggers", "lead-step"];
 const PI = "a".repeat(32), GEMINI = "b".repeat(32), CLAUDE = "c".repeat(32);
 
 /** The exact statements the older build ran when a chat_config CHECK failed (removed from setChatConfig in v196). */
