@@ -245,6 +245,7 @@ export const CONSOLE_FORMS = {
   google: formContract("POST /settings/google, /settings/google/disconnect", ["clientId", "clientSecret", "password"]),
   projectsSelect: formContract("POST /projects/select", ["path", "return"]),
   projectsRemove: formContract("POST /projects/remove", ["repo"]),
+  projectsRetryAccess: formContract("POST /projects/retry-access", ["repo", "action"]),
   projectsOpen: formContract("POST /projects/open", ["path", "return", "via", "password"]),
   codeMap: formContract("POST /settings/project/code-map", ["repo", "on"]),
   codeMapRefresh: formContract("POST /projects/<project>/map/refresh", []),

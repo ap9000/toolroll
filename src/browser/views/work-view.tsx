@@ -15,7 +15,7 @@
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView, WorkNeedsGroup } from "../../browser-workspace.js";
 import { KButton, KChip, KComposer, KCount, KDisclose, KDock, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KRadios, KRow, pressedByPerson } from "../ui/kit/index.js";
-import { FormToken } from "../ui/index.js";
+import { FormToken, PostForm } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
 import { keyed } from "../mutation-key.js";
@@ -315,6 +315,23 @@ function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (
   const row = item.home;
   const close = onClose === null ? null : <KButton variant="ghost" sm iconOnly="x" label="Close" onClick={onClose} />;
   const kicker = (full: boolean) => <div className="so-open-k"><span>{item.meta}</span><span className="k-grow" />{full && <a className="k-link" href={item.href} data-work-open>Open full page</a>}{close}</div>;
+  if (row !== null && row.id.startsWith("project-access:")) {
+    const repoPath = row.id.slice("project-access:".length);
+    return <>
+      {kicker(false)}
+      <h2 className="so-open-t">{row.title}</h2>
+      <p className="so-open-chip"><KChip word="Needs you" tone="needs" /><span>Folder access</span></p>
+      {row.line && <p className="so-open-x"><WithCode text={row.line} /></p>}
+      <div className="k-acts">
+        <PostForm action="/projects/retry-access">
+          <input type="hidden" name="repo" value={repoPath} />
+          <input type="hidden" name="action" value="retry" />
+          <KButton variant="primary" type="submit" label="Try again" />
+        </PostForm>
+        <KLinkButton variant="ghost" label="Open Projects" href="/projects" />
+      </div>
+    </>;
+  }
   if (row !== null && OWN_PAGE.has(row.ask ?? "other")) return <>
     {kicker(false)}
     <h2 className="so-open-t">{row.title}</h2>

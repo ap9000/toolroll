@@ -49,6 +49,8 @@ export interface GuardsRuntime {
   sessions: PersistentSessions;
   /** Easy-start C2: the browser mutation key's one check (server/mutation-key.ts). */
   browserKeys: Pick<import("./mutation-key.js").BrowserKeys, "check">;
+  /** Whether a deferred unreadable project belongs to this console's own deferred scope (only `projects.retry-access`). */
+  deferredProjectVisible?: (repo: string) => boolean;
 }
 export function createSharedGuards(runtime: GuardsRuntime) {
   const syncIdentities = syncProjectIdentities();
@@ -247,7 +249,8 @@ export function createSharedGuards(runtime: GuardsRuntime) {
       }
     }
     if (!restricted()) {
-      if (project !== null && !visible(project)) {
+      const allowed = project === null || visible(project) || (route.id === 'projects.retry-access' && (runtime.deferredProjectVisible?.(project) ?? false));
+      if (!allowed) {
         if (source === 'form-path') refuse(response, who, 403, "that project is outside this console's reach", "/projects");
         else if (source === 'form') refuse(response, who, 403, "that project is outside what this server was configured to show", "/projects");
         else refuse(response, who, 404, "No such resource in your projects.", "/projects");

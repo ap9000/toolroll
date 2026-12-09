@@ -8,12 +8,12 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { runAcpChecks } from "./acp-check.js";
+import { runAcpChecks, settleStrandedAcpCheck } from "./acp-check.js";
 import { acquire } from "./claim.js";
 import { intersectNetworks, type NetworkProfile } from "./egress.js";
 import type { InvokeResult, LaunchNetwork } from "./invoke.js";
-import { register } from "./runner.js";
-import { MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
+import { register, renewWatchLeaseAuthed } from "./runner.js";
+import { MAX_WATCH_LEASE_MS, openStore, shortWriterWait, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
 
 const T0 = new Date("2026-10-19T12:00:00.000Z");
@@ -141,11 +141,14 @@ test("a check request bound to a project is claimed only by that project's watch
   expect(claimedBound).toMatchObject({ id: bound, repo: otherRepo, watch: { repo: otherRepo, owner: "watch-b" } });
   store.failAcpCheck(bound, "done", T0);
 
-  // Unnamed request records the project of the watch that claimed it.
+  // Unnamed request preserves repo=null while claimed (untouched) so cross-thread requeue never pins it, then records
+  // the claiming watch's project once bound to its task.
   const unnamed = store.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", by: "alex" }, T0);
   expect(store.acpCheck(unnamed)?.repo).toBeNull();
   const claimedUnnamed = store.claimAcpCheck(RUNNER, WATCH, T0);
-  expect(claimedUnnamed).toMatchObject({ id: unnamed, repo: REPO, watch: { repo: REPO, owner: WATCH.owner } });
+  expect(claimedUnnamed).toMatchObject({ id: unnamed, repo: null, watch: { repo: REPO, owner: WATCH.owner } });
+  expect(store.acpCheck(unnamed)?.repo).toBeNull();
+  runs(unnamed);
   expect(store.acpCheck(unnamed)?.repo).toBe(REPO);
 });
 
@@ -424,4 +427,222 @@ test("env isolation failure verdict includes /usr/bin/env exit code and bounded 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a claimed ACP check that hits SQLITE_BUSY never stays stranded 'running' or blocks later checks on the runner", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-acp-busy-")));
+  const repoA = join(dir, "my-app");
+  const bin = join(dir, "bin");
+  try {
+    mkdirSync(repoA, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repoA, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repoA, "README.md"), "hi\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "init");
+    copyFileSync(join(import.meta.dirname, "..", "test", "fixtures", "fake-acp-agent.mjs"), join(bin, "opencode"));
+    chmodSync(join(bin, "opencode"), 0o755);
+
+    const dbFile = join(dir, "state.db");
+    const fileStore = openStore(dbFile);
+    const blocker = openStore(dbFile);
+    try {
+      const now = new Date();
+      register(fileStore, { name: RUNNER, host: "test", capacity: 9, repos: [repoA], now, newToken: () => "tok" });
+      expect(fileStore.acquireWatchLease(RUNNER, repoA, "watch-a", 60 * 60_000, now).ok).toBe(true);
+      shortWriterWait(fileStore, 50);
+      const pool = new WorktreePool(fileStore, { root: join(dir, "worktrees") });
+      const env = { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
+
+      // Subcase 1: SQLite locks AFTER claimAcpCheck and BEFORE createTask (untouched check).
+      const id1 = fileStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", by: "alex" }, now);
+      let lockNextNetwork = true;
+      const realNet = fileStore.projectNetwork.bind(fileStore);
+      fileStore.projectNetwork = (r: string) => {
+        if (lockNextNetwork) {
+          lockNextNetwork = false;
+          blocker.handle.exec("BEGIN IMMEDIATE");
+        }
+        return realNet(r);
+      };
+      await expect(runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env,
+        invoke: async () => ({ kind: "refused", reason: "stopped", providerVersion: null, diagnostic: "spy" }),
+      })).rejects.toThrow(/database is locked/i);
+      fileStore.projectNetwork = realNet;
+      blocker.handle.exec("ROLLBACK");
+
+      // Once DB is writable, the next pass clears the stranded untouched check (back to pending, then runs it)
+      // instead of leaving it stranded 'running' and blocking later checks.
+      const id2 = fileStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", repo: repoA, by: "alex" }, now);
+      const invokedIds: number[] = [];
+      const spyInvoke = async (_s: Store, _r: number, _spec: unknown, _inv: unknown, opts?: Parameters<typeof import("./invoke.js").invokeAgent>[4]): Promise<InvokeResult> => {
+        if (opts?.acpCheck?.requestId !== undefined) invokedIds.push(opts.acpCheck.requestId);
+        return { kind: "refused", reason: "stopped", providerVersion: null, diagnostic: "spy stop" };
+      };
+      await runAcpChecks({ store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, invoke: spyInvoke });
+      expect(fileStore.acpCheck(id1)?.state).toBe("failed");
+      expect(invokedIds).toEqual([id1]);
+      await runAcpChecks({ store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, invoke: spyInvoke });
+      expect(fileStore.acpCheck(id2)?.state).toBe("failed");
+      expect(invokedIds).toEqual([id1, id2]);
+
+      // Subcase 2: SQLite locks AFTER bindAcpCheck (during pool.lease), blocking both check fail write AND failAcpCheck.
+      const id3 = fileStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", repo: repoA, by: "alex" }, now);
+      const id4 = fileStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", repo: repoA, by: "alex" }, now);
+      const realLease = pool.lease.bind(pool);
+      let lockOnce = true;
+      pool.lease = async opts => {
+        if (lockOnce) {
+          lockOnce = false;
+          blocker.handle.exec("BEGIN IMMEDIATE");
+          return { ok: false, reason: "git", message: "simulated checkout failure" };
+        }
+        return realLease(opts);
+      };
+      await expect(runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, invoke: spyInvoke,
+      })).rejects.toThrow(/database is locked/i);
+      pool.lease = realLease;
+      blocker.handle.exec("ROLLBACK");
+      // Next pass closes stranded bound check id3 as 'failed' (settled) and immediately runs id4.
+      await runAcpChecks({ store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, invoke: spyInvoke });
+      expect(fileStore.acpCheck(id3)?.state).toBe("failed");
+      expect(fileStore.acpCheck(id3)?.settledAt).not.toBeNull();
+      expect(fileStore.acpCheck(id4)?.state).toBe("failed");
+      expect(invokedIds).toEqual([id1, id2, id4]);
+    } finally {
+      try { blocker.handle.exec("ROLLBACK"); } catch { /* not open */ }
+      blocker.close();
+      fileStore.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("stale cross-watch recovery never fails a live check revived during a lease lapse or reclaimed by another watch", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-acp-stale-rec-")));
+  const repoA = join(dir, "app-a");
+  const repoB = join(dir, "app-b");
+  const repoC = join(dir, "app-c");
+  try {
+    for (const r of [repoA, repoB, repoC]) mkdirSync(r, { recursive: true });
+    const dbFile = join(dir, "state.db");
+    const watchBStore = openStore(dbFile);
+    const watchAStore = openStore(dbFile);
+    try {
+      const t0 = new Date("2026-10-19T12:00:00.000Z");
+      const lapsedAt = new Date(t0.getTime() + 61_000);
+      register(watchAStore, { name: RUNNER, host: "test", capacity: 9, repos: [repoA, repoB, repoC], now: t0, newToken: () => "tok" });
+      expect(watchAStore.acquireWatchLease(RUNNER, repoA, "watch-a", 60_000, t0).ok).toBe(true);
+      expect(watchAStore.acquireWatchLease(RUNNER, repoB, "watch-b", 60 * 60_000, t0).ok).toBe(true);
+      expect(watchAStore.acquireWatchLease(RUNNER, repoC, "watch-c", 60 * 60_000, t0).ok).toBe(true);
+      shortWriterWait(watchBStore, 30);
+      const pool = new WorktreePool(watchBStore, { root: join(dir, "worktrees") });
+
+      // Subcase 1: Watch A claims a check and its lease briefly lapses; Watch B reads it as abandoned while Watch A
+      // holds SQLite busy, Watch A revives its lease before Watch B's retry commits -> Watch B must not fail it.
+      const id1 = watchAStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", repo: repoA, by: "alex" }, t0);
+      expect(watchAStore.claimAcpCheck(RUNNER, { repo: repoA, owner: "watch-a" }, t0)?.id).toBe(id1);
+
+      let revived = false;
+      const realAbandoned = watchBStore.abandonedAcpChecks.bind(watchBStore);
+      watchBStore.abandonedAcpChecks = (runner, now) => {
+        const list = realAbandoned(runner, now);
+        if (!revived && list.some(one => one.id === id1)) {
+          revived = true;
+          // Watch A revives its lease between Watch B's abandoned read and Watch B's fail write.
+          const renewed = renewWatchLeaseAuthed(watchAStore, { runner: RUNNER, token: "tok", repo: repoA, owner: "watch-a", ttlMs: 60_000 }, lapsedAt);
+          expect(renewed.ok).toBe(true);
+        }
+        return list;
+      };
+      await runAcpChecks({ store: watchBStore, runner: RUNNER, token: "tok", watch: { repo: repoB, owner: "watch-b" }, pool, clock: () => lapsedAt });
+      expect(revived).toBe(true);
+      expect(watchAStore.acpCheck(id1)).toMatchObject({ state: "running", watch: { repo: repoA, owner: "watch-a" } });
+      watchBStore.abandonedAcpChecks = realAbandoned;
+
+      // Clean up id1 so Subcase 2 can claim a fresh check on the same runner.
+      watchAStore.failAcpCheck(id1, "cleanup", lapsedAt);
+      watchAStore.handle.prepare("UPDATE acp_check_request SET settled_at = ? WHERE id = ?").run(lapsedAt.toISOString(), id1);
+
+      // Subcase 2: Watch A's check appears abandoned, then Watch A releases it to 'pending' and Watch C reclaims it
+      // before Watch B's write runs -> Watch B must not fail Watch C's live check.
+      const t2 = new Date(lapsedAt.getTime() + 61_000);
+      expect(renewWatchLeaseAuthed(watchAStore, { runner: RUNNER, token: "tok", repo: repoB, owner: "watch-b", ttlMs: 60_000 }, t2).ok).toBe(true);
+      expect(renewWatchLeaseAuthed(watchAStore, { runner: RUNNER, token: "tok", repo: repoC, owner: "watch-c", ttlMs: 60_000 }, t2).ok).toBe(true);
+      const id2 = watchAStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", by: "alex" }, lapsedAt);
+      expect(watchAStore.claimAcpCheck(RUNNER, { repo: repoA, owner: "watch-a" }, lapsedAt)?.id).toBe(id2);
+      // Watch A's lease lapses at t2.
+      let handedOver = false;
+      watchBStore.abandonedAcpChecks = (runner, now) => {
+        const list = realAbandoned(runner, now);
+        if (!handedOver && list.some(one => one.id === id2)) {
+          handedOver = true;
+          // Watch A settles its untouched check back to 'pending', and Watch C reclaims it with a live lease.
+          watchAStore.handle.prepare("UPDATE acp_check_request SET state = 'pending', watch_repo = NULL, watch_owner = NULL WHERE id = ?").run(id2);
+          expect(watchAStore.claimAcpCheck(RUNNER, { repo: repoC, owner: "watch-c" }, t2)?.id).toBe(id2);
+        }
+        return list;
+      };
+      await runAcpChecks({ store: watchBStore, runner: RUNNER, token: "tok", watch: { repo: repoB, owner: "watch-b" }, pool, clock: () => t2 });
+      expect(handedOver).toBe(true);
+      expect(watchAStore.acpCheck(id2)).toMatchObject({ state: "running", watch: { repo: repoC, owner: "watch-c" } });
+
+      // Subcase 3: Watch C's check appears abandoned, then Watch C releases it back to 'pending' (unclaimed) before
+      // Watch B's write runs -> Watch B must not fail the pending check (and must not kill it via stale recovery).
+      const t3 = new Date(t2.getTime() + 61_000);
+      expect(renewWatchLeaseAuthed(watchAStore, { runner: RUNNER, token: "tok", repo: repoB, owner: "watch-b", ttlMs: 60_000 }, t3).ok).toBe(true);
+      // Use repo-bound check on repoC so Watch B (on repoB) won't claim it after recovery skips it.
+      watchAStore.handle.prepare("UPDATE acp_check_request SET repo = ? WHERE id = ?").run(repoC, id2);
+      let releasedPending = false;
+      watchBStore.abandonedAcpChecks = (runner, now) => {
+        const list = realAbandoned(runner, now);
+        if (!releasedPending && list.some(one => one.id === id2)) {
+          releasedPending = true;
+          watchAStore.handle.prepare("UPDATE acp_check_request SET state = 'pending', watch_repo = NULL, watch_owner = NULL WHERE id = ?").run(id2);
+        }
+        return list;
+      };
+      await runAcpChecks({ store: watchBStore, runner: RUNNER, token: "tok", watch: { repo: repoB, owner: "watch-b" }, pool, clock: () => t3 });
+      expect(releasedPending).toBe(true);
+      expect(watchAStore.acpCheck(id2)).toMatchObject({ state: "pending", repo: repoC, watch: null });
+    } finally {
+      watchAStore.close();
+      watchBStore.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("releasing an untouched unnamed ACP check without thread-local state preserves repo=null so another project watch can claim it", async () => {
+  const otherRepo = "/other-project";
+  register(store, { name: RUNNER, host: "test", capacity: 9, repos: [REPO, otherRepo], now: T0, newToken: () => "tok" });
+  expect(store.acquireWatchLease(RUNNER, otherRepo, "watch-b", 60 * 60_000, T0).ok).toBe(true);
+
+  const id = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", by: "alex" }, T0);
+  expect(store.acpCheck(id)?.repo).toBeNull();
+  // Claimed directly on the store (simulating a worker thread claiming it while the control thread has no local Set).
+  expect(store.claimAcpCheck(RUNNER, WATCH, T0)?.id).toBe(id);
+
+  // Control thread releases the untouched stranded check during shutdown without any thread-local restoreRepoNull hint.
+  const settled = await settleStrandedAcpCheck(store, {
+    runner: RUNNER,
+    watch: WATCH,
+    id,
+    reason: "the watch stopped while the check was running",
+    allowReleaseToPending: true,
+    clock: () => T0,
+  });
+  expect(settled).toEqual({ ok: true, outcome: "released" });
+  expect(store.acpCheck(id)).toMatchObject({ state: "pending", repo: null, watch: null });
+  // Even if REPO was removed during shutdown, another project's watch on the runner can still claim the unnamed check.
+  expect(store.claimAcpCheck(RUNNER, { repo: otherRepo, owner: "watch-b" }, T0)).toMatchObject({
+    id,
+    state: "running",
+    watch: { repo: otherRepo, owner: "watch-b" },
+  });
 });

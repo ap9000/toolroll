@@ -54,7 +54,10 @@ export type FolderLookRequest =
    * every folder above it; the same for each folder it is compared with. */
   | { op: "folder"; path: string; compare: readonly string[] }
   /** `list` with real paths in the disk's own spelling (the folder pickers). */
-  | { op: "list"; path: string; roots: readonly string[]; home: string; native: true };
+  | { op: "list"; path: string; roots: readonly string[]; home: string; native: true }
+  /** Prove a saved deferred project folder is readable and a Git checkout, entirely off the control loop (never setting
+   * the parent's `posix_spawn` cwd to the target folder, so a macOS TCC refusal on ~/Documents never freezes the worker). */
+  | { op: "proveSaved"; path: string; timeoutMs?: number };
 
 /** One look under way: its answer, and when its process has ended (a stuck child can outlive its answer). */
 type FolderLookRun = { answer: Promise<unknown>; ended: Promise<void> };
@@ -74,9 +77,12 @@ export const FOLDER_LOOK_CHILDREN = 8;
  * on the open descriptor, and read only up to its limit; every folder is read through a bounded iterator.
  */
 const LOOK_SCRIPT = `"use strict";
-const fs = require("fs"), path = require("path");
+const fs = require("fs"), path = require("path"), cp = require("child_process");
 const originUrlIn = ${originUrlIn.toString()};
 const request = JSON.parse(process.argv[1]);
+const PERM_CODES = new Set(["EPERM", "EACCES"]);
+const PERM_TEXT = /operation not permitted|permission denied|\\bEPERM\\b|\\bEACCES\\b/i;
+const isPermErr = (err) => Boolean(err && (PERM_CODES.has(err.code) || PERM_TEXT.test(String(err.message || ""))));
 const within = (p, root) => p === root || p.startsWith(root === "/" ? "/" : root + "/");
 const home = request.home || "/nonexistent";
 const fenced = [path.join(home, "Library"), "/Volumes", "/System/Volumes", "/Network", "/net", "/private/var/automount"];
@@ -163,6 +169,44 @@ function facts(p) {
   } catch { return { kind: "unreadable" }; }
 }
 function look() {
+  if (request.op === "proveSaved") {
+    const target = path.resolve(request.path);
+    let real;
+    try {
+      real = fs.realpathSync(target);
+      if (!fs.statSync(real).isDirectory()) return { kind: "unavailable", detail: "not a directory" };
+      const dir = fs.opendirSync(real);
+      try { dir.readSync(); } finally { dir.closeSync(); }
+    } catch (error) {
+      const detail = String((error && error.message) || (error && error.code) || "unreadable");
+      return isPermErr(error) ? { kind: "permission", detail } : { kind: "unavailable", detail };
+    }
+    const timeout = Math.max(1000, Math.min(30000, Number(request.timeoutMs) || 8000));
+    const git = cp.spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"], {
+      cwd: real,
+      encoding: "utf8",
+      timeout,
+      env: { PATH: process.env.PATH || "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" },
+    });
+    if (git.error) {
+      const detail = String(git.error.message || git.error.code || "git failed");
+      return isPermErr(git.error) ? { kind: "permission", detail } : { kind: "unavailable", detail };
+    }
+    if (git.status !== 0) {
+      const detail = String(git.stderr || "").trim() || ("git exited " + String(git.status));
+      return PERM_TEXT.test(detail) ? { kind: "permission", detail } : { kind: "unavailable", detail };
+    }
+    const topRaw = String(git.stdout || "").trim();
+    if (!topRaw) return { kind: "unavailable", detail: "empty git root" };
+    try {
+      const root = fs.realpathSync(topRaw);
+      if (!fs.statSync(root).isDirectory()) return { kind: "unavailable", detail: "git root is not a directory" };
+      return { kind: "ok", line: real, root };
+    } catch (error) {
+      const detail = String((error && error.message) || (error && error.code) || "unreadable");
+      return isPermErr(error) ? { kind: "permission", detail } : { kind: "unavailable", detail };
+    }
+  }
   if (request.op === "folder") return { target: facts(request.path), compare: request.compare.map(facts) };
   if (request.op === "projectMcp") {
     const text = readBounded(path.join(request.path, ".mcp.json"), 1024 * 1024, 1024 * 1024);
@@ -261,6 +305,7 @@ function lookKey(request: FolderLookRequest): string {
     case "origins": return JSON.stringify([request.op, sorted(request.registered), sorted(request.roots), request.home]);
     case "identities": return JSON.stringify([request.op, sorted(request.paths)]);
     case "projectMcp": return JSON.stringify([request.op, resolve(request.path)]);
+    case "proveSaved": return JSON.stringify([request.op, resolve(request.path)]);
   }
 }
 
@@ -376,4 +421,25 @@ export async function folderFacts(path: string, compare: readonly string[], opti
   const value = looked.value as { target?: unknown; compare?: unknown } | null;
   if (value === null || typeof value !== "object" || !Array.isArray(value.compare) || value.compare.length !== compare.length) return { ok: false, why: "failed" };
   return { ok: true, value: { target: factsOf(value.target), compare: value.compare.map(factsOf) } };
+}
+
+export type SavedRepoProbe =
+  | { kind: "ok"; line: string; root: string }
+  | { kind: "permission"; detail: string }
+  | { kind: "unavailable"; detail: string };
+
+/**
+ * Prove whether a saved project's folder is readable and a Git checkout, entirely in a child process (off the worker's
+ * control loop, never setting `cwd` to `path` in the parent's `posix_spawn`). Distinguishes persistent permission /
+ * macOS privacy refusals (`EPERM`/`EACCES` or git `"Operation not permitted"`) from ordinary unavailability.
+ */
+export async function lookSavedRepo(path: string, options: FolderLookOptions = {}): Promise<SavedRepoProbe> {
+  const deadlineMs = options.deadlineMs ?? 10_000;
+  const looked = await lookFolders({ op: "proveSaved", path, timeoutMs: Math.max(1_000, deadlineMs - 500) }, { ...options, deadlineMs });
+  if (!looked.ok) return { kind: "unavailable", detail: looked.why };
+  const value = looked.value as { kind?: unknown; line?: unknown; root?: unknown; detail?: unknown } | null;
+  if (value === null || typeof value !== "object") return { kind: "unavailable", detail: "unreadable response" };
+  if (value.kind === "ok" && text(value.line) && text(value.root)) return { kind: "ok", line: value.line, root: value.root };
+  if (value.kind === "permission") return { kind: "permission", detail: typeof value.detail === "string" ? value.detail : "permission denied" };
+  return { kind: "unavailable", detail: typeof value.detail === "string" ? value.detail : "unavailable" };
 }

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,6 +121,59 @@ describe("a Claude build's live input", () => {
     expect(ended()).toBe(true);
     expect(closes).toEqual(["turn-budget"]);
     expect(session.closeReason).toBe("turn-budget");
+  });
+
+  test("sends a wrap-up warning through LiveInput before hitting maxTurns while keeping the hard turn cutoff", () => {
+    const reasons: string[] = [];
+    const { session, lines, closes, io, ended } = recorded({ maxTurns: 10, onWrapUp: reason => reasons.push(reason) });
+    session.begin("brief");
+    session.attach(io);
+    for (let i = 1; i <= 10; i++) session.observe(assistant(`m${i}`));
+    const userFrames = lines.filter(one => one["type"] === "user");
+    const warnings = userFrames.filter(one => String((one["message"] as { content?: string })?.content ?? "").toLowerCase().includes("wrap up"));
+    expect(warnings).toHaveLength(1);
+    expect(reasons).toEqual(["turn-budget"]);
+    expect(ended()).toBe(false);
+    // Hard turn cutoff still fires on turn 11 if the agent kept going.
+    session.observe(assistant("m11"));
+    expect(lines.at(-1)?.["type"]).toBe("control_request");
+    expect(ended()).toBe(true);
+    expect(closes).toEqual(["turn-budget"]);
+  });
+
+  test("sends a one-time time-limit wrap-up warning at 85% of hardDeadlineMs and skips it once finished or closed", () => {
+    vi.useFakeTimers();
+    try {
+      const reasons: string[] = [];
+      const { session, lines, io } = recorded({ maxTurns: 50, hardDeadlineMs: 1_200_000, onWrapUp: reason => reasons.push(reason) });
+      session.begin("brief");
+      session.attach(io);
+      vi.advanceTimersByTime(1_019_999);
+      expect(reasons).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(reasons).toEqual(["time-limit"]);
+      const warning = String((lines.at(-1)?.["message"] as { content?: string })?.content ?? "");
+      expect(warning).toContain("roughly 3m left before the hard cutoff");
+      expect(warning.toLowerCase()).toContain("wrap up");
+      // Closing clears the timer and never emits a warning if already closed before 85%.
+      const closedReasons: string[] = [];
+      const second = recorded({ maxTurns: 50, hardDeadlineMs: 60_000, onWrapUp: reason => closedReasons.push(reason) });
+      second.session.begin("brief");
+      second.session.attach(second.io);
+      second.session.close("finished");
+      vi.advanceTimersByTime(60_000);
+      expect(closedReasons).toEqual([]);
+      // Finished handoff skips both turn and time warnings.
+      const doneReasons: string[] = [];
+      const third = recorded({ maxTurns: 10, hardDeadlineMs: 60_000, finished: () => true, onWrapUp: reason => doneReasons.push(reason) });
+      third.session.begin("brief");
+      third.session.attach(third.io);
+      for (let i = 1; i <= 10; i++) third.session.observe(assistant(`m${i}`));
+      vi.advanceTimersByTime(60_000);
+      expect(doneReasons).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("Resume sends a paused session only a short continue frame; a running one has nothing to resume", () => {

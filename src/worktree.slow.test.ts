@@ -1,6 +1,6 @@
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
-import { existsSync, symlinkSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, symlinkSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, execFileSync } from "node:child_process";
@@ -12,6 +12,25 @@ import { HANDOFF_PREFIX, MAILBOX_SUFFIX } from "./evidence.js";
 import { run } from "./exec.js";
 import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
+
+const fsFault = vi.hoisted(() => ({
+  renameSync: undefined as ((oldPath: string, newPath: string) => void) | undefined,
+  rmSync: undefined as ((path: string) => void) | undefined,
+}));
+vi.mock("node:fs", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+      fsFault.renameSync?.(String(args[0]), String(args[1]));
+      return actual.renameSync(...args);
+    },
+    rmSync: (...args: Parameters<typeof actual.rmSync>) => {
+      fsFault.rmSync?.(String(args[0]));
+      return actual.rmSync(...args);
+    },
+  };
+});
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const T0 = new Date("2026-08-11T22:00:00.000Z");
@@ -440,6 +459,82 @@ describe("the pool, against real git", () => {
     expect(existsSync(join(again.worktree.path, "new-file.ts"))).toBe(false);
     expect(existsSync(join(again.worktree.path, ".standing-orders-lease"))).toBe(true);
     expect((await pool.release(again.worktree.path, later(4_000))).ok).toBe(true);
+  });
+
+  // Launch failures never loop (the live 0.9.152 worker): an agent's test left a scratch repository inside the ignored
+  // evidence/ folder, git is refused in the whole checkout, and every lease failed "could not be inspected", no reason.
+  test("a checkout git won't inspect says why and names the nested repository; nothing in it is touched", async () => {
+    const pool = new WorktreePool(store, { root: join(base, "pool") });
+    const evidence = join(base, "evidence");
+    await writeFile(join(repo, ".gitignore"), "/evidence/\n");
+    await run("git", ["add", "."], { cwd: repo });
+    await run("git", ["commit", "-qm", "ignore evidence"], { cwd: repo });
+    store.createTask({ id: "t-nested", title: "a task whose checkout holds a scratch repository" }, T0);
+    const own = store.refFor("built-in", "t-nested").id;
+    const first = await pool.lease({ repo, branch: "feat/nested", base: "main", runner: "builder-1", taskRef: own, now: T0 });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const scratch = join(first.worktree.path, "evidence", "tmp", "demo");
+    await mkdir(scratch, { recursive: true });
+    await run("git", ["init", "-q"], { cwd: scratch });
+    await writeFile(join(first.worktree.path, "staged.txt"), "staged only\n");
+    await pool.release(first.worktree.path, later(1_000));
+
+    const refused = await pool.lease({ repo, branch: "feat/nested", runner: "builder-1", taskRef: own, now: later(2_000), reclaim: { evidenceRoot: evidence } });
+    expect(refused).toMatchObject({ ok: false, reason: "git" });
+    if (refused.ok) return;
+    expect(refused.message).toContain(`has a nested repository at ${join("evidence", "tmp", "demo")}`);
+    expect(refused.message).toContain("Toolroll won't run git here");
+    expect(existsSync(join(scratch, ".git"))).toBe(true);
+    expect(existsSync(join(first.worktree.path, "staged.txt"))).toBe(true);
+  });
+
+  test("a reservation this machine can't write is its own failure, never \"in use\"", async () => {
+    const poolRoot = join(base, "pool");
+    const pool = new WorktreePool(store, { root: poolRoot });
+    const target = worktreePath(poolRoot, repo, "feat/locked");
+    await mkdir(join(target, ".."), { recursive: true });
+    chmodSync(join(target, ".."), 0o500);
+    try {
+      const refused = await pool.lease({ repo, branch: "feat/locked", base: "main", runner: "builder-1", now: T0 });
+      expect(refused).toMatchObject({ ok: false, reason: "reservation" });
+      if (!refused.ok) expect(refused.message).toContain("could not be reserved");
+    } finally { chmodSync(join(target, ".."), 0o700); }
+  });
+
+  // Codex review: if publishing the reservation fails and removing its temp file also throws, lease() rejected
+  // before failLaunch could record it and left the target marked busy so every later attempt reported "in-use".
+  test("a reservation publish error plus temp-file cleanup error still returns 'reservation', preserves the original error, and clears busy", async () => {
+    const poolRoot = join(base, "pool");
+    const pool = new WorktreePool(store, { root: poolRoot });
+    const target = worktreePath(poolRoot, repo, "feat/res-fault");
+    const marker = `${target}.occupancy`;
+    let renameThrew = 0;
+    let rmThrew = 0;
+    fsFault.renameSync = (_from, to) => {
+      if (to === marker) { renameThrew++; throw Object.assign(new Error("EIO: rename failed"), { code: "EIO" }); }
+    };
+    fsFault.rmSync = path => {
+      if (path.startsWith(`${marker}.`)) { rmThrew++; throw Object.assign(new Error("EIO: unlink temp failed"), { code: "EIO" }); }
+    };
+    try {
+      const refused = await pool.lease({ repo, branch: "feat/res-fault", base: "main", runner: "builder-1", now: T0 });
+      expect(renameThrew).toBe(1);
+      expect(rmThrew).toBe(1);
+      expect(refused).toMatchObject({ ok: false, reason: "reservation" });
+      if (!refused.ok) {
+        expect(refused.message).toContain("EIO: rename failed");
+        expect(refused.message).not.toContain("EIO: unlink temp failed");
+      }
+    } finally {
+      fsFault.renameSync = undefined;
+      fsFault.rmSync = undefined;
+    }
+
+    // Storage recovers: the busy entry was cleared, so the next lease attempt proceeds instead of stalling as "in-use".
+    const next = await pool.lease({ repo, branch: "feat/res-fault", base: "main", runner: "builder-1", now: later(1_000) });
+    expect(next).toMatchObject({ ok: true });
+    if (next.ok) expect((await pool.release(next.worktree.path, later(2_000))).ok).toBe(true);
   });
 
   test("a completed interrupted draft stays in place for a freshly fenced retry", async () => {

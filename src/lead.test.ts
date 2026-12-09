@@ -1,10 +1,11 @@
 import { pluginGithub, pluginSkill } from "../test/plugin-fixtures.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { chatTurnAccounting, leadTimeoutNotice, openStore, type ChatConfig, type Store } from "./store.js";
+import { scanForSecrets } from "./evidence.js";
 import { fileTaskProposal } from "./proposal.js";
 import { propose } from "./scope.js";
 import { ceilingDigestOf, isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
-import { LEAD_MAX_STEPS, LEAD_STEP_TEXT_CAP_BYTES, TURN_WALL_CLOCK_MS, LEAD_TOOL_CALL_CAP_BYTES, LEAD_TOOL_RESULT_CAP_BYTES, MAX_OUTPUT_TOKENS, credentialKeyOf, leadWorstCaseForPrice, parseLeadProviderWrapper, subscriptionCredentialKey } from "./converse.js";
+import { LEAD_MAX_STEPS, LEAD_STEP_TEXT_CAP_BYTES, LEAD_THINKING_CAP_BYTES, TURN_WALL_CLOCK_MS, LEAD_TOOL_CALL_CAP_BYTES, LEAD_TOOL_RESULT_CAP_BYTES, MAX_OUTPUT_TOKENS, credentialKeyOf, leadWorstCaseForPrice, maxOutputTokensForModel, parseLeadProviderWrapper, subscriptionCredentialKey } from "./converse.js";
 import { leadToolLabel } from "./lead-progress.js";
 import { settleWithCache } from "./converse.js";
 import { retentionPlan, sweepRetention } from "./retention.js";
@@ -42,7 +43,11 @@ const CONFIG: ChatConfig = {
 const PRICE = { inMicrousd: 3, outMicrousd: 15 };
 const PER_STEP = 100 * PRICE.inMicrousd + 20 * PRICE.outMicrousd;
 
-type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
+type Block =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "thinking"; thinking: string; signature: string }
+  | { type: "redacted_thinking"; data: string };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const answer = (blocks: Block[], usage: unknown = { input_tokens: 100, output_tokens: 20 }) => json({ type: "message", content: blocks, usage });
 const text = (value: string) => answer([{ type: "text", text: value }]);
@@ -108,7 +113,7 @@ describe("the lead's turn", () => {
   afterEach(() => store.close());
 
   // Successful fixture sessions allow the current worst-case tool envelope; explicit exhaustion cases keep their exact caps.
-  const session = (ceilingMicrousd = 10_000_000, approver = "alex", credentialKey = CREDENTIAL) => {
+  const session = (ceilingMicrousd = 20_000_000, approver = "alex", credentialKey = CREDENTIAL) => {
     const id = store.mintLeadSession(
       { approver, approverGeneration: who.generation, credentialKey, ceilingMicrousd, ceilingDigest: who.ceilingDigest, termsDigest: "t".repeat(64) },
       clock(),
@@ -238,6 +243,155 @@ describe("the lead's turn", () => {
     expect(script.bodies[1]).toContain("\"queued\"");
     // The key rides in the header, never the body.
     expect(script.bodies[0]).not.toContain(KEY);
+  });
+
+  test("Anthropic thinking and redacted_thinking blocks pass through unchanged to the next request, with output budget scaled and secret scan intact", async () => {
+    const redacted = { type: "redacted_thinking" as const, data: "EmwKAhgB_redacted_opaque_blob" };
+    const thought = { type: "thinking" as const, thinking: "Checking r1 tasks before answering.", signature: "EqoBCk_exact_signature_token" };
+    const toolCall = call("list_tasks", { repo: "r1" }, "toolu_think_1");
+    const script = scripted([
+      answer([redacted, thought, { type: "text", text: "Let me look." }, toolCall], { input_tokens: 200, output_tokens: 4_500 }),
+      answer([{ type: "thinking", thinking: "Got the tasks.", signature: "EqoBCk_second_sig" }, { type: "text", text: "Three tasks are queued in r1." }], { input_tokens: 300, output_tokens: 600 }),
+    ]);
+    const live = session(25_000_000);
+    const outcome = await turn("what is in r1?", script.fetcher, { session: live });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 2, reply: "Three tasks are queued in r1." });
+    const req1 = JSON.parse(script.bodies[0]!) as { max_tokens: number };
+    expect(req1.max_tokens).toBe(16_384);
+    const req2 = JSON.parse(script.bodies[1]!) as { messages: { role: string; content: unknown }[] };
+    const assistantMsg = req2.messages.find(m => m.role === "assistant")!;
+    expect(assistantMsg.content).toEqual([
+      redacted,
+      thought,
+      { type: "text", text: "Let me look." },
+      { type: "tool_use", id: "toolu_think_1", name: "list_tasks", input: { repo: "r1" } },
+    ]);
+    // Persisted messages contain only the final reply, never thinking text or signatures.
+    const saved = JSON.stringify(store.listLeadMessages(thread().id, 10));
+    expect(saved).not.toContain("EqoBCk_exact_signature_token");
+    expect(saved).not.toContain("EmwKAhgB_redacted_opaque_blob");
+
+    // Secret scan still blocks a thinking block carrying a credential before the next request leaves.
+    const secretScript = scripted([
+      answer([{ type: "thinking", thinking: "Found key AKIAABCDEFGHIJKLMNOP in notes.", signature: "sig-secret" }, call("recap", {}, "toolu_sec")]),
+      text("never sent"),
+    ]);
+    const refused = await turn("check notes", secretScript.fetcher, { session: session(25_000_000) });
+    expect(refused).toMatchObject({ ok: false, failed: "secret-refused", unknownSpend: false });
+    expect(secretScript.bodies).toHaveLength(1);
+  });
+
+  test("signed thinking blocks are dropped from prior steps when find_tools changes the tools array, and preserved when tools stay stable", async () => {
+    const redacted = { type: "redacted_thinking" as const, data: "EmwKAhgB_before_find_blob" };
+    const thought1 = { type: "thinking" as const, thinking: "Searching for flow tools.", signature: "sig-before-find" };
+    const thought2 = { type: "thinking" as const, thinking: "Now reading flows.", signature: "sig-after-find" };
+    const script = scripted([
+      answer([redacted, thought1, { type: "text", text: "Let me look up flow tools." }, call("find_tools", { query: "read the flows" }, "toolu_find")]),
+      answer([thought2, call("get_flows", {}, "toolu_flows")]),
+      text("No flows yet."),
+    ]);
+    const outcome = await turn("what flows do I have?", script.fetcher, { session: session(25_000_000) });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3, reply: "No flows yet." });
+    type ReqBody = { tools: { name: string }[]; messages: { role: string; content: Record<string, unknown>[] }[] };
+    const req1 = JSON.parse(script.bodies[0]!) as ReqBody;
+    const req2 = JSON.parse(script.bodies[1]!) as ReqBody;
+    const req3 = JSON.parse(script.bodies[2]!) as ReqBody;
+    expect(req1.tools.map(t => t.name)).not.toContain("get_flows");
+    expect(req2.tools.map(t => t.name)).toContain("get_flows");
+    // Step 2 has a changed tools array, so step 1's signed thinking and redacted_thinking blocks must not be replayed.
+    const req2Assistants = req2.messages.filter(m => m.role === "assistant");
+    expect(req2Assistants).toHaveLength(1);
+    expect(req2Assistants[0]!.content).toEqual([
+      { type: "text", text: "Let me look up flow tools." },
+      { type: "tool_use", id: "toolu_find", name: "find_tools", input: { query: "read the flows" } },
+    ]);
+    // Step 3 keeps the exact same tools array as step 2, so step 2's signed thinking is preserved unchanged while step 1 stays stripped.
+    const req3Assistants = req3.messages.filter(m => m.role === "assistant");
+    expect(req3Assistants).toHaveLength(2);
+    expect(req3Assistants[0]!.content).toEqual(req2Assistants[0]!.content);
+    expect(req3Assistants[1]!.content).toEqual([
+      thought2,
+      { type: "tool_use", id: "toolu_flows", name: "get_flows", input: {} },
+    ]);
+
+    // When find_tools matches nothing (tools array unchanged), signed thinking stays intact.
+    const noMatchScript = scripted([
+      answer([{ type: "thinking", thinking: "Trying search.", signature: "sig-unchanged" }, call("find_tools", { query: "zzzz qqqq" }, "toolu_miss")]),
+      text("Nothing matched."),
+    ]);
+    expect(await turn("find something unknown", noMatchScript.fetcher, { session: session(25_000_000) })).toMatchObject({ ok: true, steps: 2 });
+    const noMatchReq2 = JSON.parse(noMatchScript.bodies[1]!) as ReqBody;
+    expect(noMatchReq2.messages.filter(m => m.role === "assistant").at(-1)!.content).toEqual([
+      { type: "thinking", thinking: "Trying search.", signature: "sig-unchanged" },
+      { type: "tool_use", id: "toolu_miss", name: "find_tools", input: { query: "zzzz qqqq" } },
+    ]);
+  });
+
+  test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
+    // In JSON, `\nAKIA...` serializes as `\\nAKIA...` where `n` destroys `\b` in AWS/GitHub/etc. patterns.
+    const newlineScript = scripted([
+      answer([{ type: "thinking", thinking: "Notes from context:\nAKIAABCDEFGHIJKLMNOP\nend", signature: "sig-nl-secret" }, call("recap", {}, "toolu_nl")]),
+      text("never sent"),
+    ]);
+    const nlRefused = await turn("check notes", newlineScript.fetcher, { session: session(25_000_000) });
+    expect(nlRefused).toMatchObject({ ok: false, failed: "secret-refused", unknownSpend: false });
+    expect(newlineScript.bodies).toHaveLength(1);
+
+    // Tab escape (`\t` -> `\\t`) also masks `\b` in serialized JSON; decoded scan catches it too.
+    const tabScript = scripted([
+      answer([{ type: "thinking", thinking: `token:\tghp_${"a".repeat(36)}`, signature: "sig-tab-secret" }, call("recap", {}, "toolu_tab")]),
+      text("never sent"),
+    ]);
+    const tabRefused = await turn("check tokens", tabScript.fetcher, { session: session(25_000_000) });
+    expect(tabRefused).toMatchObject({ ok: false, failed: "secret-refused", unknownSpend: false });
+    expect(tabScript.bodies).toHaveLength(1);
+
+    // Multiline thinking without credentials is preserved unchanged on the next step.
+    const cleanThought = { type: "thinking" as const, thinking: "Line 1\nLine 2\tindented\nLine 3", signature: "sig-clean-ml" };
+    const cleanScript = scripted([
+      answer([cleanThought, call("recap", {}, "toolu_clean")]),
+      text("All clear."),
+    ]);
+    expect(await turn("status?", cleanScript.fetcher, { session: session(25_000_000) })).toMatchObject({ ok: true, steps: 2, reply: "All clear." });
+    const req2 = JSON.parse(cleanScript.bodies[1]!) as { messages: { role: string; content: unknown }[] };
+    expect(req2.messages.find(m => m.role === "assistant")!.content).toEqual([
+      cleanThought,
+      { type: "tool_use", id: "toolu_clean", name: "recap", input: {} },
+    ]);
+  });
+
+  test("secret scan inspects decoded multiline DATA fields (memory snippets, persona/commitments, attachments) before JSON escaping", async () => {
+    // Confirm the JSON-escaping bug this guards against: `\n` becomes `\\n`, whose `n` destroys `\b` in serialized JSON.
+    const lineStartGh = `Step one:\nghp_${"b".repeat(36)}`;
+    const lineStartAws = "header:\nAKIAABCDEFGHIJKLMNOP";
+    expect(scanForSecrets(JSON.stringify({ snippet: lineStartGh }))).toEqual([]);
+    expect(scanForSecrets(JSON.stringify({ text: lineStartAws }))).toEqual([]);
+
+    // 1. Multiline memory snippet in DATA `memoryHits` with a line-start GitHub token.
+    store.handle.prepare(`INSERT INTO project_decision(repo,identity,revision,claim,why,status,decided_by,decided_at,source_kind,recorded_by,sha)
+      VALUES (?,'sec-mem',1,'billingrunbook procedure',?,'active','alex',?,'manual','alex','sha-sec')`).run(INSIDE, lineStartGh, T0.toISOString());
+    const memScript = scripted([text("never sent")]);
+    const memRefused = await turn("check billingrunbook procedure", memScript.fetcher, { session: session(25_000_000) });
+    expect(memRefused).toMatchObject({ ok: false, refused: "secret-in-context" });
+    expect(memScript.bodies).toHaveLength(0);
+
+    // 2. Multiline persona in DATA `me.persona` with a line-start AWS key.
+    store.handle.prepare("UPDATE project_decision SET status = 'retired' WHERE identity = 'sec-mem'").run();
+    store.setLeadConfig("alex", "Lead", lineStartAws, T0);
+    const personaScript = scripted([text("never sent")]);
+    const personaRefused = await turn("hello there", personaScript.fetcher, { session: session(25_000_000) });
+    expect(personaRefused).toMatchObject({ ok: false, refused: "secret-in-context" });
+    expect(personaScript.bodies).toHaveLength(0);
+
+    // 3. Multiline attached file in DATA `ATTACHMENTS` with a line-start AWS key.
+    store.setLeadConfig("alex", "Lead", "Brief and direct.", T0);
+    const attScript = scripted([text("never sent")]);
+    const attRefused = await turn("read the attached note", attScript.fetcher, {
+      session: session(25_000_000),
+      attachmentFiles: [{ file: "1.1", name: "notes.txt", type: "text/plain", bytes: 40, text: lineStartAws }],
+    });
+    expect(attRefused).toMatchObject({ ok: false, refused: "secret-in-context" });
+    expect(attScript.bodies).toHaveLength(0);
   });
 
   test("a conversation remains live across days until it is explicitly ended", async () => {
@@ -412,17 +566,60 @@ describe("the lead's turn", () => {
     } finally { format.mockRestore(); }
   });
 
-  test("a turn refuses a task proposed before get_capabilities ran in an earlier step, and drafts it once it has", async () => {
-    const task = { repo: "r1", title: "a new one", goal: "do the thing", acceptance: [{ id: "c1", statement: "the thing is done", evidence: ["manual-review"] }] };
+  test("a turn drafts a proposal on step 1 with capabilities and relevant memory hits already in DATA, while keeping real safety gates", async () => {
+    store.handle.prepare(`INSERT INTO project_decision(repo,identity,revision,claim,why,status,decided_by,decided_at,source_kind,recorded_by,sha)
+      VALUES (?,'i',1,'Refunds go through Stripe only','One billing ledger.','active','alex',?,'manual','alex','s')`).run(INSIDE, T0.toISOString());
+    const task = { repo: "r1", title: "Add refund form", goal: "Let customers request a Stripe refund.", acceptance: [{ id: "c1", statement: "Refund requests hit Stripe.", evidence: ["manual-review"] }] };
     const script = scripted([
       answer([call("propose_task", task)]),
-      answer([call("get_capabilities", { repo: "r1" })]),
-      answer([call("propose_task", task)]),
-      text("drafted"),
+      text("Drafted the refund task."),
     ]);
-    const outcome = await turn("add the thing", script.fetcher);
-    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, proposals: 1 });
-    expect(script.bodies[1]).toContain("Read get_capabilities first");
+    const outcome = await turn("Please add a refund form using Stripe", script.fetcher);
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, proposals: 1, steps: 2 });
+    expect(script.bodies).toHaveLength(2);
+    expect(script.bodies[0]).toContain("\\\"capabilities\\\":");
+    expect(script.bodies[0]).toContain("\\\"memoryHits\\\":");
+    expect(script.bodies[0]).toContain("Refunds go through Stripe only");
+    expect(script.bodies[1]).not.toContain("Read get_capabilities first");
+    expect(script.bodies[1]).not.toContain("search_project_memory first");
+    // Genuine safety boundary stays: answering a decision still requires reading its consequences first via get_decision.
+    const answerRefused = executeLeadTool({ store, who, now: clock(), draft: () => 99, step: 1, readDecisions: new Map() }, "propose_answer", { decision: 1, option: "closed", rationale: "Safer." });
+    expect(answerRefused).toMatchObject({ ok: false, message: expect.stringContaining("get_decision") });
+  });
+
+  test("each Lead step carries a [Step N/M · Xs left] resource stamp after the cache breakpoint without mutating prior DATA", async () => {
+    const script = scripted([
+      () => { clockAt += 35_000; return answer([call("list_repos", {})]); },
+      () => text("All set."),
+    ]);
+    const outcome = await turn("What projects do we have?", script.fetcher);
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 2 });
+    expect(script.bodies).toHaveLength(2);
+    expect(script.bodies[0]).toContain("[Step 1/8 · 240s left]");
+    expect(script.bodies[1]).toContain("[Step 2/8 · 205s left]");
+    // Step 1's opening operator message + DATA block stays byte-identical on step 2, with the step-1 stamp dropped
+    // after the DATA cache breakpoint so step 2 hits the cache entry written at DATA.
+    type Block = { type: string; text?: string; cache_control?: unknown };
+    const firstReq = JSON.parse(script.bodies[0]!) as { messages: { role: string; content: Block[] }[] };
+    const secondReq = JSON.parse(script.bodies[1]!) as { messages: { role: string; content: Block[] }[] };
+    expect(firstReq.messages[0]!.content).toHaveLength(3);
+    expect(firstReq.messages[0]!.content[1]!.cache_control).toEqual({ type: "ephemeral" });
+    expect(firstReq.messages[0]!.content[2]).toEqual({ type: "text", text: "[Step 1/8 · 240s left]" });
+    expect(secondReq.messages[0]!.content).toHaveLength(2);
+    expect(secondReq.messages[0]!.content[0]).toEqual(firstReq.messages[0]!.content[0]);
+    expect(secondReq.messages[0]!.content[1]!.text).toBe(firstReq.messages[0]!.content[1]!.text);
+    expect(secondReq.messages.at(-1)!.content).toEqual([
+      expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
+      { type: "text", text: "[Step 2/8 · 205s left]" },
+    ]);
+    // On the final step of the loop, the stamp explicitly warns the Lead to reply now without calling tools.
+    const eightStep = scripted([
+      ...Array.from({ length: 7 }, () => answer([call("list_repos", {})])),
+      text("Final answer."),
+    ]);
+    const capped = await turn("Keep checking", eightStep.fetcher);
+    expect(capped).toMatchObject({ ok: true, steps: 8 });
+    expect(eightStep.bodies[7]).toContain("[Step 8/8 · 240s left · final step: reply now without calling tools]");
   });
 
   test("canary: only admitted project display metadata names basenames; paths, accounts and free text stay scrubbed", async () => {
@@ -854,7 +1051,7 @@ describe("the lead's turn", () => {
       const bodies: string[] = [];
       const fetcher = (async (_url: unknown, init?: { body?: unknown }) => {
         const body = String(init?.body ?? ""); bodies.push(body);
-        return answer([{ type: "text", text: "hi" }], { input_tokens: 0, cache_creation_input_tokens: Buffer.byteLength(body, "utf8"), cache_read_input_tokens: 0, output_tokens: MAX_OUTPUT_TOKENS });
+        return answer([{ type: "text", text: "hi" }], { input_tokens: 0, cache_creation_input_tokens: Buffer.byteLength(body, "utf8"), cache_read_input_tokens: 0, output_tokens: maxOutputTokensForModel(CONFIG.model) });
       }) as unknown as typeof fetch;
       return { fetcher, bodies };
     };
@@ -919,15 +1116,19 @@ describe("the lead's turn", () => {
         expect(body.tools.flatMap((one, index) => one.cache_control === undefined ? [] : [index])).toEqual([core - 1]);
         expect(body.system).toEqual([expect.objectContaining({ type: "text", cache_control: { type: "ephemeral" } })]);
       }
-      // Step 1: operator text gets the history-boundary breakpoint, trailing DATA gets the tail breakpoint.
+      // Step 1: operator text gets the history-boundary breakpoint, trailing DATA gets the tail breakpoint, and the per-step stamp sits uncached after it.
       const step1Blocks = bodies[0]!.messages[0]!.content as Block[];
       expect(step1Blocks).toEqual([
         expect.objectContaining({ type: "text", text: "set up a flow", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s left\]$/) },
       ]);
       // Step 2: tail breakpoint moves onto the growing tool_result so steps 2-8 read history & tool results from cache.
       const step2Tail = bodies[1]!.messages.at(-1)!.content as Block[];
-      expect(step2Tail).toEqual([expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } })]);
+      expect(step2Tail).toEqual([
+        expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
+        { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · \d+s left\]$/) },
+      ]);
       // The second request's prefix up to the first breakpoint is byte-identical to the first's; propose_flow follows it.
       expect(JSON.stringify(bodies[1]!.tools.slice(0, core))).toBe(JSON.stringify(bodies[0]!.tools.slice(0, core)));
       expect(bodies[1]!.tools.slice(core).map(one => one.name)).toContain("propose_flow");
@@ -941,6 +1142,7 @@ describe("the lead's turn", () => {
       expect(turn2.messages[2]!.content).toEqual([
         expect.objectContaining({ type: "text", text: "what next?", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s left\]$/) },
       ]);
 
       // OpenRouter Anthropic models also receive cache_control on system, core tool boundary, history boundary, and tail.
@@ -966,6 +1168,7 @@ describe("the lead's turn", () => {
       expect(orBody.messages.at(-1)!.content).toEqual([
         expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
+        { type: "text", text: "[Step 1/7 (budget-reduced) · 240s left]" },
       ]);
     });
     test("cache usage is read and settled per category; the reservation (at the cache-write rate) covers the worst settlement", async () => {
@@ -986,7 +1189,7 @@ describe("the lead's turn", () => {
     test("a reply is never charged past its reservation: usage reported beyond it ends the turn with its cost unknown", async () => {
       // Every byte reported as a token and as a cache write: more than the reservation's estimate allows.
       // A tight ceiling leaves room for one step, so the reservation is one step's worst case (as in Codex's probe).
-      const live = session(300_000);
+      const live = session(500_000);
       const script = overReporting();
       const outcome = await turn("hello", script.fetcher, { session: live });
       expect(script.bodies).toHaveLength(1);
@@ -1012,7 +1215,7 @@ describe("the lead's turn", () => {
       expect(findLeadTools("sweeps").map(one => one.name)).toEqual(expect.arrayContaining(["propose_sweep", "get_sweep", "propose_sweep_cancel"]));
     });
     test("the person paused by an unknown cost is told to confirm it, and the confirmation names the reply's real charge", async () => {
-      const live = session(300_000);
+      const live = session(500_000);
       const outcome = await turn("hello", overReporting().fetcher, { session: live });
       if (outcome.ok || !("failed" in outcome) || outcome.failed !== "over-reservation") throw new Error("expected the over-reservation path: " + JSON.stringify(outcome));
       expect(store.leadTurnCostUnconfirmed(outcome.turn)).toBe(true);
@@ -1163,10 +1366,17 @@ describe("the lead's turn", () => {
     const worst = leadWorstCaseForPrice(PRICE, 1_000);
     let expected = 0;
     for (let s = 1; s <= LEAD_MAX_STEPS; s++) {
-      expected += Math.ceil((1_000 + (s - 1) * (4 * 2 * (LEAD_TOOL_RESULT_CAP_BYTES + LEAD_TOOL_CALL_CAP_BYTES) + 2 * LEAD_STEP_TEXT_CAP_BYTES)) / 3) * PRICE.inMicrousd;
+      expected += Math.ceil((1_000 + (s - 1) * (4 * 2 * (LEAD_TOOL_RESULT_CAP_BYTES + LEAD_TOOL_CALL_CAP_BYTES) + 2 * LEAD_STEP_TEXT_CAP_BYTES + LEAD_THINKING_CAP_BYTES)) / 3) * PRICE.inMicrousd;
     }
     expected += LEAD_MAX_STEPS * MAX_OUTPUT_TOKENS * PRICE.outMicrousd;
     expect(worst).toBe(expected);
+    const opusWorst = leadWorstCaseForPrice(PRICE, 1_000, { maxOutputTokens: maxOutputTokensForModel("claude-opus-5-5"), thinkingCap: 0 });
+    let expectedNoThinking = 0;
+    for (let s = 1; s <= LEAD_MAX_STEPS; s++) {
+      expectedNoThinking += Math.ceil((1_000 + (s - 1) * (4 * 2 * (LEAD_TOOL_RESULT_CAP_BYTES + LEAD_TOOL_CALL_CAP_BYTES) + 2 * LEAD_STEP_TEXT_CAP_BYTES)) / 3) * PRICE.inMicrousd;
+    }
+    expectedNoThinking += LEAD_MAX_STEPS * 32_000 * PRICE.outMicrousd;
+    expect(opusWorst).toBe(expectedNoThinking);
     // The pathological result — every byte escapes — still fits twice its cap.
     const escaped = JSON.stringify("\"".repeat(LEAD_TOOL_RESULT_CAP_BYTES / 2));
     expect(Buffer.byteLength(escaped, "utf8")).toBeLessThanOrEqual(2 * LEAD_TOOL_RESULT_CAP_BYTES);

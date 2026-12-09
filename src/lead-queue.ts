@@ -120,6 +120,7 @@ export class PersonalQueue {
    * `eligible` agrees (the runtime's admission stamp). Claiming keeps it in the backlog until its turn binds it.
    */
   claimNext(runner: string, now: Date, eligible: (row: LeadQueueRow) => boolean = () => true): LeadQueueClaim | null {
+    if (this.db.prepare("SELECT 1 FROM lead_queue WHERE status = 'queued' LIMIT 1").get() === undefined) return null;
     return this.store.transact(() => {
       // An uncertain row does not hold the person's later messages (unlike a team room): its outcome is shown on it, and
       // an unknown cost already pauses chat through its own latch.
@@ -221,6 +222,7 @@ export class PersonalQueue {
   /** Settle rows whose bound turn ended (by its recorded state), expire week-old waiting rows, and mark a claim that
    * never bound by its turn deadline uncertain (the binding is the proof; elapsed time never resends). */
   reconcile(now: Date, turnDeadlineMs: number): number {
+    if (this.db.prepare("SELECT 1 FROM lead_queue WHERE status IN ('running','queued') LIMIT 1").get() === undefined) return 0;
     return this.store.transact(() => {
       let changed = 0;
       for (const row of this.db.prepare(`SELECT q.message, t.state, t.failure_reason FROM lead_queue q JOIN mate_turn t ON t.id = q.turn_id

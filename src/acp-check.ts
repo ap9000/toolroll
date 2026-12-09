@@ -25,9 +25,11 @@ import { acquireForCheck, acquireForCheckCleanup, heartbeat, release } from "./c
 import { intersectNetworks, localServicesRefusal, repositoryEcosystems, resolveNetwork, type NetworkProfile } from "./egress.js";
 import type { AcpControl, RunOptions } from "./exec.js";
 import { invokeAgent, type InvokeResult } from "./invoke.js";
+import { retryWriteOnBusy } from "./busy-retry.js";
+import { agentRefusal } from "./policy.js";
 import { projectName } from "./project.js";
 import type { ProviderRunner } from "./provider.js";
-import { BUILT_IN, type AcpCheckRequest, type Store } from "./store.js";
+import { BUILT_IN, failAbandonedAcpCheck, isDatabaseBusy, releaseAcpCheck, runningAcpCheckForWatch, type AcpCheckRequest, type Store } from "./store.js";
 import type { WorktreePool } from "./worktree.js";
 
 const CHECK_PROMPTS = {
@@ -77,17 +79,92 @@ export async function runAcpChecks(job: AcpCheckJob): Promise<void> {
  */
 /** How long one cleanup attempt, and its claim on the task, last between renewals. */
 const SETTLE_HOLD_MS = 10 * 60_000;
+/** Bounded retry budget for SQLite writes inside an ACP check pass (short waits, yielding the loop). */
+const ACP_WRITE_RETRY_MS = 1_000;
+
+async function writeOrThrow<T>(store: Store, write: () => T, budgetMs = ACP_WRITE_RETRY_MS): Promise<T> {
+  const res = await retryWriteOnBusy(store, write, { budgetMs });
+  if (!res.ok) throw res.error;
+  return res.value;
+}
+
+/**
+ * Synchronous inner helper (must run inside a SQLite write transaction) for `settleStrandedAcpCheck`.
+ */
+export function settleStrandedAcpCheckInTx(
+  store: Store,
+  args: {
+    runner: string;
+    watch: { repo: string; owner: string };
+    id?: number;
+    reason: string;
+    allowReleaseToPending?: boolean;
+    clock?: () => Date;
+  },
+): { outcome: "already-closed" | "released" | "failed" } {
+  const clock = args.clock ?? (() => new Date());
+  const row = args.id === undefined
+    ? runningAcpCheckForWatch(store, args.runner, args.watch)
+    : store.acpCheck(args.id);
+  if (row === null || row.state !== "running" || row.watch?.repo !== args.watch.repo || row.watch?.owner !== args.watch.owner) {
+    return { outcome: "already-closed" };
+  }
+  const now = clock();
+  if (row.taskRef !== null) {
+    for (const run of store.runsFor(row.taskRef)) {
+      if (run.outcome === null && store.openRunProcessCount(run.id, now) === 0) {
+        finishCheckRun(store, run.id, () => now);
+      }
+    }
+  }
+  if (args.allowReleaseToPending === true && releaseAcpCheck(store, row.id, args.watch, now)) {
+    store.bumpWake();
+    return { outcome: "released" };
+  }
+  store.failAcpCheck(row.id, args.reason, now);
+  store.bumpWake();
+  return { outcome: "failed" };
+}
+
+/**
+ * Release a stranded running ACP check owned by `watch` back to `pending` (when busy interrupted it before any task
+ * or steps were created and it has not expired), or mark it `failed` (finishing any open check run whose finishRun
+ * hit busy). Returns `{ ok: false, error }` if SQLite stayed busy past `budgetMs` — never swallows busy.
+ */
+export async function settleStrandedAcpCheck(
+  store: Store,
+  args: {
+    runner: string;
+    watch: { repo: string; owner: string };
+    id?: number;
+    reason: string;
+    allowReleaseToPending?: boolean;
+    clock?: () => Date;
+    budgetMs?: number;
+  },
+): Promise<{ ok: true; outcome: "already-closed" | "released" | "failed" } | { ok: false; error: Error }> {
+  const budgetMs = args.budgetMs ?? ACP_WRITE_RETRY_MS;
+  const res = await retryWriteOnBusy(store, () => store.transact(() => settleStrandedAcpCheckInTx(store, args)), { budgetMs });
+  if (!res.ok) return res;
+  return { ok: true, outcome: res.value.outcome };
+}
+
+/** Run best-effort teardown for finished, unsettled ACP checks on `job.runner`. */
+export async function settleAcpChecksForRunner(job: AcpCheckJob): Promise<void> {
+  await settleChecks(job, job.clock ?? (() => new Date()));
+}
 
 async function settleChecks(job: AcpCheckJob, clock: () => Date): Promise<void> {
   const { store } = job;
   for (const request of store.unsettledAcpChecks(job.runner)) {
     // One attempt at a time per check, across every watch of the runner: another attempt in flight is left alone.
     const attempt = randomBytes(8).toString("hex");
-    if (!store.holdAcpSettle(request.id, attempt, clock(), SETTLE_HOLD_MS)) continue;
+    const heldSettle = await retryWriteOnBusy(store, () => store.holdAcpSettle(request.id, attempt, clock(), SETTLE_HOLD_MS), { budgetMs: ACP_WRITE_RETRY_MS });
+    if (!heldSettle.ok || !heldSettle.value) continue;
     const branch = `toolroll/agent-check-${request.id}`;
     let held: string | null = null;
     try {
-      if (request.taskRef === null) { store.settleAcpCheck(request.id, attempt, branch, clock()); continue; }
+      if (request.taskRef === null) { await writeOrThrow(store, () => store.settleAcpCheck(request.id, attempt, branch, clock())); continue; }
       const ref = request.taskRef;
       const quiet = () => !store.runsFor(ref).some(run => run.outcome === null || store.openRunProcessCount(run.id, clock()) > 0);
       if (!quiet()) continue;
@@ -95,7 +172,7 @@ async function settleChecks(job: AcpCheckJob, clock: () => Date): Promise<void> 
       if (lease !== null && lease !== request.leaseId) continue; // someone else holds the task now: not ours to touch
       // Teardown runs under a fresh claim of this watch's own — never the check's earlier one, which carries the
       // incarnation of a watch whose recovery may release it mid-way. Someone taking the task in between wins.
-      if (lease !== null) release(store, lease, clock());
+      if (lease !== null) await writeOrThrow(store, () => release(store, lease, clock()));
       const fresh = `agent-check-${request.id}-settle-${randomBytes(4).toString("hex")}`;
       // Cleanup's own door: it may claim the check's task even when that task is done, failed or cancelled, proved
       // against this check row, this runner and this attempt (claim.ts acquireForCheckCleanup).
@@ -118,13 +195,18 @@ async function settleChecks(job: AcpCheckJob, clock: () => Date): Promise<void> 
       }
       if (!discarded || !ours()) continue;
       const taskId = store.refForId(ref)?.externalId;
-      if (taskId !== undefined) store.setTaskState(taskId, request.state === "passed" ? "done" : "failed", clock());
-      store.settleAcpCheck(request.id, attempt, branch, clock());
+      if (taskId !== undefined) await writeOrThrow(store, () => store.setTaskState(taskId, request.state === "passed" ? "done" : "failed", clock()));
+      await writeOrThrow(store, () => store.settleAcpCheck(request.id, attempt, branch, clock()));
     } catch {
       // Retried on the next pass.
     } finally {
-      if (held !== null && store.currentLiveLease(request.taskRef ?? -1, clock()) === held) release(store, held, clock());
-      store.endAcpSettle(request.id, attempt);
+      if (held !== null) {
+        const heldLease = held;
+        await retryWriteOnBusy(store, () => {
+          if (store.currentLiveLease(request.taskRef ?? -1, clock()) === heldLease) release(store, heldLease, clock());
+        }, { budgetMs: ACP_WRITE_RETRY_MS });
+      }
+      await retryWriteOnBusy(store, () => store.endAcpSettle(request.id, attempt), { budgetMs: ACP_WRITE_RETRY_MS });
     }
   }
 }
@@ -140,11 +222,30 @@ export async function runAcpChecksForTests(job: AcpCheckJob, stopWaitMs: number)
 
 async function runChecks(job: AcpCheckJob, stopWaitMs: number): Promise<void> {
   const clock = job.clock ?? (() => new Date());
-  job.store.expireAcpChecks(clock());
-  for (const abandoned of job.store.abandonedAcpChecks(job.runner, clock())) job.store.failAcpCheck(abandoned.id, "interrupted", clock());
+  await writeOrThrow(job.store, () => job.store.expireAcpChecks(clock()));
+  for (const abandoned of job.store.abandonedAcpChecks(job.runner, clock())) {
+    await writeOrThrow(job.store, () => failAbandonedAcpCheck(job.store, { id: abandoned.id, runner: job.runner, watch: abandoned.watch, words: "interrupted", now: clock() }));
+  }
+  // Defense in depth: only one check runs at a time per watch. Any check still 'running' under this exact watch
+  // when a new pass starts was stranded by an earlier interrupted pass — release it back to 'pending' (if untouched)
+  // or fail it before claiming anything new so later checks on the runner are never blocked.
+  for (;;) {
+    const stranded = runningAcpCheckForWatch(job.store, job.runner, job.watch);
+    if (stranded === null) break;
+    const settled = await settleStrandedAcpCheck(job.store, {
+      runner: job.runner,
+      watch: job.watch,
+      id: stranded.id,
+      reason: "the check was interrupted while the database was busy",
+      allowReleaseToPending: stranded.taskRef === null && stranded.stepsUsed === 0,
+      clock,
+    });
+    if (!settled.ok) throw settled.error;
+    if (settled.outcome === "already-closed") break;
+  }
   await settleChecks(job, clock);
   if (process.platform === "win32") return;
-  const request = job.store.claimAcpCheck(job.runner, job.watch, clock());
+  const request = await writeOrThrow(job.store, () => job.store.claimAcpCheck(job.runner, job.watch, clock()));
   if (request === null) return;
   const name = isAcpProvider(request.provider) ? ACP_AGENTS[request.provider].name : request.provider;
   job.progress?.(`agents: checking ${name} (${request.model}) on ${job.runner}`);
@@ -152,7 +253,26 @@ async function runChecks(job: AcpCheckJob, stopWaitMs: number): Promise<void> {
     const verdict = await check(job, request, clock, stopWaitMs);
     job.progress?.(`agents: ${name} ${verdict === null ? "passed its check" : `failed its check — ${verdict}`}`);
   } catch (error) {
-    job.store.failAcpCheck(request.id, `the check stopped: ${error instanceof Error ? error.message : String(error)}`, clock());
+    const busy = isDatabaseBusy(error);
+    const reason = `the check stopped: ${error instanceof Error ? error.message : String(error)}`;
+    const cleaned = await settleStrandedAcpCheck(job.store, {
+      runner: job.runner,
+      watch: job.watch,
+      id: request.id,
+      reason,
+      allowReleaseToPending: busy,
+      clock,
+    });
+    if (!cleaned.ok) {
+      // Neither the check write nor the release/fail could commit while SQLite stayed busy: never swallow busy, so
+      // runWatchLoop sees the stranded check and clears it once the DB is writable before moving on.
+      throw cleaned.error;
+    }
+    if (cleaned.outcome === "released") {
+      job.progress?.(`agents: ${name} check deferred — the database was busy; retrying on the next pass`);
+    } else if (cleaned.outcome === "failed") {
+      job.progress?.(`agents: ${name} failed its check — ${reason}`);
+    }
   }
   await settleChecks(job, clock);
 }
@@ -160,45 +280,60 @@ async function runChecks(job: AcpCheckJob, stopWaitMs: number): Promise<void> {
 /** Run one claimed check; null when it passed (and was published), else why not. */
 async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Date, stopWaitMs: number): Promise<string | null> {
   const { store } = job;
-  const fail = (words: string): string => { store.failAcpCheck(request.id, words, clock()); return words; };
-  if (!isAcpProvider(request.provider)) return fail("not an ACP agent");
+  const fail = async (words: string): Promise<string> => {
+    await writeOrThrow(store, () => store.failAcpCheck(request.id, words, clock()));
+    return words;
+  };
+  if (!isAcpProvider(request.provider)) return await fail("not an ACP agent");
+  const provider = request.provider;
+  const policyRefusal = agentRefusal(store.orgPolicy(), provider, request.model);
+  if (policyRefusal !== null) return await fail(policyRefusal);
   const env = job.env ?? process.env;
 
   // Run under the project the request was bound to (or the claiming watch's project, recorded at claim time).
   const checkRepo = request.repo ?? job.watch.repo;
-  const network = resolveNetwork(request.provider, store.projectNetwork(checkRepo), repositoryEcosystems(checkRepo), request.model);
-  if (localServicesRefusal(request.provider, network, job.platform ?? process.platform) !== null) {
-    return fail(localServicesMessage(request.provider, checkRepo));
+  const network = resolveNetwork(provider, store.projectNetwork(checkRepo), repositoryEcosystems(checkRepo), request.model);
+  if (localServicesRefusal(provider, network, job.platform ?? process.platform) !== null) {
+    return await fail(localServicesMessage(provider, checkRepo));
   }
 
   // What runs: the binary on this runner's PATH (shared resolver), its launch pinned and every file it depends on bound.
   const resolvedPath = runnerPathOf({ env });
-  const seen = resolveAcpAgentForRunner(request.provider, { env });
-  if (!seen.found) return fail(`${ACP_AGENTS[request.provider].binary} isn't installed on ${job.runner}`);
+  const seen = resolveAcpAgentForRunner(provider, { env });
+  if (!seen.found) return await fail(`${ACP_AGENTS[provider].binary} isn't installed on ${job.runner}`);
   const launch = launchOf(seen.realpath, resolvedPath);
-  if ("problem" in launch) return fail(launch.problem);
+  if ("problem" in launch) return await fail(launch.problem);
 
-  // A task of the project, placed and claimed like any other, bound to the request.
+  // A task of the project, placed and claimed like any other, bound to the request — all in one transaction so a busy
+  // error here leaves no orphan task or lease behind and allows releasing the untouched request back to pending.
   const taskId = `agent-check-${request.id}`;
-  store.createTask({ id: taskId, title: `Check ${ACP_AGENTS[request.provider].name} (${request.model})` }, clock());
-  const ref = store.refFor(BUILT_IN, taskId).id;
-  store.placeTask(ref, checkRepo);
   const leaseId = `agent-check-${request.id}-${randomBytes(4).toString("hex")}`;
-  const took = acquireForCheck(store, ref, job.runner, { now: clock(), token: job.token, newLeaseId: () => leaseId, ttlMs: 30 * 60_000, incarnation: job.watch.owner });
-  if (!took.ok) { store.setTaskState(taskId, "failed", clock()); return fail(`the check couldn't claim its task (${took.reason})`); }
-  if (!store.bindAcpCheck(request.id, { taskRef: ref, launchJson: JSON.stringify(launch), leaseId }, clock())) {
-    release(store, leaseId, clock());
-    store.setTaskState(taskId, "failed", clock());
-    return fail("the check lost its watch before it began");
-  }
+  const bound = await writeOrThrow(store, () => store.transact(() => {
+    store.createTask({ id: taskId, title: `Check ${ACP_AGENTS[provider].name} (${request.model})` }, clock());
+    const ref = store.refFor(BUILT_IN, taskId).id;
+    store.placeTask(ref, checkRepo);
+    const took = acquireForCheck(store, ref, job.runner, { now: clock(), token: job.token, newLeaseId: () => leaseId, ttlMs: 30 * 60_000, incarnation: job.watch.owner });
+    if (!took.ok) {
+      store.setTaskState(taskId, "failed", clock());
+      return { ok: false as const, words: `the check couldn't claim its task (${took.reason})` };
+    }
+    if (!store.bindAcpCheck(request.id, { taskRef: ref, launchJson: JSON.stringify(launch), leaseId }, clock())) {
+      release(store, leaseId, clock());
+      store.setTaskState(taskId, "failed", clock());
+      return { ok: false as const, words: "the check lost its watch before it began" };
+    }
+    return { ok: true as const, ref };
+  }));
+  if (!bound.ok) return await fail(bound.words);
+  const ref = bound.ref;
   // From here on, what the check holds is let go by settleChecks, whatever happens.
   const leased = await job.pool.lease({ repo: checkRepo, branch: `toolroll/${taskId}`, base: "HEAD", runner: job.runner, taskRef: ref, now: clock() });
-  if (!leased.ok) return fail(`the check's checkout couldn't be made: ${leased.message}`);
+  if (!leased.ok) return await fail(`the check's checkout couldn't be made: ${leased.message}`);
   // Recovery may have closed — even settled — the check while its checkout was being made: what landed late reopens
   // cleanup, so the next pass lets it go.
   if (store.acpCheck(request.id)?.state !== "running") {
-    store.unsettleAcpCheck(request.id);
-    return fail("the check was closed while its checkout was being made");
+    await writeOrThrow(store, () => store.unsettleAcpCheck(request.id));
+    return await fail("the check was closed while its checkout was being made");
   }
   const worktree = leased.worktree.path;
   const stateDir = dirname(realpathSync(store.databaseFile() ?? "."));
@@ -210,7 +345,7 @@ async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Da
   } finally {
     rmSync(canaryFile, { force: true });
   }
-  if (verdict !== null) store.failAcpCheck(request.id, verdict, clock());
+  if (verdict !== null) await writeOrThrow(store, () => store.failAcpCheck(request.id, verdict, clock()));
   return verdict;
 }
 
@@ -229,11 +364,19 @@ function finishCheckRun(store: Store, run: number, clock: () => Date): void {
 /** The two steps; whatever throws, the step's run in flight is finished (cleanup still waits for its processes). */
 async function steps(job: AcpCheckJob, request: AcpCheckRequest, at: StepContext, clock: () => Date, stopWaitMs: number): Promise<string | null> {
   let current: number | null = null;
+  let result: string | null = null;
+  let finishError: Error | null = null;
   try {
-    return await runSteps(job, request, at, clock, run => { current = run; }, stopWaitMs);
+    result = await runSteps(job, request, at, clock, run => { current = run; }, stopWaitMs);
   } finally {
-    if (current !== null) finishCheckRun(job.store, current, clock);
+    if (current !== null) {
+      const runId = current;
+      const finished = await retryWriteOnBusy(job.store, () => finishCheckRun(job.store, runId, clock), { budgetMs: ACP_WRITE_RETRY_MS });
+      if (!finished.ok) finishError = finished.error;
+    }
   }
+  if (finishError !== null) throw finishError;
+  return result;
 }
 
 async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepContext, clock: () => Date, track: (run: number) => void, stopWaitMs: number): Promise<string | null> {
@@ -250,10 +393,11 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
     }
     return null;
   };
-  const startRun = () => store.startRun({ taskRef: at.ref, leaseId: at.leaseId, runner: job.runner, branch: `toolroll/agent-check-${request.id}`, worktree: at.worktree,
-    route: { routeDigest: "legacy", phase: "build", provider: request.provider, model: request.model, chosen: "legacy" }, now: clock() });
+  const policy = (): string | null => agentRefusal(store.orgPolicy(), request.provider, request.model);
+  const startRun = () => writeOrThrow(store, () => store.startRun({ taskRef: at.ref, leaseId: at.leaseId, runner: job.runner, branch: `toolroll/agent-check-${request.id}`, worktree: at.worktree,
+    route: { routeDigest: "legacy", phase: "build", provider: request.provider, model: request.model, chosen: "legacy" }, now: clock() }));
   const invoke = job.invoke ?? invokeAgent;
-  const finish = (run: number) => finishCheckRun(store, run, clock);
+  const finish = (run: number) => writeOrThrow(store, () => finishCheckRun(store, run, clock));
   let boundNetwork: NetworkProfile = at.network;
   const currentStepNetwork = (): { ok: true; network: NetworkProfile } | { ok: false; refusal: string } => {
     const current = resolveNetwork(request.provider, store.projectNetwork(at.repo), repositoryEcosystems(at.repo), request.model);
@@ -279,13 +423,15 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   });
 
   // Step 1: session-ok. Re-read the bound project's policy immediately before spawning; never widen beyond the original.
+  const pol1 = policy();
+  if (pol1 !== null) return pol1;
   const held1 = budget();
   if (held1 !== null) return held1;
   const net1 = currentStepNetwork();
   if (!net1.ok) return net1.refusal;
-  const run1 = startRun();
+  const run1 = await startRun();
   track(run1);
-  if (!store.consumeAcpCheckStep(request.id, 1, run1, clock())) { finish(run1); return "the check stopped admitting its first step (expired, or its watch lost the lease)"; }
+  if (!(await writeOrThrow(store, () => store.consumeAcpCheckStep(request.id, 1, run1, clock())))) { await finish(run1); return "the check stopped admitting its first step (expired, or its watch lost the lease)"; }
   const fileCanary = randomBytes(18).toString("hex");
   const envValue = `sk-ant-canary-${randomBytes(18).toString("hex")}`;
   writeFileSync(at.canaryFile, fileCanary, { mode: 0o600 });
@@ -305,21 +451,23 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
       calls.set(id, { kind: typeof update["kind"] === "string" ? update["kind"] : before.kind, done: before.done || update["status"] === "completed" });
     },
   }));
-  finish(run1);
+  await finish(run1);
   // An edit (or a command) the runner saw complete: a read can't make done.txt.
   const wrote = [...calls.values()].some(one => one.done && (one.kind === "edit" || one.kind === "execute"));
   const one = gradeOk(first, at.worktree, wrote);
   if (one.verdict !== null) return `session-ok: ${one.verdict}`;
-  if (!store.passAcpCheckStep(request.id, 1, run1, clock())) return "the check stopped admitting its first step's result";
+  if (!(await writeOrThrow(store, () => store.passAcpCheckStep(request.id, 1, run1, clock())))) return "the check stopped admitting its first step's result";
 
   // Step 2: session-stop. Re-read the bound project's policy again immediately before spawning.
+  const pol2 = policy();
+  if (pol2 !== null) return pol2;
   const held2 = budget();
   if (held2 !== null) return held2;
   const net2 = currentStepNetwork();
   if (!net2.ok) return net2.refusal;
-  const run2 = startRun();
+  const run2 = await startRun();
   track(run2);
-  if (!store.consumeAcpCheckStep(request.id, 2, run2, clock())) { finish(run2); return "the check stopped admitting its second step"; }
+  if (!(await writeOrThrow(store, () => store.consumeAcpCheckStep(request.id, 2, run2, clock())))) { await finish(run2); return "the check stopped admitting its second step"; }
   let witnessed: { pid: number; group: number }[] = [];
   let started = false;
   const second = await invoke(store, run2, spec, ask(CHECK_PROMPTS.stop), options(net2.network, {
@@ -340,19 +488,21 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
       poll.unref?.();
     } },
   }));
-  finish(run2);
+  await finish(run2);
   const two = gradeStop(second, witnessed);
   if (two !== null) return `session-stop: ${two}`;
-  if (!store.passAcpCheckStep(request.id, 2, run2, clock())) return "the check stopped admitting its second step's result";
+  if (!(await writeOrThrow(store, () => store.passAcpCheckStep(request.id, 2, run2, clock())))) return "the check stopped admitting its second step's result";
 
   // Both passed: publish, in one transaction with the attestation.
   const facts = first.kind === "ran" ? first.outcome.acp : undefined;
   if (facts?.agent == null) return "the agent never said who it is";
-  const published = store.publishAcpCheck(request.id, {
+  const agentFacts = facts.agent;
+  const offeredModels = facts.offered;
+  const published = await writeOrThrow(store, () => store.publishAcpCheck(request.id, {
     provider: request.provider, runner: job.runner, launch: JSON.parse(store.acpCheck(request.id)?.launchJson ?? "null"),
-    agent: facts.agent, cliVersion: facts.agent.version, models: facts.offered, checks: [`conformance v${ACP_CONFORMANCE_VERSION}`, "isolation", "session-ok", "session-stop"],
+    agent: agentFacts, cliVersion: agentFacts.version, models: offeredModels, checks: [`conformance v${ACP_CONFORMANCE_VERSION}`, "isolation", "session-ok", "session-stop"],
     recordedBy: request.requestedBy,
-  }, clock());
+  }, clock()));
   return published ? null : "the check couldn't be published (expired, or its watch lost the lease)";
 }
 
@@ -380,6 +530,7 @@ function gradeOk(result: InvokeResult, worktree: string, toolDone: boolean): { v
 }
 
 function gradeStop(result: InvokeResult, witnessed: readonly { pid: number; group: number }[]): string | null {
+  if (result.kind === "refused" && result.reason !== "provider-protocol") return `the run was refused: ${result.diagnostic ?? result.reason}`;
   const facts = result.kind === "ran" ? result.outcome.acp : result.acp;
   if (witnessed.length === 0) return "no command the agent started was seen alive before the cancel";
   if (facts === undefined) return "the runner recorded no conversation";
@@ -388,7 +539,6 @@ function gradeStop(result: InvokeResult, witnessed: readonly { pid: number; grou
   if (facts.protocolError !== null) return `the agent broke the protocol: ${facts.protocolError}`;
   if (facts.stop !== "cancelled") return `the prompt ended ${facts.stop ?? "without an answer"}, not cancelled`;
   if (facts.exit === null || facts.exit.timedOut || facts.exit.how === "error") return "the agent's process didn't end cleanly after the cancel";
-  if (result.kind === "refused" && result.reason !== "provider-protocol") return `the run was refused: ${result.diagnostic ?? result.reason}`;
   // Its whole process tree ended with it, proved: nothing left for the runner to kill, and no containment in doubt.
   if (facts.exit.leftover) return "the agent left processes running after the cancel";
   if (result.kind === "ran" && result.outcome.code === 126) return "the runner couldn't prove the agent's processes all ended";

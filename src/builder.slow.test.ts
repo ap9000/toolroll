@@ -2289,6 +2289,7 @@ describe("the pulse", () => {
     const written = framesOf(frames);
     expect(written[0]).toMatchObject({ type: "user", message: { role: "user", content: expect.stringContaining("You are building one task") }, uuid: expect.any(String) });
     expect(String((written[0]!["message"] as { content: string }).content)).toContain("A note can also arrive as a message in this session");
+    expect(String((written[0]!["message"] as { content: string }).content)).toContain("Run limits:");
     // The note, in seconds: well inside the first pulse, while the brief's 1.5-second turn was still running.
     expect(written[1]).toMatchObject({ type: "user", message: { content: expect.stringContaining("| prefer the smaller diff") } });
     expect(receivedAt - filedAt).toBeLessThan(1_500);

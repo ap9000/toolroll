@@ -34,12 +34,14 @@ import { isVerifiedApprover, reproveApprover } from "./principal.js";
 import {
   LEAD_MAX_CALLS_PER_STEP,
   LEAD_MAX_STEPS,
+  LEAD_THINKING_CAP_BYTES,
   LEAD_TOOL_RESULT_CAP_BYTES,
   TURN_WALL_CLOCK_MS,
   composeLeadRequest,
   credentialKeyOf,
   isDirectChatProvider,
   leadWorstCaseForPrice,
+  maxOutputTokensForModel,
   performLeadRequest,
   priceForConfig,
   cacheWorstPrice,
@@ -57,7 +59,7 @@ import { repoPathOf, LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCH
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
 import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadEffort, type SubscriptionLeadRunner } from "./subscription-chat.js";
-import { LEAD_REPLY_LIMITS, leadContext, type LeadChannel } from './lead-context.js';
+import { LEAD_REPLY_LIMITS, leadContextData, type LeadChannel } from './lead-context.js';
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
 import { attachmentDataSection, attachmentNotes, turnAttachments, type AttachmentDataEntry, type AttachmentFiles } from "./companion/attachments.js";
@@ -284,6 +286,14 @@ function settleBy<T>(work: Promise<T>, ms: number): Promise<T | typeof LATE> {
 
 const READ_TOOLS = new Set(["get_brief", "get_project_context", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates"]);
 
+/** One-line per-step budget stamp placed after the cache breakpoint so Lead knows its step & clock headroom. */
+function leadStepBudget(step: number, maxSteps: number, remainingMs: number): string {
+  const secondsLeft = Math.max(0, Math.ceil(remainingMs / 1000));
+  const reduced = maxSteps < LEAD_MAX_STEPS ? " (budget-reduced)" : "";
+  const finalNote = step >= maxSteps ? " · final step: reply now without calling tools" : "";
+  return `[Step ${step}/${maxSteps}${reduced} · ${secondsLeft}s left${finalNote}]`;
+}
+
 /** The last messages of the thread as provider-neutral history, newest kept first until the byte cap. */
 export function historyFor(store: Store, thread: number, queuedMessageId?: number, named = queuedMessageId !== undefined): LeadHistoryMessage[] {
   // Admitted messages only (v128): a queued message — this one, a teammate's, or one removed while waiting — never
@@ -319,6 +329,72 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
 export function activitySummary(reads: number, proposals: number, steps: number, cacheShare: number | null = null): string {
   // How much of what it read came from the provider's cache, when every request reported it (docs/plans/run-efficiency.md).
   return [`read ${reads}`, `proposed ${proposals}`, `${steps} step${steps === 1 ? "" : "s"}`, ...(cacheShare === null ? [] : [`${Math.round(cacheShare * 100)}% cached`])].join(" · ");
+}
+
+/** Strip Anthropic signed thinking blocks from prior assistant messages when the tools/model prefix changes so a
+ * subsequent request never replays a signature bound to a different tools array (Anthropic prefix-check rules). */
+function stripAssistantThinking(history: LeadHistoryMessage[]): void {
+  for (let i = 0; i < history.length; i++) {
+    const entry = history[i]!;
+    if (entry.role !== "assistant") continue;
+    if (entry.thinking === undefined && entry.blocks === undefined) continue;
+    const keptBlocks = entry.blocks?.filter(block => block.type !== "thinking" && block.type !== "redacted_thinking");
+    history[i] = {
+      role: "assistant",
+      text: entry.text,
+      calls: entry.calls,
+      ...(keptBlocks !== undefined && keptBlocks.length > 0 ? { blocks: keptBlocks } : {}),
+    };
+  }
+}
+
+/** Recursively scan decoded strings inside structured tool arguments or decoded JSON tool results so JSON escapes
+ * (such as `\n` or `\t` preceding a line-start key) cannot hide a word boundary from `scanForSecrets`. */
+function hasSecretInDecodedValue(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return scanForSecrets(value).length > 0;
+  if (depth > 32) {
+    try { return scanForSecrets(JSON.stringify(value) ?? "").length > 0; } catch { return true; }
+  }
+  if (Array.isArray(value)) return value.some(item => hasSecretInDecodedValue(item, depth + 1));
+  if (typeof value === "object" && value !== null) {
+    for (const [key, item] of Object.entries(value)) {
+      if (scanForSecrets(key).length > 0 || hasSecretInDecodedValue(item, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+/** Scan decoded text carried in `history` — including multiline Anthropic `thinking` blocks, assistant/operator text,
+ * tool arguments, and JSON-decoded tool results — before JSON serialization can escape newlines/tabs and mask `\b`. */
+function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
+  for (const entry of history) {
+    if (entry.role === "operator") {
+      if (scanForSecrets(entry.text).length > 0) return true;
+    } else if (entry.role === "assistant") {
+      if (scanForSecrets(entry.text).length > 0) return true;
+      if (entry.thinking !== undefined) {
+        for (const thought of entry.thinking) {
+          if (thought.type === "thinking" && scanForSecrets(thought.thinking).length > 0) return true;
+        }
+      }
+      if (entry.blocks !== undefined) {
+        for (const block of entry.blocks) {
+          if (block.type === "thinking" && scanForSecrets(block.thinking).length > 0) return true;
+          if (block.type === "text" && scanForSecrets(block.text).length > 0) return true;
+          if (block.type === "tool_use" && hasSecretInDecodedValue(block.input)) return true;
+        }
+      }
+      for (const call of entry.calls) {
+        if (hasSecretInDecodedValue(call.args)) return true;
+      }
+    } else {
+      if (scanForSecrets(entry.result).length > 0) return true;
+      try {
+        if (hasSecretInDecodedValue(JSON.parse(entry.result))) return true;
+      } catch { /* non-JSON tool result already scanned raw above */ }
+    }
+  }
+  return false;
 }
 
 /** A tool result as the model sees it, measured as embedded; over the cap it becomes a typed refusal. */
@@ -395,12 +471,21 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
 
   const view = leadViewContextFor(store, who);
   // Names in the bundle are deliberate (the lead's, the person's first name, project labels); everything else is scrubbed.
-  const contextDocument = leadContext(store, who.repos, now, { owner: who.name, thread: thread.id, redact: text => redactForLead(text, view),
+  const { data: contextData, document: contextDocument } = leadContextData(store, who.repos, now, { owner: who.name, thread: thread.id, query: message, redact: text => redactForLead(text, view),
     projectName: (path, index) => projectLabelForLead(path, index, view.names),
+    ...(input.integrations === undefined ? {} : { integrations: input.integrations }),
     ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.leadName === undefined ? {} : { leadName: input.leadName }) });
   // Attached files' contents are DATA too (the contract: untrusted, embedded commands ignored), after everything else.
-  const attachmentData = input.attachmentFiles === undefined ? null : attachmentDataSection(input.attachmentFiles, text => redactForLead(text, view));
+  let activeAttachmentFiles: readonly AttachmentDataEntry[] | undefined = input.attachmentFiles;
+  const attachmentData = activeAttachmentFiles === undefined ? null : attachmentDataSection(activeAttachmentFiles, text => redactForLead(text, view));
   let document = attachmentData === null ? contextDocument : `${contextDocument}\n\n${attachmentData}`;
+  const hasSecretInData = (): boolean =>
+    hasSecretInDecodedValue(contextData)
+    || (activeAttachmentFiles !== undefined && activeAttachmentFiles.some(one =>
+      scanForSecrets(one.name).length > 0
+      || scanForSecrets(redactForLead(one.name, view)).length > 0
+      || (one.text !== undefined && (scanForSecrets(one.text).length > 0 || scanForSecrets(redactForLead(one.text, view)).length > 0))))
+    || scanForSecrets(document).length > 0;
   // A team room names who wrote each message; a person's own queued message is just theirs.
   const authoredMessage = input.queuedMessageId === undefined || personalQueued ? message : `From ${who.name}:\n${message}`;
   const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
@@ -422,28 +507,31 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   // right after the static system prefix so P2 prompt caching stays high.
   const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
   const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && config.model.startsWith("anthropic/"));
-  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true): { url: string; headers: Record<string, string>; body: string } => {
+  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } => {
     if (!direct) throw new Error("not a direct chat provider");
     // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint, system the second,
     // history before DATA the third, and the growing tail the fourth (docs/plans/token-efficiency.md #2).
     const cache = anthropicCached ? { coreTools: tools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length } : undefined;
-    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, dataAnchor, ...(cache === undefined ? {} : { cache }) });
+    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, dataAnchor, ...(cache === undefined ? {} : { cache }), ...(stepBudget === undefined ? {} : { stepBudget }) });
   };
-  const composeSubscription = (tools: readonly LeadToolSchema[], coreToolsCount?: number): string =>
-    composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history, tools, ...(coreToolsCount === undefined ? {} : { coreToolsCount }) });
-  // The reservation-only base: the FULL registry, serialized as a request would be, so any tool found later in this
-  // reply is already covered by the worst case. What is sent each round is smaller (the advertised set) and is scanned
-  // whole before every dispatch. Only direct API traffic needs a dollar reservation; subscription traffic records zero.
-  const base = direct ? composeDirect("", LEAD_TOOL_SCHEMAS, false).body : composeSubscription(LEAD_TOOL_SCHEMAS);
-  if (scanForSecrets(base).length > 0) return refuse("secret-in-context");
+  const composeSubscription = (tools: readonly LeadToolSchema[], coreToolsCount?: number, stepBudget?: string): string =>
+    composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history, tools, ...(coreToolsCount === undefined ? {} : { coreToolsCount }), ...(stepBudget === undefined ? {} : { stepBudget }) });
+  // The reservation-only base: the FULL registry + worst-case step budget line, serialized as a request would be, so
+  // any tool found later and the per-step stamp are already covered by the worst case. What is sent each round is
+  // smaller (the advertised set) and is scanned whole before every dispatch.
+  const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS);
+  const base = direct ? composeDirect("", LEAD_TOOL_SCHEMAS, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
+  if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history) || scanForSecrets(base).length > 0) return refuse("secret-in-context");
   // Fit the bounded tool loop to the already-authorized remaining allowance.
   // Context/history growth must not demand a larger budget for a simple reply.
   // Each chosen step retains the same worst-case call/output accounting.
   let maxSteps = LEAD_MAX_STEPS;
   const baseBytes = Buffer.byteLength(base, "utf8");
+  const maxOutputTokens = maxOutputTokensForModel(config.model);
+  const thinkingCap = directProvider === "anthropic-api" ? LEAD_THINKING_CAP_BYTES : 0;
   // With prompt caching on (Anthropic direct or via OpenRouter), the worst case reserves every input token at the cache-write rate (the dearest).
   const reservePrice = direct && anthropicCached ? cacheWorstPrice(price as NonNullable<typeof price>) : price;
-  const reserveFor = (steps: number) => direct ? leadWorstCaseForPrice(reservePrice as NonNullable<typeof price>, baseBytes, { steps }) : 0;
+  const reserveFor = (steps: number) => direct ? leadWorstCaseForPrice(reservePrice as NonNullable<typeof price>, baseBytes, { steps, maxOutputTokens, thinkingCap }) : 0;
   if (direct) {
     const remaining = Math.min(liveSession.ceilingMicrousd - liveSession.spentMicrousd,
       config.weeklyCeilingMicrousd - store.chatWeeklySpendMicrousd(credentialKey, now));
@@ -497,6 +585,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   if (input.queuedMessageId === undefined && input.attachments !== undefined) {
     const bound = turnAttachments(store, input.attachments, admitted.messageId);
     if (bound.entries.length > 0) {
+      activeAttachmentFiles = bound.entries;
       const boundData = attachmentDataSection(bound.entries, text => redactForLead(text, view));
       if (boundData !== null) document = `${contextDocument}\n\n${boundData}`;
     }
@@ -515,8 +604,6 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   let steps = 0;
   const readDecisions = new Map<number, number>();
   const readResults = new Map<number, { step: number; snapshot: ReviewSnapshot }>();
-  const searchedMemory = new Map<string, number>();
-  const checkedCapabilities = new Map<string, number>();
   /** The turn's one question to its owner: shown with the reply only once the turn answers; a failed turn drops it. */
   const ask = (question: string, options: readonly string[]): boolean => store.recordLeadAsk({ turn: turnId, thread: thread.id, question, options }, clock());
   let tokensIn = 0;
@@ -594,6 +681,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     if (claim === null || shownControl || replyCarriesDeliverable(text) || store.listLeadTurnEvidence(turnId).length > 0) return null;
     return claim;
   };
+  let lastAdvertisedPrefix: string | null = null;
   while (steps < maxSteps) {
     const blocked = guard(await revalidated());
     if (blocked !== null) return blocked;
@@ -607,9 +695,24 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     const advertised = quick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
     const coreToolsCount = quick ? advertised.length : advertised.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
     const advertisedNames = new Set(advertised.map(one => one.name));
-    const request = direct ? composeDirect(input.key as string, advertised) : composeSubscription(advertised, coreToolsCount);
+    // Anthropic prefix-check rule: signed thinking blocks are bound to the tools array and model that produced them.
+    // Whenever find_tools expands the tools array (or a quick step escalates to the main model), drop earlier signed
+    // thinking blocks from history so we never replay a signature against a changed tools prefix.
+    const advertisedPrefix = `${stepModel}\0${advertised.map(one => one.name).join(",")}`;
+    if (lastAdvertisedPrefix !== null && advertisedPrefix !== lastAdvertisedPrefix) {
+      stripAssistantThinking(history);
+    }
+    lastAdvertisedPrefix = advertisedPrefix;
+    const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs);
+    // Scan decoded text (including multiline DATA fields, attachments, thinking blocks, tool args, and decoded tool
+    // results) BEFORE JSON serialization so `\n`/`\t` JSON escapes cannot mask word boundaries in `scanForSecrets`,
+    // while keeping signed thinking blocks untouched when clean.
+    if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history)) {
+      return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
+    }
+    const request = direct ? composeDirect(input.key as string, advertised, true, stepBudget) : composeSubscription(advertised, coreToolsCount, stepBudget);
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
-    const outboundForScan = direct ? composeDirect(input.key as string, advertised, false).body : (request as string);
+    const outboundForScan = direct ? composeDirect(input.key as string, advertised, false, stepBudget).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
     if (scanForSecrets(outboundForScan).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
@@ -640,7 +743,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
         ? { ok: false as const, problem: "timeout", ...(!value.ok && "quiet" in value && typeof value.quiet === "boolean" ? { quiet: value.quiet } : {}) } : value)
       .finally(() => clearTimeout(abortAt));
     if (direct) {
-      result = await settle(performLeadRequest(request as { url: string; headers: Record<string, string>; body: string }, directProvider, controller.signal, fetcher)
+      result = await settle(performLeadRequest(request as { url: string; headers: Record<string, string>; body: string; maxOutputTokens?: number }, directProvider, controller.signal, fetcher)
         .catch(() => ({ ok: false as const, problem: "network" })));
     } else {
       const runner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
@@ -654,6 +757,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
           tools: advertised,
           coreToolsCount,
           effort: input.effort ?? (quick ? "low" : "medium"),
+          stepBudget,
           timeoutMs: remainingMs,
           signal: controller.signal,
           ...(turnImages === undefined ? {} : { images: turnImages }),
@@ -750,6 +854,13 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       continue;
     }
 
+    const assistantEntry = (calls: typeof answer.calls): LeadHistoryMessage => ({
+      role: "assistant",
+      text: answer.text,
+      calls,
+      ...(answer.thinking === undefined ? {} : { thinking: answer.thinking }),
+      ...(answer.assistantBlocks === undefined ? {} : { blocks: answer.assistantBlocks }),
+    });
     if (answer.calls.length === 0) {
       if (answer.text.trim() === "") return fail("malformed-reply", LEAD_FAILURE_COPY.empty, false);
       // "Here's the screenshot" with nothing attached or linked: one repair step to attach it or drop the claim; never the claim alone.
@@ -757,7 +868,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       if (claim !== null && !repaired && steps < maxSteps) {
         repaired = true;
         nextReason = "repair";
-        history.push({ role: "assistant", text: answer.text, calls: [] });
+        history.push(assistantEntry([]));
         history.push({ role: "operator", text: deliverableRepair(claim) });
         continue;
       }
@@ -765,7 +876,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       if (replyLimit !== null && candidate.length > replyLimit && !shortened && steps < maxSteps) {
         shortened = true;
         nextReason = "shorten";
-        history.push({ role: "assistant", text: answer.text, calls: [] });
+        history.push(assistantEntry([]));
         history.push({ role: "operator", text: shortenAsk([{ field: "Your reply", limit: replyLimit, length: candidate.length }]) });
         continue;
       }
@@ -776,7 +887,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     for (const call of answer.calls) {
       if (!isLeadTool(call.name)) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
     }
-    history.push({ role: "assistant", text: answer.text, calls: answer.calls });
+    history.push(assistantEntry(answer.calls));
     for (const [index, call] of answer.calls.entries()) {
       if (index > 0) {
         const changed = guard(await revalidated());
@@ -787,7 +898,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       progress({ kind: "tool", turn: turnId, step: steps, id: progressId, label: leadToolLabel(call.name) });
       // A registered tool this request did not advertise is refused before it is read or run (the only production
       // caller of executeLeadTool): the model learns the road (find_tools, then the next step) and the reply goes on.
-      const toolContext = (): LeadToolContext => ({ store, who, now: clock(), draft, selectEvidence, ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }), step: steps, readDecisions, readResults, searchedMemory, checkedCapabilities, ask, findTools, ...(input.integrations === undefined ? {} : { integrations: input.integrations }), thread: thread.id, turn: turnId, ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.attachments === undefined ? {} : { attachments: input.attachments }), ...(input.mediaDelivery === undefined ? {} : { mediaDelivery: input.mediaDelivery }), ...(input.view === undefined ? {} : { view: input.view }), ...(input.directChatStop === undefined ? {} : { directChatStop: input.directChatStop }), ...(input.directChatDiff === undefined ? {} : { directChatDiff: input.directChatDiff }), ...(input.publishDirectChat === undefined ? {} : { publishDirectChat: input.publishDirectChat }), ...(input.sharedBrowser === undefined ? {} : { sharedBrowser: input.sharedBrowser }) });
+      const toolContext = (): LeadToolContext => ({ store, who, now: clock(), draft, selectEvidence, ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }), step: steps, readDecisions, readResults, ask, findTools, ...(input.integrations === undefined ? {} : { integrations: input.integrations }), thread: thread.id, turn: turnId, ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.attachments === undefined ? {} : { attachments: input.attachments }), ...(input.mediaDelivery === undefined ? {} : { mediaDelivery: input.mediaDelivery }), ...(input.view === undefined ? {} : { view: input.view }), ...(input.directChatStop === undefined ? {} : { directChatStop: input.directChatStop }), ...(input.directChatDiff === undefined ? {} : { directChatDiff: input.directChatDiff }), ...(input.publishDirectChat === undefined ? {} : { publishDirectChat: input.publishDirectChat }), ...(input.sharedBrowser === undefined ? {} : { sharedBrowser: input.sharedBrowser }) });
       // propose_start (docs/plans/one-step-chat.md C3), after the advertisement gate: its input is validated first (so
       // invalid input never reaches the classifier), then Toolroll prepares this call's own preview in this turn (up to
       // the classifier's budget), then the person's standing and the thread are re-proved after that wait, and only then

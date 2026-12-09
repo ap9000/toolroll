@@ -11,7 +11,8 @@ import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from "./lead.js
 import { PersonalQueue, type LeadQueueClaim, type LeadQueueContext, type LeadQueueRow } from "./lead-queue.js";
 import type { LeadProgress } from "./lead-progress.js";
 import { verifyApproverStanding } from "./principal.js";
-import { briefly, type ChatConfig, type Store } from "./store.js";
+import { briefly, isDatabaseBusy, type ChatConfig, type Store } from "./store.js";
+import { markWriterBusy, writerRecentlyBusy } from "./loop-yield.js";
 import { updateAdmissionPaused } from "./update-gate.js";
 import { TURN_WALL_CLOCK_MS } from "./converse.js";
 import { withActor } from "./actor.js";
@@ -172,7 +173,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
   }
 
   async function pass(): Promise<void> {
-    if (closed || passing || store.isDemo()) return;
+    if (closed || passing || store.isDemo() || writerRecentlyBusy(store)) return;
     passing = true;
     try {
       // Timer-driven: a short wait at the lock (Store.briefly), so a busy database costs this pass, not fifteen seconds
@@ -181,15 +182,19 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         queue.reconcile(clock(), TURN_WALL_CLOCK_MS + 60_000);
         // Phone messages whose iPhone no longer stands end now, waiting or running (every road it lost standing by).
         cancelFallenPhoneWork(store, clock());
-      });
+      }, 25);
       for (;;) {
-        const claim = briefly(store, () => queue.claimNext(runner, clock(), row => waiting.get(row.message) !== stamp(row)));
+        if (writerRecentlyBusy(store)) break;
+        const claim = briefly(store, () => queue.claimNext(runner, clock(), row => waiting.get(row.message) !== stamp(row)), 25);
         if (claim === null) break;
         waiting.delete(claim.message);
         const work = run(claim);
         active.add(work);
         void work.finally(() => active.delete(work)).catch(() => undefined);
       }
+    } catch (error) {
+      if (isDatabaseBusy(error)) { markWriterBusy(store); return; }
+      throw error;
     } finally { passing = false; }
   }
 

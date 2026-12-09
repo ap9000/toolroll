@@ -1517,7 +1517,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
           case "select-agent": return { prefix: " ", label: "Choose an available provider and model", href: "#scope", suffix: "." };
           case "approve-scope": return { prefix: " ", label: "Review the plan and approve it", href: "#approve", suffix: "." };
           case "answer-decision": return { prefix: " ", label: "Answer the waiting question", href: "#decisions", suffix: "." };
-          case "unhold": return { prefix: " ", label: diagnosis.code === "storage-blocked" ? "Try again" : "Remove hold", href: "#holds", suffix: diagnosis.code === "storage-blocked" ? " once it's allowed." : " when it can continue." };
+          case "unhold": return { prefix: " ", label: diagnosis.code === "storage-blocked" || diagnosis.code === "launch-blocked" ? "Try again" : "Remove hold", href: "#holds", suffix: diagnosis.code === "storage-blocked" ? " once it's allowed." : diagnosis.code === "launch-blocked" ? "." : " when it can continue." };
           case "repair-capability": return { prefix: " ", label: "Repair the requirement", href: "/caps", suffix: "." };
           case "repair-dependency": return blocker?.admitted === true ? { prefix: " ", label: "Review that task", href: taskHref(blocker.id), suffix: "." } : null;
           default: return null;
@@ -1654,7 +1654,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
         showHold: !stopControlsActive && !canPlan && canHold && data.csrf !== "",
         unholdLabel: data.csrf === "" ? null
           : data.holds.some(h => h.ownerKind === "operator") ? "Remove hold"
-          : data.holds.some(h => h.ownerKind === "backoff" && h.ownerId === `storage:${h.taskRef}`) ? "Try again" : null,
+          : data.holds.some(h => h.ownerKind === "backoff" && (h.ownerId === `storage:${h.taskRef}` || (h.ownerId === `launch:${h.taskRef}` && h.until === null))) ? "Try again" : null,
         claimedNote: data.claimed && !stopControlsActive ? { stalled } : null,
       },
     },

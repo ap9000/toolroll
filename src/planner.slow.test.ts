@@ -297,7 +297,7 @@ describe("planning mode, against real git", () => {
     const planned = await tick(runnerToken, planningAgent, new Date(T0.getTime() + 2 * 60_000));
     expect(planned).toBe(EXIT.ok);
     expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "limiter", outcome: "planned" }));
-    expect(prompts.some(one => one.includes("Per-user or per-tenant?") && one.includes("user"))).toBe(true);
+    expect(prompts.some(one => one.includes("Per-user or per-tenant?") && one.includes("user") && one.includes("Run limits:"))).toBe(true);
     expect(plannerArgv.some(args => args[args.indexOf("--permission-mode") + 1] === "acceptEdits")).toBe(true);
 
     const after = openStore(db);
@@ -330,7 +330,7 @@ describe("planning mode, against real git", () => {
     const built = await tick(runnerToken, buildingAgent, new Date(T0.getTime() + 5 * 60_000));
     expect(built).toBe(EXIT.ok);
     expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "limiter", outcome: "built" }));
-    expect(prompts.some(one => one.includes("BEGIN APPROVED PLAN") && one.includes("sliding-window limiter"))).toBe(true);
+    expect(prompts.some(one => one.includes("BEGIN APPROVED PLAN") && one.includes("sliding-window limiter") && one.includes("Run limits:"))).toBe(true);
 
     // The builder's branch is its own — the planner's disposable branch is
     // not an ancestor and the smoke-test file never existed there.

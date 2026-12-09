@@ -344,7 +344,7 @@ describe("the scripted provider", () => {
     const [answer] = lines(subagent.stdout);
     expect(answer).toMatchObject({ type: "result", subtype: "success", is_error: false });
     expect(answer!["structured_output"]).toEqual({ action: "route", answer: "Just a question", text: "It ships today.", note: "", question: "", options: [], reason: "Scripted for this journey.", tool: "", input: '{"order":"1201"}', remember: "" });
-    const first = lines(call(provider.shims.claude!, ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--json-schema", LEAD_SCHEMA], { input: conversation({ role: "operator", text: "File a task for this" }) }).stdout);
+    const first = lines(call(provider.shims.claude!, ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--json-schema", LEAD_SCHEMA], { input: `${conversation({ role: "operator", text: "File a task for this" })}\n\n[Step 1/8 · 240s left]` }).stdout);
     // With --include-partial-messages the answer streams first, as Claude Code's StructuredOutput input_json_delta frames,
     // and the live reader (lead-progress.ts) rebuilds its words from them; then the whole message and the result.
     const kinds = first.map(one => one["type"]);

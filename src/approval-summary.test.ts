@@ -224,6 +224,7 @@ describe("the summary, short and plain", () => {
                      Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
+                     Effort: medium · fixes: low
                      Project checks: sandboxed"
     `);
     expect(shown["first task"]).toMatchInlineSnapshot(`
@@ -239,6 +240,7 @@ describe("the summary, short and plain", () => {
                      Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
+                     Effort: medium · fixes: low
                      Project checks: sandboxed"
     `);
     expect(shown["revision"]).toMatchInlineSnapshot(`
@@ -256,6 +258,7 @@ describe("the summary, short and plain", () => {
                      Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
+                     Effort: medium · fixes: low
                      Project checks: sandboxed"
     `);
     expect(shown["custom model"]).toMatchInlineSnapshot(`
@@ -273,6 +276,7 @@ describe("the summary, short and plain", () => {
                      Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
                      Time limit: stops after 20 min without progress
                      Fixes: on the same model, up to 5 min
+                     Effort: medium · fixes: low
                      Project checks: sandboxed"
     `);
     expect(shown["path limits"]).toMatchInlineSnapshot(`
@@ -290,6 +294,7 @@ describe("the summary, short and plain", () => {
                      Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
+                     Effort: medium · fixes: low
                      Project checks: sandboxed"
     `);
     expect(shown["budget"]).toMatchInlineSnapshot(`
@@ -306,6 +311,7 @@ describe("the summary, short and plain", () => {
                      Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
+                     Effort: medium · fixes: low
                      Project checks: sandboxed"
     `);
     expect(shown["network"]).toMatchInlineSnapshot(`
@@ -322,6 +328,7 @@ describe("the summary, short and plain", () => {
                      Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
+                     Effort: medium · fixes: low
                      Project checks: sandboxed"
     `);
     expect(shown["team rule"]).toMatchInlineSnapshot(`
@@ -339,6 +346,7 @@ describe("the summary, short and plain", () => {
                      Reads: your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written
                      Time limit: stops after 1000 turns or 20 min without progress
                      Fixes: on the same model, up to 4 turns and 5 min
+                     Effort: medium · fixes: low
                      Project checks: sandboxed"
     `);
   });

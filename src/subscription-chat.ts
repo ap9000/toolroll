@@ -69,6 +69,8 @@ export type SubscriptionLeadRequest = {
   onText?: (text: string) => void;
   /** Validated user-attached images for the current turn (passed via native multimodal input). */
   images?: readonly LeadImageAttachment[];
+  /** Per-step budget & time remaining stamp (appended to userMessage, never mutating the static cached system prompt). */
+  stepBudget?: string;
 };
 
 export type SubscriptionLeadRunner = (
@@ -147,6 +149,7 @@ export function composeSubscriptionLeadParts(
     `DATA:\n${request.dataDocument}`,
     `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`,
     ...(foundTools.length === 0 ? [] : [`ADDITIONAL HOST TOOLS:\n${JSON.stringify(foundTools)}`]),
+    ...(request.stepBudget === undefined || request.stepBudget === "" ? [] : [request.stepBudget]),
   ].join("\n\n");
   return { systemPrompt, userMessage };
 }

@@ -201,16 +201,54 @@ export function capabilitiesOf(store: Store, input: { repos: readonly string[]; 
   };
 }
 
-/** Whether a call depends on an agent, a worker or an integration, and so needs get_capabilities read first this turn:
- * a task always does (a worker runs it with an agent); a flow change that sets up or starts work does; a promise to
- * report on a task, attempt or check does (crew work must run), and a timed one does when it is reported on a chat app. */
-const FLOW_WORK = new Set(["create", "edit", "kit", "starter", "add_trigger", "resume_trigger", "add_card"]);
-export function needsCapabilities(name: string, args: Record<string, unknown>, channel: string | undefined): boolean {
-  if (name === "propose_task" || name === "propose_start" || name === "propose_sweep") return true;
-  if (name === "propose_flow") return FLOW_WORK.has(String(args["operation"]));
-  if (name === "commit_to") return args["when"] === "time" ? channel !== undefined && channel !== "chat" : true;
-  return false;
-}
+export type CompactCapabilities = {
+  workers: string[];
+  projects: {
+    repo: string;
+    agents: string[];
+    checks: string;
+    tools?: string[];
+    skills?: string[];
+  }[];
+  integrations: {
+    connected: string[];
+    broken: string[];
+  };
+};
 
-export const CAPABILITIES_UNREAD = "This depends on an agent, a worker or an integration. Read get_capabilities first, then propose or promise in a later step; if something it needs can't work, say so plainly with its next step and show_control link instead.";
+/** Compact capabilities summary embedded directly in Lead DATA so routine proposals need no pre-call round-trip. */
+export function compactCapabilitiesOf(store: Store, input: { repos: readonly string[]; admitted: readonly string[]; actor: string; integrations: readonly Integration[]; authMode?: (provider: ProviderId) => AuthMode; now: Date }): CompactCapabilities {
+  const full = capabilitiesOf(store, input);
+  const clip = (text: string, max: number) => text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+  const workers = full.workers.slice(0, 4).map(one =>
+    one.name === "No worker" ? one.state : clip(`${one.name}: ${one.state}`, 80),
+  );
+  if (full.workers.length > 4) workers.push(`+${full.workers.length - 4} more`);
+  const projects = full.projects.map(project => {
+    const repo = `r${input.admitted.indexOf(project.repo) + 1}`;
+    const agents = project.agentsProblem !== null
+      ? [clip(project.agentsProblem.state, 80)]
+      : project.agents.slice(0, 4).map(one => clip(`${one.provider}/${one.model} (${one.roles.join(",")}): ${one.state}`, 100));
+    const tools = project.tools.slice(0, 6).map(one => clip(`${one.name}: ${one.state}`, 80));
+    const skills = project.skills.slice(0, 6).map(one => clip(`${one.name}: ${one.state}`, 80));
+    return {
+      repo,
+      agents,
+      checks: clip(project.checks.state, 80),
+      ...(tools.length === 0 ? {} : { tools }),
+      ...(skills.length === 0 ? {} : { skills }),
+    };
+  });
+  // Exclude agents and tools (already summarized per project); keep connected (actually verified/checked) and broken.
+  const otherIntegrations = input.integrations.filter(one => one.group !== "agents" && one.group !== "tools");
+  const connected = otherIntegrations
+    .filter(one => one.state === "connected" && one.checked)
+    .slice(0, 8)
+    .map(one => clip(one.name, 40));
+  const broken = otherIntegrations
+    .filter(one => one.state === "broken")
+    .slice(0, 6)
+    .map(one => clip(one.lastError ? `${one.name}: ${one.lastError}` : `${one.name}: Broken`, 100));
+  return { workers, projects, integrations: { connected, broken } };
+}
 

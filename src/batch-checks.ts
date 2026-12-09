@@ -19,7 +19,7 @@
  * claim, receipts, abandoned-check reading, status projection and Merge gate. The policy is an
  * append-only ledger entry, like the check level. */
 import { keepCheckScreenshots } from "./check-screenshots.js";
-import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForRun, type ReadCheckRecoveryHolds } from "./check-recovery-hold.js";
+import { readCheckRecoveryHoldsForRun, type ReadCheckRecoveryHolds } from "./check-recovery-hold.js";
 import type { Runner } from "./backend.js";
 import type { CheckAccess } from "./check-access.js";
 import { checkoutRunner, ranAtLine, widestRan } from "./invoke.js";
@@ -36,7 +36,7 @@ import { boundStreamHeadTail, redactSecretLines, scanForSecrets, storeEvidence }
 import { repoClause } from "./check-levels.js";
 import { projectBatchChecks } from "./batch-policy.js";
 import {
-  CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, waitingRequestsOfAnyKind,
+  CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, hasCheckRecoveryHeld, waitingRequestsOfAnyKind,
   type BatchFacts, type CheckRunDeps, type FollowUpCheck,
 } from "./result-follow-ups.js";
 
@@ -58,7 +58,7 @@ export function queueBatchCheck(store: Store, input: { runId: number; taskId: st
 
 export type BatchCheckRecoveryHeld = { state: "recovery-held"; recovery: ReadCheckRecoveryHolds; priorExecution: "unverified" };
 function recoveryBlock(store: Store, runId: number): ReadCheckRecoveryHolds | null {
-  if (store.handle.prepare("SELECT 1 FROM action_ledger WHERE action = ? LIMIT 1").get(CHECK_RECOVERY_HELD) === undefined) return null;
+  if (!hasCheckRecoveryHeld(store)) return null;
   const evidence = readCheckRecoveryHoldsForRun(store, runId);
   return evidence.kind === "no-evidence" ? null : evidence;
 }

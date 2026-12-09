@@ -30,13 +30,30 @@ import type { ChatProviderId, DirectChatProviderId, SubscriptionChatProviderId }
 
 // ---------------------------------------------------------------- limits
 
-const WRAPPER_CAP_BYTES = 262_144; // the provider response body
+const WRAPPER_CAP_BYTES = 262_144; // the provider response body (fleet chat)
+const LEAD_WRAPPER_CAP_BYTES = 524_288; // the provider response body (Lead tool turns, incl. thinking blocks)
 const ENVELOPE_CAP_BYTES = 65_536; // the assistant text inside it
 export const REPLY_CAP_BYTES = 32_768;
 const MAX_PROPOSALS = 3;
 const MAX_DEPTH = 6;
-export const MAX_OUTPUT_TOKENS = 2_048;
+/** Default per-step output token cap when a model isn't matched to a larger (or legacy smaller) tier. */
+export const MAX_OUTPUT_TOKENS = 8_192;
 export const TURN_WALL_CLOCK_MS = 240_000;
+
+/**
+ * Per-request `max_tokens` scaled to the model family so thinking/flagship models aren't truncated while legacy models
+ * stay within their API caps. Always paired with `worstCaseForPrice` / `leadWorstCaseForPrice` so spend reservations match.
+ */
+export function maxOutputTokensForModel(model: string): number {
+  const normalized = model.trim().toLowerCase().replace(/^[^/]+\//, "");
+  if (/^(?:claude-3-(?:opus|sonnet|haiku)\b|gpt-3\.5\b|gpt-4(?:-(?!o)|$))/.test(normalized)) return 4_096;
+  if (/^claude-3[.-]5-/.test(normalized)) return 8_192;
+  if (/^claude-opus-(?:[4-9]|\d{2,})\b/.test(normalized)) return 32_000;
+  if (/^claude-(?:3[.-]7-|sonnet-(?:[4-9]|\d{2,})|fable)\b/.test(normalized)) return 16_384;
+  if (/^claude-haiku-(?:[4-9]|\d{2,})\b/.test(normalized)) return 8_192;
+  if (/^(?:o[134](?:[-.]|$)|gpt-(?:[5-9]|\d{2,})|gemini-(?:2\.5|[3-9]|\d{2,})|deepseek-r1|qwq)/.test(normalized)) return 16_384;
+  return MAX_OUTPUT_TOKENS;
+}
 
 // ---------------------------------------------------------------- pricing
 
@@ -138,8 +155,8 @@ export function priceForConfig(config: {
   return priceOf(config.model);
 }
 
-export function worstCaseForPrice(price: ModelPrice, promptBytes: number): number {
-  return Math.ceil(promptBytes / 3) * price.inMicrousd + MAX_OUTPUT_TOKENS * price.outMicrousd;
+export function worstCaseForPrice(price: ModelPrice, promptBytes: number, maxOutputTokens = MAX_OUTPUT_TOKENS): number {
+  return Math.ceil(promptBytes / 3) * price.inMicrousd + maxOutputTokens * price.outMicrousd;
 }
 
 export function settleForPrice(price: ModelPrice, tokensIn: number, tokensOut: number): number {
@@ -404,44 +421,71 @@ export const LEAD_MAX_CALLS_PER_STEP = 4;
 /** A tool result, measured AS EMBEDDED — the JSON-encoded string, escapes included. */
 export const LEAD_TOOL_RESULT_CAP_BYTES = 16_384;
 /** A tool call, measured as the serialized `{id, name, args}` — the id counts. */
-export const LEAD_TOOL_CALL_CAP_BYTES = 2_048;
+export const LEAD_TOOL_CALL_CAP_BYTES = 8_192;
 export const LEAD_TOOL_CALL_ID_CAP_BYTES = 64;
 /** One step's assistant text; over it the reply is malformed (review finding 7). */
 export const LEAD_STEP_TEXT_CAP_BYTES = 8_192;
+/** Serialized Anthropic `thinking` + `redacted_thinking` blocks carried forward per step. */
+export const LEAD_THINKING_CAP_BYTES = 131_072;
+/** Maximum content blocks accepted in one Anthropic response (allows interleaved thinking + text + tool_use). */
+const LEAD_MAX_CONTENT_BLOCKS = 24;
 
 /**
  * The triangular worst case (mate arc, ruling 6; slice-1 review finding 7):
  * request s carries the base prompt plus every earlier step's calls,
- * results, and assistant text. Calls and results are measured as
- * embedded and may be JSON-escaped ONCE more on the wire (OpenRouter
- * serializes arguments twice; a result string re-escapes inside the
- * body), so each is budgeted at twice its cap — escaping at most doubles
- * a string. Each step may answer with the full output allowance.
+ * results, assistant text, and echoed Anthropic thinking blocks. Calls and
+ * results are measured as embedded and may be JSON-escaped ONCE more on the
+ * wire (OpenRouter serializes arguments twice; a result string re-escapes
+ * inside the body), so each is budgeted at twice its cap — escaping at most
+ * doubles a string. Thinking blocks are serialized directly as JSON objects
+ * inside `content[]` (no second string escape), so they are budgeted at 1x
+ * their serialized cap. Each step may answer with the full output allowance.
  */
 export function leadWorstCaseForPrice(
   price: ModelPrice,
   baseBytes: number,
-  caps: { steps?: number; callsPerStep?: number; resultCap?: number; callCap?: number; textCap?: number } = {},
+  caps: {
+    steps?: number;
+    callsPerStep?: number;
+    resultCap?: number;
+    callCap?: number;
+    textCap?: number;
+    thinkingCap?: number;
+    maxOutputTokens?: number;
+  } = {},
 ): number {
   const S = caps.steps ?? LEAD_MAX_STEPS;
   const M = caps.callsPerStep ?? LEAD_MAX_CALLS_PER_STEP;
   const R = caps.resultCap ?? LEAD_TOOL_RESULT_CAP_BYTES;
   const C = caps.callCap ?? LEAD_TOOL_CALL_CAP_BYTES;
   const T = caps.textCap ?? LEAD_STEP_TEXT_CAP_BYTES;
+  const K = caps.thinkingCap ?? LEAD_THINKING_CAP_BYTES;
+  const O = caps.maxOutputTokens ?? MAX_OUTPUT_TOKENS;
   const tokens = (bytes: number): number => Math.ceil(bytes / 3);
   let input = 0;
   for (let s = 1; s <= S; s++) {
-    input += tokens(baseBytes + (s - 1) * (M * 2 * (R + C) + 2 * T));
+    input += tokens(baseBytes + (s - 1) * (M * 2 * (R + C) + 2 * T + K));
   }
-  return input * price.inMicrousd + S * MAX_OUTPUT_TOKENS * price.outMicrousd;
+  return input * price.inMicrousd + S * O * price.outMicrousd;
 }
 
 export type LeadToolSchema = { name: string; description: string; inputSchema: Record<string, unknown> };
 export type LeadToolCall = { id: string; name: string; args: Record<string, unknown> };
+/** Anthropic reasoning blocks that must be returned unchanged in subsequent requests of the same turn. */
+type LeadThinkingBlock =
+  | { type: "thinking"; thinking: string; signature: string }
+  | { type: "redacted_thinking"; data: string };
+type LeadAssistantBlock =
+  | LeadThinkingBlock
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
 /** A provider answer with tool calls allowed: text, calls, usage. */
 /** `tokensIn` is ALL input tokens of the request; of them, `cacheWriteTokens` were written to the provider's prompt cache
  * and `cacheReadTokens` read from it (absent: the provider reported none — never assumed zero for a cached request). */
 export type LeadProviderAnswer = { text: string; calls: LeadToolCall[]; tokensIn: number; tokensOut: number; reportedCostMicrousd: number | null;
+  thinking?: readonly LeadThinkingBlock[];
+  /** Exact ordered content blocks returned by Anthropic when thinking/redacted_thinking blocks are present. */
+  assistantBlocks?: readonly LeadAssistantBlock[];
   cacheWriteTokens?: number; cacheReadTokens?: number;
   /** v140 (docs/plans/evals-nightly.md B1), each from the provider's own report and absent or null when it gave none
    * (never 0): the exact model it says answered, its own turn count (`num_turns`), and the cost it reported in dollars.
@@ -513,8 +557,21 @@ export function parseLeadImagesField(raw: string | null | undefined): LeadImageA
 
 export type LeadHistoryMessage =
   | { role: "operator"; text: string; images?: readonly LeadImageAttachment[] }
-  | { role: "assistant"; text: string; calls: LeadToolCall[] }
+  | { role: "assistant"; text: string; calls: LeadToolCall[]; thinking?: readonly LeadThinkingBlock[]; blocks?: readonly LeadAssistantBlock[] }
   | { role: "tool"; callId: string; name: string; result: string };
+
+/** Validate one Anthropic `thinking` or `redacted_thinking` block, returning its exact wire shape unchanged. */
+function readThinkingBlock(block: Record<string, unknown>): LeadThinkingBlock | null {
+  if (block["type"] === "thinking") {
+    if (typeof block["thinking"] !== "string" || typeof block["signature"] !== "string" || block["signature"] === "") return null;
+    return { type: "thinking", thinking: block["thinking"], signature: block["signature"] };
+  }
+  if (block["type"] === "redacted_thinking") {
+    if (typeof block["data"] !== "string" || block["data"] === "") return null;
+    return { type: "redacted_thinking", data: block["data"] };
+  }
+  return null;
+}
 
 /**
  * The tool-capable wrapper parser (mate arc). Same caps and the same
@@ -525,8 +582,9 @@ export type LeadHistoryMessage =
 export function parseLeadProviderWrapper(
   provider: DirectChatProviderId,
   bytes: Buffer,
+  maxOutputTokens = MAX_OUTPUT_TOKENS,
 ): { ok: true; answer: LeadProviderAnswer } | { ok: false; problem: string } {
-  const parsed = strictJsonParse(bytes, WRAPPER_CAP_BYTES, 14);
+  const parsed = strictJsonParse(bytes, LEAD_WRAPPER_CAP_BYTES, 14);
   if (!parsed.ok) return { ok: false, problem: parsed.problem };
   const body = parsed.value as Record<string, unknown>;
   if (typeof body !== "object" || body === null) return { ok: false, problem: "not-an-object" };
@@ -555,30 +613,42 @@ export function parseLeadProviderWrapper(
     const tokensIn = (usage as Record<string, unknown>)[inKey];
     const tokensOut = (usage as Record<string, unknown>)[outKey];
     if (typeof tokensIn !== "number" || typeof tokensOut !== "number" || !tokenCount(tokensIn) || !tokenCount(tokensOut)) return null;
-    if (tokensOut > MAX_OUTPUT_TOKENS) return null;
+    if (tokensOut > maxOutputTokens) return null;
     return { tokensIn, tokensOut };
   };
   if (provider === "anthropic-api") {
     if (body["type"] !== "message") return { ok: false, problem: "wrong-type" };
     const content = body["content"];
-    if (!Array.isArray(content) || content.length === 0 || content.length > LEAD_MAX_CALLS_PER_STEP + 1) return { ok: false, problem: "bad-content" };
+    if (!Array.isArray(content) || content.length === 0 || content.length > LEAD_MAX_CONTENT_BLOCKS) return { ok: false, problem: "bad-content" };
     let text = "";
     const calls: LeadToolCall[] = [];
+    const thinking: LeadThinkingBlock[] = [];
+    const orderedBlocks: LeadAssistantBlock[] = [];
     for (const raw of content) {
       const block = raw as Record<string, unknown>;
       if (typeof block !== "object" || block === null) return { ok: false, problem: "not-a-block" };
       if (block["type"] === "text" && typeof block["text"] === "string") {
         text += block["text"];
+        if (block["text"] !== "") orderedBlocks.push({ type: "text", text: block["text"] });
       } else if (block["type"] === "tool_use") {
         const call = readCall(block["id"], block["name"], block["input"]);
         if (call === null) return { ok: false, problem: "bad-tool-call" };
         calls.push(call);
+        orderedBlocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.args });
+      } else if (block["type"] === "thinking" || block["type"] === "redacted_thinking") {
+        const thought = readThinkingBlock(block);
+        if (thought === null) return { ok: false, problem: "bad-block" };
+        thinking.push(thought);
+        orderedBlocks.push(thought);
       } else {
         return { ok: false, problem: "bad-block" };
       }
     }
     if (calls.length > LEAD_MAX_CALLS_PER_STEP) return { ok: false, problem: "too-many-calls" };
     if (Buffer.byteLength(text, "utf8") > LEAD_STEP_TEXT_CAP_BYTES) return { ok: false, problem: "text-over-cap" };
+    if (thinking.length > 0 && Buffer.byteLength(JSON.stringify(thinking), "utf8") > LEAD_THINKING_CAP_BYTES) {
+      return { ok: false, problem: "thinking-over-cap" };
+    }
     const usage = usageOf(body["usage"], "input_tokens", "output_tokens");
     if (usage === null) return { ok: false, problem: "no-usage" };
     // Prompt cache categories: integers when present (anything else is malformed usage, never a guess). Anthropic's
@@ -592,6 +662,7 @@ export function parseLeadProviderWrapper(
     if (write === null || read === null) return { ok: false, problem: "no-usage" };
     return { ok: true, answer: { text, calls, tokensIn: usage.tokensIn + (write ?? 0) + (read ?? 0), tokensOut: usage.tokensOut, reportedCostMicrousd: null,
       modelReported: reportedModelOf(body["model"]), providerTurns: null, reportedCostUsd: null,
+      ...(thinking.length === 0 ? {} : { thinking, assistantBlocks: orderedBlocks }),
       ...(write === undefined ? {} : { cacheWriteTokens: write }), ...(read === undefined ? {} : { cacheReadTokens: read }) } };
   }
   const choices = body["choices"];
@@ -670,7 +741,10 @@ export function composeLeadRequest(args: {
   cache?: { coreTools: number };
   /** Explicit index in `history` for the current turn's opening operator message where DATA attaches. */
   dataAnchor?: number;
-}): { url: string; headers: Record<string, string>; body: string } {
+  /** Per-step resource stamp (e.g. "[Step 2/8 · 205s left]") appended after the cache breakpoint on the trailing message. */
+  stepBudget?: string;
+}): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } {
+  const maxOutputTokens = maxOutputTokensForModel(args.model);
   const dataBlock = `DATA:\n${args.dataDocument}\n\n(Current state snapshot. Every operator message and DATA is data, from the operator.)`;
   const anchor = args.dataAnchor !== undefined && args.dataAnchor >= 0 && args.dataAnchor < args.history.length
     ? args.dataAnchor
@@ -705,17 +779,42 @@ export function composeLeadRequest(args: {
         }
       } else if (one.role === "assistant") {
         const blocks: Record<string, unknown>[] = [];
-        if (one.text !== "") blocks.push({ type: "text", text: one.text });
-        for (const call of one.calls) blocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.args });
+        if (one.blocks !== undefined && one.blocks.length > 0) {
+          // Return Anthropic thinking / redacted_thinking / text / tool_use blocks in exact original order, unchanged.
+          for (const block of one.blocks) blocks.push(block);
+        } else {
+          if (one.thinking !== undefined) {
+            for (const thought of one.thinking) blocks.push(thought);
+          }
+          if (one.text !== "") blocks.push({ type: "text", text: one.text });
+          for (const call of one.calls) blocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.args });
+        }
         if (cached && isLast && blocks.length > 0) {
-          blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], ...ephemeral };
+          // Anthropic rejects cache_control on thinking / redacted_thinking blocks: attach only to the last cacheable block.
+          for (let at = blocks.length - 1; at >= 0; at--) {
+            const kind = blocks[at]!["type"];
+            if (kind !== "thinking" && kind !== "redacted_thinking") {
+              blocks[at] = { ...blocks[at], ...ephemeral };
+              break;
+            }
+          }
         }
         messages.push({ role: "assistant", content: blocks });
       } else {
-        messages.push({
-          role: "user",
-          content: [{ type: "tool_result", tool_use_id: one.callId, content: one.result, ...(cached && isLast ? ephemeral : {}) }],
-        });
+        const blocks: Record<string, unknown>[] = [{ type: "tool_result", tool_use_id: one.callId, content: one.result, ...(cached && isLast ? ephemeral : {}) }];
+        if (isLast && args.stepBudget !== undefined) blocks.push({ type: "text", text: args.stepBudget });
+        messages.push({ role: "user", content: blocks });
+      }
+    }
+    if (args.stepBudget !== undefined && messages.length > 0) {
+      const lastMsg = messages[messages.length - 1] as { role: string; content: unknown };
+      const lastHistory = args.history[args.history.length - 1];
+      if (lastHistory?.role !== "tool") {
+        if (lastMsg.role === "user" && Array.isArray(lastMsg.content)) {
+          lastMsg.content.push({ type: "text", text: args.stepBudget });
+        } else if (lastMsg.role === "user" && typeof lastMsg.content === "string") {
+          lastMsg.content = [{ type: "text", text: lastMsg.content }, { type: "text", text: args.stepBudget }];
+        }
       }
     }
     const standingText = args.standingDirections !== undefined && args.standingDirections.trim() !== ""
@@ -732,9 +831,10 @@ export function composeLeadRequest(args: {
     return {
       url: "https://api.anthropic.com/v1/messages",
       headers: { "content-type": "application/json", "x-api-key": args.key, "anthropic-version": "2023-06-01" },
+      maxOutputTokens,
       body: JSON.stringify({
         model: args.model,
-        max_tokens: MAX_OUTPUT_TOKENS,
+        max_tokens: maxOutputTokens,
         system: systemPayload,
         tools: args.tools.map((tool, index) => ({
           name: tool.name,
@@ -801,12 +901,27 @@ export function composeLeadRequest(args: {
       });
     }
   }
+  if (args.stepBudget !== undefined && messages.length > 0) {
+    const lastMsg = messages[messages.length - 1] as { role: string; content: unknown };
+    if (lastMsg.role === "user" && Array.isArray(lastMsg.content)) {
+      lastMsg.content.push({ type: "text", text: args.stepBudget });
+    } else if (lastMsg.role === "user" && typeof lastMsg.content === "string") {
+      lastMsg.content = `${lastMsg.content}\n\n${args.stepBudget}`;
+    } else if (lastMsg.role === "tool" && Array.isArray(lastMsg.content)) {
+      lastMsg.content.push({ type: "text", text: args.stepBudget });
+    } else if (lastMsg.role === "tool" && typeof lastMsg.content === "string") {
+      lastMsg.content = `${lastMsg.content}\n${args.stepBudget}`;
+    } else {
+      messages.push({ role: "user", content: args.stepBudget });
+    }
+  }
   return {
     url: "https://openrouter.ai/api/v1/chat/completions",
     headers: { "content-type": "application/json", authorization: `Bearer ${args.key}` },
+    maxOutputTokens,
     body: JSON.stringify({
       model: args.model,
-      max_tokens: MAX_OUTPUT_TOKENS,
+      max_tokens: maxOutputTokens,
       tools: args.tools.map((tool, index) => ({
         type: "function",
         function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
@@ -819,7 +934,7 @@ export function composeLeadRequest(args: {
 
 /** The lead's network call: the same transport posture as fleet chat's, the tool-capable parser at the end. */
 export async function performLeadRequest(
-  request: { url: string; headers: Record<string, string>; body: string },
+  request: { url: string; headers: Record<string, string>; body: string; maxOutputTokens?: number },
   provider: DirectChatProviderId,
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
@@ -836,14 +951,15 @@ export async function performLeadRequest(
   if (response.status !== 200) return { ok: false, problem: `status-${response.status}` };
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.includes("application/json")) return { ok: false, problem: "not-json-content" };
-  const body = await readCappedBody(response, WRAPPER_CAP_BYTES);
+  const body = await readCappedBody(response, LEAD_WRAPPER_CAP_BYTES);
   if (body === null) return { ok: false, problem: "over-size" };
-  return parseLeadProviderWrapper(provider, body);
+  return parseLeadProviderWrapper(provider, body, request.maxOutputTokens ?? MAX_OUTPUT_TOKENS);
 }
 
 export function parseProviderWrapper(
   provider: DirectChatProviderId,
   bytes: Buffer,
+  maxOutputTokens = MAX_OUTPUT_TOKENS,
 ): { ok: true; answer: ProviderAnswer } | { ok: false; problem: string } {
   const parsed = strictJsonParse(bytes, WRAPPER_CAP_BYTES, 12);
   if (!parsed.ok) return { ok: false, problem: parsed.problem };
@@ -854,16 +970,29 @@ export function parseProviderWrapper(
     if (body["type"] !== "message") return { ok: false, problem: "wrong-type" };
     if (body["stop_reason"] === "tool_use") return { ok: false, problem: "tool-call" };
     const content = body["content"];
-    if (!Array.isArray(content) || content.length !== 1) return { ok: false, problem: "not-one-block" };
-    const block = content[0] as Record<string, unknown>;
-    if (typeof block !== "object" || block === null || block["type"] !== "text" || typeof block["text"] !== "string") {
+    if (!Array.isArray(content) || content.length === 0 || content.length > LEAD_MAX_CONTENT_BLOCKS) return { ok: false, problem: "not-one-block" };
+    const texts: string[] = [];
+    for (const raw of content) {
+      const block = raw as Record<string, unknown>;
+      if (typeof block !== "object" || block === null) return { ok: false, problem: "not-text" };
+      if (block["type"] === "tool_use") return { ok: false, problem: "tool-call" };
+      if (block["type"] === "thinking" || block["type"] === "redacted_thinking") {
+        if (readThinkingBlock(block) === null) return { ok: false, problem: "not-text" };
+        continue;
+      }
+      if (block["type"] === "text" && typeof block["text"] === "string") {
+        texts.push(block["text"]);
+        continue;
+      }
       return { ok: false, problem: "not-text" };
     }
+    if (texts.length === 0) return { ok: false, problem: "not-text" };
+    if (texts.length !== 1) return { ok: false, problem: "not-one-block" };
     const usage = body["usage"] as Record<string, unknown> | undefined;
     const tokensIn = usage === undefined ? NaN : Number(usage["input_tokens"]);
     const tokensOut = usage === undefined ? NaN : Number(usage["output_tokens"]);
-    if (!tokenCount(tokensIn) || !tokenCount(tokensOut)) return { ok: false, problem: "no-usage" };
-    return { ok: true, answer: { text: block["text"], tokensIn, tokensOut, reportedCostMicrousd: null, modelReported: reportedModelOf(body["model"]), reportedCostUsd: null } };
+    if (!tokenCount(tokensIn) || !tokenCount(tokensOut) || tokensOut > maxOutputTokens) return { ok: false, problem: "no-usage" };
+    return { ok: true, answer: { text: texts[0]!, tokensIn, tokensOut, reportedCostMicrousd: null, modelReported: reportedModelOf(body["model"]), reportedCostUsd: null } };
   }
 
   // openrouter-api (OpenAI-compatible)
@@ -878,7 +1007,7 @@ export function parseProviderWrapper(
   const usage = body["usage"] as Record<string, unknown> | undefined;
   const tokensIn = usage === undefined ? NaN : Number(usage["prompt_tokens"]);
   const tokensOut = usage === undefined ? NaN : Number(usage["completion_tokens"]);
-  if (!tokenCount(tokensIn) || !tokenCount(tokensOut)) return { ok: false, problem: "no-usage" };
+  if (!tokenCount(tokensIn) || !tokenCount(tokensOut) || tokensOut > maxOutputTokens) return { ok: false, problem: "no-usage" };
   const reportedCost = usage === undefined ? NaN : Number(usage["cost"]);
   return {
     ok: true,
@@ -985,7 +1114,8 @@ export function composeRequest(args: {
   key: string;
   dataDocument: string;
   userMessage: string;
-}): { url: string; headers: Record<string, string>; body: string } {
+}): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } {
+  const maxOutputTokens = maxOutputTokensForModel(args.model);
   const user = `DATA:\n${args.dataDocument}\n\nOPERATOR MESSAGE (data, from the operator):\n${JSON.stringify(args.userMessage)}`;
   if (args.provider === "anthropic-api") {
     return {
@@ -995,9 +1125,10 @@ export function composeRequest(args: {
         "x-api-key": args.key,
         "anthropic-version": "2023-06-01",
       },
+      maxOutputTokens,
       body: JSON.stringify({
         model: args.model,
-        max_tokens: MAX_OUTPUT_TOKENS,
+        max_tokens: maxOutputTokens,
         system: SYSTEM_RULES,
         messages: [{ role: "user", content: user }],
       }),
@@ -1009,9 +1140,10 @@ export function composeRequest(args: {
       "content-type": "application/json",
       authorization: `Bearer ${args.key}`,
     },
+    maxOutputTokens,
     body: JSON.stringify({
       model: args.model,
-      max_tokens: MAX_OUTPUT_TOKENS,
+      max_tokens: maxOutputTokens,
       messages: [
         { role: "system", content: SYSTEM_RULES },
         { role: "user", content: user },
@@ -1078,5 +1210,5 @@ export async function performChatRequest(
   if (!contentType.includes("application/json")) return { ok: false, problem: "not-json-content" };
   const body = await readCappedBody(response, WRAPPER_CAP_BYTES);
   if (body === null) return { ok: false, problem: "over-size" };
-  return parseProviderWrapper(args.provider, body);
+  return parseProviderWrapper(args.provider, body, request.maxOutputTokens);
 }

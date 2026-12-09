@@ -14,10 +14,11 @@
 import { statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { clearDeferredProjectBlocked, getDeferredProjectBlock } from "./deferred-project-access.js";
 import { run } from "./exec.js";
 import { canonicalProject, projectName, sameRepo, type ProjectExec } from "./project.js";
 import { remoteUrlProblem } from "./remote-main.js";
-import { addRepos, loadProjectRegistry, removeRepos, updateProjectRegistry, updateRepos, type ProjectRegistry } from "./repos.js";
+import { addRepos, loadProjectRegistry, removeRepos, updateProjectRegistry, type ProjectRegistry } from "./repos.js";
 import type { Store } from "./store.js";
 import { FolderUnavailable } from "./folder-gate.js";
 
@@ -189,33 +190,118 @@ export async function admitProject(store: Store, input: {
  */
 export async function releaseProject(store: Store, input: {
   registryFile: string | null; path: string; actor: AdmissionActor; now: Date;
+  /** Act only on this exact stored path string: never resolve symlinks/aliases or match other spellings. */
+  exactPath?: boolean;
+  /** Bind removal to this exact stored deferred-block record (path + blockedAt): forces exact-path matching,
+   * verifies the record still matches before and during every write, and clears only that exact block atomically. */
+  blockedRecord?: { path: string; blockedAt: string };
+  /** Re-checked before and during every write (registry lock and store transaction) for every path being removed;
+   * a false answer denies the removal without modifying the registry or store. */
+  stillAllowed?: (repo: string) => boolean;
 }): Promise<Released | AdmissionFailure> {
-  // Removing only narrows: a folder the console's gate holds back (folder-gate.ts) is removed by its exact saved path,
-  // and matches no other spelling.
-  // Latched for the whole removal: once its folder was unavailable, a later answer (during an await below) never
-  // widens it to other spellings.
+  // Removing only narrows: console removals, exact-path removals, blocked-project removals, and folders the console's
+  // gate holds back (folder-gate.ts) act only on the exact saved path and never match aliases of another project.
+  // Latched for the whole removal: once exact-only, a later answer (during an await below) never widens it.
   const unavailable = (error: unknown): boolean => error instanceof FolderUnavailable;
-  let asked: string, exactOnly = false;
-  try { asked = canonicalProject(input.path) ?? resolve(input.path); } catch (error) { if (!unavailable(error)) throw error; asked = resolve(input.path); exactOnly = true; }
+  const bindBlocked = input.blockedRecord;
+  if (bindBlocked !== undefined && input.path !== bindBlocked.path) {
+    return { ok: false, reason: "moved", message: `${projectName(input.path)} wasn't removed: that blocked project record no longer matches.` };
+  }
+  let exactOnly = input.exactPath === true || bindBlocked !== undefined || input.actor.origin === "console";
+  let asked: string;
+  if (exactOnly) {
+    asked = bindBlocked !== undefined ? bindBlocked.path : input.path;
+  } else {
+    try { asked = canonicalProject(input.path) ?? resolve(input.path); } catch (error) { if (!unavailable(error)) throw error; asked = resolve(input.path); exactOnly = true; }
+  }
   const same = (one: string): boolean => {
     if (exactOnly) return false;
     try { return sameRepo(one, asked); } catch (error) { if (unavailable(error)) { exactOnly = true; return false; } throw error; }
   };
+  const blockedMatches = (): boolean => {
+    if (bindBlocked === undefined) return true;
+    const live = getDeferredProjectBlock(store, bindBlocked.path);
+    return live !== null && live.path === bindBlocked.path && live.blockedAt === bindBlocked.blockedAt;
+  };
+  const allowed = (candidate: string): boolean => {
+    if (bindBlocked !== undefined && candidate !== bindBlocked.path) return false;
+    if (exactOnly && candidate !== asked) return false;
+    return input.stillAllowed === undefined || input.stillAllowed(candidate);
+  };
+  const denied: AdmissionFailure = {
+    ok: false,
+    reason: "moved",
+    message: `${projectName(asked)} wasn't removed: ${bindBlocked !== undefined ? "that blocked project record changed or is no longer in your access" : "that project changed or is outside your access"}.`,
+  };
+  if (!blockedMatches() || !allowed(asked)) return denied;
+
   const loaded = input.registryFile === null ? { repos: [] } : await loadProjectRegistry(input.registryFile);
   if ("error" in loaded) return { ok: false, reason: "registry", message: loaded.error };
   const entries = loaded.repos.filter(one => one === asked || same(one));
-  const rows = store.listProjects().filter(one => one.path === asked || same(one.path)).map(one => one.path);
-  const repo = entries[0] ?? rows[0] ?? asked;
-  if (entries.length === 0 && rows.length === 0) return { ok: true, repo, name: projectName(repo), removed: false };
-  if (entries.length > 0 && input.registryFile !== null) {
-    const written = await updateRepos(input.registryFile, repos => removeRepos(repos, entries));
-    if (!written.ok) return { ok: false, reason: written.reason, message: `${projectName(repo)} wasn't removed: ${written.message}` };
+  const initialRows = store.listProjects().filter(one => one.path === asked || same(one.path)).map(one => one.path);
+  if (!blockedMatches() || !allowed(asked) || !entries.every(allowed) || !initialRows.every(allowed)) return denied;
+  if (entries.length === 0 && initialRows.length === 0 && bindBlocked === undefined) {
+    return { ok: true, repo: asked, name: projectName(asked), removed: false };
   }
-  store.transact(() => {
-    for (const path of rows) store.forgetProject(path);
-    store.recordAction({ at: input.now.toISOString(), actor: input.actor.label, repo, taskId: null, runId: null, action: PROJECT_REMOVED, outcome: "removed", source: "access", detail: `from ${input.actor.origin}` });
-  });
-  return { ok: true, repo, name: projectName(repo), removed: true };
+
+  const latestRemoval = (target: string): number =>
+    Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM action_ledger WHERE repo = ? AND action = ?").get(target, PROJECT_REMOVED)?.["id"] ?? 0);
+  let removedEntries: string[] = [];
+  let removedBefore = new Map<string, number>();
+  if (entries.length > 0 && input.registryFile !== null) {
+    let refused = false;
+    const written = await updateProjectRegistry(input.registryFile, current => {
+      if (!blockedMatches() || !allowed(asked)) { refused = true; return current; }
+      const matched = current.repos.filter(one => one === asked || same(one));
+      if (!matched.every(allowed)) { refused = true; return current; }
+      removedEntries = matched;
+      removedBefore = new Map(matched.map(one => [one, latestRemoval(one)]));
+      return matched.length === 0 ? current : { ...current, repos: removeRepos(current.repos, matched) };
+    });
+    if (!written.ok) return { ok: false, reason: written.reason, message: `${projectName(asked)} wasn't removed: ${written.message}` };
+    if (refused) return denied;
+  }
+
+  const restoreRemoved = async (failure: AdmissionFailure): Promise<AdmissionFailure> => {
+    if (input.registryFile === null || removedEntries.length === 0) return failure;
+    let problem: string | null;
+    try {
+      const restored = await updateProjectRegistry(input.registryFile, current => {
+        const toRestore = removedEntries.filter(one => latestRemoval(one) <= (removedBefore.get(one) ?? 0));
+        return toRestore.length === 0 ? current : { ...current, repos: addRepos(current.repos, toRestore) };
+      });
+      problem = restored.ok ? null : restored.message;
+    } catch (error) { problem = error instanceof Error ? error.message : String(error); }
+    if (problem === null) return failure;
+    return { ok: false, reason: "incomplete", message: `${failure.message} Its registry entry couldn't be restored (${problem}).` };
+  };
+
+  let outcome: { repo: string; removed: boolean } | null;
+  try {
+    outcome = store.transact(() => {
+      if (!blockedMatches() || !allowed(asked)) return null;
+      const rows = store.listProjects().filter(one => one.path === asked || same(one.path)).map(one => one.path);
+      if (!rows.every(allowed)) return null;
+      const repo = removedEntries[0] ?? rows[0] ?? asked;
+      if (!allowed(repo)) return null;
+      const removed = removedEntries.length > 0 || rows.length > 0;
+      for (const path of rows) store.forgetProject(path);
+      if (removed) {
+        store.recordAction({ at: input.now.toISOString(), actor: input.actor.label, repo, taskId: null, runId: null, action: PROJECT_REMOVED, outcome: "removed", source: "access", detail: `from ${input.actor.origin}` });
+      }
+      if (bindBlocked !== undefined) {
+        clearDeferredProjectBlocked(store, bindBlocked.path);
+      } else if (removed) {
+        clearDeferredProjectBlocked(store, repo);
+        if (asked !== repo && allowed(asked)) clearDeferredProjectBlocked(store, asked);
+      }
+      return { repo, removed };
+    });
+  } catch (error) {
+    return restoreRemoved({ ok: false, reason: "failed", message: `${projectName(asked)} wasn't removed: ${error instanceof Error ? error.message : String(error)}` });
+  }
+  if (outcome === null) return restoreRemoved(denied);
+  return { ok: true, repo: outcome.repo, name: projectName(outcome.repo), removed: outcome.removed };
 }
 
 /** The registry `up` watches: beside the database, so an isolated database never enrolls into another's list. */

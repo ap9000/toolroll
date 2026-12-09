@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, isAbsolute } from "node:path";
 import { run } from "./exec.js";
+import { PLAYWRIGHT_MCP_CONFIG_PATH } from "./chrome-launch.js";
 import { SCOUT_BROWSER_LOCK, SCOUT_BROWSER_MANIFEST } from "./scout-browser-lock.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { sleep } from "./sleep.js";
@@ -269,7 +270,7 @@ export function scoutBrowserHelper(helpers: string): { folder: string; cli: stri
 
 /** The scout's browser tool: the pinned helper, run by Toolroll's own Node, headless, on its bundled Chrome. */
 export function scoutBrowserTool(helpers: string): BrowserLaunch {
-  return { command: process.execPath, args: [scoutBrowserHelper(helpers).cli, "--headless", "--browser", "chromium"] };
+  return { command: process.execPath, args: [scoutBrowserHelper(helpers).cli, "--headless", "--browser", "chromium", "--config", PLAYWRIGHT_MCP_CONFIG_PATH] };
 }
 
 /** A folder of Toolroll's own: a real folder (no link at it), this user's, private (0700). */
@@ -299,7 +300,7 @@ export function browserContractProblem(launch: BrowserLaunch, options: BrowserOp
   const script = launch.args[0] === undefined ? null : real(launch.args[0]);
   const helpers = real(contract.helpers);
   if (script === null || helpers === null || !within(script, helpers) || script !== real(helper.cli)) return "the browser tool isn't the pinned one in Toolroll's helpers folder";
-  const expected = [launch.args[0], "--headless", "--browser", "chromium", "--isolated", "--output-dir", options.folder, "--proxy-server", contract.proxy, "--proxy-bypass", "<-loopback>"];
+  const expected = [launch.args[0], "--headless", "--browser", "chromium", "--config", PLAYWRIGHT_MCP_CONFIG_PATH, "--isolated", "--output-dir", options.folder, "--proxy-server", contract.proxy, "--proxy-bypass", "<-loopback>"];
   if (launch.args.length !== expected.length || launch.args.some((one, index) => one !== expected[index])) return "the browser's arguments aren't the contract's (Chrome's sandbox and the scout's proxy stay on)";
   const extra = Object.keys(options.env).filter(name => options.env[name] !== undefined && !SCOUT_BROWSER_ENV.includes(name));
   if (extra.length > 0) return `the browser's environment carries names outside its allowlist (${extra.slice(0, 5).join(", ")})`;

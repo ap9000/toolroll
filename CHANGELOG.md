@@ -4,6 +4,57 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.155 — 2026-12-09
+
+Updates finish their health check again.
+
+### Fixed
+- Startup no longer waits 10 s per project folder macOS won't let the service read: projects are checked in parallel
+  and in the background, stay registered, and can still hand over their live runs.
+- The background service is marked interactive for macOS, so it isn't throttled under load.
+- Stopping the service before its worker has started no longer hangs, so a rollback can complete.
+- Startup work is staggered and yields, lease checks win the database first, and a busy renewal pauses new work
+  instead of claiming a lease it can't prove.
+
+## 0.9.154 — 2026-12-08
+
+Unpatched Node SQLite warns instead of blocking; the worker stays responsive on unreadable folders and busy loops.
+
+### New
+- The Lead starts with your agents, checks, tools and the relevant memory already in view (room-scoped), so a proposal
+  takes 2 model calls instead of 3–4; effort and thinking settings now apply to builds, plans, scouts and reviews;
+  running agents are told their time, turn and spend limits and warned before a cutoff.
+
+### Changed
+- A Node whose SQLite lacks the WAL-reset fix (e.g. distro Node on Alpine, Fedora, or Ubuntu) now warns once per start,
+  in `toolroll update`, `install.sh`, `toolroll doctor`/`status`, and as a dismissible console banner, instead of
+  refusing to start or restoring an older release. `toolroll update --node <path>` still requires a patched SQLite.
+
+### Fixed
+- Deferred-project checks, watch lease heartbeats, Telegram polling, and follow-up passes run off the worker control
+  loop; macOS folder-access refusals (`EPERM`/`EACCES`) back off to 30 min and ask once under Needs you (**Try again** / **Remove**).
+- `toolroll up` propagates worker shutdown failures instead of reporting a clean stop; abandoned ACP recovery checks
+  lease ownership atomically and keeps unnamed project scope across thread handoffs.
+- Direct Chat turns with ACP agents (OpenCode, Cursor, Antigravity…) were killed after 15 s; they now use an idle
+  watchdog. The Lead's direct API answers are no longer cut at 2,048 tokens and keep thinking blocks.
+- Browsers Toolroll launches for tests and captures no longer pop "Keychain Not Found" on macOS; saved Browser Control
+  profiles keep the normal keychain.
+- ACP model choices and conformance checks are authorized against your organization's allowlist; team rooms never see
+  memory from someone's private chats; a project-limited console only sees and removes its own blocked projects.
+
+## 0.9.153 — 2026-12-08
+
+The worker stops looping and stalling; rollback returns to the right release.
+
+### Fixed
+- Follow-up work (checks, repairs, release settling) runs once per process instead of once per project every 5 s,
+  and each project runs its own checks, so one slow check never holds up another. Worker CPU fell ~85%.
+- A task that can't start backs off, says why (e.g. "nested repository at evidence/…"), and after a few identical
+  failures stops and asks you once under Needs you ("Can't start", Try again), instead of retrying forever.
+- `toolroll update --rollback` returns to the release the service actually ran before, even after an update run
+  from a newer command, `--node`-only updates, or a cancelled attempt; pruning keeps every backup a rollback needs.
+- A project folder the service can't read is re-checked with backoff instead of every 5 s.
+
 ## 0.9.152 — 2026-12-08
 
 A new Rust engine runs dispatch, so the worker no longer freezes.

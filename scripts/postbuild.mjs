@@ -31,6 +31,8 @@ await copyFile(resolve(root, "src", "design", "kit.css"), resolve(root, "dist", 
 await copyFile(resolve(root, "src", "deploy-phase-data.json"), resolve(root, "dist", "deploy-phase-data.json"));
 // Inert git-lfs config keys are one JSON table shared by teardown-git.js and the Rust toolroll-engine binary.
 await copyFile(resolve(root, "src", "lfs-allowlist.json"), resolve(root, "dist", "lfs-allowlist.json"));
+// Shared keychain-free Chromium launch args (also passed to `@playwright/mcp` via `--config` / `PLAYWRIGHT_MCP_CONFIG`).
+await copyFile(resolve(root, "src", "chrome-launch-config.json"), resolve(root, "dist", "chrome-launch-config.json"));
 // Runtime capabilities read by toolroll update on restore/rollback to decide whether the target dist adopts live run hosts.
 await writeFile(resolve(root, "dist", "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }, null, 2) + "\n");
 // The published build emits no declarations (tsconfig.build.json); an older build's stay in dist until removed here, or

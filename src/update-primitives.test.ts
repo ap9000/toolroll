@@ -1,9 +1,9 @@
 /** The worker adoption record an update's health check reads: one aggregated record across every managed repo. */
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { adoptionCoversRepos, readWorkerAdoptionMarker, recordWorkerAdoptionDone } from "./update-primitives.js";
+import { adoptionCoversRepos, readWorkerAdoptionMarker, recordWorkerAdoptionDone, sqliteLock } from "./update-primitives.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -38,5 +38,27 @@ describe("worker adoption record (c4-adopt)", () => {
     const marker = readWorkerAdoptionMarker(dir)!;
     expect(Object.keys(marker.repos)).toEqual(["/code/b"]);
     expect(marker.carried.adopted).toBe(1);
+  });
+
+  test("sqliteLock creates new lock files atomically as 0600 and still refuses group-readable or linked files", () => {
+    const dir = scratch();
+    const lockPath = join(dir, "worker.sqlite");
+    const held = sqliteLock(lockPath);
+    expect(held).not.toBeNull();
+    try {
+      if (process.platform !== "win32") expect(statSync(lockPath).mode & 0o777).toBe(0o600);
+      expect(sqliteLock(lockPath)).toBeNull();
+    } finally {
+      held?.close();
+    }
+    if (process.platform !== "win32") {
+      const loose = join(dir, "loose.sqlite");
+      writeFileSync(loose, "");
+      chmodSync(loose, 0o644);
+      expect(() => sqliteLock(loose)).toThrow(/owner-only regular file/);
+      const linked = join(dir, "linked.sqlite");
+      symlinkSync(lockPath, linked);
+      expect(() => sqliteLock(linked)).toThrow(/owner-only regular file/);
+    }
   });
 });

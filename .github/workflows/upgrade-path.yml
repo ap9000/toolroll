@@ -97,8 +97,8 @@ jobs:
         with:
           # Exact, never the newest patch: this job rolls back to old releases, and every release up to 0.9.105 refuses
           # the Tasks list on SQLite 3.54+ ("VIEWs and/or subqueries nested too deep"; Node 22.23, 24.22 and 26.13 on),
-          # while the candidate refuses a SQLite without the WAL-reset fix (below 3.51.3; engine-sqlite-floor.ts).
-          # 24.21.0 bundles SQLite 3.53.4, between the two, so every tested release and the candidate run.
+          # while the candidate warns on a SQLite without the WAL-reset fix (below 3.51.3; engine-sqlite-floor.ts).
+          # 24.21.0 bundles SQLite 3.53.4, between the two, so every tested release and the candidate run cleanly.
           node-version: "24.21.0"
           cache: npm
       - name: The candidate's user and its copy of the checkout

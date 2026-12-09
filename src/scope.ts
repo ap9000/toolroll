@@ -65,6 +65,7 @@ import { releaseCiHoldOf, releaseCiHoldWords } from "./release-ci-hold.js";
 import { releaseApprovalRefusal } from "./release-refusal.js";
 import type { QualityMode } from "./quality.js";
 import type { AuthMode } from "./keys.js";
+import { isEffortLevel, type EffortLevel } from "./contracts/provider.js";
 import type { ProviderId } from "./provider.js";
 import {
   exactModelId,
@@ -177,6 +178,12 @@ export type ClaudeProfile = {
   /** Exact model for repairs, or the stable literal "inherit" (= the
    * build model, which is itself exact). */
   repairModel: string;
+  /** Sealed native reasoning/thinking effort for builds (absent on legacy approvals). */
+  effort?: EffortLevel;
+  /** Sealed native reasoning/thinking effort for protocol repairs (absent on legacy approvals). */
+  repairEffort?: EffortLevel;
+  /** Sealed Claude alwaysThinkingEnabled setting (absent when not explicitly sealed). */
+  alwaysThinking?: boolean;
   /** What the build may reach (egress.ts), resolved when the scope was written; absent on approvals sealed before
    * network policies, which run narrowed (egress.ts legacyNetwork). */
   network?: NetworkProfile;
@@ -209,6 +216,8 @@ export type CodexShapedProfile = {
   timeoutKind?: "idle";
   repairTimeoutSeconds: number;
   repairModel: string;
+  effort?: EffortLevel;
+  repairEffort?: EffortLevel;
   network?: NetworkProfile;
   /** Where the build may write (writes-mode.ts), resolved when the scope was written; absent on approvals sealed before
    * write allowlists, which keep writing anywhere their fence allows. */
@@ -241,6 +250,8 @@ export type GeminiProfile = {
   timeoutKind?: "idle";
   repairTimeoutSeconds: number;
   repairModel: string;
+  effort?: EffortLevel;
+  repairEffort?: EffortLevel;
   network?: NetworkProfile;
   /** Where the build may write (writes-mode.ts), resolved when the scope was written; absent on approvals sealed before
    * write allowlists, which keep writing anywhere their fence allows. */
@@ -274,6 +285,8 @@ export type AcpProfile = {
   repairTimeoutSeconds: number;
   repairIdleTimeoutSeconds: number;
   repairModel: string;
+  effort?: EffortLevel;
+  repairEffort?: EffortLevel;
   network?: NetworkProfile;
   /** Where the build may write (writes-mode.ts), resolved when the scope was written; absent on approvals sealed before
    * write allowlists, which keep writing anywhere their fence allows. */
@@ -305,6 +318,8 @@ export type PiProfile = {
   timeoutKind?: "idle";
   repairTimeoutSeconds: number;
   repairModel: string;
+  effort?: EffortLevel;
+  repairEffort?: EffortLevel;
   network?: NetworkProfile;
   /** Where the build may write (writes-mode.ts), resolved when the scope was written. */
   writes?: WritesMode;
@@ -575,15 +590,24 @@ export function profileFromJson(json: string | null): ExecutionProfile | null {
   const readDeny = sealedList("readDeny", validReadDeny, MAX_READ_DENY);
   const machLookup = sealedList("machLookup", validMachLookup, MAX_MACH_LOOKUP);
   if (readDeny === null || machLookup === null) return null;
+  const effort = p["effort"];
+  if (effort !== undefined && !isEffortLevel(effort)) return null;
+  const repairEffort = p["repairEffort"];
+  if (repairEffort !== undefined && !isEffortLevel(repairEffort)) return null;
+  const alwaysThinking = p["alwaysThinking"];
+  if (alwaysThinking !== undefined && (p["provider"] !== "claude" || typeof alwaysThinking !== "boolean")) return null;
   const withNetwork = { ...(network === undefined ? {} : { network }), ...(writes === undefined ? {} : { writes }), ...(checkAccess === undefined ? {} : { checkAccess }),
-    ...(policy === undefined ? {} : { fencePolicy: 2 as const }), ...(readDeny === undefined ? {} : { readDeny }), ...(machLookup === undefined ? {} : { machLookup }) };
+    ...(policy === undefined ? {} : { fencePolicy: 2 as const }), ...(readDeny === undefined ? {} : { readDeny }), ...(machLookup === undefined ? {} : { machLookup }),
+    ...(effort === undefined ? {} : { effort }), ...(repairEffort === undefined ? {} : { repairEffort }),
+    ...(alwaysThinking === undefined ? {} : { alwaysThinking }) };
   // Claude, Codex-shaped and Gemini profiles differ only in their permission word and whether turns are bounded.
   const shaped = typeof p["provider"] === "string" && Object.hasOwn(SHAPED_PERMISSIONS, p["provider"]) ? SHAPED_PERMISSIONS[p["provider"]] : undefined;
   if (shaped !== undefined) {
     const [modeKey, modes] = shaped;
     const turns = p["provider"] === "claude" ? num(p["maxTurns"]) && num(p["repairMaxTurns"]) : p["maxTurns"] === "unsupported" && p["repairMaxTurns"] === "unsupported";
+    const shapedOptional = ["timeoutKind", "network", "writes", "checkAccess", "fencePolicy", "readDeny", "machLookup", "effort", "repairEffort", ...(p["provider"] === "claude" ? ["alwaysThinking"] : [])];
     if (
-      exactKeys(p, [...PROVIDER_KEYS, modeKey], ["timeoutKind", "network", "writes", "checkAccess", "fencePolicy", "readDeny", "machLookup"]) &&
+      exactKeys(p, [...PROVIDER_KEYS, modeKey], shapedOptional) &&
       str(p["model"]) && modes.includes(p[modeKey] as string) && turns &&
       clock(p["timeoutSeconds"]) && (p["timeoutKind"] === undefined || p["timeoutKind"] === "idle") && clock(p["repairTimeoutSeconds"]) &&
       repairRef(p["repairModel"])
@@ -598,7 +622,7 @@ export function profileFromJson(json: string | null): ExecutionProfile | null {
   }
   if (typeof p["provider"] === "string" && isAcpProvider(p["provider"])) {
     if (
-      exactKeys(p, [...PROVIDER_KEYS, "permission", "idleTimeoutSeconds", "repairIdleTimeoutSeconds"], ["network", "writes", "checkAccess", "fencePolicy", "readDeny", "machLookup"]) &&
+      exactKeys(p, [...PROVIDER_KEYS, "permission", "idleTimeoutSeconds", "repairIdleTimeoutSeconds"], ["network", "writes", "checkAccess", "fencePolicy", "readDeny", "machLookup", "effort", "repairEffort"]) &&
       str(p["model"]) &&
       p["permission"] === "full" &&
       p["maxTurns"] === "unsupported" && p["repairMaxTurns"] === "unsupported" &&
@@ -1852,6 +1876,12 @@ export function routeParityProblem(
   const repairModel = profile.repairModel === "inherit" ? profile.model : profile.repairModel;
   if (buildLeg.provider !== profile.provider || buildLeg.model !== profile.model || repairLeg.provider !== profile.provider || repairLeg.model !== repairModel) {
     return `the route builds on ${buildLeg.provider} · ${buildLeg.model} (repair ${repairLeg.provider} · ${repairLeg.model}) but the agent profile says ${profile.provider} · ${profile.model} (repair ${profile.provider} · ${repairModel})`;
+  }
+  if (buildLeg.effort !== undefined && profile.effort !== undefined && buildLeg.effort !== profile.effort) {
+    return `the route builds at ${buildLeg.effort} effort but the agent profile seals ${profile.effort} effort`;
+  }
+  if (repairLeg.effort !== undefined && profile.repairEffort !== undefined && repairLeg.effort !== profile.repairEffort) {
+    return `the route repairs at ${repairLeg.effort} effort but the agent profile seals ${profile.repairEffort} repair effort`;
   }
   if (route.risk !== terms.riskLevel) {
     return `the route was recommended for ${route.risk} risk but the scope's risk level is ${terms.riskLevel}`;

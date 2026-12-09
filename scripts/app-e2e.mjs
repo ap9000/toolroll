@@ -29,6 +29,7 @@ import { createHash, generateKeyPairSync, randomBytes, sign as signWith } from "
 import { checkedEnv, ownRoot, flag, keyedHeaders, kitSave, freePort, GiveUp, groupAlive, groupList, option, own, REAL_MODEL, REAL_TURN_MS, SCRIPTED, signInLinkFrom, signInOpenerStandIn, Skip, SKIPPED_FADE, spawnOwned, stopGroups, waitFor, world, insideFence, watchHydration, untilHydrated, gotoSettled } from "./e2e-kit.mjs";
 import { makeTempRoot } from "./suite-lifecycle.mjs";
 import { isolatedEnvironment } from "./isolated-env.mjs";
+import { chromiumLaunchOptions } from "./chrome-launch.mjs";
 /** The saved login `up` writes: in the reserved secrets folder, else (an older install) beside the database. */
 const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-login.txt")) ? join(state, ".toolroll-secrets", "up-login.txt") : join(state, "up-login.txt");
 
@@ -3409,7 +3410,7 @@ await journey("onboarding", SCRIPTED, "With no agent signed in, Chat shows the e
 
 await journey("onboarding", SCRIPTED, "Another address shows what it is, where Toolroll answers, and the exact command", [], async () => {
   const install = fresh.claude ?? fresh.none ?? await freshInstall("host", { claude: false });
-  const other = await w.browser.browserType().launch({ args: [`--host-resolver-rules=MAP studio.lan 127.0.0.1`] });
+  const other = await w.browser.browserType().launch(chromiumLaunchOptions({ args: [`--host-resolver-rules=MAP studio.lan 127.0.0.1`] }, { ephemeral: true }));
   try {
     for (const [colorScheme, width, height] of [["light", 1440, 900], ["dark", 390, 844], ["dark", 1440, 900], ["light", 390, 844]]) {
       const context = await other.newContext({ viewport: { width, height }, colorScheme, deviceScaleFactor: 1 });
@@ -4028,7 +4029,7 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
   const toolrollLink = join(bin, "toolroll");
   symlinkSync(join(distA, "bin.js"), toolrollLink);
   const unitPath = join(root, "com.toolroll.browser.plist");
-  writeFileSync(unitPath, `<plist><string>${distA}/controller-service.js</string><string>${distA}/bin.js</string></plist>`);
+  writeFileSync(unitPath, `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ProgramArguments</key><array><string>${distA}/controller-service.js</string><string>${distA}/bin.js</string></array><key>ProcessType</key><string>Interactive</string></dict></plist>`);
 
   // Isolated environment: never touches the user's real HOME, PATH or credentials.
   const computer = isolatedEnvironment({ root });
@@ -4369,13 +4370,21 @@ async function readBrief() {
     const done = (async () => {
       while (on) {
         try {
-          let [cli, api] = await Promise.all([cliStatus(), apiStatus()]);
-          // A state that moved between the two reads: read both again once before calling it a disagreement.
-          if (api !== null && !sameState(cli, api)) [cli, api] = await Promise.all([cliStatus(), apiStatus()]);
-          if (api !== null) {
-            parity.samples++;
-            parity.states.add(cli.state);
-            if (!sameState(cli, api)) parity.mismatches.push({ cli: { state: cli.state, id: cli.id, to: cli.to }, api: { state: api.state, id: api.id, to: api.to } });
+          // Bracket the slower CLI subprocess between two fast API reads so a state transition during CLI startup
+          // (e.g. idle -> downloading -> restarting) is never misreported as disagreement, while any real mismatch
+          // while the state is stationary is still caught.
+          const apiBefore = await apiStatus();
+          const cli = await cliStatus();
+          const apiAfter = await apiStatus();
+          if (apiAfter !== null) {
+            if (sameState(cli, apiAfter) || sameState(cli, apiBefore)) {
+              parity.samples++;
+              parity.states.add(cli.state);
+            } else if (sameState(apiBefore, apiAfter)) {
+              parity.samples++;
+              parity.states.add(cli.state);
+              parity.mismatches.push({ cli: { state: cli.state, id: cli.id, to: cli.to }, api: { state: apiAfter.state, id: apiAfter.id, to: apiAfter.to } });
+            }
           }
         } catch { /* the console or command is mid-restart: the next sample reads again */ }
         await new Promise(resolve => setTimeout(resolve, 400));

@@ -7,7 +7,7 @@
 // (asks with two options under one id) | wait-go (finishes once a file named "go" appears in its working directory,
 // first calling its first offered tool's broker and writing the status to broker.status).
 // With no FAKE_ACP it reads the prompt instead (Direct Chat hands an agent no environment of the test's): "sleep 120",
-// "ask permission", "bad permission" and "wait for go" choose those modes. A permission answer is written to
+// "ask permission", "bad permission", "wait for go", "delay <ms>", "pulse <count> <ms>" and "stall silently" choose those modes. A permission answer is written to
 // permission.answer in its working directory.
 // It writes what it was asked into $FAKE_ACP_LOG, and touches $FAKE_ACP_RAN when it starts. The MCP servers a session is
 // offered at session/new, when there are any, are written to mcp.servers.json in its working directory.
@@ -42,7 +42,10 @@ process.stdin.on("data", chunk => {
       cwd = message.params.cwd;
       loaded = false;
       if (Array.isArray(message.params.mcpServers) && message.params.mcpServers.length > 0) writeFileSync(join(cwd, "mcp.servers.json"), JSON.stringify(message.params.mcpServers));
-      send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
+      const modelChoices = mode === "effort-variant"
+        ? [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }, { value: "fake/model-high", name: "Fake (High)" }]
+        : [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }];
+      send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: modelChoices }] } });
     } else if (message.method === "session/load") {
       cwd = message.params.cwd;
       sessionId = message.params.sessionId;
@@ -54,12 +57,37 @@ process.stdin.on("data", chunk => {
       send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
     } else if (message.method === "session/set_config_option") {
       const current = mode === "refuse-model" ? "fake/default" : message.params.value;
-      send({ id: message.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: current, options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
+      const modelChoices = mode === "effort-variant"
+        ? [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }, { value: "fake/model-high", name: "Fake (High)" }]
+        : [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }];
+      send({ id: message.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: current, options: modelChoices }] } });
     } else if (message.method === "session/prompt") {
       prompt = message.id;
       log(`prompt:${message.params.prompt[0].text}`);
       const asked = message.params.prompt[0].text, lastLine = asked.split("\n").at(-1) ?? "";
-      if (mode === "auto") mode = asked.includes("sleep 120") ? "slow" : lastLine.includes("ask permission") ? "permission" : lastLine.includes("bad permission") ? "bad-permission" : lastLine.includes("wait for go") ? "wait-go" : "ok";
+      const delayMatch = /\bdelay\s+(\d+)\b/.exec(lastLine);
+      const pulseMatch = /\bpulse\s+(\d+)\s+(\d+)\b/.exec(lastLine);
+      if (mode === "auto") mode = asked.includes("sleep 120") ? "slow" : lastLine.includes("ask permission") ? "permission" : lastLine.includes("bad permission") ? "bad-permission" : lastLine.includes("wait for go") ? "wait-go" : delayMatch !== null ? "delay" : pulseMatch !== null ? "pulse" : lastLine.includes("stall silently") ? "stall" : "ok";
+      if (mode === "delay" && delayMatch !== null) {
+        const waitMs = Number(delayMatch[1]);
+        setTimeout(() => {
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Finished after delay." } });
+          send({ id: prompt, result: { stopReason: "end_turn" } });
+        }, waitMs);
+        continue;
+      }
+      if (mode === "pulse" && pulseMatch !== null) {
+        const count = Number(pulseMatch[1]), everyMs = Number(pulseMatch[2]);
+        let sent = 0;
+        const tick = () => {
+          sent += 1;
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: sent === 1 ? "Step 1" : ` Step ${sent}` } });
+          if (sent >= count) send({ id: prompt, result: { stopReason: "end_turn" } });
+          else setTimeout(tick, everyMs);
+        };
+        setTimeout(tick, everyMs);
+        continue;
+      }
       if (mode === "permission" || mode === "bad-permission") {
         const options = mode === "permission"
           ? [{ optionId: "yes-once", name: "Allow once", kind: "allow_once" }, { optionId: "yes-always", name: "Always", kind: "allow_always" }, { optionId: "no", name: "Reject", kind: "reject_once" }]

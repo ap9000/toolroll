@@ -40,15 +40,16 @@ export function codexHomeDir(env: Readonly<Record<string, string | undefined>> =
   return env["CODEX_HOME"] || join(home, ".codex");
 }
 
-/** Claude's user settings: its `model` and `alwaysThinkingEnabled`, when valid. */
+/** Claude's user settings: its `model`, `alwaysThinkingEnabled`, and `effortLevel`, when valid. */
 export function claudeDefaults(configDir: string): ProviderDefaults {
   let settings: unknown;
   try { settings = JSON.parse(readFileSync(join(configDir, "settings.json"), "utf8")); } catch { return {}; }
   if (settings === null || typeof settings !== "object" || Array.isArray(settings)) return {};
-  const { model, alwaysThinkingEnabled } = settings as Record<string, unknown>;
+  const { model, alwaysThinkingEnabled, effortLevel } = settings as Record<string, unknown>;
   return {
     ...(typeof model === "string" && model !== "" && MODEL_ID.test(model) ? { model } : {}),
     ...(typeof alwaysThinkingEnabled === "boolean" ? { alwaysThinking: alwaysThinkingEnabled } : {}),
+    ...(typeof effortLevel === "string" && EFFORT.test(effortLevel) ? { effort: effortLevel } : {}),
   };
 }
 

@@ -715,35 +715,50 @@ impl EngineDb {
     }
 
     /// Execute a write closure inside a `BEGIN IMMEDIATE` transaction on the dedicated writer OS thread.
+    /// Retries `BEGIN IMMEDIATE` briefly on transient `SQLITE_BUSY` / `SQLITE_LOCKED` so short writes from
+    /// Node processes (e.g. startup adoption or watch lease renewals) never abort a multi-batch projection write.
     pub async fn write_immediate<T, F>(&self, priority: WritePriority, f: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>) -> Result<T, String> + Send + 'static,
     {
+        const BUSY_BACKOFF_MS: [u64; 4] = [15, 25, 40, 60];
         let (tx, rx) = oneshot::channel();
         let metrics = self.metrics.clone();
         let task: WriteTask = Box::new(move |conn| {
-            let outcome = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-                Ok(txn) => match f(&txn) {
-                    Ok(val) => match txn.commit() {
-                        Ok(()) => Ok(val),
-                        Err(e) => {
-                            if is_sqlite_busy(&e) {
-                                metrics.inc_busy_retry();
+            let mut f = Some(f);
+            let mut attempt = 0usize;
+            let outcome = loop {
+                match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                    Ok(txn) => {
+                        let body = f.take().expect("write closure runs once");
+                        break match body(&txn) {
+                            Ok(val) => match txn.commit() {
+                                Ok(()) => Ok(val),
+                                Err(e) => {
+                                    if is_sqlite_busy(&e) {
+                                        metrics.inc_busy_retry();
+                                    }
+                                    Err(format!("commit: {e}"))
+                                }
+                            },
+                            Err(e) => {
+                                let _ = txn.rollback();
+                                Err(e)
                             }
-                            Err(format!("commit: {e}"))
-                        }
-                    },
+                        };
+                    }
                     Err(e) => {
-                        let _ = txn.rollback();
-                        Err(e)
+                        if is_sqlite_busy(&e) {
+                            metrics.inc_busy_retry();
+                            if attempt < BUSY_BACKOFF_MS.len() {
+                                thread::sleep(Duration::from_millis(BUSY_BACKOFF_MS[attempt]));
+                                attempt += 1;
+                                continue;
+                            }
+                        }
+                        break Err(format!("begin immediate: {e}"));
                     }
-                },
-                Err(e) => {
-                    if is_sqlite_busy(&e) {
-                        metrics.inc_busy_retry();
-                    }
-                    Err(format!("begin immediate: {e}"))
                 }
             };
             let _ = tx.send(outcome);
@@ -1083,6 +1098,51 @@ mod tests {
             .query_row("SELECT k FROM t", [], |r| r.get(0))
             .expect("read copy");
         assert_eq!(val, "ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn write_immediate_retries_transient_sqlite_busy() {
+        let (dir, db_path) = temp_db("busy-retry");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics.clone(), false).expect("open db");
+        db.write_immediate(WritePriority::P1, |tx| {
+            tx.execute_batch("CREATE TABLE kv (k TEXT PRIMARY KEY);")
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .expect("create table");
+
+        // Hold an external BEGIN IMMEDIATE lock until the engine records its first busy retry,
+        // then release it so the retry loop completes the write cleanly without aborting.
+        let ext_path = db_path.clone();
+        let m_watch = metrics.clone();
+        let locked = Arc::new(Barrier::new(2));
+        let locked_bg = locked.clone();
+        let holder = thread::spawn(move || {
+            let conn = Connection::open(&ext_path).expect("ext open");
+            conn.execute_batch("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;")
+                .expect("ext lock");
+            locked_bg.wait();
+            let deadline = Instant::now() + Duration::from_secs(2); // guard: bound external lock hold
+            while m_watch.snapshot().sqlite_busy_retries == 0 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            conn.execute_batch("COMMIT;").expect("ext commit");
+        });
+        locked.wait();
+
+        db.write_immediate(WritePriority::P2, |tx| {
+            tx.execute("INSERT INTO kv VALUES ('ok')", [])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .expect("write should succeed after transient busy retry");
+
+        holder.join().expect("holder join");
+        assert!(metrics.snapshot().sqlite_busy_retries >= 1);
+        db.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

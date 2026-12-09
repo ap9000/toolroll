@@ -23,6 +23,7 @@ import { MARKER } from './worktree.js';
 import { CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
 import { AUTO_FINISH_ACTOR, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
 import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
+import { launchHoldSentence } from './launch-failures.js';
 import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
 import { notInstalledWords } from './agent-detect.js';
 import { INSTALLATION_SCOPE, reviewAgentName } from './agentconfig.js';
@@ -139,7 +140,7 @@ const INDEX_NEED: Readonly<Record<string, NeedKey>> = Object.fromEntries(['earli
 /** Every index code that can wait on a person. A wait (stopping, waiting its turn, a retry later) is never one. */
 const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'ready-to-check', 'waiting-decision', 'decision-queue', 'result-needs-attention',
   'process-needs-attention', 'failed', 'vanished-run', 'stopped', 'held', 'waiting-incident', 'plan-stopped', 'planning-stopped', 'terminal-dependency', 'needs-project',
-  'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'storage-blocked'];
+  'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'storage-blocked', 'launch-blocked'];
 /** A family's findings held for a person (findings.ts). A database not yet at v155 has no such table: see registerValidators. */
 const HELD_FINDINGS = `(SELECT COUNT(*) FROM finding fd WHERE fd.family_root=root.id AND fd.state='with-person')`;
 /** A finished build whose automatic review is still pending (build-review.ts). A database before build_review has no such table: see registerValidators. */
@@ -388,6 +389,8 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     WHEN state='running' OR unfinished IS NOT NULL THEN 'vanished-run'
     WHEN EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_desktop_update_*') THEN 'updating'
     WHEN hold_kind='backoff' AND substr(hold_reason,1,${STORAGE_HOLD_PREFIX.length})='${STORAGE_HOLD_PREFIX}' THEN 'storage-blocked'
+    -- A launch that failed the same way again and again (launch-failures.ts): it waits on a person's Try again.
+    WHEN hold_kind='backoff' AND substr(hold_owner,1,7)='launch:' AND hold_until IS NULL THEN 'launch-blocked'
     -- A planner's own backoff (claim.ts sealPlanFailure: owner plan:<ref>) tries the plan again, never a build.
     WHEN hold_kind='backoff' AND substr(hold_owner,1,5)='plan:' THEN 'plan-retry'
     WHEN hold_kind='backoff' THEN 'retry-scheduled'
@@ -1060,6 +1063,8 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     detail = `${(s(row, 'hold_reason') ?? '').slice(STORAGE_HOLD_PREFIX.length)}${until === null ? '' : ` It tries again on its own ${retryWhenWords(until, now)}.`}`;
     actionCode = 'unhold'; actionLabel = NEEDS.storage.action.label;
   }
+  // A launch that kept failing (launch-failures.ts): what failed, in its own words, and Try again.
+  if (code === 'launch-blocked') { detail = launchHoldSentence(s(row, 'hold_reason') ?? ''); actionCode = 'unhold'; actionLabel = NEEDS.launch.action.label; }
   if (code === 'cancelled') detail = 'This task was cancelled.';
   // The same failure again and again: what failed, and the two ways on.
   // A plan that stopped on its checks: what stopped it and the way on (the problems themselves are on the task).

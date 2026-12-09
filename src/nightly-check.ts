@@ -94,6 +94,28 @@ export function trustedMainOf(store: Store, repo: string, now: Date, maxAgeMs: n
   return sha;
 }
 
+/** Incremental cursor over append-only action_ledger for nightly-opted-in repos so slow beats don't full-scan. */
+type NightlyRepoIndex = { through: number; repos: Set<string> };
+const nightlyRepoIndexes = new WeakMap<object, NightlyRepoIndex>();
+
+function nightlyLedgerRepos(store: Store): Set<string> {
+  const db = store.handle as { isTransaction?: boolean };
+  const open = db.isTransaction !== false;
+  const kept = open ? undefined : nightlyRepoIndexes.get(store);
+  const index: NightlyRepoIndex = kept ?? { through: 0, repos: new Set() };
+  const top = Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS top FROM action_ledger").get()?.["top"] ?? 0);
+  if (top < index.through) { index.through = 0; index.repos.clear(); }
+  if (top > index.through) {
+    for (const row of store.handle.prepare("SELECT DISTINCT repo FROM action_ledger WHERE id > ? AND id <= ? AND action IN (?, ?) AND repo IS NOT NULL")
+      .all(index.through, top, NIGHTLY_APPROVED, GITHUB_NIGHTLY_ON)) {
+      index.repos.add(String(row["repo"]));
+    }
+    index.through = top;
+  }
+  if (!open) nightlyRepoIndexes.set(store, index);
+  return index.repos;
+}
+
 /** The watch loop's read of each project's recorded remote main that the nightly check, GitHub's nightly (its runs count
  * only at commits on main's history) or main's debt needs, at most
  * every 30 minutes. Each read is a fresh fetch into a private directory. A failed read forgets the last one. A good
@@ -102,7 +124,7 @@ export function trustedMainOf(store: Store, repo: string, now: Date, maxAgeMs: n
 export async function refreshTrustedMains(store: Store, root: string, now: Date, runner: Runner = run): Promise<number> {
   const repos = new Set<string>([
     ...store.handle.prepare("SELECT DISTINCT repo FROM main_check_failure WHERE cleared_at IS NULL").all().map(row => String(row["repo"])),
-    ...store.handle.prepare("SELECT DISTINCT repo FROM action_ledger WHERE action IN (?, ?) AND repo IS NOT NULL").all(NIGHTLY_APPROVED, GITHUB_NIGHTLY_ON).map(row => String(row["repo"])),
+    ...nightlyLedgerRepos(store),
   ]);
   let read = 0;
   const remotes = new RemoteMains(store, runner, root);

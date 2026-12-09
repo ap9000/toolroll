@@ -124,8 +124,15 @@ export function plainLingering(fallbackRun: number, problem: string): LingeringR
 }
 
 export function sqliteLock(file: string, busyTimeoutMs = 0): DatabaseSync | null {
-  if (existsSync(file)) privateFile(file);
-  const db = new (sqlite().DatabaseSync)(file); chmodSync(file, 0o600);
+  try {
+    // Create atomically as 0600 before SQLite opens it so concurrent callers never observe a 0644 creation window.
+    closeSync(openSync(file, "wx", 0o600));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    privateFile(file);
+  }
+  const db = new (sqlite().DatabaseSync)(file);
+  chmodSync(file, 0o600);
   try { db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}; BEGIN EXCLUSIVE`); return db; }
   catch (error) { db.close(); if (String(error).includes("locked") || [5, 6].includes((error as { errcode?: number }).errcode ?? 0)) return null; throw error; }
 }

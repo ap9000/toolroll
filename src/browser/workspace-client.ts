@@ -200,6 +200,7 @@ export function isWorkspace(value: unknown): value is BrowserWorkspace {
   if (value.localStepUp !== undefined && typeof value.localStepUp !== "string") return false;
   if (value.signIn !== undefined && !(Array.isArray(value.signIn) && value.signIn.every(item => record(item)
     && [item.provider, item.title, item.command, item.detail, item.resumeLabel, item.resumeHref].every(part => typeof part === "string") && String(item.resumeHref).startsWith("/")))) return false;
+  if (value.nodeSqlite !== undefined && !(record(value.nodeSqlite) && typeof value.nodeSqlite.sqlite === "string" && typeof value.nodeSqlite.key === "string" && typeof value.nodeSqlite.message === "string")) return false;
   if (value.firstRun !== undefined && !isFirstRun(value.firstRun)) return false;
   if (value.refreshSeconds !== undefined && !(typeof value.refreshSeconds === "number" && Number.isFinite(value.refreshSeconds) && value.refreshSeconds >= 5)) return false;
   if (value.chats !== undefined && !(Array.isArray(value.chats) && value.chats.every(item => record(item) && (item.kind === "project" || item.kind === "task")

@@ -37,13 +37,13 @@ import { activeUpdateWork } from "./update-gate.js";
 import { distSupportsAdopt, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, scanRunHosts, superviseRunHost } from "./run-host.js";
 import { hostIdentityKey as custodyIdentityKey, runOccupancyProblem } from "./host-custody.js";
 import { runHostCustodyCallbacks } from "./process-custody.js";
-import { handBackRunForSwitch, Store, updateSafeSchema } from "./store.js";
+import { handBackRunForSwitch, readRunnerDeferredRepos, Store, updateSafeSchema } from "./store.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
 import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
-import { installLaunchdService, launchdPlist, stopLaunchdService, writeFileDurably, type SupervisorRunner } from "./daemon.js";
+import { installLaunchdService, launchdPlist, stopLaunchdService, validateLaunchdPlist, writeFileDurably, type SupervisorRunner } from "./daemon.js";
 import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitCommand, unitFlag } from "./laptop-service.js";
-import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, nodeSwitchRefusal, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
 import { processGone, readRunnerProcessRecord, realProcessProbe, RUNNER_PROCESS_DIR, verifyRunnerRecord, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
 import { NAME, withoutLeadTokenEnv } from "./names.js";
 import { isNewer, REGISTRY } from "./releases.js";
@@ -101,7 +101,7 @@ export type UpdateSystem = {
   rehearse: (dist: string, copy: string, node?: string) => Promise<void>;
   /** What the Node at `path` says it is (engine-sqlite-floor.ts readNodeRuntime). */
   nodeRuntime?: (path: string) => NodeRuntime | { problem: string };
-  /** Node paths found on this computer, listed in a refusal and never run (engine-sqlite-floor.ts nodeCandidates). */
+  /** Node paths found on this computer, listed in a warning/refusal and never run (engine-sqlite-floor.ts nodeCandidates). */
   nodeCandidates?: () => string[];
   /** Every `toolroll` and `standing-orders` command on PATH: each must be a link into `from` to be switched. */
   commands: (from: RuntimeRef) => string[];
@@ -123,9 +123,11 @@ export type UpdateSystem = {
   /** Unload the service; resolves once launchd no longer has it. */
   stopService: (unit: string) => Promise<void>;
   /** Load and start the service from its definition on disk. */
-  restartService: (unit: string) => Promise<void>;
+  restartService: (unit: string, options?: { restoring?: boolean }) => Promise<void>;
   processAlive: (pid: number) => boolean;
   healthy: (j: RuntimeUpdateJournal) => Promise<boolean>;
+  /** Optional plain diagnostic naming which sub-check last failed inside `healthy(j)`. */
+  lastHealthFailure?: (j: RuntimeUpdateJournal) => string | null;
   healthTimeoutMs?: number;
   /** How long stopped service processes may take to exit. */
   exitTimeoutMs?: number;
@@ -142,7 +144,7 @@ export type UpdateSystem = {
   checkpoint?: (phase: RuntimePhase | "kept-aside") => void;
 };
 
-export type UpdateOutcome = { ok: boolean; phase: RuntimeUpdateJournal["phase"]; message: string; journal: RuntimeUpdateJournal | null };
+export type UpdateOutcome = { ok: boolean; phase: RuntimeUpdateJournal["phase"]; message: string; journal: RuntimeUpdateJournal | null; warning?: string };
 
 const TERMINAL: readonly RuntimePhase[] = ["complete", "restored", "refused", "cancelled"];
 export const runtimeUpdateTerminal = (phase: string) => TERMINAL.some(known => known === phase);
@@ -665,37 +667,79 @@ async function stopServices(j: RuntimeUpdateJournal, system: UpdateSystem, main:
 
 // ---- runtime switch: service definition and commands ----------------------
 
+const xmlText = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+const xmlBasic = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const unxmlText = (text: string): string => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+const textNamesRuntime = (text: string, dist: string): boolean => text.includes(dist) || text.includes(xmlText(dist)) || text.includes(xmlBasic(dist));
+
+export type UnitFormat = "plist" | "systemd";
+
+/** Determine unit format from its file path/extension (`.plist` vs `.service`), never by sniffing content. */
+export function unitFormatForPath(path: string): UnitFormat | null {
+  if (path.endsWith(".plist")) return "plist";
+  if (path.endsWith(".service")) return "systemd";
+  return null;
+}
+
 /** The runtime folders (each a `…/dist`) a service definition runs: every `<dist>/<entry>.js` its command names
  * (a plist's ProgramArguments; the whole text when it has none). */
 export function unitRuntimes(text: string): string[] {
   const command = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text)?.[1] ?? text;
-  return [...new Set([...command.matchAll(/<string>(\/[^<]*\/dist)\/[^/<]+\.js<\/string>/g)].map(match => match[1]!))];
+  return [...new Set([...command.matchAll(/<string>(\/[^<]*\/dist)\/[^/<]+\.js<\/string>/g)].map(match => unxmlText(match[1]!)))];
 }
 
 /** A definition pointed at `to`: `from` and every runtime its command names, in one pass (nothing replaced twice). */
-export function pointUnitAt(text: string, from: string, to: string): string {
-  const runtimes = [...new Set([from, ...unitRuntimes(text)])].filter(Boolean).sort((a, b) => b.length - a.length);
-  return text.replace(new RegExp(runtimes.map(one => one.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), () => to);
+export function pointUnitAt(text: string, from: string, to: string, format: UnitFormat | null = "plist"): string {
+  const plist = format === "plist";
+  const raw = (plist ? [...new Set([from, ...unitRuntimes(text)])] : [from]).filter(Boolean);
+  const runtimes = (plist
+    ? [...new Set(raw.flatMap(one => [xmlText(one), xmlBasic(one), one]))]
+    : raw
+  ).sort((a, b) => b.length - a.length);
+  if (runtimes.length === 0) return text;
+  const replacement = plist ? xmlText(to) : to;
+  return text.replace(new RegExp(runtimes.map(one => one.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), () => replacement);
+}
+
+/** Validate a completed macOS `.plist` service definition with native `plutil -lint` before writing. */
+function validateCompletedUnit(path: string, content: string): void {
+  if (unitFormatForPath(path) !== "plist") return;
+  const problem = validateLaunchdPlist(content);
+  if (problem !== null) {
+    throw Error(`Refusing to write invalid service definition ${path}: ${problem}. Nothing was changed.`);
+  }
+}
+
+/** Ensure a macOS launchd plist sets ProcessType=Interactive when unspecified: omitting ProcessType lets macOS
+ * throttle CPU, disk I/O, and timer wakeups (stretching startup by 10-30x under host load). Existing explicit
+ * ProcessType values and non-plist units (systemd) are left untouched. */
+export function ensureLaunchdInteractive(text: string): string {
+  if (!text.includes("<plist") || /<key>\s*ProcessType\s*<\/key>/.test(text)) return text;
+  const closeMatch = /([ \t]*<\/dict>\s*<\/plist>)/.exec(text);
+  if (closeMatch === null) return text;
+  const indent = text.includes("\t<key>") ? "\t" : "  ";
+  return `${text.slice(0, closeMatch.index)}${indent}<key>ProcessType</key>\n${indent}<string>Interactive</string>\n${text.slice(closeMatch.index)}`;
 }
 
 /** The Node a service definition runs (the first argument of its command, which runs the script after it), or null
  * when it names none: a desktop app's own runtime, or a command whose first argument runs no script. */
-export function unitNode(text: string): string | null {
-  const [first, script] = unitCommand(text, text.includes("<plist") || text.includes("ProgramArguments") ? "darwin" : "linux");
+export function unitNode(text: string, format?: UnitFormat | null): string | null {
+  const platform = format === "plist" ? "darwin" : format === "systemd" ? "linux" : text.includes("<plist") ? "darwin" : "linux";
+  const [first, script] = unitCommand(text, platform);
   // By shape, not by name: the interpreter is what runs a script (a Node installed as `node24` is still the Node).
   return first !== undefined && isAbsolute(first) && script !== undefined && /\.(?:c|m)?js$/.test(script) ? first : null;
 }
 
-const xmlText = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 const systemdWord = (part: string, command = true): string => { const text = command ? part.replace(/%/g, "%%").replace(/\$/g, "$$$$") : part.replace(/%/g, "%%"); return /[\s"'\\]/.test(text) || text === "" ? `"${text.replace(/(["\\])/g, "\\$1")}"` : text; };
 
 /** A definition whose command runs `node` instead of the Node it names (every argument that was that Node: the
  * launcher and the Node it hands the CLI), with `node`'s folder first on its PATH. Nothing else changes. */
-export function pointUnitNode(text: string, node: string): string {
-  const old = unitNode(text);
+export function pointUnitNode(text: string, node: string, format?: UnitFormat | null): string {
+  const resolved: UnitFormat = format ?? (text.includes("<plist") ? "plist" : "systemd");
+  const old = unitNode(text, resolved);
   if (old === null || old === node) return text;
   const dir = dirname(node);
-  if (text.includes("ProgramArguments")) {
+  if (resolved === "plist") {
     const pointed = text.replaceAll(`<string>${xmlText(old)}</string>`, `<string>${xmlText(node)}</string>`);
     return pointed.replace(/(<key>PATH<\/key>\s*<string>)([^<]*)(<\/string>)/, (_all, open: string, path: string, close: string) =>
       `${open}${[xmlText(dir), ...path.split(":").filter(one => one !== "" && one !== xmlText(dir))].join(":")}${close}`);
@@ -712,28 +756,41 @@ export function pointUnitNode(text: string, node: string): string {
 function serviceNodes(j: RuntimeUpdateJournal, system: UpdateSystem): string[] {
   if (j.node !== undefined) return [j.node];
   const units = [system.serviceUnit(j.from, j.databaseFile), ...new Set(runtimesReplaced(j).flatMap(one => system.watchUnits(one)))].filter((one): one is string => one !== null);
-  const nodes = units.map(unit => { try { return unitNode(readFileSync(unit, "utf8")); } catch { return null; } }).filter((one): one is string => one !== null);
+  const nodes = units.map(unit => { try { return unitNode(readFileSync(unit, "utf8"), unitFormatForPath(unit)); } catch { return null; } }).filter((one): one is string => one !== null);
   return [...new Set(nodes)];
 }
 
-/** Whether the release at `dist` runs the engine and so needs a Node whose SQLite has the WAL-reset fix. */
+/** Whether the release at `dist` runs the engine and checks for the Node SQLite WAL-reset fix. */
 export function distNeedsSqliteFloor(dist: string): boolean {
   return existsSync(join(dist, "engine-sqlite-floor.js"));
 }
 
-/** Refuses, before anything is stopped or switched, an update whose service would run the new release on a Node whose
- * SQLite has the WAL-reset bug: what it runs, what works, and the one command that moves it to a patched Node already
- * here. A commands-only install has no service to check (its `toolroll up` refuses in the same words). */
-function nodeFloorPreflight(j: RuntimeUpdateJournal, system: UpdateSystem): void {
-  if (!distNeedsSqliteFloor(j.to.dist)) return;
+/**
+ * Checks the Node the new release will run on before anything is stopped or switched:
+ * - Explicit `--node <path>` (`j.node`): still strictly validated (must exist, answer as Node, and have a patched SQLite).
+ * - Existing service Node (`j.node === undefined`): warns once when unpatched (listing candidate Nodes without executing
+ *   them) and allows the update to proceed.
+ */
+function nodeFloorPreflight(j: RuntimeUpdateJournal, system: UpdateSystem): string | null {
+  if (!distNeedsSqliteFloor(j.to.dist)) return null;
   const read = system.nodeRuntime ?? readNodeRuntime;
+  if (j.node !== undefined) {
+    const runtime = read(j.node);
+    if ("problem" in runtime) throw new Refusal(`--node: ${runtime.problem}. Nothing was changed.`);
+    if (!isPatchedNodeSqlite(runtime.sqlite)) {
+      const found = (system.nodeCandidates ?? (() => nodeCandidates(homedir())))();
+      throw new Refusal(`--node: ${nodeSwitchRefusal(runtime, found, path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
+    }
+    return null;
+  }
   for (const node of serviceNodes(j, system)) {
     const runtime = read(node);
-    if ("problem" in runtime) throw new Refusal(`The background service's Node can't be checked: ${runtime.problem}. Run toolroll update --node <path to a patched node> --yes. Nothing was changed.`);
+    if ("problem" in runtime) continue;
     if (isPatchedNodeSqlite(runtime.sqlite)) continue;
     const found = (system.nodeCandidates ?? (() => nodeCandidates(homedir())))();
-    throw new Refusal(`Toolroll ${j.to.version} can't run on this Node. ${nodeFloorWords("The background service", runtime, found, path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
+    return nodeSqliteWarning(runtime, found, { subject: "The background service" });
   }
+  return null;
 }
 
 /** The Toolroll version a runtime folder holds (its package.json beside it), or null when it says none. */
@@ -780,8 +837,8 @@ function switchable(j: RuntimeUpdateJournal, system: UpdateSystem): { unit: stri
     catch { throw new Refusal(`${dirname(link)} cannot be written, so ${link} would keep running ${j.from.version}. Make that folder writable, then update again. Nothing was changed.`); }
   }
   // The service may run an older build than `from` (it drifted); it must still name a Toolroll runtime to point anew.
-  if (unit) { const text = readFileSync(unit, "utf8"); if (!text.includes(j.from.dist) && unitRuntimes(text).length === 0) throw new Refusal("The service definition does not name a Toolroll runtime. Nothing was changed."); }
-  for (const one of watches) { const text = readFileSync(one, "utf8"); if (!sources.some(source => text.includes(source.dist))) throw new Refusal("The service definition does not name the current runtime. Nothing was changed."); }
+  if (unit) { const text = readFileSync(unit, "utf8"); const isPlist = unitFormatForPath(unit) === "plist"; if (!textNamesRuntime(text, j.from.dist) && (!isPlist || unitRuntimes(text).length === 0)) throw new Refusal("The service definition does not name a Toolroll runtime. Nothing was changed."); }
+  for (const one of watches) { const text = readFileSync(one, "utf8"); if (!sources.some(source => textNamesRuntime(text, source.dist))) throw new Refusal("The service definition does not name the current runtime. Nothing was changed."); }
   return { unit, watches, links };
 }
 
@@ -856,6 +913,18 @@ async function switchRuntime(j: RuntimeUpdateJournal, system: UpdateSystem): Pro
     for (const [i, path] of watches.entries()) { const saved = join(j.stageDir, `watch.${i}.saved.plist`); writeFileDurably(saved, readFileSync(path)); j.switched.watches!.push({ path, saved }); }
     save(j, "switching", `Pointing ${unit || watches.length > 0 ? "the service and " : ""}the toolroll and standing-orders commands at ${j.to.version}.`, system.now());
   }
+  // Prepare and (on updates) validate every completed unit before touching any installed file or restoring the database.
+  // Rollback restore must never be blocked by the validator.
+  const plannedUnits: { path: string; content: string }[] = [];
+  for (const one of [j.switched.unit, ...j.switched.watches ?? []]) {
+    if (!one) continue;
+    const format = unitFormatForPath(one.path);
+    const pointed = pointUnitAt(readFileSync(one.saved, "utf8"), j.from.dist, j.to.dist, format);
+    const updated = j.node === undefined ? pointed : pointUnitNode(pointed, j.node, format);
+    const next = format === "plist" ? ensureLaunchdInteractive(updated) : updated;
+    if (j.kind !== "rollback") validateCompletedUnit(one.path, next);
+    plannedUnits.push({ path: one.path, content: next });
+  }
   const { main, watches } = unitsOf(j);
   if (j.restoreFrom && !j.switched.databaseRestored) {
     await stopServices(j, system, main, watches);
@@ -865,11 +934,7 @@ async function switchRuntime(j: RuntimeUpdateJournal, system: UpdateSystem): Pro
     restoreDatabase(j, j.restoreFrom);
     j.switched.databaseRestored = true; save(j, "switching", j.detail, system.now());
   }
-  for (const one of [j.switched.unit, ...j.switched.watches ?? []]) {
-    if (!one) continue;
-    const pointed = pointUnitAt(readFileSync(one.saved, "utf8"), j.from.dist, j.to.dist);
-    writeFileDurably(one.path, j.node === undefined ? pointed : pointUnitNode(pointed, j.node), 0o644);
-  }
+  for (const one of plannedUnits) writeFileDurably(one.path, one.content, 0o644);
   for (const link of j.switched.links) pointLink(link.path, join(j.to.dist, "bin.js"));
 }
 
@@ -1105,10 +1170,11 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
   const step = (phase: RuntimePhase, detail: string) => { save(j, phase, detail, system.now()); system.checkpoint?.(phase); };
   const noun = j.kind === "update" ? "update" : "rollback";
   const verb = j.kind === "update" ? `${j.from.version} → ${j.to.version}` : `${j.from.version} → ${j.to.version} (back)`;
+  let warning: string | null = null;
   const finish = (ok: boolean, phase: RuntimePhase, message: string, action: string, outcome: string, detail: string): UpdateOutcome => {
     save(j, phase, message, system.now());
     try { ledger(j.databaseFile, system.now(), j.actor, action, outcome, detail); } catch { /* the journal still says what happened */ }
-    return { ok, phase, message, journal: j };
+    return { ok, phase, message, journal: j, ...(warning === null ? {} : { warning }) };
   };
   try {
     // Scheduled: wait for the time, still cancellable.
@@ -1134,8 +1200,9 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
           return finish(true, "cancelled", `The ${noun} to ${j.to.version} was cancelled. Nothing changed.`, `toolroll ${noun} cancelled`, "cancelled", verb);
         }
       }
-      // The Node the new release will run on, before anything waits, stops or switches (engine-sqlite-floor.ts).
-      if (j.kind === "update") nodeFloorPreflight(j, system);
+      // Check the Node the new release will run on before anything waits, stops or switches (engine-sqlite-floor.ts).
+      // Explicit `--node` is validated strictly; an existing unpatched service Node warns and proceeds.
+      if (j.kind === "update") warning = nodeFloorPreflight(j, system);
       // --when-idle: its own waiting-for-idle phase, never pausing admission (c8-no-drain); Update now ends the wait.
       if (j.when === "when-idle" && resumedAt < at("backing-up")) {
         await waitForIdle(j, system);
@@ -1200,7 +1267,7 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       // Milestone 6: start the new worker behind the journal-owned activation gate (adopts + heartbeats, claims nothing new).
       j.activation = true;
       step("restarting", main || watches.length > 0 ? "Starting the new version behind the activation gate." : "No background service runs here; the commands now start the new version.");
-      for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit);
+      for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit, j.kind === "rollback" ? { restoring: true } : undefined);
     }
     step("health", `Checking that ${j.to.version} is healthy and has adopted live runs.`);
     const deadline = system.now().getTime() + (system.healthTimeoutMs ?? 90_000);
@@ -1209,7 +1276,13 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       healthy = await system.healthy(j);
       if (!healthy) await system.sleep(1000);
     } while (!healthy && system.now().getTime() < deadline);
-    if (!healthy) throw Error(`Toolroll ${j.to.version} did not pass its health check.`);
+    if (!healthy) {
+      const why = system.lastHealthFailure?.(j) ?? null;
+      const message = why === null
+        ? `Toolroll ${j.to.version} did not pass its health check.`
+        : `Toolroll ${j.to.version} did not pass its health check (${why}).`;
+      throw Error(message);
+    }
     // Commit: record stop-to-healthy timing and adoption summary, lift the activation gate and handoff flag.
     const healthyNow = system.now();
     const stopStartMs = j.timing?.stopStartedAt ? Date.parse(j.timing.stopStartedAt) : NaN;
@@ -1248,7 +1321,7 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       let restarted = "";
       for (const unit of [j.service?.unit, ...(j.watches ?? []).filter(w => w.loaded !== false).map(w => w.unit)]) {
         if (!unit) continue;
-        try { await system.restartService(unit); }
+        try { await system.restartService(unit, { restoring: true }); }
         catch (again) { restarted += ` ${unit === j.service?.unit ? "The background service" : `The watch ${basename(unit, ".plist")}`} did not start again: ${(again as Error).message}`; }
       }
       const refused = error instanceof Refusal;
@@ -1316,12 +1389,18 @@ async function restore(j: RuntimeUpdateJournal, system: UpdateSystem, finish: Fi
     // exit record a run that finished behind the gate. Handoff stays on until the restored runtime is proved healthy.
     j.activation = false;
     save(j, "rolling-back", `${why} Starting ${j.from.version} again and checking it.`, system.now());
-    for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit);
-    const restoredHealthy = await restoredRuntimeHealthy(j, system, main !== null || watches.length > 0);
+    for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit, { restoring: true });
+    const restoredCheck = await restoredRuntimeHealthy(j, system, main !== null || watches.length > 0);
     j.handoff = false;
-    if (!restoredHealthy) {
+    if (!restoredCheck.ok) {
       save(j, "rolling-back", j.detail, system.now());
-      return finish(false, "needs-attention", `${why} Toolroll ${j.from.version} and its database were put back, but it did not pass its health check. Run toolroll update --resume to try again; the backup is kept at ${j.backupPath ?? "(none)"}.`, `toolroll ${noun} failed`, "needs attention", `${verb}: ${why} / the restored runtime failed its health check`.slice(0, 300));
+      const checkOutcome = restoredCheck.why === null
+        ? "it did not pass its health check."
+        : `it did not pass its health check (${restoredCheck.why}).`;
+      const failureReason = restoredCheck.why === null
+        ? "the restored runtime failed its health check"
+        : `the restored runtime failed its health check (${restoredCheck.why})`;
+      return finish(false, "needs-attention", `${why} Toolroll ${j.from.version} and its database were put back, but ${checkOutcome} Run toolroll update --resume to try again; the backup is kept at ${j.backupPath ?? "(none)"}.`, `toolroll ${noun} failed`, "needs attention", `${verb}: ${why} / ${failureReason}`.slice(0, 300));
     }
     const copies = keptOf(j), readable = copies.filter(one => !one.unreadable).map(one => one.path), unreadable = copies.filter(one => one.unreadable).map(one => one.path);
     const kept = (unreadable.length > 0 ? ` The live database could not be read, so it was left as it was at ${unreadable.join(" and ")}.` : "") + (readable.length > 0 ? ` Anything written since the backup is kept in ${readable.join(" and ")}.` : "");
@@ -1544,7 +1623,7 @@ const realOr = (path: string) => { try { return realpathSync(path); } catch { re
 export function ownServiceUnit(home: string, from: RuntimeRef, databaseFile?: string): string | null {
   const units = LABELS.map(label => join(home, "Library", "LaunchAgents", `${label}.plist`)).filter(unit => existsSync(unit));
   const read = (unit: string) => { try { return readFileSync(unit, "utf8"); } catch { return ""; } };
-  const running = units.find(unit => read(unit).includes(from.dist));
+  const running = units.find(unit => textNamesRuntime(read(unit), from.dist));
   if (running !== undefined || databaseFile === undefined) return running ?? null;
   return units.find(unit => {
     const text = read(unit), db = unitFlag(text, "darwin", "--db");
@@ -1624,6 +1703,11 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
   if ((seams.platform ?? process.platform) === "linux") return { ...machineSystem(home, env, { ...seams, platform: "darwin" }), ...systemdLaptopService(home, sh, supervise, seams) };
   const labelOf = (unit: string) => basename(unit, ".plist");
   const domain = `gui/${typeof process.getuid === "function" ? process.getuid() : userInfo().uid}`;
+  const healthReason = new WeakMap<RuntimeUpdateJournal, string>();
+  const failHealth = (j: RuntimeUpdateJournal, why: string): false => {
+    healthReason.set(j, why);
+    return false;
+  };
   const definition = (unit: string) => {
     const content = readFileSync(unit, "utf8");
     const logPath = content.match(/<key>StandardOutPath<\/key>\s*<string>([^<]+)<\/string>/)?.[1] ?? join(dirname(unit), `${labelOf(unit)}.log`);
@@ -1693,7 +1777,7 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
       let names: string[] = [];
       try { names = readdirSync(dir); } catch { return []; }
       return names.filter(name => /^com\.(?:toolroll|standing-orders)\.watch\..+\.plist$/.test(name)).map(name => join(dir, name))
-        .filter(unit => { try { return readFileSync(unit, "utf8").includes(from.dist); } catch { return false; } });
+        .filter(unit => { try { return textNamesRuntime(readFileSync(unit, "utf8"), from.dist); } catch { return false; } });
     },
     serviceLoaded: async unit => (await supervise("launchctl", ["print", `${domain}/${labelOf(unit)}`])).code === 0,
     servicePids: async (unit, keep) => {
@@ -1714,27 +1798,31 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
         throw Error(`${stopped.message}. Nothing was replaced.`);
       }
     },
-    restartService: async unit => {
-      const started = await installLaunchdService(definition(unit), supervise);
+    restartService: async (unit, options) => {
+      const started = await installLaunchdService(definition(unit), supervise, options?.restoring ? { validate: false } : {});
       if (!started.ok) throw Error(`launchctl could not start the service: ${started.message}`);
     },
     processAlive: seams.alive ?? processAlive,
+    lastHealthFailure: j => healthReason.get(j) ?? null,
     healthy: async j => {
       const version = sh(process.execPath, [join(j.to.dist, "bin.js"), "--version"], { timeout: 30_000 });
-      if (version.status !== 0 || version.stdout.trim() !== j.to.version) return false;
-      for (const link of j.switched?.links ?? []) { try { if (realpathSync(link.path) !== realpathSync(join(j.to.dist, "bin.js"))) return false; } catch { return false; } }
+      if (version.status !== 0 || version.stdout.trim() !== j.to.version) return failHealth(j, `CLI version check did not report ${j.to.version}`);
+      for (const link of j.switched?.links ?? []) { try { if (realpathSync(link.path) !== realpathSync(join(j.to.dist, "bin.js"))) return failHealth(j, `command link ${link.path} does not point to ${j.to.version}`); } catch { return failHealth(j, `command link ${link.path} could not be resolved`); } }
       const unit = j.switched?.unit?.path;
-      if (!unit) return true;
+      if (!unit) { healthReason.delete(j); return true; }
       const printed = await supervise("launchctl", ["print", `${domain}/${labelOf(unit)}`]);
       const pid = Number(printed.stdout.match(/\n\s*pid = (\d+)/)?.[1]);
-      if (!(pid > 1) || !printed.stdout.includes("state = running")) return false;
-      if (!sh("/bin/ps", ["-p", String(pid), "-o", "command="]).stdout.includes(j.to.dist)) return false;
+      if (!(pid > 1) || !printed.stdout.includes("state = running")) return failHealth(j, `launchd service ${labelOf(unit)} is not running`);
+      if (!sh("/bin/ps", ["-p", String(pid), "-o", "command="]).stdout.includes(j.to.dist)) return failHealth(j, `service process ${pid} is not running ${j.to.version}`);
       const port = readFileSync(unit, "utf8").match(/<string>--port<\/string>\s*<string>(\d+)<\/string>/)?.[1];
       if (port) {
         const answered = await fetch(`http://127.0.0.1:${port}/login`, { redirect: "manual", signal: AbortSignal.timeout(5000) }).catch(() => null);
-        if (answered === null || answered.status >= 500) return false;
+        if (answered === null || answered.status >= 500) return failHealth(j, `console did not answer http://127.0.0.1:${port}/login`);
       }
-      return workerAdoptedIfApplicable(j);
+      const adoption = workerAdoptionCheck(j);
+      if (!adoption.ok) return failHealth(j, adoption.why);
+      healthReason.delete(j);
+      return true;
     },
   };
 }
@@ -1884,10 +1972,10 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
 }
 
 /** Verify the new worker wrote a recent heartbeat and completed startup adoption (when the target supports adoption and
- * a worker runner is registered). Console-only installs with no runner return true immediately. */
-export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
+ * a worker runner is registered). Console-only installs with no runner return ok immediately. */
+function workerAdoptionCheck(j: RuntimeUpdateJournal): { ok: true } | { ok: false; why: string } {
   const adopts = distSupportsAdopt(j.to.dist);
-  if (!adopts && !j.custody?.length) return true;
+  if (!adopts && !j.custody?.length) return { ok: true };
   // Counted only after stopServices returned: the old worker's last heartbeat (or adoption record) never passes.
   const since = j.timing?.stoppedAt ?? j.timing?.stopStartedAt ?? j.startedAt;
   const sinceMs = Date.parse(since);
@@ -1897,43 +1985,69 @@ export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
   try {
     const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
     try {
-      const rows = db.prepare("SELECT name, heartbeat_at, repos FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string; repos: string }[];
+      db.exec("PRAGMA busy_timeout=1000");
+      const rows = db.prepare("SELECT name, heartbeat_at, repos, registered_at FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string; repos: string; registered_at: string }[];
       if (j.custody?.length) verifyCustodyDatabase(j, j.databaseFile);
       for (const o of j.custody ?? []) {
-        const run = db.prepare("SELECT outcome FROM run WHERE id=? AND lease_id=?").get(o.runId,o.lease);
+        const run = db.prepare("SELECT outcome FROM run WHERE id=? AND lease_id=?").get(o.runId, o.lease);
         const sealed = db.prepare("SELECT value FROM service_cursor WHERE key=?").get(`host-sealed:${o.runId}:${o.launch}`);
         const released = db.prepare("SELECT value FROM service_cursor WHERE key=?").get(`host-quiescent:${o.runId}`);
         if (run && run.outcome !== null && Number(sealed?.value) > 0 && released?.value === 1) continue;
-        if (!adopts) return false;
+        if (!adopts) return { ok: false, why: `run #${o.runId} has not settled for a non-adopting runtime` };
         const receipt = db.prepare("SELECT value,updated_at FROM housekeeping_cursor WHERE key=?").get(`host-accepted:${j.id}:${o.launch}`);
-        if (!marker || !receipt || !(Date.parse(String(receipt.updated_at)) > sinceMs)) return false;
+        if (!marker || !receipt || !(Date.parse(String(receipt.updated_at)) > sinceMs)) {
+          return { ok: false, why: `worker has not accepted carried run #${o.runId} yet` };
+        }
         const accepted = JSON.parse(String(receipt.value));
         if (!run || accepted.version !== j.to.version || accepted.lease !== o.lease || accepted.boot !== marker.boot
-            || accepted.runner !== marker.runner) return false;
+            || accepted.runner !== marker.runner) {
+          return { ok: false, why: `worker acceptance receipt for run #${o.runId} does not match the restored runtime` };
+        }
       }
-      if (!adopts) return true;
+      if (!adopts) return { ok: true };
       hasRunner = rows.length > 0;
       if (hasRunner && Number.isFinite(sinceMs)) {
-        const recent = rows.some(r => r.name === marker?.runner && Date.parse(String(r.heartbeat_at)) > sinceMs);
-        if (!recent) return false;
+        const anyRecent = rows.some(r => Date.parse(String(r.heartbeat_at)) > sinceMs);
+        if (!anyRecent) return { ok: false, why: "worker has not recorded a fresh heartbeat yet" };
       }
-      // Every repo the adopting worker manages that has open runs to carry over must have finished its adoption, not
-      // just the first one done. A bound repo with nothing open has nothing to adopt, and need not have started yet.
+      if (hasRunner && (marker === null || marker.version !== j.to.version)) {
+        return { ok: false, why: `worker has not written startup adoption marker for ${j.to.version} yet` };
+      }
+      // Every repo the adopting worker manages (verified or deferred for adoption) that has open runs to carry over
+      // must have finished its adoption, not just the first one done. A repo with nothing open has nothing to adopt,
+      // and need not have started yet.
       const own = rows.find(r => r.name === marker?.runner);
       let bound: string[] = [];
-      if (hasRunner && !own) return false;
-      try {
-        const list: unknown = JSON.parse(String(own?.repos ?? "[]"));
-        if (!Array.isArray(list) || list.some(one => typeof one !== "string")) return false;
-        bound = list;
-      } catch { return false; }
+      if (hasRunner) {
+        if (!own) return { ok: false, why: "adopting worker runner is not registered" };
+        if (Number.isFinite(sinceMs) && !(Date.parse(String(own.heartbeat_at)) > sinceMs)) {
+          return { ok: false, why: "worker has not recorded a fresh heartbeat yet" };
+        }
+        try {
+          const list: unknown = JSON.parse(String(own.repos ?? "[]"));
+          if (!Array.isArray(list) || list.some(one => typeof one !== "string")) {
+            return { ok: false, why: "worker repository list could not be read" };
+          }
+          bound = list;
+        } catch {
+          return { ok: false, why: "worker repository list could not be read" };
+        }
+      }
+      const deferred = own === undefined ? [] : readRunnerDeferredRepos(db, own.name, own.registered_at);
+      const managed = [...new Set([...bound, ...deferred])];
       const open = new Set(db.prepare("SELECT DISTINCT tr.repo repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL AND tr.repo IS NOT NULL").all().map(row => String(row["repo"])));
-      repos = bound.filter(repo => open.has(repo));
+      repos = managed.filter(repo => open.has(repo));
     } finally { db.close(); }
-  } catch { return false; }
-  if (!hasRunner) return true;
-  if (marker === null || marker.version !== j.to.version) return false;
-  return adoptionCoversRepos(marker, repos, sinceMs);
+  } catch { return { ok: false, why: "database could not be read while checking worker heartbeat" }; }
+  if (!hasRunner) return { ok: true };
+  if (marker === null || marker.version !== j.to.version) return { ok: false, why: `worker has not written startup adoption marker for ${j.to.version} yet` };
+  return adoptionCoversRepos(marker, repos, sinceMs)
+    ? { ok: true }
+    : { ok: false, why: `worker startup adoption has not finished for all repositories with open runs` };
+}
+
+export function workerAdoptedIfApplicable(j: RuntimeUpdateJournal): boolean {
+  return workerAdoptionCheck(j).ok;
 }
 
 // ---- the laptop service under systemd (easy-start D) --------------------------------------------------------------
@@ -2110,7 +2224,7 @@ async function keptRunHostTrees(j: RuntimeUpdateJournal, system: UpdateSystem): 
 /** After a restore: the previous runtime, started again, passes the same health check the update would have (its
  * version, its commands, its service, its console, and its worker adopting every live run after the failed worker
  * stopped). With no service here, the commands alone are checked. */
-async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSystem, restarted: boolean): Promise<boolean> {
+async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSystem, restarted: boolean): Promise<{ ok: true } | { ok: false; why: string | null }> {
   // Links put back to another runtime than `from` (the command's own, when the service ran another build) are checked
   // by their own restore, not against `from`.
   const backTo = realOr(join(j.from.dist, "bin.js"));
@@ -2119,11 +2233,11 @@ async function restoredRuntimeHealthy(j: RuntimeUpdateJournal, system: UpdateSys
     ...j.switched ? { switched: { ...j.switched, links: j.switched.links.filter(link => realOr(resolve(dirname(link.path), link.previous)) === backTo) } } : {},
     timing: { ...j.timing, stoppedAt: j.timing?.restoreStoppedAt ?? j.timing?.stoppedAt ?? null },
   };
-  if (!restarted) return !j.custody?.length || workerAdoptedIfApplicable(view);
+  if (!restarted) return !j.custody?.length ? { ok: true } : workerAdoptionCheck(view);
   const deadline = system.now().getTime() + (system.healthTimeoutMs ?? 90_000);
   for (;;) {
-    if (await system.healthy(view)) return true;
-    if (system.now().getTime() >= deadline) return false;
+    if (await system.healthy(view)) return { ok: true };
+    if (system.now().getTime() >= deadline) return { ok: false, why: system.lastHealthFailure?.(view) ?? null };
     await system.sleep(1000);
   }
 }

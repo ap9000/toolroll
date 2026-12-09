@@ -285,6 +285,7 @@ export class TeamLeads {
   }
   claimNext(runner:string,now=new Date(),eligible?:(candidate:{actor:TeamActor;conversationId:string;threadId:number;messageId:number})=>boolean):TeamClaim|null {
     str(runner,'Runner',180);
+    if(this.db.prepare("SELECT 1 FROM team_message WHERE status='queued' LIMIT 1").get()===undefined)return null;
     return this.store.transact(()=>{
       const candidates=this.db.prepare(`SELECT q.*,m.text,c.lead,c.thread FROM team_message q JOIN lead_message m ON m.id=q.message JOIN team_conversation c ON c.id=q.conversation JOIN team_lead l ON l.id=c.lead AND l.status='active'
         WHERE q.status='queued' AND NOT EXISTS(SELECT 1 FROM team_message live WHERE live.conversation=q.conversation AND live.status IN ('running','uncertain'))
@@ -332,6 +333,7 @@ export class TeamLeads {
 
   /** Reconcile only recorded terminal receipts; never infer success from time or rerun a turn. */
   reconcileFinished(now=new Date()):number {
+    if(this.db.prepare("SELECT 1 FROM team_message WHERE status='running' LIMIT 1").get()===undefined)return 0;
     return this.store.transact(()=>{
       const rows=this.db.prepare(`SELECT q.*,c.lead,c.thread,t.state AS turn_state,t.failure_reason FROM team_message q
         JOIN team_conversation c ON c.id=q.conversation JOIN mate_turn t ON t.id=q.turn_id

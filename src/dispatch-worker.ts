@@ -55,7 +55,7 @@ export type FromDispatchWorker =
   | { type: "branch-deleted"; id: string; result: BranchDeletionResult }
   | { type: "review-done"; id: string; finished: string[]; logs: string[]; error?: string; busy?: boolean }
   | { type: "reviews-drained"; id: string }
-  | { type: "acp-done"; id: string; code: number; lines: string[] }
+  | { type: "acp-done"; id: string; code: number; lines: string[]; busy?: boolean }
   | { type: "log"; line: string };
 
 export type DispatchCandidate = {
@@ -88,7 +88,7 @@ export type DispatchWorkerHandle = {
     busy?: boolean;
   }>;
   drainReviews: (repos?: readonly string[], stop?: boolean) => Promise<void>;
-  acpChecks: (flags: [string, string | true][]) => Promise<{ code: number; lines: string[] }>;
+  acpChecks: (flags: [string, string | true][]) => Promise<{ code: number; lines: string[]; busy?: boolean }>;
   stopAll: () => void;
   hardStop: () => void;
   close: () => Promise<void>;
@@ -117,7 +117,7 @@ export function startDispatchWorker(
   const deletions = new Map<string, (res: BranchDeletionResult) => void>();
   const reviews = new Map<string, (res: { finished: string[]; logs: string[]; error?: string; busy?: boolean }) => void>();
   const reviewDrains = new Map<string, () => void>();
-  const acps = new Map<string, (res: { code: number; lines: string[] }) => void>();
+  const acps = new Map<string, (res: { code: number; lines: string[]; busy?: boolean }) => void>();
 
   // Two threads of the same module: `dispatch` takes claims, landed-branch deletions and ACP checks (one thread, so a
   // claim and a deletion share landing-holds.ts); `review` runs the review beats, whose passes can run for seconds on a
@@ -184,7 +184,7 @@ export function startDispatchWorker(
         return;
       }
       if (msg.type === "reviews-drained") { reviewDrains.get(msg.id)?.(); reviewDrains.delete(msg.id); return; }
-      if (msg.type === "acp-done") { acps.get(msg.id)?.({ code: msg.code, lines: msg.lines }); acps.delete(msg.id); }
+      if (msg.type === "acp-done") { acps.get(msg.id)?.({ code: msg.code, lines: msg.lines, ...(msg.busy === undefined ? {} : { busy: msg.busy }) }); acps.delete(msg.id); }
     });
     spawned.on("error", err => {
       if (workers[lane] === spawned) {

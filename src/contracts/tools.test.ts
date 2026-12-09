@@ -60,6 +60,7 @@ const DESCRIPTION_CHANGES: Record<string, string> = {
   search_project_memory: "lead voice: name a decision by what it settled; ids when asked",
   propose_task: "M6 judgment rules (Alex): the goal opens with a short imperative sentence, the commit subject; the host no longer cuts it",
   get_project_context: "lead fix: steer the model to one focused query per topic instead of repeating near-identical searches",
+  get_capabilities: "0.9.154 unhobbling #3: compact capabilities summary is now in DATA up front; get_capabilities is on-demand for full details",
 };
 const historicalName = (surface: Surface, tool: string) => RENAMED[surface][tool]?.from ?? tool;
 const historicalCall = (surface: Surface, tool: string, call: unknown): unknown => {

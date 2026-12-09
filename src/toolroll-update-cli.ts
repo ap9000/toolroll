@@ -15,10 +15,10 @@ import { neverAnswered, unreachableWhy } from "./unreachable.js";
 import { PACKAGE_VERSION } from "./version.js";
 import {
   currentRuntime, driftFact, lastCompletedUpdate, machineSystem, serviceDrift, requestRuntimeUpdateCancel, resumeRuntimeUpdate, retireUpdateJob,
-  readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitNode, type RuntimeRef, type UpdateSystem, type When,
+  readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitFormatForPath, unitNode, type RuntimeRef, type UpdateSystem, type When,
 } from "./toolroll-update.js";
 import { updateStatus, updateStatusLines } from "./update-status.js";
-import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords, readNodeRuntime } from "./engine-sqlite-floor.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, nodeSwitchRefusal, readNodeRuntime } from "./engine-sqlite-floor.js";
 import { readFileSync } from "node:fs";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
@@ -103,6 +103,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
     if (has("id") && !/^[a-f0-9-]{36}$/.test(id ?? "")) { write("--id takes the update's id."); return 2; }
     try {
       const outcome = await resumeRuntimeUpdate(stateDir, system(), id);
+      if (outcome.warning !== undefined) write(`Warning: ${outcome.warning}`);
       write(outcome.message); return outcome.ok ? 0 : 1;
     } finally { if (id !== undefined) retireUpdateJob(id, deps.home); }
   }
@@ -142,14 +143,16 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   const serviceUnit = system().serviceUnit(current, databaseFile);
   const drift = serviceDrift(serviceUnit, current);
   const driftLine = drift === null ? null : driftFact(drift.service, current);
-  // The Node the service runs now, and the one it will run (`--node`), checked before anything is previewed or staged:
-  // a release with the engine refuses a Node whose SQLite has the WAL-reset bug (engine-sqlite-floor.ts).
+  // The Node the service runs now, and the one it will run (`--node`):
+  // - `--node <path>` is validated strictly (must run, match arch, and have a patched SQLite).
+  // - Without `--node`, an unpatched service Node warns once (listing candidate Nodes without executing them) and proceeds.
   const readNode = deps.system?.nodeRuntime ?? readNodeRuntime;
   // The service, or on a watch-only install its watch daemons: the Node the first one that names one runs.
   const units = [serviceUnit, ...system().watchUnits(current)].filter((one): one is string => one !== null);
   let serviceNode: string | null = null;
-  for (const unit of units) { try { serviceNode = unitNode(readFileSync(unit, "utf8")); } catch { serviceNode = null; } if (serviceNode !== null) break; }
+  for (const unit of units) { try { serviceNode = unitNode(readFileSync(unit, "utf8"), unitFormatForPath(unit)); } catch { serviceNode = null; } if (serviceNode !== null) break; }
   const nodeAsked = value("node");
+  let cliNodeWarning: string | null = null;
   if (has("node")) {
     if (nodeAsked === undefined || nodeAsked.startsWith("--")) { write("--node takes the path to a node executable."); return 2; }
     if (units.length === 0) { write("No background service or watch runs Toolroll here, so there is no service Node to change. The toolroll command runs on the node first on your PATH. Nothing was changed."); return 1; }
@@ -159,15 +162,19 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
     const arch = now !== null && !("problem" in now) ? now.arch : process.arch;
     if (asked.arch !== arch) { write(`--node: ${nodeAsked} is built for ${asked.arch}, but the service runs on ${arch}. Choose a ${arch} Node. Nothing was changed.`); return 1; }
     if (!isPatchedNodeSqlite(asked.sqlite)) {
-      write(`--node: ${nodeFloorWords(`${nodeAsked}`, asked, (deps.system?.nodeCandidates ?? (() => nodeCandidates(homedir())))().filter(one => one !== nodeAsked), path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
+      const found = (deps.system?.nodeCandidates ?? (() => nodeCandidates(homedir())))().filter(one => one !== nodeAsked);
+      write(`--node: ${nodeSwitchRefusal(asked, found, path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
       return 1;
     }
   } else if (serviceNode !== null && !isNewer(current.version, version)) {
     const now = readNode(serviceNode);
     if (!("problem" in now) && !isPatchedNodeSqlite(now.sqlite)) {
       const found = (deps.system?.nodeCandidates ?? (() => nodeCandidates(homedir())))();
-      write(`Toolroll ${version} can't run on this Node. ${nodeFloorWords("The background service", now, found, path => `toolroll update${has("version") ? ` --version ${version}` : ""} --node ${path} --yes`)} Nothing was changed.`);
-      return 1;
+      cliNodeWarning = nodeSqliteWarning(now, found, {
+        subject: "The background service",
+        fix: path => `toolroll update${has("version") ? ` --version ${version}` : ""} --node ${path} --yes`,
+      });
+      if (cliNodeWarning !== null) write(`Warning: ${cliNodeWarning}`);
     }
   }
   const node = nodeAsked !== undefined && nodeAsked !== serviceNode ? nodeAsked : undefined;
@@ -181,6 +188,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
     }
     if (when === "at") write(`Waiting until ${at}. Keep this running.`);
     const outcome = await startRuntimeUpdate({ stateDir, databaseFile, current, actor, version, when, at: at ?? null, realign: true, ...(node === undefined ? {} : { node }) }, system());
+    if (cliNodeWarning === null && outcome.warning !== undefined) write(`Warning: ${outcome.warning}`);
     write(outcome.message);
     return outcome.ok ? 0 : 1;
   }
@@ -208,6 +216,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   }
   if (when === "at") write(`Waiting until ${at}. Keep this running, or schedule it from Settings → Updates in the console.`);
   const outcome = await startRuntimeUpdate({ stateDir, databaseFile, current, actor, version, when, at: at ?? null, allowDowngrade: downgrade, ...(node === undefined ? {} : { node }) }, system());
+  if (cliNodeWarning === null && outcome.warning !== undefined) write(`Warning: ${outcome.warning}`);
   write(outcome.message);
   return outcome.ok ? 0 : 1;
 }

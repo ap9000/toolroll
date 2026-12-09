@@ -240,7 +240,8 @@ function acquireLocked(
       const placedRef = store.refForId(taskRef);
       const placedRepo = placedRef?.repo ?? null;
       if (placedRepo === null) return { ok: false as const, reason: "unplaced" as const };
-      if (!gate.runner.repos.includes(placedRepo)) {
+      // Only verified repositories in runner.repos carry claim authority; deferred (adoption-only) repos do not.
+      if (!gate.runner.repos.includes(placedRepo) || (gate.runner.deferredRepos?.includes(placedRepo) ?? false)) {
         return { ok: false as const, reason: "unauthorized-repo" as const, repo: placedRepo };
       }
       // The watch may have lapsed while this pass awaited I/O, before its heartbeat callback ran. Runner tokens
@@ -2089,6 +2090,7 @@ export function currentClaim(store: Store, taskRef: number, now: Date): Claim | 
 export function reap(store: Store, now: Date): Claim[] {
   const stamp = now.toISOString();
   const db = store.handle;
+  if (db.prepare("SELECT 1 FROM claim WHERE released_at IS NULL AND expires_at <= ? LIMIT 1").get(stamp) === undefined) return [];
 
   // One transaction, so the list returned is exactly the list released — a
   // lease expiring between the read and the write belongs to the next reap.

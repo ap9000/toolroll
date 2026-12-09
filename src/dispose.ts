@@ -1,6 +1,7 @@
 // Assignment tracking grants no repair authority or attempts.
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
 import { recordAgentSaid } from "./store.js";
+import { failLaunch, launchVerdictWords } from "./launch-failures.js";
 import { blockAfterSignedOut } from "./fallback.js";
 import { authorizeCheckOnly } from "./check-only.js";
 import { proposeNewRoute } from "./route-change.js";
@@ -103,7 +104,8 @@ export type Disposition =
    * task is back in the queue — no strike, no backoff — so the next builder
    * pass resumes it from the kept work. */
   | { kind: "handed-back"; requeued: boolean }
-  | { kind: "invariant"; reason: string };
+  /** `launch`: what launch-failures.ts made of it, in the words the watch log adds (empty when nothing was noted). */
+  | { kind: "invariant"; reason: string; launch: string };
 
 /** The reasons tick classifies as the attempt itself breaking. */
 const TICK_FAILURE_REASONS = new Set([
@@ -456,6 +458,14 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
 
   // no-claim, not-yours, not-leased, protected-branch, wrong-branch:
   // invariants the dispatcher was supposed to uphold.
+  if (policy === "tick" && result.reason !== "auth-mode" && result.reason !== "stale-approval") {
+    // Launch failures never loop (launch-failures.ts): noted against the task in the same transaction that hands its
+    // claim back, so the next pass backs off instead of trying again at once, forever.
+    const at = clock();
+    const noted = failLaunch(store, { taskRef, taskId, reason: result.reason, message: result.message, lease: leaseId ?? null }, () => { if (leaseId !== undefined) release(store, leaseId, at); }, at);
+    store.finishRun(runId, { outcome: "refused", reason: result.reason, now: clock() });
+    return { kind: "invariant", reason: result.reason, launch: launchVerdictWords(noted, at) };
+  }
   if (leaseId !== undefined) release(store, leaseId, clock());
   store.finishRun(runId, { outcome: "refused", reason: result.reason, now: clock() });
   // A fallback agent not signed in to its plan: the task waits for a person's retry, never loops (fallback.ts).
@@ -473,11 +483,23 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
     return { kind: "skipped", reason: "stale-approval" as never };
   }
 
-  return { kind: "invariant", reason: result.reason };
+  return { kind: "invariant", reason: result.reason, launch: "" };
 }
 
-/** How long a task waits after the storage check couldn't finish before it tries again on its own. */
+/** How long a task waits after the storage check couldn't finish before it tries again on its own: doubled for each
+ * time in a row it couldn't, up to STORAGE_RETRY_CAP_MS. */
 const STORAGE_RETRY_MS = 10 * 60_000;
+const STORAGE_RETRY_CAP_MS = 2 * 60 * 60_000;
+
+/** How many of the task's latest attempts in a row the storage check stopped (the one just refused included). */
+function storageStreak(store: Store, taskRef: number): number {
+  let count = 0;
+  for (const one of store.runsFor(taskRef)) {
+    if (one.outcome === "refused" && one.reason === "protected-storage") count++;
+    else if (one.finishedAt !== null) break;
+  }
+  return count;
+}
 
 /**
  * The storage HOLD: the check couldn't finish, so no launch can be fenced
@@ -486,16 +508,21 @@ const STORAGE_RETRY_MS = 10 * 60_000;
  * (unhold) lifts it at once. One message per task an hour, with the words.
  */
 function holdForStorage(store: Store, args: { taskRef: number; taskId: string; message: string }, now: Date): void {
-  store.holdOwned({ taskRef: args.taskRef, ownerKind: "backoff", ownerId: `storage:${args.taskRef}`, reason: `${STORAGE_HOLD_PREFIX}${args.message}`, until: new Date(now.getTime() + STORAGE_RETRY_MS) }, now);
+  // Launch failures never loop (launch-failures.ts): each refusal in a row waits twice as long, and the person is
+  // told once per run of them, not once an hour for as long as it lasts.
+  const streak = Math.max(1, storageStreak(store, args.taskRef));
+  const wait = Math.min(STORAGE_RETRY_CAP_MS, STORAGE_RETRY_MS * 2 ** (streak - 1));
+  store.holdOwned({ taskRef: args.taskRef, ownerKind: "backoff", ownerId: `storage:${args.taskRef}`, reason: `${STORAGE_HOLD_PREFIX}${args.message}`, until: new Date(now.getTime() + wait) }, now);
+  if (streak > 1) return;
   store.enqueueNotification(
     {
       source: { taskRef: args.taskRef },
-      dedupeKey: `protected-storage:${args.taskRef}:${now.toISOString().slice(0, 13)}`,
+      dedupeKey: `protected-storage:${args.taskRef}:${now.toISOString()}`,
       kind: "protected-storage",
       pushClass: "attention",
       link: `/t/${encodeURIComponent(args.taskId)}`,
       subject: `${args.taskId}: waiting for macOS permission`,
-      body: `${args.message}\nIt tries again on its own in ${STORAGE_RETRY_MS / 60_000} minutes.`,
+      body: `${args.message}\nIt tries again on its own in ${wait / 60_000} minutes, then less often.`,
     },
     now,
   );

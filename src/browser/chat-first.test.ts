@@ -167,3 +167,25 @@ test("quiet page visits: a conversation another tab started is not adopted witho
   await act(async () => { await new Promise(done => setTimeout(done, 20)); });
   expect(document.body.textContent).toContain("This conversation changed or ended");
 });
+
+test("unpatched Node SQLite banner shows once, dismisses into localStorage, and stays hidden on remount", async () => {
+  window.localStorage.clear();
+  const warning = "Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database when several Toolroll processes share it.";
+  const initial = workspace({ nodeSqlite: { sqlite: "3.50.4", key: "22.22.0:3.50.4", message: warning } });
+  await mount(initial);
+  const banner = document.querySelector('[data-node-sqlite="3.50.4"]');
+  expect(banner?.textContent).toContain(warning);
+  const dismiss = banner?.querySelector<HTMLButtonElement>('button[aria-label="Dismiss the Node SQLite warning"]');
+  expect(dismiss).not.toBeNull();
+  await act(async () => { dismiss!.click(); });
+  expect(document.querySelector('[data-node-sqlite="3.50.4"]')).toBeNull();
+  expect(window.localStorage.getItem("toolroll.dismissed-node-sqlite")).toBe("22.22.0:3.50.4");
+
+  // Remounting with the same unpatched Node+SQLite key stays dismissed.
+  await act(async () => root?.unmount());
+  root = null;
+  document.body.innerHTML = "";
+  await mount(initial);
+  expect(document.querySelector('[data-node-sqlite="3.50.4"]')).toBeNull();
+  window.localStorage.clear();
+});

@@ -13,6 +13,7 @@ import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { admitProject, commandLineActor, releaseProject } from "./project-admission.js";
 import { loadProjectRegistry } from "./repos.js";
+import { clearDeferredProjectBlocked, getDeferredProjectBlock, recordDeferredProjectBlocked } from "./deferred-project-access.js";
 import { inFolderScope } from "./folder-gate.js";
 
 const NOW = new Date("2026-10-05T12:00:00.000Z");
@@ -205,4 +206,77 @@ test("removing a project whose folder didn't answer removes that exact saved pat
   const registry = await loadProjectRegistry(registryFile);
   expect("error" in registry ? registry : registry.repos).toEqual([outside]);
   expect(store.listProjects().map(one => one.path)).toEqual([outside]);
+});
+
+test("blocked-project removal acts only on the exact stored record, never removes aliases of another saved project, and denies if the record no longer matches", async () => {
+  const outside = join(base, "outside-saved");
+  const blockedLink = join(base, "blocked-alias");
+  mkdirSync(outside);
+  symlinkSync(outside, blockedLink);
+  writeFileSync(registryFile, JSON.stringify({ version: 2, repos: [blockedLink, outside], roots: [] }));
+  store.upsertProject(outside, "outside-saved", NOW, { remoteUrl: null });
+  recordDeferredProjectBlocked(store, { path: blockedLink, detail: "EPERM: operation not permitted", now: NOW, platform: "darwin" });
+  const block = getDeferredProjectBlock(store, blockedLink)!;
+
+  // Mismatched path or mismatched blockedAt is denied before touching registry, store, or block.
+  const consoleActor = { label: "alex", origin: "console" as const };
+  expect(await releaseProject(store, {
+    registryFile, path: outside, actor: consoleActor, now: NOW,
+    exactPath: true, blockedRecord: { path: block.path, blockedAt: block.blockedAt },
+  })).toMatchObject({ ok: false, reason: "moved" });
+  expect(await releaseProject(store, {
+    registryFile, path: blockedLink, actor: consoleActor, now: NOW,
+    exactPath: true, blockedRecord: { path: block.path, blockedAt: "2026-01-01T00:00:00.000Z" },
+  })).toMatchObject({ ok: false, reason: "moved" });
+  expect(getDeferredProjectBlock(store, blockedLink)).not.toBeNull();
+  const afterDeny = await loadProjectRegistry(registryFile);
+  expect("error" in afterDeny ? afterDeny : afterDeny.repos).toEqual([blockedLink, outside]);
+  expect(store.listProjects().map(one => one.path)).toEqual([outside]);
+
+  // Mid-removal loss of the blocked record between registry lock and store transaction denies and restores the registry entry.
+  let checks = 0;
+  const raced = await releaseProject(store, {
+    registryFile, path: blockedLink, actor: consoleActor, now: NOW,
+    exactPath: true, blockedRecord: { path: block.path, blockedAt: block.blockedAt },
+    stillAllowed: candidate => {
+      checks += 1;
+      // Passes pre-check, post-load, and registry-lock checks; loses authority in the store transaction.
+      return candidate === blockedLink && checks < 4;
+    },
+  });
+  expect(raced).toMatchObject({ ok: false, reason: "moved" });
+  const afterRace = await loadProjectRegistry(registryFile);
+  expect("error" in afterRace ? afterRace : afterRace.repos).toEqual([blockedLink, outside]);
+  expect(getDeferredProjectBlock(store, blockedLink)).not.toBeNull();
+  expect(store.listProjects().map(one => one.path)).toEqual([outside]);
+
+  // Valid exact-record removal removes only blockedLink and clears only blockedLink's block; outside stays untouched.
+  const released = await releaseProject(store, {
+    registryFile, path: blockedLink, actor: consoleActor, now: NOW,
+    exactPath: true, blockedRecord: { path: block.path, blockedAt: block.blockedAt },
+    stillAllowed: candidate => candidate === blockedLink,
+  });
+  expect(released).toMatchObject({ ok: true, repo: blockedLink, removed: true });
+  const afterRelease = await loadProjectRegistry(registryFile);
+  expect("error" in afterRelease ? afterRelease : afterRelease.repos).toEqual([outside]);
+  expect(store.listProjects().map(one => one.path)).toEqual([outside]);
+  expect(getDeferredProjectBlock(store, blockedLink)).toBeNull();
+
+  // Once the blocked record is gone, repeating the exact-record removal is denied and still leaves outside untouched.
+  expect(await releaseProject(store, {
+    registryFile, path: blockedLink, actor: consoleActor, now: NOW,
+    exactPath: true, blockedRecord: { path: block.path, blockedAt: block.blockedAt },
+  })).toMatchObject({ ok: false, reason: "moved" });
+  // Even when a fresh block exists for blockedLink without a registry line of its own, removing it never touches its alias target.
+  const later = new Date(NOW.getTime() + 60_000);
+  recordDeferredProjectBlocked(store, { path: blockedLink, detail: "EPERM: operation not permitted", now: later, platform: "darwin" });
+  const secondBlock = getDeferredProjectBlock(store, blockedLink)!;
+  expect(await releaseProject(store, {
+    registryFile, path: blockedLink, actor: consoleActor, now: later,
+    exactPath: true, blockedRecord: { path: secondBlock.path, blockedAt: secondBlock.blockedAt },
+  })).toMatchObject({ ok: true, repo: blockedLink, removed: false });
+  const finalRegistry = await loadProjectRegistry(registryFile);
+  expect("error" in finalRegistry ? finalRegistry : finalRegistry.repos).toEqual([outside]);
+  expect(store.listProjects().map(one => one.path)).toEqual([outside]);
+  clearDeferredProjectBlocked(store, outside);
 });

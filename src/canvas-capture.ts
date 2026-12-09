@@ -14,13 +14,14 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 import http from "node:http";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canvasCacheRoot, imageMime, repoHash, webSlug } from "./canvas-reads.js";
 import { gitStateKey } from "./canvas-state-key.js";
+import { chromeLaunchArgs } from "./chrome-launch.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
@@ -266,42 +267,52 @@ function resolveExecutableOnPath(cmd: string): string {
 
 async function captureUrlWithBrowser(browser: string, url: string, width: number, height: number, outPath: string): Promise<boolean> {
   const tmpPath = `${outPath}.tmp-${process.pid}-${Date.now()}.png`;
+  const tmpProfile = mkdtempSync(join(tmpdir(), "toolroll-canvas-chrome-"));
+  const args = chromeLaunchArgs([
+    "--headless=new",
+    `--user-data-dir=${tmpProfile}`,
+    "--disable-gpu",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--hide-scrollbars",
+    `--window-size=${width},${height}`,
+    "--virtual-time-budget=2500",
+    `--screenshot=${tmpPath}`,
+    url,
+  ], { ephemeral: true });
+  let child: ChildProcess;
+  try {
+    child = spawn(browser, args, { stdio: "ignore", env: withoutLeadTokenEnv({ ...process.env, HOME: homedir() }) });
+  } catch {
+    try { rmSync(tmpProfile, { recursive: true, force: true }); } catch { /* ignore */ }
+    return false;
+  }
   return new Promise(resolveShot => {
-    const args = [
-      "--headless=new",
-      "--disable-gpu",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--hide-scrollbars",
-      `--window-size=${width},${height}`,
-      "--virtual-time-budget=2500",
-      `--screenshot=${tmpPath}`,
-      url,
-    ];
-    const child = spawn(browser, args, { stdio: "ignore", env: withoutLeadTokenEnv({ ...process.env, HOME: homedir() }) });
+    let settled = false;
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } }, CHROME_SHOT_TIMEOUT_MS);
-    child.on("error", () => {
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      try { unlinkSync(tmpPath); } catch { /* ignore */ }
-      resolveShot(false);
-    });
+      try { rmSync(tmpProfile, { recursive: true, force: true }); } catch { /* ignore */ }
+      if (!ok) { try { unlinkSync(tmpPath); } catch { /* ignore */ } }
+      resolveShot(ok);
+    };
+    child.on("error", () => done(false));
     child.on("close", code => {
-      clearTimeout(timer);
       if (code !== 0) {
-        try { unlinkSync(tmpPath); } catch { /* ignore */ }
-        resolveShot(false);
+        done(false);
         return;
       }
       try {
         const bytes = readFileSync(tmpPath);
         if (bytes.length > 0 && imageMime(bytes) === "image/png") {
           renameSync(tmpPath, outPath);
-          resolveShot(true);
+          done(true);
           return;
         }
       } catch { /* fall through */ }
-      try { unlinkSync(tmpPath); } catch { /* ignore */ }
-      resolveShot(false);
+      done(false);
     });
   });
 }

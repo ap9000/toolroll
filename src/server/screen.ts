@@ -3,7 +3,7 @@
  * and `src/server/kit.ts`.
  */
 import type { ApprovalFacts } from "../design/kit.js";
-import type { BrowserSignIn, BrowserUpdateNotice, BrowserWorkspace, PageWork } from "../browser-workspace.js";
+import type { BrowserNodeSqliteNotice, BrowserSignIn, BrowserUpdateNotice, BrowserWorkspace, PageWork } from "../browser-workspace.js";
 import { html, type Html } from "../html.js";
 import type { ProjectPeek } from "../task-projection.js";
 import { when } from "./chrome-helpers.js";
@@ -31,6 +31,7 @@ export type Chrome = {
   modeBanner?: { words: string; name: string };
   signIn?: BrowserSignIn[];
   update?: BrowserUpdateNotice;
+  nodeSqlite?: BrowserNodeSqliteNotice;
   updateWaiting?: { words: string };
   chat?: boolean;
   code?: boolean;
