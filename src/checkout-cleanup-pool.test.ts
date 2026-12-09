@@ -437,6 +437,48 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
     expect(existsSync(planItem.path)).toBe(true);
   });
 
+  test.each(["occupancy", "family"] as const)("reclaim keeps all files when %s changes during removal preflight", async change => {
+    setCheckoutIdle(store, "never", "alex", T0);
+    store.setCheckoutCleanup("finished", "alex", T0);
+    const item = await makeCheckout("preflight-plan", {
+      branch: "toolroll-plan/preflight-plan", role: "planner", planRecorded: true, state: "cancelled",
+    });
+    store.createTask({ id: "preflight-rev", title: "Sibling revision" }, T0);
+    const sibling = store.refFor("built-in", "preflight-rev").id;
+    store.placeTask(sibling, repo);
+    store.handle.prepare("UPDATE task_ref SET revision_of = ? WHERE id = ?").run("preflight-plan", sibling);
+    store.setTaskState("preflight-rev", "done", T0);
+    const protocolFile = join(item.path, "STANDING-ORDERS-DONE-preflight.json");
+    writeFileSync(protocolFile, "{}\n");
+    let proven = false, removing = false, flipped = false, occupied = false;
+    const runner: import("./worktree.js").Runner = async (file, args, opts) => {
+      const result = await exec(file, args, opts);
+      if (proven && opts?.cwd === repo && args.includes("config")) removing = true;
+      if (removing && !flipped && args.includes("ls-files")) {
+        flipped = true;
+        if (change === "occupancy") occupied = true;
+        else store.setTaskState("preflight-rev", "queued", at(1));
+      }
+      return result;
+    };
+    const racePool = new WorktreePool(store, { root: poolRoot, runner });
+    const prove = racePool.proveRecreatable.bind(racePool);
+    racePool.proveRecreatable = async (row, heads) => {
+      const result = await prove(row, heads);
+      proven = true;
+      return result;
+    };
+    const result = await cleanCheckouts(store, racePool, () => at(1), {
+      manual: false, actor: "worker", only: new Set([item.path]),
+      idle: { occupied: () => occupied },
+    });
+    expect(flipped).toBe(true);
+    expect(result.removed).toEqual([]);
+    expect(existsSync(item.path)).toBe(true);
+    expect(existsSync(protocolFile)).toBe(true);
+    expect(store.getWorktree(item.path)).not.toBeNull();
+  });
+
   test("(f) reclaim re-checks family state and OS occupancy under the same reservation AFTER awaited proofs and git inspections, immediately before removal", async () => {
     setCheckoutIdle(store, "never", "alex", T0);
     store.setCheckoutCleanup("finished", "alex", T0);

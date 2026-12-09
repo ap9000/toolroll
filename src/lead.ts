@@ -24,7 +24,7 @@ import { Buffer } from "node:buffer";
 import { leadToolFailureReason, leadToolLabel, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
 import { createHash } from "node:crypto";
 import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, LeadThread, LeadTurnEvidence, Store, SubscriptionChatProviderId } from "./store.js";
-import { leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
+import { briefly, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
 import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import { leadReplyPlan, quickAdvertises, quickLeadModel, quickStepEscalates, routeWords } from "./lead-route.js";
 import { leadPrefixSha, recordLeadStepBestEffort, type LeadCacheTtl, type LeadStepInput } from "./lead-cache.js";
@@ -419,7 +419,6 @@ type QuickEscalationHandoff = {
   fromTokensOut: number;
   operatorMessageId: number;
   startedAtMs: number;
-  onQuickSettled: () => void;
 };
 
 function failureForHandoffRefusal(refused: LeadRefusal): LeadFailure {
@@ -457,7 +456,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         clock(),
       );
       store.dropLeadAsk(handoff.fromTurn);
-      handoff.onQuickSettled();
       if (!saved) return { ok: false, turn: handoff.fromTurn, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
     }
     return { ok: false, turn: handoff.fromTurn, failed, message: messageText, unknownSpend: false };
@@ -721,7 +719,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   if (!admitted.ok) {
     if (admitted.reason === "superseded" && handoff !== undefined) {
       handoffSettled = true;
-      handoff.onQuickSettled();
       return { ok: false, turn: handoff.fromTurn, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
     }
     return refuse(admitted.reason === "superseded" ? "concurrent" : admitted.reason);
@@ -729,7 +726,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   if (handoff !== undefined) {
     handoffCommitted = true;
     handoffSettled = true;
-    handoff.onQuickSettled();
   }
   if ("replayed" in admitted) return { ok: true, replayed: true, turn: admitted.turnId };
   // Idle turns bind console attachments inside `onAdmitted` once `messageId` exists: refresh DATA handles from
@@ -745,23 +741,24 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const turnId = admitted.turnId;
   const started = { generation: admitted.generation };
   const turnStartedAt = handoff?.startedAtMs ?? now.getTime();
-  // Best-effort, non-blocking cache telemetry queued per step and flushed only AFTER reply settlement (never touches a reply).
+  // Defer telemetry until the reply promise and its callers have settled, including quick-to-main handoffs.
   const pendingLedger: LeadStepInput[] = [];
   const flushStepLedger = (): void => {
     if (pendingLedger.length === 0) return;
-    let settledTurn = false;
-    try {
-      const state = store.getLeadTurn(turnId)?.state;
-      settledTurn = state === "answered" || state === "failed";
-    } catch {
-      settledTurn = false;
-    }
-    if (!settledTurn) return;
-    const queued = pendingLedger.splice(0);
-    for (const entry of queued) {
-      const recorded = recordLeadStepBestEffort(store, entry);
-      if (!recorded.ok && recorded.busy) break;
-    }
+    setImmediate(() => {
+      try {
+        briefly(store, () => {
+          const state = store.getLeadTurn(turnId)?.state;
+          if (state !== "answered" && state !== "failed") return;
+          for (const entry of pendingLedger.splice(0)) {
+            const recorded = recordLeadStepBestEffort(store, entry);
+            if (!recorded.ok && recorded.busy) break;
+          }
+        }, 0);
+      } catch (error) {
+        try { console.warn(`lead-cache: skipped telemetry for reply ${turnId}: ${String(error)}`); } catch { /* logging never throws */ }
+      }
+    });
   };
   try {
   const progress = (event: LeadProgress): void => { try { input.onProgress?.(event); } catch { /* a watcher never breaks the turn */ } };
@@ -1103,7 +1100,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         fromTokensOut: tokensOut,
         operatorMessageId: admitted.messageId,
         startedAtMs: turnStartedAt,
-        onQuickSettled: flushStepLedger,
       });
     }
 

@@ -150,9 +150,9 @@ export function recordLeadStep(store: Store, input: LeadStepInput): number {
 }
 
 /**
- * Best-effort, non-blocking insert into `lead_step` after step/reply settlement.
+ * Best-effort insert into `lead_step`, called off the response-return path after settlement.
  * Uses `busy_timeout = 0` so a locked SQLite database fails immediately with zero busy wait,
- * and swallows+logs any failure so cache telemetry can never lose or delay a response.
+ * and swallows+logs any failure. Synchronous disk I/O can still block, so callers must defer it.
  */
 export function recordLeadStepBestEffort(
   store: Store,

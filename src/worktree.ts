@@ -1173,13 +1173,18 @@ export class WorktreePool {
     if (found !== "clean") return found;
     const status = await git(row.path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
     if (status.code !== 0) return "unreadable";
-    // Final synchronous guard after all awaited proofs and Git inspections, immediately before touching any files or removing.
+    // Check now, then again inside teardownGit after its awaited preflight, before touching any files.
     if (beforeRemove !== undefined && !beforeRemove()) return "aborted";
-    for (const line of status.stdout.split("\n")) {
-      const name = line.startsWith("?? ") ? line.slice(3).trim() : "";
-      if (name === MARKER || (name !== "" && looksLikeProtocolFile(name))) rmSync(join(row.path, name), { recursive: true, force: true });
-    }
-    const gone = await git(row.repo, ["worktree", "remove", row.path]);
+    let aborted = false;
+    const gone = await git(row.repo, ["worktree", "remove", row.path], () => {
+      if (beforeRemove !== undefined && !beforeRemove()) { aborted = true; return false; }
+      for (const line of status.stdout.split("\n")) {
+        const name = line.startsWith("?? ") ? line.slice(3).trim() : "";
+        if (name === MARKER || (name !== "" && looksLikeProtocolFile(name))) rmSync(join(row.path, name), { recursive: true, force: true });
+      }
+      return true;
+    });
+    if (aborted) return "aborted";
     if (gone.code !== 0) return (await this.isDirty(row.path, false, git)) === false ? "git refused" : "has changes";
     this.forgetRemoved(row);
     return "removed";
@@ -1224,7 +1229,7 @@ export class WorktreePool {
   }
 
   /** All disposal and inspection paths share the hardened teardown boundary. */
-  private readonly teardown: Git = (cwd, args) => teardownGit(this.runner)(cwd, args);
+  private readonly teardown: Git = (cwd, args, beforeRemove) => teardownGit(this.runner)(cwd, args, beforeRemove);
 
   private git(
     cwd: string,

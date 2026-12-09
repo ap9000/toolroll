@@ -23,7 +23,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "lead-cache-"));
   store = openStore(join(dir, "orders.db"));
 });
-afterEach(() => {
+afterEach(async () => {
+  await new Promise<void>(resolve => setImmediate(resolve));
   store.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -118,6 +119,7 @@ describe("lead_step per-step cache ledger recording", () => {
     expect(out).toMatchObject({ ok: true, steps: 2 });
     if (!out.ok) throw new Error("turn failed");
 
+    await new Promise<void>(resolve => setImmediate(resolve));
     const rows = listLeadSteps(store, out.turn);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
@@ -196,6 +198,7 @@ describe("lead_step per-step cache ledger recording", () => {
     });
     expect(quickOut).toMatchObject({ ok: true, steps: 1 });
     if (!quickOut.ok) throw new Error("quick turn failed");
+    await new Promise<void>(resolve => setImmediate(resolve));
     const quickRows = listLeadSteps(store, quickOut.turn);
     expect(quickRows).toHaveLength(1);
     expect(quickRows[0]).toMatchObject({
@@ -245,6 +248,7 @@ describe("lead_step per-step cache ledger recording", () => {
     });
     expect(grokOut).toMatchObject({ ok: true, steps: 1 });
     if (!grokOut.ok) throw new Error("grok turn failed");
+    await new Promise<void>(resolve => setImmediate(resolve));
     const grokRows = listLeadSteps(store, grokOut.turn);
     expect(grokRows).toHaveLength(1);
     expect(grokRows[0]).toMatchObject({
@@ -465,6 +469,38 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
   };
   const directKey = "sk-ant-test-key-0123456789abcdef";
 
+  test("the reply resolves before a slow synchronous ledger insert starts or finishes", async () => {
+    const who = setupPrincipal();
+    const session = openSession(who, credentialKeyOf("anthropic-api", directKey), 200_000_000, BASE_NOW);
+    const thread = store.openLeadThread(who.name, who.ceilingDigest, BASE_NOW).thread;
+    const events: string[] = [];
+    (store.handle as unknown as DatabaseSync).function("slow_ledger_insert", () => {
+      events.push("insert started");
+      // A real synchronous SQLite stall, not an asynchronous mock of its API.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      events.push("insert finished");
+      return 0;
+    });
+    store.handle.exec(`CREATE TRIGGER slow_lead_step BEFORE INSERT ON lead_step
+      BEGIN SELECT slow_ledger_insert(); END;`);
+    try {
+      const out = await runLeadTurn({
+        store, who, session, thread, config: directConfig, key: directKey,
+        message: "status?", clock: () => BASE_NOW,
+        fetcher: (async () => directAnswer([{ type: "text", text: "Ready." }], {
+          input_tokens: 100, output_tokens: 15,
+        })) as typeof fetch,
+      });
+      events.push("reply resolved");
+      expect(out).toMatchObject({ ok: true, reply: "Ready." });
+      expect(events).toEqual(["reply resolved"]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(events).toEqual(["reply resolved", "insert started", "insert finished"]);
+    } finally {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  });
+
   test("records lead_step only AFTER step and reply settlement have committed", async () => {
     const who = setupPrincipal();
     const session = openSession(who, credentialKeyOf("anthropic-api", directKey), 200_000_000, BASE_NOW);
@@ -506,6 +542,7 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
     });
     expect(out).toMatchObject({ ok: true, reply: "All clear." });
     if (!out.ok || out.replayed) throw new Error("expected answered turn");
+    await new Promise<void>(resolve => setImmediate(resolve));
     // The trigger allowed the insert ONLY because settlement committed first.
     expect(listLeadSteps(store, out.turn)).toHaveLength(1);
   });
@@ -550,6 +587,7 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
       expect(stepRow?.state).toBe("answered");
       expect(store.listLeadMessages(thread.id, 10).some(m => m.role === "assistant" && m.text === "Saved despite telemetry failure.")).toBe(true);
       expect(listLeadSteps(store, out.turn)).toHaveLength(0);
+      await new Promise<void>(resolve => setImmediate(resolve));
       expect(warn).toHaveBeenCalled();
     } finally {
       warn.mockRestore();
@@ -600,6 +638,7 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
       // Must return immediately without hitting the 15s busy_timeout wait.
       expect(elapsedMs).toBeLessThan(1_000);
       expect(locked).toBe(true);
+      await new Promise<void>(resolve => setImmediate(resolve));
       expect(warn).toHaveBeenCalled();
     } finally {
       spy.mockRestore();

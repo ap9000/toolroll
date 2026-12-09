@@ -54,7 +54,8 @@ function execEngineGitCheck(args: readonly string[], timeoutMs: number): Promise
   });
 }
 
-export type Git = (cwd: string, args: readonly string[]) => Promise<ExecResult>;
+/** beforeRemove runs synchronously after removal preflight, immediately before destructive execution. */
+export type Git = (cwd: string, args: readonly string[], beforeRemove?: () => boolean) => Promise<ExecResult>;
 
 /** Fixed on every teardown command, ahead of its own arguments. */
 export const TEARDOWN_FLAGS: readonly string[] = [
@@ -302,7 +303,7 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
     const key = commandSetting(config.stdout, { lfsChecked: true });
     return key === null ? null : refused(`the project's git config sets ${key}, which can run a command`);
   };
-  return (cwd, args) => inView(cwd, binding, async (view, restore) => {
+  return (cwd, args, beforeRemove) => inView(cwd, binding, async (view, restore) => {
     const problem = await configProblem(cwd, view.env);
     if (problem !== null) return problem;
     const removal = args[0] === "worktree" && args[1] === "remove";
@@ -317,7 +318,9 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
     }
     const ran = async (env: Record<string, string>) => {
       if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
-      return restore(await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, ...safeArgs], options(cwd, env)), args);
+      const runOptions = options(cwd, env);
+      if (removal && beforeRemove !== undefined && !beforeRemove()) return refused("the checkout is no longer available for removal");
+      return restore(await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, ...safeArgs], runOptions), args);
     };
     if (!(removal || inspection || args.includes("checkout") || args.includes("clean"))) return ran(view.env);
     // The checkout the command acts on, in its own view (bound to the same repository), checked first.
