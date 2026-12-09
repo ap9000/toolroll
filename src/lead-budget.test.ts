@@ -1,81 +1,84 @@
 /**
- * Fixed-context budget gate for the Lead agent (docs/plans/token-efficiency.md #3).
+ * Fixed-context budget gate for the Lead agent (Wave 1 #5).
  *
- * Every Lead step pays for `LEAD_CONTRACT` + `LEAD_CORE_TOOLS`. Each budget below records the measured baseline and
- * enforces a +25% hard CI ceiling so silent prefix bloat (an unreviewed contract paragraph, a sprawling tool
- * description, or a new core tool) fails CI immediately instead of creeping into every reply.
+ * Every Lead step pays for `LEAD_CONTRACT` + `LEAD_CORE_TOOLS`. Each budget below records today's exact measured
+ * baseline and enforces a +5% hard CI line so silent prefix bloat fails CI immediately.
  */
-import { Buffer } from "node:buffer";
 import { describe, expect, test } from "vitest";
 import { LEAD_CONTRACT } from "./lead-contract.js";
 import { LEAD_CORE_TOOLS, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
+import {
+  approxTokens,
+  checkLeadFixedContextBudget,
+  LEAD_BUDGET_BASELINES,
+  LEAD_BUDGET_MULTIPLIER,
+} from "./lead-budget.js";
 
-const HARD_CI_MULTIPLIER = 1.25;
-const hardCeiling = (baseline: number): number => Math.ceil(baseline * HARD_CI_MULTIPLIER);
-const approxTokens = (bytes: number): number => Math.ceil(bytes / 4);
+describe("lead fixed-context budget (+5% hard CI line)", () => {
+  const checked = checkLeadFixedContextBudget(LEAD_CONTRACT, LEAD_TOOL_SCHEMAS, LEAD_CORE_TOOLS);
 
-/** Measured baselines (bytes) from docs/plans/token-efficiency.md. */
-const BASELINE = {
-  contractBytes: 16_116,
-  coreToolSchemasBytes: 27_319,
-  fixedPrefixBytes: 43_435,
-  fullRegistryBytes: 85_361,
-  /** Standard individual tool description baseline (longest core description is `remember` at 778 B). */
-  toolDescriptionBytes: 800,
-} as const;
+  test("hard CI multiplier is locked to +5%", () => {
+    expect(LEAD_BUDGET_MULTIPLIER).toBe(1.05);
+  });
 
-/** Known deferred tools whose descriptions currently carry domain guides (tracked for trim in #6; capped at +25%). */
-const DEFERRED_DESCRIPTION_BASELINES: Readonly<Record<string, number>> = Object.freeze({
-  propose_flow: 8_469,
-  get_flows: 3_941,
-  propose_subagent: 2_466,
-  show_card: 1_398,
-});
-
-describe("lead fixed-context budget (+25% hard CI ceiling)", () => {
-  const coreSchemas = LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name));
-  const contractBytes = Buffer.byteLength(LEAD_CONTRACT, "utf8");
-  const coreBytes = Buffer.byteLength(JSON.stringify(coreSchemas), "utf8");
-  const fullBytes = Buffer.byteLength(JSON.stringify(LEAD_TOOL_SCHEMAS), "utf8");
-
-  test("LEAD_CONTRACT stays under its byte and approximate token ceiling", () => {
-    const byteCeiling = hardCeiling(BASELINE.contractBytes);
+  test("LEAD_CONTRACT stays under its +5% byte and approximate token ceiling", () => {
+    const { contractBytes } = checked.measured;
+    const byteCeiling = checked.ceilings.contractBytes;
     const tokenCeiling = approxTokens(byteCeiling);
     expect(contractBytes, `LEAD_CONTRACT is ${contractBytes} B (ceiling ${byteCeiling} B)`).toBeLessThanOrEqual(byteCeiling);
     expect(approxTokens(contractBytes), `LEAD_CONTRACT is ~${approxTokens(contractBytes)} tokens (ceiling ${tokenCeiling})`).toBeLessThanOrEqual(tokenCeiling);
   });
 
-  test("LEAD_CORE_TOOLS serialized schemas stay under their byte and approximate token ceiling", () => {
-    const byteCeiling = hardCeiling(BASELINE.coreToolSchemasBytes);
+  test("LEAD_CORE_TOOLS serialized schemas stay under their +5% byte and approximate token ceiling", () => {
+    const { coreToolSchemasBytes } = checked.measured;
+    const byteCeiling = checked.ceilings.coreToolSchemasBytes;
     const tokenCeiling = approxTokens(byteCeiling);
-    expect(coreBytes, `LEAD_CORE_TOOLS schemas are ${coreBytes} B (ceiling ${byteCeiling} B)`).toBeLessThanOrEqual(byteCeiling);
-    expect(approxTokens(coreBytes), `LEAD_CORE_TOOLS schemas are ~${approxTokens(coreBytes)} tokens (ceiling ${tokenCeiling})`).toBeLessThanOrEqual(tokenCeiling);
+    expect(coreToolSchemasBytes, `LEAD_CORE_TOOLS schemas are ${coreToolSchemasBytes} B (ceiling ${byteCeiling} B)`).toBeLessThanOrEqual(byteCeiling);
+    expect(approxTokens(coreToolSchemasBytes), `LEAD_CORE_TOOLS schemas are ~${approxTokens(coreToolSchemasBytes)} tokens (ceiling ${tokenCeiling})`).toBeLessThanOrEqual(tokenCeiling);
   });
 
-  test("combined fixed Lead prefix (contract + core schemas) stays under its hard CI ceiling", () => {
-    const prefixBytes = contractBytes + coreBytes;
-    const byteCeiling = hardCeiling(BASELINE.fixedPrefixBytes);
+  test("combined fixed Lead prefix (contract + core schemas) stays under its +5% hard CI ceiling", () => {
+    const { fixedPrefixBytes } = checked.measured;
+    const byteCeiling = checked.ceilings.fixedPrefixBytes;
     const tokenCeiling = approxTokens(byteCeiling);
-    expect(prefixBytes, `Lead fixed prefix is ${prefixBytes} B (ceiling ${byteCeiling} B)`).toBeLessThanOrEqual(byteCeiling);
-    expect(approxTokens(prefixBytes), `Lead fixed prefix is ~${approxTokens(prefixBytes)} tokens (ceiling ${tokenCeiling})`).toBeLessThanOrEqual(tokenCeiling);
+    expect(fixedPrefixBytes, `Lead fixed prefix is ${fixedPrefixBytes} B (ceiling ${byteCeiling} B)`).toBeLessThanOrEqual(byteCeiling);
+    expect(approxTokens(fixedPrefixBytes), `Lead fixed prefix is ~${approxTokens(fixedPrefixBytes)} tokens (ceiling ${tokenCeiling})`).toBeLessThanOrEqual(tokenCeiling);
   });
 
-  test("full tool registry stays under its worst-case reservation ceiling", () => {
-    const byteCeiling = hardCeiling(BASELINE.fullRegistryBytes);
-    expect(fullBytes, `Full tool registry is ${fullBytes} B (ceiling ${byteCeiling} B)`).toBeLessThanOrEqual(byteCeiling);
+  test("full tool registry and every individual tool description stay under their +5% ceilings", () => {
+    expect(checked.violations).toEqual([]);
+    expect(checked.ok).toBe(true);
   });
 
-  test("every individual tool description stays within its per-tool ceiling", () => {
-    const defaultCeiling = hardCeiling(BASELINE.toolDescriptionBytes);
-    for (const tool of LEAD_TOOL_SCHEMAS) {
-      const descBytes = Buffer.byteLength(tool.description, "utf8");
-      const isCore = LEAD_CORE_TOOLS.has(tool.name);
-      const override = isCore ? undefined : DEFERRED_DESCRIPTION_BASELINES[tool.name];
-      const ceiling = override === undefined ? defaultCeiling : hardCeiling(override);
-      expect(
-        descBytes,
-        `${isCore ? "core" : "deferred"} tool "${tool.name}" description is ${descBytes} B (ceiling ${ceiling} B)`,
-      ).toBeLessThanOrEqual(ceiling);
-    }
+  test("growth over +5% fails the budget gate immediately (regression against the old +25% slack)", () => {
+    // +6% contract growth (would have silently passed +25%) MUST fail the +5% hard line.
+    const bloatedContract = `${LEAD_CONTRACT}\n${"x".repeat(Math.ceil(LEAD_BUDGET_BASELINES.contractBytes * 0.06))}`;
+    const contractCheck = checkLeadFixedContextBudget(bloatedContract, LEAD_TOOL_SCHEMAS, LEAD_CORE_TOOLS);
+    expect(contractCheck.ok).toBe(false);
+    expect(contractCheck.violations.some(v => v.includes("LEAD_CONTRACT"))).toBe(true);
+
+    // Adding a +6% fixed-prefix core tool payload MUST fail both coreToolSchemasBytes and fixedPrefixBytes.
+    const extraCoreName = "zz_budget_probe";
+    const extraCoreSchema = {
+      name: extraCoreName,
+      description: "Probe tool.",
+      inputSchema: {
+        type: "object",
+        properties: { payload: { type: "string", description: "y".repeat(Math.ceil(LEAD_BUDGET_BASELINES.fixedPrefixBytes * 0.06)) } },
+      },
+    };
+    const coreCheck = checkLeadFixedContextBudget(
+      LEAD_CONTRACT,
+      [...LEAD_TOOL_SCHEMAS, extraCoreSchema],
+      new Set([...LEAD_CORE_TOOLS, extraCoreName]),
+    );
+    expect(coreCheck.ok).toBe(false);
+    expect(coreCheck.violations.some(v => v.includes("LEAD_CORE_TOOLS"))).toBe(true);
+    expect(coreCheck.violations.some(v => v.includes("Lead fixed prefix"))).toBe(true);
+
+    // A +4% contract addition remains inside the +5% headroom.
+    const smallBump = `${LEAD_CONTRACT}\n${"x".repeat(Math.floor(LEAD_BUDGET_BASELINES.contractBytes * 0.04))}`;
+    const okCheck = checkLeadFixedContextBudget(smallBump, LEAD_TOOL_SCHEMAS, LEAD_CORE_TOOLS);
+    expect(okCheck.ok).toBe(true);
   });
 });

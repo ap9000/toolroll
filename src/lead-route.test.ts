@@ -126,27 +126,45 @@ describe("a routed reply", () => {
     expect(outcome.activity).toContain(`answered by ${modelName(quick)}`);
   });
 
-  test("a quick step that asks to change something: its calls are discarded unrun and the main model takes the reply over", async () => {
+  test("a quick step that asks to change something: quick finishes its reply and hands off to main as a new reply (no mid-reply model/effort switch)", async () => {
     setLeadQuickAnswers(store, true, "alex", T0);
     const quick = quickLeadModel(store);
     const seen: SubscriptionLeadRequest[] = [];
     const events: LeadProgress[] = [];
+    const liveThread = thread();
     const runner: SubscriptionLeadRunner = async request => {
       seen.push(request);
       if (seen.length === 1) return replied("I'll file it.", [{ id: "r", name: "list_tasks", args: {} }, { id: "p", name: "propose_task", args: { repo: "repo-1", title: "x", goal: "y" } }]);
       return replied("Nothing to change.");
     };
-    const outcome = await runLeadTurn({ store, who, session: session(), thread: thread(), config: CONFIG, key: null, message: "what's running?", subscriptionRunner: runner, clock, onProgress: event => events.push(event) });
+    const requestId = "a".repeat(32);
+    const liveSession = session();
+    const outcome = await runLeadTurn({ store, who, session: liveSession, thread: liveThread, config: CONFIG, key: null, message: "what's running?", requestId, subscriptionRunner: runner, clock, onProgress: event => events.push(event) });
     if (!outcome.ok || outcome.replayed) throw new Error("no answer");
-    expect(seen.map(one => one.model)).toEqual([quick, "opus"]);
+    expect(seen.map(one => ({ model: one.model, effort: one.effort }))).toEqual([
+      { model: quick, effort: "low" },
+      { model: "opus", effort: "medium" },
+    ]);
     // The discarded step left nothing behind: no proposal, no tool step shown, and the next request's history never saw its calls.
     expect(outcome.proposals).toBe(0);
-    expect(store.listLeadProposals(store.getLeadTurn(outcome.turn)!.thread)).toEqual([]);
+    expect(store.listLeadProposals(liveThread.id)).toEqual([]);
     expect(events.some(one => one.kind === "tool")).toBe(false);
     expect(seen[1]!.history.some(one => one.role !== "operator")).toBe(false);
     expect(seen[1]!.tools.some(one => one.name === "propose_task")).toBe(true);
-    expect(turnRow(outcome.turn).route).toBe("escalated");
-    expect(steps(outcome.turn)).toEqual([{ model: quick, tools: ["list_tasks", "propose_task"], detail: null }, { model: "opus", tools: [], detail: null }]);
+    // Two distinct replies: quick finished its own reply (fixed model+effort), and main answered in a new reply.
+    const turns = store.handle.prepare("SELECT id, route, state FROM mate_turn WHERE thread = ? ORDER BY id").all(liveThread.id) as { id: number; route: string; state: string }[];
+    expect(turns).toHaveLength(2);
+    const [quickTurn, mainTurn] = turns as [{ id: number; route: string; state: string }, { id: number; route: string; state: string }];
+    expect(quickTurn).toMatchObject({ route: "fast", state: "answered" });
+    expect(mainTurn).toMatchObject({ id: outcome.turn, route: "escalated", state: "answered" });
+    expect(steps(quickTurn.id)).toEqual([{ model: quick, tools: ["list_tasks", "propose_task"], detail: null }]);
+    expect(steps(mainTurn.id)).toEqual([{ model: "opus", tools: [], detail: null }]);
+    // Operator message appears once (no duplicate on handoff), and the replay receipt points at the answering main reply.
+    expect(store.listLeadMessages(liveThread.id, 10).map(one => ({ role: one.role, text: one.text }))).toEqual([
+      { role: "operator", text: "what's running?" },
+      { role: "assistant", text: "Nothing to change." },
+    ]);
+    expect(store.leadRequestReceipt(liveSession.id, requestId)?.turn).toBe(mainTurn.id);
     expect(outcome.activity).toContain("moved to Opus");
   });
 

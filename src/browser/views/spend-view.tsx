@@ -12,7 +12,7 @@ import { limitNeedsYou, money } from "../../settings-shared.js";
 import type { LimitEdit, LimitRowView } from "../../settings-data.js";
 import type { SpendLine, SpendRole } from "../../spend-report.js";
 import type { SavingsSide } from "../../route-savings.js";
-import { KActs, KButton, KChip, KDisclose, KDock, KEmpty, KField, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KSettingsShell } from "../ui/kit/index.js";
+import { KActs, KButton, KChip, KDisclose, KDock, KEmpty, KField, KInput, KLinkButton, KLinkSeg, KNeedsPanel, KNote, KNotice, KSettingsShell } from "../ui/kit/index.js";
 import { PostForm } from "../ui/index.js";
 import type { SpendSavingsRow, SpendViewData } from "./settings-types.js";
 
@@ -221,6 +221,33 @@ function ChatChargesSection({ view }: { view: SpendViewData }) {
   </Sec>;
 }
 
+/** 7-day Lead prompt-cache hit rate per path/provider/model and cold later steps (from `lead_step`). */
+function LeadCacheSection({ cache }: { cache: NonNullable<SpendViewData["leadCache"]> }) {
+  const pct = (rate: number | null) => rate === null ? "—" : `${Math.round(rate * 100)}%`;
+  const hitState = cache.totalSteps === 0
+    ? `last ${cache.days} days`
+    : `last ${cache.days} days · ${cache.hitRate === null ? "unreported" : `${pct(cache.hitRate)} hit`} · ${cache.coldLaterSteps}/${cache.laterSteps} cold later steps`;
+  return <Sec id="lead-cache" title="Lead prompt cache" state={hitState} data-lead-cache="">
+    {cache.rows.length === 0 ? <p className="k-note">No Lead requests recorded in the last {cache.days} days.</p> : <div className="spend-bars" role="table" aria-label="Lead prompt cache">
+      <div className="spend-bar h" role="row"><span role="columnheader">Path · provider · model</span><span role="columnheader" /><span className="spend-bar-v" role="columnheader">Hit rate</span></div>
+      {cache.rows.map(row => {
+        const cold = row.laterSteps === 0
+          ? "no later steps"
+          : row.laterReportedSteps === 0
+            ? "later steps unreported"
+            : `${row.coldLaterSteps}/${row.laterReportedSteps} cold later steps`;
+        const sub = `${cold} · ${each(row.steps, "step")}`;
+        const width = row.hitRate === null ? 0 : Math.max(0, Math.min(100, row.hitRate * 100));
+        return <div key={`${row.path}-${row.provider}-${row.model}`} className="spend-bar" role="row">
+          <span className="spend-bar-n" role="cell">{`${row.path} · ${row.provider} · ${row.model}`}<small>{sub}</small></span>
+          <span className="spend-lane" role="cell" aria-hidden="true">{row.hitRate === null ? null : <i style={{ width: `${width.toFixed(1)}%` }} title={pct(row.hitRate)} />}</span>
+          <span className="spend-bar-v" role="cell">{pct(row.hitRate)}</span>
+        </div>;
+      })}
+    </div>}
+  </Sec>;
+}
+
 export function SpendView({ view, said, problem }: { view: SpendViewData; said: string | null; problem: string | null }): React.ReactElement {
   const current = view.current ?? view.month;
   const edit = view.edit ?? null;
@@ -241,10 +268,18 @@ export function SpendView({ view, said, problem }: { view: SpendViewData; said: 
   const nothing = view.report.byProject.length === 0 && view.report.byModel.length === 0 && totals.unknown === 0 && totals.usageCount === 0;
   const max = Math.max(0, ...view.report.byProject.map(line => line.apiMicrousd), ...view.report.byModel.map(line => line.apiMicrousd));
   const runs = view.report.topRuns;
+  const cacheAlerts = view.leadCache?.alerts ?? [];
   const docked = edit !== null && (rows.some(row => row.target === edit.target) || adding !== null);
   return <KSettingsShell group="spend" title="Spend" lead="What agents cost, by project and by model, with the limits that stop them. Dates are UTC months."
-    flags={{ spend: rows.some(one => one.budget !== null && limitNeedsYou(one.budget)) }}>
+    flags={{ spend: rows.some(one => one.budget !== null && limitNeedsYou(one.budget)) || cacheAlerts.length > 0 }}>
     <div className="spend">
+      <KNeedsPanel
+        items={cacheAlerts.map(alert => ({
+          title: `Lead prompt cache dropped on ${alert.path}`,
+          text: `${Math.round(alert.dailyHitRate * 100)}% hit rate today (${alert.day}), down ${alert.dropPoints.toFixed(1)} points from its first-week baseline of ${Math.round(alert.baselineHitRate * 100)}%.`,
+          action: <KLinkButton sm href="#spend-lead-cache" label="Review cache" />,
+        }))}
+      />
       {(view.chatCharges ?? []).length === 0 ? null : <ChatChargesSection view={view} />}
       {view.budgets === null ? null : <Sec id="limits" title="Monthly limits" state={monthWords(current, "long").split(" ")[0]!}>
         {problem ? <KNotice>{problem}</KNotice> : said ? <p className="k-note" role="status">{said}</p> : null}
@@ -286,6 +321,7 @@ export function SpendView({ view, said, problem }: { view: SpendViewData; said: 
           <span className="spend-meter" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(tile.percent)} aria-label={`${tile.name} ${tile.window}: ${tile.value}${tile.unit}`}><i style={{ width: `${Math.min(100, Math.max(0, tile.percent))}%` }} /></span>
           <span className="k-note">{tile.detail}</span>
         </div>)}</div></Sec>}
+      {view.leadCache == null ? null : <LeadCacheSection cache={view.leadCache} />}
       {view.savings == null ? null : <SavingsSection savings={view.savings} />}
       <p className="k-note" data-not-counted="">Not counted here: {NOT_COUNTED.map(one => one.charAt(0).toLowerCase() + one.slice(1)).join("; ")}. Evals never count toward a limit.</p>
     </div>

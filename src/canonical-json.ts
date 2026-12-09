@@ -33,3 +33,23 @@ export function canonicalJsonUndefinedAsNull(value: unknown): string {
   }
   return JSON.stringify(value) ?? "null";
 }
+
+function sortJsonValue(value: unknown, preserveThinking: boolean): unknown {
+  if (Array.isArray(value)) return value.map(item => sortJsonValue(item, preserveThinking));
+  if (value !== null && typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    if (preserveThinking && (rec["type"] === "thinking" || rec["type"] === "redacted_thinking")) return rec;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(rec).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+      if (rec[key] !== undefined) out[key] = sortJsonValue(rec[key], preserveThinking);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Deterministic, valid JSON with object keys sorted by UTF-16 code units (for cacheable prompts and tool payloads).
+ * When `preserveThinking` is true, Anthropic signed thinking/redacted_thinking blocks keep their exact wire shape. */
+export function deterministicJson(value: unknown, preserveThinking = false): string {
+  return JSON.stringify(sortJsonValue(value, preserveThinking));
+}

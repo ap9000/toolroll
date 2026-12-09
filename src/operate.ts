@@ -25,6 +25,7 @@ import { adapterPolicy } from "./server/route-policy.js";
 import { UNSENT_REPLY_MS } from "./telegram.js";
 import { checkPublicCommand } from "./public-check.js";
 import { leadNameOf } from "./lead-identity.js";
+import { formatLeadCacheLines, leadCacheReport } from "./lead-cache.js";
 import { modelName, quickLeadModel } from "./lead-route.js";
 import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
@@ -11663,13 +11664,14 @@ function askTask(positional: readonly string[], flags: Map<string, string | true
   return succeed(write, json, "task ask", { id, person, why }, () => [`Asked ${person} about ${id}. It is theirs now, and its updates reach them.`]);
 }
 
-/** `lead token [--revoke]`: the owner (behind their password) mints the credential their lead acts with. */
+/** `lead token [--revoke]` / `lead say` / `lead cache [--days <n>]`. */
 async function leadCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
   const { store, write, json } = context;
   const [action, ...extra] = positional;
   if (action === "say") return leadSayCommand(extra, flags, context);
+  if (action === "cache") return leadCacheCommand(extra, flags, context);
   const command = "lead token";
-  if (action !== "token" || extra.length > 0) return fail(write, json, `lead ${action ?? ""}`.trim(), "usage", "`toolroll lead token [--revoke] --as <you> --token <password>` · `toolroll lead say \"<text>\" [--task <id>]` with the lead token", EXIT.usage);
+  if (action !== "token" || extra.length > 0) return fail(write, json, `lead ${action ?? ""}`.trim(), "usage", "`toolroll lead token [--revoke] --as <you> --token <password>` · `toolroll lead say \"<text>\" [--task <id>]` · `toolroll lead cache [--days <n>] [--json]`", EXIT.usage);
   for (const name of flags.keys()) if (!["as", "token", "revoke", "db", "json"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a lead token option.`, EXIT.usage);
   if (currentActor()?.lead === true) return fail(write, json, command, "refused", "A lead cannot mint lead tokens. The person it acts for runs this with their password.", EXIT.refused);
   const acting = await askCredentials(flags, context);
@@ -11687,6 +11689,24 @@ async function leadCommand(positional: readonly string[], flags: Map<string, str
     "Your lead passes it as --token <it> (or TOOLROLL_LEAD_TOKEN) on task and assignment commands. Its own work pings nobody;",
     "it reaches you when the lead asks you (task ask), when it fails with nothing left to try, or for a security alert.",
   ]);
+}
+
+/** `lead cache [--days <n>] [--json]`: 7-day Lead prompt-cache hit rate per path/provider/model, cold later steps, and baseline drop alerts. */
+function leadCacheCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): number {
+  const { store, write, json } = context;
+  const command = "lead cache";
+  for (const name of flags.keys()) if (!["days", "db", "json"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a lead cache option.`, EXIT.usage);
+  if (positional.length > 0) return fail(write, json, command, "usage", "`toolroll lead cache [--days <n>] [--json]`", EXIT.usage);
+  let days = 7;
+  const rawDays = flags.get("days");
+  if (rawDays !== undefined) {
+    if (rawDays === true || !/^\d+$/.test(rawDays)) return fail(write, json, command, "usage", "--days must be a whole number between 1 and 90.", EXIT.usage);
+    const parsed = Number(rawDays);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 90) return fail(write, json, command, "usage", "--days must be a whole number between 1 and 90.", EXIT.usage);
+    days = parsed;
+  }
+  const summary = leadCacheReport(store, context.clock(), days);
+  return succeed(write, json, command, summary, () => formatLeadCacheLines(summary));
 }
 
 /** `lead say "<text>" [--task <id>]` with the lead token: one short message in its person's chat from "Your lead".

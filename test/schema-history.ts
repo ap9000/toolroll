@@ -10,6 +10,7 @@ import { V200_PROVIDER_LIMIT_SAMPLE_DDL, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL } 
 import { V205_ALL_ADDED_DDL } from "../src/engine-schema.js";
 import { V206_ENGINE_DIRTY_TRIGGERS } from "../src/engine-triggers-schema.js";
 import { V209_TASK_AGENT_COLUMNS } from "../src/task-agents-schema.js";
+import { V210_ALL_ADDED_DDL } from "../src/lead-step-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -38,11 +39,19 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+/** The v209 baseline, before v210 added lead_step. */
+export const v209Schema = (): string => {
+  let out = BASELINE_SCHEMA;
+  for (const added of V210_ALL_ADDED_DDL) out = withoutAdded(out, added);
+  return out;
+};
+
 /** The v206 baseline, before v209 added task_ref's builder/reviewer columns (v207 and v208 belong to other branches). */
 export const v206Schema = (): string => {
   const columns = `, ${V209_TASK_AGENT_COLUMNS.join(", ")}`;
-  if (BASELINE_SCHEMA.split(columns).length !== 2) throw new Error("the schema does not hold v209's columns once");
-  return BASELINE_SCHEMA.replace(columns, "");
+  const v209 = v209Schema();
+  if (v209.split(columns).length !== 2) throw new Error("the schema does not hold v209's columns once");
+  return v209.replace(columns, "");
 };
 
 /** The v205 baseline, before v206 installed engine_dirty coexistence triggers. */
@@ -72,7 +81,8 @@ export const v197Schema = (): string => v198Schema().replace(V198_ACP_CHECK_REQU
 export const v196Schema = (): string => v197Schema().replace(V197_SKILL_BUNDLE_DDL, V196_SKILL_BUNDLE_DDL);
 export const v195Schema = (): string => narrowSchema(withoutAdded(withoutAdded(withoutAdded(withoutAdded(v196Schema(), V196_DIRECT_CHAT_SPEND_DDL), V196_DIRECT_CHAT_TOOLS_DDL), V196_PI_IMPORT_DDL), V196_DIRECT_CHAT_CUSTODY_DDL), V196_WIDENED);
 export const v194Schema = (): string => narrowSchema(v195Schema(), V195_WIDENED);
-/** schemaShape of each, as 0.9.132 (v194) through v206 shipped it. */
+/** schemaShape of each, as 0.9.132 (v194) through v209 shipped it. */
+export const V209_SHAPE_SHA256 = "7f29539b606f1b2c9612de5230729121d2b913924dc69ce1dbece7fab789b99e";
 export const V206_SHAPE_SHA256 = "8d616054c098c42684f2caa1250adfd687ff3795349ce186b7a7b9e63e55375f";
 export const V205_SHAPE_SHA256 = "bd0132a50dbfde4b739d78fe564ae65b1ff052aee077014898e93e008cc3970d";
 export const V203_SHAPE_SHA256 = "953ae2b2e3ba201b2cf0aaee7e33c96ca0954ace0163e9a549e1b6269b1bba56";

@@ -11,6 +11,7 @@
  * proposal that needs a human confirmation card.
  */
 import { takeEvalDispatch } from "./eval-gate.js";
+import { deterministicJson } from "./canonical-json.js";
 import { Buffer } from "node:buffer";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,7 +95,7 @@ function outputSchema(tools: readonly LeadToolSchema[]): Record<string, unknown>
           type: "object",
           properties: {
             id: { type: "string", minLength: 1, maxLength: LEAD_TOOL_CALL_ID_CAP_BYTES },
-            name: { type: "string", enum: tools.map(tool => tool.name) },
+            name: { type: "string", enum: tools.map(tool => tool.name).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) },
             argumentsJson: { type: "string", maxLength: LEAD_TOOL_CALL_CAP_BYTES },
           },
           required: ["id", "name", "argumentsJson"],
@@ -111,7 +112,9 @@ function outputSchema(tools: readonly LeadToolSchema[]): Record<string, unknown>
 export function composeSubscriptionLeadParts(
   request: Omit<SubscriptionLeadRequest, "provider" | "model" | "timeoutMs" | "signal">,
 ): { systemPrompt: string; userMessage: string } {
-  const sanitizedHistory = request.history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
+  const sanitizedHistory = request.history
+    .filter(one => one.role !== "tool_addition")
+    .map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
   const directionsBlock = request.standingDirections !== undefined && request.standingDirections.trim() !== ""
     ? [request.standingDirections.trim()]
     : [];
@@ -124,7 +127,7 @@ export function composeSubscriptionLeadParts(
       userMessage: [
         ...directionsBlock,
         `DATA:\n${request.dataDocument}`,
-        `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`,
+        `CONVERSATION:\n${deterministicJson(sanitizedHistory)}`,
       ].join("\n\n"),
     };
   }
@@ -142,13 +145,13 @@ export function composeSubscriptionLeadParts(
     "Host tools are not tools you can call yourself here: calling one directly always fails. Request one only by listing it in calls of the JSON object you return. Every AVAILABLE HOST TOOL below (and any ADDITIONAL HOST TOOLS in the message) is available this way; never say one is unavailable. For what a project's files or code say, request get_project_context.",
     "Return the required JSON object. To request a host tool, append {id, name, argumentsJson} to calls; argumentsJson is the JSON serialization of that tool's argument object.",
     "The host validates and runs those calls, then gives you another step. When finished, return a non-empty text and an empty calls array.",
-    `AVAILABLE HOST TOOLS:\n${JSON.stringify(coreTools)}`,
+    `AVAILABLE HOST TOOLS:\n${deterministicJson(coreTools)}`,
   ].join("\n\n");
   const userMessage = [
     ...directionsBlock,
     `DATA:\n${request.dataDocument}`,
-    `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`,
-    ...(foundTools.length === 0 ? [] : [`ADDITIONAL HOST TOOLS:\n${JSON.stringify(foundTools)}`]),
+    `CONVERSATION:\n${deterministicJson(sanitizedHistory)}`,
+    ...(foundTools.length === 0 ? [] : [`ADDITIONAL HOST TOOLS:\n${deterministicJson(foundTools)}`]),
     ...(request.stepBudget === undefined || request.stepBudget === "" ? [] : [request.stepBudget]),
   ].join("\n\n");
   return { systemPrompt, userMessage };
@@ -207,13 +210,16 @@ export function parseSubscriptionLeadAnswer(
 
 /** The harness's own report on the answer (v140): every field null when it gave none, cache counts only when it
  * reported them. Never `reportedCostMicrousd`: a subscription's reported cost is usage, not API dollars. */
-function reportFields(report: ProviderReport | null): Pick<LeadProviderAnswer, "modelReported" | "providerTurns" | "reportedCostUsd" | "cacheReadTokens" | "cacheWriteTokens"> {
+function reportFields(report: ProviderReport | null): Pick<LeadProviderAnswer, "modelReported" | "providerTurns" | "reportedCostUsd" | "cacheReadTokens" | "cacheWriteTokens" | "uncachedInputTokens" | "cacheTtl" | "usageReported"> {
   return {
     modelReported: report?.modelReported ?? null,
     providerTurns: report?.providerTurns ?? null,
     reportedCostUsd: report?.reportedCostUsd ?? null,
     ...(report?.cacheReadTokens == null ? {} : { cacheReadTokens: report.cacheReadTokens }),
     ...(report?.cacheWriteTokens == null ? {} : { cacheWriteTokens: report.cacheWriteTokens }),
+    ...(report?.uncachedInputTokens === undefined ? {} : { uncachedInputTokens: report.uncachedInputTokens }),
+    ...(report?.cacheTtl === undefined ? {} : { cacheTtl: report.cacheTtl }),
+    ...(report?.usageReported === undefined ? {} : { usageReported: report.usageReported }),
   };
 }
 
@@ -295,6 +301,9 @@ function genericJsonOutput(stdout: string): HarnessOutput {
   let text: string | null = null;
   let tokensIn = 0;
   let tokensOut = 0;
+  let hasIn = false;
+  let hasOut = false;
+  let cacheRead: number | null = null;
   const trimmed = stdout.trim();
   if (trimmed === "") return { text: null, tokensIn: 0, tokensOut: 0, report: null };
   // Try NDJSON / event-stream lines (agy / gemini --output-format stream-json or json).
@@ -308,11 +317,13 @@ function genericJsonOutput(stdout: string): HarnessOutput {
         const res = obj["result"] as Record<string, unknown>;
         if (typeof res["response"] === "string") text = res["response"];
         const stats = (res["usage"] ?? res["stats"]) as Record<string, unknown> | undefined;
-        if (stats) {
-          const tin = Number(stats["input_tokens"] ?? stats["prompt_tokens"] ?? 0);
-          const tout = Number(stats["output_tokens"] ?? stats["completion_tokens"] ?? 0);
-          if (tokenCount(tin)) tokensIn = tin;
-          if (tokenCount(tout)) tokensOut = tout;
+        if (stats && typeof stats === "object") {
+          const rawIn = stats["input_tokens"] ?? stats["prompt_tokens"] ?? stats["prompt_token_count"];
+          const rawOut = stats["output_tokens"] ?? stats["completion_tokens"] ?? stats["candidates_token_count"];
+          const rawCached = stats["cached_tokens"] ?? stats["cached_content_token_count"] ?? stats["cache_read_input_tokens"];
+          if (typeof rawIn === "number" && tokenCount(rawIn)) { tokensIn = rawIn; hasIn = true; }
+          if (typeof rawOut === "number" && tokenCount(rawOut)) { tokensOut = rawOut; hasOut = true; }
+          if (typeof rawCached === "number" && tokenCount(rawCached)) cacheRead = rawCached;
         }
       } else if (typeof obj["response"] === "string") {
         text = obj["response"];
@@ -327,7 +338,22 @@ function genericJsonOutput(stdout: string): HarnessOutput {
   // Unwrap a fenced ```json ... ``` reply if the harness wrapped its structured JSON in markdown fences.
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text.trim());
   if (fenced && fenced[1]) text = fenced[1].trim();
-  return { text, tokensIn, tokensOut, report: null };
+  const usageReported = hasIn || hasOut || cacheRead !== null;
+  const uncachedInputTokens = hasIn
+    ? (cacheRead !== null && tokensIn >= cacheRead ? tokensIn - cacheRead : tokensIn)
+    : null;
+  const report: ProviderReport = {
+    modelReported: null,
+    providerTurns: null,
+    reportedCostUsd: null,
+    tokensIn: hasIn ? tokensIn : null,
+    cacheReadTokens: cacheRead,
+    cacheWriteTokens: null,
+    uncachedInputTokens,
+    cacheTtl: null,
+    usageReported,
+  };
+  return { text, tokensIn, tokensOut, report };
 }
 
 /** Production runner; injectable so tests never consume a subscription turn. */
@@ -357,7 +383,7 @@ export async function performSubscriptionLeadRequest(
       cwd = scratchDir!;
       stdinPayload = `${parts.systemPrompt}\n\n${parts.userMessage}`;
       const schemaFile = join(cwd, "response-schema.json");
-      writeFileSync(schemaFile, JSON.stringify(schema), { mode: 0o600 });
+      writeFileSync(schemaFile, deterministicJson(schema), { mode: 0o600 });
       const imageArgs: string[] = [];
       for (const [idx, img] of images.entries()) {
         const ext = img.mediaType === "image/jpeg" ? "jpg" : img.mediaType === "image/webp" ? "webp" : img.mediaType === "image/gif" ? "gif" : "png";
@@ -379,7 +405,7 @@ export async function performSubscriptionLeadRequest(
       ];
     } else if (request.provider === "gemini-subscription") {
       cwd = scratchDir!;
-      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${JSON.stringify(schema)}\n\n${parts.userMessage}`;
+      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${deterministicJson(schema)}\n\n${parts.userMessage}`;
       stdinPayload = "";
       const agyBin = locate("agy");
       if (agyBin !== null) {
@@ -403,7 +429,7 @@ export async function performSubscriptionLeadRequest(
       }
     } else if (request.provider === "grok-subscription") {
       cwd = scratchDir!;
-      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${JSON.stringify(schema)}\n\n${parts.userMessage}`;
+      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${deterministicJson(schema)}\n\n${parts.userMessage}`;
       stdinPayload = "";
       command = "grok";
       args = [
@@ -428,7 +454,7 @@ export async function performSubscriptionLeadRequest(
         ...(streaming ? ["--output-format", "stream-json", "--verbose", ...(request.onText !== undefined ? ["--include-partial-messages"] : [])] : ["--output-format", "json"]),
         "--system-prompt-file", systemPromptFile,
         "--exclude-dynamic-system-prompt-sections",
-        "--json-schema", JSON.stringify(schema),
+        "--json-schema", deterministicJson(schema),
         ...LEAD_NATIVE_TOOLS_OFF.claude, ...claudeModelArgs(request.model),
         "--effort", effort,
       ];
@@ -496,10 +522,15 @@ export async function performSubscriptionLeadRequest(
         ? genericJsonOutput(result.stdout)
         : claudeOutput(streaming ? lastResultLine(result.stdout) : result.stdout, init);
     if (output.text === null) return { ok: false, problem: "malformed-reply" };
+    const effectiveReport: ProviderReport | null = output.report === null
+      ? null
+      : request.provider === "claude-subscription" && output.report.cacheTtl == null && request.cacheTtl !== undefined
+        ? { ...output.report, cacheTtl: request.cacheTtl }
+        : output.report;
     if (request.outputSchema !== undefined) {
-      return { ok: true, answer: { text: output.text, calls: [], tokensIn: output.tokensIn, tokensOut: output.tokensOut, reportedCostMicrousd: null, ...reportFields(output.report), billingReported } };
+      return { ok: true, answer: { text: output.text, calls: [], tokensIn: output.tokensIn, tokensOut: output.tokensOut, reportedCostMicrousd: null, ...reportFields(effectiveReport), billingReported } };
     }
-    const parsed = parseSubscriptionLeadAnswer(output.text, output);
+    const parsed = parseSubscriptionLeadAnswer(output.text, { ...output, report: effectiveReport });
     return parsed.ok ? { ok: true, answer: { ...parsed.answer, billingReported } } : parsed;
   } finally {
     if (scratchDir !== null) rmSync(scratchDir, { recursive: true, force: true });

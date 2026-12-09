@@ -8,6 +8,8 @@ import {
   performLeadRequest,
   composeRequest,
   composeLeadRequest,
+  supportsAnthropicDeferredTools,
+  ANTHROPIC_MID_CONVERSATION_TOOL_CHANGES_BETA,
   priceOf,
   worstCaseForPrice,
   settleForPrice,
@@ -283,6 +285,31 @@ describe("the provider wrapper — layer one", () => {
     expect(onlyBlocks).toEqual([{ type: "thinking", thinking: "only", signature: "sig-only" }]);
   });
 
+  test("composeLeadRequest serializes tool schemas and tool call args deterministically while preserving signed thinking blocks", () => {
+    const schemaA = { name: "recap", description: "sum", inputSchema: { type: "object", required: ["a"], properties: { z: { type: "string" }, a: { type: "number" } } } };
+    const schemaB = { name: "recap", description: "sum", inputSchema: { properties: { a: { type: "number" }, z: { type: "string" } }, required: ["a"], type: "object" } };
+    const reqA = composeLeadRequest({
+      provider: "anthropic-api", model: "claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      tools: [schemaA], history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "recap", args: { z: 2, a: 1 } }] }],
+    });
+    const reqB = composeLeadRequest({
+      provider: "anthropic-api", model: "claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      tools: [schemaB], history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "recap", args: { a: 1, z: 2 } }] }],
+    });
+    expect(reqA.body).toBe(reqB.body);
+    expect(reqA.body).toContain('"properties":{"a":{"type":"number"},"z":{"type":"string"}}');
+    const orA = composeLeadRequest({
+      provider: "openrouter-api", model: "anthropic/claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      tools: [schemaA], history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "recap", args: { z: 2, a: 1 } }] }],
+    });
+    const orB = composeLeadRequest({
+      provider: "openrouter-api", model: "anthropic/claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      tools: [schemaB], history: [{ role: "operator", text: "hi" }, { role: "assistant", text: "", calls: [{ id: "c1", name: "recap", args: { a: 1, z: 2 } }] }],
+    });
+    expect(orA.body).toBe(orB.body);
+    expect(orA.body).toContain('\\"a\\":1,\\"z\\":2');
+  });
+
   test("openrouter: one choice, tool calls refused, usage required", () => {
     const valid = parseProviderWrapper(
       "openrouter-api",
@@ -409,5 +436,64 @@ describe("the OpenRouter catalog — every model arrives with the price that wil
     expect(
       await fetchOpenRouterCatalog("k", async () => catalog("not-an-array")),
     ).toMatchObject({ ok: false, problem: "wrong-shape" });
+  });
+});
+
+describe("direct Anthropic deferred tools and mid-conversation tool_addition", () => {
+  test("capability check enables only supported direct Anthropic models", () => {
+    expect(supportsAnthropicDeferredTools("anthropic-api", "claude-opus-5")).toBe(true);
+    expect(supportsAnthropicDeferredTools("anthropic-api", "claude-opus-4-8-20260701")).toBe(true);
+    expect(supportsAnthropicDeferredTools("anthropic-api", "claude-sonnet-5-5")).toBe(true);
+    expect(supportsAnthropicDeferredTools("anthropic-api", "claude-haiku-5-5")).toBe(true);
+    expect(supportsAnthropicDeferredTools("anthropic-api", "claude-fable-5")).toBe(true);
+    expect(supportsAnthropicDeferredTools("anthropic-api", "claude-mythos-5")).toBe(true);
+    // Older/unsupported models and OpenRouter stay on the fallback path.
+    expect(supportsAnthropicDeferredTools("anthropic-api", "claude-sonnet-5")).toBe(false);
+    expect(supportsAnthropicDeferredTools("anthropic-api", "claude-opus-4-7")).toBe(false);
+    expect(supportsAnthropicDeferredTools("anthropic-api", "claude-haiku-4-5")).toBe(false);
+    expect(supportsAnthropicDeferredTools("openrouter-api", "anthropic/claude-opus-5")).toBe(false);
+  });
+
+  test("composeLeadRequest emits beta header, defer_loading, tool_addition system message, and tail breakpoint before stepBudget", () => {
+    const tools = [
+      { name: "find_tools", description: "find", inputSchema: { type: "object" } },
+      { name: "get_flows", description: "flows", inputSchema: { type: "object" } },
+    ];
+    const req = composeLeadRequest({
+      provider: "anthropic-api",
+      model: "claude-opus-5",
+      key: "sk-test",
+      system: "sys",
+      dataDocument: "{}",
+      tools,
+      cache: { coreTools: 1 },
+      deferredTools: new Set(["get_flows"]),
+      stepBudget: "[Step 2/8 · 200s left · 09:30 PST]",
+      history: [
+        { role: "operator", text: "what flows?" },
+        { role: "assistant", text: "", calls: [{ id: "c1", name: "find_tools", args: { query: "flows" } }] },
+        { role: "tool", callId: "c1", name: "find_tools", result: '{"found":["get_flows"]}' },
+        { role: "tool_addition", tools: ["get_flows"] },
+      ],
+    });
+    expect(req.headers["anthropic-beta"]).toBe(ANTHROPIC_MID_CONVERSATION_TOOL_CHANGES_BETA);
+    const body = JSON.parse(req.body) as {
+      tools: { name: string; defer_loading?: boolean; cache_control?: unknown }[];
+      messages: { role: string; content: Record<string, unknown>[] }[];
+    };
+    expect(body.tools[0]!.defer_loading).toBeUndefined();
+    expect(body.tools[0]!.cache_control).toBeUndefined();
+    expect(body.tools[1]!.defer_loading).toBe(true);
+    expect(body.tools[1]!.cache_control).toEqual({ type: "ephemeral" });
+    // Trailing tool_result gets the cache breakpoint, stepBudget rides after it, and system tool_addition follows.
+    const toolMsg = body.messages[2]!;
+    expect(toolMsg.role).toBe("user");
+    expect(toolMsg.content[0]).toMatchObject({ type: "tool_result", tool_use_id: "c1", cache_control: { type: "ephemeral" } });
+    expect(toolMsg.content[1]).toEqual({ type: "text", text: "[Step 2/8 · 200s left · 09:30 PST]" });
+    const sysMsg = body.messages[3]!;
+    expect(sysMsg).toEqual({
+      role: "system",
+      content: [{ type: "tool_addition", tool: { type: "tool_reference", name: "get_flows" } }],
+    });
   });
 });
