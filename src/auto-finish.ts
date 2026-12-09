@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { assignmentOf, finishAutomatically } from "./assignment.js";
 import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting } from "./auto-finish-setting.js";
 import type { Store } from "./store.js";
-import { sweepIfMoved } from "./sweep-gate.js";
+import { moveSweepCursor, sweepIfMoved } from "./sweep-gate.js";
 
 export { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting } from "./auto-finish-setting.js";
 /** The setting's name, said once. */
@@ -64,7 +64,7 @@ export function finishGreenResults(store: Store, now: Date, repos: readonly stri
       if (done.ok) report.finished.push(assignment.rootId);
       else report.kept.push({ taskId: assignment.rootId, why: done.message });
     }
-    store.setServiceCursor(key, rows.length < PAGE ? 0 : Number(rows.at(-1)!["id"]), now);
+    moveSweepCursor(store, key, rows.length < PAGE ? 0 : Number(rows.at(-1)!["id"]), now);
   });
   return report;
 }

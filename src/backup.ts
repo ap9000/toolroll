@@ -24,11 +24,13 @@ import type { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
 import { BACKUP_EVERY_HOURS, MAX_KEEP } from "./settings-data.js";
 import { verifyLedgerChain } from "./ledger-chain.js";
 import { DEFAULT_LIVENESS_MS } from "./runner.js";
-import { openStore, readSchemaVersion, SCHEMA_VERSION, type BackupSettings, type Database, type Store } from "./store.js";
+import { briefly, isDatabaseBusy, openStore, readSchemaVersion, SCHEMA_VERSION, type BackupSettings, type Database, type Store } from "./store.js";
 import { resetFlexibleSignInsForRestore } from "./agent-thread/sign-in.js";
 import { retireRestoredAuthority, type RestoreRetirementSummary } from "./restore-retirement.js";
 import { hostedRelayRoomOf } from "./companion/access.js";
 import { forgetMachineOnRelay } from "./companion/service.js";
+import { markWriterBusy, writerFree } from "./loop-yield.js";
+import { updateActivationGated } from "./update-primitives.js";
 
 /** A scheduled backup's name: the database it came from (see `databaseTag`), then when it was made. Backups made
  * before the tag was added have none, and ones made before 0.9.105 start `standing-orders-` (still listed and pruned).
@@ -193,10 +195,21 @@ export function backupDue(store: Store, now: Date): boolean {
   return last === undefined || now.getTime() - Date.parse(last.startedAt) >= Math.min(every, 60 * 60_000);
 }
 
+/** Defer the first heavy scheduled online backup copy past the startup / update health window, while still claiming
+ * the console's backup lease immediately so `toolroll restore` knows the console is running. */
+const INITIAL_SCHEDULED_BACKUP_DELAY_MS = 60_000;
+
 /** One pass of the loop beside the console: renew the lease (a restore sees it), and back up when due. */
-export async function backupPass(store: Store, databaseFile: string, holder: string, clock: () => Date = () => new Date()): Promise<BackupOutcome | null> {
+export async function backupPass(
+  store: Store,
+  databaseFile: string,
+  holder: string,
+  clock: () => Date = () => new Date(),
+  options: { allowCopy?: boolean } = {},
+): Promise<BackupOutcome | null> {
   const now = clock();
-  if (!store.holdBackupLease(holder, now, new Date(now.getTime() + LEASE_MS))) return null;
+  if (!briefly(store, () => store.holdBackupLease(holder, now, new Date(now.getTime() + LEASE_MS)), 0)) return null;
+  if (options.allowCopy === false) return null;
   if (!backupDue(store, now)) return null;
   return backupNow(store, databaseFile, "scheduled", clock);
 }
@@ -204,18 +217,32 @@ export async function backupPass(store: Store, databaseFile: string, holder: str
 /** The loop beside the console: a pass a minute. */
 export function startBackups(store: Store, databaseFile: string, everyMs = 60_000): () => void {
   const holder = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
+  const startedAt = Date.now();
+  const stateDir = dirname(databaseFile);
   let stopped = false, timer: NodeJS.Timeout | null = null;
   const pass = async () => {
     if (stopped) return;
-    try { await backupPass(store, databaseFile, holder); } catch { /* the next pass tries again */ }
-    if (!stopped) { timer = setTimeout(() => void pass(), everyMs); timer.unref?.(); }
+    let nextMs = everyMs;
+    try {
+      if (!(await writerFree(store, 100, { priority: "high", shouldStop: () => stopped }))) {
+        nextMs = 250;
+      } else if (!stopped) {
+        const allowCopy = Date.now() - startedAt >= INITIAL_SCHEDULED_BACKUP_DELAY_MS && !updateActivationGated(stateDir);
+        await backupPass(store, databaseFile, holder, () => new Date(), { allowCopy });
+      }
+    } catch (error) {
+      if (isDatabaseBusy(error)) { markWriterBusy(store); nextMs = 250; }
+    }
+    if (!stopped) { timer = setTimeout(() => void pass(), nextMs); timer.unref?.(); }
   };
   timer = setTimeout(() => void pass(), 2_000);
   timer.unref?.();
   return () => {
     stopped = true;
     if (timer !== null) clearTimeout(timer);
-    try { store.releaseBackupLease(holder); } catch { /* the lease runs out on its own */ }
+    timer = null;
+    if ((store.raw() as { isOpen?: boolean }).isOpen === false) return;
+    try { briefly(store, () => store.releaseBackupLease(holder), 25); } catch { /* the lease runs out on its own */ }
   };
 }
 

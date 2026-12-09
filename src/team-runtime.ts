@@ -1,7 +1,8 @@
 /** Central shared-conversation execution. Queue delivery is independent from
  * task completion; idle passes never call a model. */
 import { createHash, randomUUID } from 'node:crypto';
-import { briefly, chatDailyCapReached, resolveChatDailyTurns, type Store, type SubscriptionChatProviderId } from './store.js';
+import { briefly, chatDailyCapReached, isDatabaseBusy, resolveChatDailyTurns, type Store, type SubscriptionChatProviderId } from './store.js';
+import { markWriterBusy, writerRecentlyBusy } from './loop-yield.js';
 import { deliverTeamUpdates, startTeamUpdates } from './team-updates.js';
 import type { WorkspaceRevision } from './workspace-revision.js';
 import { workIndexPage } from './work-index.js';
@@ -154,28 +155,32 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
   }
 
   async function pass(): Promise<void> {
-    if (closed || passing || store.isDemo() || updateAdmissionPaused(store.raw())) return;
+    if (closed || passing || store.isDemo() || updateAdmissionPaused(store.raw()) || writerRecentlyBusy(store)) return;
     passing = true;
     try {
       // Timer-driven (500ms beat): cap SQLite lock waits with briefly() so a busy database never freezes the console's
       // main event loop for CONCURRENT_WRITER_WAIT_MS (15s) or chains into the next 500ms tick.
-      briefly(store, () => domain.reconcileFinished(clock()), 200);
+      briefly(store, () => domain.reconcileFinished(clock()), 25);
       if(!options.provider())return;
       if(clock().getTime()-lastDelivery>=5000){
-        briefly(store, () => deliverTeamUpdates(store,domain,(actor,id)=>admission(actor,id).ok,clock()), 200);
+        briefly(store, () => deliverTeamUpdates(store,domain,(actor,id)=>admission(actor,id).ok,clock()), 25);
         lastDelivery=clock().getTime();
       }
       while (active.size < capacity) {
+        if (writerRecentlyBusy(store)) break;
         const claim = briefly(store, () => domain.claimNext(runner, clock(),candidate=>{
           const state=admission(candidate.actor,candidate.conversationId);
           return state.ok&&waiting.get(candidate.messageId)!==state.stamp;
-        }), 200);
+        }), 25);
         if (!claim) break;
         waiting.delete(claim.messageId);
         const work = run(claim);
         active.add(work);
         void work.finally(() => active.delete(work)).catch(() => undefined);
       }
+    } catch (error) {
+      if (isDatabaseBusy(error)) { markWriterBusy(store); return; }
+      throw error;
     } finally { passing = false; }
   }
 

@@ -15,7 +15,7 @@ import { neverAnswered, unreachableWhy } from "./unreachable.js";
 import { PACKAGE_VERSION } from "./version.js";
 import {
   currentRuntime, driftFact, lastCompletedUpdate, machineSystem, serviceDrift, requestRuntimeUpdateCancel, resumeRuntimeUpdate, retireUpdateJob,
-  readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitNode, type RuntimeRef, type UpdateSystem, type When,
+  readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitFormatForPath, unitNode, type RuntimeRef, type UpdateSystem, type When,
 } from "./toolroll-update.js";
 import { updateStatus, updateStatusLines } from "./update-status.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, nodeSwitchRefusal, readNodeRuntime } from "./engine-sqlite-floor.js";
@@ -150,7 +150,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   // The service, or on a watch-only install its watch daemons: the Node the first one that names one runs.
   const units = [serviceUnit, ...system().watchUnits(current)].filter((one): one is string => one !== null);
   let serviceNode: string | null = null;
-  for (const unit of units) { try { serviceNode = unitNode(readFileSync(unit, "utf8")); } catch { serviceNode = null; } if (serviceNode !== null) break; }
+  for (const unit of units) { try { serviceNode = unitNode(readFileSync(unit, "utf8"), unitFormatForPath(unit)); } catch { serviceNode = null; } if (serviceNode !== null) break; }
   const nodeAsked = value("node");
   let cliNodeWarning: string | null = null;
   if (has("node")) {

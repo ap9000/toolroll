@@ -36,6 +36,7 @@
  * and never touch the machine's real supervision.
  */
 
+import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -44,7 +45,7 @@ import { dirname, join } from "node:path";
 import type { ExecResult, RunOptions } from "./exec.js";
 import { isAlive } from "./runner.js";
 import type { Store } from "./store.js";
-import { envTwins } from "./names.js";
+import { envTwins, withoutLeadTokenEnv } from "./names.js";
 import { sleep as defaultSleep } from "./sleep.js";
 
 export type SupervisorRunner = (
@@ -192,6 +193,8 @@ ${environment}
   <integer>15</integer>
   <key>ExitTimeOut</key>
   <integer>60</integer>
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>${xml(args.logPath)}</string>
   <key>StandardErrorPath</key>
@@ -401,7 +404,15 @@ function loadedLaunchdMatches(unit: string, status: string): boolean {
  * explicit stop had disabled it) and bootstrapped. Nothing here kills a
  * healthy service to prove it can.
  */
-export async function installLaunchdService(definition: ServiceDefinition, run: SupervisorRunner): Promise<ServiceStart> {
+export async function installLaunchdService(
+  definition: ServiceDefinition,
+  run: SupervisorRunner,
+  options: { validate?: boolean } = {},
+): Promise<ServiceStart> {
+  if (options.validate !== false) {
+    const invalid = validateLaunchdPlist(definition.unitContent);
+    if (invalid !== null) return { ok: false, message: `refusing to write invalid launchd plist: ${invalid}` };
+  }
   const uid = launchdUid();
   const service = `gui/${uid}/${definition.label}`;
   const before = existsSync(definition.unitPath) ? readFileSync(definition.unitPath, "utf8") : null;
@@ -713,6 +724,26 @@ export async function awaitFreshHeartbeat(
 
 function xml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * Validate a completed macOS LaunchAgent plist before replacing an installed unit file
+ * using macOS's native `/usr/bin/plutil -lint -`. No-op on non-macOS platforms.
+ */
+export function validateLaunchdPlist(content: string, options: { platform?: NodeJS.Platform } = {}): string | null {
+  if ((options.platform ?? process.platform) === "darwin") {
+    const lint = spawnSync("/usr/bin/plutil", ["-lint", "-"], {
+      input: content,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: withoutLeadTokenEnv(process.env),
+    });
+    if (lint.error !== undefined) return `plutil -lint failed to run: ${lint.error.message}`;
+    if (lint.status !== 0) {
+      return `plutil -lint rejected plist: ${firstLine(lint.stdout) || firstLine(lint.stderr) || `exit ${lint.status}`}`;
+    }
+  }
+  return null;
 }
 
 /** cmd.exe quoting: wrap anything with spaces; embedded quotes are not survivable in cmd — refuse them upstream by construction (paths and flags here never carry them). */

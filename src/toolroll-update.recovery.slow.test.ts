@@ -325,7 +325,7 @@ test("r6: each repo's watch daemon is stopped, switched and restarted with the s
   for (const healthy of [true, false]) {
     const f = fixture();
     try {
-      const watch = join(f.root, "com.toolroll.watch.app-1234.plist"), watchText = `<plist><string>${f.oldDist}/controller-service.js</string><string>${f.oldDist}/bin.js</string><string>watch</string></plist>`;
+      const watch = join(f.root, "com.toolroll.watch.app-1234.plist"), watchText = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ProgramArguments</key><array><string>${f.oldDist}/controller-service.js</string><string>${f.oldDist}/bin.js</string><string>watch</string></array><key>ProcessType</key><string>Interactive</string></dict></plist>`;
       writeFileSync(watch, watchText);
       const units: string[] = [];
       const outcome = await f.start({
@@ -349,7 +349,7 @@ test("f9: a watch daemon the person had unloaded is switched but never stopped o
     const f = fixture();
     try {
       const watches = ["app-1", "app-2"].map(name => join(f.root, `com.toolroll.watch.${name}.plist`));
-      for (const watch of watches) writeFileSync(watch, `<plist><string>${f.oldDist}/bin.js</string><string>watch</string></plist>`);
+      for (const watch of watches) writeFileSync(watch, `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ProgramArguments</key><array><string>${f.oldDist}/bin.js</string><string>watch</string></array><key>ProcessType</key><string>Interactive</string></dict></plist>`);
       const units: string[] = [];
       const outcome = await f.start({
         watchUnits: from => watches.filter(watch => readFileSync(watch, "utf8").includes(from.dist)),

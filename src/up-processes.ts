@@ -198,18 +198,33 @@ export function memoryChannel(role: UpRoleName): { port: RolePort; parent: { sen
   const toParent: ((message: RoleToParent) => void)[] = [];
   const toRole: ((message: ParentToRole) => void)[] = [];
   const stops: ((hard: boolean) => void)[] = [];
+  // Latch any stop delivered before the role installs its handler (e.g. while awaiting startup) and replay it on registration.
+  let pendingStop: { hard: boolean } | null = null;
   // Delivered on a later turn, as IPC would be, and through the same checks: a role can't lean on synchronous replies.
   const later = (fn: () => void): void => { queueMicrotask(fn); };
   return {
     port: {
       send: message => { const checked = roleMessage(JSON.parse(JSON.stringify(message)), role); if (checked !== null) later(() => { for (const one of toParent) one(checked); }); },
       onMessage: handler => { toRole.push(handler); },
-      onStop: handler => { stops.push(handler); },
+      onStop: handler => {
+        stops.push(handler);
+        if (pendingStop !== null) {
+          const latched = pendingStop;
+          pendingStop = null;
+          handler(latched.hard);
+        }
+      },
     },
     parent: {
       send: message => { const checked = parentMessage(JSON.parse(JSON.stringify(message))); if (checked !== null) later(() => { for (const one of toRole) one(checked); }); },
       onMessage: handler => { toParent.push(handler); },
-      stop: hard => { for (const one of stops) one(hard); },
+      stop: hard => {
+        if (stops.length === 0) {
+          pendingStop = { hard: pendingStop?.hard === true || hard };
+          return;
+        }
+        for (const one of stops) one(hard);
+      },
     },
   };
 }

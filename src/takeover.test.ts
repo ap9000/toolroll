@@ -13,6 +13,7 @@ import { briefly, watchLeaseRow, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, life
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import {
   acquireWatchLeaseAuthed,
+  addRunnerReposAuthed,
   authenticate,
   DEFAULT_LIVENESS_MS,
   drainRunnerIfCurrent,
@@ -47,6 +48,57 @@ beforeEach(() => {
 });
 
 describe("registerRunnerIfIdle — the atomic take-or-refuse door", () => {
+  test("registration keeps deferred projects adoption-only and denies claims until verified", () => {
+    const deferred = "/offline/project";
+    const options = { name: "w-1", host: "here", repos: [REPO], deferredRepos: [deferred], now: T0 };
+    const reg = registerRunnerIfIdle(store, options);
+    expect(reg).toMatchObject({ ok: true });
+    if (!reg.ok) return;
+
+    const stored = store.getRunner("w-1")?.runner;
+    expect(stored?.repos).toEqual([REPO]);
+    expect(stored?.deferredRepos).toEqual([deferred]);
+
+    store.createTask({ id: "t-deferred", title: "Offline task" }, T0);
+    const deferredRef = store.refFor("built-in", "t-deferred").id;
+    store.placeTask(deferredRef, deferred);
+
+    // Ordinary watch leases and authenticated claims refuse an unverified deferred checkout.
+    expect(acquireWatchLeaseAuthed(store, { runner: "w-1", token: reg.token, repo: deferred, owner: "watch-1", ttlMs: 60_000 }, T0))
+      .toMatchObject({ ok: false, reason: "unauthorized-repo" });
+    expect(acquire(store, deferredRef, "w-1", { token: reg.token, now: T0 }))
+      .toMatchObject({ ok: false, reason: "unauthorized-repo", repo: deferred });
+
+    // An adoption-only exact-path watch lease is permitted, and renewing it succeeds — yet claims still refuse.
+    expect(acquireWatchLeaseAuthed(store, { runner: "w-1", token: reg.token, repo: deferred, owner: "adopt-1", ttlMs: 60_000, exactRepo: true }, T0))
+      .toMatchObject({ ok: true });
+    expect(renewWatchLeaseAuthed(store, { runner: "w-1", token: reg.token, repo: deferred, owner: "adopt-1", ttlMs: 60_000 }, later(70_000)))
+      .toMatchObject({ ok: true });
+    expect(acquire(store, deferredRef, "w-1", { token: reg.token, now: later(70_000), incarnation: "adopt-1" }))
+      .toMatchObject({ ok: false, reason: "unauthorized-repo", repo: deferred });
+
+    // Once checkout verification succeeds and binds the repo, it leaves deferredRepos and becomes claimable.
+    const verified = addRunnerReposAuthed(store, { name: "w-1", token: reg.token, repos: [deferred] }, later(71_000));
+    expect(verified).toMatchObject({ ok: true });
+    expect(store.getRunner("w-1")?.runner.repos).toEqual(expect.arrayContaining([REPO, deferred]));
+    expect(store.getRunner("w-1")?.runner.deferredRepos).toBeUndefined();
+    expect(acquire(store, deferredRef, "w-1", { token: reg.token, now: later(71_000), incarnation: "adopt-1" }))
+      .toMatchObject({ ok: true });
+  });
+
+  test("removing a deferred project revokes its adoption-only binding", () => {
+    const deferred = "/offline/removed";
+    const reg = registerRunnerIfIdle(store, { name: "w-1", host: "here", repos: [REPO], deferredRepos: [deferred], now: T0 });
+    expect(reg).toMatchObject({ ok: true });
+    if (!reg.ok) return;
+
+    expect(removeRunnerRepoAuthed(store, { name: "w-1", token: reg.token, repo: deferred }, later(1_000))).toMatchObject({ ok: true });
+    expect(store.getRunner("w-1")?.runner.repos).toEqual([REPO]);
+    expect(store.getRunner("w-1")?.runner.deferredRepos).toBeUndefined();
+    expect(acquireWatchLeaseAuthed(store, { runner: "w-1", token: reg.token, repo: deferred, owner: "adopt-1", ttlMs: 60_000, exactRepo: true }, later(1_000)))
+      .toMatchObject({ ok: false, reason: "unauthorized-repo" });
+  });
+
   test("refuses a runner whose heartbeat is fresh", () => {
     register(store, { name: "w-1", host: "here", now: T0 });
     const taken = registerRunnerIfIdle(store, { name: "w-1", host: "here", now: later(1_000) });

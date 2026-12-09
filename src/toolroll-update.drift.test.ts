@@ -8,6 +8,7 @@
  */
 import { listenLocal } from "../test/test-world.js";
 import { expect, test } from "vitest";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
@@ -19,7 +20,7 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore } from "./store.js";
 import { mixedRuntimeWords } from "./release.js";
-import { commandRuntime, consoleDriftWords, lastCompletedUpdate, machineSystem, pointUnitAt, prepareRuntimeRollback, prepareRuntimeUpdate, readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateCancel, resumeRuntimeUpdate, serviceDrift, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
+import { commandRuntime, consoleDriftWords, ensureLaunchdInteractive, lastCompletedUpdate, machineSystem, pointUnitAt, pointUnitNode, prepareRuntimeRollback, prepareRuntimeUpdate, readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateCancel, resumeRuntimeUpdate, serviceDrift, unitFormatForPath, unitNode, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FormToken } from "./browser/ui/index.js";
@@ -225,8 +226,17 @@ test("Settings → Updates says the service and the command on PATH run differen
 test("a unit is pointed at the new runtime in one pass: every runtime its command names, nothing else", () => {
   const text = `<key>ProgramArguments</key><array><string>/n</string><string>/s/a/dist/controller-service.js</string><string>/s/a/dist/cli.js</string><string>--db</string><string>/s/orders.db</string></array><key>StandardOutPath</key><string>/s/a/service.log</string>`;
   expect(unitRuntimes(text)).toEqual(["/s/a/dist"]);
-  expect(pointUnitAt(text, "/g/dist", "/r/$&/dist")).toBe(text.split("/s/a/dist").join("/r/$&/dist"));
+  expect(pointUnitAt(text, "/g/dist", "/r/$&/dist")).toBe(text.split("/s/a/dist").join("/r/$&amp;/dist"));
   expect(serviceDrift(null, { version: "1.0.0", dist: "/r" })).toBeNull();
+
+  const legacyPlist = `<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.standing-orders.browser</string>\n</dict>\n</plist>\n`;
+  const upgraded = ensureLaunchdInteractive(legacyPlist);
+  expect(upgraded).toMatch(/\t<key>ProcessType<\/key>\n\t<string>Interactive<\/string>\n<\/dict>/);
+  expect(ensureLaunchdInteractive(upgraded)).toBe(upgraded);
+  const custom = legacyPlist.replace("</dict>", "\t<key>ProcessType</key>\n\t<string>Adaptive</string>\n</dict>");
+  expect(ensureLaunchdInteractive(custom)).toBe(custom);
+  const systemd = "[Unit]\nDescription=Toolroll\n[Service]\nExecStart=/usr/bin/node /dist/cli.js up\n";
+  expect(ensureLaunchdInteractive(systemd)).toBe(systemd);
 });
 
 test("the release preflight's mixed-runtime stop names the command that fixes it, and says when the command is newer", () => {
@@ -375,5 +385,151 @@ test("a journal 0.9.152 wrote with the command's version as `from` still rolls b
     const last = lastCompletedUpdate(f.stateDir)!;
     expect(last.from.version).toBe("0.6.0");
     expect(replacedRuntime(last)).toEqual({ version: "0.5.0", dist: previous });
+  } finally { f.close(); }
+});
+
+test("runtime switch XML-escapes special characters in plist paths and validates before replacing the installed file", async () => {
+  const f = fixture();
+  try {
+    const home = join(f.root, "home");
+    const initialDist = runtimeAt(f.root, "release-0.6.0-init", "0.6.0");
+    const unit = servicePlist(home, initialDist, f.databaseFile);
+    const initialText = readFileSync(unit, "utf8");
+
+    for (const tricky of ["/R&D/toolroll/dist", "/a<b/toolroll/dist"]) {
+      const switched = ensureLaunchdInteractive(pointUnitAt(initialText, initialDist, tricky));
+      expect(switched).not.toContain(`<string>${tricky}/`);
+      expect(unitRuntimes(switched)).toEqual([tricky]);
+      if (process.platform === "darwin") {
+        const lint = spawnSync("/usr/bin/plutil", ["-lint", "-"], { input: switched, encoding: "utf8" });
+        expect(lint.status, `${lint.stdout}\n${lint.stderr}\n${switched}`).toBe(0);
+      }
+      // Switching back from an XML-escaped path also round-trips cleanly.
+      const back = pointUnitAt(switched, tricky, initialDist);
+      expect(unitRuntimes(back)).toEqual([initialDist]);
+    }
+
+    // End-to-end switch onto a runtime path containing '&' writes a valid XML-escaped plist.
+    let ampersandDist = "";
+    const release = watchLease(f.databaseFile, f.system.now());
+    const { machine } = darwinWorld(f, home, release);
+    const outcome = await f.start({
+      serviceUnit: machine.serviceUnit, watchUnits: machine.watchUnits, servicePids: machine.servicePids, serviceLoaded: machine.serviceLoaded,
+      stopService: machine.stopService, restartService: machine.restartService, processAlive: machine.processAlive, healthy: machine.healthy,
+      install: async runtime => {
+        ampersandDist = join(runtime, "R&D", "node_modules", "toolroll", "dist");
+        mkdirSync(ampersandDist, { recursive: true });
+        writeFileSync(join(ampersandDist, "..", "package.json"), JSON.stringify({ name: "toolroll", version: "0.7.0" }));
+        writeFileSync(join(ampersandDist, "bin.js"), "// 0.7.0");
+        writeFileSync(join(ampersandDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
+        return ampersandDist;
+      },
+    });
+    expect(outcome.phase, outcome.message).toBe("complete");
+    const written = readFileSync(unit, "utf8");
+    expect(written).toContain("/R&amp;D/node_modules/toolroll/dist/controller-service.js");
+    expect(unitRuntimes(written)).toEqual([ampersandDist]);
+    if (process.platform === "darwin") {
+      const lint = spawnSync("/usr/bin/plutil", ["-lint", unit], { encoding: "utf8" });
+      expect(lint.status, `${lint.stdout}\n${lint.stderr}`).toBe(0);
+    }
+  } finally { f.close(); }
+});
+
+test("runtime switch refuses to overwrite an invalid plist on macOS before replacing the installed file", async () => {
+  const f = fixture();
+  try {
+    const brokenUnit = join(f.root, "com.toolroll.broken.plist");
+    const brokenText = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ProgramArguments</key><array><string>${f.oldDist}/cli.js</string><string>unclosed</array></dict></plist>`;
+    writeFileSync(brokenUnit, brokenText);
+    if (process.platform === "darwin") {
+      const outcome = await f.start({
+        serviceUnit: () => brokenUnit,
+      });
+      expect(outcome.ok).toBe(false);
+      expect(readFileSync(brokenUnit, "utf8")).toBe(brokenText);
+    } else {
+      // Non-macOS has no native plutil and no hand-written XML validator: path-based plist format still applies.
+      expect(unitFormatForPath(brokenUnit)).toBe("plist");
+    }
+  } finally { f.close(); }
+});
+
+test("a LaunchAgent with '<string>a > b</string>' in EnvironmentVariables updates cleanly and rollback restore is never blocked by validation", async () => {
+  const f = fixture();
+  try {
+    const home = join(f.root, "home");
+    const initialDist = runtimeAt(f.root, "release-0.6.0-gt", "0.6.0");
+    const unit = servicePlist(home, initialDist, f.databaseFile);
+    const withGt = readFileSync(unit, "utf8").replace(
+      "<key>EnvironmentVariables</key>\n  <dict>\n",
+      "<key>EnvironmentVariables</key>\n  <dict>\n    <key>EXPR</key>\n    <string>a > b</string>\n",
+    );
+    writeFileSync(unit, withGt);
+    const release = watchLease(f.databaseFile, f.system.now());
+    const { machine } = darwinWorld(f, home, release);
+    const outcome = await f.start({
+      serviceUnit: machine.serviceUnit, watchUnits: machine.watchUnits, servicePids: machine.servicePids, serviceLoaded: machine.serviceLoaded,
+      stopService: machine.stopService, restartService: machine.restartService, processAlive: machine.processAlive, healthy: machine.healthy,
+    });
+    expect(outcome.phase, outcome.message).toBe("complete");
+    expect(readFileSync(unit, "utf8")).toContain("<string>a > b</string>");
+  } finally { f.close(); }
+
+  // Rollback restore: even if the saved original plist would not pass plutil -lint, restore still restarts it cleanly.
+  const f2 = fixture();
+  try {
+    const home = join(f2.root, "home");
+    const unit = servicePlist(home, f2.oldDist, f2.databaseFile);
+    const invalidOriginal = readFileSync(unit, "utf8").replace(
+      "<key>EnvironmentVariables</key>\n  <dict>\n",
+      "<key>EnvironmentVariables</key>\n  <dict>\n    <key>RAW</key>\n    <string>a & b</string>\n",
+    );
+    writeFileSync(unit, invalidOriginal);
+    const release = watchLease(f2.databaseFile, f2.system.now());
+    const { machine } = darwinWorld(f2, home, release);
+    const restored = await f2.start({
+      serviceUnit: () => unit,
+      watchUnits: () => [],
+      servicePids: machine.servicePids,
+      serviceLoaded: machine.serviceLoaded,
+      stopService: machine.stopService,
+      restartService: machine.restartService,
+      processAlive: machine.processAlive,
+      healthy: async j => j.phase === "rolling-back",
+    });
+    expect(restored.phase, restored.message).toBe("restored");
+    expect(readFileSync(unit, "utf8")).toBe(invalidOriginal);
+  } finally { f2.close(); }
+});
+
+test("a systemd .service unit containing 'ProgramArguments' text is treated as systemd, never as a plist", async () => {
+  const f = fixture();
+  try {
+    const unit = join(f.root, "toolroll-up.service");
+    const oldNode = "/nodes/v22/bin/node";
+    const newNode = "/nodes/v24/bin/node";
+    const unitText = `[Unit]\nDescription=Toolroll\n[Service]\nEnvironment=PATH=/nodes/v22/bin:/usr/bin\nExecStart=${oldNode} ${f.oldDist}/controller-service.js ${oldNode} ${f.oldDist}/cli.js up --db /srv/ProgramArguments/orders.db\nRestart=always\n`;
+    writeFileSync(unit, unitText);
+
+    expect(unitFormatForPath(unit)).toBe("systemd");
+    expect(unitNode(unitText, unitFormatForPath(unit))).toBe(oldNode);
+    const pointedDist = pointUnitAt(unitText, f.oldDist, "/opt/R&D/dist", unitFormatForPath(unit));
+    expect(pointedDist).toContain("/opt/R&D/dist/cli.js");
+    expect(pointedDist).not.toContain("&amp;");
+    expect(pointedDist).toContain("--db /srv/ProgramArguments/orders.db");
+
+    const pointedNode = pointUnitNode(unitText, newNode, unitFormatForPath(unit));
+    expect(pointedNode).toContain(`ExecStart=${newNode} ${f.oldDist}/controller-service.js ${newNode} ${f.oldDist}/cli.js up --db /srv/ProgramArguments/orders.db`);
+    expect(pointedNode).toContain("Environment=PATH=/nodes/v24/bin:/nodes/v22/bin:/usr/bin");
+
+    const outcome = await f.start({
+      serviceUnit: () => unit,
+    });
+    expect(outcome.phase, outcome.message).toBe("complete");
+    const written = readFileSync(unit, "utf8");
+    expect(written).toContain(`${outcome.journal!.to.dist}/controller-service.js`);
+    expect(written).toContain("--db /srv/ProgramArguments/orders.db");
+    expect(written).not.toContain("<key>ProcessType</key>");
   } finally { f.close(); }
 });

@@ -74,9 +74,20 @@ export function followWorkspace(store: Store, current: () => string, bus: LiveBu
     timer = null;
     if (closed) return;
     // Never read inside an open transaction: what it wrote isn't committed yet.
-    if ((store.handle as { isTransaction?: boolean }).isTransaction === true) { schedule(10); return; }
+    const handle = store.handle as { isTransaction?: boolean; isOpen?: boolean };
+    const handleClosed = (): boolean => handle.isOpen === false;
+    if (handleClosed()) return;
+    try {
+      if (handle.isTransaction === true) { schedule(10); return; }
+    } catch {
+      return;
+    }
     let now: string;
-    try { now = current(); } catch { schedule(250); return; /* busy: read again shortly */ }
+    try { now = current(); } catch (error) {
+      if (closed || handleClosed() || (error as { code?: unknown } | null)?.code === "ERR_INVALID_STATE") return;
+      schedule(250);
+      return; /* busy: read again shortly */
+    }
     if (now === last) return;
     last = now;
     bus.publish({ revision: now });

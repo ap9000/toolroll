@@ -1539,10 +1539,17 @@ export function isDatabaseBusy(error: unknown): boolean { const code = (error as
 function beginWriteWithin(db: Database, budgetMs: number, restoreMs: number = ownWait(db)): void { measureWriteWait(db, () => beginWriteAttempt(db, budgetMs, restoreMs)); }
 
 function beginWriteAttempt(db: Database, budgetMs: number, restoreMs: number = ownWait(db)): void {
-  const deadline = performance.now() + budgetMs;
-  db.exec(`PRAGMA busy_timeout = ${WRITE_WAIT_SLICE_MS}`);
+  const cappedBudget = Math.max(0, Math.trunc(budgetMs));
+  const deadline = performance.now() + cappedBudget;
+  let currentSlice = -1;
   try {
     for (;;) {
+      const remaining = Math.max(0, Math.ceil(deadline - performance.now()));
+      const slice = Math.min(WRITE_WAIT_SLICE_MS, cappedBudget, remaining);
+      if (slice !== currentSlice) {
+        db.exec(`PRAGMA busy_timeout = ${slice}`);
+        currentSlice = slice;
+      }
       try {
         db.exec("BEGIN IMMEDIATE");
         return;
@@ -4894,8 +4901,14 @@ export class Store {
         const reviewerMs = latestReviewer?.started_at == null ? Number.NaN : Date.parse(latestReviewer.started_at);
         if (Number.isFinite(reviewerMs)) lowerBounds.push(reviewerMs + 1);
         const registeredAt = new Date(Math.max(...lowerBounds)).toISOString();
+        const verifiedRepos = [...runner.repos];
+        const verifiedSet = new Set(verifiedRepos);
+        const deferredRepos = [...new Set((runner.deferredRepos ?? []).filter(repo => repo !== "" && !verifiedSet.has(repo)))];
+        const { deferredRepos: _ignoredDeferred, ...runnerBase } = runner;
         const saved: Runner = {
-          ...runner,
+          ...runnerBase,
+          repos: verifiedRepos,
+          ...(deferredRepos.length > 0 ? { deferredRepos } : {}),
           registeredAt,
           // Registration supplies equal timestamps. Preserve an explicitly
           // different heartbeat for fixture callers, but move the ordinary
@@ -4925,6 +4938,7 @@ export class Store {
             saved.registeredAt,
             saved.heartbeatAt,
           );
+        writeRunnerDeferredRepos(this.db, saved.name, saved.registeredAt, deferredRepos);
         return saved;
       }),
     );
@@ -4937,15 +4951,23 @@ export class Store {
    * all stand. The caller has already authenticated the operator; a
    * retired runner refuses (retire is final; re-register instead).
    */
-  bindRunnerRepos(name: string, repos: readonly string[], now: Date,): { ok: true; repos: string[] } | { ok: false; reason: "unknown" | "retired" } {
+  bindRunnerRepos(
+    name: string,
+    repos: readonly string[],
+    now: Date,
+    deferredRepos?: readonly string[],
+  ): { ok: true; repos: string[]; deferredRepos: string[] } | { ok: false; reason: "unknown" | "retired" } {
     return this.transact(() => {
       const found = this.getRunner(name);
       if (found === null) return { ok: false as const, reason: "unknown" as const };
       if (found.runner.retiredAt !== null) return { ok: false as const, reason: "retired" as const };
       const bound = [...repos];
+      const boundSet = new Set(bound);
+      const deferred = [...new Set((deferredRepos ?? []).filter(one => one !== "" && !boundSet.has(one)))];
       this.runSql("UPDATE runner SET repos = ? WHERE name = ?", JSON.stringify(bound), name);
+      writeRunnerDeferredRepos(this.db, name, found.runner.registeredAt, deferred);
       void now;
-      return { ok: true as const, repos: bound };
+      return { ok: true as const, repos: bound, deferredRepos: deferred };
     });
   }
 
@@ -4970,10 +4992,18 @@ export class Store {
   getRunner(name: string): { runner: Runner; credentialHash: string } | null {
     const row = this.db.prepare("SELECT * FROM runner WHERE name = ?").get(name);
     if (row === undefined) return null;
-    return { runner: readRunner(row), credentialHash: String(row["credential_hash"]) };
+    const runner = readRunner(row);
+    const deferredRepos = runner.retiredAt === null ? readRunnerDeferredRepos(this.db, runner.name, runner.registeredAt) : [];
+    return { runner: deferredRepos.length > 0 ? { ...runner, deferredRepos } : runner, credentialHash: String(row["credential_hash"]) };
   }
 
-  listRunners(): Runner[] { return this.mapAll("SELECT * FROM runner ORDER BY name", readRunner); }
+  listRunners(): Runner[] {
+    return this.mapAll("SELECT * FROM runner ORDER BY name", row => {
+      const runner = readRunner(row);
+      const deferredRepos = runner.retiredAt === null ? readRunnerDeferredRepos(this.db, runner.name, runner.registeredAt) : [];
+      return deferredRepos.length > 0 ? { ...runner, deferredRepos } : runner;
+    });
+  }
 
   touchRunner(name: string, now: Date): void { this.runSql("UPDATE runner SET heartbeat_at = ? WHERE name = ? AND retired_at IS NULL", now.toISOString(), name); }
 
@@ -4981,10 +5011,11 @@ export class Store {
     return this.once(
       mutation,
       "retireRunner",
-      () => {
+      () => this.transact(() => {
         const { changes } = this.runSql("UPDATE runner SET retired_at = ? WHERE name = ? AND retired_at IS NULL", now.toISOString(), name);
+        if (Number(changes) > 0) this.runSql("DELETE FROM installation_fact WHERE key = ?", `${RUNNER_DEFERRED_REPOS_PREFIX}${name}`);
         return Number(changes) > 0;
-      },
+      }),
       retired => retired,
     );
   }
@@ -6814,7 +6845,7 @@ export class Store {
       const found = this.getRunner(run.runner);
       if (found === null || found.runner.retiredAt !== null) return false;
       const repo = this.refForId(run.taskRef)?.repo ?? null;
-      if (repo === null || !found.runner.repos.includes(repo)) return false;
+      if (repo === null || !found.runner.repos.includes(repo) || (found.runner.deferredRepos?.includes(repo) ?? false)) return false;
       // Reviewer runs are the one role that holds NO task claim by design
       // — they run after the build, on a task whose lease is settled, under
       // admitReview's own single-winner admission (its synthetic lease id
@@ -7853,7 +7884,12 @@ export class Store {
     return this.changedOne(`UPDATE ceremony_nonce SET consumed_at = ? WHERE hash = ? AND approver = ? AND subject = ? AND subject_id = ? AND digest = ? AND consumed_at IS NULL AND expires_at >= ?`, now.toISOString(), hash, approver, subject, subjectId, digest, now.toISOString());
   }
 
-  sweepCeremonyNonces(now: Date): number { const swept = this.runSql("DELETE FROM ceremony_nonce WHERE expires_at < ?", now.toISOString()); return Number(swept.changes); }
+  sweepCeremonyNonces(now: Date): number {
+    const stamp = now.toISOString();
+    if (!this.exists("SELECT 1 FROM ceremony_nonce WHERE expires_at < ?", stamp)) return 0;
+    const swept = this.runSql("DELETE FROM ceremony_nonce WHERE expires_at < ?", stamp);
+    return Number(swept.changes);
+  }
 
   // ----- fleet chat (v13) -------------------------------------------------
 
@@ -9248,6 +9284,7 @@ export class Store {
    */
   claimAcpCheck(runner: string, watch: { repo: string; owner: string }, now: Date): AcpCheckRequest | null {
     const at = now.toISOString();
+    if (!this.exists("SELECT 1 FROM acp_check_request WHERE runner = ? AND state = 'pending' AND expires_at > ? AND (repo IS NULL OR repo = ?)", runner, at, watch.repo)) return null;
     try {
       return this.mapOne(`UPDATE acp_check_request SET state = 'running', watch_repo = ?, watch_owner = ? WHERE id = (SELECT id FROM acp_check_request WHERE runner = ? AND state = 'pending' AND expires_at > ? AND (repo IS NULL OR repo = ?) ORDER BY id
                            LIMIT 1) AND EXISTS (SELECT 1 FROM watch_lease w WHERE w.runner = ? AND w.repo = ? AND w.owner = ? AND w.expires_at > ?) RETURNING id`, (claimed) => this.acpCheck(Number(claimed["id"])), watch.repo, watch.owner, runner, at, watch.repo, runner, watch.repo, watch.owner, at);
@@ -9968,8 +10005,14 @@ export class Store {
    * `bound` finished runs; a live run's always stays. */
   sweepRunActivity(now: Date, retainMs: number, bound: number): number {
     const finished = "run IN (SELECT id FROM run WHERE outcome IS NOT NULL)";
-    const aged = this.runSql(`DELETE FROM run_activity WHERE at < ? AND ${finished}`, new Date(now.getTime() - retainMs).toISOString()).changes;
-    const over = this.runSql(`DELETE FROM run_activity WHERE ${finished} AND run NOT IN (SELECT run FROM run_activity WHERE ${finished} ORDER BY at DESC, run DESC LIMIT ?)`, Math.max(0, Math.floor(bound))).changes;
+    const cutoff = new Date(now.getTime() - retainMs).toISOString();
+    const limit = Math.max(0, Math.floor(bound));
+    const aged = this.exists(`SELECT 1 FROM run_activity WHERE at < ? AND ${finished}`, cutoff)
+      ? this.runSql(`DELETE FROM run_activity WHERE at < ? AND ${finished}`, cutoff).changes
+      : 0;
+    const over = this.exists(`SELECT 1 FROM run_activity WHERE ${finished} AND run NOT IN (SELECT run FROM run_activity WHERE ${finished} ORDER BY at DESC, run DESC LIMIT ?)`, limit)
+      ? this.runSql(`DELETE FROM run_activity WHERE ${finished} AND run NOT IN (SELECT run FROM run_activity WHERE ${finished} ORDER BY at DESC, run DESC LIMIT ?)`, limit).changes
+      : 0;
     return Number(aged) + Number(over);
   }
 
@@ -9999,7 +10042,12 @@ export class Store {
    * decisions. Expiry changes what a decision looks like, never what happens
    * to its task: the hold stays, and nothing chooses.
    */
-  expireOverdueDecisions(now: Date): number { const { changes } = this.runSql(`UPDATE decision SET state = 'expired' WHERE state = 'open' AND deadline IS NOT NULL AND deadline <= ?`, now.toISOString()); return Number(changes); }
+  expireOverdueDecisions(now: Date): number {
+    const stamp = now.toISOString();
+    if (!this.exists("SELECT 1 FROM decision WHERE state = 'open' AND deadline IS NOT NULL AND deadline <= ?", stamp)) return 0;
+    const { changes } = this.runSql(`UPDATE decision SET state = 'expired' WHERE state = 'open' AND deadline IS NOT NULL AND deadline <= ?`, stamp);
+    return Number(changes);
+  }
 
   /** Every decision this task's runs ever raised, newest first — one task page's worth. */
   decisionsForTask(taskRef: number): Decision[] { return this.mapAll("SELECT decision.* FROM decision JOIN run ON run.id = decision.run WHERE run.task_ref = ? ORDER BY decision.id DESC", readDecision, taskRef); }
@@ -12881,6 +12929,7 @@ export class Store {
   /** Recovery closing a run does not establish provider death. Reconcile
    * each exact pending stop against the retained process witnesses. */
   settleQuiescentStops(now: Date): number {
+    if (!this.transacting && !this.exists("SELECT 1 FROM run_stop WHERE settled_at IS NULL")) return 0;
     return this.transact(() => {
       let settled = 0;
       const pending = this.getAll("SELECT run FROM run_stop WHERE settled_at IS NULL ORDER BY run");
@@ -13161,7 +13210,10 @@ export class Store {
   /** Settled custody, compacted (v114; compactSettledRunProcesses): a finished run whose witnesses all exited keeps
    * one summary row. A settled stop, an approver's settlement and a recovery compact their run at once; the worker's
    * reconcile pass (recordFinishedRunExits) compacts every other settled run, including one that settled at run end. */
-  compactRunProcesses(now: Date, only?: number): number { return this.transact(() => compactSettledRunProcesses(this.db, now, only ?? null)); }
+  compactRunProcesses(now: Date, only?: number): number {
+    if (!this.transacting && !this.exists(`SELECT 1 FROM run_process p JOIN run r ON r.id = p.run WHERE r.outcome IS NOT NULL AND r.finished_at IS NOT NULL AND (? IS NULL OR p.run = ?) GROUP BY p.run HAVING COUNT(*) = COUNT(p.exited_at)`, only ?? null, only ?? null)) return 0;
+    return this.transact(() => compactSettledRunProcesses(this.db, now, only ?? null));
+  }
 
   /** Whether a run's witnesses were compacted into its summary: they existed, and all exited. */
   processesSummarized(runId: number): boolean { return this.exists("SELECT 1 AS hit FROM run_process_summary WHERE run = ?", runId); }
@@ -13944,6 +13996,7 @@ export class Store {
    * mark. The outbox's delivered_at is deliberately not consulted.
    */
   seedPushPairs(now: Date): number {
+    if (!this.exists("SELECT 1 FROM push_subscription WHERE retired_at IS NULL")) return 0;
     const { changes } = this.db
       .prepare(
         `INSERT OR IGNORE INTO push_delivery (notification, subscription, created_at)
@@ -13992,6 +14045,8 @@ export class Store {
    * subsequent conditional write, the merge-ledger discipline).
    */
   claimPushPairs(owner: string, ttlMs: number, limit: number, now: Date): PushPair[] {
+    const probeStamp = now.toISOString();
+    if (!this.transacting && !this.exists(`SELECT 1 FROM push_delivery WHERE (state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)) OR (state = 'claimed' AND claim_expires_at <= ?)`, probeStamp, probeStamp)) return [];
     return this.transact(() => {
       const stamp = now.toISOString();
       const expires = new Date(now.getTime() + ttlMs).toISOString();
@@ -18029,4 +18084,39 @@ export function failAbandonedAcpCheck(
       at,
     ).changes) === 1;
   });
+}
+
+const RUNNER_DEFERRED_REPOS_PREFIX = "runner-deferred-repos:";
+
+/**
+ * Read a runner's unverified, adoption-only deferred repositories bound to its exact registration incarnation
+ * (`registeredAt`). Fails closed to an empty list when absent, malformed, or from another incarnation.
+ * Appended at the end of src/store.ts so reviewed functions above keep their ordinals (password-freshness.test.ts).
+ */
+export function readRunnerDeferredRepos(db: Database, name: string, registeredAt: string): string[] {
+  const row = db.prepare("SELECT value FROM installation_fact WHERE key = ?").get(`${RUNNER_DEFERRED_REPOS_PREFIX}${name}`) as { value?: unknown } | undefined;
+  if (typeof row?.value !== "string") return [];
+  try {
+    const parsed = JSON.parse(row.value) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+    const obj = parsed as Record<string, unknown>;
+    if (obj["registeredAt"] !== registeredAt || !Array.isArray(obj["repos"])) return [];
+    return obj["repos"].every((one): one is string => typeof one === "string" && one !== "") ? [...obj["repos"]] : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRunnerDeferredRepos(db: Database, name: string, registeredAt: string, repos: readonly string[]): void {
+  const key = `${RUNNER_DEFERRED_REPOS_PREFIX}${name}`;
+  const unique = [...new Set(repos.filter(one => one !== ""))];
+  if (unique.length === 0) {
+    db.prepare("DELETE FROM installation_fact WHERE key = ?").run(key);
+  } else {
+    db.prepare("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES (?, ?, ?)").run(
+      key,
+      JSON.stringify({ registeredAt, repos: unique }),
+      registeredAt,
+    );
+  }
 }

@@ -18,7 +18,7 @@ import {
   recordDeferredProjectBlocked,
   requestDeferredProjectRetry,
 } from "./deferred-project-access.js";
-import { DEFERRED_PERMISSION_RETRY_MS, upDeferredRetry, upProveSavedDetailed } from "./operate.js";
+import { DEFERRED_PERMISSION_RETRY_MS, probeSavedReposBounded, upDeferredRetry, upProveSavedDetailed } from "./operate.js";
 import { openStore } from "./store.js";
 import { blockedProjectAsks } from "./server/home-asks.js";
 
@@ -212,4 +212,40 @@ test("slow EPERM deferred-project probe runs off the control loop with zero even
     try { chmodSync(locked, 0o700); } catch { /* absent */ }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("probeSavedReposBounded probes saved repos concurrently up to its limit and preserves input order", async () => {
+  const inputs = ["/a", "/b", "/c", "/d", "/e", "/f"];
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const resolvers = new Map<string, () => void>();
+  const started: string[] = [];
+
+  const pending = probeSavedReposBounded(inputs, async input => {
+    started.push(input);
+    inFlight += 1;
+    peakInFlight = Math.max(peakInFlight, inFlight);
+    await new Promise<void>(resolve => { resolvers.set(input, resolve); });
+    inFlight -= 1;
+    return `probed:${input}`;
+  }, 3);
+
+  // First wave of 3 starts immediately in parallel, never exceeding concurrency 3.
+  while (started.length < 3) await new Promise(r => setImmediate(r));
+  expect(peakInFlight).toBe(3);
+  expect(started).toEqual(["/a", "/b", "/c"]);
+
+  // Resolve out of order (/c, /a, /b) to verify output still preserves exact input order.
+  resolvers.get("/c")!();
+  while (started.length < 4) await new Promise(r => setImmediate(r));
+  resolvers.get("/a")!();
+  resolvers.get("/b")!();
+  while (started.length < 6) await new Promise(r => setImmediate(r));
+  expect(peakInFlight).toBe(3);
+  resolvers.get("/f")!();
+  resolvers.get("/d")!();
+  resolvers.get("/e")!();
+
+  const results = await pending;
+  expect(results).toEqual(inputs.map(one => `probed:${one}`));
 });

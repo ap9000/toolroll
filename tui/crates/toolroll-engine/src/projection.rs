@@ -16,7 +16,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const ENGINE_DIRTY_CURSOR_KEY: &str = "engine-dirty:v1";
 pub const ENGINE_DIRTY_OVERFLOW_KEY: &str = "engine-dirty:overflow";
 pub const AUTH_TRIAL_MS: i64 = 10 * 60_000;
-const REBUILD_BATCH_SIZE: usize = 100;
+const REBUILD_BATCH_SIZE: usize = 50;
+/// Pause briefly between multi-batch startup projection writes so external Node lease renewals and startup
+/// heartbeats can win SQLite's write lock cleanly without starving behind back-to-back rebuild chunks.
+const REBUILD_BATCH_YIELD: Duration = Duration::from_millis(4);
 const DIRTY_DRAIN_LIMIT: i64 = 500;
 const PRODUCT_DOT_NAMES: &[&str] = &[".toolroll", ".standing-orders", ".nightorders"];
 
@@ -925,7 +928,8 @@ pub async fn rebuild_dispatch_projection_with_hook(
 
         // Step 2: Prune orphans absent from snapshot FIRST (before upserting) so a deleted+reused
         // task_id cannot collide on UNIQUE(task_id) with a stale task_ref (Codex HIGH c).
-        db.write_immediate(WritePriority::P1, move |tx| {
+        // Uses P2 (background) priority so higher-priority dispatch/control writes jump ahead.
+        db.write_immediate(WritePriority::P2, move |tx| {
             let mut existing_stmt = tx
                 .prepare("SELECT task_ref FROM task_dispatch_state")
                 .map_err(|e| format!("prune select: {e}"))?;
@@ -948,22 +952,27 @@ pub async fn rebuild_dispatch_projection_with_hook(
         })
         .await?;
 
-        // Step 3: Upsert in 100-row short BEGIN IMMEDIATE batches.
-        for chunk in computed_rows.chunks(REBUILD_BATCH_SIZE) {
+        // Step 3: Upsert in small P2 BEGIN IMMEDIATE batches with a brief yield between batches so
+        // external Node writers (watch lease renewals, startup adoption, heartbeats) never starve.
+        let total_chunks = computed_rows.len().div_ceil(REBUILD_BATCH_SIZE);
+        for (idx, chunk) in computed_rows.chunks(REBUILD_BATCH_SIZE).enumerate() {
             let batch = chunk.to_vec();
-            db.write_immediate(WritePriority::P1, move |tx| {
+            db.write_immediate(WritePriority::P2, move |tx| {
                 for row in &batch {
                     upsert_projection_row(tx, row)?;
                 }
                 Ok(())
             })
             .await?;
+            if idx + 1 < total_chunks {
+                tokio::time::sleep(REBUILD_BATCH_YIELD).await;
+            }
         }
 
         // Step 4: Persist cursor_0, trim drained engine_dirty <= cursor_0, and clear overflow ONLY
         // if no newer overflow happened after our snapshot (`CAST(value AS INTEGER) <= overflow_0`).
         let now_cursor = now_iso();
-        db.write_immediate(WritePriority::P1, move |tx| {
+        db.write_immediate(WritePriority::P2, move |tx| {
             tx.execute(
                 "INSERT INTO housekeeping_cursor (key, value, updated_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
