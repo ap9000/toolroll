@@ -90,6 +90,8 @@ const COOKIE_ONLY_POSTS = [
   'api.direct-chats.handoff', 'engine.direct-chats.handoff',
   // The Direct Chat pages' Ship (everyday-8 #6): its review and its yes, from this computer's browser only.
   'direct-chat.page-ship-review', 'direct-chat.page-ship', 'direct-chat.page-reply',
+  // Deferred project permission recovery (0.9.154 part C): operator cookie session only, never a token.
+  'projects.retry-access',
 ];
 
 test('cookie-only POST routes match the independent browser-only list exactly', () => {
