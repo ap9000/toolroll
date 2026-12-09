@@ -8,6 +8,11 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 Unpatched Node SQLite warns instead of blocking; the worker stays responsive on unreadable folders and busy loops.
 
+### New
+- The Lead starts with your agents, checks, tools and the relevant memory already in view (room-scoped), so a proposal
+  takes 2 model calls instead of 3–4; effort and thinking settings now apply to builds, plans, scouts and reviews;
+  running agents are told their time, turn and spend limits and warned before a cutoff.
+
 ### Changed
 - A Node whose SQLite lacks the WAL-reset fix (e.g. distro Node on Alpine, Fedora, or Ubuntu) now warns once per start,
   in `toolroll update`, `install.sh`, `toolroll doctor`/`status`, and as a dismissible console banner, instead of
@@ -18,8 +23,12 @@ Unpatched Node SQLite warns instead of blocking; the worker stays responsive on 
   loop; macOS folder-access refusals (`EPERM`/`EACCES`) back off to 30 min and ask once under Needs you (**Try again** / **Remove**).
 - `toolroll up` propagates worker shutdown failures instead of reporting a clean stop; abandoned ACP recovery checks
   lease ownership atomically and keeps unnamed project scope across thread handoffs.
-- Direct Chat ACP turns and buffered runs use idle watchdogs instead of premature kills, and Lead direct API drops
-  stale thinking blocks when tools change.
+- Direct Chat turns with ACP agents (OpenCode, Cursor, Antigravity…) were killed after 15 s; they now use an idle
+  watchdog. The Lead's direct API answers are no longer cut at 2,048 tokens and keep thinking blocks.
+- Browsers Toolroll launches for tests and captures no longer pop "Keychain Not Found" on macOS; saved Browser Control
+  profiles keep the normal keychain.
+- ACP model choices and conformance checks are authorized against your organization's allowlist; team rooms never see
+  memory from someone's private chats; a project-limited console only sees and removes its own blocked projects.
 
 ## 0.9.153 — 2026-12-08
 
