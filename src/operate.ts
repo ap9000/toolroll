@@ -18442,7 +18442,9 @@ async function adoptStartupRunsForRepo(
             () => rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock()),
             {
               budgetMs: WRITER_WAIT_MS,
-              shouldStop: () => args.shouldStop() || args.shouldHandoff(),
+              // Checked again right before the rebind: a stop, handoff or update gate that arrived meanwhile wins.
+              shouldStop: () => args.shouldStop() || args.shouldHandoff() || args.waitingForFolder?.() === true
+                || updateActivationGated(args.stateDir),
               onBusy: () => {
                 if (loggedBusy) return;
                 loggedBusy = true;

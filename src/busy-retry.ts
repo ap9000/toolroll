@@ -26,6 +26,17 @@ export async function retryWriteOnBusy<T>(
   let delayMs = Math.max(1, options.initialDelayMs ?? 25);
   const deadline = performance.now() + budgetMs;
   let attempt = 0;
+  // Past the budget, one zero-wait try (it can't block the loop): a stale busy mark must never skip it, or a lease
+  // release at a shutdown deadline is left to expire even though the lock has cleared.
+  const lastChance = (busyError: Error): { ok: true; value: T } | { ok: false; error: Error } => {
+    try {
+      return { ok: true, value: briefly(store, write, 0) };
+    } catch (lastError) {
+      if (!isDatabaseBusy(lastError)) throw lastError;
+      markWriterBusy(store);
+      return { ok: false, error: asError(lastError ?? busyError) };
+    }
+  };
 
   for (;;) {
     attempt++;
@@ -34,6 +45,8 @@ export async function retryWriteOnBusy<T>(
     // the worker event loop never stack synchronous busy_timeout waits while another process holds the lock.
     const free = (await writerFree(store, 0, options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }))
       && !writerRecentlyBusy(store);
+    // A stop or handoff can arrive while we awaited the lock check: re-check synchronously right before the write.
+    if (options.shouldStop?.() === true) return { ok: false, error: new WriterBusy() };
     if (free) {
       try {
         return { ok: true, value: briefly(store, write, attemptWaitMs) };
@@ -46,9 +59,8 @@ export async function retryWriteOnBusy<T>(
       busyError = new WriterBusy();
     }
     options.onBusy?.(busyError, attempt);
-    if (performance.now() >= deadline || options.shouldStop?.() === true) {
-      return { ok: false, error: busyError };
-    }
+    if (options.shouldStop?.() === true) return { ok: false, error: busyError };
+    if (performance.now() >= deadline) return lastChance(busyError);
     // Wait asynchronously (yielding the event loop) until the write lock is free or our bounded backoff slice elapses.
     for (;;) {
       const remaining = deadline - performance.now();
@@ -68,15 +80,6 @@ export async function retryWriteOnBusy<T>(
       }
     }
     if (options.shouldStop?.() === true) return { ok: false, error: busyError };
-    if (performance.now() >= deadline) {
-      if (writerRecentlyBusy(store)) return { ok: false, error: busyError };
-      try {
-        return { ok: true, value: briefly(store, write, 0) };
-      } catch (lastError) {
-        if (!isDatabaseBusy(lastError)) throw lastError;
-        markWriterBusy(store);
-        return { ok: false, error: asError(lastError) };
-      }
-    }
+    if (performance.now() >= deadline) return lastChance(busyError);
   }
 }
