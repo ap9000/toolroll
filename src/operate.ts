@@ -17496,13 +17496,38 @@ export async function adoptStartupRunsForRepo(
       const initialReason = inspected.reason;
       const crashReplayDeadlineMs = Math.max(100, args.crashReplayDeadlineMs ?? 10_000);
       const crashReplayRetryMs = Math.max(25, args.crashReplayRetryMs ?? 1_000);
+      const claimRenewRetryMs = Math.max(10, Math.min(crashReplayRetryMs, 100));
+      let lastRebindError = "";
       const tryRebindClaim = (): "ok" | "closed" | "busy" => {
         try {
-          return rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock()) ? "ok" : "closed";
+          const ok = rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock());
+          lastRebindError = "";
+          return ok ? "ok" : "closed";
         } catch (error) {
           if (isDatabaseBusy(error)) return "busy";
-          args.progress(`watch: could not renew claim for crashed run #${runId} (${describe(error)})`);
+          const detail = describe(error);
+          if (detail !== lastRebindError) {
+            lastRebindError = detail;
+            args.progress(`watch: could not renew claim for crashed run #${runId} (${detail})`);
+          }
           return "busy";
+        }
+      };
+      const rebindClaimWithBackoff = async (): Promise<"ok" | "closed" | "stopped" | "gated"> => {
+        let renewAttempt = 0;
+        for (;;) {
+          if (args.shouldStop() || args.shouldHandoff()) return "stopped";
+          if (updateActivationGated(args.stateDir)) return "gated";
+          const bound = tryRebindClaim();
+          if (bound === "ok" || bound === "closed") return bound;
+          const delay = Math.min(claimRenewRetryMs * (2 ** Math.min(renewAttempt, 5)), 1_000);
+          renewAttempt += 1;
+          const until = Date.now() + delay;
+          while (Date.now() < until) {
+            if (args.shouldStop() || args.shouldHandoff()) return "stopped";
+            if (updateActivationGated(args.stateDir)) return "gated";
+            await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(10, until - Date.now()))));
+          }
         }
       };
       const replayAndRetire = async (
@@ -17510,8 +17535,22 @@ export async function adoptStartupRunsForRepo(
       ): Promise<{ state: "retired" | "held" | "retry" | "gated" | "stopped" | "exited"; reason: string }> => {
         if (args.shouldStop() || args.shouldHandoff()) return { state: "stopped", reason: initialReason };
         const replayAbort = new AbortController();
+        let lastReplayRebindWall = Date.now();
+        let lastReplayRebindClock = args.clock().getTime();
         const stopPoll = setInterval(() => {
-          if (args.shouldStop()) replayAbort.abort();
+          if (args.shouldStop()) {
+            replayAbort.abort();
+            return;
+          }
+          if (!updateActivationGated(args.stateDir)) {
+            const curNow = args.clock();
+            if (Date.now() - lastReplayRebindWall >= 60_000 || curNow.getTime() - lastReplayRebindClock >= 60_000) {
+              if (tryRebindClaim() === "ok") {
+                lastReplayRebindWall = Date.now();
+                lastReplayRebindClock = curNow.getTime();
+              }
+            }
+          }
         }, 100);
         stopPoll.unref?.();
         let replayed: Awaited<ReturnType<typeof superviseRunHost>>;
@@ -17646,7 +17685,12 @@ export async function adoptStartupRunsForRepo(
               continue;
             }
             if (state === "held") {
-              if (renewIfDue(true) === "closed") return;
+              const heldBound = await rebindClaimWithBackoff();
+              if (heldBound === "closed" || heldBound === "stopped") return;
+              if (heldBound === "gated") {
+                state = "gated";
+                continue;
+              }
               await runHeldWatcher(crashReason);
               return;
             }
@@ -17670,7 +17714,14 @@ export async function adoptStartupRunsForRepo(
               state = "retry";
               continue;
             }
-            if (renewIfDue(true) === "closed") return;
+            const preBound = await rebindClaimWithBackoff();
+            if (preBound === "closed" || preBound === "stopped") return;
+            if (preBound === "gated") {
+              state = "gated";
+              continue;
+            }
+            lastRebindWall = Date.now();
+            lastRebindClock = args.clock().getTime();
             const outcome = await replayAndRetire(crashReplayDeadlineMs);
             crashReason = outcome.reason;
             if (outcome.state === "retired" || outcome.state === "stopped" || outcome.state === "exited") {
@@ -17684,7 +17735,14 @@ export async function adoptStartupRunsForRepo(
               state = "gated";
               continue;
             }
-            renewIfDue(true);
+            const postBound = await rebindClaimWithBackoff();
+            if (postBound === "closed" || postBound === "stopped") return;
+            if (postBound === "gated") {
+              state = "gated";
+              continue;
+            }
+            lastRebindWall = Date.now();
+            lastRebindClock = args.clock().getTime();
             state = "retry";
           }
         })();
@@ -17696,14 +17754,24 @@ export async function adoptStartupRunsForRepo(
       }
 
       if (args.shouldStop() || args.shouldHandoff()) continue;
-      // Renew/bind the claim before crash replay so a concurrent or immediate reap cannot release it while replaying.
-      if (tryRebindClaim() === "closed") continue;
+      // Renew/bind the claim with backoff before crash replay so startup never proceeds to replay/retire or lets reap()
+      // release the claim while renewal is busy.
+      const preBind = await rebindClaimWithBackoff();
+      if (preBind === "closed" || preBind === "stopped") continue;
+      if (preBind === "gated") {
+        tasks.push(runCrashRecovery("gated", initialReason));
+        continue;
+      }
       const outcome = await replayAndRetire(crashReplayDeadlineMs);
       if (outcome.state === "held") {
-        if (tryRebindClaim() !== "closed") tasks.push(runHeldWatcher(outcome.reason));
+        const postBind = await rebindClaimWithBackoff();
+        if (postBind === "ok") tasks.push(runHeldWatcher(outcome.reason));
+        else if (postBind === "gated") tasks.push(runCrashRecovery("gated", outcome.reason));
       } else if (outcome.state === "retry") {
-        // Renew the claim immediately on timeout/failure and schedule background retry so reap() cannot release it meanwhile.
-        if (tryRebindClaim() !== "closed") tasks.push(runCrashRecovery("retry", outcome.reason));
+        // Keep retrying claim renewal with backoff before returning so reap() cannot release the claim while replay is pending.
+        const postBind = await rebindClaimWithBackoff();
+        if (postBind === "ok") tasks.push(runCrashRecovery("retry", outcome.reason));
+        else if (postBind === "gated") tasks.push(runCrashRecovery("gated", outcome.reason));
       } else if (outcome.state === "gated") {
         tasks.push(runCrashRecovery("gated", outcome.reason));
       }

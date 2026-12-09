@@ -2535,7 +2535,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
         const exitWait = Date.now() + 5_000;
         while (Date.now() < exitWait) {
-          try { process.kill(-survivingAgentPid!, 0); } catch { break; }
+          try { process.kill(-survivingAgentPid!, 0); } catch { survivingAgentPid = null; break; }
           await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for surviving agent group ESRCH
         }
         await Promise.race([
@@ -2763,7 +2763,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
         const agentExitWait = Date.now() + 5_000;
         while (Date.now() < agentExitWait) {
-          try { process.kill(-survivingAgentPid!, 0); } catch { break; }
+          try { process.kill(-survivingAgentPid!, 0); } catch { survivingAgentPid = null; break; }
           await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for surviving agent ESRCH
         }
         await Promise.race([
@@ -2968,4 +2968,262 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       store.close();
     }
   }, 25_000);
+
+  test("Round-5 Blocker 1: busy claim renewals during crash replay timeout keep retrying with backoff so startup never proceeds or lets reap release the claim", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    const wtDir = join(stateDir, "wt-r5-b1");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    mkdirSync(wtDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const t0 = new Date("2026-12-08T15:00:00.000Z");
+    let now = new Date("2026-12-08T15:05:00.000Z");
+    const probe = sandboxAwareProbe();
+    let stopFlag = false;
+    let survivingAgentPid: number | null = null;
+    try {
+      register(store, { name: "w-r5-b1", host: hostname(), capacity: 4, repos: [repoDir], now: t0, newToken: () => "tok-r5-b1" });
+      store.createTask({ id: "T-R5-B1", title: "Round 5 Blocker 1" }, t0);
+      const taskRef = store.refFor("built-in", "T-R5-B1").id;
+      store.placeTask(taskRef, repoDir);
+      // Claim is ALREADY expired at `now` (t0 + 5m) so returning without a successful renewal lets reap() release it immediately.
+      const took = acquire(store, taskRef, "w-r5-b1", { now: t0, token: "tok-r5-b1", newLeaseId: () => "lease-r5-b1", ttlMs: 1_000 });
+      expect(took.ok).toBe(true);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id = 'T-R5-B1'").run();
+      store.saveWorktree({
+        path: wtDir,
+        repo: repoDir,
+        branch: "task/r5-b1",
+        runner: "w-r5-b1",
+        taskRef,
+        createdAt: t0.toISOString(),
+        leasedAt: t0.toISOString(),
+        releasedAt: null,
+        verified: false,
+      });
+      const runId = store.startRun({
+        taskRef,
+        leaseId: "lease-r5-b1",
+        runner: "w-r5-b1",
+        branch: "task/r5-b1",
+        worktree: wtDir,
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        ...bareLegacy("build", "claude", "claude-sonnet-4-6"),
+        now: t0,
+      });
+      const hostDir = createRunHostDir(stateDir, runId);
+      const launched = spawnRunHost({
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        runtimeDist: join(stateDir, "dist"),
+        hostDir,
+        transport: "plain",
+        file: process.execPath,
+        args: ["-e", "setTimeout(() => process.exit(0), 30_000);"],
+        cwd: wtDir,
+        env: { PATH: process.env["PATH"] ?? "" },
+        secretEnv: [],
+        owner: `r5-b1-${runId}`,
+        processGroup: true,
+        timeoutMs: 35_000,
+      }, { probe });
+      hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
+      store.recordRunProcess(runId, launched.pid, t0, true);
+      writeRunHostRecord(stateDir, {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        hostDir,
+        specPath: launched.specPath,
+        specDigest: launched.specDigest,
+        runtimeDist: join(stateDir, "dist"),
+        pid: launched.pid,
+        started: launched.started,
+        role: "builder",
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        taskRef,
+        taskId: "T-R5-B1",
+        leaseId: "lease-r5-b1",
+        branch: "task/r5-b1",
+        worktree: wtDir,
+        phase: "build",
+        lastSeq: 0,
+        createdAt: t0.toISOString(),
+      });
+      launched.releaseGate();
+
+      const eventsPath = join(hostDir, "events.jsonl");
+      const waitDeadline = Date.now() + 8_000;
+      while (Date.now() < waitDeadline) {
+        if (existsSync(eventsPath)) {
+          for (const line of readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0)) {
+            try {
+              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
+              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
+                survivingAgentPid = ev.pid;
+                break;
+              }
+            } catch { /* partial line */ }
+          }
+          if (survivingAgentPid !== null) break;
+        }
+        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for agent-spawned in events.jsonl
+      }
+      expect(survivingAgentPid).not.toBeNull();
+
+      process.kill(launched.pid, "SIGKILL");
+      expect(await waitForHostExit({ pid: launched.pid, started: launched.started }, probe, 5_000)).toBe(true);
+      expect(existsSync(runHostExitPath(hostDir))).toBe(false);
+      expect(() => process.kill(-survivingAgentPid!, 0)).not.toThrow();
+
+      let allowReplay = false;
+      let replayStarted = false;
+      let preReplayBusyRemaining = 2;
+      let postReplayBusyRemaining = 4;
+      let claimRenewAttempts = 0;
+      let enteredReplayWhileBusy = false;
+
+      const parsedEvents = readFileSync(eventsPath, "utf8")
+        .split("\n")
+        .filter(l => l.trim().length > 0)
+        .map(line => JSON.parse(line) as { seq: number });
+      const maxSeq = parsedEvents.reduce((m, e) => Math.max(m, e.seq), 0);
+
+      const mockEngine: EngineChannel = {
+        async request<T = unknown>(method: string, path: string): Promise<{ status: number; body: T }> {
+          if (method === "POST" && path.endsWith("/launch")) return { status: 200, body: { ok: true } as T };
+          if (method === "GET" && path.includes("/events")) {
+            if (!replayStarted) {
+              replayStarted = true;
+              if (preReplayBusyRemaining > 0) enteredReplayWhileBusy = true;
+              // Advance logical clock past the pre-replay 5m lease so post-replay renewal MUST also succeed against reap().
+              now = new Date(now.getTime() + 6 * 60_000);
+            }
+            if (!allowReplay) {
+              return await new Promise<{ status: number; body: T }>(() => { /* stalls past crashReplayDeadlineMs */ });
+            }
+            return {
+              status: 200,
+              body: {
+                runId,
+                appliedSeq: 0,
+                ingestedSeq: maxSeq,
+                summary: {
+                  runId,
+                  pid: launched.pid,
+                  started: launched.started,
+                  specDigest: launched.specDigest,
+                  lastSeq: maxSeq,
+                  appliedSeq: 0,
+                  status: "crashed",
+                  detail: `Run host ${launched.pid} exited without exit.json.`,
+                },
+                events: parsedEvents.map(ev => ({ seq: ev.seq, event: ev })),
+              } as T,
+            };
+          }
+          return { status: 200, body: { ok: true } as T };
+        },
+        onEvent() { return () => {}; },
+      };
+
+      // Inject SQLITE_BUSY on the first two claim-renewal attempts before replay AND the first two after replay timeout.
+      const origPrepare = store.handle.prepare.bind(store.handle);
+      store.handle.prepare = ((sql: string) => {
+        if (sql.includes("UPDATE claim SET runner = ?")) {
+          claimRenewAttempts += 1;
+          if (!replayStarted && preReplayBusyRemaining > 0) {
+            preReplayBusyRemaining -= 1;
+            throw Object.assign(new Error("database is locked"), { errcode: 5 });
+          }
+          if (replayStarted && postReplayBusyRemaining > 0) {
+            postReplayBusyRemaining -= 1;
+            throw Object.assign(new Error("database is locked"), { errcode: 5 });
+          }
+        }
+        return origPrepare(sql);
+      }) as typeof store.handle.prepare;
+
+      setActiveEngineClient(mockEngine);
+      try {
+        const adoption = await Promise.race([
+          adoptStartupRunsForRepo(store, {
+            stateDir,
+            repo: repoDir,
+            runner: "w-r5-b1",
+            token: "tok-r5-b1",
+            incarnation: "inc-r5-b1-2",
+            pool: join(stateDir, "pool"),
+            evidenceRoot: join(stateDir, "evidence"),
+            clock: () => now,
+            shouldStop: () => stopFlag,
+            shouldHandoff: () => false,
+            hostProbe: probe,
+            crashReplayDeadlineMs: 250,
+            crashReplayRetryMs: 25,
+            progress: () => {},
+          }),
+          new Promise<never>((_, rej) => setTimeout(() => rej(Error("timed out waiting for adoptStartupRunsForRepo to retry busy claim renewals")), 10_000)), // guard: bound ceiling for startup busy renewal backoff
+        ]);
+
+        // Startup MUST NOT have entered replay while pre-replay renewals were busy, MUST have retried post-replay busy renewals,
+        // and MUST return with a fresh unexpired claim that real reap() cannot release.
+        expect(enteredReplayWhileBusy).toBe(false);
+        expect(preReplayBusyRemaining).toBe(0);
+        expect(postReplayBusyRemaining).toBe(0);
+        expect(claimRenewAttempts).toBeGreaterThanOrEqual(8);
+        expect(adoption.tasks.length).toBeGreaterThan(0);
+
+        const claimAfterTimeout = store.raw().prepare(
+          "SELECT released_at, expires_at, heartbeat_at, incarnation FROM claim WHERE lease_id = 'lease-r5-b1'",
+        ).get() as { released_at: string | null; expires_at: string; heartbeat_at: string; incarnation: string | null };
+        expect(claimAfterTimeout.released_at).toBeNull();
+        expect(claimAfterTimeout.expires_at > now.toISOString()).toBe(true);
+        expect(claimAfterTimeout.heartbeat_at).toBe(now.toISOString());
+        expect(claimAfterTimeout.incarnation).toBe("inc-r5-b1-2");
+        expect(reap(store, now)).toEqual([]);
+        expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(true);
+
+        // Once replay becomes available and the surviving agent exits, the scheduled recovery task retires cleanly.
+        allowReplay = true;
+        const replayWait = Date.now() + 8_000;
+        let agentRecorded = false;
+        while (Date.now() < replayWait) {
+          const rows = store.raw().prepare("SELECT pid, exited_at FROM run_process WHERE run = ?").all(runId) as { pid: number | null; exited_at: string | null }[];
+          if (rows.some(r => r.pid === survivingAgentPid && r.exited_at === null)) {
+            agentRecorded = true;
+            break;
+          }
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for scheduled crash replay retry
+        }
+        expect(agentRecorded).toBe(true);
+        expect(store.getRun(runId)?.outcome).toBeNull();
+
+        try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
+        const exitWait = Date.now() + 5_000;
+        while (Date.now() < exitWait) {
+          try { process.kill(-survivingAgentPid!, 0); } catch { survivingAgentPid = null; break; }
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for surviving agent group ESRCH
+        }
+        await Promise.race([
+          Promise.all(adoption.tasks),
+          new Promise<never>((_, rej) => setTimeout(() => rej(Error("timed out waiting for busy-renewal crash recovery task to finish")), 8_000)), // guard: bound ceiling for crash replay recovery
+        ]);
+        expect(store.getRun(runId)?.outcome).toBe("failed");
+        expect(store.getRun(runId)?.reason).toBe("interrupted");
+        expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(false);
+      } finally {
+        store.handle.prepare = origPrepare;
+        setActiveEngineClient(null);
+      }
+    } finally {
+      stopFlag = true;
+      if (survivingAgentPid !== null) {
+        try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
+      }
+      store.close();
+    }
+  }, 30_000);
 });
