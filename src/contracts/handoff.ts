@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod";
-import { readJson, pickKnown, readVersioned, versioned, type ContractResult } from "./contract.js";
+import { parseContract, readJson, pickKnown, readVersioned, versioned, type ContractResult } from "./contract.js";
 
 export const ROUTE_PHASES = ["plan", "build", "repair", "review"] as const;
 const ROUTE_CHOICES = ["recommended", "override", "pinned", "legacy", "fallback"] as const;
@@ -24,6 +24,57 @@ const handoffRouteSchema = z.strictObject({
 });
 
 export const HANDOFF_VERSION = 1;
+export const HANDOFF_RESULT_MAX_TOKENS = 2_000;
+/** Conservative 4 chars/token character ceiling matching the 2,000-token conclusion cap. */
+export const HANDOFF_RESULT_CONCLUSION_MAX_CHARS = HANDOFF_RESULT_MAX_TOKENS * 4;
+
+export const handoffChangeSchema = z.strictObject({
+  path: z.string().min(1).max(300),
+  summary: z.string().min(1).max(300),
+});
+export type HandoffChange = z.infer<typeof handoffChangeSchema>;
+
+export const handoffVerificationSchema = z.strictObject({
+  command: z.string().min(1).max(300),
+  status: z.enum(["passed", "failed"]),
+  logRef: z.string().max(300),
+});
+export type HandoffVerification = z.infer<typeof handoffVerificationSchema>;
+
+export const handoffFindingReplySchema = z.strictObject({
+  findingId: z.int().min(1),
+  reply: z.enum(["fixed", "disagree", "question"]),
+  sha: z.string().min(7).max(64).optional(),
+  reason: z.string().min(1).max(500).optional(),
+  file: z.string().min(1).max(300).optional(),
+});
+export type HandoffFindingReply = z.infer<typeof handoffFindingReplySchema>;
+
+export const handoffHeadSchema = z.strictObject({
+  branch: z.string().min(1).max(200),
+  sha: z.string().min(7).max(64),
+});
+
+/**
+ * Typed HandoffResult (Wave 2): the structured result returned by a worker run.
+ * Builder text here is untrusted for gates: `head` is stamped by Toolroll from git,
+ * `artifacts` are store paths (never inlined), and `findingReplies` never close a finding on their own.
+ */
+export const handoffResultSchema = z.strictObject({
+  outcome: z.enum(["succeeded", "failed"]),
+  conclusion: z.string().min(1).max(HANDOFF_RESULT_CONCLUSION_MAX_CHARS),
+  changes: z.array(handoffChangeSchema).max(64),
+  verification: z.array(handoffVerificationSchema).max(32),
+  decisions: z.array(z.string().min(1).max(300)).max(20),
+  assumptions: z.array(z.string().min(1).max(300)).max(20),
+  notDone: z.array(z.string().min(1).max(300)).max(20),
+  risks: z.array(z.string().min(1).max(300)).max(20),
+  followUps: z.array(z.string().min(1).max(300)).max(20),
+  artifacts: z.array(z.string().min(1).max(300)).max(32),
+  head: handoffHeadSchema,
+  findingReplies: z.array(handoffFindingReplySchema).max(64).optional(),
+});
+export type HandoffResult = z.infer<typeof handoffResultSchema>;
 
 export const handoffSchema = versioned(HANDOFF_VERSION, {
   taskId: z.string(),
@@ -53,6 +104,8 @@ export const handoffSchema = versioned(HANDOFF_VERSION, {
   assumptions: z.array(z.string()).optional(),
   notDone: z.array(z.string()).optional(),
   risks: z.array(z.string()).optional(),
+  /** Wave 2 typed HandoffResult. Absent on historical handoffs written before Wave 2. */
+  result: handoffResultSchema.optional(),
   freshness: z.strictObject({
     stampedAt: z.string(),
     /** A successor proves this against the branch before trusting anything above. */
@@ -84,4 +137,14 @@ export function readHandoffArtifact(input: unknown): ContractResult<HandoffArtif
 /** Read a stored handoff's bytes: JSON first, then the schema. */
 export function parseHandoffArtifact(raw: string): ContractResult<HandoffArtifact> {
   return readJson(raw, readHandoffArtifact);
+}
+
+/** Validate a typed HandoffResult object against its strict schema. */
+export function readHandoffResult(input: unknown): ContractResult<HandoffResult> {
+  return parseContract(handoffResultSchema, input);
+}
+
+/** Read a typed HandoffResult from raw JSON bytes: JSON first, then strict schema. */
+export function parseHandoffResultJson(raw: string): ContractResult<HandoffResult> {
+  return readJson(raw, readHandoffResult);
 }
