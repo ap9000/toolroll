@@ -125,9 +125,15 @@ export function isOwnEnv(key: string): boolean {
 /** New task branches are toolroll/<id>; the plane's older ones stay its own. */
 export const BRANCH_PREFIX = `${NAME}/`;
 export const BRANCH_PREFIXES: readonly string[] = [BRANCH_PREFIX, "standing-orders/"];
+export const PLAN_BRANCH_PREFIXES: readonly string[] = [`${NAME}-plan/`, "standing-orders-plan/"];
 
 export function taskBranch(id: string): string {
   return `${BRANCH_PREFIX}${id}`;
+}
+
+/** A planning branch made under either product name (`toolroll-plan/*` or `standing-orders-plan/*`). */
+export function isPlanBranch(branch: string): boolean {
+  return PLAN_BRANCH_PREFIXES.some(prefix => branch.startsWith(prefix));
 }
 
 /** A branch the plane made, under either name. */

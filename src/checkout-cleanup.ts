@@ -28,15 +28,16 @@
  * A kept checkout waiting for review or with changes drops its dependencies and build output once its run ends
  * (`slimKeptCheckouts`); the next run's setup restores them.
  */
+import { processesInStrict } from "./stop-proof.js";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { acquireDeploymentLock } from "./deploy-lock.js";
 import { isDeployed } from "./deploy-phase.js";
 import { loopSlicer } from "./loop-yield.js";
-import { taskBranches } from "./names.js";
+import { isPlanBranch, taskBranches } from "./names.js";
 import { COMPLETION_ACTION, currentResults } from "./result-completion.js";
-import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytesAsync, storageSizes, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
+import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytesAsync, diskBytesCached, storageSizes, type CheckoutCleanup, type CheckoutIdle, type StorageSizes } from "./storage.js";
 import { checkoutIdle, type Store, type WorktreeRow } from "./store.js";
 import { worktreePath, type WorktreePool } from "./worktree.js";
 
@@ -74,6 +75,8 @@ export type CheckoutPlan = {
   waitingReview: number; withChanges: number;
   /** What the next sweep's idle cleanup takes. */
   idleCount: number; idleBytes: number;
+  /** True when a budgeted summary used cached/partial sizes or deferred git checks to a background scan. */
+  scanning?: boolean;
 };
 
 /** `mergedRun`: finished by its current result's merge, that run (a merge counts only for the run and head it merged). */
@@ -382,6 +385,165 @@ function recordedHeads(store: Store, row: WorktreeRow): string[] {
   return store.handle.prepare("SELECT DISTINCT head_revision AS head FROM run WHERE (branch = ? OR worktree = ?) AND head_revision IS NOT NULL").all(row.branch, row.path).map(one => String(one["head"]));
 }
 
+/** Per-task and per-family facts for the sweep's narrow strong-proof reclaim of (a) recorded plan folders
+ * and (b) superseded versions' clean folders. Never runs while the task family has a live claim, queued attempt,
+ * open run, release candidate, or external-tracker-only task. */
+type SweepFamily = {
+  blocked: boolean;
+  queuedRefs: Set<number>;
+  approvedQueuedRefs: Set<number>;
+};
+type SweepReclaimFacts = {
+  planRecorded: Set<number>;
+  superseded: Set<number>;
+  familyByRef: Map<number, SweepFamily>;
+  branchFamilies: Map<string, Set<SweepFamily>>;
+  activeBranches: Set<string>;
+};
+
+function sweepReclaimFacts(store: Store, statuses: ReturnType<typeof taskStatuses>): SweepReclaimFacts {
+  const db = store.handle;
+  const refs = db.prepare(`SELECT r.id AS ref, r.external_id AS id, r.revision_of AS revision_of, r.plan AS plan,
+      t.state AS state, t.created_at AS created_at,
+      EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id = r.external_id) AS has_scope,
+      EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id = r.external_id AND s.approved_at IS NOT NULL AND s.approved_digest = s.digest) AS approved,
+      (SELECT x.successor FROM task_replacement x WHERE x.task_ref = r.id) AS replaced_by,
+      (SELECT MAX(s.candidate) FROM task_scope s WHERE s.task_id = r.external_id) AS candidate
+    FROM task_ref r LEFT JOIN task t ON t.id = r.external_id AND r.backend = 'built-in'`).all();
+
+  // Disjoint-set connecting revision_of and task_replacement lineages into one family.
+  const uf = new Map<string, string>();
+  const find = (x: string): string => {
+    let cur = x;
+    while (uf.has(cur) && uf.get(cur)! !== cur) cur = uf.get(cur)!;
+    let p = x;
+    while (p !== cur) { const next = uf.get(p) ?? cur; uf.set(p, cur); p = next; }
+    if (!uf.has(cur)) uf.set(cur, cur);
+    return cur;
+  };
+  const unite = (a: string, b: string) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) uf.set(rb, ra);
+  };
+  const parentOf = new Map<string, string>();
+  for (const row of refs) {
+    const id = String(row["id"]);
+    find(id);
+    if (row["revision_of"] !== null) {
+      const parent = String(row["revision_of"]);
+      parentOf.set(id, parent);
+      unite(id, parent);
+    }
+    if (row["replaced_by"] !== null) unite(id, String(row["replaced_by"]));
+  }
+
+  const families = new Map<string, SweepFamily>();
+  const familyOf = (id: string): SweepFamily => {
+    const root = find(id);
+    let fam = families.get(root);
+    if (fam === undefined) {
+      fam = { blocked: false, queuedRefs: new Set(), approvedQueuedRefs: new Set() };
+      families.set(root, fam);
+    }
+    return fam;
+  };
+
+  // Revision chain roots + current revision (matching taskStatuses).
+  const revRootOf = (id: string): string => {
+    const seen = new Set([id]);
+    let root = id;
+    for (let p = parentOf.get(root); p !== undefined && !seen.has(p); p = parentOf.get(root)) { seen.add(p); root = p; }
+    return root;
+  };
+  const newer = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+    String(a["created_at"] ?? "") > String(b["created_at"] ?? "") || (String(a["created_at"] ?? "") === String(b["created_at"] ?? "") && Number(a["ref"]) > Number(b["ref"]));
+  const currentRev = new Map<string, Record<string, unknown>>();
+  for (const row of refs) {
+    const root = revRootOf(String(row["id"])), seen = currentRev.get(root);
+    if (seen === undefined || newer(row, seen)) currentRev.set(root, row);
+  }
+
+  const familyByRef = new Map<number, SweepFamily>();
+  const planRecorded = new Set<number>();
+  const superseded = new Set<number>();
+  for (const row of refs) {
+    const ref = Number(row["ref"]), id = String(row["id"]);
+    const state = row["state"] === null ? null : String(row["state"]);
+    const plan = row["plan"] === null ? null : String(row["plan"]);
+    const fam = familyOf(id);
+    familyByRef.set(ref, fam);
+    if (state === null || row["candidate"] !== null || state === "running" || plan === "requested") fam.blocked = true;
+    if (state === "queued") {
+      fam.queuedRefs.add(ref);
+      if (Number(row["approved"]) === 1) fam.approvedQueuedRefs.add(ref);
+    }
+    if (plan === "drafted" && Number(row["has_scope"]) === 1) planRecorded.add(ref);
+    if (row["candidate"] === null) {
+      if (row["replaced_by"] !== null) {
+        superseded.add(ref);
+      } else {
+        const cur = currentRev.get(revRootOf(id))!;
+        const curStatus = statuses.byRef.get(Number(cur["ref"]));
+        if (Number(cur["ref"]) !== ref && curStatus?.keep === null && curStatus.finishedAt !== null) {
+          superseded.add(ref);
+        }
+      }
+    }
+  }
+
+  // Live claims and open runs block the entire family.
+  for (const row of db.prepare("SELECT task_ref FROM claim WHERE released_at IS NULL").all()) {
+    const fam = familyByRef.get(Number(row["task_ref"]));
+    if (fam !== undefined) fam.blocked = true;
+  }
+  const branchFamilies = new Map<string, Set<SweepFamily>>();
+  const activeBranches = new Set<string>();
+  const noteBranch = (branch: string, ref: number) => {
+    const fam = familyByRef.get(ref);
+    if (fam === undefined) return;
+    let set = branchFamilies.get(branch);
+    if (set === undefined) { set = new Set(); branchFamilies.set(branch, set); }
+    set.add(fam);
+    if (!superseded.has(ref)) activeBranches.add(branch);
+  };
+  for (const row of refs) {
+    const ref = Number(row["ref"]);
+    for (const branch of taskBranches(String(row["id"]))) noteBranch(branch, ref);
+  }
+  for (const row of db.prepare("SELECT task_ref, branch, finished_at FROM run").all()) {
+    const ref = Number(row["task_ref"]);
+    if (row["finished_at"] === null) {
+      const fam = familyByRef.get(ref);
+      if (fam !== undefined) fam.blocked = true;
+    }
+    if (row["branch"] !== null) noteBranch(String(row["branch"]), ref);
+  }
+  return { planRecorded, superseded, familyByRef, branchFamilies, activeBranches };
+}
+
+/** Whether `row` may be reclaimed by the sweep's narrow strong-proof path for (a) a recorded plan folder or
+ * (b) a superseded version's clean folder; returns the ledger tag or null. */
+function sweepReclaimReason(pool: WorktreePool, row: WorktreeRow, facts: SweepReclaimFacts): "plan recorded" | "superseded" | null {
+  if (row.taskRef === null || row.branch === "unknown" || row.releasedAt === null || row.runner !== null || pool.inUse(row.path).held) return null;
+  const own = facts.familyByRef.get(row.taskRef);
+  if (own === undefined || own.blocked) return null;
+  const touching = new Set<SweepFamily>([own, ...(facts.branchFamilies.get(row.branch) ?? [])]);
+  for (const fam of touching) if (fam.blocked) return null;
+  if (isPlanBranch(row.branch)) {
+    if (!facts.planRecorded.has(row.taskRef)) return null;
+    // Block if any task in the family has an approved queued build or any other sibling/revision task is queued.
+    for (const fam of touching) {
+      if (fam.approvedQueuedRefs.size > 0) return null;
+      for (const qRef of fam.queuedRefs) if (qRef !== row.taskRef) return null;
+    }
+    return "plan recorded";
+  }
+  if (!facts.superseded.has(row.taskRef)) return null;
+  if (facts.activeBranches.has(row.branch)) return null;
+  for (const fam of touching) if (fam.queuedRefs.size > 0) return null;
+  return "superseded";
+}
+
 /** Why a checkout stays before anyone looks at its files, or null: it may go (as far as its task and the setting say). */
 function keptFor(pool: WorktreePool, row: WorktreeRow, statuses: ReturnType<typeof taskStatuses>, now: Date, cleanup: CheckoutCleanup | "manual"): { why: KeepWhy | null; dueAt?: string; taskId: string | null } {
   const status = statusOf(row, statuses);
@@ -418,22 +580,54 @@ async function eachAtMost<T, R>(items: readonly T[], limit: number, work: (item:
  * What a clean-up would remove now, how much space it would free, and what stays and why. `manual` is a clean-up by
  * hand (it doesn't wait for the setting); otherwise it is the worker's pass under the setting. Reads only.
  */
-export async function checkoutPlan(store: Store, pool: WorktreePool, now: Date, options: { manual: boolean; repo?: string }): Promise<CheckoutPlan> {
+export async function checkoutPlan(
+  store: Store,
+  pool: WorktreePool,
+  now: Date,
+  options: { manual: boolean; repo?: string; sizes?: StorageSizes; budgetMs?: number },
+): Promise<CheckoutPlan> {
+  const startedAt = Date.now();
   const cleanup = store.checkoutCleanup();
   const rows = store.listWorktrees().filter(row => existsSync(row.path) && (options.repo === undefined || row.repo === options.repo));
-  const sizes = await diskBytesAsync(rows.map(row => row.path));
+  let scanning = false;
+  let sizes: Map<string, number>;
+  if (options.sizes !== undefined || options.budgetMs !== undefined) {
+    const sizeBudget = options.budgetMs === undefined ? undefined : options.budgetMs <= 0 ? 0 : Math.max(100, Math.floor(options.budgetMs * 0.5));
+    const measured = await diskBytesCached(rows.map(row => row.path), {
+      ...(options.sizes === undefined ? {} : { cache: options.sizes }),
+      ...(sizeBudget === undefined ? {} : { budgetMs: sizeBudget }),
+    });
+    sizes = measured.sizes;
+    scanning = measured.scanning;
+  } else {
+    sizes = await diskBytesAsync(rows.map(row => row.path));
+  }
+  const inspectDeadline = options.budgetMs === undefined ? null : startedAt + options.budgetMs;
   const statuses = taskStatuses(store, now);
   const days = idleDays(store);
   const facts = idleFacts(store);
   const items = await eachAtMost(rows, INSPECT_AT_ONCE, async (row): Promise<CheckoutItem> => {
     const kept = keptFor(pool, row, statuses, now, options.manual ? "manual" : cleanup);
     let why = kept.why;
-    if (why === null) { const found = await pool.inspect(row.path); why = found === "clean" ? null : found; }
+    const timedOut = () => inspectDeadline !== null && Date.now() >= inspectDeadline;
+    if (why === null) {
+      if (timedOut()) {
+        scanning = true;
+        why = "not due yet";
+      } else {
+        const found = await pool.inspect(row.path);
+        why = found === "clean" ? null : found;
+      }
+    }
     const since = kept.why === null ? null : idleSince(pool, row, statuses, facts, days, now);
     if (since !== null) {
-      const found = await pool.inspect(row.path);
-      const proven = found === "clean" ? await pool.proveRecreatable(row, recordedHeads(store, row)) : found;
-      why = proven !== "clean" ? proven : options.manual ? "idle" : null;
+      if (timedOut()) {
+        scanning = true;
+      } else {
+        const found = await pool.inspect(row.path);
+        const proven = found === "clean" ? await pool.proveRecreatable(row, recordedHeads(store, row)) : found;
+        why = proven !== "clean" ? proven : options.manual ? "idle" : null;
+      }
     }
     const mergedRun = why === null && since === null ? statusOf(row, statuses)?.mergedRun : undefined;
     return { path: row.path, repo: row.repo, branch: row.branch, taskId: kept.taskId, bytes: sizes.get(row.path) ?? 0, releasedAt: row.releasedAt, why,
@@ -447,12 +641,18 @@ export async function checkoutPlan(store: Store, pool: WorktreePool, now: Date, 
     count: items.length, totalBytes: items.reduce((sum, one) => sum + one.bytes, 0), freeBytes: go.reduce((sum, one) => sum + one.bytes, 0),
     waitingReview: stay.filter(one => one.why === "waiting for review").length, withChanges: stay.filter(one => one.why === "has changes").length,
     idleCount: idle.length, idleBytes: idle.reduce((sum, one) => sum + one.bytes, 0),
+    ...(scanning ? { scanning: true } : {}),
   };
 }
 
 /** Names exactly what a preview would remove, so a confirmation removes that and nothing else. */
 export function previewDigest(plan: Pick<CheckoutPlan, "go">): string {
   return createHash("sha256").update(plan.go.map(one => one.path).sort().join("\u0000"), "utf8").digest("hex").slice(0, 32);
+}
+
+/** An unreadable OS process list cannot prove a checkout is unoccupied. */
+function checkoutOccupied(path: string): boolean {
+  try { return processesInStrict([path]).size > 0; } catch { return true; }
 }
 
 export type CleanResult = { removed: CheckoutItem[]; kept: { path: string; why: KeepWhy }[]; freed: number;
@@ -478,17 +678,35 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   let statuses = taskStatuses(store, now());
   const days = options.idle === undefined ? null : idleDays(store);
   let facts: IdleFacts = days === null ? { byRef: new Map(), byBranch: new Map() } : idleFacts(store);
-  // The checkouts going for being idle, and since when: judged at every look, so a task coming back drops out.
+  const occupied = options.idle?.occupied ?? (options.manual ? checkoutOccupied : undefined);
+  const allowSweepReclaim = occupied !== undefined && cleanup !== "never";
+  let reclaimFacts = sweepReclaimFacts(store, statuses);
+  // Checkouts going through the strong-proof + OS-occupancy sweep path: idle, recorded plan folders, and superseded versions.
   const idle = new Map<string, string>();
+  const reclaim = new Map<string, "plan recorded" | "superseded">();
   const mayGo = (row: WorktreeRow): boolean => {
     idle.delete(row.path);
+    reclaim.delete(row.path);
+    // Plan and superseded folders never use ordinary cleanup, even when its retention has elapsed.
+    // A blocked family must not fall through to idle cleanup either.
+    if (isPlanBranch(row.branch) || (row.taskRef !== null && reclaimFacts.superseded.has(row.taskRef))) {
+      if (!allowSweepReclaim) return false;
+      const reason = sweepReclaimReason(pool, row, reclaimFacts);
+      if (reason === null) return false;
+      reclaim.set(row.path, reason);
+      return options.spare?.(row.path) !== true;
+    }
     if (keptFor(pool, row, statuses, now(), options.manual ? "manual" : cleanup).why === null) return options.spare?.(row.path) !== true;
     const since = idleSince(pool, row, statuses, facts, days, now());
     if (since === null) return false;
     idle.set(row.path, since);
     return options.spare?.(row.path) !== true;
   };
-  const refresh = () => { statuses = taskStatuses(store, now()); if (days !== null) facts = idleFacts(store); };
+  const refresh = () => {
+    statuses = taskStatuses(store, now());
+    if (days !== null) facts = idleFacts(store);
+    reclaimFacts = sweepReclaimFacts(store, statuses);
+  };
   const sizes = new Map<string, number>();
   const wanted = (row: WorktreeRow, fresh: boolean): boolean => {
     // Right before a checkout goes, where its task stands is read afresh, and its cached size taken for the ledger
@@ -498,11 +716,11 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
     if (go && fresh) {
       sizes.set(row.path, storageSizes.sizeOf(row.path) ?? 0);
       refresh();
-      return mayGo(row) && !(idle.has(row.path) && options.idle?.occupied(row.path) === true);
+      return mayGo(row) && !((idle.has(row.path) || reclaim.has(row.path)) && occupied?.(row.path) === true);
     }
     return go;
   };
-  const proof = async (row: WorktreeRow) => idle.has(row.path) ? pool.proveRecreatable(row, recordedHeads(store, row)) : "clean" as const;
+  const proof = async (row: WorktreeRow) => (idle.has(row.path) || reclaim.has(row.path)) ? pool.proveRecreatable(row, recordedHeads(store, row)) : "clean" as const;
   const max = options.manual || options.uncapped === true ? Infinity : AUTO_MAX;
   const pruned = await pool.prune(rows, wanted, max, undefined, proof);
   const removed: CheckoutItem[] = [];
@@ -510,9 +728,12 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
     const taskId = row.taskRef === null ? null : store.externalIdFor(row.taskRef);
     const bytes = sizes.get(row.path) ?? 0;
     const since = idle.get(row.path);
+    const reason = reclaim.get(row.path);
+    storageSizes.forget([row.path]);
     removed.push({ path: row.path, repo: row.repo, branch: row.branch, taskId, bytes, releasedAt: row.releasedAt, why: null, ...(since === undefined ? {} : { idleSince: since }) });
+    const whyTag = since !== undefined ? `idle since ${since.slice(0, 10)}, ` : reason !== undefined ? `${reason}, ` : "";
     store.recordAction({ at: now().toISOString(), actor: options.actor, repo: row.repo, taskId, runId: null, action: "checkout removed", outcome: "removed",
-      source: options.manual ? "request" : "work", detail: `${basename(row.path)} (${since === undefined ? "" : `idle since ${since.slice(0, 10)}, `}released ${row.releasedAt?.slice(0, 10) ?? "?"}, about ${bytesWords(bytes)}); branch ${row.branch} kept` });
+      source: options.manual ? "request" : "work", detail: `${basename(row.path)} (${whyTag}released ${row.releasedAt?.slice(0, 10) ?? "?"}, about ${bytesWords(bytes)}); branch ${row.branch} kept` });
   }
   return { removed, kept: pruned.kept, freed: removed.reduce((sum, one) => sum + one.bytes, 0), ...(pruned.removed.length >= max ? { more: true } : {}) };
 }
@@ -666,7 +887,7 @@ export async function previewFinishedOnce(store: Store, pool: WorktreePool, now:
  * With automatic cleanup off it looks at nothing, says so in the file, and waits. One process at a time runs it for a
  * database (`onceLock`); another finds it busy and leaves it.
  */
-export async function cleanFinishedOnce(store: Store, pool: WorktreePool, now: () => Date, options: { actor: string; file?: string; spare?: (path: string) => boolean }): Promise<OnceResult> {
+export async function cleanFinishedOnce(store: Store, pool: WorktreePool, now: () => Date, options: { actor: string; file?: string; spare?: (path: string) => boolean; occupied?: (path: string) => boolean }): Promise<OnceResult> {
   const database = databaseOf(store);
   const file = options.file ?? (database === null ? null : onceFileFor(database));
   const nothing = (skipped?: string): OnceResult => ({ ran: false, ...(skipped === undefined ? {} : { skipped }), removed: [], kept: [], freed: 0, failed: 0, file });
@@ -695,7 +916,8 @@ export async function cleanFinishedOnce(store: Store, pool: WorktreePool, now: (
     }
     const preview = resumed ?? await savePreview(store, pool, now(), file, database);
     const previewed = new Map(preview.go.map(one => [one.path, one]));
-    const done = await cleanCheckouts(store, pool, now, { manual: false, actor: options.actor, only: new Set(previewed.keys()), uncapped: true, ...(options.spare === undefined ? {} : { spare: options.spare }) });
+    const occupied = options.occupied ?? checkoutOccupied;
+    const done = await cleanCheckouts(store, pool, now, { manual: false, actor: options.actor, idle: { occupied }, only: new Set(previewed.keys()), uncapped: true, ...(options.spare === undefined ? {} : { spare: options.spare }) });
     // What earlier passes removed (one git refused part of), then this pass's.
     const removed: OnceItem[] = [...(preview.removed ?? [])];
     for (const one of done.removed) {

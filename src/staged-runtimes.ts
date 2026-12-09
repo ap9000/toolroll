@@ -21,6 +21,8 @@ const DAY_MS = 86_400_000;
 /** A deploy or update that never finished keeps its stage this long (it may be resumed). */
 const UNFINISHED_KEEP_MS = 7 * DAY_MS;
 const STAGED_FOLDER = "staged-upgrades";
+const KEPT_ASIDE_FILE = /^(?:orders|coding)\.(?:kept|unreadable)\./;
+const PROTECTED_BACKUP_FILE = /^(?:orders|coding)\.(?:backup|kept|unreadable)\./;
 
 export type Stage = { path: string; name: string; at: number; finished: boolean; prior: string | null; keptAside: boolean };
 type StageKeep = "current" | "previous" | "newest" | "under way" | "kept-aside database";
@@ -58,6 +60,22 @@ function stagedRuntimes(stateDir: string): Stage[] {
   return stages.sort((a, b) => b.at - a.at);
 }
 
+/** True when a stage folder holds a kept-aside database, or a `release-*` stage holds a database/coding backup from
+ * an update that ever reached `needs-attention` (or whose `update.json` cannot be read). Fail closed so neither the
+ * updater's pruner nor the daily storage sweep deletes a superseded update's backups until a person removes them. */
+export function stageHasProtectedBackup(dir: string, name = basename(dir)): boolean {
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return true; }
+  if (names.some(one => KEPT_ASIDE_FILE.test(one))) return true;
+  if (!name.startsWith("release-") || !names.some(one => PROTECTED_BACKUP_FILE.test(one))) return false;
+  const update = readJson(join(dir, "update.json"));
+  if (update === null) return true;
+  if (update["phase"] === "needs-attention") return true;
+  const steps = update["steps"];
+  if (steps !== undefined && !Array.isArray(steps)) return true;
+  return Array.isArray(steps) && steps.some(one => one !== null && typeof one === "object" && (one as { phase?: unknown })["phase"] === "needs-attention");
+}
+
 function readStage(path: string, name: string, fallbackAt?: number): Stage {
   const deploy = name.startsWith("browser-") ? readJson(join(path, "deployment.json")) : null;
   const update = name.startsWith("release-") ? readJson(join(path, "update.json")) : null;
@@ -68,8 +86,7 @@ function readStage(path: string, name: string, fallbackAt?: number): Stage {
   const finished = deploy !== null ? isDeployed(deploy["phase"]) : update !== null ? typeof update["finishedAt"] === "string" : false;
   const from = update?.["from"] as { dist?: unknown } | undefined;
   const prior = typeof deploy?.["priorRuntime"] === "string" ? deploy["priorRuntime"] : typeof from?.dist === "string" ? from.dist : null;
-  let keptAside = false;
-  try { keptAside = readdirSync(path).some(one => /^orders\.(?:kept|unreadable)\./.test(one)); } catch { keptAside = true; }
+  const keptAside = stageHasProtectedBackup(path, name);
   return { path, name, at, finished, prior, keptAside };
 }
 

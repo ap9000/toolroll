@@ -8,7 +8,7 @@
  * staged runtimes and dependency installs unused for a week.
  */
 import { execFile, spawnSync } from "node:child_process";
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { DEPS_FOLDER, sharedCopies } from "./shared-deps.js";
@@ -81,22 +81,29 @@ export function idleCleanupWords(plan: { cleanup: CheckoutCleanup; idle: Checkou
   return `${limit}, a task's clean folder goes: the next sweep frees about ${bytesWords(plan.idleBytes)} (${plan.idleCount} folder${plan.idleCount === 1 ? "" : "s"}).`;
 }
 
-/** Bytes each path holds on disk: one `du` for them all (fast on a 300 MB checkout), a walk where it can't answer. */
-export function diskBytes(paths: readonly string[]): Map<string, number> {
+/** Bytes each path holds on disk: one `du` for them all (fast on a 300 MB checkout), a walk where it can't answer.
+ * When `skipFallbackOnTimeout` is true (budgeted summaries), paths `du` couldn't finish in `timeoutMs` stay omitted so
+ * the caller can mark them as scanning instead of blocking on a slow JS tree walk. */
+export function diskBytes(paths: readonly string[], timeoutMs = 60_000, skipFallbackOnTimeout = false): Map<string, number> {
   const sizes = new Map<string, number>();
   if (paths.length === 0) return sizes;
   if (process.platform !== "win32") {
+    const deadline = Date.now() + timeoutMs;
     for (let at = 0; at < paths.length; at += 200) {
+      const remaining = deadline - Date.now();
+      if (skipFallbackOnTimeout && remaining <= 0) break;
       const batch = paths.slice(at, at + 200);
       // Bounded: a slow disk leaves the rest unmeasured rather than holding everything up.
-      const du = spawnSync("du", ["-sk", ...batch], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000, env: withoutLeadTokenEnv(process.env) });
+      const du = spawnSync("du", duArgs(batch), { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: Math.max(100, remaining), env: withoutLeadTokenEnv(process.env) });
       for (const line of (du.stdout ?? "").split("\n")) {
         const match = /^(\d+)\t(.+)$/.exec(line);
         if (match !== null && batch.includes(match[2]!)) sizes.set(match[2]!, Number(match[1]) * 1024);
       }
     }
   }
-  for (const path of paths) if (!sizes.has(path)) sizes.set(path, treeBytes(path));
+  if (!skipFallbackOnTimeout) {
+    for (const path of paths) if (!sizes.has(path)) sizes.set(path, treeBytes(path));
+  }
   return sizes;
 }
 
@@ -119,13 +126,76 @@ export function treeBytes(path: string): number {
   return total;
 }
 
-export function storageReport(store: Store, databaseFile: string, checkoutNote?: string): { folder: string; total: number; lines: StorageLine[] } {
+/** Path to the persisted directory size cache beside the database. */
+export function storageSizesFile(databaseFile: string): string {
+  return join(dirname(databaseFile), "storage-sizes.json");
+}
+
+function fileAllocatedBytes(path: string): { isDir: boolean; mtimeMs: number; bytes: number } | null {
+  try {
+    const stat = lstatSync(path);
+    return { isDir: stat.isDirectory(), mtimeMs: stat.mtimeMs, bytes: typeof stat.blocks === "number" ? stat.blocks * 512 : stat.size };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Storage summary backed by `cache` and an optional wall-clock `budgetMs` so `toolroll storage` answers quickly even
+ * on tens of GB of checkouts. Regular files (including the SQLite database) are measured with instant `lstatSync`;
+ * `worktrees` reuses `checkoutTotalBytes` when already summed by `checkoutPlan` instead of walking it a second time.
+ */
+export function storageReportCached(
+  store: Store,
+  databaseFile: string,
+  options: { checkoutNote?: string; cache?: StorageSizes; checkoutTotalBytes?: number; budgetMs?: number } = {},
+): { folder: string; total: number; lines: StorageLine[]; scanning: boolean } {
   const folder = dirname(databaseFile);
   const base = basename(databaseFile);
   let names: string[] = [];
   try { names = readdirSync(folder); } catch { names = []; }
-  const measured = diskBytes(names.map(name => join(folder, name)));
-  const sizes = new Map(names.map(name => [name, measured.get(join(folder, name)) ?? 0]));
+  const deadline = options.budgetMs === undefined ? null : Date.now() + options.budgetMs;
+  const sizes = new Map<string, number>();
+  const toMeasure: string[] = [];
+  let scanning = false;
+  for (const name of names) {
+    if (name === "worktrees" && options.checkoutTotalBytes !== undefined) {
+      sizes.set(name, options.checkoutTotalBytes);
+      continue;
+    }
+    const full = join(folder, name);
+    const info = fileAllocatedBytes(full);
+    if (info === null) { sizes.set(name, 0); continue; }
+    if (!info.isDir) { sizes.set(name, info.bytes); continue; }
+    const cached = options.cache?.cachedSizeOf(full) ?? null;
+    if (cached !== null) {
+      sizes.set(name, cached.bytes);
+      if (!cached.upToDate) scanning = true;
+      continue;
+    }
+    toMeasure.push(name);
+  }
+  if (toMeasure.length > 0) {
+    if (deadline !== null && Date.now() >= deadline) {
+      scanning = true;
+      for (const name of toMeasure) sizes.set(name, 0);
+    } else {
+      const remaining = deadline === null ? 60_000 : Math.max(100, deadline - Date.now());
+      const fullPaths = toMeasure.map(name => join(folder, name));
+      const measured = diskBytes(fullPaths, remaining, deadline !== null);
+      for (const name of toMeasure) {
+        const full = join(folder, name);
+        const bytes = measured.get(full);
+        if (bytes === undefined) {
+          scanning = true;
+          sizes.set(name, 0);
+        } else {
+          sizes.set(name, bytes);
+          options.cache?.record(full, bytes);
+        }
+      }
+    }
+  }
   const take = (match: (name: string) => boolean) => {
     let bytes = 0;
     for (const [name, size] of sizes) if (match(name)) { bytes += size; sizes.delete(name); }
@@ -136,14 +206,14 @@ export function storageReport(store: Store, databaseFile: string, checkoutNote?:
   try { staged = readdirSync(join(folder, "staged-upgrades")).length; } catch { staged = 0; }
   const lines: StorageLine[] = [
     { what: "Database", bytes: take(name => name.startsWith(base)) },
-    { what: "Build checkouts", bytes: take(name => name === "worktrees"), count: checkouts.length, ...(checkoutNote === undefined ? {} : { note: checkoutNote }) },
+    { what: "Build checkouts", bytes: take(name => name === "worktrees"), count: checkouts.length, ...(options.checkoutNote === undefined ? {} : { note: options.checkoutNote }) },
     { what: "Shared dependencies", bytes: take(name => name === DEPS_FOLDER), count: sharedCopies(join(folder, DEPS_FOLDER)).length, note: "one install per lockfile, linked into checkouts; one unused for a week goes" },
     { what: "Staged releases", bytes: take(name => name === "staged-upgrades"), count: staged, note: "kept: the one running, the one before it and the newest" },
     { what: "Evidence", bytes: take(name => name === "evidence"), note: "the audit record of every run; kept" },
     { what: "Backups", bytes: take(name => name === "backups") },
   ];
   lines.push({ what: "Everything else", bytes: [...sizes.values()].reduce((sum, one) => sum + one, 0) });
-  return { folder, total: lines.reduce((sum, one) => sum + one.bytes, 0), lines };
+  return { folder, total: lines.reduce((sum, one) => sum + one.bytes, 0), lines, scanning };
 }
 
 export function bytesWords(bytes: number): string {
@@ -221,10 +291,66 @@ export function duArgs(batch: readonly string[], platform: NodeJS.Platform = pro
 }
 
 /** `du -sk` over a batch, its output whatever it managed (a slow disk or a failure answers what it has, or nothing). */
-function duOnce(batch: readonly string[]): Promise<string> {
+function duOnce(batch: readonly string[], timeoutMs = 60_000): Promise<string> {
   return new Promise(resolve => {
-    execFile("du", duArgs(batch), { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000, env: withoutLeadTokenEnv(process.env) }, (_error, stdout) => resolve(typeof stdout === "string" ? stdout : ""));
+    execFile("du", duArgs(batch), { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: Math.max(100, timeoutMs), env: withoutLeadTokenEnv(process.env) }, (_error, stdout) => resolve(typeof stdout === "string" ? stdout : ""));
   });
+}
+
+/**
+ * Measure `paths` using `cache` first, bounding uncached `du` work to `budgetMs` when set. Any uncached path still
+ * unmeasured after the budget (or cached with a changed mtime) sets `scanning: true` so the caller can trigger a
+ * background scan without blocking.
+ */
+export async function diskBytesCached(
+  paths: readonly string[],
+  options: { cache?: StorageSizes; budgetMs?: number; run?: typeof duOnce } = {},
+): Promise<{ sizes: Map<string, number>; scanning: boolean }> {
+  const sizes = new Map<string, number>();
+  let scanning = false;
+  if (paths.length === 0) return { sizes, scanning };
+  const uncached: string[] = [];
+  for (const path of paths) {
+    if (walkSkips(basename(path))) { sizes.set(path, 0); continue; }
+    const hit = options.cache?.cachedSizeOf(path) ?? null;
+    if (hit !== null) {
+      sizes.set(path, hit.bytes);
+      if (!hit.upToDate) scanning = true;
+      continue;
+    }
+    uncached.push(path);
+  }
+  if (uncached.length === 0) return { sizes, scanning };
+  const run = options.run ?? duOnce;
+  const deadline = options.budgetMs === undefined ? null : Date.now() + options.budgetMs;
+  const batchSize = deadline === null ? 200 : 25;
+  if (process.platform !== "win32") {
+    for (let at = 0; at < uncached.length; at += batchSize) {
+      const remaining = deadline === null ? 60_000 : deadline - Date.now();
+      if (deadline !== null && remaining <= 0) { scanning = true; break; }
+      const batch = uncached.slice(at, at + batchSize);
+      for (const line of (await run(batch, remaining)).split("\n")) {
+        const match = /^(\d+)\t(.+)$/.exec(line);
+        if (match !== null && batch.includes(match[2]!)) {
+          const bytes = Number(match[1]) * 1024;
+          sizes.set(match[2]!, bytes);
+          options.cache?.record(match[2]!, bytes);
+        }
+      }
+    }
+  }
+  for (const path of uncached) {
+    if (sizes.has(path)) continue;
+    if (deadline !== null) {
+      scanning = true;
+      sizes.set(path, 0);
+      continue;
+    }
+    const bytes = await treeBytesAsync(path);
+    sizes.set(path, bytes);
+    options.cache?.record(path, bytes);
+  }
+  return { sizes, scanning };
 }
 
 /** Minimum interval between background checkout size refreshes (5 minutes). */
@@ -251,6 +377,7 @@ export class StorageSizes {
   private readonly entries = new Map<string, { mtimeMs: number; bytes: number }>();
   private inFlight: Promise<void> | null = null;
   private lastRunAt: number | null = null;
+  private persistFile: string | null = null;
 
   constructor(options: StorageSizesOptions = {}) {
     this.everyMs = options.everyMs ?? STORAGE_SIZE_REFRESH_MS;
@@ -259,9 +386,66 @@ export class StorageSizes {
     this.stat = options.stat ?? (path => lstat(path));
   }
 
+  /** Bind a JSON file beside the database so refreshes persist sizes across CLI invocations. */
+  setPersistFile(file: string | null): void {
+    if (file !== null && this.persistFile !== file && this.entries.size === 0) this.loadFrom(file);
+    this.persistFile = file;
+  }
+
+  /** Load previously cached sizes from `file`; returns how many entries were loaded. */
+  loadFrom(file: string): number {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; entries?: unknown };
+      if (parsed?.version !== 1 || parsed.entries === null || typeof parsed.entries !== "object") return 0;
+      let loaded = 0;
+      for (const [path, raw] of Object.entries(parsed.entries as Record<string, unknown>)) {
+        if (raw === null || typeof raw !== "object") continue;
+        const mtimeMs = (raw as { mtimeMs?: unknown }).mtimeMs;
+        const bytes = (raw as { bytes?: unknown }).bytes;
+        if (typeof mtimeMs === "number" && Number.isFinite(mtimeMs) && typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0) {
+          this.entries.set(path, { mtimeMs, bytes });
+          loaded++;
+        }
+      }
+      return loaded;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Atomically persist cached sizes to `file` (mode 0600). */
+  saveTo(file: string): void {
+    const entries: Record<string, { mtimeMs: number; bytes: number }> = {};
+    for (const [path, one] of this.entries) entries[path] = one;
+    const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(temp, `${JSON.stringify({ version: 1, updatedAt: new Date(this.now()).toISOString(), entries })}\n`, { mode: 0o600 });
+    renameSync(temp, file);
+  }
+
+  /** Record a freshly measured byte count with its directory's current mtime. */
+  record(path: string, bytes: number, mtimeMs?: number): void {
+    let stamp = mtimeMs;
+    if (stamp === undefined) {
+      try { stamp = lstatSync(path).mtimeMs; } catch { return; }
+    }
+    this.entries.set(path, { mtimeMs: stamp, bytes });
+  }
+
   /** Synchronous cache read; null when this path has not been measured yet (or was dropped). */
   sizeOf(path: string): number | null {
     return this.entries.get(path)?.bytes ?? null;
+  }
+
+  /** Synchronous cache read with mtime check (`upToDate: false` means usable immediately while a scan updates). */
+  cachedSizeOf(path: string): { bytes: number; upToDate: boolean } | null {
+    const entry = this.entries.get(path);
+    if (entry === undefined) return null;
+    try {
+      const mtimeMs = lstatSync(path).mtimeMs;
+      return { bytes: entry.bytes, upToDate: mtimeMs === entry.mtimeMs };
+    } catch {
+      return null;
+    }
   }
 
   /** Register paths to keep measured on the background refresh cadence. */
@@ -294,6 +478,9 @@ export class StorageSizes {
           const bytes = await this.measure(path);
           this.entries.set(path, { mtimeMs: info.mtimeMs, bytes });
         } catch { /* keep prior cached size if any; retry next refresh */ }
+      }
+      if (this.persistFile !== null) {
+        try { this.saveTo(this.persistFile); } catch { /* cache persistence is best-effort */ }
       }
     })();
     this.inFlight = run.finally(() => { this.inFlight = null; });

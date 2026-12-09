@@ -27,6 +27,7 @@ import { realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { pruneCheckResults } from "./check-facts.js";
 import { cleanCheckouts, cleanFinishedOnce, finishedOnceDone, onceFileFor } from "./checkout-cleanup.js";
+import { storageSizes, storageSizesFile } from "./storage.js";
 import { pruneCiObservations } from "./flaky-ci.js";
 import { pruneObservations } from "./flaky.js";
 import { durationWords, locateProcesses, sweepOrphans, ownerRunning, type Located } from "./orphan-sweep.js";
@@ -225,25 +226,30 @@ export async function executeSweep(store: Store, deps: SweepDeps, now: () => Dat
 
   if (deps.pool !== null) {
     const pool = deps.pool;
+    const occupied = (path: string) => { try { return (deps.cwds ?? processesInStrict)([path]).size > 0; } catch { return true; } };
     // Once: the finished tasks' checkouts left behind before archived, merged and superseded results counted as
     // finished, all of them (no AUTO_MAX), from a preview saved first; its full inventory is a file beside the database.
     // Skipped (automatic cleanup off), it saves only why; with nothing removed it adds no part; done, it never runs again.
     if (!finishedOnceDone(store)) {
       await nextTurn();
       try {
-        const once = await cleanFinishedOnce(store, pool, now, { actor, spare, file: onceFileFor(deps.databaseFile) });
+        const once = await cleanFinishedOnce(store, pool, now, { actor, spare, occupied, file: onceFileFor(deps.databaseFile) });
         if (once.removed.length > 0 || once.failed > 0) parts.push({ kind: "finished checkouts", count: once.removed.length, bytes: once.freed, failed: once.failed, items: capped(once.removed.map(one => one.path)) });
       } catch (error) { parts.push({ kind: "finished checkouts", count: 0, bytes: 0, failed: 0, problem: failure(error), items: [] }); }
     }
     await part("checkouts", async () => {
       // Idle folders go here only: nothing records a person's shell or editor in one, so the OS is asked. Unreadable keeps it.
-      const occupied = (path: string) => { try { return (deps.cwds ?? processesInStrict)([path]).size > 0; } catch { return true; } };
       const done = await cleanCheckouts(store, pool, now, { manual: false, actor, spare, idle: { occupied } });
       return { count: done.removed.length, bytes: done.freed, failed: done.kept.filter(one => one.why === "git refused").length, ...(done.more ? { more: true } : {}), items: capped(done.removed.map(one => one.path)) };
     });
   }
 
   const stateDir = dirname(deps.databaseFile);
+  if (deps.pool !== null) {
+    storageSizes.setPersistFile(storageSizesFile(deps.databaseFile));
+    storageSizes.want(store.listWorktrees().map(one => one.path));
+    try { await storageSizes.refresh(); } catch { /* best-effort cache refresh */ }
+  }
   await part("runtimes", async () => {
     const inUse = deps.inUse ?? (() => runtimesInUse([], undefined, undefined, stateDir));
     const plan = stagePlan(stateDir, inUse(), now());

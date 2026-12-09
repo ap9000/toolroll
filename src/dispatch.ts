@@ -523,7 +523,7 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   // The sign-in pause: the task's provider stopped working; nothing it would
   // run starts until someone signs in (or a run or check on it works again).
   const provider = profile?.provider ?? (role === "planner" ? ref.planProvider : null) ?? null;
-  const signedOut = authWaitOf(store, ref.id) ?? (provider === null ? null : authPauseOf(store, provider));
+  const signedOut = provider !== null ? authPauseOf(store, provider) : authWaitOf(store, ref.id);
   if (signedOut !== null) {
     return answer("signed-out", "waiting", signInReason(signedOut), signInAgainWords(signedOut), { role });
   }
