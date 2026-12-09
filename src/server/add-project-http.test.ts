@@ -456,4 +456,34 @@ describe("unreadable deferred project needs-you and Try again", () => {
     expect((await post("/projects/retry-access", alex, { repo: allowedBlocked, action: "retry" })).status).toBe(303);
     expect(isDeferredRetryPending(getDeferredProjectBlock(store, allowedBlocked)!)).toBe(true);
   });
+
+  test("removing a blocked project whose path now aliases an out-of-scope saved project never removes that other project", async () => {
+    const shelf = join(home, "Developer", "shelf");
+    const outsideSecret = join(home, "Documents", "outside-alias-target");
+    const blockedAlias = join(home, "Developer", "blocked-alias");
+    gitInit(outsideSecret);
+    rmSync(blockedAlias, { force: true });
+    symlinkSync(outsideSecret, blockedAlias);
+    const now = new Date();
+    try {
+      await close();
+      await boot([join(home, "Developer")], { admittedRepos: () => [shelf], deferredRepos: () => [blockedAlias] });
+      await updateRepos(registry, repos => addRepos(repos, [shelf, blockedAlias, outsideSecret]));
+      store.upsertProject(outsideSecret, "outside-alias-target", now);
+      recordDeferredProjectBlocked(store, { path: blockedAlias, detail: "EPERM: operation not permitted", now, platform: "darwin" });
+
+      const alex = await login("alex");
+      const removeRes = await post("/projects/retry-access", alex, { repo: blockedAlias, action: "remove" });
+      expect(removeRes.status).toBe(303);
+
+      // Only the exact blocked record is removed; the out-of-scope alias target keeps both its registry line and store row.
+      expect(getDeferredProjectBlock(store, blockedAlias)).toBeNull();
+      expect(await savedRepos()).not.toContain(blockedAlias);
+      expect(await savedRepos()).toContain(outsideSecret);
+      expect(store.listProjects().map(one => one.path)).toContain(outsideSecret);
+    } finally {
+      rmSync(blockedAlias, { force: true });
+      rmSync(outsideSecret, { recursive: true, force: true });
+    }
+  });
 });

@@ -45,7 +45,7 @@ import { computersOf, phasesOf, systemOf } from "./agents-computers.js";
 import { agentsLiveOf } from "../agents-live.js";
 import { leadFiledLinks } from "./agents-live-filed.js";
 import type { BrowserAgentDetail, BrowserAgentsView, BrowserBlockedProject, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView, BrowserWorkView } from "../browser-workspace.js";
-import { clearDeferredProjectBlocked, getDeferredProjectBlock, isDeferredRetryPending, listDeferredProjectBlocks, requestDeferredProjectRetry } from "../deferred-project-access.js";
+import { getDeferredProjectBlock, isDeferredRetryPending, listDeferredProjectBlocks, requestDeferredProjectRetry } from "../deferred-project-access.js";
 import { prometheusMetrics } from "../metrics.js";
 import { readMonitoring } from "../monitoring-settings.js";
 import { targetOf } from "../monitoring.js";
@@ -608,8 +608,18 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     // Settings → Project → Delete project. The same admission code as `repos remove` (project-admission.ts).
     const repo = body.get("repo") ?? "";
     if (!consoleProjects().includes(repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
-    const released = await releaseProject(store, { registryFile: options.registryPath ?? null, path: repo, actor: { label: who.name, origin: "console" }, now });
-    if (!released.ok) return redirect(response, `/settings/project?repo=${encodeURIComponent(repo)}&problem=${encodeURIComponent(`${projectName(repo)} wasn't removed: ${released.message}`)}`);
+    const released = await releaseProject(store, {
+      registryFile: options.registryPath ?? null,
+      path: repo,
+      actor: { label: who.name, origin: "console" },
+      now,
+      exactPath: true,
+      stillAllowed: candidate => candidate === repo && consoleProjects().includes(candidate),
+    });
+    if (!released.ok) {
+      if (released.reason === "moved") return refuse(response, who, 409, released.message, "/settings/project");
+      return redirect(response, `/settings/project?repo=${encodeURIComponent(repo)}&problem=${encodeURIComponent(`${projectName(repo)} wasn't removed: ${released.message}`)}`);
+    }
     deletedRepos.add(repo);
     if (who.via === "cookie" && who.session.project === repo) { who.session.project = null; who.session.projectRevision += 1; sessions.persist(who.session); }
     return redirect(response, `/settings/project?said=${encodeURIComponent(`Removed ${projectName(repo)}. Its tasks and results stay saved.`)}`);
@@ -623,16 +633,26 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     if (repo !== "" && !blockedProjectVisible(repo)) return refuse(response, who, 403, "That project is outside your access.", "/projects");
     const block = repo === "" ? null : getDeferredProjectBlock(store, repo);
     if (block === null) return refuse(response, who, 404, "That project is not waiting on folder access.", "/projects");
-    if (!blockedProjectVisible(block.path)) return refuse(response, who, 403, "That project is outside your access.", "/projects");
+    if (block.path !== repo || !blockedProjectVisible(block.path)) return refuse(response, who, 403, "That project is outside your access.", "/projects");
     if (action === "remove") {
-      const released = await releaseProject(store, { registryFile: options.registryPath ?? null, path: block.path, actor: { label: who.name, origin: "console" }, now });
-      if (!released.ok) return redirect(response, `/projects?problem=${encodeURIComponent(`${projectName(block.path)} wasn't removed: ${released.message}`)}`);
-      clearDeferredProjectBlocked(store, block.path);
+      const released = await releaseProject(store, {
+        registryFile: options.registryPath ?? null,
+        path: block.path,
+        actor: { label: who.name, origin: "console" },
+        now,
+        exactPath: true,
+        blockedRecord: { path: block.path, blockedAt: block.blockedAt },
+        stillAllowed: candidate => candidate === block.path && blockedProjectVisible(candidate),
+      });
+      if (!released.ok) {
+        if (released.reason === "moved") return refuse(response, who, 409, released.message, "/projects");
+        return redirect(response, `/projects?problem=${encodeURIComponent(`${projectName(block.path)} wasn't removed: ${released.message}`)}`);
+      }
       deletedRepos.add(block.path);
       if (who.via === "cookie" && who.session.project === block.path) { who.session.project = null; who.session.projectRevision += 1; sessions.persist(who.session); }
       return redirect(response, `/projects?said=${encodeURIComponent(`Removed ${projectName(block.path)}.`)}`);
     }
-    requestDeferredProjectRetry(store, block.path, now);
+    if (!requestDeferredProjectRetry(store, block.path, now)) return refuse(response, who, 404, "That project is not waiting on folder access.", "/projects");
     return redirect(response, `/projects?said=${encodeURIComponent(`Checking ${projectName(block.path)} again now.`)}`);
   }
 
