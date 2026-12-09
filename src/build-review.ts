@@ -121,7 +121,10 @@ function queueLocked(store: Store, repo: string, runId: number, root: string, no
   if (run === null || run.role !== "builder") return;
   const regate = regateAttempt(store, run);
   if (run.outcome !== "built" && !regate) return;
-  if (!store.reviewSwitch(repo, now).on) return;
+  const reviewSwitch = store.reviewSwitch(repo, now);
+  const taskRef = store.refForId(run.taskRef);
+  const taskChoseReviewer = taskRef?.reviewerProvider != null && reviewSwitch.source !== "project";
+  if (!reviewSwitch.on && !taskChoseReviewer) return;
   if (store.handle.prepare("SELECT 1 FROM build_review WHERE run = ?").get(runId) !== undefined) return;
   // A regate counts only for a passing check on the exact prepared candidate (regateAttempt bound its head to it).
   if (regate ? !checkPassedOn(store, root, runId, run.headRevision!) : !checkPassed(store, root, runId)) return;
@@ -516,7 +519,8 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
     spec = { provider: leg.provider, model: leg.model };
     effort = leg.effort ?? defaultEffortFor("review", leg.tier);
   } else {
-    const resolved = resolvePhaseAgent(store, "review", repo, {});
+    const ref = store.lookupRef(request.taskId) ?? undefined;
+    const resolved = resolvePhaseAgent(store, "review", repo, {}, ref);
     if (!resolved.ok) return notReviewed(`no reviewer could run (${resolved.problem})`);
     spec = resolved.spec;
     effort = defaultEffortFor("review", "routine");

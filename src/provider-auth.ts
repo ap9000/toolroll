@@ -95,6 +95,8 @@ export function authPauseOf(store: Store, provider: string): AuthPause | null {
 export function pauseOnTaskProviders(pause: string, taskRef: string): string {
   const providers = `SELECT r.agent_provider provider FROM task_ref r WHERE r.id = ${taskRef}
     UNION ALL SELECT r.plan_provider FROM task_ref r WHERE r.id = ${taskRef}
+    UNION ALL SELECT r.builder_provider FROM task_ref r WHERE r.id = ${taskRef}
+    UNION ALL SELECT r.reviewer_provider FROM task_ref r WHERE r.id = ${taskRef}
     UNION ALL SELECT json_extract(ts.profile_json, '$.provider') FROM task_ref r JOIN task_scope ts ON ts.task_id = r.external_id
       WHERE r.id = ${taskRef} AND json_valid(ts.profile_json)
     UNION ALL SELECT json_extract(leg.value, '$.provider') FROM task_ref r JOIN task_scope ts ON ts.task_id = r.external_id,

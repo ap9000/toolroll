@@ -21,6 +21,7 @@ import { adoptFastOwner, fastOwnerShapeProblem, V199_STEPS } from "./fast-owner-
 import { adoptRunHostSchema, runHostShapeProblem, V203_STEPS } from "./run-host-schema.js";
 import { adoptEngineBaseSchema, engineBaseShapeProblem, V205_STEPS } from "./engine-schema.js";
 import { adoptEngineTriggersSchema, engineTriggersShapeProblem, V206_STEPS } from "./engine-triggers-schema.js";
+import { adoptTaskAgentsSchema, taskAgentsShapeProblem, V209_STEPS } from "./task-agents-schema.js";
 import { inspectRunHost } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -113,7 +114,7 @@ import { currentLocalOwner, LOCAL_MODE_CONFINES, LOCAL_OWNER_LAPSED, localModeOn
 import { nightlyDebtHold } from "./nightly-github.js";
 import { releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
 import { APPROVAL_BASES, approvalOf, machineActing, personProof, proofDetailOf, quarantinedAuthor, sealOriginOf, type ScopeAuthor, digestOf, canonicalProfileJson, chainFromJson, liveChainFromJson, CHAIN_DIGEST_VERSION, LIVE_CHAIN_VERSION, type ChainEntry, profileDigestOf, profileFromJson, scopeAuthorityOf, routeParityProblem, parseAcceptanceCriteria, exactAcceptance, exactStringList, exactSafeIntegerOrNull, type ExecutionProfile, type UnattendedPermissionMode, type AcceptanceCriterion } from "./scope.js";
-import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor } from "./agentconfig.js";
+import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor, taskAgentChoicesOf } from "./agentconfig.js";
 import { bindRunToWalk, chainForFiling, chainJsonOf, chainSealProblem, fallbackStampProblem } from "./fallback.js";
 import {
   canonicalOverridesJson, canonicalRouteJson, isRiskLevel, isTaskSize, headroomFrom, makesNoPlan, legEffort, legOf, overridesFromJson, phaseOfRole, recommendRoute, routeDigestOf, routeFromJson, routeProblems, routeStampProblem, ROUTE_ERA, type ExactSpec, type ProviderRoom, type CandidateTier, PROVIDER_ID_LIST, type TaskSize, type TaskSizing, type PhaseRoute, type PublicationAuthority, type RouteStamp, type ReadinessLookup, type ReadinessObservation, type ReadinessState, type RouteEvidenceKind, type RouteOverride,
@@ -294,15 +295,15 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 206;
+export const SCHEMA_VERSION = 209;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206]);
-/** v201, v202 and v204 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209]);
+/** v201, v202, v204, v207 and v208 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -419,6 +420,12 @@ export type TaskRef = {
    * > plan flags > plan config > installation > default. */
   planProvider: string | null;
   planModel: string | null;
+  /** Per-task CLI agent choices (v209, `--builder` / `--reviewer`): preferred
+   * over phase_config for this task's build/repair and review phases. */
+  builderProvider?: string | null;
+  builderModel?: string | null;
+  reviewerProvider?: string | null;
+  reviewerModel?: string | null;
   /** The task whose reviewed run this one revises (M6.8); null ordinarily. */
   revisionOf: string | null;
   /** The immutable brief artifact carrying the exact comment batch. */
@@ -1637,7 +1644,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1687,6 +1694,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("run-crash-recoveries", adoptRunHostSchema, runHostShapeProblem);
   runStep("engine-base", adoptEngineBaseSchema, engineBaseShapeProblem);
   runStep("engine-triggers", adoptEngineTriggersSchema, engineTriggersShapeProblem);
+  runStep("task-agents", adoptTaskAgentsSchema, taskAgentsShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -3133,10 +3141,11 @@ export class Store {
       const repairPin: ExactSpec | null =
         options.profile === undefined ? null : { provider: options.profile.provider, model: options.profile.repairModel === "inherit" ? options.profile.model : options.profile.repairModel };
       const planPin = exactPinOf(ref?.planProvider ?? null, ref?.planModel ?? null, "plan");
+      const taskChoices = taskAgentChoicesOf(ref);
       const candidatesResolved: ReturnType<typeof resolveRouteCandidates> =
         options.route !== undefined
           ? { ok: false, phase: "build", problem: "a frozen route never consults today's configuration" }
-          : resolveRouteCandidates(this, ref?.repo ?? null, { plan: planPin.ok ? planPin.pin : null, build: buildPin.ok ? buildPin.pin : null });
+          : resolveRouteCandidates(this, ref?.repo ?? null, { plan: planPin.ok ? planPin.pin : null, build: buildPin.ok ? buildPin.pin : null }, taskChoices.ok ? taskChoices.choices : {});
       if (options.route !== undefined) {
         // The frozen road (v48): an approved standing order files the route its
         // approval sealed, byte for byte. Nothing here re-reads
@@ -3150,6 +3159,8 @@ export class Store {
           // A trial's place is one task's (results routing slice 3): a frozen route never carries one to another.
           else if (legOf(route, "build").selection?.kind === "trial") unresolvedReason = "a frozen agent route can't try a cheaper model — a trial place belongs to the task it was reserved for";
         }
+      } else if (!taskChoices.ok) {
+        unresolvedReason = taskChoices.problem;
       } else if (!candidatesResolved.ok) {
         unresolvedReason = candidatesResolved.problem;
       } else if (overrides === null) {
@@ -3175,6 +3186,7 @@ export class Store {
           candidates: candidatesResolved.candidates,
           overrides,
           pins: { plan: planPin.pin, build: buildPin.pin, repair: repairPin },
+          taskChoices: taskChoices.choices,
           // v2: the task's size and each provider's plan headroom, sealed
           // with the route like every other input.
           size: ref?.sizing ?? null,
@@ -6355,6 +6367,7 @@ export class Store {
               id: this.#nextRevisionId(ancestry.chain.at(-1) ?? args.source.task), title: args.child.title, ...(sourceRef.repo === null ? {} : { repo: sourceRef.repo }), goal,
               outOfScope: terms.outOfScope, touches: terms.touches, acceptance: terms.acceptance, budgetMicrousd: terms.budgetMicrousd, permissionMode: terms.permissionMode,
               qualityMode: terms.qualityMode, routeOverridesJson: childOverridesJson, agentPin: childAgentPin, planPin: terms.planPin,
+              builderAgent: terms.builderAgent, reviewerAgent: terms.reviewerAgent,
               ...(terms.escalated ? { posture: "escalated" as const } : {}), filedVia: "revision", filedBy: filerFor(args.requestedBy),
             },
             now,
@@ -7022,6 +7035,8 @@ export class Store {
       routeOverridesJson?: string | null;
       agentPin?: { provider: string; model: string | null } | null;
       planPin?: { provider: string; model: string | null } | null;
+      builderAgent?: { provider: string; model: string } | null;
+      reviewerAgent?: { provider: string; model: string } | null;
       posture?: "escalated";
       /** Revision tasks inherit these from the source scope (Codex M5-M8
        * audit, IV-2): a revision that silently drops the original's
@@ -7102,6 +7117,12 @@ export class Store {
       if (spec.agentPin !== undefined && spec.agentPin !== null) this.pinTaskAgent(ref.id, spec.agentPin.provider, spec.agentPin.model);
       if (spec.planPin !== undefined && spec.planPin !== null) {
         this.runSql("UPDATE task_ref SET plan_provider = ?, plan_model = ? WHERE id = ?", spec.planPin.provider, spec.planPin.model, ref.id);
+      }
+      if (spec.builderAgent !== undefined || spec.reviewerAgent !== undefined) {
+        this.setTaskAgents(ref.id, {
+          ...(spec.builderAgent === undefined ? {} : { builder: spec.builderAgent }),
+          ...(spec.reviewerAgent === undefined ? {} : { reviewer: spec.reviewerAgent }),
+        });
       }
       if (spec.goal !== undefined) {
         const draft = { goal: spec.goal, outOfScope: spec.outOfScope ?? null, touches: spec.touches ?? ([] as string[]), acceptance: acceptanceParse?.criteria ?? ([] as AcceptanceCriterion[]) };
@@ -7824,6 +7845,18 @@ export class Store {
 
   /** Pin a task's agent — the fire transaction's stamp; flags never override it. */
   pinTaskAgent(taskRef: number, provider: string, model: string | null): void { this.runSql("UPDATE task_ref SET agent_provider = ?, agent_model = ? WHERE id = ?", provider, model, taskRef); }
+
+  setTaskAgents(
+    taskRef: number,
+    agents: { builder?: { provider: string; model: string } | null; reviewer?: { provider: string; model: string } | null },
+  ): void {
+    if (agents.builder !== undefined) {
+      this.runSql("UPDATE task_ref SET builder_provider = ?, builder_model = ? WHERE id = ?", agents.builder?.provider ?? null, agents.builder?.model ?? null, taskRef);
+    }
+    if (agents.reviewer !== undefined) {
+      this.runSql("UPDATE task_ref SET reviewer_provider = ?, reviewer_model = ? WHERE id = ?", agents.reviewer?.provider ?? null, agents.reviewer?.model ?? null, taskRef);
+    }
+  }
 
   /**
    * Set-once installation markers (v12). INSERT OR IGNORE is the whole
@@ -14590,6 +14623,8 @@ function readTaskRef(row: Record<string, unknown>): TaskRef {
            agentModel: optStr(row["agent_model"]), permissionMode: strOr(row["permission_mode"], ["auto", "bypassPermissions"] as const),
            qualityMode: strOr(row["quality_mode"], ["default", "strict"] as const), routeOverrides: overridesFromJson(optStr(row["route_overrides_json"])),
            sizing: sizingOfRow(row), routeTier: optStr(row["route_tier"]), planProvider: optStr(row["plan_provider"]), planModel: optStr(row["plan_model"]),
+           builderProvider: optStr(row["builder_provider"]), builderModel: optStr(row["builder_model"]),
+           reviewerProvider: optStr(row["reviewer_provider"]), reviewerModel: optStr(row["reviewer_model"]),
            revisionOf: optStr(row["revision_of"]), revisionBriefArtifact: optNum(row["revision_brief_artifact"]), origin: String(row["origin"]) === "ours" ? "ours" : "theirs",
          };
 }
@@ -14900,6 +14935,8 @@ export type RevisionTerms = {
   routeOverridesJson: string | null;
   agentPin: { provider: string; model: string | null } | null;
   planPin: { provider: string; model: string | null } | null;
+  builderAgent: { provider: string; model: string } | null;
+  reviewerAgent: { provider: string; model: string } | null;
   escalated: boolean;
   /** Whether the source had a scope to inherit from at all. */
   fromScope: boolean;
@@ -14919,7 +14956,7 @@ export function permissionModeOfProfile(profile: ExecutionProfile | null): Unatt
 }
 
 export function revisionTermsOf(
-  sourceRef: Pick<TaskRef, "qualityMode" | "permissionMode" | "routeOverrides" | "agentProvider" | "agentModel" | "planProvider" | "planModel">,
+  sourceRef: Pick<TaskRef, "qualityMode" | "permissionMode" | "routeOverrides" | "agentProvider" | "agentModel" | "planProvider" | "planModel" | "builderProvider" | "builderModel" | "reviewerProvider" | "reviewerModel">,
   sourceScope: Scope | null,
   coverage: { defaultBudgetMicrousd: number | null; escalated: boolean } | null,
   permissionDefault: UnattendedPermissionMode,
@@ -14938,6 +14975,8 @@ export function revisionTermsOf(
            routeOverridesJson: sourceRef.routeOverrides === null || sourceRef.routeOverrides === undefined || sourceRef.routeOverrides.length === 0 ? null : canonicalOverridesJson(sourceRef.routeOverrides),
            agentPin: sourceRef.agentProvider === null ? null : { provider: sourceRef.agentProvider, model: sourceRef.agentModel },
            planPin: sourceRef.planProvider === null ? null : { provider: sourceRef.planProvider, model: sourceRef.planModel },
+           builderAgent: sourceRef.builderProvider != null && sourceRef.builderModel != null ? { provider: sourceRef.builderProvider, model: sourceRef.builderModel } : null,
+           reviewerAgent: sourceRef.reviewerProvider != null && sourceRef.reviewerModel != null ? { provider: sourceRef.reviewerProvider, model: sourceRef.reviewerModel } : null,
            escalated: coverage?.escalated === true && (sourceScope === null || permissionMode === "bypassPermissions"), fromScope: sourceScope !== null,
          };
 }

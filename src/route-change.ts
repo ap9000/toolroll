@@ -8,7 +8,7 @@
  */
 import { providerName } from "./provider-auth.js";
 import { isProtectedWork } from "./approval-policy.js";
-import { exactPinOf, INSTALLATION_SCOPE, resolveRouteCandidates } from "./agentconfig.js";
+import { exactPinOf, INSTALLATION_SCOPE, resolveRouteCandidates, taskAgentChoicesOf } from "./agentconfig.js";
 import type { Phase } from "./provider.js";
 import { legOf, recommendRoute, routeDigestOf, routeFromJson, routeProblems, type PhaseRoute, type RouteEvidenceKind } from "./phase-routing.js";
 import { liveEarnedRules } from "./route-store.js";
@@ -320,8 +320,9 @@ export function eligibleModelChangeTasks(
     if (overrides === null) continue;
     const buildPin = exactPinOf(ref.agentProvider ?? null, ref.agentModel ?? null, "build");
     const planPin = exactPinOf(ref.planProvider ?? null, ref.planModel ?? null, "plan");
-    if (!buildPin.ok || !planPin.ok) continue;
-    const candidates = resolveRouteCandidates(store, repo, { plan: planPin.pin, build: buildPin.pin });
+    const taskChoices = taskAgentChoicesOf(ref);
+    if (!buildPin.ok || !planPin.ok || !taskChoices.ok) continue;
+    const candidates = resolveRouteCandidates(store, repo, { plan: planPin.pin, build: buildPin.pin }, taskChoices.choices);
     if (!candidates.ok) continue;
     const rules = repo === null ? [] : liveEarnedRules(store, repo);
     const protectedWork = repo !== null && isProtectedWork(store.approvalRules(repo), taskScope.touches);
@@ -332,6 +333,7 @@ export function eligibleModelChangeTasks(
       candidates: candidates.candidates,
       overrides,
       pins: { plan: planPin.pin, build: buildPin.pin },
+      taskChoices: taskChoices.choices,
       size: ref.sizing ?? null,
       headroom,
       earned: rules.length === 0 ? null : { rules, release: false, protected: protectedWork },

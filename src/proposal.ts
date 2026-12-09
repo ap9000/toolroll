@@ -107,6 +107,9 @@ export type TaskProposalInput = {
    * person's choice). Absent, filing sizes it from the description at
    * once and the process's classifier refines it within five seconds. */
   sizing?: TaskSizing;
+  /** Per-task CLI agent choices (`--builder` / `--reviewer`), validated before filing. */
+  builderAgent?: { provider: string; model: string } | null;
+  reviewerAgent?: { provider: string; model: string } | null;
 };
 
 /** One deterministic planning policy for console, chat, MCP, and sync
@@ -199,6 +202,8 @@ export function fileTaskProposal(
       ...(input.filedBy === undefined ? {} : { filedBy: input.filedBy }),
       proposedVia: input.proposedVia ?? null,
       ...(input.deliverable === undefined ? {} : { deliverable: input.deliverable }),
+      ...(input.builderAgent === undefined ? {} : { builderAgent: input.builderAgent }),
+      ...(input.reviewerAgent === undefined ? {} : { reviewerAgent: input.reviewerAgent }),
       sizing,
     },
     now,
