@@ -49,7 +49,7 @@ export type RelaunchAdmission = "go" | "update" | "drain" | "stopped" | "gone" |
 export function relaunchAdmission(store: Store, runner: string, repo: string, now: Date): RelaunchAdmission {
   const found = store.getRunner(runner);
   if (found === null || found.runner.retiredAt !== null) return "identity";
-  if (!found.runner.repos.includes(repo)) return "gone";
+  if (!found.runner.repos.includes(repo) && !(found.runner.deferredRepos ?? []).includes(repo)) return "gone";
   if (updateAdmissionPaused(store.raw())) return "update";
   if (drainOf(store, found.runner, now) !== null) return "drain";
   if (builderWish(store)?.desired === "stopped") return "stopped";

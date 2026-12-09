@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { createServer } from "node:net";
 import { execFileSync, spawn } from "node:child_process";
 import { runOperate, upNarrowDeferred } from "./operate.js";
+import { DispatchCoordinator } from "./dispatch-worker.js";
 import { run as execRun } from "./exec.js";
 import { type Runner as CommandRunner } from "./builder.js";
 import { sweepServiceRunning } from "./storage-sweep-schedule.js";
@@ -789,5 +790,40 @@ describe("toolroll up", () => {
     const other = await runOperate("runner", ["register", "w3", "--repo", repo, "--as", "somebody-else", "--json"], line => lines.push(line), { databaseFile: db });
     expect(other).not.toBe(0);
     expect(envelope()).toMatchObject({ ok: false });
+  });
+
+  test("single-process shutdown bounds awaiting role done past forced stop instead of hanging forever", async () => {
+    const port = await freePort();
+    let releaseWait: () => void = () => {};
+    const stalled = new Promise<void>(resolve => { releaseWait = resolve; });
+    const waitSpy = vi.spyOn(DispatchCoordinator.prototype, "waitForRepo").mockReturnValueOnce(stalled);
+    let resolveDrained: () => void = () => {};
+    const drained = new Promise<void>(resolve => { resolveDrained = resolve; });
+    const origClose = Object.getOwnPropertyDescriptor(DispatchCoordinator.prototype, "close")!.value as (this: DispatchCoordinator) => Promise<void>;
+    const closeSpy = vi.spyOn(DispatchCoordinator.prototype, "close").mockImplementation(function (this: DispatchCoordinator) {
+      return origClose.call(this).finally(() => resolveDrained());
+    });
+    let readyResolve: () => void = () => {};
+    const started = new Promise<void>(resolve => { readyResolve = resolve; });
+    const running = runOperate("up", ["--repo", repo, "--port", String(port), "--single-process", "--stop-grace", "50", "--json"], line => {
+      lines.push(line);
+      if (line.trim().startsWith("{")) readyResolve();
+    }, {
+      databaseFile: db,
+      upSeams: { terminal: false, env: {}, stopDeadlineMs: 150, singleProcessDoneDeadlineMs: 150 },
+    });
+    try {
+      await Promise.race([started, running.then(code => { throw new Error(`up exited early (${code}): ${lines.join("\n")}`); })]);
+      process.emit("SIGINT");
+      const code = await running;
+      expect(waitSpy).toHaveBeenCalled();
+      expect(code).not.toBe(0);
+    } finally {
+      releaseWait();
+      await drained;
+      closeSpy.mockRestore();
+      waitSpy.mockRestore();
+      await running.catch(() => 1);
+    }
   });
 });

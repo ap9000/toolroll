@@ -316,6 +316,412 @@ describe("self-healing: the watch survives a busy storm", () => {
     }
   });
 
+  test("A: deferred adoption settlement catches and retries a busy claim-rebind instead of escaping as an unhandled rejection", async () => {
+    const returning = join(base, "returning-busy");
+    const registryPath = join(base, "repos.json");
+    expect(await updateRepos(registryPath, () => [returning])).toMatchObject({ ok: true });
+    const before = new Date(Date.now() - 1_000);
+    const store = openStore(db);
+    const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [], deferredRepos: [returning], now: before });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) { store.close(); return; }
+    store.createTask({ id: "carried-busy", title: "Retry busy rebind" }, before);
+    const taskRef = store.refFor("built-in", "carried-busy").id;
+    store.placeTask(taskRef, returning);
+    const branch = "toolroll/carried-busy";
+    const worktree = join(pool, "carried-busy");
+    const expires = new Date(Date.now() + 300_000).toISOString();
+    store.handle.prepare(
+      "INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at,incarnation) VALUES('carried-busy', ?, 1, 'old-runner', ?, ?, ?, 'old-inc')",
+    ).run(taskRef, before.toISOString(), expires, before.toISOString());
+    const runId = Number(store.handle.prepare(
+      "INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at,provider_started_at) VALUES(?, 'carried-busy', 'old-runner', 'builder', ?, ?, ?, ?)",
+    ).run(taskRef, branch, worktree, before.toISOString(), before.toISOString()).lastInsertRowid);
+    const hostDir = createRunHostDir(base, runId);
+    const spec = writeRunHostSpec({
+      v: 1, runId, runtimeDist: base, hostDir, transport: "plain", file: process.execPath,
+      args: [], env: {}, secretEnv: [], owner: "builder",
+    });
+    writeRunHostRecord(base, {
+      v: 1, runId, hostDir, specPath: spec.specPath, specDigest: spec.digest, runtimeDist: base,
+      pid: fakePid(2), started: "fixture", role: "builder", provider: "claude", model: null, taskRef, taskId: "carried-busy",
+      leaseId: "carried-busy", branch, worktree, phase: "build", lastSeq: 0, createdAt: before.toISOString(),
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    let armBusy = false;
+    let busyThrows = 0;
+    const channel = memoryChannel("worker");
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+    const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
+    const host = vi.spyOn(realProcessProbe, "exists").mockReturnValue("present");
+    const running = runOperate("up", [], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent,
+      openDatabase: file => {
+        const opened = openStore(file);
+        const origGetRun = opened.getRun.bind(opened);
+        opened.getRun = id => {
+          if (armBusy && id === runId && busyThrows < 2) {
+            busyThrows++;
+            throw Object.assign(new Error("database is locked"), { errcode: 5 });
+          }
+          return origGetRun(id);
+        };
+        return opened;
+      },
+      upRole: {
+        port: channel.port,
+        start: {
+          type: "start", role: "worker", build, containment: null, databaseFile: db,
+          config: {
+            runner: "builder-1", token: reg.token, repos: [], deferredRepos: [returning], deferredGenerations: { [returning]: 0 },
+            pinnedRepos: [], projectRoots: [], registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0,
+          },
+        },
+      },
+    });
+    try {
+      await Promise.race([ready, running.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
+      const lease = watchLeaseRow(store, "builder-1", returning);
+      expect(lease).not.toBeNull();
+      armBusy = true;
+      await initRepo(args => git(args, returning), returning);
+      requestDeferredProjectRetry(store, returning, new Date());
+      const claimIncarnation = (): string | null => {
+        const row = store.handle.prepare("SELECT incarnation FROM claim WHERE lease_id = 'carried-busy'").get() as { incarnation: string | null } | undefined;
+        return row?.incarnation ?? null;
+      };
+      await until(() => unhandled.length > 0 || claimIncarnation() === lease!.owner);
+      expect(unhandled).toEqual([]);
+      expect(busyThrows).toBe(2);
+      expect(claimIncarnation()).toBe(lease!.owner);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      channel.parent.stop(false);
+      await running;
+      host.mockRestore();
+      store.close();
+    }
+  });
+
+  test("B: failed or auth-refused startup heartbeats never publish a healthy marker; transient busy retries then writes", async () => {
+    // 1. Zero-loop startup: thrown heartbeat error must not publish marker and must fail startup.
+    const blocked = join(base, "blocked-beat");
+    const registryPath = join(base, "repos.json");
+    expect(await updateRepos(registryPath, () => [blocked])).toMatchObject({ ok: true });
+    const before = new Date(Date.now() - 1_000);
+    const store = openStore(db);
+    const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [], deferredRepos: [blocked], now: before });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) { store.close(); return; }
+    recordDeferredProjectBlocked(store, { path: blocked, detail: "EPERM: operation not permitted", now: before, platform: "darwin" });
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+
+    const chFail = memoryChannel("worker");
+    let failReady = false;
+    chFail.parent.onMessage(m => { if (m.type === "ready") { failReady = true; chFail.parent.stop(false); } });
+    const failCode = await runOperate("up", [], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent,
+      openDatabase: file => {
+        const opened = openStore(file);
+        opened.touchRunner = () => { throw new Error("disk I/O failure"); };
+        return opened;
+      },
+      upRole: {
+        port: chFail.port,
+        start: {
+          type: "start", role: "worker", build, containment: null, databaseFile: db,
+          config: {
+            runner: "builder-1", token: reg.token, repos: [], deferredRepos: [blocked], deferredGenerations: { [blocked]: 0 },
+            pinnedRepos: [], projectRoots: [], registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0,
+          },
+        },
+      },
+    });
+    expect(failReady).toBe(false);
+    expect(failCode).toBe(EXIT.failed);
+    expect(readWorkerAdoptionMarker(base)).toBeNull();
+
+    // 2. Zero-loop startup: transient SQLITE_BUSY retries heartbeat, then publishes the marker.
+    let busyCount = 0;
+    const chRetry = memoryChannel("worker");
+    const retryReady = new Promise<void>(done => chRetry.parent.onMessage(m => { if (m.type === "ready") done(); }));
+    const retryRunning = runOperate("up", [], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent,
+      openDatabase: file => {
+        const opened = openStore(file);
+        const origTouch = opened.touchRunner.bind(opened);
+        opened.touchRunner = (name, now) => {
+          if (busyCount < 2) {
+            busyCount++;
+            throw Object.assign(new Error("database is locked"), { errcode: 5 });
+          }
+          return origTouch(name, now);
+        };
+        return opened;
+      },
+      upRole: {
+        port: chRetry.port,
+        start: {
+          type: "start", role: "worker", build, containment: null, databaseFile: db,
+          config: {
+            runner: "builder-1", token: reg.token, repos: [], deferredRepos: [blocked], deferredGenerations: { [blocked]: 0 },
+            pinnedRepos: [], projectRoots: [], registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0,
+          },
+        },
+      },
+    });
+    try {
+      await Promise.race([retryReady, retryRunning.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
+      expect(busyCount).toBe(2);
+      expect(readWorkerAdoptionMarker(base)).toMatchObject({ version: PACKAGE_VERSION, runner: "builder-1" });
+    } finally {
+      chRetry.parent.stop(false);
+      await retryRunning;
+    }
+
+    // 3. Watch startup: auth refusal during startup heartbeat must not publish marker.
+    await rm(join(base, "worker-adoption.json"), { force: true });
+    store.close();
+    const watchToken = registerRunner(db, "builder-watch", repo, new Date());
+    let stopWatch = false;
+    const watchRun = runOperate("watch", [
+      "--runner", "builder-watch", "--token", watchToken, "--repo", repo, "--pool", pool,
+      "--for", "120000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000",
+    ], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent, shouldStop: () => stopWatch, watchHeartbeatMs: 200,
+      openDatabase: file => {
+        const opened = openStore(file);
+        const origStartEp = opened.startWatchEpisode.bind(opened);
+        opened.startWatchEpisode = (episode, now) => {
+          const id = origStartEp(episode, now);
+          // Rotate credential right before the startup heartbeatRunner call.
+          opened.handle.prepare("UPDATE runner SET credential_hash = 'rotated-during-startup' WHERE name = 'builder-watch'").run();
+          return id;
+        };
+        return opened;
+      },
+    });
+    try {
+      const code = await watchRun;
+      expect(code).not.toBe(EXIT.ok);
+      expect(readWorkerAdoptionMarker(base)).toBeNull();
+    } finally {
+      stopWatch = true;
+      await watchRun.catch(() => EXIT.failed);
+    }
+  });
+
+  test("C: single-process worker latches a stop sent before engine startup finishes", async () => {
+    const blocked = join(base, "blocked-early-stop");
+    const registryPath = join(base, "repos.json");
+    expect(await updateRepos(registryPath, () => [blocked])).toMatchObject({ ok: true });
+    const before = new Date(Date.now() - 1_000);
+    const store = openStore(db);
+    const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [], deferredRepos: [blocked], now: before });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) { store.close(); return; }
+    recordDeferredProjectBlocked(store, { path: blocked, detail: "EPERM: operation not permitted", now: before, platform: "darwin" });
+    const channel = memoryChannel("worker");
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+    let readyFired = false;
+    let resolveReady: () => void = () => {};
+    const readySeen = new Promise<void>(done => { resolveReady = done; });
+    channel.parent.onMessage(message => {
+      if (message.type === "ready") { readyFired = true; resolveReady(); }
+    });
+    const running = runOperate("up", [], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent,
+      upRole: {
+        port: channel.port,
+        start: {
+          type: "start", role: "worker", build, containment: null, databaseFile: db,
+          config: {
+            runner: "builder-1", token: reg.token, repos: [], deferredRepos: [blocked], deferredGenerations: { [blocked]: 0 },
+            pinnedRepos: [], projectRoots: [], registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0,
+          },
+        },
+      },
+    });
+    // Send stop synchronously while startEngineDispatch is still awaiting, before the worker installs later handlers.
+    channel.parent.stop(false);
+    try {
+      await Promise.race([running, readySeen]);
+      expect(readyFired).toBe(false);
+      expect(await running).toBe(EXIT.ok);
+    } finally {
+      channel.parent.stop(true);
+      await running.catch(() => EXIT.failed);
+      store.close();
+    }
+  });
+
+  test("D: watch startup errors and earlier cleanup failures still run stopHeartbeat and release the lease", async () => {
+    const { runnerToken } = await setup();
+    let heartbeatCalls = 0;
+    let armed = false;
+    const startupRun = watch(runnerToken, () => false, {
+      watchHeartbeatMs: 60,
+      openDatabase: file => {
+        const opened = openStore(file);
+        const origStartEp = opened.startWatchEpisode.bind(opened);
+        opened.startWatchEpisode = (episode, now) => {
+          armed = true;
+          return origStartEp(episode, now);
+        };
+        const origBeat = opened.heartbeatWatchLease.bind(opened);
+        opened.heartbeatWatchLease = (...args) => {
+          heartbeatCalls++;
+          return origBeat(...args);
+        };
+        const origGetRunner = opened.getRunner.bind(opened);
+        opened.getRunner = name => {
+          if (armed && name === "builder-1") {
+            armed = false;
+            throw new Error("boom during startup adoption");
+          }
+          return origGetRunner(name);
+        };
+        return opened;
+      },
+    });
+    expect(await startupRun).toBe(EXIT.failed);
+    const observer = openStore(db);
+    try {
+      expect(observer.liveWatchLeaseOf("builder-1", new Date())).toBeNull();
+      const beatsAtExit = heartbeatCalls;
+      await new Promise(resolve => setTimeout(resolve, 180)); // guard: bound verify stopped heartbeat timer does not fire after exit
+      expect(heartbeatCalls).toBe(beatsAtExit);
+      // Because the lease was cleanly released, a replacement watch acquires it immediately.
+      expect(await watch(runnerToken, () => true)).toBe(EXIT.ok);
+    } finally {
+      observer.close();
+    }
+
+    // Earlier cleanup step failing before stopHeartbeat must not skip stopHeartbeat or lease release.
+    const registryPath = join(base, "repos-d2.json");
+    expect(await updateRepos(registryPath, () => [repo])).toMatchObject({ ok: true });
+    let workerHeartbeats = 0;
+    const waitSpy = vi.spyOn(DispatchCoordinator.prototype, "waitForRepo").mockRejectedValueOnce(new Error("waitForRepo failed"));
+    const channel = memoryChannel("worker");
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+    const ready = new Promise<void>(done => channel.parent.onMessage(m => { if (m.type === "ready") done(); }));
+    const workerRun = runOperate("up", [], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent, watchHeartbeatMs: 60,
+      openDatabase: file => {
+        const opened = openStore(file);
+        const origBeat = opened.heartbeatWatchLease.bind(opened);
+        opened.heartbeatWatchLease = (...args) => {
+          workerHeartbeats++;
+          return origBeat(...args);
+        };
+        return opened;
+      },
+      upRole: {
+        port: channel.port,
+        start: {
+          type: "start", role: "worker", build, containment: null, databaseFile: db,
+          config: {
+            runner: "builder-1", token: runnerToken, repos: [repo], pinnedRepos: [repo], projectRoots: [],
+            registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0,
+          },
+        },
+      },
+    });
+    const observer2 = openStore(db);
+    try {
+      await Promise.race([ready, workerRun.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
+      channel.parent.stop(false);
+      await workerRun;
+      expect(observer2.liveWatchLeaseOf("builder-1", new Date())).toBeNull();
+      const beatsAfterStop = workerHeartbeats;
+      await new Promise(resolve => setTimeout(resolve, 180)); // guard: bound verify stopHeartbeat ran despite earlier cleanup throw
+      expect(workerHeartbeats).toBe(beatsAfterStop);
+    } finally {
+      waitSpy.mockRestore();
+      channel.parent.stop(true);
+      await workerRun.catch(() => EXIT.failed);
+      observer2.close();
+    }
+  });
+
+  test("E: transient failure on a deferred adoption watch relaunches with backoff instead of stopping the worker", async () => {
+    const offline = join(base, "offline-relaunch");
+    const registryPath = join(base, "repos.json");
+    expect(await updateRepos(registryPath, () => [repo, offline])).toMatchObject({ ok: true });
+    const before = new Date(Date.now() - 1_000);
+    const store = openStore(db);
+    const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [repo], deferredRepos: [offline], now: before });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) { store.close(); return; }
+    store.createTask({ id: "carried-offline", title: "Carry offline host across relaunch" }, before);
+    const taskRef = store.refFor("built-in", "carried-offline").id;
+    store.placeTask(taskRef, offline);
+    const branch = "toolroll/carried-offline";
+    const worktree = join(pool, "carried-offline");
+    const runId = Number(store.handle.prepare(
+      "INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at,provider_started_at) VALUES(?, 'carried-offline', 'builder-1', 'builder', ?, ?, ?, ?)",
+    ).run(taskRef, branch, worktree, before.toISOString(), before.toISOString()).lastInsertRowid);
+    const hostDir = createRunHostDir(base, runId);
+    const spec = writeRunHostSpec({
+      v: 1, runId, runtimeDist: base, hostDir, transport: "plain", file: process.execPath,
+      args: [], env: {}, secretEnv: [], owner: "builder",
+    });
+    writeRunHostRecord(base, {
+      v: 1, runId, hostDir, specPath: spec.specPath, specDigest: spec.digest, runtimeDist: base,
+      pid: fakePid(3), started: "fixture", role: "builder", provider: "claude", model: null, taskRef, taskId: "carried-offline",
+      leaseId: "carried-offline", branch, worktree, phase: "build", lastSeq: 0, createdAt: before.toISOString(),
+    });
+    const channel = memoryChannel("worker");
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+    let fatalMsg: string | null = null;
+    const ready = new Promise<void>(done => channel.parent.onMessage(message => {
+      if (message.type === "ready") done();
+      if (message.type === "fatal") fatalMsg = message.detail;
+    }));
+    const host = vi.spyOn(realProcessProbe, "exists").mockReturnValue("present");
+    let workerEnded = false;
+    const running = runOperate("up", [], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent, watchHeartbeatMs: 100, loopRelaunchMs: 50,
+      upRole: {
+        port: channel.port,
+        start: {
+          type: "start", role: "worker", build, containment: null, databaseFile: db,
+          config: {
+            runner: "builder-1", token: reg.token, repos: [repo], deferredRepos: [offline], deferredGenerations: { [offline]: 0 },
+            pinnedRepos: [repo], projectRoots: [], registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0,
+          },
+        },
+      },
+    }).finally(() => { workerEnded = true; });
+    try {
+      await Promise.race([ready, running.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
+      await until(() => watchLeaseRow(store, "builder-1", repo) !== null && watchLeaseRow(store, "builder-1", offline) !== null);
+      const initialActiveOwner = watchLeaseRow(store, "builder-1", repo)!.owner;
+      const initialOfflineOwner = watchLeaseRow(store, "builder-1", offline)!.owner;
+      // Trigger a recoverable lease loss on the deferred adoption watch.
+      store.handle.prepare("UPDATE watch_lease SET owner = 'gone-owner', generation = generation + 1, expires_at = ? WHERE runner = ? AND repo = ?")
+        .run(new Date(Date.now() - 1_000).toISOString(), "builder-1", offline);
+      const liveOfflineOwner = (): string | null => {
+        const row = watchLeaseRow(store, "builder-1", offline);
+        if (row === null || Date.parse(row.expiresAt) <= Date.now()) return null;
+        return row.owner;
+      };
+      await until(() => workerEnded || (liveOfflineOwner() !== null && liveOfflineOwner() !== initialOfflineOwner && liveOfflineOwner() !== "gone-owner"));
+      expect(workerEnded, `worker died fatally (${fatalMsg}): ${lines.join("\n")}`).toBe(false);
+      expect(fatalMsg).toBeNull();
+      expect(liveOfflineOwner()).not.toBeNull();
+      expect([initialOfflineOwner, "gone-owner"]).not.toContain(liveOfflineOwner());
+      expect(watchLeaseRow(store, "builder-1", repo)?.owner).toBe(initialActiveOwner);
+    } finally {
+      channel.parent.stop(false);
+      await running;
+      host.mockRestore();
+      store.close();
+    }
+  });
+
   test("a single busy renewal pauses admission before its successful retry", async () => {
     const { runnerToken } = await setup();
     const hook = vi.spyOn(DispatchCoordinator.prototype, "registerRepo");

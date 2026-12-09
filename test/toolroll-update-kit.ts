@@ -99,7 +99,7 @@ export function fixture(options: { coding?: boolean; oldAdopt?: boolean; newAdop
   const bin = join(root, "bin"); mkdirSync(bin);
   const links = ["toolroll", "standing-orders"].map(name => { const path = join(bin, name); symlinkSync(join(oldDist, "bin.js"), path); return path; });
   const unit = join(root, "com.toolroll.browser.plist");
-  const unitText = `<plist><string>${oldDist}/controller-service.js</string><string>${oldDist}/cli.js</string></plist>`;
+  const unitText = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ProgramArguments</key><array><string>${oldDist}/controller-service.js</string><string>${oldDist}/cli.js</string></array><key>ProcessType</key><string>Interactive</string></dict></plist>`;
   writeFileSync(unit, unitText);
   const calls: string[] = [], phases: (RuntimePhase | "kept-aside")[] = [], sigstoreChecked: { issuer: string; identity: string }[] = [];
   let clock = Date.parse("2026-09-29T20:00:00Z");

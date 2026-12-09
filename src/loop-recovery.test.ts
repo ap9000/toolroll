@@ -4,7 +4,7 @@
  */
 import { describe, expect, test, beforeEach } from "vitest";
 import { openStore, type Store } from "./store.js";
-import { drainRunnerIfCurrent, register, removeRunnerRepoAuthed, retireRunnerIfCurrent } from "./runner.js";
+import { drainRunnerIfCurrent, register, registerRunnerIfIdle, removeRunnerRepoAuthed, retireRunnerIfCurrent } from "./runner.js";
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import { recordBuilderWish } from "./builder-restart.js";
 import { LOOP_RELAUNCH_MAX_MS, loopEndRecovery, relaunchAdmission, relaunchDelayMs, type LoopEnd } from "./loop-recovery.js";
@@ -82,5 +82,15 @@ describe("relaunch admission, read fresh from the store", () => {
     expect(relaunchAdmission(store, "nobody", REPO, T0)).toBe("identity");
     expect(retireRunnerIfCurrent(store, "w-1", token, T0)).toEqual({ ok: true });
     expect(relaunchAdmission(store, "w-1", REPO, T0)).toBe("identity");
+  });
+
+  test("a deferred adoption repo bound on the runner is admitted for relaunch until unbound", () => {
+    const deferredRepo = "/repo/offline-adoption";
+    const reg = registerRunnerIfIdle(store, { name: "w-deferred", host: "here", repos: [], deferredRepos: [deferredRepo], now: T0 });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) return;
+    expect(relaunchAdmission(store, "w-deferred", deferredRepo, T0)).toBe("go");
+    expect(removeRunnerRepoAuthed(store, { name: "w-deferred", token: reg.token, repo: deferredRepo }, T0)).toMatchObject({ ok: true });
+    expect(relaunchAdmission(store, "w-deferred", deferredRepo, T0)).toBe("gone");
   });
 });

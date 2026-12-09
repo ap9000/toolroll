@@ -211,6 +211,20 @@ describe("the daemon plan", () => {
     expect(readFileSync(changed.unitPath, "utf8")).toContain("30000");
   });
 
+  test("installLaunchdService refuses invalid XML before overwriting the installed plist", async () => {
+    const good = plan("darwin");
+    await installDaemon(good, "secret-token", scripted({ "launchctl print": { code: 113 } }).run);
+    const bad = {
+      ...good,
+      unitContent: good.unitContent.replace("<string>watch</string>", "<string>/R&D/watch</string>"),
+    };
+    const script = scripted({ launchctl: { code: 0 } });
+    const res = await installLaunchdService(bad, script.run);
+    expect(res.ok).toBe(false);
+    expect(script.calls).toEqual([]);
+    expect(readFileSync(good.unitPath, "utf8")).toBe(good.unitContent);
+  });
+
   test("a failed reload cannot make the new disk file masquerade as the loaded generation on retry", async () => {
     const old = plan("darwin");
     const next = plan("darwin", ["--tick-every", "30000"]);

@@ -66,6 +66,21 @@ describe("the messages between up and its two roles", () => {
     expect(got).toEqual([{ type: "repos", repos: ["/r"] }]);
   });
 
+  test("memoryChannel latches a stop sent before the role installs its stop handler", () => {
+    const soft = memoryChannel("worker");
+    soft.parent.stop(false);
+    const seenSoft: boolean[] = [];
+    soft.port.onStop(hard => seenSoft.push(hard));
+    expect(seenSoft).toEqual([false]);
+
+    const escalated = memoryChannel("worker");
+    escalated.parent.stop(false);
+    escalated.parent.stop(true);
+    const seenHard: boolean[] = [];
+    escalated.port.onStop(hard => seenHard.push(hard));
+    expect(seenHard).toEqual([true]);
+  });
+
   test("a build identity is the version and the exact module code; an unreadable one matches nothing", () => {
     const here = new URL(import.meta.url).pathname;
     expect(buildIdentity("1.2.3", here)).toBe(buildIdentity("1.2.3", here));

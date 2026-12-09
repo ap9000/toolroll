@@ -531,7 +531,7 @@ export type OperateOptions = {
   /** Injected by tests: `onboard`'s home folder, terminal and probes. */
   onboardSeams?: OnboardSeams;
   /** Injected by tests: whether `up` has a person at a terminal, and how it opens a browser. */
-  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number; /** Tests: stand-in for first-run-detect.ts detectFirstRunAgents. */ detectFirstRun?: () => Promise<FirstRunDetection>; /** Tests: the Telegram follower's pause after an idle poll cycle, in `up` and `watch` (default 1 s, telegram.ts FOLLOW_IDLE_FLOOR_MS). */ telegramIdleFloorMs?: number };
+  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number; /** Tests: stand-in for first-run-detect.ts detectFirstRunAgents. */ detectFirstRun?: () => Promise<FirstRunDetection>; /** Tests: the Telegram follower's pause after an idle poll cycle, in `up` and `watch` (default 1 s, telegram.ts FOLLOW_IDLE_FLOOR_MS). */ telegramIdleFloorMs?: number; /** Tests: bound for `up`'s forced-stop timer (default stopGraceMs + 20 s). */ stopDeadlineMs?: number; /** Tests: bound for awaiting single-process role `done` promises during shutdown (default 5 s). */ singleProcessDoneDeadlineMs?: number };
   /** Injected by tests: the background service handoff's supervisor, HOME, processes and console proof (laptop-background.ts). */
   laptopSeams?: LaptopSeams;
   /** Injected by tests: `open`, `welcome` and `password set` — the terminal, the easy start's seams, the prompts. */
@@ -7090,6 +7090,37 @@ const WORKER_SILENCE_MS = 60_000;
 
 let staleStatusesRepaired = false;
 
+type RunnerHeartbeatFailureReason = Extract<ReturnType<typeof heartbeatRunner>, { ok: false }>["reason"];
+
+/** Run an authenticated runner heartbeat with off-loop SQLITE_BUSY retries; never treats a thrown error or auth refusal as ok. */
+async function heartbeatRunnerWithRetry(
+  store: Store,
+  runner: string,
+  token: string,
+  clock: () => Date,
+  options: { budgetMs?: number; shouldStop?: () => boolean } = {},
+): Promise<
+  | { ok: true }
+  | { ok: false; kind: "auth"; reason: RunnerHeartbeatFailureReason }
+  | { ok: false; kind: "error"; error: Error; busy: boolean }
+> {
+  try {
+    const attempt = await retryWriteOnBusy(
+      store,
+      () => heartbeatRunner(store, runner, token, clock()),
+      {
+        budgetMs: options.budgetMs ?? WRITER_WAIT_MS,
+        ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
+      },
+    );
+    if (!attempt.ok) return { ok: false, kind: "error", error: attempt.error, busy: true };
+    if (!attempt.value.ok) return { ok: false, kind: "auth", reason: attempt.value.reason };
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, kind: "error", error: error instanceof Error ? error : new Error(describe(error)), busy: isDatabaseBusy(error) };
+  }
+}
+
 async function runWatchLoop(args: {
   flags: Map<string, string | true>;
   context: Context;
@@ -7181,21 +7212,6 @@ async function runWatchLoop(args: {
   // A deploy's one chat line, "Toolroll <version> is live.", when this worker last ran an older version.
   try { notifyVersionLive(store, dirname(context.databaseFile), PACKAGE_VERSION, new Date()); } catch { /* A display fact; never blocks the worker. */ }
   recordRunnerVersion(dirname(context.databaseFile), runner, PACKAGE_VERSION, new Date());
-  args.onReady?.();
-  // Once per worker start, before any pass: statuses an older build left
-  // stale (unrecorded exits of finished runs) are re-derived and clear.
-  // Skip the whole-DB readyForReview count here because this caller never uses it.
-  if (!staleStatusesRepaired) {
-    staleStatusesRepaired = true;
-    try {
-      const repaired = briefly(store, () => repairStaleStatuses(store, new Date(), { countReady: false }));
-      if (repaired.exitsRecorded > 0) progress(`watch: recorded ${repaired.exitsRecorded} finished process exit(s) left open by an earlier version`);
-    } catch (error) {
-      if (!isDatabaseBusy(error)) throw error;
-      // Busy at startup: reconcileGatePart records finished exits on its first pass too.
-      staleStatusesRepaired = false;
-    }
-  }
   // Match runUpWorkerRole: the watch control loop's connection waits at most CONTROL_WRITER_WAIT_MS at SQLite's write
   // lock so a competing writer fails busy into each pass's retry instead of freezing lease renewals and timers for 15s.
   if (context.databaseFile !== ":memory:") shortWriterWait(store);
@@ -7233,6 +7249,8 @@ async function runWatchLoop(args: {
   const heartbeatEveryMs = context.watchHeartbeatMs ?? WATCH_HEARTBEAT_MS;
   const drainBeatMs = Math.min(heartbeatEveryMs, 2_000);
   const shutdownLeaseTtlMs = Math.min(WATCH_LEASE_MS, Math.max(drainBeatMs * 4, 2_000));
+  const stateDir = dirname(context.databaseFile);
+  let pendingAdoptionMarker: { version: string; runner: string; repo: string; carried: { adopted: number; closedOut: number; retired: number } } | null = null;
   let draining = false;
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatStopped = false;
@@ -7316,6 +7334,23 @@ async function runWatchLoop(args: {
           if (busyBeats > 0) progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
           wakes.poke();
         }
+        if (pendingAdoptionMarker !== null && !heartbeatStopped && !leaseLost && !stopping()) {
+          try {
+            const runnerBeat = briefly(store, () => heartbeatRunner(store, runner, token, context.clock()), 50);
+            if (runnerBeat.ok) {
+              if (!stopping()) recordWorkerAdoptionDone(stateDir, pendingAdoptionMarker, context.clock());
+              pendingAdoptionMarker = null;
+            } else {
+              leaseLostReason = runnerBeat.reason;
+              leaseLost = true;
+              args.engineCoordinator?.syncAdmission(repo);
+              followController.abort();
+              wakes.poke();
+              progress(`watch: ${runner} on ${repo}: ${renewalRefusedWords(runnerBeat.reason)} — stopping without admitting more work`);
+              return;
+            }
+          } catch { /* retry on next beat */ }
+        }
         busyBeats = 0;
         scheduleBeat(nextBeatMs);
         return;
@@ -7335,7 +7370,6 @@ async function runWatchLoop(args: {
   const firstBeatMs = context.watchHeartbeatMs === undefined
     ? Math.max(1_000, heartbeatEveryMs - Math.floor(Math.random() * Math.min(3_000, Math.floor(heartbeatEveryMs / 4))))
     : heartbeatEveryMs;
-  scheduleBeat(firstBeatMs);
   const stopHeartbeat = async (): Promise<void> => {
     heartbeatStopped = true;
     if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
@@ -7349,129 +7383,193 @@ async function runWatchLoop(args: {
   let lastPassAt: string | null = null;
   args.health?.(() => ({ repo, leaseLive: !leaseLost && !custodyUnknown && cleanupStage === null, lastPassAt, stopping: stopping(), cleanup: cleanupStage }));
 
-  // The follower rides along when Telegram is configured: taps apply the
-  // moment they arrive, and answering bumps the wake sequence, so the very
-  // loop below wakes and resumes the freed task — phone to build, seconds.
-  // The poll lease keeps this the only live poller; a cron `bridge
-  // telegram` overlapping it loses the lease race and reports busy. Under
-  // `up` the service runs the one follower itself and project loops leave
-  // Telegram to it.
   const serviceBridge = args.serviceBridge === true;
-  const follower: Promise<FollowReport | null> | null = serviceBridge
-    ? null
-    : startTelegramFollower({ context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", next: "taps wait for the next watch" } });
-
-  const slackFollower = superviseChatFollower("Slack", followController.signal, progress, () => followSlack({store,dir:dirname(context.databaseFile),signal:followController.signal,
-    readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
-    ...(context.leadSeams?.subscriptionRunner ? {subscriptionRunner:context.leadSeams.subscriptionRunner} : {}),
-    origin:()=>phoneOrigin(process.env,dirname(context.databaseFile),{serverOrigin:text(flags,"public-url")??null}),
-    notifications:()=>effectivePrimary(process.env,dirname(context.databaseFile),loadBotToken(process.env,context.telegramTokenFile)!==null).channel==="slack",
-  }));
-
-  const teamsFollower = superviseChatFollower("Teams", followController.signal, progress, () => followTeams({store,dir:dirname(context.databaseFile),signal:followController.signal,
-    readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
-    ...(context.leadSeams?.subscriptionRunner ? {subscriptionRunner:context.leadSeams.subscriptionRunner} : {}),
-    origin:()=>phoneOrigin(process.env,dirname(context.databaseFile),{serverOrigin:text(flags,"public-url")??null}),
-    notifications:()=>effectivePrimary(process.env,dirname(context.databaseFile),loadBotToken(process.env,context.telegramTokenFile)!==null).channel==="teams",
-  }));
-
-  const discordFollower = superviseChatFollower("Discord", followController.signal, progress, () => followDiscord({store,dir:dirname(context.databaseFile),signal:followController.signal,
-    readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
-    ...(context.leadSeams?.subscriptionRunner ? {subscriptionRunner:context.leadSeams.subscriptionRunner} : {}),
-    origin:()=>phoneOrigin(process.env,dirname(context.databaseFile),{serverOrigin:text(flags,"public-url")??null}),
-    notifications:()=>effectivePrimary(process.env,dirname(context.databaseFile),loadBotToken(process.env,context.telegramTokenFile)!==null).channel==="discord",
-  }));
-
-  // Passes reuse the tested commands with a quiet sink; watch narrates one
-  // line per pass that did something instead of streaming their reports.
-  const quiet: string[] = [];
-  const sink: Write = line => quiet.push(line);
-  const passFlags = (extra: Record<string, string> = {}): Map<string, string | true> => {
-    const copy = new Map(flags);
-    copy.set("json", true);
-    copy.set("incarnation", incarnation);
-    for (const [key, value] of Object.entries(extra)) copy.set(key, value);
-    return copy;
-  };
-  let reconciliationReady = false;
-  let reconciliationFailure: string | null = null;
-  let reconciliationBusy = false;
-  const stateDir = dirname(context.databaseFile);
-  const handoff = (): boolean => context.shouldHandoff?.() === true || (stopping() && updateHostHandoffActive(stateDir));
-  let afterFailure: string | null = null;
-  const paused = (): boolean => custodyUnknown || !reconciliationReady || updateAdmissionPaused(store.raw()) || updateActivationGated(stateDir) || context.shouldPauseAdmission?.() === true;
-  const admissionStopped = (): boolean => stopping() || paused();
-  const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused, shouldHandoff: handoff };
-
-  // Milestone 4 & 5: Adopt live detached run hosts (and retire crashed/processless runs) BEFORE slow startup
-  // scans (worktrees.adopt, reconcileLanded, storageSweep), then immediately write the worker heartbeat and
-  // adoption-complete marker so update health checks pass in seconds regardless of slow background scans.
+  const engineCoordinator = args.engineCoordinator ?? null;
+  const dispatchWorker = args.dispatchWorker ?? null;
+  let follower: Promise<FollowReport | null> | null = null;
+  let slackFollower: Promise<void> | null = null;
+  let teamsFollower: Promise<void> | null = null;
+  let discordFollower: Promise<void> | null = null;
   const adoptedTasks: Promise<void>[] = [];
-  if (context.databaseFile !== ":memory:") {
-    const adoption = await adoptStartupRunsForRepo(store, {
-      stateDir,
-      repo,
-      ...(args.waitingForFolder === undefined ? {} : { waitingForFolder: args.waitingForFolder }),
-      runner,
-      token,
-      incarnation,
-      pool: text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees"),
-      evidenceRoot: context.evidenceRoot,
-      clock: context.clock,
-      shouldStop: stopping,
-      shouldHandoff: handoff,
-      ...(context.gitRunner === undefined ? {} : { gitRunner: context.gitRunner }),
-      ...(context.agentRunner === undefined ? {} : { agentRunner: context.agentRunner }),
-      ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
-      progress,
-    });
-    adoptedTasks.push(...adoption.tasks);
-    try { heartbeatRunner(store, runner, token, context.clock()); } catch { /* next beat retries */ }
-    // One aggregated record for the whole worker: this repo adds its entry; the update checks every managed repo did.
-    recordWorkerAdoptionDone(stateDir, { version: PACKAGE_VERSION, runner, repo, carried: adoption.carried }, context.clock());
-  }
-
-  while (args.waitingForFolder?.() && !stopping()) {
-    await hub.changed({ baseline: store.wakeSeq(), deadline: Date.now() + 1_000, until: stopping, poker: wakes });
-  }
-
-  const startedAt = Date.now();
-  const deadline = runFor === null ? null : startedAt + runFor;
-  let lastTick = 0;
-  let lastBridge = 0;
+  let housekeeper: Housekeeper | null = null;
+  let followUps: ReturnType<typeof joinFollowUps> | null = null;
+  let maintenance: ReturnType<typeof startMaintenance> | null = null;
+  let followUpChecks: ReturnType<typeof startMaintenance> | null = null;
+  let reviewSlots: ReturnType<typeof startReviewSlots> | null = null;
+  let reviewBeat: ReturnType<typeof startMaintenance> | null = null;
+  let publishBeat: ReturnType<typeof startMaintenance> | null = null;
+  let codeMapChecks: ReturnType<typeof startMaintenance> | null = null;
+  let flowMoves: ReturnType<typeof startMaintenance> | null = null;
+  let flowSteps: ReturnType<typeof startMaintenance> | null = null;
+  const modelCheckStop = new AbortController();
+  let modelWatch: ReturnType<typeof startMaintenance> | null = null;
+  let leaveServiceBeats: (() => Promise<void>) | null = null;
+  let unregisterDispatch: (() => void) | null = null;
+  let canonicalRepo = repo;
   let ticks = 0;
   let built = 0;
   let brokeCount = 0;
+  let episodeEnded = false;
+  let leaseReleased = false;
+  let acpCheckCleared = true;
+  let shutdownWriteError: unknown = null;
+  let shutdownWriteBusy = false;
+  let reconciliationReady = false;
+  let reconciliationFailure: string | null = null;
+  let reconciliationBusy = false;
+  let afterFailure: string | null = null;
 
-  // Reconciliation has its own cadence and sink. Sharing tick's sink would
-  // interleave envelopes while a build awaits its provider or project check.
-  const sweepOwner = {};
-  // The service's reconcile passes run on the housekeeping thread (housekeeper.ts), never on this loop: a pass that
-  // waits on the write lock or walks a .git stops that thread, not every project's lease, claims and builds. A watch
-  // with in-memory test seams (a fake git, gh or agent runner a thread can't receive) runs them here, as before.
-  const engineCoordinator = args.engineCoordinator ?? null;
-  const dispatchWorker = args.dispatchWorker ?? null;
-  const housekeeper: Housekeeper | null = housekeepingOffLoop(context, runFor)
-    ? joinHousekeeper(
-        { databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null, engineActive: engineCoordinator !== null },
-        undefined,
-        item => engineCoordinator !== null
-          ? engineCoordinator.deleteBranch(item, i => deleteBranchHere(store, gitOf(context.gitRunner), i, () => new Date()))
-          : deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()),
-      )
-    : null;
-  // Store-wide maintenance & follow-up parts run once per process and database (follow-up-beat.ts), each under its own
-  // claim and labelled in loopLag, so N watched projects don't run the same whole-store scans N times on one event loop.
-  const canonicalRepo = args.waitingForFolder === undefined ? canonicalProject(repo) ?? resolve(repo) : repo;
-  const followUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalRepo])]);
-  async function storePart(part: string, everyMs: number, label: string, body: () => Promise<void>): Promise<void> {
-    if (stopping()) return;
-    const release = followUps.claimPart(part, everyMs);
-    if (release === null) return;
-    try { await loopLag.during(label, body); } finally { release(); }
-  }
-  const housekeepingLoop = randomUUID();
-  const maintenance = startMaintenance({
+  // Guard startup and steady-state under one try/finally before scheduling the heartbeat timer or starting followers,
+  // so any startup error still runs stopHeartbeat(), stops followers, ends the episode, and releases the watch lease.
+  try {
+    // Once per worker start, before any pass: statuses an older build left
+    // stale (unrecorded exits of finished runs) are re-derived and clear.
+    // Skip the whole-DB readyForReview count here because this caller never uses it.
+    if (!staleStatusesRepaired) {
+      staleStatusesRepaired = true;
+      try {
+        const repaired = briefly(store, () => repairStaleStatuses(store, new Date(), { countReady: false }));
+        if (repaired.exitsRecorded > 0) progress(`watch: recorded ${repaired.exitsRecorded} finished process exit(s) left open by an earlier version`);
+      } catch (error) {
+        if (!isDatabaseBusy(error)) throw error;
+        // Busy at startup: reconcileGatePart records finished exits on its first pass too.
+        staleStatusesRepaired = false;
+      }
+    }
+    scheduleBeat(firstBeatMs);
+
+    // The follower rides along when Telegram is configured: taps apply the
+    // moment they arrive, and answering bumps the wake sequence, so the very
+    // loop below wakes and resumes the freed task — phone to build, seconds.
+    // The poll lease keeps this the only live poller; a cron `bridge
+    // telegram` overlapping it loses the lease race and reports busy. Under
+    // `up` the service runs the one follower itself and project loops leave
+    // Telegram to it.
+    follower = serviceBridge
+      ? null
+      : startTelegramFollower({ context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", next: "taps wait for the next watch" } });
+
+    slackFollower = superviseChatFollower("Slack", followController.signal, progress, () => followSlack({store,dir:dirname(context.databaseFile),signal:followController.signal,
+      readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
+      ...(context.leadSeams?.subscriptionRunner ? {subscriptionRunner:context.leadSeams.subscriptionRunner} : {}),
+      origin:()=>phoneOrigin(process.env,dirname(context.databaseFile),{serverOrigin:text(flags,"public-url")??null}),
+      notifications:()=>effectivePrimary(process.env,dirname(context.databaseFile),loadBotToken(process.env,context.telegramTokenFile)!==null).channel==="slack",
+    }));
+
+    teamsFollower = superviseChatFollower("Teams", followController.signal, progress, () => followTeams({store,dir:dirname(context.databaseFile),signal:followController.signal,
+      readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
+      ...(context.leadSeams?.subscriptionRunner ? {subscriptionRunner:context.leadSeams.subscriptionRunner} : {}),
+      origin:()=>phoneOrigin(process.env,dirname(context.databaseFile),{serverOrigin:text(flags,"public-url")??null}),
+      notifications:()=>effectivePrimary(process.env,dirname(context.databaseFile),loadBotToken(process.env,context.telegramTokenFile)!==null).channel==="teams",
+    }));
+
+    discordFollower = superviseChatFollower("Discord", followController.signal, progress, () => followDiscord({store,dir:dirname(context.databaseFile),signal:followController.signal,
+      readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
+      ...(context.leadSeams?.subscriptionRunner ? {subscriptionRunner:context.leadSeams.subscriptionRunner} : {}),
+      origin:()=>phoneOrigin(process.env,dirname(context.databaseFile),{serverOrigin:text(flags,"public-url")??null}),
+      notifications:()=>effectivePrimary(process.env,dirname(context.databaseFile),loadBotToken(process.env,context.telegramTokenFile)!==null).channel==="discord",
+    }));
+
+    // Passes reuse the tested commands with a quiet sink; watch narrates one
+    // line per pass that did something instead of streaming their reports.
+    const quiet: string[] = [];
+    const sink: Write = line => quiet.push(line);
+    const passFlags = (extra: Record<string, string> = {}): Map<string, string | true> => {
+      const copy = new Map(flags);
+      copy.set("json", true);
+      copy.set("incarnation", incarnation);
+      for (const [key, value] of Object.entries(extra)) copy.set(key, value);
+      return copy;
+    };
+    const handoff = (): boolean => context.shouldHandoff?.() === true || (stopping() && updateHostHandoffActive(stateDir));
+    const paused = (): boolean => custodyUnknown || !reconciliationReady || updateAdmissionPaused(store.raw()) || updateActivationGated(stateDir) || context.shouldPauseAdmission?.() === true;
+    const admissionStopped = (): boolean => stopping() || paused();
+    const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused, shouldHandoff: handoff };
+
+    // Milestone 4 & 5: Adopt live detached run hosts (and retire crashed/processless runs) BEFORE slow startup
+    // scans (worktrees.adopt, reconcileLanded, storageSweep), then write the adoption-complete marker only after a
+    // successful authenticated worker heartbeat so update health checks never accept a failing worker.
+    if (context.databaseFile !== ":memory:") {
+      const adoption = await adoptStartupRunsForRepo(store, {
+        stateDir,
+        repo,
+        ...(args.waitingForFolder === undefined ? {} : { waitingForFolder: args.waitingForFolder }),
+        runner,
+        token,
+        incarnation,
+        pool: text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees"),
+        evidenceRoot: context.evidenceRoot,
+        clock: context.clock,
+        shouldStop: stopping,
+        shouldHandoff: handoff,
+        ...(context.gitRunner === undefined ? {} : { gitRunner: context.gitRunner }),
+        ...(context.agentRunner === undefined ? {} : { agentRunner: context.agentRunner }),
+        ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
+        progress,
+      });
+      adoptedTasks.push(...adoption.tasks);
+      if (!stopping()) {
+        const marker = { version: PACKAGE_VERSION, runner, repo, carried: adoption.carried };
+        const beatRes = await heartbeatRunnerWithRetry(store, runner, token, context.clock, {
+          budgetMs: WRITER_WAIT_MS,
+          shouldStop: stopping,
+        });
+        if (beatRes.ok) {
+          // One aggregated record for the whole worker: this repo adds its entry; the update checks every managed repo did.
+          if (!stopping()) recordWorkerAdoptionDone(stateDir, marker, context.clock());
+        } else if (beatRes.kind === "auth") {
+          leaseLostReason = beatRes.reason;
+          leaseLost = true;
+          args.engineCoordinator?.syncAdmission(repo);
+          followController.abort();
+          wakes.poke();
+          progress(`watch: ${runner} on ${repo}: ${renewalRefusedWords(beatRes.reason)} — stopping without admitting more work`);
+        } else if (!beatRes.busy) {
+          throw beatRes.error;
+        } else {
+          pendingAdoptionMarker = marker;
+        }
+      }
+    }
+    if (!stopping()) args.onReady?.();
+
+    while (args.waitingForFolder?.() && !stopping()) {
+      await hub.changed({ baseline: store.wakeSeq(), deadline: Date.now() + 1_000, until: stopping, poker: wakes });
+    }
+    if (!stopping()) {
+    const startedAt = Date.now();
+    const deadline = runFor === null ? null : startedAt + runFor;
+    let lastTick = 0;
+    let lastBridge = 0;
+
+    // Reconciliation has its own cadence and sink. Sharing tick's sink would
+    // interleave envelopes while a build awaits its provider or project check.
+    const sweepOwner = {};
+    // The service's reconcile passes run on the housekeeping thread (housekeeper.ts), never on this loop: a pass that
+    // waits on the write lock or walks a .git stops that thread, not every project's lease, claims and builds. A watch
+    // with in-memory test seams (a fake git, gh or agent runner a thread can't receive) runs them here, as before.
+    housekeeper = housekeepingOffLoop(context, runFor)
+      ? joinHousekeeper(
+          { databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null, engineActive: engineCoordinator !== null },
+          undefined,
+          item => engineCoordinator !== null
+            ? engineCoordinator.deleteBranch(item, i => deleteBranchHere(store, gitOf(context.gitRunner), i, () => new Date()))
+            : deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()),
+        )
+      : null;
+    // Store-wide maintenance & follow-up parts run once per process and database (follow-up-beat.ts), each under its own
+    // claim and labelled in loopLag, so N watched projects don't run the same whole-store scans N times on one event loop.
+    canonicalRepo = args.waitingForFolder === undefined ? canonicalProject(repo) ?? resolve(repo) : repo;
+    const localFollowUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalRepo])]);
+    followUps = localFollowUps;
+    async function storePart(part: string, everyMs: number, label: string, body: () => Promise<void>): Promise<void> {
+      if (stopping()) return;
+      const release = localFollowUps.claimPart(part, everyMs);
+      if (release === null) return;
+      try { await loopLag.during(label, body); } finally { release(); }
+    }
+    const housekeepingLoop = randomUUID();
+    const localMaintenance = startMaintenance({
     intervalMs: reconcileEveryMs,
     onStop: () => { storageSweepSupervisor(context.databaseFile).stop(sweepOwner); housekeeper?.stopSweep(housekeepingLoop); },
     shouldStop: stopping,
@@ -7578,6 +7676,7 @@ async function runWatchLoop(args: {
       });
     },
   });
+  maintenance = localMaintenance;
 
   // Settings → Models: a quiet check of the public model lists and CLI
   // versions, only when the person turned it on. It never touches work.
@@ -7585,7 +7684,7 @@ async function runWatchLoop(args: {
   // each waiting request runs once, on its exact commit, in a fresh checkout.
   // Each loop checks its own project's results; the store-wide parts run once per process and database, each under its
   // own claim (follow-up-beat.ts), so one project's long check or one slow part never holds the others.
-  const followUpChecks = startMaintenance({
+  followUpChecks = startMaintenance({
     intervalMs: FOLLOW_UP_EVERY_MS,
     shouldStop: stopping,
     onError: error => progress(`watch: a follow-up check failed to run — ${describe(error)}; it is recorded on the result`),
@@ -7595,9 +7694,9 @@ async function runWatchLoop(args: {
       // the writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait.
       const turn = loopSlicer();
       await writerFree(store, WRITER_WAIT_MS);
-      await loopLag.during("followUps", () => projectChecks(followUps.mine, turn));
+      await loopLag.during("followUps", () => projectChecks(localFollowUps.mine, turn));
       await turn();
-      await followUpPart("orphans", FOLLOW_UP_EVERY_MS, () => projectChecks(followUps.orphan, turn));
+      await followUpPart("orphans", FOLLOW_UP_EVERY_MS, () => projectChecks(localFollowUps.orphan, turn));
       await followUpPart("core", FOLLOW_UP_EVERY_MS, async () => {
         // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
         if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
@@ -7660,12 +7759,12 @@ async function runWatchLoop(args: {
   const reviewEveryMs = context.reviewEveryMs ?? REVIEW_BEAT_MS;
   // In production (`dispatchWorker` active), reviewBeat runs completely off the worker's control loop on the
   // dedicated DispatchWorker thread. Unit tests with in-memory seams run the same work locally.
-  const reviewSlots = dispatchWorker === null ? startReviewSlots(store, {
+  reviewSlots = dispatchWorker === null ? startReviewSlots(store, {
     slots: REVIEW_SLOTS,
     onReport: report => progress(`watch: review of run ${report.run} — ${report.outcome} (${report.detail})`),
-    onSlotFree: () => { if (!stopping()) void reviewBeat.runNow(); },
+    onSlotFree: () => { if (!stopping()) void localReviewBeat.runNow(); },
   }) : null;
-  const reviewBeat = startMaintenance({
+  const localReviewBeat = startMaintenance({
     intervalMs: reviewEveryMs,
     shouldStop: stopping,
     onError: error => progress(`watch: the review pass failed — ${describe(error)}; retrying on its next beat`),
@@ -7699,10 +7798,11 @@ async function runWatchLoop(args: {
       });
     },
   });
+  reviewBeat = localReviewBeat;
 
   // Publishing has its own beat (review of review-lane): a slow push never holds review admission, handoffs or
   // decision expiry, which the review beat above owns.
-  const publishBeat = startMaintenance({
+  const localPublishBeat = startMaintenance({
     intervalMs: reviewEveryMs,
     shouldStop: stopping,
     onError: error => progress(`watch: the publish pass failed — ${describe(error)}; retrying on its next beat`),
@@ -7732,10 +7832,11 @@ async function runWatchLoop(args: {
       });
     },
   });
+  publishBeat = localPublishBeat;
 
   // The code map (docs/plans/code-map.md §2): its own beat, so a slow remote holds nothing else. A test's injected agent
   // runner means a test: no real fetch.
-  const codeMapChecks = startMaintenance({
+  codeMapChecks = startMaintenance({
     intervalMs: 60_000,
     shouldStop: stopping,
     onError: error => progress(`watch: a code map check failed — ${describe(error)}; it tries again`),
@@ -7761,7 +7862,7 @@ async function runWatchLoop(args: {
     store.bumpWake();
     progress(`watch: ${did}`);
   };
-  const flowMoves = startMaintenance({
+  flowMoves = startMaintenance({
     intervalMs: flowEveryMs,
     shouldStop: stopping,
     onError: error => progress(`watch: flow cards couldn't move — ${describe(error)}; they try again shortly`),
@@ -7774,7 +7875,7 @@ async function runWatchLoop(args: {
       });
     },
   });
-  const flowSteps = startMaintenance({
+  flowSteps = startMaintenance({
     intervalMs: flowEveryMs,
     shouldStop: stopping,
     onError: error => progress(`watch: a flow pass failed — ${describe(error)}; it runs again shortly`),
@@ -7796,8 +7897,7 @@ async function runWatchLoop(args: {
   });
 
   // Stopping cancels a model check in flight (its CLI probes and registry fetches) instead of waiting it out.
-  const modelCheckStop = new AbortController();
-  const modelWatch = startMaintenance({
+  modelWatch = startMaintenance({
     intervalMs: 15 * 60_000,
     shouldStop: stopping,
     onError: error => { if (!modelCheckStop.signal.aborted) progress(`watch: the model check failed — ${describe(error)}; it retries later`); },
@@ -7810,20 +7910,20 @@ async function runWatchLoop(args: {
 
   // The process's delivery and fast CI beats (live-wakeups.md): one set however many project loops run.
   // The fast CI pass runs only while this loop would admit work: not stopping, reconciled, and no update drain.
-  const leaveServiceBeats = joinServiceBeats({ context, progress, ciReady: () => !admissionStopped(), stopping });
+  leaveServiceBeats = joinServiceBeats({ context, progress, ciReady: () => !admissionStopped(), stopping });
 
   // Event-driven Rust scheduling (Slice 1): `toolroll-engine` owns fair-share repo ordering, per-project concurrency,
   // capacity, landing-hold exclusion, and O(K log N) indexed pops; single-task dispatch runs on the off-loop
   // DispatchWorker thread (or in-process seams in unit tests).
-  const unregisterDispatch = engineCoordinator === null ? null : engineCoordinator.registerRepo({
+  unregisterDispatch = engineCoordinator === null ? null : engineCoordinator.registerRepo({
     repo,
     canonicalRepo,
     canAdmit: () => !stopping() && !paused() && (deadline === null || Date.now() < deadline),
     getFlags: () => [...passFlags()],
     onBuilt: () => {
       built++;
-      void reviewBeat.runNow();
-      void publishBeat.runNow();
+      void localReviewBeat.runNow();
+      void localPublishBeat.runNow();
       progress(`watch: build did work (${new Date().toISOString()})`);
     },
     onBroke: lines => {
@@ -7845,16 +7945,9 @@ async function runWatchLoop(args: {
     }),
   });
 
-  let episodeEnded = false;
-  let leaseReleased = false;
-  let acpCheckCleared = true;
-  let shutdownWriteError: unknown = null;
-  let shutdownWriteBusy = false;
-
-  try {
     // Startup recovery still precedes the first dispatch: admission stays paused until its gate part succeeds, and the
     // rest of the pass (a remote fetch, cleanup walks) no longer holds the first dispatch back.
-    void maintenance.runNow();
+    void localMaintenance.runNow();
     while (!stopping() && (deadline === null || Date.now() < deadline)) {
       if (paused()) {
         // Paused: look again when the wake moves (pause and resume bump it), when reconciliation recovers (a poke),
@@ -7866,8 +7959,8 @@ async function runWatchLoop(args: {
       const seqBefore = store.wakeSeq();
       const now = Date.now();
       // Wake the review/publish/handoff beat immediately when this loop spins on a wake.
-      void reviewBeat.runNow();
-      void publishBeat.runNow();
+      void localReviewBeat.runNow();
+      void localPublishBeat.runNow();
 
       // The housekeeping pass runs whenever the loop spins — and the loop only
       // spins when the sequence moved or a timer came due, so this IS the schedule.
@@ -8032,6 +8125,7 @@ async function runWatchLoop(args: {
       const dozeUntil = Date.now() + Math.max(idleUntil, 0);
       await hub.changed({ baseline: seqIdle, deadline: dozeUntil, until: stopping, poker: wakes });
     }
+    }
   } catch (error) {
     // Kept, not thrown yet: the lanes must see the stop, and the cleanup below must run first.
     fail(error);
@@ -8039,7 +8133,7 @@ async function runWatchLoop(args: {
     // Shorten our own lease expiry as soon as shutdown starts so if the database later stays locked through final
     // cleanup (or this process dies during drain), a replacement watch can take over promptly instead of waiting 60s.
     draining = true;
-    if (!leaseLost && !heartbeatStopped) {
+    if (!leaseLost && !heartbeatStopped && !failed) {
       try {
         briefly(store, () => heartbeatWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: shutdownLeaseTtlMs }, new Date()), 25);
       } catch (error) {
@@ -8048,55 +8142,90 @@ async function runWatchLoop(args: {
       if (drainBeatMs < heartbeatEveryMs) scheduleBeat(drainBeatMs);
     }
     // Self-healing, item 6: each cleanup step is named while it runs, and one still running after CLEANUP_SLOW_MS
-    // says which. Nothing is abandoned here (a lane may hold a build); the worker's deadline and `up`'s watchdog
-    // deal with a step that never ends, through the owned-process containment.
+    // says which. Each step is isolated so a failure in one never skips stopHeartbeat(), follower shutdown, or lease release.
     const step = async (name: string, work: () => Promise<unknown>): Promise<void> => {
       cleanupStage = name;
       const slow = setTimeout(() => progress(`watch: stopping is still waiting on ${name}`), CLEANUP_SLOW_MS);
       slow.unref?.();
-      try { await work(); } finally { clearTimeout(slow); }
+      try {
+        await work();
+      } catch (error) {
+        progress(`watch: cleanup step "${name}" failed — ${describe(error)}`);
+        fail(error);
+      } finally {
+        clearTimeout(slow);
+      }
+    };
+    const runSync = (name: string, work: () => void): void => {
+      try {
+        work();
+      } catch (error) {
+        progress(`watch: cleanup step "${name}" failed — ${describe(error)}`);
+        fail(error);
+      }
     };
     // Unregister this repo from Rust dispatch and finish every in-flight build & adopted run-host before closing.
-    unregisterDispatch?.();
-    await step("its builds", () => Promise.all([
-      ...(engineCoordinator === null ? [] : [engineCoordinator.waitForRepo(repo)]),
-      ...adoptedTasks,
-    ]));
-    await step("its reviews", async () => {
-      await reviewBeat.stop();
-      await reviewSlots?.drain();
-      await dispatchWorker?.drainReviews([canonicalRepo], true);
-      // A review that settled while draining still gets its handoff in this incarnation (review of review-lane).
-      // Best effort: shutdown never stops here (the lease and episode still close); the next worker pass syncs it.
-      try {
-        const last = authenticate(store, runner, token);
-        if (last.ok) syncAssignmentHandoffs(store, context.clock(), last.runner.repos, context.evidenceRoot);
-      } catch (error) { progress(`watch: the last handoff sync failed — ${describe(error)}; the next pass sends it`); }
-    });
-    await step("publishing", () => publishBeat.stop());
-    await step("reconciliation", () => maintenance.stop());
-    await step("follow-up checks", () => followUpChecks.stop());
-    await step("the code map check", () => codeMapChecks.stop());
-    await step("flow moves", () => flowMoves.stop());
-    await step("flow steps", () => flowSteps.stop());
-    modelCheckStop.abort();
-    await step("the model check", () => modelWatch.stop());
-    followUps.leave();
-    await step("deliveries and fast CI", () => leaveServiceBeats());
+    runSync("unregister dispatch", () => { unregisterDispatch?.(); });
+    if (engineCoordinator !== null || adoptedTasks.length > 0) {
+      await step("its builds", async () => {
+        const settled = await Promise.allSettled([
+          ...(engineCoordinator === null ? [] : [engineCoordinator.waitForRepo(repo)]),
+          ...adoptedTasks,
+        ]);
+        const rejected = settled.find((one): one is PromiseRejectedResult => one.status === "rejected");
+        if (rejected !== undefined) throw (rejected.reason instanceof Error ? rejected.reason : new Error(describe(rejected.reason)));
+      });
+    }
+    if (reviewBeat !== null || reviewSlots !== null || dispatchWorker !== null) {
+      await step("its reviews", async () => {
+        const errors: Error[] = [];
+        const capture = async (work: () => Promise<unknown>): Promise<void> => {
+          try { await work(); } catch (error) { errors.push(error instanceof Error ? error : new Error(describe(error))); }
+        };
+        if (reviewBeat !== null) await capture(() => reviewBeat!.stop());
+        if (reviewSlots !== null) await capture(() => reviewSlots!.drain());
+        if (dispatchWorker !== null) await capture(() => dispatchWorker.drainReviews([canonicalRepo], true));
+        // A review that settled while draining still gets its handoff in this incarnation (review of review-lane).
+        // Best effort: shutdown never stops here (the lease and episode still close); the next worker pass syncs it.
+        try {
+          const last = authenticate(store, runner, token);
+          if (last.ok) syncAssignmentHandoffs(store, context.clock(), last.runner.repos, context.evidenceRoot);
+        } catch (error) { progress(`watch: the last handoff sync failed — ${describe(error)}; the next pass sends it`); }
+        const firstErr = errors[0];
+        if (firstErr !== undefined) throw firstErr;
+      });
+    }
+    if (publishBeat !== null) await step("publishing", () => publishBeat!.stop());
+    if (maintenance !== null) await step("reconciliation", () => maintenance!.stop());
+    if (followUpChecks !== null) await step("follow-up checks", () => followUpChecks!.stop());
+    if (codeMapChecks !== null) await step("the code map check", () => codeMapChecks!.stop());
+    if (flowMoves !== null) await step("flow moves", () => flowMoves!.stop());
+    if (flowSteps !== null) await step("flow steps", () => flowSteps!.stop());
+    runSync("abort model check", () => { modelCheckStop.abort(); });
+    if (modelWatch !== null) await step("the model check", () => modelWatch!.stop());
+    runSync("leave follow-ups", () => { followUps?.leave(); });
+    if (leaveServiceBeats !== null) await step("deliveries and fast CI", () => leaveServiceBeats!());
     await step("the lease heartbeat", () => stopHeartbeat());
-    await step("the housekeeping thread", async () => { await housekeeper?.release(); });
-    loopLag.stop();
-    followController.abort();
-    if (follower !== null) await step("the Telegram follower", () => follower);
-    await step("the Slack follower", () => slackFollower);
-    await step("the Teams follower", () => teamsFollower);
-    await step("the Discord follower", () => discordFollower);
+    if (housekeeper !== null) await step("the housekeeping thread", async () => { await housekeeper!.release(); });
+    runSync("stop loop lag", () => { loopLag.stop(); });
+    runSync("abort followers", () => { followController.abort(); });
+    if (follower !== null) await step("the Telegram follower", () => follower!);
+    if (slackFollower !== null) await step("the Slack follower", () => slackFollower!);
+    if (teamsFollower !== null) await step("the Teams follower", () => teamsFollower!);
+    if (discordFollower !== null) await step("the Discord follower", () => discordFollower!);
     cleanupStage = "releasing the project";
     const shutdownWriteMs = context.watchShutdownWriteMs ?? SHUTDOWN_WRITE_WAIT_MS;
     const shutdownDeadline = performance.now() + shutdownWriteMs;
     const acpWatch = { repo: canonicalRepo, owner: incarnation };
-    const strandedAtStop = runningAcpCheckForWatch(store, runner, acpWatch);
-    acpCheckCleared = strandedAtStop === null;
+    let strandedAtStop: ReturnType<typeof runningAcpCheckForWatch> = null;
+    try {
+      strandedAtStop = runningAcpCheckForWatch(store, runner, acpWatch);
+      acpCheckCleared = strandedAtStop === null;
+    } catch (error) {
+      shutdownWriteError = error;
+      shutdownWriteBusy = isDatabaseBusy(error);
+      acpCheckCleared = false;
+    }
     // Retry final shutdown writes (any stranded ACP check, episode end, and lease release) atomically with bounded
     // backoff yielding the event loop. Never silently discard busy: if any required final write still can't commit by
     // the deadline, a normal stop returns not-ok below.
@@ -8940,7 +9069,23 @@ async function upCommand(
   let resolveForced: () => void = () => {};
   const forced = new Promise<void>(resolveForce => (resolveForced = resolveForce));
   let forceTimer: ReturnType<typeof setTimeout> | undefined;
-  const stopDeadlineMs = Math.max(1, stopGraceMs) + 20_000;
+  const stopDeadlineMs = context.upSeams?.stopDeadlineMs ?? (Math.max(1, stopGraceMs) + 20_000);
+  const singleProcessDoneDeadlineMs = context.upSeams?.singleProcessDoneDeadlineMs ?? 5_000;
+  const waitDoneBounded = async (role: UpRoleName, done: Promise<{ problem: string | null }>, deadlineMs = singleProcessDoneDeadlineMs): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = await Promise.race([
+      done.then(() => true),
+      new Promise<false>(resolve => {
+        timer = setTimeout(() => resolve(false), deadlineMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (!settled && fatal === null) {
+      fatal = `the ${role} did not finish stopping within ${Math.max(1, Math.round(deadlineMs / 1000))} s`;
+    }
+    return settled;
+  };
   const stop = (): void => {
     if (stopping) {
       workerRole?.hardStop();
@@ -9015,12 +9160,15 @@ async function upCommand(
       else if (!stopping) { fatal = detail; stop(); }
     },
   });
-  const consoleReady = await consoleRole.ready;
+  const consoleReady = await Promise.race([
+    consoleRole.ready,
+    forced.then(() => ({ ok: false as const, reason: "start" as const, detail: fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s` })),
+  ]);
   if (!consoleReady.ok) {
     if (forceTimer !== undefined) clearTimeout(forceTimer);
     dropSignals();
     try { briefly(store, () => retireRunnerIfCurrent(store, runnerName, runnerToken, clock()), 250); } catch { /* best effort on failed start */ }
-    await consoleRole.done;
+    await waitDoneBounded("console", consoleRole.done);
     if (consoleReady.reason === "port-busy") return fail(write, json, "up", "port-busy", `${consoleReady.detail} — the port was taken while starting; try again`, EXIT.refused);
     return fail(write, json, "up", "failed", `the console could not start (${consoleReady.detail}) — nothing was left running`, EXIT.failed);
   }
@@ -9091,8 +9239,11 @@ async function upCommand(
           }
         },
       });
-      const workerReady = await workerRole.ready;
-      if (!workerReady.ok && fatal === null) {
+      const workerReady = await Promise.race([
+        workerRole.ready,
+        forced.then(() => ({ ok: false as const, reason: "start" as const, detail: fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s` })),
+      ]);
+      if (!workerReady.ok && fatal === null && !stopping) {
         fatal = workerReady.detail;
         stop();
       }
@@ -9265,8 +9416,8 @@ async function upCommand(
     consoleRole.stop();
     closed = await Promise.race([consoleRole.done, forced.then(() => ({ problem: null }))]);
     if (!split) {
-      if (workerRole !== null) await workerRole.done;
-      await consoleRole.done;
+      if (workerRole !== null) await waitDoneBounded("worker", workerRole.done);
+      await waitDoneBounded("console", consoleRole.done);
     }
     if (forceTimer !== undefined) clearTimeout(forceTimer);
   }
@@ -14335,24 +14486,52 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   };
   // The proved set this worker builds; `up` relays each change to the console.
   const activeRepos = new Set<string>(config.repos);
+  // Deferred repos that launched an adoption-only watch (open runs carried across restart): recoverable like active repos.
+  const deferredAdoptionRepos = new Set<string>();
+  const isManagedRepo = (repo: string): boolean => activeRepos.has(repo) || deferredAdoptionRepos.has(repo);
   const reportRepos = (): void => port.send({ type: "repos", repos: [...activeRepos] });
 
   // The historical signal shell: the first stop ends admission and starts the grace clock; the second — or the
   // clock — stops every live provider group (M6.12).
   let stopping = false;
+  let earlyHardStop = false;
+  let stopImpl: ((hard: boolean) => void) | null = null;
   let fatal: string | null = null;
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
   const followControllers: AbortController[] = [];
   let resolveStopped: () => void = () => {};
   const stopped = new Promise<void>(resolveStop => (resolveStopped = resolveStop));
+  // Latch any stop sent before or during engine startup (before the first await) so single-process shutdown never drops it.
+  port.onStop(hard => {
+    if (stopImpl !== null) {
+      stopImpl(hard);
+      return;
+    }
+    stopping = true;
+    if (hard) earlyHardStop = true;
+    resolveStopped();
+  });
   // The worker's own engine (scheduling, readiness, git guards) and its off-loop dispatch thread: without them nothing
   // would ever build, so a worker that can't start them refuses to start, in words, instead of idling silently.
-  let engineDispatch: EngineDispatch | null;
-  try {
-    engineDispatch = await startEngineDispatch(context, { runner: runnerName, repos: config.repos, runFor: config.forMs, progress });
-  } catch (error) {
-    port.send({ type: "failed", reason: "start", detail: `the worker's engine couldn't start: ${describe(error)}` });
-    return EXIT.failed;
+  let engineDispatch: EngineDispatch | null = null;
+  if (!stopping) {
+    try {
+      engineDispatch = await startEngineDispatch(context, { runner: runnerName, repos: config.repos, runFor: config.forMs, progress });
+    } catch (error) {
+      if (!stopping) {
+        port.send({ type: "failed", reason: "start", detail: `the worker's engine couldn't start: ${describe(error)}` });
+        return EXIT.failed;
+      }
+      engineDispatch = null;
+    }
+  }
+  if (stopping) {
+    if (engineDispatch !== null) {
+      engineDispatch.beginShutdown();
+      if (earlyHardStop) engineDispatch.coordinator.hardStop();
+      await engineDispatch.close();
+    }
+    return EXIT.ok;
   }
   const engineCoordinator = engineDispatch?.coordinator ?? null;
   const dispatchWorker = engineDispatch?.worker ?? null;
@@ -14413,10 +14592,10 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     graceTimer = setTimeout(hardStop, config.stopGraceMs);
     graceTimer.unref?.();
   };
-  port.onStop(hard => {
+  stopImpl = hard => {
     if (!stopping) stop();
     if (hard) hardStop();
-  });
+  };
 
   const loopFlagsFor = (repo: string): Map<string, string | true> => {
     const copy = new Map<string, string | true>();
@@ -14500,7 +14679,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
           stop();
           return;
         }
-        if (!activeRepos.has(repo)) return;
+        if (!isManagedRepo(repo)) return;
         let admission: ReturnType<typeof relaunchAdmission>;
         try { admission = briefly(store, () => relaunchAdmission(store, runnerName, repo, clock())); } catch (error) {
           // Busy proves nothing: look again shortly.
@@ -14516,8 +14695,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (admission === "gone") {
           // No longer bound to this builder (removed elsewhere): nothing to restart, and the console stops listing it.
           loopResults.delete(repo);
-          activeRepos.delete(repo);
-          reportRepos();
+          deferredAdoptionRepos.delete(repo);
+          if (activeRepos.delete(repo)) reportRepos();
           progress(`project removed — ${projectName(repo)} is no longer built here`);
           return;
         }
@@ -14552,6 +14731,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         return;
       }
       activeRepos.add(repo);
+      deferredAdoptionRepos.delete(repo);
       reportRepos();
       if (!store.listProjects().some(one => one.path === repo)) {
         store.upsertProject(repo, projectName(repo), clock());
@@ -14587,7 +14767,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         markReady();
         if (bind) progress(`${prefix(repo)}builder connected — queued work can start`);
         // Said only once the replacement holds its lease: recovery succeeded, not merely began.
-        if (relaunching) progress(`${prefix(repo)}builder restarted automatically — queued work can start`);
+        if (relaunching) progress(`${prefix(repo)}builder restarted automatically — ${activeRepos.has(repo) ? "queued work can start" : "waiting for its folder to return"}`);
         builderBack(repo, relaunching);
       },
     }).then(
@@ -14622,7 +14802,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       // the project is still admitted and nothing stops, removes, updates or drains it (loop-recovery.ts).
       if (!result.ok && !stopping) {
         if (readyAt !== null && Date.now() - readyAt >= LOOP_STABLE_MS) relaunchAttempts.delete(endedRepo);
-        if (loopEndRecovery(result, relaunching) === "relaunch" && activeRepos.has(endedRepo)) {
+        if (loopEndRecovery(result, relaunching) === "relaunch" && isManagedRepo(endedRepo)) {
           scheduleRelaunch(endedRepo, result.detail);
           markReady();
           return;
@@ -14641,6 +14821,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   let initialReadinessTimer: ReturnType<typeof setTimeout> | undefined;
   let stopLiveBackups: (() => Promise<void>) | null = null;
   let aliveTimer: ReturnType<typeof setInterval> | undefined;
+  let zeroLoopMarkerTimer: ReturnType<typeof setInterval> | undefined;
   try {
     // Before any new work: every watch a predecessor left needing recovery on a project this start doesn't name — one
     // being removed when it died — is taken over (its incarnation recovered in that step) and let go. Only projects the
@@ -14658,31 +14839,23 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       "SELECT DISTINCT tr.repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL",
     ).all().map(row => row["repo"]));
     const adoptionRepos = (config.deferredRepos ?? []).filter(repo => openRepos.has(repo) && (deferredBoundNow.has(repo) || verifiedBoundNow.has(repo)));
+    for (const repo of adoptionRepos) {
+      if (!activeRepos.has(repo)) deferredAdoptionRepos.add(repo);
+    }
     const startupRepos = [...new Set([...config.repos, ...adoptionRepos])];
     await Promise.all(startupRepos.map(repo => launchRepo(repo, false)));
+    const zeroLoopStartup = draining.length === 0 && startupRepos.length === 0;
     // When startup launches zero watch loops (e.g. every saved repo is deferred and none has an open run), prune closed
-    // run-host records when not gated, refresh the runner heartbeat, and record the adoption marker so the update's
-    // health check sees that this worker established an empty adoption set. Skip global claim cleanup here so an idle
-    // worker starting up cannot release another runner's freshly taken claim before it opens its run.
-    if (draining.length === 0 && startupRepos.length === 0 && fatal === null && !stopping && context.databaseFile !== ":memory:") {
+    // run-host records when not gated. The authenticated runner heartbeat and empty-adoption marker are written below
+    // after the remaining worker initialization succeeds and before announcing readiness. Skip global claim cleanup here
+    // so an idle worker starting up cannot release another runner's freshly taken claim before it opens its run.
+    if (zeroLoopStartup && fatal === null && !stopping && context.databaseFile !== ":memory:") {
       const stateDir = dirname(context.databaseFile);
       if (!startupAdoptionSwept.has(store)) {
         startupAdoptionSwept.add(store);
         if (!updateActivationGated(stateDir)) {
           try { pruneClosedRunHostRecords(stateDir, runId => store.getRun(runId)?.outcome === null); } catch { /* the next start tries again */ }
         }
-      }
-      let beatOk = true;
-      try {
-        const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()));
-        if (!beat.ok) {
-          beatOk = false;
-          fatal = `the builder identity changed during startup (${beat.reason})`;
-          stop();
-        }
-      } catch { /* next beat retries */ }
-      if (beatOk && !stopping) {
-        recordWorkerAdoptionDone(stateDir, { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } }, clock());
       }
     }
 
@@ -14727,6 +14900,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     })();
     const releaseDeferredBinding = (repo: string): void => {
       if (stopping || activeRepos.has(repo)) return;
+      deferredAdoptionRepos.delete(repo);
       if (loopResults.has(repo)) releasedRepos.add(repo);
       else {
         const removed = removeRunnerRepoAuthed(store, { name: runnerName, token: runnerToken, repo }, clock());
@@ -14944,6 +15118,53 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       ? startLiveBackups(store, context.databaseFile, () => [...new Set([...activeRepos, ...store.knownRepos(), pool])])
       : null;
 
+    // For zero-loop startup, write the empty-adoption health marker only after worker initialization completes AND an
+    // authenticated runner heartbeat actually succeeds (never on a thrown error or auth refusal).
+    if (zeroLoopStartup && fatal === null && !stopping && context.databaseFile !== ":memory:") {
+      const stateDir = dirname(context.databaseFile);
+      const marker = { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } };
+      const beatRes = await heartbeatRunnerWithRetry(store, runnerName, runnerToken, clock, {
+        budgetMs: WRITER_WAIT_MS,
+        shouldStop: () => stopping,
+      });
+      if (beatRes.ok) {
+        if (!stopping && fatal === null) recordWorkerAdoptionDone(stateDir, marker, clock());
+      } else if (beatRes.kind === "auth") {
+        fatal = `the builder identity changed during startup (${beatRes.reason})`;
+        stop();
+      } else if (!beatRes.busy) {
+        fatal = `the builder heartbeat failed during startup (${describe(beatRes.error)})`;
+        stop();
+      } else if (!stopping) {
+        let retryingBeat = false;
+        zeroLoopMarkerTimer = setInterval(() => {
+          if (retryingBeat || stopping || fatal !== null) {
+            if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
+            return;
+          }
+          retryingBeat = true;
+          try {
+            const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()), 50);
+            if (beat.ok) {
+              if (!stopping && fatal === null) recordWorkerAdoptionDone(stateDir, marker, clock());
+              if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
+            } else {
+              fatal = `the builder identity changed during startup (${beat.reason})`;
+              stop();
+            }
+          } catch (error) {
+            if (!isDatabaseBusy(error) && !stopping) {
+              fatal = `the builder heartbeat failed during startup (${describe(error)})`;
+              stop();
+            }
+          } finally {
+            retryingBeat = false;
+          }
+        }, 500);
+        zeroLoopMarkerTimer.unref?.();
+      }
+    }
+
     // Ready once every project's loop holds its lease; a loop that failed to start ends this worker instead.
     if (fatal === null && !stopping) port.send({ type: "ready", role: "worker", build, pid: process.pid, url: null, port: null });
 
@@ -15000,6 +15221,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     if (graceTimer !== undefined) clearTimeout(graceTimer);
     if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
     if (aliveTimer !== undefined) clearInterval(aliveTimer);
+    if (zeroLoopMarkerTimer !== undefined) clearInterval(zeroLoopMarkerTimer);
   }
   if (fatal !== null) {
     port.send({ type: "fatal", detail: fatal });
@@ -18123,13 +18345,39 @@ async function adoptStartupRunsForRepo(
       // work, which a rollback's restored database could never see. The host keeps its events and exit record, so the
       // version that ends up active (this one once the update commits, or the restored one) settles it from them.
       // The claim is taken only then too, so a gated worker that is stopped for a rollback holds nothing to hand back.
-      while (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) {
-        if (args.shouldStop() || args.shouldHandoff()) return;
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      if (args.shouldStop() || args.shouldHandoff()) return;
-      if (!rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock())) return;
       try {
+        while (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) {
+          if (args.shouldStop() || args.shouldHandoff()) return;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        if (args.shouldStop() || args.shouldHandoff()) return;
+        let rebound: boolean | null = null;
+        let loggedBusy = false;
+        while (rebound === null) {
+          if (args.shouldStop() || args.shouldHandoff()) return;
+          const attempt = await retryWriteOnBusy(
+            store,
+            () => rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock()),
+            {
+              budgetMs: WRITER_WAIT_MS,
+              shouldStop: () => args.shouldStop() || args.shouldHandoff(),
+              onBusy: () => {
+                if (loggedBusy) return;
+                loggedBusy = true;
+                args.progress(`watch: adopted run #${runId} waiting for database write lock to rebind claim`);
+              },
+            },
+          );
+          if (attempt.ok) {
+            rebound = attempt.value;
+          } else if (args.shouldStop() || args.shouldHandoff()) {
+            args.progress(`watch: adopted run #${runId} could not rebind claim before stopping — ${describe(attempt.error)}`);
+            return;
+          } else {
+            await new Promise(resolve => setTimeout(resolve, 250));
+          }
+        }
+        if (!rebound) return;
         if (row.role === "builder" && row.worktree !== null && row.branch !== null) {
           const ref = store.lookupRef(row.task_id);
           const result = await build(store, {

@@ -8,6 +8,7 @@
  */
 import { listenLocal } from "../test/test-world.js";
 import { expect, test } from "vitest";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
@@ -225,7 +226,7 @@ test("Settings → Updates says the service and the command on PATH run differen
 test("a unit is pointed at the new runtime in one pass: every runtime its command names, nothing else", () => {
   const text = `<key>ProgramArguments</key><array><string>/n</string><string>/s/a/dist/controller-service.js</string><string>/s/a/dist/cli.js</string><string>--db</string><string>/s/orders.db</string></array><key>StandardOutPath</key><string>/s/a/service.log</string>`;
   expect(unitRuntimes(text)).toEqual(["/s/a/dist"]);
-  expect(pointUnitAt(text, "/g/dist", "/r/$&/dist")).toBe(text.split("/s/a/dist").join("/r/$&/dist"));
+  expect(pointUnitAt(text, "/g/dist", "/r/$&/dist")).toBe(text.split("/s/a/dist").join("/r/$&amp;/dist"));
   expect(serviceDrift(null, { version: "1.0.0", dist: "/r" })).toBeNull();
 
   const legacyPlist = `<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.standing-orders.browser</string>\n</dict>\n</plist>\n`;
@@ -384,5 +385,67 @@ test("a journal 0.9.152 wrote with the command's version as `from` still rolls b
     const last = lastCompletedUpdate(f.stateDir)!;
     expect(last.from.version).toBe("0.6.0");
     expect(replacedRuntime(last)).toEqual({ version: "0.5.0", dist: previous });
+  } finally { f.close(); }
+});
+
+test("runtime switch XML-escapes special characters in plist paths and validates before replacing the installed file", async () => {
+  const f = fixture();
+  try {
+    const home = join(f.root, "home");
+    const initialDist = runtimeAt(f.root, "release-0.6.0-init", "0.6.0");
+    const unit = servicePlist(home, initialDist, f.databaseFile);
+    const initialText = readFileSync(unit, "utf8");
+
+    for (const tricky of ["/R&D/toolroll/dist", "/a<b/toolroll/dist"]) {
+      const switched = ensureLaunchdInteractive(pointUnitAt(initialText, initialDist, tricky));
+      expect(switched).not.toContain(`<string>${tricky}/`);
+      expect(unitRuntimes(switched)).toEqual([tricky]);
+      if (process.platform === "darwin") {
+        const lint = spawnSync("/usr/bin/plutil", ["-lint", "-"], { input: switched, encoding: "utf8" });
+        expect(lint.status, `${lint.stdout}\n${lint.stderr}\n${switched}`).toBe(0);
+      }
+      // Switching back from an XML-escaped path also round-trips cleanly.
+      const back = pointUnitAt(switched, tricky, initialDist);
+      expect(unitRuntimes(back)).toEqual([initialDist]);
+    }
+
+    // End-to-end switch onto a runtime path containing '&' writes a valid XML-escaped plist.
+    let ampersandDist = "";
+    const release = watchLease(f.databaseFile, f.system.now());
+    const { machine } = darwinWorld(f, home, release);
+    const outcome = await f.start({
+      serviceUnit: machine.serviceUnit, watchUnits: machine.watchUnits, servicePids: machine.servicePids, serviceLoaded: machine.serviceLoaded,
+      stopService: machine.stopService, restartService: machine.restartService, processAlive: machine.processAlive, healthy: machine.healthy,
+      install: async runtime => {
+        ampersandDist = join(runtime, "R&D", "node_modules", "toolroll", "dist");
+        mkdirSync(ampersandDist, { recursive: true });
+        writeFileSync(join(ampersandDist, "..", "package.json"), JSON.stringify({ name: "toolroll", version: "0.7.0" }));
+        writeFileSync(join(ampersandDist, "bin.js"), "// 0.7.0");
+        writeFileSync(join(ampersandDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
+        return ampersandDist;
+      },
+    });
+    expect(outcome.phase, outcome.message).toBe("complete");
+    const written = readFileSync(unit, "utf8");
+    expect(written).toContain("/R&amp;D/node_modules/toolroll/dist/controller-service.js");
+    expect(unitRuntimes(written)).toEqual([ampersandDist]);
+    if (process.platform === "darwin") {
+      const lint = spawnSync("/usr/bin/plutil", ["-lint", unit], { encoding: "utf8" });
+      expect(lint.status, `${lint.stdout}\n${lint.stderr}`).toBe(0);
+    }
+  } finally { f.close(); }
+});
+
+test("runtime switch refuses to overwrite the installed plist when the completed unit is invalid XML", async () => {
+  const f = fixture();
+  try {
+    const brokenUnit = join(f.root, "com.toolroll.broken.plist");
+    const brokenText = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ProgramArguments</key><array><string>${f.oldDist}/cli.js</string><string>unclosed</array></dict></plist>`;
+    writeFileSync(brokenUnit, brokenText);
+    const outcome = await f.start({
+      serviceUnit: () => brokenUnit,
+    });
+    expect(outcome.ok).toBe(false);
+    expect(readFileSync(brokenUnit, "utf8")).toBe(brokenText);
   } finally { f.close(); }
 });
