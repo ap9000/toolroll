@@ -23,8 +23,8 @@ export const V210_LEAD_STEP_DDL = `CREATE TABLE lead_step (
   ms          INTEGER NOT NULL CHECK (ms >= 0)
 )`;
 
-export const V210_LEAD_STEP_STARTED_INDEX_DDL = "CREATE INDEX lead_step_by_started ON lead_step (started_at)";
-export const V210_LEAD_STEP_REPLY_INDEX_DDL = "CREATE INDEX lead_step_by_reply ON lead_step (reply_id, step)";
+const V210_LEAD_STEP_STARTED_INDEX_DDL = "CREATE INDEX lead_step_by_started ON lead_step (started_at)";
+const V210_LEAD_STEP_REPLY_INDEX_DDL = "CREATE INDEX lead_step_by_reply ON lead_step (reply_id, step)";
 
 export const V210_ALL_ADDED_DDL = Object.freeze([
   V210_LEAD_STEP_DDL,

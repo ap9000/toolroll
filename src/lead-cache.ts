@@ -48,7 +48,7 @@ export type LeadStepRow = {
   ms: number;
 };
 
-export type LeadCacheBucket = {
+type LeadCacheBucket = {
   path: LeadReplyPath;
   provider: string;
   model: string;
@@ -69,7 +69,7 @@ export type LeadCacheBucket = {
   distinctPrefixes: number;
 };
 
-export type LeadCacheAlert = {
+type LeadCacheAlert = {
   path: LeadReplyPath;
   day: string;
   dailyHitRate: number;
