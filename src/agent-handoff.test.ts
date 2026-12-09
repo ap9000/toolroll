@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
-  buildHandoffPacket,
+  buildHandoffBrief,
   executeTaskHandoff,
-  HANDOFF_PACKET_MAX_BYTES,
+  HANDOFF_BRIEF_MAX_BYTES,
+  handoffBriefForTask,
   previewTaskHandoff,
-  renderHandoffPrompt,
-  summarizeHandoffPacket,
+  renderHandoffBrief,
+  summarizeHandoffBrief,
 } from "./agent-handoff.js";
 import { agentsLiveOf } from "./agents-live.js";
 import { mintApiToken } from "./api-tokens.js";
@@ -99,45 +100,70 @@ afterEach(() => {
   }
 });
 
-describe("buildHandoffPacket & renderHandoffPrompt", () => {
-  test("produces deterministic bounded packets (<= 8 KB) and redacts secret-shaped lines", () => {
-    const hugeDiff = Array.from({ length: 400 }, (_, i) => `+export const line${i} = "${"x".repeat(60)}";`).join("\n");
-    const secretNote = "Keep working on tests.\nANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
-    const packet = buildHandoffPacket({
+describe("buildHandoffBrief & renderHandoffBrief (v2)", () => {
+  test("produces deterministic bounded briefs (<= 8 KB), renders user words FIRST from one host template, enforces investigate no-edits, scrubs secrets, and rejects pasted contents in refs", () => {
+    const secretState = "Keep working on tests.\nANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+    const brief = buildHandoffBrief({
+      userWords: "Don't touch billing; just trace why retries loop on 500s.",
+      objective: "Investigate retry loop on HTTP 500 responses. ".repeat(40),
+      mode: "investigate",
+      acceptance: ["Identify root cause with file:line citations", "Confirm zero code edits"],
+      constraints: Array.from({ length: 25 }, (_, i) => `Rule ${i + 1}: always keep changes deterministic and tested.`),
+      decisions: [{ what: "Use exponential backoff", why: "operator chose option A" }],
+      rejected: [{ approach: "Immediate tight retry loop", why: "caused thundering herd in run #12" }],
+      relevantFiles: Array.from({ length: 50 }, (_, i) => ({ path: `src/module-${i}.ts`, why: "related retry path" })),
+      currentState: `${secretState}\n${"Current state details. ".repeat(120)}`,
+      boundaries: { ownsPaths: ["src/retry.ts"], doNotTouch: ["src/billing/**"] },
+      budget: { minutes: 20, effort: "high" },
+      base: { branch: "toolroll/task-1", sha: "abcdef1234567890abcdef1234567890abcdef12" },
+      refs: [
+        "src/retry.ts",
+        "/r/42",
+        "task:t-0",
+        "../secret.env",
+        "const pastedCode = 'not a path';\nconsole.log(pastedCode);",
+        "evidence/repro.log",
+      ],
+    });
+
+    const bytes = Buffer.byteLength(JSON.stringify(brief), "utf8");
+    expect(bytes).toBeLessThanOrEqual(HANDOFF_BRIEF_MAX_BYTES);
+    expect(brief.version).toBe(2);
+    expect(brief.outputFormat).toBe("HandoffResult");
+    expect(brief.userWords).toBe("Don't touch billing; just trace why retries loop on 500s.");
+    expect(brief.mode).toBe("investigate");
+    expect(brief.boundaries).toEqual({ ownsPaths: ["src/retry.ts"], doNotTouch: ["src/billing/**"] });
+    expect(brief.budget).toEqual({ minutes: 20, effort: "high" });
+    expect(brief.refs).toEqual(["src/retry.ts", "/r/42", "task:t-0", "evidence/repro.log"]);
+    expect(brief.currentState).not.toContain("sk-ant-api03");
+
+    const rendered = renderHandoffBrief(brief, {
       fromAgent: "claude",
       toAgent: "codex",
       toModel: "gpt-6-astra",
-      branch: "toolroll/task-1",
-      headSha: "abcdef1234567890abcdef1234567890abcdef12",
-      goal: "Build the handoff engine and verify all edge cases. ".repeat(60),
-      standingDirections: Array.from({ length: 25 }, (_, i) => `Rule ${i + 1}: always keep changes deterministic and tested.`),
-      changedFiles: Array.from({ length: 80 }, (_, i) => `src/module-${i}.ts`),
-      diffStat: "80 files changed, 1200 insertions(+), 300 deletions(-)",
-      diffExcerpt: hugeDiff,
-      checkSummary: { status: "passed", command: "npm test", summary: "All 42 unit tests passed." },
-      priorSummary: "Implemented core builder and validated invariants. ".repeat(40),
-      note: secretNote,
-      relayChain: ["gemini", "claude"],
+      relayChain: ["gemini", "claude", "codex"],
     });
+    expect(Buffer.byteLength(rendered, "utf8")).toBeLessThanOrEqual(HANDOFF_BRIEF_MAX_BYTES);
+    expect(rendered).toContain("[Handoff Brief v2 · mode: investigate]");
+    expect(rendered).toContain("User words: Don't touch billing; just trace why retries loop on 500s.");
+    expect(rendered).toContain("Mode rule: investigate — read-only. Do not edit files or commit changes.");
+    expect(rendered.indexOf("User words:")).toBeLessThan(rendered.indexOf("Objective:"));
+    expect(rendered).toContain("Relay: gemini -> claude -> codex (from claude to codex (gpt-6-astra))");
+    expect(rendered).toContain("branch toolroll/task-1");
+    expect(rendered).toContain("do not touch: src/billing/**");
+    expect(rendered).not.toContain("sk-ant-api03");
 
-    const bytes = Buffer.byteLength(JSON.stringify(packet), "utf8");
-    expect(bytes).toBeLessThanOrEqual(HANDOFF_PACKET_MAX_BYTES);
-    expect(packet.version).toBe(1);
-    expect(packet.fromAgent).toBe("claude");
-    expect(packet.toAgent).toBe("codex");
-    expect(packet.toModel).toBe("gpt-6-astra");
-    expect(packet.relayChain).toEqual(["gemini", "claude", "codex"]);
-    expect(packet.note).not.toContain("sk-ant-api03");
+    // null userWords is rendered explicitly as "User words: none".
+    const noWords = buildHandoffBrief({ userWords: null, objective: "Run nightly cleanup", mode: "fix" });
+    expect(noWords.userWords).toBeNull();
+    expect(renderHandoffBrief(noWords)).toContain("User words: none");
 
-    const prompt = renderHandoffPrompt(packet);
-    expect(prompt).toContain("[Agent Handoff Packet v1]");
-    expect(prompt).toContain("Relay: gemini -> claude -> codex");
-    expect(prompt).toContain("branch toolroll/task-1");
-    expect(prompt).toContain("Checks: passed (npm test)");
-    expect(prompt).not.toContain("sk-ant-api03");
-
-    const summary = summarizeHandoffPacket(packet);
+    const summary = summarizeHandoffBrief(brief, {
+      diffStat: "80 files changed, 1200 insertions(+), 300 deletions(-)",
+      relayChain: ["gemini", "claude", "codex"],
+    });
     expect(summary.bytes).toBe(bytes);
+    expect(summary.mode).toBe("investigate");
     expect(summary.insertions).toBe(1200);
     expect(summary.deletions).toBe(300);
   });
@@ -229,18 +255,19 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(hop1.relayChain).toEqual(["claude", "codex"]);
       expect(hop1.state).toBe("switched");
       expect(hop1.words).toContain("Codex (gpt-6-astra) is the builder now");
-      expect(hop1.packetSummary.bytes).toBeLessThanOrEqual(HANDOFF_PACKET_MAX_BYTES);
+      expect(hop1.briefSummary.bytes).toBeLessThanOrEqual(HANDOFF_BRIEF_MAX_BYTES);
 
       // Uncommitted changes must still be intact on disk!
       expect(readFileSync(join(repoDir, "app.ts"), "utf8")).toBe(dirtyContent);
       expect(existsSync(join(repoDir, "notes.txt"))).toBe(true);
 
-      // Task ref updated & steering note attached.
+      // Task ref updated & steering note attached using HandoffBrief v2 host template.
       const updatedRef = store.lookupRef("t-handoff")!;
       expect(updatedRef.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "codex", model: "gpt-6-astra" });
       const steers = store.listSteerNotes(ref.id);
       expect(steers.length).toBe(1);
-      expect(steers[0]!.note).toContain("[Agent Handoff Packet v1]");
+      expect(steers[0]!.note).toContain("[Handoff Brief v2 · mode: build]");
+      expect(steers[0]!.note).toContain("User words:");
       expect(steers[0]!.note).toContain("Harden edge-case tests");
 
       // Handing it to the builder it already has changes nothing, and says so; the preview doesn't offer it.
@@ -483,7 +510,8 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
       state: "switched",
     });
     expect(handedJson.message).toContain("Codex (gpt-6-astra) is the builder now");
-    expect(handedJson.packetSummary.bytes).toBeLessThanOrEqual(HANDOFF_PACKET_MAX_BYTES);
+    expect(handedJson.briefSummary.bytes).toBeLessThanOrEqual(HANDOFF_BRIEF_MAX_BYTES);
+    expect(handedJson.brief.version).toBe(2);
   });
 
   test("switching the lead to a paid provider keeps the weekly cap already set, and says the price and cap", async () => {
@@ -540,13 +568,14 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
     expect(afterClone.provider).toBe("codex");
     expect(afterClone.model_id).toBe("gpt-6-astra");
 
-    // Sending the next message must inject the compact Handoff Packet into Codex's prompt!
+    // Sending the next message must inject the compact HandoffBrief v2 (user words first!) into Codex's prompt!
     const nextTurn = await sendHttp(port, `/engine/direct-chats/${threadId}/messages`, "POST", {
       cookie,
       form: new URLSearchParams({ csrf, request: "b".repeat(32), prompt: "Continue from handoff." }),
     });
     expect(nextTurn.status).toBe(200);
-    expect(spawnedPrompts.at(-1)).toContain("[Agent Handoff Packet v1]");
+    expect(spawnedPrompts.at(-1)).toContain("[Handoff Brief v2 · mode: build]");
+    expect(spawnedPrompts.at(-1)).toContain("User words: Initial widget implementation");
     expect(spawnedPrompts.at(-1)).toContain("Relay: claude -> codex");
     expect(spawnedPrompts.at(-1)).toContain("Review widget.ts and add unit tests.");
   });
@@ -593,6 +622,7 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
         now,
         step: 2,
         readDecisions: new Map(),
+        operatorMessage: "Keep auth strict and don't modify billing.",
         draft: (kind: LeadProposalKind, payload: Record<string, unknown>) => {
           const id = store.draftLeadProposal(
             { thread, turn: turn.id, kind, payload, ceilingDigest: who.ceilingDigest },
@@ -603,26 +633,60 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
         },
       };
 
-      // 1. handoff_task drafts a confirmable card
-      const handoffRes = executeLeadTool(ctx, "handoff_task", { task: "t-lead-1", toAgent: "codex", toModel: "gpt-6-astra", note: "Audit middleware" });
+      // 0. Rejects pasted contents in refs[] on propose_task and handoff_task
+      expect(executeLeadTool(ctx, "handoff_task", {
+        task: "t-lead-1",
+        toAgent: "codex",
+        refs: ["function secret() { return 1; }"],
+      })).toMatchObject({ ok: false, message: expect.stringContaining("paths or artifact/run/task ids") });
+
+      // 1. handoff_task drafts a confirmable card carrying typed HandoffBrief v2 intent
+      const handoffRes = executeLeadTool(ctx, "handoff_task", {
+        task: "t-lead-1",
+        toAgent: "codex",
+        toModel: "gpt-6-astra",
+        note: "Audit middleware",
+        mode: "review",
+        constraints: ["Keep zero regressions"],
+        decisions: [{ what: "JWT stays stateless", why: "agreed in design" }],
+        rejected: [{ approach: "Cookie-only auth", why: "breaks CLI tokens" }],
+        boundaries: { ownsPaths: ["src/auth.ts"], doNotTouch: ["src/billing.ts"] },
+        refs: ["src/auth.ts"],
+      });
       expect(handoffRes.ok, JSON.stringify(handoffRes)).toBe(true);
       expect(drafted).toHaveLength(1);
 
-      // 2. orchestrate_workflow drafts a multi-stage sequential card
+      // 2. orchestrate_workflow drafts a multi-stage sequential card with investigate (no-edits) + handoff refs
       const wfRes = executeLeadTool(ctx, "orchestrate_workflow", {
         repo: "r1",
         title: "Build & harden billing API",
         mode: "sequential",
         goal: "Ship billing API with full test coverage.",
+        constraints: ["Preserve backwards compatibility"],
         steps: [
-          { title: "Implement billing endpoints", agent: "claude", model: "opus", role: "build", instructions: "Implement billing endpoints and migrations." },
-          { title: "Review & harden billing tests", agent: "codex", model: "gpt-6-astra", role: "review", instructions: "Review endpoints and add edge-case tests.", handoffFromPrevious: true },
+          { title: "Audit billing flows", agent: "claude", model: "opus", role: "research", mode: "investigate", instructions: "Trace billing flows without editing code.", boundaries: { doNotTouch: ["src/auth.ts"] } },
+          { title: "Review & harden billing tests", agent: "codex", model: "gpt-6-astra", role: "review", instructions: "Review endpoints and add edge-case tests.", handoffFromPrevious: true, boundaries: { ownsPaths: ["src/billing.test.ts"] } },
         ],
       });
       expect(wfRes.ok, JSON.stringify(wfRes)).toBe(true);
       expect(drafted).toHaveLength(2);
 
-      // Finish turn so both drafted proposals become pending for human confirmation.
+      // 3. propose_task with mode: "investigate" sets deliverable: "report" (no edits!) and carries verbatim userWords
+      const taskRes = executeLeadTool(ctx, "propose_task", {
+        repo: "r1",
+        title: "Trace auth timeout",
+        goal: "Trace why auth times out under load",
+        mode: "investigate",
+        acceptance: [{ id: "c1", statement: "Root cause documented with file:line citations", evidence: ["manual-review"] }],
+        constraints: ["Read-only investigation"],
+        boundaries: { ownsPaths: ["src/auth.ts"], doNotTouch: ["src/billing.ts"] },
+        refs: ["src/auth.ts"],
+      });
+      expect(taskRes.ok, JSON.stringify(taskRes)).toBe(true);
+      if (taskRes.ok) expect(taskRes.body).toMatchObject({ deliverable: "report" });
+      expect(drafted).toHaveLength(3);
+
+      // Finish turn so all drafted proposals become pending for human confirmation.
       store.finalizeLeadTurn(
         turn.id,
         started.generation,
@@ -633,6 +697,15 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
       const exec1 = confirmLeadProposal(store, who, drafted[0]!.id, now, { authority: "full", via: "web", confirm: true, person: true });
       expect(exec1.ok, JSON.stringify(exec1)).toBe(true);
       expect(store.lookupRef("t-lead-1")?.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "codex" });
+      const handedBrief = handoffBriefForTask(store, "", "t-lead-1", now)!;
+      expect(handedBrief.brief).toMatchObject({
+        version: 2,
+        userWords: "Keep auth strict and don't modify billing.",
+        mode: "review",
+        decisions: [{ what: "JWT stays stateless", why: "agreed in design" }],
+        rejected: [{ approach: "Cookie-only auth", why: "breaks CLI tokens" }],
+        boundaries: { ownsPaths: ["src/auth.ts"], doNotTouch: ["src/billing.ts"] },
+      });
 
       const wfPayload = drafted[1]!.payload;
       const action2 = prepareSharedAction(store, who, "workflow_orchestrate", wfPayload["request"] as Record<string, unknown>, undefined, now);
@@ -641,15 +714,32 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
       const exec2 = confirmLeadProposal(store, who, drafted[1]!.id, now, { authority: "full", via: "web", confirm: true, person: true });
       expect(exec2.ok, JSON.stringify(exec2)).toBe(true);
       const allTasks = store.listTasks();
-      const stage1 = allTasks.find(t => t.title === "Implement billing endpoints");
+      const stage1 = allTasks.find(t => t.title === "Audit billing flows");
       const stage2 = allTasks.find(t => t.title === "Review & harden billing tests");
       expect(stage1).toBeDefined();
       expect(stage2).toBeDefined();
-      // Each stage's builder is an override on a configured choice ("opus" names claude-opus-5-5), never a pin.
+      // Stage 1 is mode: "investigate" -> deliverable: "report" (no edits!).
+      expect(store.lookupRef(stage1!.id)?.deliverable).toBe("report");
       expect(store.lookupRef(stage1!.id)?.agentProvider).toBeNull();
       expect(store.lookupRef(stage1!.id)?.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "claude", model: "claude-opus-5-5" });
       expect(store.lookupRef(stage2!.id)?.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "codex", model: "gpt-6-astra" });
       expect(store.blockers(stage2!.id)).toContain(stage1!.id);
+      // Stage 2's persisted HandoffBrief carries task:<stage1.id> as a ref (not pasted contents) and verbatim userWords.
+      const stage2Brief = handoffBriefForTask(store, "", stage2!.id, now)!;
+      expect(stage2Brief.brief.userWords).toBe("Keep auth strict and don't modify billing.");
+      expect(stage2Brief.brief.refs).toContain(`task:${stage1!.id}`);
+
+      const exec3 = confirmLeadProposal(store, who, drafted[2]!.id, now, { authority: "full", via: "web", confirm: true, person: true });
+      expect(exec3.ok, JSON.stringify(exec3)).toBe(true);
+      if (exec3.ok && exec3.taskId) {
+        expect(store.lookupRef(exec3.taskId)?.deliverable).toBe("report");
+        const taskBrief = handoffBriefForTask(store, "", exec3.taskId, now)!;
+        expect(taskBrief.brief).toMatchObject({
+          userWords: "Keep auth strict and don't modify billing.",
+          mode: "investigate",
+          boundaries: { ownsPaths: ["src/auth.ts"], doNotTouch: ["src/billing.ts"] },
+        });
+      }
     } finally {
       store.close();
     }

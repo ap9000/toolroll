@@ -316,7 +316,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       toModel: res.toModel,
       branch: res.thread.branch,
       relayChain: res.relayChain,
-      packetSummary: res.packetSummary,
+      brief: res.brief,
+      briefSummary: res.briefSummary,
     }));
   }
 

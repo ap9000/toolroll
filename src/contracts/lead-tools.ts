@@ -36,6 +36,26 @@ const planning = z.enum(["auto", "required", "skip"]);
 const dcChatId = z.string().min(1).max(80);
 const dcProvider = z.enum(["claude", "codex", "gemini"]);
 const dcEffort = z.enum(["low", "medium", "high", "xhigh", "max", "ultra"]);
+const handoffMode = z.enum(["investigate", "fix", "build", "refactor", "review"]);
+const handoffBoundaries = z.strictObject({
+  ownsPaths: z.array(z.string()).optional(),
+  doNotTouch: z.array(z.string()).optional(),
+});
+const handoffBudget = z.strictObject({
+  minutes: z.int().min(1).max(240).optional(),
+  effort: z.enum(["low", "medium", "high"]).optional(),
+});
+const handoffIntentCommon = {
+  userWords: z.string().nullable().optional(),
+  constraints: z.array(z.string()).optional(),
+  decisions: z.array(z.strictObject({ what: z.string(), why: z.string() })).optional(),
+  rejected: z.array(z.strictObject({ approach: z.string(), why: z.string() })).optional(),
+  relevantFiles: z.array(z.strictObject({ path: z.string(), why: z.string() })).optional(),
+  currentState: z.string().optional(),
+  boundaries: handoffBoundaries.optional(),
+  budget: handoffBudget.optional(),
+  refs: z.array(z.string()).optional(),
+} as const;
 
 /** Text a model is told is "refused with its length, not cut": the refusal says how long it was. */
 function overBy(limit: number, input: unknown): string {
@@ -177,6 +197,8 @@ export const LEAD_TOOL_INPUTS = {
     // Exclusions left as null read as none, as they always have.
     not: scopeText.nullable().optional(), touches: touches.optional(), acceptance,
     planning: planning.optional(), report: z.boolean().optional(), checks: text("checksWords").optional(),
+    mode: handoffMode.optional(),
+    ...handoffIntentCommon,
   }),
   // One-step start from chat (docs/plans/one-step-chat.md C3): one small change the person asked to be done now.
   propose_start: z.strictObject({ repo: repoId, title: text("taskTitle") }),
@@ -287,6 +309,10 @@ export const LEAD_TOOL_INPUTS = {
     toAgent: text("agentProvider"),
     toModel: text("agentModel").optional(),
     note: note.optional(),
+    objective: scopeText.optional(),
+    mode: handoffMode.optional(),
+    acceptance: z.array(z.string()).optional(),
+    ...handoffIntentCommon,
   }),
   orchestrate_workflow: z.strictObject({
     repo: repoId,
@@ -298,10 +324,15 @@ export const LEAD_TOOL_INPUTS = {
       agent: text("agentProvider"),
       model: text("agentModel").optional(),
       role: z.enum(["build", "review", "test", "research"]).optional(),
+      mode: handoffMode.optional(),
       instructions: scopeText,
       handoffFromPrevious: z.boolean().optional(),
+      constraints: z.array(z.string()).optional(),
+      boundaries: handoffBoundaries.optional(),
+      refs: z.array(z.string()).optional(),
     })).min(2).max(8),
     acceptance: acceptance.optional(),
+    ...handoffIntentCommon,
   }),
 } as const;
 

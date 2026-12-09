@@ -10,7 +10,7 @@ import { publicChatText } from "./chat-display.js";
 import { CARD_LIMITS } from "./contracts/chat-card.js";
 import { familyInReach, findingLine, findingsInReach, findingSourceWords, findingStandingWords } from "./findings.js";
 import { flowInsights } from "./flow-insights.js";
-import { handoverLines, handoverNoteOf } from "./handover-note.js";
+import { handoffBriefForTask, taskHandoffLines } from "./agent-handoff.js";
 import type { Integration } from "./integrations.js";
 import { projectOutcomes } from "./project-outcomes.js";
 import { monthOf } from "./spend.js";
@@ -229,15 +229,15 @@ function handover(reader: CardReader, query: CardQuery): Read {
   const repos = familyInReach(reader.store, reader.who, query.task);
   if (repos === null) return { problem: "No such task in your projects." };
   if (reader.evidenceRoot === undefined) return { problem: "The handover note can't be read here. Use toolroll task handover." };
-  const note = handoverNoteOf(reader.store, reader.evidenceRoot, query.task, reader.now);
-  if (note === null) return { problem: "No such task in your projects." };
+  const view = handoffBriefForTask(reader.store, reader.evidenceRoot, query.task, reader.now);
+  if (view === null) return { problem: "No such task in your projects." };
   return {
     heading: clean(`Handover: ${query.task}`, CARD_LIMITS.heading), origin: "report", repos,
     columns: [{ id: "what", label: "Part" }, { id: "count", label: "Count", numeric: true }],
-    rows: [["Accepted decisions", note.acceptedDecisions.length], ["Rejected approaches", note.rejectedApproaches.length], ["Open findings", note.openFindings.length], ["Checks", note.verification.length]].map(([what, value]) => ({ what: String(what), count: String(value) })),
+    rows: [["Accepted decisions", view.brief.decisions.length], ["Rejected approaches", view.brief.rejected.length], ["Open findings", view.openFindings.length], ["Checks", view.verification.length]].map(([what, value]) => ({ what: String(what), count: String(value) })),
     more: 0,
-    notes: handoverLines(note).map(one => clean(one, CARD_LIMITS.note)).filter(one => one !== ""),
-    facts: [{ id: "revision", label: "Revision", value: note.revision === null ? "none yet" : clean(note.revision.head.slice(0, 12)) }, { id: "next", label: "Next", value: clean(note.nextAction) }],
+    notes: taskHandoffLines(view).map(one => clean(one, CARD_LIMITS.note)).filter(one => one !== ""),
+    facts: [{ id: "revision", label: "Revision", value: view.revision === null ? "none yet" : clean(view.revision.head.slice(0, 12)) }, { id: "next", label: "Next", value: clean(view.nextAction) }],
     points: [],
   };
 }

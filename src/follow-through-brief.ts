@@ -5,17 +5,17 @@
  */
 import { attachFindings, BRIEF_FINDINGS, findingAnswerRule, findingsBriefLines, undeliveredFindings } from "./findings.js";
 import { FAILING_FIRST_FILE, failingFirstOf } from "./failing-first.js";
-import { handoverBriefLines, handoverNoteOf } from "./handover-note.js";
+import { handoffBriefForTask, taskHandoffBriefForAgent } from "./agent-handoff.js";
 import { STEER_FINDINGS, STEER_HANDLED } from "./steer-mailbox.js";
 import type { Store } from "./store.js";
 
 export function followThroughBrief(store: Store, root: string, input: { taskId: string; taskRef: number; runId: number; newSession: boolean; steer: { folder: string; key: string } | null; now: Date }): string {
   const lines: string[] = [];
   try {
-    // A resumed session remembers its own work; a fresh agent, whichever provider it is, starts from the note.
+    // A resumed session remembers its own work; a fresh agent, whichever provider it is, starts from the HandoffBrief v2.
     if (input.newSession) {
-      const note = handoverNoteOf(store, root, input.taskId, input.now);
-      if (note !== null) lines.push(...handoverBriefLines(note));
+      const view = handoffBriefForTask(store, root, input.taskId, input.now);
+      if (view !== null) lines.push(...taskHandoffBriefForAgent(view));
     }
     const attached = attachFindings(store, input.taskRef, input.runId, input.now);
     const remaining = attached.length < BRIEF_FINDINGS ? 0 : undeliveredFindings(store, input.taskRef, input.runId).length;
