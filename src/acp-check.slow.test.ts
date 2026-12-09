@@ -4,7 +4,7 @@
  * in words, admitting nothing. The agent is the stand-in (test/fixtures/fake-acp-agent.mjs), found on PATH as opencode.
  */
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -89,6 +89,17 @@ describe.skipIf(!FENCED)("an ACP agent's check", () => {
     expect(store.acpCheck(id)).toMatchObject({ state: "failed" });
     expect(store.acpAttestationFor("opencode", RUNNER)).toBeNull();
   }, 180_000);
+
+  test("a check for a model disallowed by organisation policy is refused without sending a prompt or admitting the agent", async () => {
+    const ranFile = join(dir, "disallowed-check.ran");
+    store.setOrgPolicy({ providers: null, models: ["other/model"], tools: null, ceiling: "escalated" }, "alex", new Date());
+    const id = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", by: "alex" }, new Date());
+    await runAcpChecks({ ...job(), env: { ...env, FAKE_ACP_RAN: ranFile } });
+    expect(store.acpCheck(id)).toMatchObject({ state: "failed", result: expect.stringContaining("organisation policy") });
+    expect(store.acpAttestationFor("opencode", RUNNER)).toBeNull();
+    expect(store.acpCheck(id)?.step1Run).toBeNull();
+    expect(existsSync(ranFile)).toBe(false);
+  }, 60_000);
 });
 
 describe("a check's claim and its recovery", () => {

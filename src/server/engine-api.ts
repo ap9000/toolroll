@@ -19,6 +19,7 @@ import { sessionYesPossible } from "./send-back-build.js";
  */
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider } from "../acp-agents.js";
 import { defaultChainFor, fastOwnerMay } from "../owner-mode.js";
+import { agentRefusal } from "../policy.js";
 import { validModelId } from "../provider.js";
 import { readPiConfiguredModels } from "../agent-thread/providers.js";
 import { geminiChatAllowed } from "../agent-thread/gemini-chat.js";
@@ -959,6 +960,8 @@ export function createEngineHandlers(runtime: ServerRuntime) {
           return { ok: false, status: 403, error: "Enter your Toolroll password to check an agent." };
         }
       }
+      const policyRefusal = agentRefusal(store.orgPolicy(), provider, model);
+      if (policyRefusal !== null) return { ok: false, status: 403, error: policyRefusal };
       if (billingRaw !== "") {
         store.declareAcpBilling({ provider, runner, model, kind: billingRaw === "metered" ? "metered" : "plan", by: current.name }, now);
       }

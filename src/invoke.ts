@@ -556,6 +556,8 @@ export async function invokeAgent(
     const billed = stamp?.kind === "plan" ? "subscription" as const : "api-key" as const;
     const held = store.budgetGate(clock())({ ...store.budgetSubject(run.taskRef), agents: [{ provider: spec.provider, billing: billed }] });
     if (held.over !== null) return refuse(`a monthly budget holds metered work, and ${name} on ${spec.model ?? "this model"} is metered here (budget)`);
+    const earlyPolicy = agentRefusal(store.orgPolicy(), spec.provider, spec.model);
+    if (earlyPolicy !== null) return { kind: "refused", reason: "route-authority", providerVersion: acpAttestation?.agent.version ?? null, diagnostic: earlyPolicy };
   }
 
   // PI'S ADMISSION (docs/every-agent-plan.md step 6, pi-build.ts): it builds and repairs only, on an exact
@@ -1165,12 +1167,15 @@ export async function invokeAgent(
       if (!verified.ok) {
         return { kind: "refused", reason: "provider-unattested", providerVersion: acpAttestation.agent.version, diagnostic: verified.problem };
       }
-      // Org policy is also read fresh here: refuse a disallowed base model pre-spawn, and hand any model allowlist
-      // into the ACP handshake so effort-suffixed wire variants are authorized before selection or prompt dispatch.
+    }
+    if (isAcpProvider(spec.provider)) {
+      // Org policy is read live here for every ACP run — both attested runs and unattested conformance checks:
+      // refuse a disallowed provider or base model pre-spawn, and hand any model allowlist into the ACP handshake
+      // so the exact resolved wire model (including effort-suffixed variants) is authorized before selection or prompt dispatch.
       const livePolicy = store.orgPolicy();
       const policyRefusal = agentRefusal(livePolicy, spec.provider, spec.model);
       if (policyRefusal !== null) {
-        return { kind: "refused", reason: "route-authority", providerVersion: acpAttestation.agent.version, diagnostic: policyRefusal };
+        return { kind: "refused", reason: "route-authority", providerVersion: acpAttestation?.agent.version ?? null, diagnostic: policyRefusal };
       }
       if (launchOptions.acp !== undefined) {
         const { allowedModels: _stale, ...restAcp } = launchOptions.acp;

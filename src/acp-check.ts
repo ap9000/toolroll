@@ -26,6 +26,7 @@ import { intersectNetworks, localServicesRefusal, repositoryEcosystems, resolveN
 import type { AcpControl, RunOptions } from "./exec.js";
 import { invokeAgent, type InvokeResult } from "./invoke.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
+import { agentRefusal } from "./policy.js";
 import { projectName } from "./project.js";
 import type { ProviderRunner } from "./provider.js";
 import { BUILT_IN, failAbandonedAcpCheck, isDatabaseBusy, releaseAcpCheck, runningAcpCheckForWatch, type AcpCheckRequest, type Store } from "./store.js";
@@ -285,6 +286,8 @@ async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Da
   };
   if (!isAcpProvider(request.provider)) return await fail("not an ACP agent");
   const provider = request.provider;
+  const policyRefusal = agentRefusal(store.orgPolicy(), provider, request.model);
+  if (policyRefusal !== null) return await fail(policyRefusal);
   const env = job.env ?? process.env;
 
   // Run under the project the request was bound to (or the claiming watch's project, recorded at claim time).
@@ -390,6 +393,7 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
     }
     return null;
   };
+  const policy = (): string | null => agentRefusal(store.orgPolicy(), request.provider, request.model);
   const startRun = () => writeOrThrow(store, () => store.startRun({ taskRef: at.ref, leaseId: at.leaseId, runner: job.runner, branch: `toolroll/agent-check-${request.id}`, worktree: at.worktree,
     route: { routeDigest: "legacy", phase: "build", provider: request.provider, model: request.model, chosen: "legacy" }, now: clock() }));
   const invoke = job.invoke ?? invokeAgent;
@@ -419,6 +423,8 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   });
 
   // Step 1: session-ok. Re-read the bound project's policy immediately before spawning; never widen beyond the original.
+  const pol1 = policy();
+  if (pol1 !== null) return pol1;
   const held1 = budget();
   if (held1 !== null) return held1;
   const net1 = currentStepNetwork();
@@ -453,6 +459,8 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   if (!(await writeOrThrow(store, () => store.passAcpCheckStep(request.id, 1, run1, clock())))) return "the check stopped admitting its first step's result";
 
   // Step 2: session-stop. Re-read the bound project's policy again immediately before spawning.
+  const pol2 = policy();
+  if (pol2 !== null) return pol2;
   const held2 = budget();
   if (held2 !== null) return held2;
   const net2 = currentStepNetwork();
@@ -522,6 +530,7 @@ function gradeOk(result: InvokeResult, worktree: string, toolDone: boolean): { v
 }
 
 function gradeStop(result: InvokeResult, witnessed: readonly { pid: number; group: number }[]): string | null {
+  if (result.kind === "refused" && result.reason !== "provider-protocol") return `the run was refused: ${result.diagnostic ?? result.reason}`;
   const facts = result.kind === "ran" ? result.outcome.acp : result.acp;
   if (witnessed.length === 0) return "no command the agent started was seen alive before the cancel";
   if (facts === undefined) return "the runner recorded no conversation";
@@ -530,7 +539,6 @@ function gradeStop(result: InvokeResult, witnessed: readonly { pid: number; grou
   if (facts.protocolError !== null) return `the agent broke the protocol: ${facts.protocolError}`;
   if (facts.stop !== "cancelled") return `the prompt ended ${facts.stop ?? "without an answer"}, not cancelled`;
   if (facts.exit === null || facts.exit.timedOut || facts.exit.how === "error") return "the agent's process didn't end cleanly after the cancel";
-  if (result.kind === "refused" && result.reason !== "provider-protocol") return `the run was refused: ${result.diagnostic ?? result.reason}`;
   // Its whole process tree ended with it, proved: nothing left for the runner to kill, and no containment in doubt.
   if (facts.exit.leftover) return "the agent left processes running after the cancel";
   if (result.kind === "ran" && result.outcome.code === 126) return "the runner couldn't prove the agent's processes all ended";

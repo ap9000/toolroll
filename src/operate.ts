@@ -59,7 +59,7 @@ import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
 import { LIFECYCLE_RETENTION_DAYS, NOTIFICATION_RETENTION_WORDS, notificationLifecyclePreview } from "./notification-retention.js";
 import { MIN_DAYS, RETENTION_KINDS, countWords, dailyRetention, isRetentionKind, lastSweepAt, parsePeriod, periodLabel, periodWords, retentionPlan, sweepWords, type RetentionKind, type RetentionSweep } from "./retention.js";
-import { checkPolicy, parseList, policyParts, type SavedPolicy } from "./policy.js";
+import { agentRefusal, checkPolicy, parseList, policyParts, type SavedPolicy } from "./policy.js";
 import { billingOf, budgetHoldWords, budgetLabel, budgetStates, monthNamed, monthOf, spendCsv, spendItems, subagentNames, usd as spendUsd, type BudgetAgent, type BudgetHold } from "./spend.js";
 import { buildExport, exportSummary, exportZip, writeExportFolder } from "./export.js";
 import { startBudgetAlerts } from "./budget-alerts.js";
@@ -5261,6 +5261,8 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
   // check
   const model = text(flags, "model");
   if (model === undefined || !validModelId(model)) return fail(write, json, "agents check", "usage", "`agents check <agent> --model <id>` — a model the agent offers (its own list shows after the check)", EXIT.usage);
+  const policyRefusal = agentRefusal(store.orgPolicy(), provider, model);
+  if (policyRefusal !== null) return fail(write, json, "agents check", "policy", policyRefusal, EXIT.refused);
   const repoGiven = text(flags, "repo");
   const repo = repoGiven === undefined ? null : (canonicalProject(repoGiven) ?? resolve(repoGiven));
   if (repo !== null) {
