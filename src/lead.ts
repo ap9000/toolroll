@@ -27,6 +27,7 @@ import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, L
 import { leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
 import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import { leadReplyPlan, quickAdvertises, quickLeadModel, quickStepEscalates, routeWords } from "./lead-route.js";
+import { leadPrefixSha, recordLeadStep, type LeadCacheTtl } from "./lead-cache.js";
 import { RESULT_IMAGES_PER_TURN_CAP } from "./chat-evidence.js";
 import type { Integration } from "./integrations.js";
 import type { VerifiedApprover } from "./principal.js";
@@ -50,6 +51,7 @@ import {
   supportsAnthropicDeferredTools,
   type LeadHistoryMessage,
   type LeadImageAttachment,
+  type LeadProviderAnswer,
   type LeadToolSchema,
 } from "./converse.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
@@ -807,6 +809,71 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     steps++;
     progress({ kind: "step", turn: turnId, step: steps, ...(nextReason === undefined ? {} : { reason: nextReason }) });
     nextReason = undefined;
+    const stepStartedAt = now;
+    const stepStartWallMs = Date.now();
+    const prefixSha = leadPrefixSha({
+      contract: LEAD_CONTRACT,
+      tools: wireTools,
+      directions: standingDirections,
+      ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : {}),
+    });
+    const recordStepLedger = (answer: LeadProviderAnswer | null): void => {
+      const clockElapsed = now.getTime() - stepStartedAt.getTime();
+      const stepMs = clockElapsed > 0 ? clockElapsed : Math.max(0, Date.now() - stepStartWallMs);
+      const modelName = stepModel === "default" ? (answer?.modelReported ?? stepModel) : stepModel;
+      if (answer === null) {
+        recordLeadStep(store, {
+          replyId: turnId,
+          step: steps,
+          path: replyPlan.path,
+          provider: config.provider,
+          model: modelName,
+          effort: replyEffort,
+          cacheRead: null,
+          cacheWrite: null,
+          uncachedIn: null,
+          output: null,
+          ttl: null,
+          prefixSha,
+          startedAt: stepStartedAt,
+          ms: stepMs,
+        });
+        return;
+      }
+      const hasAnyUsage = answer.usageReported === false
+        ? false
+        : answer.usageReported === true
+          || direct
+          || answer.cacheReadTokens !== undefined
+          || answer.cacheWriteTokens !== undefined
+          || answer.tokensIn > 0
+          || answer.tokensOut > 0;
+      const cacheRead = hasAnyUsage ? (answer.cacheReadTokens ?? null) : null;
+      const cacheWrite = hasAnyUsage ? (answer.cacheWriteTokens ?? null) : null;
+      const uncachedIn = !hasAnyUsage
+        ? null
+        : answer.uncachedInputTokens !== undefined
+          ? answer.uncachedInputTokens
+          : Math.max(0, answer.tokensIn - (answer.cacheReadTokens ?? 0) - (answer.cacheWriteTokens ?? 0));
+      const output = hasAnyUsage ? answer.tokensOut : null;
+      const ttl: LeadCacheTtl | null = answer.cacheTtl ?? (direct && anthropicCached ? "5m" : null);
+      recordLeadStep(store, {
+        replyId: turnId,
+        step: steps,
+        path: replyPlan.path,
+        provider: config.provider,
+        model: modelName,
+        effort: replyEffort,
+        cacheRead,
+        cacheWrite,
+        uncachedIn,
+        output,
+        ttl,
+        prefixSha,
+        startedAt: stepStartedAt,
+        ms: stepMs,
+      });
+    };
     const requestBytes = Buffer.byteLength(outbound, "utf8");
     let result: Awaited<ReturnType<typeof performLeadRequest>> | { ok: false; problem: string; quiet?: boolean };
     // The turn owns its deadline (lead-stall, release check 2438): at the deadline the request is aborted, which ends a
@@ -846,6 +913,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     now = clock();
     const finishStep = (outcome: Parameters<Store["finalizeChatTurn"]>[2]): boolean => store.finalizeChatTurn(step.id, stepStarted.generation, outcome, now);
     if (!result.ok) {
+      recordStepLedger(null);
       if (!direct) {
         // The exact cause, saved (v158): what a later reader shows, and what the next timeout diagnosis reads.
         const quiet = "quiet" in result ? result.quiet : undefined;
@@ -880,6 +948,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       return fail("malformed-reply", LEAD_FAILURE_COPY.unreadableUnknownCost, true);
     }
     const answer = result.answer;
+    recordStepLedger(answer);
     // The streamed reply's finished text, once, secret-checked whole: only now may its last word show live.
     if (!direct && input.onProgress !== undefined && !controller.signal.aborted && answer.text !== "") {
       if (scanForSecrets(answer.text).length === 0) progress({ kind: "text", turn: turnId, step: steps, text: answer.text, final: true });

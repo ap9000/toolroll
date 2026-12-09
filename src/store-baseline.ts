@@ -4,6 +4,7 @@ import { V200_PROVIDER_LIMIT_SAMPLE_DDL, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL } 
 import { V199_OWNER_MODE_DDL, V199_PENDING_LOCAL_LAND_DDL, V199_PROJECT_NETWORK_DDL } from "./fast-owner-schema.js";
 import { V205_ALL_ADDED_DDL } from "./engine-schema.js";
 import { V206_ENGINE_DIRTY_TRIGGERS } from "./engine-triggers-schema.js";
+import { V210_ALL_ADDED_DDL } from "./lead-step-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -17,10 +18,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 206;
+export const BASELINE_SCHEMA_VERSION = 210;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "8d616054c098c42684f2caa1250adfd687ff3795349ce186b7a7b9e63e55375f";
+export const BASELINE_SHAPE_SHA256 = "fdf6b8240135ebdb06fd3726eac772f401ef0e9fe9d47fc77f26b9f99b7e7a73";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4916,6 +4917,7 @@ ${V199_OWNER_MODE_DDL};
 ${V199_PENDING_LOCAL_LAND_DDL};
 ${V205_ALL_ADDED_DDL.join(";\n")};
 ${V206_ENGINE_DIRTY_TRIGGERS.join(";\n")};
+${V210_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

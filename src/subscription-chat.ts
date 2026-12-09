@@ -210,13 +210,16 @@ export function parseSubscriptionLeadAnswer(
 
 /** The harness's own report on the answer (v140): every field null when it gave none, cache counts only when it
  * reported them. Never `reportedCostMicrousd`: a subscription's reported cost is usage, not API dollars. */
-function reportFields(report: ProviderReport | null): Pick<LeadProviderAnswer, "modelReported" | "providerTurns" | "reportedCostUsd" | "cacheReadTokens" | "cacheWriteTokens"> {
+function reportFields(report: ProviderReport | null): Pick<LeadProviderAnswer, "modelReported" | "providerTurns" | "reportedCostUsd" | "cacheReadTokens" | "cacheWriteTokens" | "uncachedInputTokens" | "cacheTtl" | "usageReported"> {
   return {
     modelReported: report?.modelReported ?? null,
     providerTurns: report?.providerTurns ?? null,
     reportedCostUsd: report?.reportedCostUsd ?? null,
     ...(report?.cacheReadTokens == null ? {} : { cacheReadTokens: report.cacheReadTokens }),
     ...(report?.cacheWriteTokens == null ? {} : { cacheWriteTokens: report.cacheWriteTokens }),
+    ...(report?.uncachedInputTokens === undefined ? {} : { uncachedInputTokens: report.uncachedInputTokens }),
+    ...(report?.cacheTtl === undefined ? {} : { cacheTtl: report.cacheTtl }),
+    ...(report?.usageReported === undefined ? {} : { usageReported: report.usageReported }),
   };
 }
 
@@ -298,6 +301,9 @@ function genericJsonOutput(stdout: string): HarnessOutput {
   let text: string | null = null;
   let tokensIn = 0;
   let tokensOut = 0;
+  let hasIn = false;
+  let hasOut = false;
+  let cacheRead: number | null = null;
   const trimmed = stdout.trim();
   if (trimmed === "") return { text: null, tokensIn: 0, tokensOut: 0, report: null };
   // Try NDJSON / event-stream lines (agy / gemini --output-format stream-json or json).
@@ -311,11 +317,13 @@ function genericJsonOutput(stdout: string): HarnessOutput {
         const res = obj["result"] as Record<string, unknown>;
         if (typeof res["response"] === "string") text = res["response"];
         const stats = (res["usage"] ?? res["stats"]) as Record<string, unknown> | undefined;
-        if (stats) {
-          const tin = Number(stats["input_tokens"] ?? stats["prompt_tokens"] ?? 0);
-          const tout = Number(stats["output_tokens"] ?? stats["completion_tokens"] ?? 0);
-          if (tokenCount(tin)) tokensIn = tin;
-          if (tokenCount(tout)) tokensOut = tout;
+        if (stats && typeof stats === "object") {
+          const rawIn = stats["input_tokens"] ?? stats["prompt_tokens"] ?? stats["prompt_token_count"];
+          const rawOut = stats["output_tokens"] ?? stats["completion_tokens"] ?? stats["candidates_token_count"];
+          const rawCached = stats["cached_tokens"] ?? stats["cached_content_token_count"] ?? stats["cache_read_input_tokens"];
+          if (typeof rawIn === "number" && tokenCount(rawIn)) { tokensIn = rawIn; hasIn = true; }
+          if (typeof rawOut === "number" && tokenCount(rawOut)) { tokensOut = rawOut; hasOut = true; }
+          if (typeof rawCached === "number" && tokenCount(rawCached)) cacheRead = rawCached;
         }
       } else if (typeof obj["response"] === "string") {
         text = obj["response"];
@@ -330,7 +338,22 @@ function genericJsonOutput(stdout: string): HarnessOutput {
   // Unwrap a fenced ```json ... ``` reply if the harness wrapped its structured JSON in markdown fences.
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text.trim());
   if (fenced && fenced[1]) text = fenced[1].trim();
-  return { text, tokensIn, tokensOut, report: null };
+  const usageReported = hasIn || hasOut || cacheRead !== null;
+  const uncachedInputTokens = hasIn
+    ? (cacheRead !== null && tokensIn >= cacheRead ? tokensIn - cacheRead : tokensIn)
+    : null;
+  const report: ProviderReport = {
+    modelReported: null,
+    providerTurns: null,
+    reportedCostUsd: null,
+    tokensIn: hasIn ? tokensIn : null,
+    cacheReadTokens: cacheRead,
+    cacheWriteTokens: null,
+    uncachedInputTokens,
+    cacheTtl: null,
+    usageReported,
+  };
+  return { text, tokensIn, tokensOut, report };
 }
 
 /** Production runner; injectable so tests never consume a subscription turn. */
@@ -499,10 +522,15 @@ export async function performSubscriptionLeadRequest(
         ? genericJsonOutput(result.stdout)
         : claudeOutput(streaming ? lastResultLine(result.stdout) : result.stdout, init);
     if (output.text === null) return { ok: false, problem: "malformed-reply" };
+    const effectiveReport: ProviderReport | null = output.report === null
+      ? null
+      : request.provider === "claude-subscription" && output.report.cacheTtl == null && request.cacheTtl !== undefined
+        ? { ...output.report, cacheTtl: request.cacheTtl }
+        : output.report;
     if (request.outputSchema !== undefined) {
-      return { ok: true, answer: { text: output.text, calls: [], tokensIn: output.tokensIn, tokensOut: output.tokensOut, reportedCostMicrousd: null, ...reportFields(output.report), billingReported } };
+      return { ok: true, answer: { text: output.text, calls: [], tokensIn: output.tokensIn, tokensOut: output.tokensOut, reportedCostMicrousd: null, ...reportFields(effectiveReport), billingReported } };
     }
-    const parsed = parseSubscriptionLeadAnswer(output.text, output);
+    const parsed = parseSubscriptionLeadAnswer(output.text, { ...output, report: effectiveReport });
     return parsed.ok ? { ok: true, answer: { ...parsed.answer, billingReported } } : parsed;
   } finally {
     if (scratchDir !== null) rmSync(scratchDir, { recursive: true, force: true });

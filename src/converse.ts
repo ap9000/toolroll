@@ -503,6 +503,12 @@ export type LeadProviderAnswer = { text: string; calls: LeadToolCall[]; tokensIn
   /** Exact ordered content blocks returned by Anthropic when thinking/redacted_thinking blocks are present. */
   assistantBlocks?: readonly LeadAssistantBlock[];
   cacheWriteTokens?: number; cacheReadTokens?: number;
+  /** Uncached input tokens reported by the provider (null/absent when unreported). */
+  uncachedInputTokens?: number | null;
+  /** Whether the provider/harness actually reported usage for this request (`false` keeps token columns NULL in `lead_step`). */
+  usageReported?: boolean;
+  /** Prompt-cache TTL reported or applied for this request (`"5m"` or `"1h"`, null/absent when unknown/uncached). */
+  cacheTtl?: "5m" | "1h" | null;
   /** v140 (docs/plans/evals-nightly.md B1), each from the provider's own report and absent or null when it gave none
    * (never 0): the exact model it says answered, its own turn count (`num_turns`), and the cost it reported in dollars.
    * `reportedCostMicrousd` stays API money only; a subscription harness's reported cost is `reportedCostUsd` alone. */
@@ -677,7 +683,17 @@ export function parseLeadProviderWrapper(
     };
     const write = cache("cache_creation_input_tokens"), read = cache("cache_read_input_tokens");
     if (write === null || read === null) return { ok: false, problem: "no-usage" };
+    const creation = (body["usage"] as Record<string, unknown>)["cache_creation"];
+    let cacheTtl: "5m" | "1h" | null = null;
+    if (typeof creation === "object" && creation !== null && !Array.isArray(creation)) {
+      const rec = creation as Record<string, unknown>;
+      const t1h = typeof rec["ephemeral_1h_input_tokens"] === "number" && tokenCount(rec["ephemeral_1h_input_tokens"]) ? rec["ephemeral_1h_input_tokens"] : 0;
+      const t5m = typeof rec["ephemeral_5m_input_tokens"] === "number" && tokenCount(rec["ephemeral_5m_input_tokens"]) ? rec["ephemeral_5m_input_tokens"] : 0;
+      if (t1h > 0) cacheTtl = "1h";
+      else if (t5m > 0) cacheTtl = "5m";
+    }
     return { ok: true, answer: { text, calls, tokensIn: usage.tokensIn + (write ?? 0) + (read ?? 0), tokensOut: usage.tokensOut, reportedCostMicrousd: null,
+      uncachedInputTokens: usage.tokensIn, usageReported: true, ...(cacheTtl === null ? {} : { cacheTtl }),
       modelReported: reportedModelOf(body["model"]), providerTurns: null, reportedCostUsd: null,
       ...(thinking.length === 0 ? {} : { thinking, assistantBlocks: orderedBlocks }),
       ...(write === undefined ? {} : { cacheWriteTokens: write }), ...(read === undefined ? {} : { cacheReadTokens: read }) } };
@@ -716,7 +732,25 @@ export function parseLeadProviderWrapper(
     if (!Number.isSafeInteger(micro)) return { ok: false, problem: "bad-cost" };
     reportedCostMicrousd = micro;
   }
+  const details = (body["usage"] as Record<string, unknown>)["prompt_tokens_details"];
+  let orCacheRead: number | undefined;
+  let orCacheWrite: number | undefined;
+  if (typeof details === "object" && details !== null && !Array.isArray(details)) {
+    const rec = details as Record<string, unknown>;
+    const rawRead = rec["cached_tokens"];
+    const rawWrite = rec["cache_write_tokens"];
+    const parsedRead = typeof rawRead === "number" && tokenCount(rawRead) ? rawRead : undefined;
+    const parsedWrite = typeof rawWrite === "number" && tokenCount(rawWrite) ? rawWrite : undefined;
+    if ((parsedRead ?? 0) + (parsedWrite ?? 0) <= usage.tokensIn) {
+      orCacheRead = parsedRead;
+      orCacheWrite = parsedWrite;
+    }
+  }
+  const orUncached = usage.tokensIn - (orCacheRead ?? 0) - (orCacheWrite ?? 0);
   return { ok: true, answer: { text, calls, tokensIn: usage.tokensIn, tokensOut: usage.tokensOut, reportedCostMicrousd,
+    uncachedInputTokens: orUncached, usageReported: true,
+    ...(orCacheRead === undefined ? {} : { cacheReadTokens: orCacheRead }),
+    ...(orCacheWrite === undefined ? {} : { cacheWriteTokens: orCacheWrite }),
     modelReported: reportedModelOf(body["model"]), providerTurns: null, reportedCostUsd: reportedCostUsdOf(rawCost) } };
 }
 
