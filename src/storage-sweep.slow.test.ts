@@ -340,6 +340,26 @@ test("the runtime the CLI links point to stays, on PATH or not; another extra ru
   expect(readdirSync(staged).sort()).toEqual(["browser-a", "browser-b", "browser-c", "browser-cli"]);
 });
 
+test("a request supplying a narrower pathEnv or different home cannot hide a CLI runtime linked from a custom PATH dir", async () => {
+  const staged = stages(["browser-custom-path", 20], ["browser-dead", 12], ["browser-a", 9], ["browser-b", 5], ["browser-c", 1]);
+  const customBin = join(dir, "custom-bin");
+  mkdirSync(customBin, { recursive: true });
+  symlinkSync(join(staged, "browser-custom-path", "runtime", "dist", "cli.js"), join(customBin, "toolroll"));
+  const callerHome = join(dir, "caller-home");
+  mkdirSync(join(callerHome, ".local", "bin"), { recursive: true });
+  symlinkSync(join(staged, "browser-b", "runtime", "dist", "cli.js"), join(callerHome, ".local", "bin", "toolroll"));
+
+  const prevPath = process.env["PATH"];
+  process.env["PATH"] = `${customBin}:${prevPath ?? "/usr/bin:/bin"}`;
+  try {
+    const swept = await executeSweep(store, { databaseFile: file, pool: null, tempRoots: [temp], home: callerHome, pathEnv: "/usr/bin:/bin" }, () => new Date());
+    expect(swept.parts.find(one => one.kind === "runtimes")).toMatchObject({ count: 1, failed: 0, items: [join(realpathSync(staged), "browser-dead")] });
+    expect(readdirSync(staged).sort()).toEqual(["browser-a", "browser-b", "browser-c", "browser-custom-path"]);
+  } finally {
+    if (prevPath === undefined) delete process.env["PATH"]; else process.env["PATH"] = prevPath;
+  }
+});
+
 const plan = (more: Partial<CheckoutPlan> = {}): CheckoutPlan => ({ at: new Date().toISOString(), cleanup: "finished", idle: "14d", idleCount: 0, idleBytes: 0, manual: true, go: [], stay: [], count: 0, totalBytes: 0, freeBytes: 0, waitingReview: 0, withChanges: 0, ...more });
 const part = (kind: SweepPart["kind"], count: number, more: Partial<SweepPart> = {}): SweepPart => ({ kind, count, bytes: 0, failed: 0, items: [], ...more });
 

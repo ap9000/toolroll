@@ -49,6 +49,11 @@ const ORPHAN_STOP_GRACE_MS: u64 = 10_000;
 const OWNER_FILE: &str = ".toolroll-temp-owner";
 const QUARANTINE_NOTE: &str = ".toolroll-sweep.json";
 const QUARANTINE_PREFIX: &str = ".toolroll-trash-";
+const CHECKOUT_LINK_NOTE_MAX_BYTES: usize = 16 * 1024;
+const CHECKOUT_MANIFEST_MAX_BYTES: usize = 2 * 1024 * 1024;
+const CHECKOUT_LOCKFILE_MAX_BYTES: usize = 32 * 1024 * 1024;
+const CHECKOUT_READ_TIMEOUT: Duration = Duration::from_secs(2);
+const ORD_JSON_MAX_DEPTH: usize = 128;
 
 const TEST_TEMP_PREFIXES: &[&str] = &[
     "so-",
@@ -399,15 +404,165 @@ fn folder_touched_ms(path: &Path) -> Option<i64> {
     Some(newest)
 }
 
-fn temp_owner(path: &Path) -> Option<(u32, i64)> {
-    let raw = fs::read_to_string(path.join(OWNER_FILE)).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let pid = val.get("pid")?.as_u64()?;
-    if pid <= 1 || pid > u32::MAX as u64 {
-        return None;
+#[derive(Debug, PartialEq, Eq)]
+enum BoundedRead {
+    /// The file (or an intermediate directory component) genuinely does not exist.
+    Absent,
+    /// Successfully read a regular file within the size and time bounds.
+    Text(String),
+    /// Could not safely inspect: non-regular file (FIFO, socket, device, symlink, directory),
+    /// permission/I/O error, oversized file, read timeout, or invalid UTF-8.
+    /// Callers inspecting checkout-owned files MUST fail closed.
+    Uninspectable,
+}
+
+/// Open an existing path nonblockingly without following symlinks, verify via `fstat` that the
+/// opened descriptor is a regular file within `max_bytes`, and read it bounded by `max_bytes`
+/// and `deadline`.
+fn open_and_read_regular_bounded(path: &Path, max_bytes: usize, deadline: Instant) -> BoundedRead {
+    use std::io::Read;
+    use std::os::unix::io::AsRawFd;
+
+    if Instant::now() >= deadline {
+        return BoundedRead::Uninspectable;
     }
-    let started = val.get("startedAt")?.as_str().and_then(parse_iso_ms)?;
-    Some((pid as u32, started))
+    let mut file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ENOTDIR) =>
+        {
+            return BoundedRead::Absent;
+        }
+        Err(_) => return BoundedRead::Uninspectable,
+    };
+    let Ok(meta) = file.metadata() else {
+        return BoundedRead::Uninspectable;
+    };
+    if !meta.file_type().is_file() || meta.len() > max_bytes as u64 {
+        return BoundedRead::Uninspectable;
+    }
+
+    let cap = (meta.len() as usize).min(max_bytes).min(64 * 1024);
+    let mut buf = Vec::with_capacity(cap);
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        if Instant::now() >= deadline {
+            return BoundedRead::Uninspectable;
+        }
+        let allowance = max_bytes.saturating_add(1).saturating_sub(buf.len());
+        if allowance == 0 {
+            return BoundedRead::Uninspectable;
+        }
+        let to_read = chunk.len().min(allowance);
+        match file.read(&mut chunk[..to_read]) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len().saturating_add(n) > max_bytes {
+                    return BoundedRead::Uninspectable;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if Instant::now() >= deadline {
+                    return BoundedRead::Uninspectable;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return BoundedRead::Uninspectable;
+                }
+                let timeout_ms = left.as_millis().clamp(1, 50) as libc::c_int;
+                let mut pfd = libc::pollfd {
+                    fd: file.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+                if rc < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return BoundedRead::Uninspectable;
+                }
+                if rc == 0 && Instant::now() >= deadline {
+                    return BoundedRead::Uninspectable;
+                }
+            }
+            Err(_) => return BoundedRead::Uninspectable,
+        }
+    }
+    match String::from_utf8(buf) {
+        Ok(text) => BoundedRead::Text(text),
+        Err(_) => BoundedRead::Uninspectable,
+    }
+}
+
+/// Safely read a checkout-owned (attacker-controlled) file without ever blocking on FIFOs,
+/// sockets, devices, or symlinks, bounded by size and wall-clock deadline.
+fn read_checkout_file_bounded(path: &Path, max_bytes: usize, deadline: Instant) -> BoundedRead {
+    if Instant::now() >= deadline {
+        return BoundedRead::Uninspectable;
+    }
+    // Check file type & size first so FIFOs, sockets, devices, directories, symlinks, and
+    // oversized files are rejected before open() is ever called.
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() || meta.len() > max_bytes as u64 {
+                return BoundedRead::Uninspectable;
+            }
+        }
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ENOTDIR) =>
+        {
+            return BoundedRead::Absent;
+        }
+        Err(_) => return BoundedRead::Uninspectable,
+    }
+    // Re-open with O_NONBLOCK | O_NOFOLLOW and verify the opened descriptor via fstat to
+    // defeat TOCTOU replacement with a FIFO/device/symlink.
+    open_and_read_regular_bounded(path, max_bytes, deadline)
+}
+
+enum TempOwnerCheck {
+    None,
+    Owned(u32, i64),
+    Uninspectable,
+}
+
+fn temp_owner(path: &Path) -> TempOwnerCheck {
+    let raw = match read_checkout_file_bounded(
+        &path.join(OWNER_FILE),
+        CHECKOUT_LINK_NOTE_MAX_BYTES,
+        Instant::now() + CHECKOUT_READ_TIMEOUT,
+    ) {
+        BoundedRead::Absent => return TempOwnerCheck::None,
+        BoundedRead::Uninspectable => return TempOwnerCheck::Uninspectable,
+        BoundedRead::Text(s) => s,
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return TempOwnerCheck::None;
+    };
+    let Some(pid) = val.get("pid").and_then(|v| v.as_u64()) else {
+        return TempOwnerCheck::None;
+    };
+    if pid <= 1 || pid > u32::MAX as u64 {
+        return TempOwnerCheck::None;
+    }
+    let Some(started) = val
+        .get("startedAt")
+        .and_then(|v| v.as_str())
+        .and_then(parse_iso_ms)
+    else {
+        return TempOwnerCheck::None;
+    };
+    TempOwnerCheck::Owned(pid as u32, started)
 }
 
 fn remove_tree_writable(path: &Path) -> Result<(), String> {
@@ -450,11 +605,40 @@ fn path_contains_any(base: &Path, targets: &[PathBuf]) -> bool {
     false
 }
 
-fn linked_shared_key(worktree: &Path, deps_root: &Path) -> Option<String> {
-    let note = fs::read_to_string(worktree.join("node_modules").join(".toolroll-shared")).ok()?;
+#[derive(Debug, PartialEq, Eq)]
+enum LinkNoteCheck {
+    NotLinked,
+    Linked(String),
+    Uninspectable,
+}
+
+fn linked_shared_key_checked(worktree: &Path, deps_root: &Path) -> LinkNoteCheck {
+    linked_shared_key_with_bounds(
+        worktree,
+        deps_root,
+        CHECKOUT_LINK_NOTE_MAX_BYTES,
+        Instant::now() + CHECKOUT_READ_TIMEOUT,
+    )
+}
+
+fn linked_shared_key_with_bounds(
+    worktree: &Path,
+    deps_root: &Path,
+    max_bytes: usize,
+    deadline: Instant,
+) -> LinkNoteCheck {
+    let note = match read_checkout_file_bounded(
+        &worktree.join("node_modules").join(".toolroll-shared"),
+        max_bytes,
+        deadline,
+    ) {
+        BoundedRead::Absent => return LinkNoteCheck::NotLinked,
+        BoundedRead::Uninspectable => return LinkNoteCheck::Uninspectable,
+        BoundedRead::Text(text) => text,
+    };
     let trimmed = note.trim();
     if trimmed.is_empty() {
-        return None;
+        return LinkNoteCheck::NotLinked;
     }
     let raw_target = Path::new(trimmed);
     for (target, root) in [
@@ -473,11 +657,11 @@ fn linked_shared_key(worktree: &Path, deps_root: &Path) -> Option<String> {
                 continue;
             };
             if folder == "node_modules" && comps.next().is_none() {
-                return Some(key.to_string());
+                return LinkNoteCheck::Linked(key.to_string());
             }
         }
     }
-    None
+    LinkNoteCheck::NotLinked
 }
 
 /// Check whether live work uses `path` right now (fail closed: if OS processes cannot be read while
@@ -605,23 +789,30 @@ fn live_work_uses(
         }
     }
 
-    let extra: Vec<PathBuf> = paths
-        .iter()
-        .filter_map(|p| {
-            let mut at = resolve_lexical(p);
-            for _ in 0..32 {
-                if let Some(key) = linked_shared_key(&at, deps_root) {
-                    return Some(deps_root.join(key));
-                }
-                let Some(parent) = at.parent() else { break };
-                if parent == at {
+    let mut extra: Vec<PathBuf> = Vec::new();
+    for p in &paths {
+        let mut at = resolve_lexical(p);
+        for _ in 0..32 {
+            match linked_shared_key_checked(&at, deps_root) {
+                LinkNoteCheck::Linked(key) => {
+                    extra.push(deps_root.join(key));
                     break;
                 }
-                at = parent.to_path_buf();
+                LinkNoteCheck::Uninspectable => {
+                    if path_contains_any(deps_root, &[target_path.to_path_buf()]) {
+                        return true;
+                    }
+                    break;
+                }
+                LinkNoteCheck::NotLinked => {}
             }
-            None
-        })
-        .collect();
+            let Some(parent) = at.parent() else { break };
+            if parent == at {
+                break;
+            }
+            at = parent.to_path_buf();
+        }
+    }
     paths.extend(extra);
 
     path_contains_any(target_path, &paths)
@@ -719,17 +910,21 @@ fn sweep_test_temp(
             continue;
         }
         if meta.is_dir() {
-            if let Some((owner_pid, started_at)) = temp_owner(&path) {
-                let alive = match census {
-                    None => true, // unknown census: keep owned temp roots
-                    Some(rows) => rows.iter().any(|r| {
-                        r.pid == owner_pid
-                            && (r.born_ms == 0 || (r.born_ms - started_at).abs() <= 10_000)
-                    }),
-                };
-                if alive {
-                    continue;
+            match temp_owner(&path) {
+                TempOwnerCheck::Owned(owner_pid, started_at) => {
+                    let alive = match census {
+                        None => true, // unknown census: keep owned temp roots
+                        Some(rows) => rows.iter().any(|r| {
+                            r.pid == owner_pid
+                                && (r.born_ms == 0 || (r.born_ms - started_at).abs() <= 10_000)
+                        }),
+                    };
+                    if alive {
+                        continue;
+                    }
                 }
+                TempOwnerCheck::Uninspectable => continue,
+                TempOwnerCheck::None => {}
             }
         }
         if spare(&path) {
@@ -818,9 +1013,22 @@ struct OrdJsonParser<'a> {
     bytes: &'a [u8],
     src: &'a str,
     pos: usize,
+    depth: usize,
+    steps: usize,
+    deadline: Instant,
+    limit_hit: bool,
 }
 
 impl<'a> OrdJsonParser<'a> {
+    fn check_budget(&mut self) -> bool {
+        self.steps = self.steps.wrapping_add(1);
+        if self.steps & 1023 == 0 && Instant::now() >= self.deadline {
+            self.limit_hit = true;
+            return false;
+        }
+        true
+    }
+
     fn skip_ws(&mut self) {
         while self.pos < self.bytes.len()
             && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r')
@@ -830,11 +1038,28 @@ impl<'a> OrdJsonParser<'a> {
     }
 
     fn parse_value(&mut self) -> Option<OrdJson> {
+        if !self.check_budget() {
+            return None;
+        }
+        if self.depth >= ORD_JSON_MAX_DEPTH {
+            self.limit_hit = true;
+            return None;
+        }
         self.skip_ws();
         let b = *self.bytes.get(self.pos)?;
         match b {
-            b'{' => self.parse_obj(),
-            b'[' => self.parse_arr(),
+            b'{' => {
+                self.depth += 1;
+                let res = self.parse_obj();
+                self.depth -= 1;
+                res
+            }
+            b'[' => {
+                self.depth += 1;
+                let res = self.parse_arr();
+                self.depth -= 1;
+                res
+            }
             b'"' => Some(OrdJson::Str(self.parse_string()?)),
             b't' if self.src[self.pos..].starts_with("true") => {
                 self.pos += 4;
@@ -910,6 +1135,7 @@ impl<'a> OrdJsonParser<'a> {
     fn parse_obj(&mut self) -> Option<OrdJson> {
         self.pos += 1;
         let mut entries: Vec<(String, OrdJson)> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
         self.skip_ws();
         if self.bytes.get(self.pos) == Some(&b'}') {
             self.pos += 1;
@@ -924,9 +1150,10 @@ impl<'a> OrdJsonParser<'a> {
             }
             self.pos += 1;
             let v = self.parse_value()?;
-            if let Some(existing) = entries.iter_mut().find(|(ek, _)| ek == &k) {
-                existing.1 = v;
+            if let Some(&idx) = index.get(&k) {
+                entries[idx].1 = v;
             } else {
+                index.insert(k.clone(), entries.len());
                 entries.push((k, v));
             }
             self.skip_ws();
@@ -980,19 +1207,35 @@ fn write_ord_json(val: &OrdJson, out: &mut String) {
     }
 }
 
-fn normalize_npm_json(text: &str, is_lock: bool) -> Option<String> {
+/// Normalize an npm manifest/lockfile JSON object by stripping root `version`.
+/// Returns `Ok(Some(text))` on valid JSON object, `Ok(None)` on malformed/non-object JSON,
+/// or `Err(())` if parsing exceeded the recursion depth or wall-clock deadline (fail closed).
+fn normalize_npm_json_bounded(
+    text: &str,
+    is_lock: bool,
+    deadline: Instant,
+) -> Result<Option<String>, ()> {
+    if Instant::now() >= deadline {
+        return Err(());
+    }
     let mut parser = OrdJsonParser {
         bytes: text.as_bytes(),
         src: text,
         pos: 0,
+        depth: 0,
+        steps: 0,
+        deadline,
+        limit_hit: false,
     };
-    let mut root = parser.parse_value()?;
+    let Some(mut root) = parser.parse_value() else {
+        return if parser.limit_hit { Err(()) } else { Ok(None) };
+    };
     parser.skip_ws();
     if parser.pos != parser.bytes.len() {
-        return None;
+        return Ok(None);
     }
     let OrdJson::Obj(ref mut entries) = root else {
-        return None;
+        return Ok(None);
     };
     entries.retain(|(k, _)| k != "version");
     if is_lock {
@@ -1008,7 +1251,14 @@ fn normalize_npm_json(text: &str, is_lock: bool) -> Option<String> {
     }
     let mut out = String::with_capacity(text.len());
     write_ord_json(&root, &mut out);
-    Some(out)
+    Ok(Some(out))
+}
+
+#[cfg(test)]
+fn normalize_npm_json(text: &str, is_lock: bool) -> Option<String> {
+    normalize_npm_json_bounded(text, is_lock, Instant::now() + CHECKOUT_READ_TIMEOUT)
+        .ok()
+        .flatten()
 }
 
 fn has_workspace_link(lock_text: &str) -> bool {
@@ -1034,20 +1284,71 @@ fn has_workspace_link(lock_text: &str) -> bool {
     false
 }
 
-fn checkout_lock_digests(checkout: &Path) -> Option<(String, String)> {
-    let lock = fs::read_to_string(checkout.join("npm-shrinkwrap.json"))
-        .or_else(|_| fs::read_to_string(checkout.join("package-lock.json")))
-        .ok()?;
+#[derive(Debug, PartialEq, Eq)]
+enum LockDigestCheck {
+    NoMatch,
+    Digests(String, String),
+    Uninspectable,
+}
+
+fn checkout_lock_digests_checked(checkout: &Path) -> LockDigestCheck {
+    checkout_lock_digests_with_bounds(
+        checkout,
+        CHECKOUT_LOCKFILE_MAX_BYTES,
+        CHECKOUT_MANIFEST_MAX_BYTES,
+        Instant::now() + CHECKOUT_READ_TIMEOUT,
+    )
+}
+
+fn checkout_lock_digests_with_bounds(
+    checkout: &Path,
+    max_lock_bytes: usize,
+    max_manifest_bytes: usize,
+    deadline: Instant,
+) -> LockDigestCheck {
+    let lock = match read_checkout_file_bounded(
+        &checkout.join("npm-shrinkwrap.json"),
+        max_lock_bytes,
+        deadline,
+    ) {
+        BoundedRead::Text(s) => s,
+        BoundedRead::Uninspectable => return LockDigestCheck::Uninspectable,
+        BoundedRead::Absent => match read_checkout_file_bounded(
+            &checkout.join("package-lock.json"),
+            max_lock_bytes,
+            deadline,
+        ) {
+            BoundedRead::Text(s) => s,
+            BoundedRead::Uninspectable => return LockDigestCheck::Uninspectable,
+            BoundedRead::Absent => return LockDigestCheck::NoMatch,
+        },
+    };
     if has_workspace_link(&lock) {
-        return None;
+        return LockDigestCheck::NoMatch;
     }
-    let manifest = fs::read_to_string(checkout.join("package.json")).ok()?;
-    let norm_lock = normalize_npm_json(&lock, true)?;
-    let norm_manifest = normalize_npm_json(&manifest, false)?;
-    Some((
+    let manifest = match read_checkout_file_bounded(
+        &checkout.join("package.json"),
+        max_manifest_bytes,
+        deadline,
+    ) {
+        BoundedRead::Text(s) => s,
+        BoundedRead::Uninspectable => return LockDigestCheck::Uninspectable,
+        BoundedRead::Absent => return LockDigestCheck::NoMatch,
+    };
+    let norm_lock = match normalize_npm_json_bounded(&lock, true, deadline) {
+        Ok(Some(s)) => s,
+        Ok(None) => return LockDigestCheck::NoMatch,
+        Err(()) => return LockDigestCheck::Uninspectable,
+    };
+    let norm_manifest = match normalize_npm_json_bounded(&manifest, false, deadline) {
+        Ok(Some(s)) => s,
+        Ok(None) => return LockDigestCheck::NoMatch,
+        Err(()) => return LockDigestCheck::Uninspectable,
+    };
+    LockDigestCheck::Digests(
         sha256_pair_hex(&norm_lock, &norm_manifest),
         sha256_pair_hex(&lock, &manifest),
-    ))
+    )
 }
 
 fn is_shared_copy_used(
@@ -1086,11 +1387,18 @@ fn is_shared_copy_used(
 
     for row in wts {
         let wt_path = Path::new(&row.path);
-        if let Some(linked) = linked_shared_key(wt_path, real_deps_root) {
-            if linked == journal_meta.key {
+        match linked_shared_key_checked(wt_path, real_deps_root) {
+            LinkNoteCheck::Linked(linked) => {
+                if linked == journal_meta.key {
+                    return true;
+                }
+                continue;
+            }
+            LinkNoteCheck::Uninspectable => {
+                // Fail closed: retain candidate when the checkout's link note cannot be safely inspected.
                 return true;
             }
-            continue;
+            LinkNoteCheck::NotLinked => {}
         }
         if !retired
             && !expected_repo.is_empty()
@@ -1099,10 +1407,17 @@ fn is_shared_copy_used(
                     == canonical_even_missing(Path::new(expected_repo)))
             && wt_path.exists()
         {
-            if let Some((norm_dig, raw_dig)) = checkout_lock_digests(wt_path) {
-                if expected_lock == norm_dig || expected_lock == raw_dig {
+            match checkout_lock_digests_checked(wt_path) {
+                LockDigestCheck::Digests(norm_dig, raw_dig) => {
+                    if expected_lock == norm_dig || expected_lock == raw_dig {
+                        return true;
+                    }
+                }
+                LockDigestCheck::Uninspectable => {
+                    // Fail closed: retain candidate when checkout lockfile/manifest cannot be safely inspected.
                     return true;
                 }
+                LockDigestCheck::NoMatch => {}
             }
         }
     }
@@ -2011,10 +2326,10 @@ pub fn runtime_script_paths(
 /// Discover every path a staged runtime may currently be running from:
 /// - `extra` paths
 /// - `current_exe()`
-/// - LaunchAgents (`~/Library/LaunchAgents/com.{toolroll,standing-orders}.*`)
+/// - LaunchAgents (`~/Library/LaunchAgents/com.{toolroll,standing-orders}.*`) across all `homes`
 /// - Installed CLI links (`PATH`, `~/.local/bin`, `~/bin`, `/usr/local/bin`, `/opt/homebrew/bin`,
-///   and `~/.nvm/versions/node/*/bin` for `toolroll` and `standing-orders`, counting symlink targets
-///   even if dangling)
+///   and `~/.nvm/versions/node/*/bin` across all `homes` and `path_envs`, for `toolroll` and
+///   `standing-orders`, counting symlink targets even if dangling)
 /// - Running Toolroll entry scripts (`runtime_script_paths`, failing closed if unreadable!).
 pub fn runtimes_in_use(
     state_dir: &Path,
@@ -2022,54 +2337,81 @@ pub fn runtimes_in_use(
     path_env: &str,
     extra: &[PathBuf],
 ) -> Result<Vec<PathBuf>, String> {
+    runtimes_in_use_from_roots(state_dir, &[home.to_path_buf()], &[path_env], extra)
+}
+
+/// Union-based runtime discovery across one or more home roots and PATH strings.
+/// Production sweeps always include the service's own home and PATH; caller-supplied roots may
+/// only add to this set and never narrow it.
+pub fn runtimes_in_use_from_roots(
+    state_dir: &Path,
+    homes: &[PathBuf],
+    path_envs: &[&str],
+    extra: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
     let mut found: Vec<PathBuf> = extra.to_vec();
     if let Ok(exe) = std::env::current_exe() {
         found.push(exe);
     }
-    let agents = home.join("Library").join("LaunchAgents");
-    if let Ok(rd) = fs::read_dir(&agents) {
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if n.starts_with("com.toolroll.") || n.starts_with("com.standing-orders.") {
-                if let Ok(txt) = fs::read_to_string(e.path()) {
-                    for seg in txt.split("<string>").skip(1) {
-                        if let Some(val) = seg.split("</string>").next() {
-                            if val.contains("staged-upgrades") {
-                                found.push(PathBuf::from(val));
+
+    let mut unique_homes: Vec<PathBuf> = Vec::new();
+    let mut seen_homes: HashSet<PathBuf> = HashSet::new();
+    for h in homes {
+        if !h.as_os_str().is_empty() && seen_homes.insert(h.clone()) {
+            unique_homes.push(h.clone());
+        }
+    }
+
+    // Installed CLI links: PATH(s) + standard link folders + nvm global node bins.
+    let mut link_dirs: Vec<PathBuf> = Vec::new();
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    for path_env in path_envs {
+        for seg in path_env.split(':').filter(|s| !s.is_empty()) {
+            let p = PathBuf::from(seg);
+            if seen_dirs.insert(p.clone()) {
+                link_dirs.push(p);
+            }
+        }
+    }
+    for home in &unique_homes {
+        let agents = home.join("Library").join("LaunchAgents");
+        if let Ok(rd) = fs::read_dir(&agents) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with("com.toolroll.") || n.starts_with("com.standing-orders.") {
+                    if let Ok(txt) = fs::read_to_string(e.path()) {
+                        for seg in txt.split("<string>").skip(1) {
+                            if let Some(val) = seg.split("</string>").next() {
+                                if val.contains("staged-upgrades") {
+                                    found.push(PathBuf::from(val));
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-
-    // Installed CLI links: PATH + standard link folders + nvm global node bins.
-    let mut link_dirs: Vec<PathBuf> = Vec::new();
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    for seg in path_env.split(':').filter(|s| !s.is_empty()) {
-        let p = PathBuf::from(seg);
-        if seen_dirs.insert(p.clone()) {
-            link_dirs.push(p);
+        for d in [home.join(".local").join("bin"), home.join("bin")] {
+            if seen_dirs.insert(d.clone()) {
+                link_dirs.push(d);
+            }
+        }
+        let nvm_nodes = home.join(".nvm").join("versions").join("node");
+        if let Ok(rd) = fs::read_dir(&nvm_nodes) {
+            for e in rd.flatten() {
+                let bin_dir = e.path().join("bin");
+                if seen_dirs.insert(bin_dir.clone()) {
+                    link_dirs.push(bin_dir);
+                }
+            }
         }
     }
     for d in [
-        home.join(".local").join("bin"),
-        home.join("bin"),
         PathBuf::from("/usr/local/bin"),
         PathBuf::from("/opt/homebrew/bin"),
     ] {
         if seen_dirs.insert(d.clone()) {
             link_dirs.push(d);
-        }
-    }
-    let nvm_nodes = home.join(".nvm").join("versions").join("node");
-    if let Ok(rd) = fs::read_dir(&nvm_nodes) {
-        for e in rd.flatten() {
-            let bin_dir = e.path().join("bin");
-            if seen_dirs.insert(bin_dir.clone()) {
-                link_dirs.push(bin_dir);
-            }
         }
     }
     for dir in &link_dirs {
@@ -2614,10 +2956,11 @@ fn collect_orphan_roots(
                 continue;
             }
             let gone = match temp_owner(&p) {
-                Some((owner_pid, started_at)) => {
+                TempOwnerCheck::Owned(owner_pid, started_at) => {
                     !owner_still_running(census, owner_pid, started_at)
                 }
-                None => folder_touched_ms(&p).is_some_and(|t| now_ms - t > DAY_MS),
+                TempOwnerCheck::Uninspectable => false,
+                TempOwnerCheck::None => folder_touched_ms(&p).is_some_and(|t| now_ms - t > DAY_MS),
             };
             if gone {
                 roots.push(OrphanSweepRoot {
@@ -3057,8 +3400,12 @@ pub fn save_sweep_in_tx(conn: &Connection, record: &SweepRecord) -> Result<(), S
 
 #[derive(Debug, Clone, Default)]
 pub struct SweepRunOptions {
-    /// Override PATH used when scanning installed CLI links (defaults to process PATH).
-    pub path_env: Option<String>,
+    /// Additional home roots to include alongside the service's own home during runtime
+    /// discovery (additive only — never replaces or narrows the service's own home).
+    pub extra_homes: Vec<PathBuf>,
+    /// Additional PATH entries to include alongside the service's own PATH during runtime
+    /// discovery (additive only — never replaces or narrows the service's own PATH).
+    pub extra_path_env: Option<String>,
     /// Cursor timestamp claimed by the scheduler (used to guard 1h retry rescheduling).
     pub claimed_at_ms: Option<i64>,
     /// Grace window in ms between SIGTERM and SIGKILL for orphan processes (default 10s).
@@ -3077,6 +3424,7 @@ fn run_sweep_walk(
     db_file: &Path,
     pool_root: Option<&Path>,
     home: &Path,
+    service_path_env: Option<&str>,
     temp_roots: &[PathBuf],
     actor: &str,
     now_ms: i64,
@@ -3210,12 +3558,35 @@ fn run_sweep_walk(
         parts.push(part);
     }
 
-    let path_env = opts
-        .path_env
-        .clone()
-        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
-    let read_in_use =
-        || -> Result<Vec<PathBuf>, String> { runtimes_in_use(state_dir, home, &path_env, &[]) };
+    // Runtime discovery ALWAYS includes the service's own home and PATH (plus process PATH);
+    // request options may only add extra roots, never narrow or replace them.
+    let mut discovery_homes: Vec<PathBuf> = Vec::new();
+    if !home.as_os_str().is_empty() {
+        discovery_homes.push(home.to_path_buf());
+    }
+    for extra_home in &opts.extra_homes {
+        if !extra_home.as_os_str().is_empty() && !discovery_homes.contains(extra_home) {
+            discovery_homes.push(extra_home.clone());
+        }
+    }
+    let process_path_env = std::env::var("PATH").unwrap_or_default();
+    let mut path_envs: Vec<&str> = Vec::new();
+    if !process_path_env.is_empty() {
+        path_envs.push(process_path_env.as_str());
+    }
+    if let Some(svc_path) = service_path_env {
+        if !svc_path.is_empty() {
+            path_envs.push(svc_path);
+        }
+    }
+    if let Some(ref extra_path) = opts.extra_path_env {
+        if !extra_path.is_empty() {
+            path_envs.push(extra_path.as_str());
+        }
+    }
+    let read_in_use = || -> Result<Vec<PathBuf>, String> {
+        runtimes_in_use_from_roots(state_dir, &discovery_homes, &path_envs, &[])
+    };
     parts.push(sweep_staged_runtimes_for(
         state_dir,
         now_ms,
@@ -3282,6 +3653,7 @@ pub fn execute_sweep_conn(
         db_file,
         pool_root,
         home,
+        None,
         temp_roots,
         actor,
         now_ms,
@@ -3297,6 +3669,7 @@ pub fn execute_sweep_conn_with_options(
     db_file: &Path,
     pool_root: Option<&Path>,
     home: &Path,
+    service_path_env: Option<&str>,
     temp_roots: &[PathBuf],
     actor: &str,
     now_ms: i64,
@@ -3305,7 +3678,16 @@ pub fn execute_sweep_conn_with_options(
     opts: &SweepRunOptions,
 ) -> Result<SweepRecord, String> {
     let (mut parts, orphan_ledger) = run_sweep_walk(
-        conn, db_file, pool_root, home, temp_roots, actor, now_ms, machine, opts,
+        conn,
+        db_file,
+        pool_root,
+        home,
+        service_path_env,
+        temp_roots,
+        actor,
+        now_ms,
+        machine,
+        opts,
     )?;
 
     let hist_part = match prune_check_history_conn(conn, now_ms, CHECK_HISTORY_PRUNE_BATCH) {
@@ -3366,6 +3748,7 @@ pub async fn run_storage_sweep_engine(
     db_file: PathBuf,
     pool_root: Option<PathBuf>,
     home: PathBuf,
+    service_path_env: Option<String>,
     temp_roots: Vec<PathBuf>,
     actor: String,
     now_ms: i64,
@@ -3386,6 +3769,7 @@ pub async fn run_storage_sweep_engine(
                 &db_f,
                 pool_root.as_deref(),
                 &home,
+                service_path_env.as_deref(),
                 &temp_roots,
                 &act,
                 now_ms,
@@ -4251,6 +4635,7 @@ mod tests {
             &db_path,
             Some(&pool_root),
             &home,
+            None,
             &[],
             "worker",
             now_ms,
@@ -4296,6 +4681,7 @@ mod tests {
             &db_path,
             Some(&pool_root),
             &home,
+            None,
             &[],
             "worker",
             now_ms + DAY_MS,
@@ -4785,5 +5171,342 @@ mod tests {
         );
         assert!(part.problem.is_none());
         assert_eq!(part.count, 1);
+    }
+
+    #[test]
+    fn sweep_unused_dependencies_does_not_block_on_checkout_fifo_lockfile_or_link_note() {
+        for case in ["package-lock", "shrinkwrap", "package-json", "link-note"] {
+            let raw_dir =
+                std::env::temp_dir().join(format!("tr-sweep-fifo-{case}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&raw_dir).unwrap();
+            let dir = fs::canonicalize(&raw_dir).unwrap();
+            let deps_root = dir.join("deps");
+            let key = "f".repeat(24);
+            let dep_dir = deps_root.join(&key);
+            fs::create_dir_all(dep_dir.join("node_modules").join("left-pad")).unwrap();
+            let now_ms = 1_800_000_000_000i64;
+            let old_ms = now_ms - (SHARED_UNUSED_MS + DAY_MS);
+            fs::write(
+                dep_dir.join("ready.json"),
+                serde_json::json!({
+                    "version": 1,
+                    "repo": "/repo",
+                    "key": key,
+                    "lock": "some-lock-digest",
+                    "node": "v26",
+                    "setup": "setup-digest",
+                    "tree": null,
+                    "createdAt": iso_from_ms(old_ms),
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let rf = fs::OpenOptions::new()
+                .write(true)
+                .open(dep_dir.join("ready.json"))
+                .unwrap();
+            rf.set_modified(UNIX_EPOCH + Duration::from_millis(old_ms as u64))
+                .unwrap();
+            drop(rf);
+
+            let wt = dir.join("wt-fifo");
+            fs::create_dir_all(wt.join("node_modules")).unwrap();
+            let fifo_path = match case {
+                "package-lock" => {
+                    fs::write(wt.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+                    wt.join("package-lock.json")
+                }
+                "shrinkwrap" => {
+                    fs::write(wt.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+                    wt.join("npm-shrinkwrap.json")
+                }
+                "package-json" => {
+                    fs::write(
+                        wt.join("package-lock.json"),
+                        "{\"name\":\"demo\",\"lockfileVersion\":3}\n",
+                    )
+                    .unwrap();
+                    wt.join("package.json")
+                }
+                "link-note" => wt.join("node_modules").join(".toolroll-shared"),
+                _ => unreachable!(),
+            };
+            let c_fifo = std::ffi::CString::new(fifo_path.to_string_lossy().as_bytes()).unwrap();
+            assert_eq!(
+                unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600 as libc::mode_t) },
+                0,
+                "mkfifo {case} failed"
+            );
+
+            let db_path = dir.join("orders.db");
+            {
+                let conn = Connection::open(&db_path).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);",
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, released_at) VALUES (?1, '/repo', 'feat/fifo', NULL, 1, ?2, ?2)",
+                    params![wt.to_string_lossy().as_ref(), iso_from_ms(old_ms)],
+                )
+                .unwrap();
+            }
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            let db_for_thread = db_path.clone();
+            let deps_for_thread = deps_root.clone();
+            let handle = std::thread::spawn(move || {
+                let conn = Connection::open(&db_for_thread).unwrap();
+                let machine = machine_context_from_os(Vec::new());
+                let spare = |_p: &Path| false;
+                let part =
+                    sweep_unused_dependencies(&conn, &deps_for_thread, now_ms, &machine, &spare);
+                let _ = tx.send(part);
+            });
+
+            let result = rx.recv_timeout(Duration::from_secs(2));
+            if result.is_err() {
+                // Unblock the single FIFO reader before removing temp dir and failing fast.
+                let _ = fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo_path);
+                let _ = fs::remove_dir_all(&dir);
+                panic!(
+                    "sweep_unused_dependencies blocked on checkout FIFO ({case}, timed out after 2s)"
+                );
+            }
+            let part = result.unwrap();
+            let _ = handle.join();
+            let retained = dep_dir.is_dir();
+            let _ = fs::remove_dir_all(&dir);
+
+            assert_eq!(
+                part.count, 0,
+                "uninspectable checkout FIFO ({case}) must retain candidate shared dependency; part={part:?}"
+            );
+            assert!(
+                retained,
+                "shared dependency directory must stay intact when checkout FIFO ({case}) cannot be inspected"
+            );
+        }
+    }
+
+    #[test]
+    fn checkout_file_reader_rejects_sockets_devices_symlinks_oversize_and_expired_deadlines() {
+        let raw_dir =
+            std::env::temp_dir().join(format!("tr-sweep-bounds-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&raw_dir).unwrap();
+        let dir = fs::canonicalize(&raw_dir).unwrap();
+        let deps_root = dir.join("deps");
+        let key = "e".repeat(24);
+        let dep_dir = deps_root.join(&key);
+        fs::create_dir_all(dep_dir.join("node_modules").join("left-pad")).unwrap();
+        let now_ms = 1_800_000_000_000i64;
+        let old_ms = now_ms - (SHARED_UNUSED_MS + DAY_MS);
+        let write_ready = || {
+            fs::create_dir_all(dep_dir.join("node_modules").join("left-pad")).unwrap();
+            fs::write(
+                dep_dir.join("ready.json"),
+                serde_json::json!({
+                    "version": 1,
+                    "repo": "/repo",
+                    "key": key,
+                    "lock": "some-lock-digest",
+                    "node": "v26",
+                    "setup": "setup-digest",
+                    "tree": null,
+                    "createdAt": iso_from_ms(old_ms),
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let rf = fs::OpenOptions::new()
+                .write(true)
+                .open(dep_dir.join("ready.json"))
+                .unwrap();
+            rf.set_modified(UNIX_EPOCH + Duration::from_millis(old_ms as u64))
+                .unwrap();
+        };
+
+        // 1. Direct O_NONBLOCK + fstat TOCTOU check on a raw FIFO (bypassing lstat pre-check).
+        let raw_fifo = dir.join("direct.fifo");
+        let c_fifo = std::ffi::CString::new(raw_fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(
+            unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600 as libc::mode_t) },
+            0
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let raw_fifo_t = raw_fifo.clone();
+        std::thread::spawn(move || {
+            let res = open_and_read_regular_bounded(
+                &raw_fifo_t,
+                1024,
+                Instant::now() + Duration::from_secs(2),
+            );
+            let _ = tx.send(res);
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2))
+                .expect("open_and_read_regular_bounded must not block on FIFO"),
+            BoundedRead::Uninspectable
+        );
+
+        // 2. Unix socket, /dev/zero symlink, oversized .toolroll-shared, and deeply nested JSON.
+        let sock_dir = std::env::temp_dir().join(format!(
+            "tr-sock-{}",
+            &uuid::Uuid::new_v4().to_string()[..8]
+        ));
+        fs::create_dir_all(&sock_dir).unwrap();
+        let sock_wt = sock_dir.join("wt");
+        fs::create_dir_all(&sock_wt).unwrap();
+        let _sock_listener =
+            std::os::unix::net::UnixListener::bind(sock_wt.join("package-lock.json")).unwrap();
+        fs::write(sock_wt.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+
+        let dev_wt = dir.join("wt-dev-zero");
+        fs::create_dir_all(&dev_wt).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dev_wt.join("package-lock.json")).unwrap();
+        fs::write(dev_wt.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+
+        let oversize_wt = dir.join("wt-oversize-note");
+        fs::create_dir_all(oversize_wt.join("node_modules")).unwrap();
+        fs::write(
+            oversize_wt.join("node_modules").join(".toolroll-shared"),
+            vec![b'x'; CHECKOUT_LINK_NOTE_MAX_BYTES + 128],
+        )
+        .unwrap();
+
+        let deep_wt = dir.join("wt-deep-json");
+        fs::create_dir_all(&deep_wt).unwrap();
+        let mut deep_json = String::new();
+        for _ in 0..(ORD_JSON_MAX_DEPTH + 64) {
+            deep_json.push('[');
+        }
+        for _ in 0..(ORD_JSON_MAX_DEPTH + 64) {
+            deep_json.push(']');
+        }
+        fs::write(deep_wt.join("package-lock.json"), &deep_json).unwrap();
+        fs::write(deep_wt.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+
+        let machine = machine_context_from_os(Vec::new());
+        let spare = |_p: &Path| false;
+        for (label, wt_path) in [
+            ("unix-socket", sock_wt.as_path()),
+            ("dev-zero-symlink", dev_wt.as_path()),
+            ("oversize-link-note", oversize_wt.as_path()),
+            ("deep-json", deep_wt.as_path()),
+        ] {
+            write_ready();
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO worktree (path, repo, branch, runner, task_ref, created_at, released_at) VALUES (?1, '/repo', 'feat/bad', NULL, 1, ?2, ?2)",
+                params![wt_path.to_string_lossy().as_ref(), iso_from_ms(old_ms)],
+            )
+            .unwrap();
+            let part = sweep_unused_dependencies(&conn, &deps_root, now_ms, &machine, &spare);
+            assert_eq!(
+                part.count, 0,
+                "{label} must fail closed and retain candidate shared dependency: {part:?}"
+            );
+            assert!(
+                dep_dir.is_dir(),
+                "{label}: shared dependency directory must remain intact"
+            );
+        }
+
+        // 3. Explicit size bound and expired time bound on regular files.
+        let reg_wt = dir.join("wt-regular");
+        fs::create_dir_all(reg_wt.join("node_modules")).unwrap();
+        fs::write(reg_wt.join("package-lock.json"), "{\"name\":\"demo\"}\n").unwrap();
+        fs::write(reg_wt.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        fs::write(
+            reg_wt.join("node_modules").join(".toolroll-shared"),
+            format!("{}\n", dep_dir.join("node_modules").display()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            checkout_lock_digests_with_bounds(
+                &reg_wt,
+                4, // smaller than package-lock.json
+                1024,
+                Instant::now() + Duration::from_secs(2),
+            ),
+            LockDigestCheck::Uninspectable
+        );
+        assert_eq!(
+            checkout_lock_digests_with_bounds(
+                &reg_wt,
+                1024,
+                1024,
+                Instant::now() - Duration::from_millis(1),
+            ),
+            LockDigestCheck::Uninspectable
+        );
+        assert_eq!(
+            linked_shared_key_with_bounds(
+                &reg_wt,
+                &deps_root,
+                4,
+                Instant::now() + Duration::from_secs(2),
+            ),
+            LinkNoteCheck::Uninspectable
+        );
+        assert_eq!(
+            linked_shared_key_with_bounds(
+                &reg_wt,
+                &deps_root,
+                1024,
+                Instant::now() - Duration::from_millis(1),
+            ),
+            LinkNoteCheck::Uninspectable
+        );
+
+        // 4. live_work_uses with a FIFO link note in an active worktree never blocks and fails closed for deps.
+        let live_wt = dir.join("wt-live-fifo");
+        fs::create_dir_all(live_wt.join("node_modules")).unwrap();
+        let live_fifo = live_wt.join("node_modules").join(".toolroll-shared");
+        let c_live_fifo = std::ffi::CString::new(live_fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(
+            unsafe { libc::mkfifo(c_live_fifo.as_ptr(), 0o600 as libc::mode_t) },
+            0
+        );
+        let live_conn = Connection::open_in_memory().unwrap();
+        live_conn
+            .execute_batch(
+                "CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, finished_at TEXT, worktree TEXT);
+                 CREATE TABLE run_process (id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, pid INTEGER, exited_at TEXT);
+                 CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, released_at TEXT, expires_at TEXT NOT NULL);
+                 CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);",
+            )
+            .unwrap();
+        live_conn
+            .execute(
+                "INSERT INTO run (task_ref, finished_at, worktree) VALUES (1, NULL, ?1)",
+                [live_wt.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        assert!(
+            live_work_uses(&live_conn, &deps_root, now_ms, &machine, &dep_dir),
+            "live_work_uses must fail closed for deps targets when active worktree has FIFO link note"
+        );
+        assert!(
+            !live_work_uses(
+                &live_conn,
+                &deps_root,
+                now_ms,
+                &machine,
+                &dir.join("unrelated-temp"),
+            ),
+            "FIFO link note in active worktree must not falsely spare unrelated paths"
+        );
+
+        let _ = fs::remove_dir_all(&sock_dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

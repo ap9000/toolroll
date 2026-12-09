@@ -31,9 +31,9 @@ export type SweepDeps = {
   actor?: string;
   /** Parent lifecycle only; never sent across IPC. */
   owner?: object;
-  /** Override home directory for runtime keep-list lookups (tests). */
+  /** Additional home directory to include alongside the service's own home during runtime discovery (tests; additive only). */
   home?: string;
-  /** Override PATH used when scanning installed CLI links (tests). */
+  /** Additional PATH entries to include alongside the service's own PATH during runtime discovery (tests; additive only). */
   pathEnv?: string;
   /** Grace window between SIGTERM and SIGKILL for orphan processes (ms). */
   graceMs?: number;

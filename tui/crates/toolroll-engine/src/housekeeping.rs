@@ -65,6 +65,7 @@ pub struct HousekeepingCoordinator {
     pub db_path: PathBuf,
     pub state_dir: PathBuf,
     pub home_dir: PathBuf,
+    pub path_env: String,
     pub machine: MachineContext,
     pub started_ms: i64,
     gate_serial: tokio::sync::Mutex<()>,
@@ -86,12 +87,33 @@ impl HousekeepingCoordinator {
         home_dir: PathBuf,
         machine: MachineContext,
     ) -> Arc<Self> {
+        Self::new_with_path_env(
+            db,
+            scheduler,
+            db_path,
+            state_dir,
+            home_dir,
+            std::env::var("PATH").unwrap_or_default(),
+            machine,
+        )
+    }
+
+    pub fn new_with_path_env(
+        db: Arc<EngineDb>,
+        scheduler: Arc<Scheduler>,
+        db_path: PathBuf,
+        state_dir: PathBuf,
+        home_dir: PathBuf,
+        path_env: String,
+        machine: MachineContext,
+    ) -> Arc<Self> {
         Arc::new(Self {
             db,
             scheduler,
             db_path,
             state_dir,
             home_dir,
+            path_env,
             machine,
             started_ms: now_epoch_ms(),
             gate_serial: tokio::sync::Mutex::new(()),
@@ -563,6 +585,7 @@ async fn run_after_core(
                     let db_f = coord.db_path.clone();
                     let proot = Some(pool_root.clone());
                     let home_sw = coord.home_dir.clone();
+                    let path_sw = Some(coord.path_env.clone());
                     let machine_sw = coord.effective_machine(body);
                     let temp_roots: Vec<PathBuf> = body
                         .get("tempRoots")
@@ -578,11 +601,19 @@ async fn run_after_core(
                         ..Default::default()
                     };
                     tokio::spawn(async move {
+                        struct ClearFlagOnDrop(Arc<AtomicBool>);
+                        impl Drop for ClearFlagOnDrop {
+                            fn drop(&mut self) {
+                                self.0.store(false, Ordering::Release);
+                            }
+                        }
+                        let _flag_guard = ClearFlagOnDrop(flag);
                         let _ = run_storage_sweep_engine(
                             &db_arc,
                             db_f,
                             proot,
                             home_sw,
+                            path_sw,
                             temp_roots,
                             "worker".to_string(),
                             now_ms,
@@ -591,7 +622,6 @@ async fn run_after_core(
                             opts,
                         )
                         .await;
-                        flag.store(false, Ordering::Release);
                     });
                 }
             }
@@ -857,11 +887,6 @@ pub async fn handle_housekeeping_route(
                 .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
                 .map(|v| v.into_iter().map(PathBuf::from).collect())
                 .unwrap_or_else(default_temp_roots);
-            let home_override = body
-                .get("home")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| coord.home_dir.clone());
             let save = body.get("save").and_then(|v| v.as_bool()).unwrap_or(true);
             let opts = match parse_sweep_run_options(&body) {
                 Ok(o) => o,
@@ -873,7 +898,8 @@ pub async fn handle_housekeeping_route(
                     &coord.db,
                     coord.db_path.clone(),
                     pool_root,
-                    home_override,
+                    coord.home_dir.clone(),
+                    Some(coord.path_env.clone()),
                     temp_roots,
                     actor,
                     now_ms,
@@ -904,11 +930,6 @@ pub async fn handle_housekeeping_route(
                 .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
                 .map(|v| v.into_iter().map(PathBuf::from).collect())
                 .unwrap_or_else(default_temp_roots);
-            let home_override = body
-                .get("home")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| coord.home_dir.clone());
             let started_owed = body
                 .get("startedOwed")
                 .and_then(|v| v.as_bool())
@@ -945,7 +966,8 @@ pub async fn handle_housekeeping_route(
                     &coord.db,
                     coord.db_path.clone(),
                     pool_root,
-                    home_override,
+                    coord.home_dir.clone(),
+                    Some(coord.path_env.clone()),
                     temp_roots,
                     actor,
                     now_ms,
@@ -965,6 +987,7 @@ pub async fn handle_housekeeping_route(
             let op_owned = op.to_string();
             let db_path = coord.db_path.clone();
             let home = coord.home_dir.clone();
+            let path_env = coord.path_env.clone();
             let state_dir = coord.state_dir.clone();
             let machine = coord.effective_machine(&body);
             let sched = coord.scheduler.clone();
@@ -974,12 +997,13 @@ pub async fn handle_housekeeping_route(
             };
             Some(
                 match tokio::task::spawn_blocking(move || {
-                    dispatch_cli_housekeeping_op(
+                    dispatch_cli_housekeeping_op_with_path(
                         &group,
                         &sub,
                         &body,
                         Some(&db_path),
                         &home,
+                        Some(path_env.as_str()),
                         Some(&state_dir),
                         &machine,
                         Some(&sched),
@@ -1013,6 +1037,31 @@ pub fn dispatch_cli_housekeeping_op(
     body: &Value,
     default_db: Option<&Path>,
     default_home: &Path,
+    default_state_dir: Option<&Path>,
+    machine: &MachineContext,
+    scheduler: Option<&Scheduler>,
+) -> Result<Value, String> {
+    dispatch_cli_housekeeping_op_with_path(
+        group,
+        op,
+        body,
+        default_db,
+        default_home,
+        None,
+        default_state_dir,
+        machine,
+        scheduler,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_cli_housekeeping_op_with_path(
+    group: &str,
+    op: &str,
+    body: &Value,
+    default_db: Option<&Path>,
+    default_home: &Path,
+    default_path_env: Option<&str>,
     default_state_dir: Option<&Path>,
     machine: &MachineContext,
     scheduler: Option<&Scheduler>,
@@ -1602,17 +1651,13 @@ pub fn dispatch_cli_housekeeping_op(
                 .and_then(|v| v.as_str())
                 .unwrap_or("worker");
             let save = body.get("save").and_then(|v| v.as_bool()).unwrap_or(false);
-            let home_eff = body
-                .get("home")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.clone());
             let opts = parse_sweep_run_options(body)?;
             let rec = execute_sweep_conn_with_options(
                 &mut conn,
                 db,
                 pool_root.as_deref(),
-                &home_eff,
+                default_home,
+                default_path_env,
                 &temp_roots,
                 actor,
                 now_ms,
@@ -1658,17 +1703,13 @@ pub fn dispatch_cli_housekeeping_op(
                 .get("actor")
                 .and_then(|v| v.as_str())
                 .unwrap_or("worker");
-            let home_eff = body
-                .get("home")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.clone());
             opts.claimed_at_ms = Some(claim.claimed_at_ms);
             let rec = execute_sweep_conn_with_options(
                 &mut conn,
                 db,
                 pool_root.as_deref(),
-                &home_eff,
+                default_home,
+                default_path_env,
                 &temp_roots,
                 actor,
                 now_ms,
@@ -1689,13 +1730,21 @@ fn parse_sweep_run_options(body: &Value) -> Result<SweepRunOptions, String> {
                 .to_string(),
         );
     }
-    let path_env = body
+    let extra_homes = body
+        .get("home")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| vec![PathBuf::from(s)])
+        .unwrap_or_default();
+    let extra_path_env = body
         .get("pathEnv")
         .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
         .map(String::from);
     let grace_ms = body.get("graceMs").and_then(|v| v.as_u64());
     Ok(SweepRunOptions {
-        path_env,
+        extra_homes,
+        extra_path_env,
         claimed_at_ms: None,
         grace_ms,
     })
@@ -1746,8 +1795,19 @@ pub fn run_housekeeping_cli(group: &str, args: &[String]) -> ! {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let path_env = std::env::var("PATH").unwrap_or_default();
     let machine = machine_context_from_os(Vec::new());
-    match dispatch_cli_housekeeping_op(group, op, &body, None, &home, None, &machine, None) {
+    match dispatch_cli_housekeeping_op_with_path(
+        group,
+        op,
+        &body,
+        None,
+        &home,
+        Some(path_env.as_str()),
+        None,
+        &machine,
+        None,
+    ) {
         Ok(val) => {
             println!(
                 "{}",
@@ -2061,5 +2121,202 @@ mod tests {
 
         db.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sweep_handlers_preserve_service_home_and_custom_path_when_request_narrows_roots() {
+        for mode in ["http-run", "http-idle", "cli-run", "cli-idle"] {
+            let raw_dir =
+                std::env::temp_dir().join(format!("tr-hk-narrow-{mode}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&raw_dir).unwrap();
+            let dir = std::fs::canonicalize(&raw_dir).unwrap();
+            let db_path = dir.join("orders.db");
+            let service_home = dir.join("service-home");
+            let custom_path_bin = dir.join("custom-path-bin");
+            let caller_home = dir.join("caller-home");
+            let caller_path_bin = dir.join("caller-path-bin");
+            std::fs::create_dir_all(service_home.join(".local").join("bin")).unwrap();
+            std::fs::create_dir_all(&custom_path_bin).unwrap();
+            std::fs::create_dir_all(caller_home.join(".local").join("bin")).unwrap();
+            std::fs::create_dir_all(&caller_path_bin).unwrap();
+
+            let staged = dir.join("staged-upgrades");
+            let now_ms = 1_800_000_000_000i64;
+            for (name, age_days) in [
+                ("browser-svc-home", 18i64),
+                ("browser-svc-path", 16),
+                ("browser-caller-path", 14),
+                ("browser-dead", 12),
+                ("browser-a", 9),
+                ("browser-b", 5),
+                ("browser-c", 1),
+            ] {
+                let rt_dist = staged.join(name).join("runtime").join("dist");
+                std::fs::create_dir_all(&rt_dist).unwrap();
+                std::fs::write(rt_dist.join("cli.js"), "// cli\n").unwrap();
+                std::fs::write(
+                    staged.join(name).join("deployment.json"),
+                    json!({
+                        "phase": "deployed",
+                        "deployedAt": crate::backup::iso_from_ms(now_ms - age_days * 86_400_000),
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            // Service's own home links `browser-svc-home`.
+            std::os::unix::fs::symlink(
+                staged
+                    .join("browser-svc-home")
+                    .join("runtime")
+                    .join("dist")
+                    .join("cli.js"),
+                service_home.join(".local").join("bin").join("toolroll"),
+            )
+            .unwrap();
+            // Service's own custom PATH dir links `browser-svc-path`.
+            std::os::unix::fs::symlink(
+                staged
+                    .join("browser-svc-path")
+                    .join("runtime")
+                    .join("dist")
+                    .join("cli.js"),
+                custom_path_bin.join("toolroll"),
+            )
+            .unwrap();
+            // Caller's additional home links `browser-b` (so planner sees a current stage even if
+            // service roots were mistakenly dropped!) and caller's pathEnv links `browser-caller-path`.
+            std::os::unix::fs::symlink(
+                staged
+                    .join("browser-b")
+                    .join("runtime")
+                    .join("dist")
+                    .join("cli.js"),
+                caller_home.join(".local").join("bin").join("toolroll"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(
+                staged
+                    .join("browser-caller-path")
+                    .join("runtime")
+                    .join("dist")
+                    .join("cli.js"),
+                caller_path_bin.join("standing-orders"),
+            )
+            .unwrap();
+
+            {
+                let conn = Connection::open(&db_path).unwrap();
+                conn.execute_batch(
+                    "PRAGMA journal_mode = WAL;
+                     CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);
+                     CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, role TEXT, outcome TEXT, branch TEXT, head_revision TEXT, started_at TEXT, finished_at TEXT, worktree TEXT);
+                     CREATE TABLE run_process (id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, pid INTEGER, exited_at TEXT);
+                     CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, released_at TEXT, expires_at TEXT NOT NULL);
+                     CREATE TABLE storage_sweep (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, source TEXT NOT NULL, actor TEXT NOT NULL, result TEXT NOT NULL);
+                     CREATE TABLE service_cursor (key TEXT PRIMARY KEY, value INTEGER NOT NULL, updated_at TEXT NOT NULL);
+                     CREATE TABLE action_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, repo TEXT, task_id TEXT, run_id INTEGER, action TEXT NOT NULL, outcome TEXT NOT NULL, source TEXT NOT NULL, detail TEXT);
+                     CREATE TABLE installation_fact (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                     CREATE TABLE check_result (id INTEGER PRIMARY KEY AUTOINCREMENT, recorded_at TEXT NOT NULL);
+                     CREATE TABLE local_observation (id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at TEXT NOT NULL);
+                     CREATE TABLE ci_flaky_observation (id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at TEXT NOT NULL);
+                     CREATE TABLE ci_pairing_rejected (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL);",
+                )
+                .unwrap();
+            }
+
+            let service_path_env = format!("{}:/usr/bin:/bin", custom_path_bin.display());
+            let caller_path_env = format!("{}:/usr/bin:/bin", caller_path_bin.display());
+            let body = json!({
+                "db": db_path.to_string_lossy(),
+                "home": caller_home.to_string_lossy(),
+                "pathEnv": caller_path_env,
+                "tempRoots": [],
+                "now": crate::backup::iso_from_ms(now_ms),
+                "save": false,
+            });
+
+            let machine = machine_context_from_os(Vec::new());
+            match mode {
+                "http-run" | "http-idle" => {
+                    let metrics = Arc::new(EngineMetrics::new());
+                    let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+                    let sched = Scheduler::new(db.clone(), dir.clone(), service_home.clone());
+                    let coord = HousekeepingCoordinator::new_with_path_env(
+                        db.clone(),
+                        sched,
+                        db_path.clone(),
+                        dir.clone(),
+                        service_home.clone(),
+                        service_path_env.clone(),
+                        machine,
+                    );
+                    let route = if mode == "http-run" {
+                        "/v1/housekeeping/sweep/run"
+                    } else {
+                        "/v1/housekeeping/sweep/idle"
+                    };
+                    let res = handle_housekeeping_route(
+                        Role::Executor,
+                        "POST",
+                        route,
+                        body,
+                        coord.clone(),
+                    )
+                    .await;
+                    db.shutdown();
+                    assert!(
+                        matches!(res, Some((200, Value::Object(_)))),
+                        "{mode} must succeed with sweep record, got: {res:?}"
+                    );
+                }
+                "cli-run" | "cli-idle" => {
+                    let sub = if mode == "cli-run" { "run" } else { "idle" };
+                    let res = dispatch_cli_housekeeping_op_with_path(
+                        "sweep",
+                        sub,
+                        &body,
+                        Some(&db_path),
+                        &service_home,
+                        Some(service_path_env.as_str()),
+                        None,
+                        &machine,
+                        None,
+                    );
+                    assert!(
+                        matches!(res, Ok(Value::Object(_))),
+                        "{mode} must succeed with sweep record, got: {res:?}"
+                    );
+                }
+                _ => unreachable!(),
+            }
+
+            let svc_home_kept = staged.join("browser-svc-home").is_dir();
+            let svc_path_kept = staged.join("browser-svc-path").is_dir();
+            let caller_path_kept = staged.join("browser-caller-path").is_dir();
+            let caller_home_kept = staged.join("browser-b").is_dir();
+            let prior_kept = staged.join("browser-a").is_dir();
+            let newest_kept = staged.join("browser-c").is_dir();
+            let dead_swept = !staged.join("browser-dead").exists();
+
+            let _ = std::fs::remove_dir_all(&dir);
+
+            assert!(
+                svc_home_kept,
+                "{mode}: runtime linked from service home MUST NOT be hidden by caller-supplied home"
+            );
+            assert!(
+                svc_path_kept,
+                "{mode}: runtime linked from custom service PATH dir MUST NOT be hidden by narrower caller pathEnv"
+            );
+            assert!(
+                caller_home_kept && caller_path_kept && prior_kept && newest_kept,
+                "{mode}: additive caller roots, prior, and newest must be preserved"
+            );
+            assert!(
+                dead_swept,
+                "{mode}: genuinely unused browser-dead must be swept"
+            );
+        }
     }
 }
