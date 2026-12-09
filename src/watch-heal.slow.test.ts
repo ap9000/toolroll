@@ -16,7 +16,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildIdentity, memoryChannel } from "./up-processes.js";
 import { PACKAGE_VERSION } from "./version.js";
-import { realProcessProbe } from "./runner-process.js";
+import { processStart } from "./runner-process.js";
 import { createRunHostDir, writeRunHostRecord, writeRunHostSpec } from "./run-host.js";
 import { readWorkerAdoptionMarker } from "./update-primitives.js";
 import { updateRepos } from "./repos.js";
@@ -32,7 +32,6 @@ import type { Runner } from "./builder.js";
 import { OK, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { freePort } from "../test/free-port.js";
-import { fakePid } from "../test/fake-pid.js";
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import { initRepo } from "../test/git-identity.js";
 
@@ -164,8 +163,12 @@ describe("self-healing: the watch survives a busy storm", () => {
     const hostDir = createRunHostDir(base, runId);
     const spec = writeRunHostSpec({ v: 1, runId, runtimeDist: base, hostDir, transport: "plain", file: process.execPath,
       args: [], env: {}, secretEnv: [], owner: "builder" });
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
+    await once(sleeper, "spawn");
+    const hostStarted = processStart(sleeper.pid!);
+    expect(hostStarted).not.toBeNull();
     writeRunHostRecord(base, { v: 1, runId, hostDir, specPath: spec.specPath, specDigest: spec.digest, runtimeDist: base,
-      pid: fakePid(1), started: "fixture", role: "builder", provider: "claude", model: null, taskRef, taskId,
+      pid: sleeper.pid!, started: hostStarted!, role: "builder", provider: "claude", model: null, taskRef, taskId,
       leaseId: "carried", branch, worktree, phase: "build", lastSeq: 0, createdAt: before.toISOString() });
     const journal: RuntimeUpdateJournal = {
       version: 1, id: "upd-deferred-open", stateDir: base, stageDir: join(base, "stage"), kind: "update",
@@ -178,7 +181,6 @@ describe("self-healing: the watch survives a busy storm", () => {
     const channel = memoryChannel("worker");
     const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
     const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
-    const host = vi.spyOn(realProcessProbe, "exists").mockReturnValue("present");
     const running = runOperate("up", [], line => lines.push(line), { databaseFile: db, agentRunner: agent,
       upRole: { port: channel.port, start: { type: "start", role: "worker", build, containment: null, databaseFile: db,
         config: { runner: "builder-1", token, repos: [], deferredRepos: [offline, returning], deferredGenerations: { [offline]: 0, [returning]: 0 }, pinnedRepos: [], projectRoots: [],
@@ -205,7 +207,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     } finally {
       channel.parent.stop(false);
       await running;
-      host.mockRestore();
+      try { sleeper.kill("SIGKILL"); } catch { /* gone */ }
       store.close();
     }
   });
@@ -418,9 +420,13 @@ describe("self-healing: the watch survives a busy storm", () => {
       v: 1, runId, runtimeDist: base, hostDir, transport: "plain", file: process.execPath,
       args: [], env: {}, secretEnv: [], owner: "builder",
     });
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
+    await once(sleeper, "spawn");
+    const hostStarted = processStart(sleeper.pid!);
+    expect(hostStarted).not.toBeNull();
     writeRunHostRecord(base, {
       v: 1, runId, hostDir, specPath: spec.specPath, specDigest: spec.digest, runtimeDist: base,
-      pid: fakePid(2), started: "fixture", role: "builder", provider: "claude", model: null, taskRef, taskId: "carried-busy",
+      pid: sleeper.pid!, started: hostStarted!, role: "builder", provider: "claude", model: null, taskRef, taskId: "carried-busy",
       leaseId: "carried-busy", branch, worktree, phase: "build", lastSeq: 0, createdAt: before.toISOString(),
     });
     const unhandled: unknown[] = [];
@@ -431,7 +437,6 @@ describe("self-healing: the watch survives a busy storm", () => {
     const channel = memoryChannel("worker");
     const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
     const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
-    const host = vi.spyOn(realProcessProbe, "exists").mockReturnValue("present");
     const running = runOperate("up", [], line => lines.push(line), {
       databaseFile: db, agentRunner: agent,
       openDatabase: file => {
@@ -476,7 +481,7 @@ describe("self-healing: the watch survives a busy storm", () => {
       process.off("unhandledRejection", onUnhandled);
       channel.parent.stop(false);
       await running;
-      host.mockRestore();
+      try { sleeper.kill("SIGKILL"); } catch { /* gone */ }
       store.close();
     }
   });
@@ -744,9 +749,13 @@ describe("self-healing: the watch survives a busy storm", () => {
       v: 1, runId, runtimeDist: base, hostDir, transport: "plain", file: process.execPath,
       args: [], env: {}, secretEnv: [], owner: "builder",
     });
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
+    await once(sleeper, "spawn");
+    const hostStarted = processStart(sleeper.pid!);
+    expect(hostStarted).not.toBeNull();
     writeRunHostRecord(base, {
       v: 1, runId, hostDir, specPath: spec.specPath, specDigest: spec.digest, runtimeDist: base,
-      pid: fakePid(3), started: "fixture", role: "builder", provider: "claude", model: null, taskRef, taskId: "carried-offline",
+      pid: sleeper.pid!, started: hostStarted!, role: "builder", provider: "claude", model: null, taskRef, taskId: "carried-offline",
       leaseId: "carried-offline", branch, worktree, phase: "build", lastSeq: 0, createdAt: before.toISOString(),
     });
     const channel = memoryChannel("worker");
@@ -756,7 +765,6 @@ describe("self-healing: the watch survives a busy storm", () => {
       if (message.type === "ready") done();
       if (message.type === "fatal") fatalMsg = message.detail;
     }));
-    const host = vi.spyOn(realProcessProbe, "exists").mockReturnValue("present");
     let workerEnded = false;
     const running = runOperate("up", [], line => lines.push(line), {
       databaseFile: db, agentRunner: agent, watchHeartbeatMs: 100, loopRelaunchMs: 50,
@@ -793,7 +801,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     } finally {
       channel.parent.stop(false);
       await running;
-      host.mockRestore();
+      try { sleeper.kill("SIGKILL"); } catch { /* gone */ }
       store.close();
     }
   });

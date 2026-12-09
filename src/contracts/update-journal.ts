@@ -121,7 +121,7 @@ export const runtimeUpdateJournalSchema = z.object({
    * so a vanishing or replaced pointer never bypasses proof that every original host identity has exited. */
   switchRunHosts: z.array(switchRunHostSchema).exactOptional(),
   custody: z.array(z.object({
-    runId: z.number().int().positive(), lease: z.string(), generation: z.number().int().positive(),
+    runId: z.number().int().positive(), lease: z.string(), generation: z.number().int().nonnegative(),
     launch: z.string(), workspace: z.string(), databaseGeneration: z.string(), applied: z.number().int().nonnegative(),
   })).exactOptional(),
 });

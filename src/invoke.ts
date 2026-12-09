@@ -374,10 +374,11 @@ export async function invokeAgent(
     let adoptTransportSessionId: string | null = null;
     let adoptTransportConflict = false;
     const stateDir = store.databaseFile() !== null ? dirname(store.databaseFile()!) : dirname(dirname(adoptRecord.hostDir));
+    const hasBinding = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`) !== undefined;
     const tailed = await superviseRunHost(stateDir, adoptRecord, {
       ...runHostCustodyCallbacks(store, runId, clock, adoptRecord),
       ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
-      alreadyRegistered: true,
+      alreadyRegistered: hasBinding,
       resumeFromCursor: true,
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
       shouldStopRun: () => {

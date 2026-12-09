@@ -663,7 +663,7 @@ test("u1: a job launched or a resume starting on an in-progress update is never 
   }
 }, 30_000);
 
-function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string, cwd: string, probe: ProcessProbe) {
+function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string, cwd: string, probe: ProcessProbe, leaseId = "lease-rb") {
   const hostDir = createRunHostDir(stateDir, runId);
   const launched = spawnRunHost({
     v: RUN_HOST_PROTOCOL_VERSION,
@@ -696,7 +696,7 @@ function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string,
     model: null,
     taskRef: 1,
     taskId: "T-1",
-    leaseId: "lease-rb",
+    leaseId,
     branch: "toolroll/T-1",
     worktree: cwd,
     phase: "build",
@@ -716,7 +716,7 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
     try {
       const wt = join(f.root, "wt-1"); mkdirSync(wt, { recursive: true });
       const runId = f.startRun();
-      const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe);
+      const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe, "lease");
       const outcome = await f.start({ hostProbe: probe, healthy: async j => j.phase === "rolling-back" }, "now");
       expect(outcome.phase).toBe("restored");
       const inspected = inspectRunHost(f.stateDir, runId, probe);
@@ -791,28 +791,29 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
 /** Two open builds with real detached hosts; build A's agent exits once `sentinel` exists, build B's keeps running. */
 function twoGatedBuilds(f: ReturnType<typeof fixture>, probe: ProcessProbe) {
   const d = f.db();
-  const ids: number[] = [];
+  const ids: { runId: number; ref: number; label: string }[] = [];
   try {
     for (const label of ["A", "B"]) {
       d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES(?,?,'running','x','x')").run(`T-${label}`, label);
       d.prepare("INSERT INTO task_ref(backend,external_id) VALUES('built-in',?)").run(`T-${label}`);
       const ref = Number(d.prepare("SELECT id FROM task_ref WHERE external_id=?").get(`T-${label}`)!["id"]);
       d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES(?,?,1,'worker','2026-09-29T19:59:00Z','2026-09-29T21:00:00Z','2026-09-29T19:59:00Z')").run(`lease-${label}`, ref);
-      ids.push(Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,?,'worker','builder','claude',?,?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref, `lease-${label}`, `toolroll/T-${label}`, join(f.root, `wt-${label}`)).lastInsertRowid));
+      const runId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,?,'worker','builder','claude',?,?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref, `lease-${label}`, `toolroll/T-${label}`, join(f.root, `wt-${label}`)).lastInsertRowid);
+      ids.push({ runId, ref, label });
     }
   } finally { d.close(); }
   const sentinel = join(f.root, "a.go");
-  const spawnOne = (runId: number, code: string) => {
-    const hostDir = createRunHostDir(f.stateDir, runId);
-    const launched = spawnRunHost({ v: RUN_HOST_PROTOCOL_VERSION, runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", code], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
+  const spawnOne = (one: { runId: number; ref: number; label: string }, code: string) => {
+    const hostDir = createRunHostDir(f.stateDir, one.runId);
+    const launched = spawnRunHost({ v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", code], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
     hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
-    writeRunHostRecord(f.stateDir, { v: RUN_HOST_PROTOCOL_VERSION, runId, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: f.oldDist, pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: 1, taskId: `T-${runId}`, leaseId: "lease", branch: null, worktree: null, phase: "build", lastSeq: 0, createdAt: "2026-09-29T19:59:00.000Z" });
+    writeRunHostRecord(f.stateDir, { v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: f.oldDist, pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: one.ref, taskId: `T-${one.label}`, leaseId: `lease-${one.label}`, branch: null, worktree: null, phase: "build", lastSeq: 0, createdAt: "2026-09-29T19:59:00.000Z" });
     launched.releaseGate();
     return launched;
   };
   const a = spawnOne(ids[0]!, `const fs=require("fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(sentinel)})){clearInterval(t);process.stdout.write("A finished\\n");process.exit(0);}},25);setTimeout(()=>process.exit(124),20000);`);
   const b = spawnOne(ids[1]!, "setTimeout(() => process.exit(0), 20_000)");
-  return { runA: ids[0]!, runB: ids[1]!, a, b, sentinel };
+  return { runA: ids[0]!.runId, runB: ids[1]!.runId, a, b, sentinel };
 }
 
 test("c7-rollback: a run that finished behind the activation gate keeps its record, so the restored version closes it out from its exit record", async () => {

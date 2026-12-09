@@ -18129,6 +18129,14 @@ export function rebindAdoptedRunClaim(
     const run = store.getRun(runId);
     if (run === null || run.outcome !== null) return false;
     const db = store.handle;
+    const hasClaim = db.prepare("SELECT 1 FROM claim WHERE lease_id = ?").get(run.leaseId) !== undefined;
+    if (run.role === "reviewer" && run.leaseId.startsWith("review:") && !hasClaim) {
+      // Reviewer runs admitted via review_request carry no claim row; CAS on watch_incarnation when provided.
+      const changed = db.prepare(`UPDATE run SET runner = ?, watch_incarnation = ?
+        WHERE id = ? AND outcome IS NULL AND (? = 0 OR watch_incarnation IS ?)`)
+        .run(runner, incarnation, runId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null);
+      return Number(changed.changes) === 1;
+    }
     const expires = new Date(now.getTime() + leaseMs).toISOString();
     const changed = db.prepare(`UPDATE claim SET runner = ?, incarnation = ?, expires_at = ?, heartbeat_at = ?
       WHERE lease_id = ? AND released_at IS NULL AND (? = 0 OR incarnation IS ?) AND NOT EXISTS

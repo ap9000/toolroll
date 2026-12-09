@@ -18,7 +18,9 @@ export function runOccupancyProblem(store: Store, runId: number, now: Date): str
   const path = store.getRun(runId)?.worktree;
   if (path) {
     try {
-      const occupancy = worktreeProcessOccupancy(path, true);
+      const wt = store.getWorktree(path);
+      const requireExisting = wt !== null && wt.releasedAt === null;
+      const occupancy = worktreeProcessOccupancy(path, requireExisting);
       if (occupancy.held) return `workspace still held by process ${occupancy.by}`;
     } catch { return "workspace occupancy could not be verified"; }
   }
@@ -56,10 +58,18 @@ export function reserveHostedLaunch(store: Store, runId: number, now: Date): num
   return store.transact(() => {
     const database = store.databaseFile();
     if (database && updateActivationGated(dirname(database))) throw Error("Runtime update holds new host launches");
-    const owner = store.handle.prepare(`SELECT c.lease_id FROM run r JOIN claim c ON c.lease_id = r.lease_id
-      WHERE r.id = ? AND r.outcome IS NULL AND c.released_at IS NULL AND c.expires_at > ?
-      AND NOT EXISTS (SELECT 1 FROM claim newer WHERE newer.task_ref = c.task_ref AND newer.lease_generation > c.lease_generation)`).get(runId, now.toISOString());
-    if (!owner || store.serviceCursor(`host-reserved:${runId}`) !== 0) throw Error("Host launch no longer owns this claim");
+    const run = store.getRun(runId);
+    if (!run || run.outcome !== null) throw Error("Host launch no longer owns this claim");
+    const hasClaim = store.handle.prepare("SELECT 1 FROM claim WHERE lease_id = ?").get(run.leaseId) !== undefined;
+    const isClaimlessReview = run.role === "reviewer" && run.leaseId.startsWith("review:") && !hasClaim;
+    const isUnclaimedStandalone = run.leaseId === "unclaimed" && !hasClaim;
+    if (!isClaimlessReview && !isUnclaimedStandalone) {
+      const owner = store.handle.prepare(`SELECT c.lease_id FROM run r JOIN claim c ON c.lease_id = r.lease_id
+        WHERE r.id = ? AND r.outcome IS NULL AND c.released_at IS NULL AND c.expires_at > ?
+        AND NOT EXISTS (SELECT 1 FROM claim newer WHERE newer.task_ref = c.task_ref AND newer.lease_generation > c.lease_generation)`).get(runId, now.toISOString());
+      if (!owner) throw Error("Host launch no longer owns this claim");
+    }
+    if (store.serviceCursor(`host-reserved:${runId}`) !== 0) throw Error("Host launch no longer owns this claim");
     store.setServiceCursor(`host-reserved:${runId}`, 1, now);
     return store.reserveRunProcess(runId, now, true);
   });

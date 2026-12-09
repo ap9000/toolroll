@@ -169,20 +169,42 @@ export function runHostCustodyCallbacks(
       : undefined;
   const prefixKey = launch === undefined ? null : `host-prefix:${runId}:${hostIdentityKey(launch)}`;
   const verifyBinding = () => {
+    if (!launch) throw Error("Missing custody launch identity");
     const row = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key=?").get(`run_launch:${runId}`);
-    const bound = JSON.parse(String(row?.value ?? null));
-    if (!launch || bound?.phase !== "host-launch-started" || bound.pid !== launch.pid
-        || bound.started !== launch.started || bound.specDigest !== launch.specDigest)
+    if (row) {
+      type SavedBinding = { phase?: unknown; pid?: unknown; started?: unknown; specDigest?: unknown };
+      let bound: SavedBinding | null = null;
+      try { bound = JSON.parse(String(row.value)) as SavedBinding; } catch { bound = null; }
+      if (bound?.phase !== "host-launch-started" || bound.pid !== launch.pid
+          || bound.started !== launch.started || bound.specDigest !== launch.specDigest)
+        throw Error("Custody launch binding changed");
+      return;
+    }
+    if (store.serviceCursor(`host-reserved:${runId}`) !== 0) {
+      throw Error("Custody launch binding missing for reserved launch");
+    }
+    const run = store.getRun(runId);
+    if (!run || run.outcome !== null) {
       throw Error("Custody launch binding changed");
+    }
   };
   const sealTerminal = (last: number, kind: "run_host.exited" | "run_host.crashed") => store.transact(() => {
-    if (!launch || !prefixKey || last < 1 || store.serviceCursor(prefixKey) !== last
-        || store.serviceCursor(`${prefixKey}:exit`) !== last) throw Error("Incomplete custody prefix or missing exit event");
+    if (!launch || !prefixKey || last < 1 || store.serviceCursor(prefixKey) !== last)
+      throw Error("Incomplete custody prefix or missing exit event");
+    if (kind === "run_host.exited" && store.serviceCursor(`${prefixKey}:exit`) !== last)
+      throw Error("Incomplete custody prefix or missing exit event");
     verifyBinding();
     const digest = hostIdentityKey(launch);
+    const hasLaunch = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key=?").get(`run_launch:${runId}`) !== undefined
+      || store.serviceCursor(`host-reserved:${runId}`) !== 0;
     const cursor = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_host_cursor:${runId}:${digest}`);
-    const seal = JSON.parse(String(cursor?.value ?? null));
-    if (!seal?.terminal || seal.hostSeq !== last || !store.handle.prepare("SELECT 1 FROM engine_event WHERE seq = ? AND run_id = ? AND kind = ?").get(seal.engineEventSeq ?? -1, runId, kind) || seal.eventGap != null) throw Error("Host exit has no complete terminal seal");
+    if (cursor) {
+      const seal = JSON.parse(String(cursor.value ?? null));
+      if (!seal?.terminal || seal.hostSeq !== last || !store.handle.prepare("SELECT 1 FROM engine_event WHERE seq = ? AND run_id = ? AND kind = ?").get(seal.engineEventSeq ?? -1, runId, kind) || seal.eventGap != null)
+        throw Error("Host exit has no complete terminal seal");
+    } else if (hasLaunch) {
+      throw Error("Host exit has no complete terminal seal");
+    }
     store.setServiceCursor(`host-sealed:${runId}:${digest}`, last, clock());
   });
   return {

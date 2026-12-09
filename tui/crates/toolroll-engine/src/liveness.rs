@@ -840,7 +840,7 @@ pub fn group_taken_since_exit_from_births(
 /// to now belong to newer process(es) born after the historical witness ended.
 pub fn darwin_proven_reused(
     pid: u32,
-    group: bool,
+    _group: bool,
     observed_at: Option<&str>,
     finished_at: Option<&str>,
     _exited_at: Option<&str>,
@@ -853,8 +853,11 @@ pub fn darwin_proven_reused(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    // Newer current members cannot prove the original group was ever empty.
-    !group && proven_newer_birth_at(pid, observed_at, finished_at, now_ms, probe)
+    // Darwin's forkproc excludes existing PIDs, PGIDs, and session IDs under proc_list_lock, so
+    // a proven newer process whose PID equals the saved PGID is a kernel-backed discontinuity
+    // proof that the old group ceased to exist before allocation. Arbitrary group members' births
+    // are NOT used (continuous membership turnover never produces a new process with PID == PGID).
+    proven_newer_birth_at(pid, observed_at, finished_at, now_ms, probe)
 }
 
 pub fn process_may_be_alive_native(

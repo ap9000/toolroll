@@ -12,7 +12,7 @@
  * `exit.json`, or retires hosts that vanished without an exit record.
  */
 import type { Store } from "./store.js";
-import { hostedLeaseHeld, hostIdentityKey } from "./host-custody.js";
+import { hostedLeaseHeld, hostIdentityKey, runOccupancyProblem } from "./host-custody.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -472,7 +472,16 @@ export function pruneClosedRunHostRecords(stateDir: string, store: Store, now: D
       const run = store.getRun(rec.runId);
       if (!run || run.outcome === null || run.leaseId !== rec.leaseId) return;
       const key = hostIdentityKey(rec);
-      if (!store.serviceCursor(`host-sealed:${rec.runId}:${key}`) || hostedLeaseHeld(store, rec.leaseId, now)) return;
+      const hasLaunch = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key=?").get(`run_launch:${rec.runId}`) !== undefined
+        || store.serviceCursor(`host-reserved:${rec.runId}`) !== 0;
+      if (hasLaunch) {
+        if (!store.serviceCursor(`host-sealed:${rec.runId}:${key}`) || hostedLeaseHeld(store, rec.leaseId, now)) return;
+      } else {
+        const inspected = inspectRunHost(stateDir, rec.runId, undefined, store.databaseFile() ?? undefined);
+        if (inspected.status === "alive" || inspected.status === "storage-error") return;
+        if (inspected.status === "unsupported-version" && inspected.hostGone !== true) return;
+        if (runOccupancyProblem(store, rec.runId, now) !== null) return;
+      }
       const path = runHostPointerPath(stateDir, rec.runId);
       const bytes = readPrivateFileStrict(path, MAX_RECORD_BYTES);
       if (!bytes) return;
@@ -483,6 +492,23 @@ export function pruneClosedRunHostRecords(stateDir: string, store: Store, now: D
     });
   }
   return removed;
+}
+
+/** Delete a single run-host pointer only if its on-disk content still matches `expected`. */
+export function removeVerifiedRunHostRecord(stateDir: string, expected: Pick<RunHostRecord, "runId" | "hostDir" | "leaseId" | "pid" | "started" | "specDigest">): boolean {
+  const path = runHostPointerPath(stateDir, expected.runId);
+  const bytes = readPrivateFileStrict(path, MAX_RECORD_BYTES);
+  if (!bytes) return false;
+  try {
+    const current = JSON.parse(bytes.toString("utf8")) as RunHostRecord;
+    if (current.hostDir !== expected.hostDir || current.leaseId !== expected.leaseId || hostIdentityKey(current) !== hostIdentityKey(expected)) {
+      return false;
+    }
+    rmSync(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function writeRunAdoptionContext(hostDir: string, ctx: RunAdoptionContext): string {
@@ -519,6 +545,41 @@ export function readRunHostExit(hostDir: string): RunHostExitRecord | null {
 
 export function writeRunHostStop(hostDir: string, reason: string, mode: "safe-point" | "hard" = "safe-point"): void {
   writeAtomicPrivateJson(runHostStopPath(hostDir), { v: 1, mode, reason, at: new Date().toISOString() });
+}
+
+/** Write `stop.json` only after re-verifying the pointer identity and private host directory containment. */
+export function writeRunHostStopBound(
+  stateDir: string,
+  expected: Pick<RunHostRecord, "runId" | "hostDir" | "leaseId" | "pid" | "started" | "specDigest">,
+  reason: string,
+  mode: "safe-point" | "hard" = "safe-point",
+): boolean {
+  const rootPath = runHostsRoot(stateDir);
+  const ptrBytes = readPrivateFileStrict(runHostPointerPath(stateDir, expected.runId), MAX_RECORD_BYTES);
+  if (!ptrBytes) return false;
+  let current: RunHostRecord;
+  try {
+    current = JSON.parse(ptrBytes.toString("utf8")) as RunHostRecord;
+  } catch {
+    return false;
+  }
+  if (current.runId !== expected.runId || current.hostDir !== expected.hostDir
+      || current.leaseId !== expected.leaseId || hostIdentityKey(current) !== hostIdentityKey(expected)) {
+    return false;
+  }
+  try {
+    const rootSt = lstatSync(rootPath);
+    if (!rootSt.isDirectory() || rootSt.isSymbolicLink()) return false;
+    const rootReal = realpathSync(rootPath);
+    const hostSt = lstatSync(current.hostDir);
+    if (!hostSt.isDirectory() || hostSt.isSymbolicLink()) return false;
+    const hostReal = realpathSync(current.hostDir);
+    if (dirname(hostReal) !== rootReal) return false;
+    writeAtomicPrivateJson(runHostStopPath(hostReal), { v: 1, mode, reason, at: new Date().toISOString() });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function appendRunHostLiveInput(hostDir: string, line: string): void {
