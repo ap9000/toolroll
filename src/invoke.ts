@@ -1806,15 +1806,16 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
  * database writable. Where nothing can confine them, they run only when an instance operator allowed unconfined agents.
  */
 export function fencedCheckoutCommands(store: Store, repo: string, checkout: string, inner: Runner, available: () => boolean = () => macosFenceAvailable() || linuxFenceAvailable(),
-  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, stampRuns: readonly number[] = [], customEvidenceRoot: string | null = null): Runner {
-  if (inner !== runCommand) return inner;
+  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, stampRuns: readonly number[] = [], customEvidenceRoot: string | null = null, beforeLaunch?: () => void): Runner {
+  if (inner !== runCommand) return beforeLaunch === undefined ? inner : (file, args, options) => { beforeLaunch(); return inner(file, args, options); };
   return async (file, args, options) => {
+    beforeLaunch?.();
     if (!available()) {
-      if (store.unfencedAgentsAllowed()) { stampLaunch(store, stampRuns, unfencedStamp()); return inner(file, args, options); }
+      if (store.unfencedAgentsAllowed()) { beforeLaunch?.(); stampLaunch(store, stampRuns, unfencedStamp()); return inner(file, args, options); }
       return { code: 1, stdout: "", stderr: `${noConfinementWords("the project's checks", "they didn't run")}\n`, timedOut: false, notFound: false };
     }
     const databaseFile = store.databaseFile();
-    if (databaseFile === null) { stampLaunch(store, stampRuns, unfencedStamp()); return inner(file, args, options); }
+    if (databaseFile === null) { beforeLaunch?.(); stampLaunch(store, stampRuns, unfencedStamp()); return inner(file, args, options); }
     const localMode = localModeOn(store);
     const unsandboxed = access === "unsandboxed" && !localMode;
     const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-")));
@@ -1824,6 +1825,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       // Not sandboxed (check-access.ts): the project's checks are trusted by the whole instance, as before 0.9.66. Never
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
       if (unsandboxed) {
+        beforeLaunch?.();
         stampLaunch(store, stampRuns, unfencedStamp());
         return await inner(file, args, { ...options, env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
       }
@@ -1865,6 +1867,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
           : fastGh !== null
             ? { ...grants, signIns: { ...fastGh.grants, read: fastGh.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) } }
             : grants;
+        beforeLaunch?.();
         stampLaunch(store, stampRuns, fencedStamp(signIns === null ? "sandboxed" : "sign-ins", launch.fence, given, signIns === null ? undefined : network));
         return await inner(file, args, {
           ...options,
@@ -2069,11 +2072,11 @@ export const ranAtLine = (level: CheckAccess): string | null => level === "sandb
 
 /** A saved result's check command runner (batch-checks.ts, result-follow-ups.ts): its level and network worked out right
  * now (checkoutLaunchOf), and how it actually runs told to `ran`. */
-export function checkoutRunner(store: Store, repo: string, checkout: string, inner: Runner, runIds: readonly number[], ran: (level: CheckAccess) => void, platform: NodeJS.Platform = process.platform, customEvidenceRoot: string | null = null): Runner {
+export function checkoutRunner(store: Store, repo: string, checkout: string, inner: Runner, runIds: readonly number[], ran: (level: CheckAccess) => void, platform: NodeJS.Platform = process.platform, customEvidenceRoot: string | null = null, beforeLaunch?: () => void): Runner {
   return (file, args, options) => {
     const launch = checkoutLaunchOf(store, repo, runIds, platform);
     ran(actualCheckAccess(store, launch.access));
-    return fencedCheckoutCommands(store, repo, checkout, inner, undefined, launch.access, launch.network, checkoutSandboxOf(store, repo, runIds), runIds, customEvidenceRoot)(file, args, options);
+    return fencedCheckoutCommands(store, repo, checkout, inner, undefined, launch.access, launch.network, checkoutSandboxOf(store, repo, runIds), runIds, customEvidenceRoot, beforeLaunch)(file, args, options);
   };
 }
 

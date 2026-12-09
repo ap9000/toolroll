@@ -118,7 +118,7 @@ export type FollowThroughData = {
 
 export function followThroughData(store: Store, root: string, taskId: string, href: string, canAct: boolean, now: Date): FollowThroughData {
   const findings = findingsOfTask(store, taskId);
-  const open = findings.filter(one => one.state === "open" || one.state === "with-person").length;
+  const open = findings.filter(one => one.state !== "closed").length;
   const repairs = checkRepairsOfTask(store, taskId).filter(one => one.state !== "closed");
   const pairs = evidencePairsOf(store, root, taskId, now);
   const step = failingFirstOf(store, taskId);
@@ -143,8 +143,8 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
         line: findingLine(one),
         standing: findingStandingWords(one),
         from: findingFromWords(one),
-        action: one.action,
-        answered: one.state === "accepted" || one.state === "rejected",
+        canClose: one.state !== "closed",
+        canResend: one.state === "accepted" || one.state === "rejected",
       })),
     },
     repairs: repairs.length === 0 ? null : {
