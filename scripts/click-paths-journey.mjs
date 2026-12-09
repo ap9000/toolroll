@@ -31,6 +31,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ROOT, assertFixtureSafe, isolateEnvironment } from "./settings-journey/fixture.mjs";
+import { chromiumLaunchOptions } from "./chrome-launch.mjs";
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => { const at = args.indexOf(name); return at === -1 ? fallback : args[at + 1]; };
@@ -211,7 +212,7 @@ const FLOWS = [
 const report = { synthetic: true, modelCalls: 0, viewport: "1440x900", flows: {} };
 const failures = [];
 const { chromium, executable } = await playwright();
-const browser = await chromium.launch({ headless: true, ...(executable === null ? {} : { executablePath: executable }) });
+const browser = await chromium.launch(chromiumLaunchOptions({ headless: true, ...(executable === null ? {} : { executablePath: executable }) }));
 try {
   for (const flow of FLOWS.filter(one => only === null || only.test(one.name))) {
     const world = await demoWorld(flow);

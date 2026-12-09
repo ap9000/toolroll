@@ -610,6 +610,8 @@ describe("Chrome launch", () => {
     const { args, env } = launchOf(dir, "work");
     expect(env.filter(name => /^(OP_|SLACK_)/.test(name))).toEqual([]);
     const profileDir = join(dir, ".local", "share", "toolroll", "browser-profiles", "work");
+    expect(args).toContain("--use-mock-keychain");
+    expect(args).toContain("--password-store=basic");
     expect(args).toContain("--remote-debugging-pipe");
     expect(args).toContain(`--user-data-dir=${profileDir}`);
     expect(args.filter(a => /remote-debugging-(port|address)|profile-directory/.test(a))).toEqual([]);

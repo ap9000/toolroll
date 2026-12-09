@@ -21,6 +21,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canvasCacheRoot, imageMime, repoHash, webSlug } from "./canvas-reads.js";
 import { gitStateKey } from "./canvas-state-key.js";
+import { chromeLaunchArgs } from "./chrome-launch.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
@@ -267,7 +268,7 @@ function resolveExecutableOnPath(cmd: string): string {
 async function captureUrlWithBrowser(browser: string, url: string, width: number, height: number, outPath: string): Promise<boolean> {
   const tmpPath = `${outPath}.tmp-${process.pid}-${Date.now()}.png`;
   return new Promise(resolveShot => {
-    const args = [
+    const args = chromeLaunchArgs([
       "--headless=new",
       "--disable-gpu",
       "--no-first-run",
@@ -277,7 +278,7 @@ async function captureUrlWithBrowser(browser: string, url: string, width: number
       "--virtual-time-budget=2500",
       `--screenshot=${tmpPath}`,
       url,
-    ];
+    ]);
     const child = spawn(browser, args, { stdio: "ignore", env: withoutLeadTokenEnv({ ...process.env, HOME: homedir() }) });
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } }, CHROME_SHOT_TIMEOUT_MS);
     child.on("error", () => {

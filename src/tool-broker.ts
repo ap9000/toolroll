@@ -24,6 +24,7 @@ import type { AddressInfo } from "node:net";
 import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import { delimiter, isAbsolute, resolve, sep } from "node:path";
 import type { ToolSpec } from "./contracts/integration-metadata.js";
+import { playwrightMcpEnv } from "./chrome-launch.js";
 import { withoutLeadTokenEnv } from "./names.js";
 
 /** One tool a launch may use: its values (never leaving this process) and, for research, the only actions it offers. */
@@ -147,7 +148,7 @@ class LocalServer {
   pid(): number | null { return this.child?.pid ?? null; }
 
   private start(): ChildProcess | null {
-    const env = serverEnv(this.options.env ?? process.env, this.options.omitEnv ?? [], this.options.pass ?? {}, this.tool.values);
+    const env = serverEnv(this.options.env ?? process.env, this.options.omitEnv ?? [], { ...playwrightMcpEnv(this.tool.spec, this.tool.values), ...this.options.pass }, this.tool.values);
     const planted = workspaceBytes(this.tool.spec.command!, this.tool.spec.args, this.options.cwd, env["PATH"], this.options.untrusted ?? []);
     if (planted !== null) { this.refusal = `The tool's server would run ${planted}, inside what this build can write, so it was not started.`; return null; }
     const wrap = this.options.wrap?.() ?? null;

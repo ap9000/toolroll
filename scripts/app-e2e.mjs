@@ -29,6 +29,7 @@ import { createHash, generateKeyPairSync, randomBytes, sign as signWith } from "
 import { checkedEnv, ownRoot, flag, keyedHeaders, kitSave, freePort, GiveUp, groupAlive, groupList, option, own, REAL_MODEL, REAL_TURN_MS, SCRIPTED, signInLinkFrom, signInOpenerStandIn, Skip, SKIPPED_FADE, spawnOwned, stopGroups, waitFor, world, insideFence, watchHydration, untilHydrated, gotoSettled } from "./e2e-kit.mjs";
 import { makeTempRoot } from "./suite-lifecycle.mjs";
 import { isolatedEnvironment } from "./isolated-env.mjs";
+import { chromiumLaunchOptions } from "./chrome-launch.mjs";
 /** The saved login `up` writes: in the reserved secrets folder, else (an older install) beside the database. */
 const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-login.txt")) ? join(state, ".toolroll-secrets", "up-login.txt") : join(state, "up-login.txt");
 
@@ -3409,7 +3410,7 @@ await journey("onboarding", SCRIPTED, "With no agent signed in, Chat shows the e
 
 await journey("onboarding", SCRIPTED, "Another address shows what it is, where Toolroll answers, and the exact command", [], async () => {
   const install = fresh.claude ?? fresh.none ?? await freshInstall("host", { claude: false });
-  const other = await w.browser.browserType().launch({ args: [`--host-resolver-rules=MAP studio.lan 127.0.0.1`] });
+  const other = await w.browser.browserType().launch(chromiumLaunchOptions({ args: [`--host-resolver-rules=MAP studio.lan 127.0.0.1`] }));
   try {
     for (const [colorScheme, width, height] of [["light", 1440, 900], ["dark", 390, 844], ["dark", 1440, 900], ["light", 390, 844]]) {
       const context = await other.newContext({ viewport: { width, height }, colorScheme, deviceScaleFactor: 1 });

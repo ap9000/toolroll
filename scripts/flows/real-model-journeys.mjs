@@ -36,6 +36,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { BROWSER_CHECK, exactly, here, loadPlaywright, retryCleared, retrySet } from "../e2e-kit.mjs";
+import { chromiumLaunchOptions } from "../chrome-launch.mjs";
 import { gateWords, limiter, openGate } from "../provider-gate.mjs";
 
 const args = process.argv.slice(2);
@@ -141,7 +142,7 @@ let ok = true;
 async function browserProblem() {
   try {
     const { chromium } = await loadPlaywright();
-    const started = await chromium.launch({ timeout: 60_000 });
+    const started = await chromium.launch(chromiumLaunchOptions({ timeout: 60_000 }));
     await started.close();
     return null;
   } catch (error) { return String(error?.message ?? error).split("\n")[0]; }

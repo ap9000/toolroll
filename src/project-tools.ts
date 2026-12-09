@@ -47,6 +47,7 @@ import { SecretLockBusy, SecretStoreError, asyncBackend, destroyOwnFile, prepare
 import { ACCESS, GRANTED, REFRESH, RenewalLate, mintRunToken, mintsRunTokens, oneAtATime, runScope, scopeList, signedIn, withinDeadline } from "./oauth-run-token.js";
 import { HEADER_NAME, SECRET_NAME, TOOL_NAME as NAME, TOOL_SPEC_LIMITS as LIMITS, readToolSpec, type ToolSecret, type ToolSpec } from "./contracts/integration-metadata.js";
 import { canonicalJson } from "./canonical-json.js";
+import { CHROME_NO_KEYCHAIN_ARGS, playwrightMcpEnv } from "./chrome-launch.js";
 
 export type { ToolSecret, ToolSpec };
 
@@ -81,7 +82,7 @@ const RESERVED_ENV = { has: (name: string): boolean => RESERVED_ENV_NAMES.has(na
 export const TOOL_CATALOG: readonly (ToolSpec & { label: string })[] = [
   { label: "Playwright", name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--headless"], url: null, secrets: [], bearer: null, headerSecrets: {},
     about: "Drives a real browser to open pages, click through them and take screenshots." },
-  { label: "Chrome DevTools", name: "chrome-devtools", transport: "stdio", command: "npx", args: ["-y", "chrome-devtools-mcp@1.10.1", "--headless", "--isolated"], url: null, secrets: [], bearer: null, headerSecrets: {},
+  { label: "Chrome DevTools", name: "chrome-devtools", transport: "stdio", command: "npx", args: ["-y", "chrome-devtools-mcp@1.10.1", "--headless", "--isolated", ...CHROME_NO_KEYCHAIN_ARGS.map(arg => `--chrome-arg=${arg}`)], url: null, secrets: [], bearer: null, headerSecrets: {},
     about: "Inspects pages in Chrome: console errors, network requests and performance." },
   { label: "Context7", name: "context7", transport: "stdio", command: "npx", args: ["-y", "@upstash/context7-mcp@4.1.1"], url: null, secrets: [{ name: "CONTEXT7_API_KEY", optional: true }], bearer: null, headerSecrets: {},
     about: "Looks up current documentation for libraries and frameworks." },
@@ -654,7 +655,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
   return new Promise(resolve => {
     let child: ReturnType<typeof spawn>;
     try {
-      const childEnv = stdioToolEnv(base, omit, values, fence !== null);
+      const childEnv = stdioToolEnv(base, omit, values, fence !== null, playwrightMcpEnv(spec, values));
       const launch = confined(spec.command!, spec.args, { ...fence, temp: childEnv["TMPDIR"] });
       // A fenced server gets no chat or vault variable (protected-storage.ts) but the tool's own secrets, set by name;
       // no server ever receives a lead-token variable.
