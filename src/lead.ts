@@ -59,7 +59,7 @@ import { repoPathOf, LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCH
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
 import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadEffort, type SubscriptionLeadRunner } from "./subscription-chat.js";
-import { LEAD_REPLY_LIMITS, leadContext, type LeadChannel } from './lead-context.js';
+import { LEAD_REPLY_LIMITS, leadContextData, type LeadChannel } from './lead-context.js';
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
 import { attachmentDataSection, attachmentNotes, turnAttachments, type AttachmentDataEntry, type AttachmentFiles } from "./companion/attachments.js";
@@ -471,13 +471,21 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
 
   const view = leadViewContextFor(store, who);
   // Names in the bundle are deliberate (the lead's, the person's first name, project labels); everything else is scrubbed.
-  const contextDocument = leadContext(store, who.repos, now, { owner: who.name, thread: thread.id, query: message, redact: text => redactForLead(text, view),
+  const { data: contextData, document: contextDocument } = leadContextData(store, who.repos, now, { owner: who.name, thread: thread.id, query: message, redact: text => redactForLead(text, view),
     projectName: (path, index) => projectLabelForLead(path, index, view.names),
     ...(input.integrations === undefined ? {} : { integrations: input.integrations }),
     ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.leadName === undefined ? {} : { leadName: input.leadName }) });
   // Attached files' contents are DATA too (the contract: untrusted, embedded commands ignored), after everything else.
-  const attachmentData = input.attachmentFiles === undefined ? null : attachmentDataSection(input.attachmentFiles, text => redactForLead(text, view));
+  let activeAttachmentFiles: readonly AttachmentDataEntry[] | undefined = input.attachmentFiles;
+  const attachmentData = activeAttachmentFiles === undefined ? null : attachmentDataSection(activeAttachmentFiles, text => redactForLead(text, view));
   let document = attachmentData === null ? contextDocument : `${contextDocument}\n\n${attachmentData}`;
+  const hasSecretInData = (): boolean =>
+    hasSecretInDecodedValue(contextData)
+    || (activeAttachmentFiles !== undefined && activeAttachmentFiles.some(one =>
+      scanForSecrets(one.name).length > 0
+      || scanForSecrets(redactForLead(one.name, view)).length > 0
+      || (one.text !== undefined && (scanForSecrets(one.text).length > 0 || scanForSecrets(redactForLead(one.text, view)).length > 0))))
+    || scanForSecrets(document).length > 0;
   // A team room names who wrote each message; a person's own queued message is just theirs.
   const authoredMessage = input.queuedMessageId === undefined || personalQueued ? message : `From ${who.name}:\n${message}`;
   const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
@@ -513,7 +521,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   // smaller (the advertised set) and is scanned whole before every dispatch.
   const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS);
   const base = direct ? composeDirect("", LEAD_TOOL_SCHEMAS, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
-  if (scanForSecrets(document).length > 0 || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history) || scanForSecrets(base).length > 0) return refuse("secret-in-context");
+  if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history) || scanForSecrets(base).length > 0) return refuse("secret-in-context");
   // Fit the bounded tool loop to the already-authorized remaining allowance.
   // Context/history growth must not demand a larger budget for a simple reply.
   // Each chosen step retains the same worst-case call/output accounting.
@@ -577,6 +585,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   if (input.queuedMessageId === undefined && input.attachments !== undefined) {
     const bound = turnAttachments(store, input.attachments, admitted.messageId);
     if (bound.entries.length > 0) {
+      activeAttachmentFiles = bound.entries;
       const boundData = attachmentDataSection(bound.entries, text => redactForLead(text, view));
       if (boundData !== null) document = `${contextDocument}\n\n${boundData}`;
     }
@@ -695,10 +704,10 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     }
     lastAdvertisedPrefix = advertisedPrefix;
     const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs);
-    // Scan decoded text (including multiline thinking blocks, tool args, and decoded tool results) BEFORE JSON
-    // serialization so `\n`/`\t` JSON escapes cannot mask word boundaries in `scanForSecrets`, while keeping signed
-    // thinking blocks untouched when clean.
-    if (scanForSecrets(document).length > 0 || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history)) {
+    // Scan decoded text (including multiline DATA fields, attachments, thinking blocks, tool args, and decoded tool
+    // results) BEFORE JSON serialization so `\n`/`\t` JSON escapes cannot mask word boundaries in `scanForSecrets`,
+    // while keeping signed thinking blocks untouched when clean.
+    if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history)) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
     const request = direct ? composeDirect(input.key as string, advertised, true, stepBudget) : composeSubscription(advertised, coreToolsCount, stepBudget);

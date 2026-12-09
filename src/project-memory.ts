@@ -270,14 +270,28 @@ const relevantFtsQuery = (query: string): string => {
   return terms.join(' OR ');
 };
 
-function runMemoryQuery(store: Store, args: { actor: string; repos: readonly string[]; match: string; limit: number }): MemoryHit[] {
+/** Which conversation scopes a memory search may read: the person's own personal scope (private chat + rooms they
+ * actively belong to), one shared room (only that room, if they actively belong to it — never private chats or other
+ * rooms), or project entries alone. */
+type MemoryConversationScope = { kind: 'personal' } | { kind: 'room'; id: string } | { kind: 'project-only' };
+
+function runMemoryQuery(store: Store, args: { actor: string; repos: readonly string[]; match: string; limit: number; conversationScope?: MemoryConversationScope }): MemoryHit[] {
   reindexConversations(store);
   const repos = args.repos.filter(repo => store.accountCanAccess(args.actor, repo));
   // Project entries are few; rebuilding them per search keeps the index a
   // derived view of the stores of record rather than a second source.
   for (const repo of repos) reindexProjectMemory(store, repo);
-  const conversations = store.handle.prepare('SELECT conversation FROM team_participant WHERE account=? AND active=1').all(args.actor).map(row => `conversation:${String(row['conversation'])}`);
-  const scopes = ['project', `approver:${args.actor}`, ...conversations];
+  const mode = args.conversationScope ?? { kind: 'personal' as const };
+  let scopes: string[];
+  if (mode.kind === 'project-only') {
+    scopes = ['project'];
+  } else if (mode.kind === 'room') {
+    const member = store.handle.prepare('SELECT 1 FROM team_participant WHERE account=? AND conversation=? AND active=1').get(args.actor, mode.id);
+    scopes = member === undefined ? ['project'] : ['project', `conversation:${mode.id}`];
+  } else {
+    const conversations = store.handle.prepare('SELECT conversation FROM team_participant WHERE account=? AND active=1').all(args.actor).map(row => `conversation:${String(row['conversation'])}`);
+    scopes = ['project', `approver:${args.actor}`, ...conversations];
+  }
   const limit = Math.min(50, Math.max(1, args.limit));
   const rows = store.handle.prepare(`SELECT kind, ref, repo, scope, title, snippet(memory_search, 5, '[', ']', '…', 24) AS snippet FROM memory_search
     WHERE memory_search MATCH ? AND scope IN (SELECT value FROM json_each(?)) AND (repo='' OR repo IN (SELECT value FROM json_each(?)))
@@ -291,23 +305,24 @@ function runMemoryQuery(store: Store, args: { actor: string; repos: readonly str
     .map(row => ({ kind: row['kind'] as MemoryHit['kind'], ref: String(row['ref']), repo: String(row['repo']), title: String(row['title']).slice(0, 200), snippet: String(row['snippet']).slice(0, 400) }));
 }
 
-/** Search what this person may read: project entries for their projects, their own private chats, and team conversations they are in. */
-export function searchMemory(store: Store, args: { actor: string; repos: readonly string[]; query: string; limit?: number }): MemoryHit[] {
+/** Search what this person may read: project entries for their projects, plus conversations allowed by `conversationScope`
+ * (by default their own private chats and active team rooms; in a shared team room, only that room). */
+export function searchMemory(store: Store, args: { actor: string; repos: readonly string[]; query: string; limit?: number; conversationScope?: MemoryConversationScope }): MemoryHit[] {
   const query = args.query.trim().slice(0, 300);
   if (!query) return [];
   const match = ftsQuery(query);
   if (!match) return [];
-  return runMemoryQuery(store, { actor: args.actor, repos: args.repos, match, limit: args.limit ?? 12 });
+  return runMemoryQuery(store, { actor: args.actor, repos: args.repos, match, limit: args.limit ?? 12, ...(args.conversationScope === undefined ? {} : { conversationScope: args.conversationScope }) });
 }
 
 /** Pre-fetch the top relevant memory hits for a natural-language operator message, for Lead DATA up front. */
-export function relevantMemoryHits(store: Store, args: { actor: string; repos: readonly string[]; query: string; limit?: number }): MemoryHit[] {
+export function relevantMemoryHits(store: Store, args: { actor: string; repos: readonly string[]; query: string; limit?: number; conversationScope?: MemoryConversationScope }): MemoryHit[] {
   const query = args.query.trim().slice(0, 400);
   if (query.length < 2) return [];
   const match = relevantFtsQuery(query);
   if (!match) return [];
   try {
-    return runMemoryQuery(store, { actor: args.actor, repos: args.repos, match, limit: args.limit ?? 5 });
+    return runMemoryQuery(store, { actor: args.actor, repos: args.repos, match, limit: args.limit ?? 5, ...(args.conversationScope === undefined ? {} : { conversationScope: args.conversationScope }) });
   } catch {
     return [];
   }

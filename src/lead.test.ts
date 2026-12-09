@@ -1,6 +1,7 @@
 import { pluginGithub, pluginSkill } from "../test/plugin-fixtures.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { chatTurnAccounting, leadTimeoutNotice, openStore, type ChatConfig, type Store } from "./store.js";
+import { scanForSecrets } from "./evidence.js";
 import { fileTaskProposal } from "./proposal.js";
 import { propose } from "./scope.js";
 import { ceilingDigestOf, isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
@@ -357,6 +358,40 @@ describe("the lead's turn", () => {
       cleanThought,
       { type: "tool_use", id: "toolu_clean", name: "recap", input: {} },
     ]);
+  });
+
+  test("secret scan inspects decoded multiline DATA fields (memory snippets, persona/commitments, attachments) before JSON escaping", async () => {
+    // Confirm the JSON-escaping bug this guards against: `\n` becomes `\\n`, whose `n` destroys `\b` in serialized JSON.
+    const lineStartGh = `Step one:\nghp_${"b".repeat(36)}`;
+    const lineStartAws = "header:\nAKIAABCDEFGHIJKLMNOP";
+    expect(scanForSecrets(JSON.stringify({ snippet: lineStartGh }))).toEqual([]);
+    expect(scanForSecrets(JSON.stringify({ text: lineStartAws }))).toEqual([]);
+
+    // 1. Multiline memory snippet in DATA `memoryHits` with a line-start GitHub token.
+    store.handle.prepare(`INSERT INTO project_decision(repo,identity,revision,claim,why,status,decided_by,decided_at,source_kind,recorded_by,sha)
+      VALUES (?,'sec-mem',1,'billingrunbook procedure',?,'active','alex',?,'manual','alex','sha-sec')`).run(INSIDE, lineStartGh, T0.toISOString());
+    const memScript = scripted([text("never sent")]);
+    const memRefused = await turn("check billingrunbook procedure", memScript.fetcher, { session: session(25_000_000) });
+    expect(memRefused).toMatchObject({ ok: false, refused: "secret-in-context" });
+    expect(memScript.bodies).toHaveLength(0);
+
+    // 2. Multiline persona in DATA `me.persona` with a line-start AWS key.
+    store.handle.prepare("UPDATE project_decision SET status = 'retired' WHERE identity = 'sec-mem'").run();
+    store.setLeadConfig("alex", "Lead", lineStartAws, T0);
+    const personaScript = scripted([text("never sent")]);
+    const personaRefused = await turn("hello there", personaScript.fetcher, { session: session(25_000_000) });
+    expect(personaRefused).toMatchObject({ ok: false, refused: "secret-in-context" });
+    expect(personaScript.bodies).toHaveLength(0);
+
+    // 3. Multiline attached file in DATA `ATTACHMENTS` with a line-start AWS key.
+    store.setLeadConfig("alex", "Lead", "Brief and direct.", T0);
+    const attScript = scripted([text("never sent")]);
+    const attRefused = await turn("read the attached note", attScript.fetcher, {
+      session: session(25_000_000),
+      attachmentFiles: [{ file: "1.1", name: "notes.txt", type: "text/plain", bytes: 40, text: lineStartAws }],
+    });
+    expect(attRefused).toMatchObject({ ok: false, refused: "secret-in-context" });
+    expect(attScript.bodies).toHaveLength(0);
   });
 
   test("a conversation remains live across days until it is explicitly ended", async () => {

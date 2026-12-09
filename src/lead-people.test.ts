@@ -189,6 +189,70 @@ describe("the lead knows you and the people you work with", () => {
     expect(personEntry(store, who.name, who.repos, { name: "Sam" }, conversationId)).toMatchObject({ found: { kind: "person", name: "Sam" } });
   });
 
+  test("c2: shared team room memoryHits and search_project_memory never pull private chat or other rooms' excerpts", () => {
+    store.saveApprover("sam.k", "h".repeat(64), t0);
+    const domain = new TeamLeads(store, () => [web, api]);
+    const actor = { name: who.name, generation: who.generation };
+    const leadId = (domain.execute(actor, { operation: "create-lead", args: { name: "Launch lead", projects: [web], instructions: "Coordinate launch." } }, t0).result as { leadId: string }).leadId;
+    const roomCurrentId = (domain.execute(actor, { operation: "create-conversation", args: { leadId, title: "Spring launch", visibility: "team", projects: [web] } }, t0).result as { conversationId: string }).conversationId;
+    const roomOtherId = (domain.execute(actor, { operation: "create-conversation", args: { leadId, title: "Exec planning", visibility: "team", projects: [web] } }, t0).result as { conversationId: string }).conversationId;
+    expect(domain.execute(actor, { operation: "member", args: { leadId, expectedRevision: 1, account: "sam.k", role: "contributor" } }, t0)).toMatchObject({ ok: true });
+    expect(domain.execute(actor, { operation: "member", args: { conversationId: roomCurrentId, expectedRevision: 1, account: "sam.k", role: "contributor" } }, t0)).toMatchObject({ ok: true });
+
+    const roomCurrentThread = Number(store.handle.prepare("SELECT thread FROM team_conversation WHERE id = ?").get(roomCurrentId)!["thread"]);
+    const roomOtherThread = Number(store.handle.prepare("SELECT thread FROM team_conversation WHERE id = ?").get(roomOtherId)!["thread"]);
+
+    // Private chat excerpt, another room's excerpt, current room's excerpt, and a shared project decision.
+    store.appendLeadMessage({ thread, turn: null, role: "operator", text: "Private salarynegotiation discussion just between us." }, at(1));
+    store.appendLeadMessage({ thread: roomOtherThread, turn: null, role: "operator", text: "Confidential boardmerger discussion in another room." }, at(2));
+    store.appendLeadMessage({ thread: roomCurrentThread, turn: null, role: "operator", text: "Agreed springlaunchchecklist steps for this room." }, at(3));
+    store.handle.prepare(`INSERT INTO project_decision(repo,identity,revision,claim,why,status,decided_by,decided_at,source_kind,recorded_by,sha)
+      VALUES (?,'d1',1,'Ship during deploywindow','Team agreed on Tuesday windows.','active','alex.pelletier',?,'manual','alex.pelletier','s1')`).run(web, at(4).toISOString());
+
+    // In the shared team room, DATA memoryHits must NEVER contain private-chat or other-room excerpts.
+    const roomData = bundle(at(5), {
+      leadName: "Launch lead",
+      thread: roomCurrentThread,
+      query: "salarynegotiation boardmerger springlaunchchecklist deploywindow",
+    });
+    const roomSerialized = JSON.stringify(roomData.memoryHits ?? []);
+    expect(roomSerialized).not.toContain("salarynegotiation");
+    expect(roomSerialized).not.toContain("boardmerger");
+    expect(roomSerialized).toContain("springlaunchchecklist");
+    expect(roomSerialized).toContain("deploywindow");
+
+    // Even when only leadName is passed without a thread, private-chat and room excerpts must stay out.
+    const leadOnlyData = JSON.parse(leadContext(store, who.repos, at(5), {
+      owner: who.name,
+      projectName: names,
+      leadName: "Launch lead",
+      query: "salarynegotiation boardmerger springlaunchchecklist deploywindow",
+    }));
+    const leadOnlySerialized = JSON.stringify(leadOnlyData.memoryHits ?? []);
+    expect(leadOnlySerialized).not.toContain("salarynegotiation");
+    expect(leadOnlySerialized).not.toContain("boardmerger");
+    expect(leadOnlySerialized).not.toContain("springlaunchchecklist");
+    expect(leadOnlySerialized).toContain("deploywindow");
+
+    // On-demand search_project_memory inside the team room respects the same room boundary.
+    const roomCtx: LeadToolContext = { store, who, now: at(5), step: 1, readDecisions: new Map(), thread: roomCurrentThread, turn: 1, evidenceRoot: root, draft: () => 1 };
+    expect(JSON.stringify(call(roomCtx, "search_project_memory", { query: "salarynegotiation" }))).not.toContain("salarynegotiation");
+    expect(JSON.stringify(call(roomCtx, "search_project_memory", { query: "boardmerger" }))).not.toContain("boardmerger");
+    expect(JSON.stringify(call(roomCtx, "search_project_memory", { query: "springlaunchchecklist" }))).toContain("springlaunchchecklist");
+
+    // In the person's own private chat, their private excerpts remain searchable.
+    const privateData = bundle(at(5), { query: "salarynegotiation" });
+    expect(JSON.stringify(privateData.memoryHits ?? [])).toContain("salarynegotiation");
+
+    // A non-participant cannot pull room excerpts even if they pass that room's thread.
+    store.handle.prepare("UPDATE team_participant SET active = 0 WHERE conversation = ? AND account = ?").run(roomCurrentId, who.name);
+    const nonMemberData = bundle(at(6), { leadName: "Launch lead", thread: roomCurrentThread, query: "springlaunchchecklist salarynegotiation deploywindow" });
+    const nonMemberSerialized = JSON.stringify(nonMemberData.memoryHits ?? []);
+    expect(nonMemberSerialized).not.toContain("springlaunchchecklist");
+    expect(nonMemberSerialized).not.toContain("salarynegotiation");
+    expect(nonMemberSerialized).toContain("deploywindow");
+  });
+
   test("c2: over 8 KB, people drop before projects' decisions; who you are and what the lead knows about you stay", () => {
     saveAboutYou(store, who.name, Array.from({ length: 5 }, (_, index) => `Preference ${index}: ${"keep it short ".repeat(8)}`.slice(0, 199)), t0);
     for (let index = 0; index < 40; index++) store.saveApprover(`person${String(index).padStart(2, "0")}`, "h".repeat(64), t0);

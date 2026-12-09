@@ -125,7 +125,7 @@ function scrubbed<T>(value: T, redact: (text: string) => string): T {
   return walk(value) as T;
 }
 
-export function leadContext(store: Store, repos: readonly string[], now: Date, options: LeadContextOptions = {}) {
+export function leadContextData(store: Store, repos: readonly string[], now: Date, options: LeadContextOptions = {}): { data: LeadContextBundle; document: string } {
   const name = options.projectName ?? ((_path: string, index: number) => `Project ${index + 1}`);
   // The owner's view: a task their own lead is on waits on nobody; one it let lapse is back with them.
   const brief = assignmentCatchUp(store, now, { principal: 'operator', repos, ...(options.owner === undefined ? {} : { viewer: options.owner }) }, { limit: LEAD_CONTEXT_COUNTS.tasks }, options.evidenceRoot);
@@ -159,8 +159,13 @@ export function leadContext(store: Store, repos: readonly string[], now: Date, o
   const dbDir = dbFile === null ? null : dirname(dbFile);
   const integrations = options.integrations?.() ?? integrationsNow({ store, dir: dbDir, telegramTokenFile: dbDir === null ? null : join(dbDir, 'telegram-token'), env: process.env, repos });
   const capabilities = compactCapabilitiesOf(store, { repos: shown, admitted: repos, actor: options.owner ?? '', integrations, ...(options.authMode === undefined ? {} : { authMode: options.authMode }), now });
+  const memoryScope = room !== null
+    ? { kind: 'room' as const, id: room }
+    : options.leadName !== undefined
+      ? { kind: 'project-only' as const }
+      : { kind: 'personal' as const };
   const memoryHits = options.owner !== undefined && options.query !== undefined
-    ? relevantMemoryHits(store, { actor: options.owner, repos, query: options.query, limit: LEAD_CONTEXT_COUNTS.memoryHits }).map(hit => ({
+    ? relevantMemoryHits(store, { actor: options.owner, repos, query: options.query, limit: LEAD_CONTEXT_COUNTS.memoryHits, conversationScope: memoryScope }).map(hit => ({
         kind: hit.kind,
         ref: hit.ref,
         repo: hit.repo === '' ? null : repoId(hit.repo),
@@ -217,7 +222,11 @@ export function leadContext(store: Store, repos: readonly string[], now: Date, o
   };
   let document = JSON.stringify(data);
   while (Buffer.byteLength(document) > TEXT_LIMITS.leadContextBytes && drop()) document = JSON.stringify(data);
-  return document;
+  return { data, document };
+}
+
+export function leadContext(store: Store, repos: readonly string[], now: Date, options: LeadContextOptions = {}): string {
+  return leadContextData(store, repos, now, options).document;
 }
 
 const STATE_WORDS: Record<string, string> = { 'needs-decision': 'Needs you', 'ready-to-check': 'Ready', working: 'Working', checking: 'Checking', complete: 'Complete', cancelled: 'Cancelled' };
