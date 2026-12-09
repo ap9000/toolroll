@@ -28,7 +28,7 @@ import { defaultEffortFor, isProviderId, providerEffort, validateSpec, type Agen
 import type { Store, TaskRef } from "./store.js";
 import { ACP_LIMITS, CLAUDE_LIMITS, CODEX_SHAPED_LIMITS, GEMINI_LIMITS, PI_LIMITS, type ExecutionProfile, type UnattendedPermissionMode } from "./scope.js";
 import { buildsOnly, isAcpProvider, ownSignInOf } from "./acp-agents.js";
-import { exactModelId, legOf, phaseBar, PHASES, recommendRoute, routeFromJson, routeProblems, sameSpec, type CandidateTier, type ExactSpec, type PhaseRoute, type RouteCandidate, type RouteCandidates, type RouteEvidenceKind } from "./phase-routing.js";
+import { exactModelId, legEffort, legOf, phaseBar, PHASES, recommendRoute, routeFromJson, routeProblems, sameSpec, type CandidateTier, type ExactSpec, type PhaseRoute, type RouteCandidate, type RouteCandidates, type RouteEvidenceKind } from "./phase-routing.js";
 import { providerName } from "./provider-auth.js";
 import type { AcceptanceCriterion } from "./scope.js";
 
@@ -610,12 +610,14 @@ export function resolveAgentAuthority(store: Store, repo: string, acceptance: re
   // "the build's own model" — an inheriting repair stays the stable
   // literal "inherit" (= the exact build model), as saveScope files it.
   const inheriting = candidates.candidates.repair.routine === null && repair.chosen === "recommended" && repair.tier === "routine" && repair.model === build.model;
+  const buildEffort = legEffort(route, "build");
+  const repairEffort = legEffort(route, "repair");
   const resolved = resolveScopeProfile(store, repo, undefined, {
     provider: build.provider,
     model: build.model,
     ...(inheriting ? {} : { repairModel: repair.model }),
-    ...(build.effort === undefined ? {} : { effort: build.effort }),
-    ...(repair.effort === undefined ? {} : { repairEffort: repair.effort }),
+    ...(buildEffort === null ? {} : { effort: buildEffort }),
+    ...(repairEffort === null ? {} : { repairEffort }),
   });
   if (!resolved.ok) return { ok: false, problem: resolved.problem };
   const repairModel = resolved.profile.repairModel === "inherit" ? resolved.profile.model : resolved.profile.repairModel;

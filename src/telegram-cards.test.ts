@@ -266,7 +266,7 @@ describe("decide-in-chat cards", () => {
       "Agent: Claude Sonnet plans, builds, fixes and reviews",
       "Files: only src/guard.ts", "Network: the agent's provider", "Tools: file edits and routine commands; anything risky stops",
       "May cost: up to $2.00 per attempt; the agent is stopped there",
-      "Your usual project settings: checks Default · writes only its checkout, its caches and its temp folder · reads your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written · time limit stops after 1000 turns or 20 min without progress · fixes on the same model, up to 4 turns and 5 min · project checks sandboxed",
+      "Your usual project settings: checks Default · writes only its checkout, its caches and its temp folder · reads your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written · time limit stops after 1000 turns or 20 min without progress · fixes on the same model, up to 4 turns and 5 min · effort medium · fixes: low · project checks sandboxed",
     ].join("\n");
     await tapIn(BOB, card.token(/^Review plan$/), card.messageId);
     const armed = seen("Plan approval", "terms", script.current(BOB, card.messageId));

@@ -116,7 +116,7 @@ import { APPROVAL_BASES, approvalOf, machineActing, personProof, proofDetailOf, 
 import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor } from "./agentconfig.js";
 import { bindRunToWalk, chainForFiling, chainJsonOf, chainSealProblem, fallbackStampProblem } from "./fallback.js";
 import {
-  canonicalOverridesJson, canonicalRouteJson, isRiskLevel, isTaskSize, headroomFrom, makesNoPlan, legOf, overridesFromJson, phaseOfRole, recommendRoute, routeDigestOf, routeFromJson, routeProblems, routeStampProblem, ROUTE_ERA, type ExactSpec, type ProviderRoom, type CandidateTier, PROVIDER_ID_LIST, type TaskSize, type TaskSizing, type PhaseRoute, type PublicationAuthority, type RouteStamp, type ReadinessLookup, type ReadinessObservation, type ReadinessState, type RouteEvidenceKind, type RouteOverride,
+  canonicalOverridesJson, canonicalRouteJson, isRiskLevel, isTaskSize, headroomFrom, makesNoPlan, legEffort, legOf, overridesFromJson, phaseOfRole, recommendRoute, routeDigestOf, routeFromJson, routeProblems, routeStampProblem, ROUTE_ERA, type ExactSpec, type ProviderRoom, type CandidateTier, PROVIDER_ID_LIST, type TaskSize, type TaskSizing, type PhaseRoute, type PublicationAuthority, type RouteStamp, type ReadinessLookup, type ReadinessObservation, type ReadinessState, type RouteEvidenceKind, type RouteOverride,
 } from "./phase-routing.js";
 import { readAuthModeStrict } from "./keys.js";
 import type { TerminalClass } from "./exhaustion.js";
@@ -3203,9 +3203,11 @@ export class Store {
           // stable literal "inherit" (= the exact build model), so a
           // profile's bytes do not change for saying the same thing.
           const inheriting = candidatesResolved.ok && candidatesResolved.candidates.repair.routine === null && repairLeg.chosen === "recommended" && repairLeg.tier === "routine" && repairLeg.model === buildLeg.model;
+          const buildEffort = legEffort(route, "build");
+          const repairEffort = legEffort(route, "repair");
           const resolved = resolveScopeProfile(
                              this, ref?.repo ?? null, ref === null ? undefined : { agentProvider: ref.agentProvider, agentModel: ref.agentModel },
-                             { permissionMode, provider: buildLeg.provider, model: buildLeg.model, ...(inheriting ? {} : { repairModel: repairLeg.model }), ...(buildLeg.effort === undefined ? {} : { effort: buildLeg.effort }), ...(repairLeg.effort === undefined ? {} : { repairEffort: repairLeg.effort }) }
+                             { permissionMode, provider: buildLeg.provider, model: buildLeg.model, ...(inheriting ? {} : { repairModel: repairLeg.model }), ...(buildEffort === null ? {} : { effort: buildEffort }), ...(repairEffort === null ? {} : { repairEffort }) }
                            );
           if (resolved.ok) {
             profile = resolved.profile;

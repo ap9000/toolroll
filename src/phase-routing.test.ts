@@ -12,6 +12,7 @@ import { join } from "node:path";
 import {
   canonicalRouteJson,
   headroomFrom,
+  legEffort,
   legOf,
   NO_READINESS,
   projectRoute,
@@ -83,18 +84,31 @@ describe("tiers by size", () => {
   test("medium keeps the everyday agents; large and risky plan and build on the strong tier", () => {
     const medium = recommendRoute(input({ size: sized("medium") }));
     expect(["plan", "build"].map(phase => legOf(medium, phase as "plan").tier)).toEqual(["routine", "routine"]);
-    expect(legOf(medium, "build").effort).toBe("medium");
-    expect(legOf(medium, "plan").effort).toBe("medium");
-    expect(legOf(medium, "repair").effort).toBe("low");
-    expect(legOf(medium, "review").effort).toBe("low");
+    // Default effort is derived via legEffort() rather than stamped into sealed route bytes when no effort was supplied.
+    expect(legOf(medium, "build").effort).toBeUndefined();
+    expect(canonicalRouteJson(medium)).not.toContain('"effort"');
+    expect(legEffort(medium, "build")).toBe("medium");
+    expect(legEffort(medium, "plan")).toBe("medium");
+    expect(legEffort(medium, "repair")).toBe("low");
+    expect(legEffort(medium, "review")).toBe("low");
     expect(projectRoute(medium, NO_READINESS).sizeWords).toBe("Medium change: everyday agents");
     for (const one of [sized("large"), sized("medium", true), sized("small", true)]) {
       const route = recommendRoute(input({ size: one }));
-      expect(legOf(route, "plan")).toMatchObject({ model: "opus", tier: "strong", effort: "high" });
-      expect(legOf(route, "build")).toMatchObject({ model: "opus", tier: "strong", effort: "high" });
-      expect(legOf(route, "repair").effort).toBe("low");
+      expect(legOf(route, "plan")).toMatchObject({ model: "opus", tier: "strong" });
+      expect(legOf(route, "build")).toMatchObject({ model: "opus", tier: "strong" });
+      expect(legOf(route, "build").effort).toBeUndefined();
+      expect(legEffort(route, "plan")).toBe("high");
+      expect(legEffort(route, "build")).toBe("high");
+      expect(legEffort(route, "repair")).toBe("low");
       expect(route.posture).toBe("strong");
     }
+    // Explicit effort on a filing IS sealed into the route bytes, changes the digest, and round-trips cleanly.
+    const explicit = recommendRoute(input({ size: sized("medium"), effort: { build: "high" } }));
+    expect(legOf(explicit, "build").effort).toBe("high");
+    expect(legOf(explicit, "plan").effort).toBeUndefined();
+    expect(legEffort(explicit, "build")).toBe("high");
+    expect(routeDigestOf(explicit)).not.toBe(routeDigestOf(medium));
+    expect(routeFromJson(canonicalRouteJson(explicit))).toEqual(explicit);
     expect(projectRoute(recommendRoute(input({ size: sized("large") })), NO_READINESS).sizeWords).toBe("Large change: strongest agents plan and build");
     expect(recommendRoute(input({ size: sized("medium", true) })).demands).toContain("a risky change — planning and building use the strongest configured agent");
   });

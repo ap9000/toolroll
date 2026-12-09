@@ -371,7 +371,7 @@ import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODEL
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
-import { isTaskSize, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
+import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
 import { routeWorkerModel } from "./model-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
 import { retryVanishedWhenStopped } from "./vanished-retry.js";
@@ -3394,6 +3394,7 @@ async function tickCommand(
       }
       store.stampRun(planRunId, { scopeDigest: sourced.source.contract.scope?.digest ?? "" });
       budgetGate = null; // this planner's spend counts toward the next check
+      const planEffort = route === null ? null : legEffort(route.route, "plan");
       let outcome: Awaited<ReturnType<typeof planTask>>;
       try {
         outcome = await planTask(store, {
@@ -3415,7 +3416,7 @@ async function tickCommand(
           source: sourced.source,
           provider: spec.provider,
           ...(spec.model === null ? {} : { model: spec.model }),
-          ...(planLeg?.effort === undefined ? {} : { effort: planLeg.effort }),
+          ...(planEffort === null ? {} : { effort: planEffort }),
           ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
           ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
           ...(context.shouldHandoff === undefined ? {} : { shouldHandoff: context.shouldHandoff }),

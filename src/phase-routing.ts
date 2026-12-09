@@ -69,7 +69,7 @@ import {
   type RouteVersion,
   type TaskSizing,
 } from "./contracts/route.js";
-import { defaultEffortFor, providerEffort } from "./contracts/provider.js";
+import { defaultEffortFor, providerEffort, type EffortLevel } from "./contracts/provider.js";
 import type { Phase, ProviderId } from "./provider.js";
 import type { QualityMode } from "./quality.js";
 import { canonicalJson } from "./canonical-json.js";
@@ -334,6 +334,9 @@ export type RouteInput = {
    * eligibility facts the route itself doesn't carry (a release or candidate task; declared paths that touch the
    * project's protected paths). Absent or null: no rule applies. */
   earned?: EarnedInput | null;
+  /** Optional explicit per-phase native effort overrides to seal into route legs. When absent, legs omit `effort`
+   * so sealed route bytes stay identical to pre-effort v2/v3 routes; callers derive defaults via `legEffort()`. */
+  effort?: Partial<Record<Phase, EffortLevel | null | undefined>>;
 };
 
 /** One live earned rule, as routing reads it: which project-size cohort it covers, the exact Claude model it builds
@@ -605,7 +608,8 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
   }
 
   const stampedLegs: RouteLeg[] = legs.map(leg => {
-    const effort = providerEffort(defaultEffortFor(leg.phase, leg.tier, input.size), leg.provider);
+    const explicit = input.effort?.[leg.phase];
+    const effort = explicit == null ? null : providerEffort(explicit, leg.provider);
     return effort === null ? leg : { ...leg, effort };
   });
 
@@ -840,6 +844,14 @@ export function legOf(route: PhaseRoute, phase: Phase): RouteLeg {
   const leg = route.legs.find(one => one.phase === phase);
   if (leg === undefined) throw new Error(`route has no ${phase} leg`);
   return leg;
+}
+
+/** Effective native reasoning/thinking effort for one leg of a route: its explicit sealed `effort`, else the
+ * deterministic default for its phase, tier, task size, and provider (null when the provider has no native knob). */
+export function legEffort(route: Pick<PhaseRoute, "legs" | "size">, phase: Phase): EffortLevel | null {
+  const leg = route.legs.find(one => one.phase === phase);
+  if (leg === undefined) throw new Error(`route has no ${phase} leg`);
+  return providerEffort(leg.effort ?? defaultEffortFor(leg.phase, leg.tier, route.size), leg.provider);
 }
 
 /** Every stated problem on the route, in phase order — a non-empty list
