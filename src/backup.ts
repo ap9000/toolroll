@@ -24,7 +24,7 @@ import type { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
 import { BACKUP_EVERY_HOURS, MAX_KEEP } from "./settings-data.js";
 import { verifyLedgerChain } from "./ledger-chain.js";
 import { DEFAULT_LIVENESS_MS } from "./runner.js";
-import { openStore, readSchemaVersion, SCHEMA_VERSION, type BackupSettings, type Database, type Store } from "./store.js";
+import { briefly, isDatabaseBusy, openStore, readSchemaVersion, SCHEMA_VERSION, type BackupSettings, type Database, type Store } from "./store.js";
 import { resetFlexibleSignInsForRestore } from "./agent-thread/sign-in.js";
 import { retireRestoredAuthority, type RestoreRetirementSummary } from "./restore-retirement.js";
 import { hostedRelayRoomOf } from "./companion/access.js";
@@ -208,7 +208,7 @@ export async function backupPass(
   options: { allowCopy?: boolean } = {},
 ): Promise<BackupOutcome | null> {
   const now = clock();
-  if (!store.holdBackupLease(holder, now, new Date(now.getTime() + LEASE_MS))) return null;
+  if (!briefly(store, () => store.holdBackupLease(holder, now, new Date(now.getTime() + LEASE_MS)), 0)) return null;
   if (options.allowCopy === false) return null;
   if (!backupDue(store, now)) return null;
   return backupNow(store, databaseFile, "scheduled", clock);
@@ -222,17 +222,18 @@ export function startBackups(store: Store, databaseFile: string, everyMs = 60_00
   let stopped = false, timer: NodeJS.Timeout | null = null;
   const pass = async () => {
     if (stopped) return;
+    let nextMs = everyMs;
     try {
-      // Wait off-loop before writing the lease, and hold off heavy scheduled backup copies during the initial startup
-      // / update activation-gate window so startup never competes with a full-DB copy and integrity check.
-      if (await writerFree(store, 1_000)) {
-        if (!stopped) {
-          const allowCopy = Date.now() - startedAt >= INITIAL_SCHEDULED_BACKUP_DELAY_MS && !updateActivationGated(stateDir);
-          await backupPass(store, databaseFile, holder, () => new Date(), { allowCopy });
-        }
+      if (!(await writerFree(store, 100, { priority: "high" }))) {
+        nextMs = 250;
+      } else if (!stopped) {
+        const allowCopy = Date.now() - startedAt >= INITIAL_SCHEDULED_BACKUP_DELAY_MS && !updateActivationGated(stateDir);
+        await backupPass(store, databaseFile, holder, () => new Date(), { allowCopy });
       }
-    } catch { /* the next pass tries again */ }
-    if (!stopped) { timer = setTimeout(() => void pass(), everyMs); timer.unref?.(); }
+    } catch (error) {
+      if (isDatabaseBusy(error)) nextMs = 250;
+    }
+    if (!stopped) { timer = setTimeout(() => void pass(), nextMs); timer.unref?.(); }
   };
   timer = setTimeout(() => void pass(), 2_000);
   timer.unref?.();

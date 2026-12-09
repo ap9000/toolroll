@@ -7097,6 +7097,8 @@ async function runWatchLoop(args: {
   token: string;
   repo: string;
   progress: (line: string) => void;
+  /** A saved checkout with open runs can adopt now and start ordinary work once its folder is proved. */
+  waitingForFolder?: () => boolean;
   /** The caller's admission fence — true stops the loop at the next gate. */
   isStopping: () => boolean;
   /** Hands the caller the follower's controller so its stop can abort the long poll. */
@@ -7135,7 +7137,7 @@ async function runWatchLoop(args: {
   const incarnation = `${runFor === null ? "toolroll-service:" : ""}${randomUUID()}`;
   let lease = acquireWatchLeaseAuthed(
     store,
-    { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS },
+    { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo: args.waitingForFolder !== undefined },
     new Date(),
   );
   // Only expiry hands the lease over (store.acquireWatchLease): a predecessor still renewing keeps it, and the takeover
@@ -7147,7 +7149,7 @@ async function runWatchLoop(args: {
     if (!saidWaiting) progress(`watch: ${repo} is still held by the previous worker until ${lease.until ?? "its lease lapses"}; taking it over then`);
     saidWaiting = true;
     await new Promise(resolve => setTimeout(resolve, 1_000));
-    lease = acquireWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS }, new Date());
+    lease = acquireWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS, exactRepo: args.waitingForFolder !== undefined }, new Date());
   }
   if (!lease.ok) {
     return {
@@ -7222,6 +7224,9 @@ async function runWatchLoop(args: {
   };
   const stopping = (): boolean => args.isStopping() || leaseLost || failed;
 
+  // Event-loop lag monitor: logs any block over 1 s together with the labelled work active at the time.
+  // One monitor per process, shared by every project loop on it (they share its one event loop): a block is said once.
+  const loopLag = joinLoopLag(projectName(repo), line => progress(`watch: ${line}`));
   const heartbeatEveryMs = context.watchHeartbeatMs ?? WATCH_HEARTBEAT_MS;
   const drainBeatMs = Math.min(heartbeatEveryMs, 2_000);
   const shutdownLeaseTtlMs = Math.min(WATCH_LEASE_MS, Math.max(drainBeatMs * 4, 2_000));
@@ -7245,14 +7250,13 @@ async function runWatchLoop(args: {
       const nextBeatMs = draining ? drainBeatMs : heartbeatEveryMs;
       // Lease proofs take priority over background passes on this connection and retry across short off-loop slices
       // (<=50 ms on-loop per attempt, up to 3 s total) so transient startup or housekeeping writers never starve
-      // custody proof or freeze the event loop. Still fail-closed if the database stays locked past the budget.
+      // custody proof or freeze the event loop. Admission pauses as soon as the first proof is busy.
       const leaseBudgetMs = Math.min(3_000, Math.max(CONTROL_WRITER_WAIT_MS, Math.floor(heartbeatEveryMs / 2)));
       const leaseDeadline = performance.now() + leaseBudgetMs;
       const attempt = await withPriorityWriter(store, async (): Promise<{ answer: WatchRenewal | null; problem: string | null; busy: boolean }> => {
         for (;;) {
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
-          const remaining = Math.max(1, Math.ceil(leaseDeadline - performance.now()));
-          const free = await writerFree(store, Math.min(CONTROL_WRITER_WAIT_MS, remaining), { priority: "high" });
+          const free = await writerFree(store, 0, { priority: "high" });
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
           if (free && !writerRecentlyBusy(store)) {
             try {
@@ -7266,6 +7270,10 @@ async function runWatchLoop(args: {
               markWriterBusy(store);
             }
           }
+          if (!custodyUnknown) {
+            custodyUnknown = true;
+            args.engineCoordinator?.syncAdmission(repo);
+          }
           if (performance.now() >= leaseDeadline) {
             return { answer: null, problem: null, busy: true };
           }
@@ -7276,23 +7284,21 @@ async function runWatchLoop(args: {
       if (heartbeatStopped || leaseLost) return;
       if (busy) {
         busyBeats++;
-        if (!custodyUnknown) progress(`watch: ${runner} on ${repo}: the database is busy, so this worker can't prove it still holds the project yet — no new work starts until it can`);
-        custodyUnknown = true;
-        args.engineCoordinator?.syncAdmission(repo);
+        if (busyBeats === 1) progress(`watch: ${runner} on ${repo}: the database is busy, so this worker can't prove it still holds the project yet — no new work starts until it can`);
         // Tiny jitter spreads retries across project loops after a transient lock so they don't re-align on one tick.
         const jitterMs = Math.floor(Math.random() * 150);
         scheduleBeat(Math.min(nextBeatMs, 500 * 2 ** Math.min(busyBeats - 1, 4)) + jitterMs);
         return;
       }
       if (answer !== null && answer.ok) {
-        busyBeats = 0;
         if (answer.lateMs > 0) progress(`watch: renewal late by ${Math.max(1, Math.round(answer.lateMs / 1000))}s — this worker still holds ${repo}; carrying on`);
         if (custodyUnknown) {
           custodyUnknown = false;
           args.engineCoordinator?.syncAdmission(repo);
-          progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
+          if (busyBeats > 0) progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
           wakes.poke();
         }
+        busyBeats = 0;
         scheduleBeat(nextBeatMs);
         return;
       }
@@ -7385,6 +7391,7 @@ async function runWatchLoop(args: {
     const adoption = await adoptStartupRunsForRepo(store, {
       stateDir,
       repo,
+      ...(args.waitingForFolder === undefined ? {} : { waitingForFolder: args.waitingForFolder }),
       runner,
       token,
       incarnation,
@@ -7404,6 +7411,10 @@ async function runWatchLoop(args: {
     recordWorkerAdoptionDone(stateDir, { version: PACKAGE_VERSION, runner, repo, carried: adoption.carried }, context.clock());
   }
 
+  while (args.waitingForFolder?.() && !stopping()) {
+    await hub.changed({ baseline: store.wakeSeq(), deadline: Date.now() + 1_000, until: stopping, poker: wakes });
+  }
+
   const startedAt = Date.now();
   const deadline = runFor === null ? null : startedAt + runFor;
   let lastTick = 0;
@@ -7411,10 +7422,6 @@ async function runWatchLoop(args: {
   let ticks = 0;
   let built = 0;
   let brokeCount = 0;
-
-  // Event-loop lag monitor: logs any block over 1 s together with the labelled work active at the time.
-  // One monitor per process, shared by every project loop on it (they share its one event loop): a block is said once.
-  const loopLag = joinLoopLag(projectName(repo), line => progress(`watch: ${line}`));
 
   // Reconciliation has its own cadence and sink. Sharing tick's sink would
   // interleave envelopes while a build awaits its provider or project check.
@@ -7435,7 +7442,8 @@ async function runWatchLoop(args: {
     : null;
   // Store-wide maintenance & follow-up parts run once per process and database (follow-up-beat.ts), each under its own
   // claim and labelled in loopLag, so N watched projects don't run the same whole-store scans N times on one event loop.
-  const followUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalProject(repo) ?? resolve(repo)])]);
+  const canonicalRepo = args.waitingForFolder === undefined ? canonicalProject(repo) ?? resolve(repo) : repo;
+  const followUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalRepo])]);
   async function storePart(part: string, everyMs: number, label: string, body: () => Promise<void>): Promise<void> {
     if (stopping()) return;
     const release = followUps.claimPart(part, everyMs);
@@ -7630,7 +7638,6 @@ async function runWatchLoop(args: {
   // one lane never holds another lane's review or publication. Reviews have
   // their own small slot budget and start without blocking the beat.
   const reviewEveryMs = context.reviewEveryMs ?? REVIEW_BEAT_MS;
-  const canonicalRepo = canonicalProject(repo) ?? resolve(repo);
   // In production (`dispatchWorker` active), reviewBeat runs completely off the worker's control loop on the
   // dedicated DispatchWorker thread. Unit tests with in-memory seams run the same work locally.
   const reviewSlots = dispatchWorker === null ? startReviewSlots(store, {
@@ -8824,7 +8831,7 @@ async function upCommand(
       // unbound registration would deny-all its own dispatches.
       // A holder whose every process is proved gone (its record beside the database) no longer blocks the name: an
       // `up` killed outright can't leave a fresh heartbeat in the way of the next start (the 2026-10-29 deploy).
-      const tryRegister = () => registerRunnerIfIdle(store, { name, host: hostname(), repos, now: clock(),
+      const tryRegister = () => registerRunnerIfIdle(store, { name, host: hostname(), repos, deferredRepos, now: clock(),
         previousGone: holder => recordedHolderProvedGone(runnerProcessFile(context.databaseFile, name), holder, hostname()) });
       let answer = tryRegister();
       // Wait for a draining holder to sign off or be proved gone, never just for its deadline to elapse.
@@ -14472,7 +14479,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   };
 
   const launchRepo = async (repo: string, bind: boolean, drain = false, relaunching = false): Promise<void> => {
-    if (loopResults.has(repo) || stopping) return;
+    if (stopping) return;
     let readyAt: number | null = null;
     // A predecessor's watch on a project this start doesn't name (it was being removed): take it over, recovering what
     // the predecessor held, and let it go (round 1, finding 2).
@@ -14490,10 +14497,12 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         store.upsertProject(repo, projectName(repo), clock());
       }
     }
+    if (loopResults.has(repo)) return; // An adoption watch resumes as soon as its folder joins activeRepos.
     let markReady: () => void = () => {};
     const ready = new Promise<void>(resolveReady => (markReady = resolveReady));
     const loop = runWatchLoop({
       flags: loopFlagsFor(repo),
+      ...(!drain && !activeRepos.has(repo) ? { waitingForFolder: () => !activeRepos.has(repo) } : {}),
       context,
       runner: runnerName,
       token: runnerToken,
@@ -14564,12 +14573,16 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   // Before any new work: every watch a predecessor left needing recovery on a project this start doesn't name — one
   // being removed when it died — is taken over (its incarnation recovered in that step) and let go. Only projects the
   // store still binds to this runner; the start's own projects recover in their own loops below (round 1, finding 2).
-  const named = new Set(config.repos);
+  const named = new Set([...config.repos, ...(config.deferredRepos ?? [])]);
   const boundNow = new Set(store.getRunner(runnerName)?.runner.repos ?? []);
   const draining = [...new Set(predecessorWatches(store, runnerName, clock()).map(one => one.repo))].filter(repo => !named.has(repo) && boundNow.has(repo));
   for (const repo of draining) progress(`${projectName(repo)} was being removed when the previous worker stopped: recovering its work first`);
   await Promise.all(draining.map(repo => launchRepo(repo, false, true)));
-  await Promise.all(config.repos.map(repo => launchRepo(repo, false)));
+  const openRepos = new Set(store.handle.prepare(
+    "SELECT DISTINCT tr.repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL",
+  ).all().map(row => row["repo"]));
+  const adoptionRepos = (config.deferredRepos ?? []).filter(repo => openRepos.has(repo) && boundNow.has(repo));
+  await Promise.all([...new Set([...config.repos, ...adoptionRepos])].map(repo => launchRepo(repo, false)));
 
   // Telegram: one follower for the whole service, never one per project loop. Replies and notifications go out from
   // it, over the same transport in the same cycle. A token saved while the service runs connects within seconds; a
@@ -14610,6 +14623,14 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const initialPermissionBlocked = (() => {
     try { return listDeferredProjectBlocks(store).map(one => one.path); } catch { return []; }
   })();
+  const releaseDeferredBinding = (repo: string): void => {
+    if (activeRepos.has(repo)) return;
+    if (loopResults.has(repo)) releasedRepos.add(repo);
+    else {
+      const removed = removeRunnerRepoAuthed(store, { name: runnerName, token: runnerToken, repo }, clock());
+      if (!removed.ok) throw new Error(`could not remove ${repo} from the worker (${removed.reason})`);
+    }
+  };
   const deferred = upDeferredRetry(
     config.deferredRepos ?? [],
     async input => {
@@ -14629,6 +14650,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         } catch { /* advisory when database is busy */ }
       },
       onRemoved: input => {
+        releaseDeferredBinding(input);
         try { briefly(store, () => clearDeferredProjectBlocked(store, input)); } catch { /* advisory */ }
       },
     },
@@ -14723,6 +14745,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     // Only the very folder that was saved: the saved line must still resolve to itself, and git's checkout must be that
     // folder. A parent checkout, or the saved path now leading somewhere else, is another project needing admission.
     if (proved.line !== candidate || proved.root !== candidate) {
+      releaseDeferredBinding(candidate);
       deferred.revoke(candidate);
       try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
       reportDeferred();
@@ -14747,6 +14770,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       const count = registryRemovals(registryPath)?.[candidate] ?? (registryRemovals(registryPath) === null ? -2 : 0);
       if (!current.repos.includes(candidate) || count !== deferredGenerations[candidate]) {
         deferred.revoke(candidate);
+        releaseDeferredBinding(candidate);
         removedSince = true;
         return current;
       }
@@ -17884,6 +17908,7 @@ async function adoptStartupRunsForRepo(
   args: {
     stateDir: string;
     repo: string;
+    waitingForFolder?: () => boolean;
     runner: string;
     token: string;
     incarnation: string;
@@ -17900,7 +17925,7 @@ async function adoptStartupRunsForRepo(
 ): Promise<{ carried: { adopted: number; closedOut: number; retired: number }; tasks: Promise<void>[] }> {
   const carried = { adopted: 0, closedOut: 0, retired: 0 };
   const tasks: Promise<void>[] = [];
-  const canonicalRepo = canonicalProject(args.repo) ?? resolve(args.repo);
+  const canonicalRepo = args.waitingForFolder === undefined ? canonicalProject(args.repo) ?? resolve(args.repo) : args.repo;
   // Run whole-store startup sweeps once per worker store instead of repeating them N times across parallel repo starts.
   if (!startupAdoptionSwept.has(store)) {
     startupAdoptionSwept.add(store);
@@ -17915,6 +17940,7 @@ async function adoptStartupRunsForRepo(
     } catch { /* best effort on startup */ }
   }
 
+  const registeredRepos = new Set(store.getRunner(args.runner)?.runner.repos ?? []);
   const openRows = store.handle.prepare(
     `SELECT r.id, r.task_ref, r.role, r.lease_id, r.provider, r.model, r.branch, r.worktree, tr.external_id AS task_id, tr.repo
      FROM run r
@@ -17932,8 +17958,11 @@ async function adoptStartupRunsForRepo(
   });
 
   for (const row of openRows) {
-    const rowRepo = row.repo === null ? null : (canonicalProject(row.repo) ?? resolve(row.repo));
-    if (rowRepo !== null && rowRepo !== canonicalRepo) continue;
+    if (args.waitingForFolder !== undefined && row.repo !== canonicalRepo) continue;
+    if (row.repo !== null && row.repo !== canonicalRepo) {
+      // A different saved identity needs its own adoption, even when its mount cannot answer a realpath.
+      if (registeredRepos.has(row.repo) || (canonicalProject(row.repo) ?? resolve(row.repo)) !== canonicalRepo) continue;
+    }
     const runId = Number(row.id);
     const inspected = inspectRunHost(args.stateDir, runId, args.hostProbe);
     if (inspected.status === "no-host") continue;
@@ -17971,7 +18000,7 @@ async function adoptStartupRunsForRepo(
       // work, which a rollback's restored database could never see. The host keeps its events and exit record, so the
       // version that ends up active (this one once the update commits, or the restored one) settles it from them.
       // The claim is taken only then too, so a gated worker that is stopped for a rollback holds nothing to hand back.
-      while (updateActivationGated(args.stateDir)) {
+      while (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) {
         if (args.shouldStop() || args.shouldHandoff()) return;
         await new Promise(resolve => setTimeout(resolve, 250));
       }

@@ -5,13 +5,21 @@
  * that really is a takeover still stops it.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, mkdir, writeFile, chmod } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildIdentity, memoryChannel } from "./up-processes.js";
+import { PACKAGE_VERSION } from "./version.js";
+import { realProcessProbe } from "./runner-process.js";
+import { createRunHostDir, writeRunHostRecord, writeRunHostSpec } from "./run-host.js";
+import { readWorkerAdoptionMarker } from "./update-primitives.js";
+import { updateRepos } from "./repos.js";
+import { DispatchCoordinator } from "./dispatch-worker.js";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
 import { openStore, watchLeaseRow } from "./store.js";
@@ -116,6 +124,82 @@ describe("self-healing: the watch survives a busy storm", () => {
     "--for", "120000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000",
     ...extraArgs,
   ], line => lines.push(line), { databaseFile: db, agentRunner: agent, shouldStop: stop, watchHeartbeatMs: 200, ...extra });
+
+  test("a worker adopts a saved project's live host while its checkout is still offline", async () => {
+    const offline = join(base, "unmounted");
+    const registryPath = join(base, "repos.json");
+    expect(await updateRepos(registryPath, () => [offline])).toMatchObject({ ok: true });
+    const now = new Date();
+    const token = registerRunner(db, "builder-1", offline, now);
+    const store = openStore(db);
+    const taskId = "carried";
+    store.createTask({ id: taskId, title: "Continue the build" }, now);
+    const taskRef = store.refFor("built-in", taskId).id;
+    store.placeTask(taskRef, offline);
+    const branch = "toolroll/carried";
+    const worktree = join(pool, taskId);
+    const runId = Number(store.handle.prepare(
+      "INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at,provider_started_at) VALUES(?, 'carried', 'builder-1', 'builder', ?, ?, ?, ?)",
+    ).run(taskRef, branch, worktree, now.toISOString(), now.toISOString()).lastInsertRowid);
+    const hostDir = createRunHostDir(base, runId);
+    const spec = writeRunHostSpec({ v: 1, runId, runtimeDist: base, hostDir, transport: "plain", file: process.execPath,
+      args: [], env: {}, secretEnv: [], owner: "builder" });
+    writeRunHostRecord(base, { v: 1, runId, hostDir, specPath: spec.specPath, specDigest: spec.digest, runtimeDist: base,
+      pid: 1234, started: "fixture", role: "builder", provider: "claude", model: null, taskRef, taskId,
+      leaseId: "carried", branch, worktree, phase: "build", lastSeq: 0, createdAt: now.toISOString() });
+    const channel = memoryChannel("worker");
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+    const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
+    const host = vi.spyOn(realProcessProbe, "exists").mockReturnValue("present");
+    const running = runOperate("up", [], line => lines.push(line), { databaseFile: db, agentRunner: agent,
+      upRole: { port: channel.port, start: { type: "start", role: "worker", build, containment: null, databaseFile: db,
+        config: { runner: "builder-1", token, repos: [], deferredRepos: [offline], pinnedRepos: [], projectRoots: [],
+          registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0 } } },
+    });
+    try {
+      await Promise.race([ready, running.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
+      expect(readWorkerAdoptionMarker(base)?.repos[offline]?.carried.adopted).toBe(1);
+      expect(store.liveWatchLeaseOf("builder-1", new Date())?.repo).toBe(offline);
+    } finally {
+      channel.parent.stop(false);
+      await running;
+      host.mockRestore();
+      store.close();
+    }
+  });
+
+  test("a single busy renewal pauses admission before its successful retry", async () => {
+    const { runnerToken } = await setup();
+    const hook = vi.spyOn(DispatchCoordinator.prototype, "registerRepo");
+    const canAdmit = () => hook.mock.calls.at(-1)?.[0].canAdmit() ?? false;
+    let refusedOnce = false;
+    let admissionAtRetry: boolean | undefined;
+    let stopNow = false;
+    const running = watch(runnerToken, () => stopNow, {
+      openDatabase: file => {
+        const store = openStore(file);
+        const heartbeat = store.heartbeatWatchLease.bind(store);
+        store.heartbeatWatchLease = (...args) => {
+          if (refusedOnce) admissionAtRetry ??= canAdmit();
+          else if (canAdmit()) {
+            refusedOnce = true;
+            throw Object.assign(new Error("database is locked"), { errcode: 5 });
+          }
+          return heartbeat(...args);
+        };
+        return store;
+      },
+    });
+    try {
+      await until(() => admissionAtRetry !== undefined);
+      expect(admissionAtRetry).toBe(false);
+      await until(canAdmit);
+    } finally {
+      stopNow = true;
+      await running;
+      hook.mockRestore();
+    }
+  });
 
   test("a busy storm starves renewal past the lease: the builder keeps its project and the next task runs, no person act", async () => {
     const { runnerToken, approverToken } = await setup();

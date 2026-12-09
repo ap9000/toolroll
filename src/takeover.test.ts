@@ -47,6 +47,13 @@ beforeEach(() => {
 });
 
 describe("registerRunnerIfIdle — the atomic take-or-refuse door", () => {
+  test("registration retains a saved project whose startup probe timed out", () => {
+    const deferredRepos = ["/offline/project"];
+    const options = { name: "w-1", host: "here", repos: [REPO], deferredRepos, now: T0 };
+    expect(registerRunnerIfIdle(store, options)).toMatchObject({ ok: true });
+    expect(store.getRunner("w-1")?.runner.repos).toEqual(expect.arrayContaining([REPO, ...deferredRepos]));
+  });
+
   test("refuses a runner whose heartbeat is fresh", () => {
     register(store, { name: "w-1", host: "here", now: T0 });
     const taken = registerRunnerIfIdle(store, { name: "w-1", host: "here", now: later(1_000) });

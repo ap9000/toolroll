@@ -5,7 +5,7 @@
  * and the ledger chain, keeps the current database first, and dry-runs.
  */
 import { listenLocal } from "../test/test-world.js";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -15,7 +15,7 @@ import { addApprover } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
-import { backupDue, backupFiles, backupNow, backupOwner, backupPass, databaseTag, onlineCopy, pruneBackups, restoreDatabase } from "./backup.js";
+import { backupDue, backupFiles, backupNow, backupOwner, backupPass, startBackups, runningNow, databaseTag, onlineCopy, pruneBackups, restoreDatabase } from "./backup.js";
 
 let dir: string, file: string, store: Store;
 const NOW = new Date("2026-09-28T05:00:00.000Z");
@@ -501,4 +501,24 @@ test("backupPass with allowCopy=false claims the backup lease without running a 
   expect(out).toBeNull();
   expect(store.backupLease(NOW)).not.toBeNull();
   expect(store.backupRuns()).toHaveLength(0);
+});
+
+test("a busy first console lease claim retries before the next backup pass", async () => {
+  const writer = new DatabaseSync(file);
+  writer.exec("BEGIN IMMEDIATE");
+  const probe = vi.spyOn(store.raw(), "exec");
+  const stop = startBackups(store, file);
+  try {
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledWith("BEGIN IMMEDIATE"), { timeout: 5_000 });
+    // Exercise a writer outlasting the original one-second startup probe.
+    await new Promise(done => setTimeout(done, 1_100)); // guard: bound lock duration to reproduce first-pass contention
+    expect(store.backupLease(new Date())).toBeNull();
+    writer.exec("ROLLBACK");
+    await vi.waitFor(() => expect(runningNow(store, new Date())).toContain("the console"), { timeout: 3_000 });
+    expect(store.backupRuns(1)).toEqual([]);
+  } finally {
+    writer.close();
+    stop();
+    probe.mockRestore();
+  }
 });

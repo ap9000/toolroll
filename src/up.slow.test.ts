@@ -545,6 +545,7 @@ describe("toolroll up", () => {
       onTestFinished(async () => { await up.stop(); });
       await up.said(line => line.startsWith("{"));
       expect(envelope()).toMatchObject({ ok: true, repos: [] });
+      expect(runnerRepos(String(envelope()["runner"]))).toContain(later);
       makeRepo(later);
       await up.said(line => line.includes(`saved project is back — connecting ${later}`));
       await vi.waitFor(() => expect(up.episodes).toContain(later), { timeout: 10_000 });
