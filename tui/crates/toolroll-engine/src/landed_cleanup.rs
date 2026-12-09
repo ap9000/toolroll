@@ -14,7 +14,8 @@ use crate::checkout_cleanup::{
     TaskStatuses,
 };
 use crate::git_view::{
-    run_teardown_git, run_teardown_git_with_timeout, CheckoutLock, GitExecResult,
+    run_teardown_git, run_teardown_git_checked, run_teardown_git_with_timeout,
+    wait_child_and_drain_bounded, CheckoutLock, GitExecResult,
 };
 use crate::retention::COMPLETION_ACTION;
 use crate::scheduler::Scheduler;
@@ -27,10 +28,11 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const LANDED_CLEANED_ACTION: &str = "landed work cleaned up";
@@ -40,6 +42,33 @@ pub const AUTO_ITEMS: usize = 40;
 pub const LANDED_PASS_MS: u64 = 60_000;
 pub const LANDING_HOLD_TTL_MS: i64 = 60_000;
 pub const UPDATE_REF_TIMEOUT_MS: u64 = 10_000;
+pub const LANDING_HOLD_SAFETY_MARGIN_MS: i64 = 2_000;
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_LANDING_HOLD_TTL_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    static TEST_UPDATE_REF_TIMEOUT_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+fn effective_landing_hold_ttl_ms() -> i64 {
+    #[cfg(test)]
+    {
+        if let Some(v) = TEST_LANDING_HOLD_TTL_MS.with(|c| c.get()) {
+            return v;
+        }
+    }
+    LANDING_HOLD_TTL_MS
+}
+
+fn effective_update_ref_timeout_ms() -> u64 {
+    #[cfg(test)]
+    {
+        if let Some(v) = TEST_UPDATE_REF_TIMEOUT_MS.with(|c| c.get()) {
+            return v;
+        }
+    }
+    UPDATE_REF_TIMEOUT_MS
+}
 pub const REMOTE_LS_TIMEOUT_MS: u64 = 20_000;
 pub const REMOTE_FETCH_TIMEOUT_MS: u64 = 60_000;
 pub const LOCAL_PRIVATE_GIT_TIMEOUT_MS: u64 = 20_000;
@@ -505,7 +534,7 @@ fn run_private_git_with_timeout(cwd: &Path, args: &[String], timeout_ms: u64) ->
         "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2",
     );
 
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             return GitExecResult {
@@ -517,59 +546,12 @@ fn run_private_git_with_timeout(cwd: &Path, args: &[String], timeout_ms: u64) ->
         }
     };
 
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let out_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stdout_pipe {
-            let _ = p.take(MAX_PRIVATE_GIT_OUTPUT_BYTES).read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stderr_pipe {
-            let _ = p.take(MAX_PRIVATE_GIT_OUTPUT_BYTES).read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let child_pid = child.id();
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    timed_out = true;
-                    if child_pid > 1 {
-                        // Kill the entire process group so git-remote-https / ssh helpers cannot linger or hold pipes open.
-                        unsafe {
-                            libc::kill(-(child_pid as libc::pid_t), libc::SIGKILL);
-                        }
-                    }
-                    let _ = child.kill();
-                    break child.wait().ok();
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => break None,
-        }
-    };
-
-    let stdout_bytes = out_handle.join().unwrap_or_default();
-    let stderr_bytes = err_handle.join().unwrap_or_default();
-    GitExecResult {
-        code: if timed_out {
-            124
-        } else {
-            status.and_then(|s| s.code()).unwrap_or(1)
-        },
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-        timed_out,
-    }
+    wait_child_and_drain_bounded(
+        child,
+        None,
+        Some(MAX_PRIVATE_GIT_OUTPUT_BYTES as usize),
+        timeout_ms,
+    )
 }
 
 fn only_core_config(config: &str) -> bool {
@@ -1760,7 +1742,7 @@ fn set_landing_hold_cursors_in_tx(
     // Always base expiry on the later of pass_now_ms and current wall clock so earlier pass work,
     // remote checks, and lock waits can NEVER cause the durable hold to expire before/at write.
     let base_ms = pass_now_ms.max(now_epoch_ms());
-    let expires_ms = base_ms + LANDING_HOLD_TTL_MS;
+    let expires_ms = base_ms + effective_landing_hold_ttl_ms();
     if task_refs.is_empty() {
         return Ok(expires_ms);
     }
@@ -1924,21 +1906,51 @@ pub fn delete_branch_serialized_conn(
     };
 
     let result = (|| -> BranchDeletionResult {
-        // Confirm the durable hold still covers the full bounded update-ref window before deleting the ref.
-        if !task_refs.is_empty() && now_epoch_ms() + (UPDATE_REF_TIMEOUT_MS as i64) >= expires_ms {
+        // Bound Git view preparation + config audit AND re-check the durable hold IMMEDIATELY
+        // before spawning `git update-ref --no-deref -d` so a slow preflight can never consume
+        // the hold before ref deletion starts.
+        let update_timeout_ms = effective_update_ref_timeout_ms();
+        let safety_margin_ms = LANDING_HOLD_SAFETY_MARGIN_MS.min((update_timeout_ms / 4) as i64);
+        let preflight_budget_ms =
+            expires_ms - now_epoch_ms() - (update_timeout_ms as i64) - safety_margin_ms;
+        if !task_refs.is_empty() && preflight_budget_ms <= 0 {
             return BranchDeletionResult {
                 outcome: "waits".to_string(),
                 why: Some("the landing hold expired before ref deletion".to_string()),
             };
         }
+        let preflight_timeout_ms = if task_refs.is_empty() {
+            update_timeout_ms
+        } else {
+            (preflight_budget_ms as u64).min(effective_landing_hold_ttl_ms().max(1) as u64)
+        };
+        let hold_expired = AtomicBool::new(false);
+        let before_exec = || -> Result<(), String> {
+            if !task_refs.is_empty()
+                && now_epoch_ms() + (update_timeout_ms as i64) + safety_margin_ms >= expires_ms
+            {
+                hold_expired.store(true, Ordering::Release);
+                return Err("the landing hold expired before ref deletion".to_string());
+            }
+            Ok(())
+        };
         let r = format!("refs/heads/{}", item.target);
-        let gone = teardown_git_in_home_with_timeout(
+        let gone = run_teardown_git_checked(
             repo_path,
             &["update-ref", "--no-deref", "-d", &r, &item.expect],
             None,
             &real_home,
-            UPDATE_REF_TIMEOUT_MS,
+            Some("landed cleanup"),
+            update_timeout_ms,
+            preflight_timeout_ms,
+            Some(&before_exec),
         );
+        if hold_expired.load(Ordering::Acquire) {
+            return BranchDeletionResult {
+                outcome: "waits".to_string(),
+                why: Some("the landing hold expired before ref deletion".to_string()),
+            };
+        }
         if gone.code == 0 {
             return BranchDeletionResult {
                 outcome: "removed".to_string(),
@@ -1946,13 +1958,7 @@ pub fn delete_branch_serialized_conn(
             };
         }
         let git = |args: &[&str]| {
-            teardown_git_in_home_with_timeout(
-                repo_path,
-                args,
-                None,
-                &real_home,
-                UPDATE_REF_TIMEOUT_MS,
-            )
+            teardown_git_in_home_with_timeout(repo_path, args, None, &real_home, update_timeout_ms)
         };
         if matches!(commit_of(&git, &r), Ok(None)) {
             BranchDeletionResult {
@@ -3241,6 +3247,184 @@ mod tests {
                 assert_ne!(rc, 0, "descendant process {pid} must be killed on timeout");
             }
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_git_deadline_covers_helper_holding_stdout_and_stderr_after_git_exits() {
+        let dir = std::env::temp_dir().join(format!("tr-privgit-helper-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("helper.pid");
+        // Direct git child exits 0 immediately, while its spawned `sleep 30` helper remains alive
+        // in the same process group holding stdout and stderr pipes open.
+        let cmd_str = format!(
+            "alias.linger=!sh -c 'sleep 30 & echo $! > {}; exit 0'",
+            pid_file.display()
+        );
+        let args = vec!["-c".to_string(), cmd_str, "linger".to_string()];
+        let dir_c = dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            let res = run_private_git_with_timeout(&dir_c, &args, 300);
+            let _ = tx.send(res);
+        });
+        let res = match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(r) => r,
+            Err(_) => {
+                if let Ok(pid_txt) = fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = pid_txt.trim().parse::<libc::pid_t>() {
+                        unsafe {
+                            libc::kill(pid, libc::SIGKILL);
+                        }
+                    }
+                }
+                let _ = fs::remove_dir_all(&dir);
+                panic!("run_private_git_with_timeout stalled past deadline while helper held stdout/stderr open");
+            }
+        };
+        let elapsed = started.elapsed();
+        let helper_pid = fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse::<libc::pid_t>().ok());
+        assert!(
+            res.timed_out,
+            "git command whose helper held stdout/stderr past deadline must time out; got {res:?}"
+        );
+        assert_eq!(res.code, 124);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "must return promptly at deadline, took {elapsed:?}"
+        );
+        let pid = helper_pid.expect("helper must have written its pid");
+        // guard: bound ceiling for kernel reaping the SIGKILLed process-group member
+        let reap_dl = Instant::now() + Duration::from_millis(500);
+        let mut alive_rc = unsafe { libc::kill(pid, 0) };
+        while alive_rc == 0 && Instant::now() < reap_dl {
+            std::thread::sleep(Duration::from_millis(10));
+            alive_rc = unsafe { libc::kill(pid, 0) };
+        }
+        if alive_rc == 0 {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert_ne!(
+            alive_rc, 0,
+            "lingering git helper {pid} must be killed with process group"
+        );
+    }
+
+    #[test]
+    fn delete_branch_refuses_update_ref_when_slow_preflight_consumes_landing_hold() {
+        let dir = std::env::temp_dir().join(format!("tr-delbr-preflight-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        let repo = dir.join("repo");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        let real_repo = fs::canonicalize(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&real_repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        fs::write(real_repo.join("a.txt"), "hi\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-m", "init"]);
+        git(&["branch", "toolroll/t-slow-preflight"]);
+        let sha = git(&["rev-parse", "refs/heads/toolroll/t-slow-preflight"]);
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE task (id TEXT PRIMARY KEY, state TEXT NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, revision_of TEXT);
+             CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, role TEXT NOT NULL, branch TEXT, finished_at TEXT);
+             CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, released_at TEXT, expires_at TEXT NOT NULL);
+             CREATE TABLE worktree (path TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, runner TEXT, task_ref INTEGER, created_at TEXT NOT NULL, leased_at TEXT, released_at TEXT, verified INTEGER NOT NULL DEFAULT 1, lease_epoch TEXT, setup_digest TEXT);
+             CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        let past_iso = iso_from_ms(now_epoch_ms() - 120_000);
+        conn.execute(
+            "INSERT INTO task (id, state, created_at) VALUES ('t-slow-preflight', 'done', ?1)",
+            [&past_iso],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_ref (id, backend, external_id, repo) VALUES (17, 'built-in', 't-slow-preflight', ?1)",
+            [real_repo.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO run (id, task_ref, role, branch, finished_at) VALUES (18, 17, 'builder', 'toolroll/t-slow-preflight', ?1)",
+            [&past_iso],
+        )
+        .unwrap();
+
+        let item = LandedItem {
+            id: 1,
+            cleanup: 1,
+            kind: "branch".to_string(),
+            repo: real_repo.to_string_lossy().into_owned(),
+            target: "toolroll/t-slow-preflight".to_string(),
+            expect: sha.clone(),
+            task_id: Some("t-slow-preflight".to_string()),
+            run_id: Some(18),
+            head: sha,
+            reason: "landed".to_string(),
+            actor: "worker".to_string(),
+            why: None,
+            completed: true,
+        };
+
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                TEST_LANDING_HOLD_TTL_MS.with(|c| c.set(None));
+                TEST_UPDATE_REF_TIMEOUT_MS.with(|c| c.set(None));
+                crate::git_view::set_test_after_preflight_delay_ms(0);
+            }
+        }
+        let _guard = Guard;
+        // Hold TTL = 600ms, update-ref budget = 200ms, slow preflight consumes 500ms ->
+        // only ~100ms (< 200ms update-ref window) remains when update-ref is about to start!
+        TEST_LANDING_HOLD_TTL_MS.with(|c| c.set(Some(600)));
+        TEST_UPDATE_REF_TIMEOUT_MS.with(|c| c.set(Some(200)));
+        crate::git_view::set_test_after_preflight_delay_ms(500);
+
+        let res =
+            delete_branch_serialized_conn(&mut conn, &home, &item, now_epoch_ms(), None, None);
+        assert_eq!(
+            res.outcome, "waits",
+            "slow preflight consuming landing hold must refuse update-ref, got {res:?}"
+        );
+        assert!(
+            res.why
+                .as_deref()
+                .unwrap_or("")
+                .contains("landing hold expired"),
+            "expected landing hold expiration reason, got {res:?}"
+        );
+        let still_there = git(&[
+            "rev-parse",
+            "--verify",
+            "refs/heads/toolroll/t-slow-preflight",
+        ]);
+        assert!(
+            !still_there.is_empty(),
+            "branch must NOT be deleted after slow preflight consumed the landing hold"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

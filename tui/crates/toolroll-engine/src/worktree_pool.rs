@@ -2500,7 +2500,22 @@ impl<'a> PoolContext<'a> {
         #[cfg(not(test))]
         let rename_res = worktrees_fd.renameat_noreplace(&wt_name, &entry_fd, "git-admin");
 
-        let admin_moved = match rename_res {
+        enum AdminMoveError {
+            /// Source was never unlinked and has been restored cleanly (or never moved);
+            /// roll back `entry_fd/worktree` and remove the empty set-aside entry.
+            Rollback(String),
+            /// Cross-volume retirement failed after verifying the destination copy (or
+            /// untouched source could not be restored without colliding with a replacement).
+            /// Keep BOTH the destination copy in `entry_fd` and the retained source, and report both.
+            KeepBoth(String),
+        }
+
+        let aside_full = real_root
+            .join(SET_ASIDE_DIR)
+            .join(&project_name)
+            .join(&entry_name);
+
+        let admin_moved: Result<(), AdminMoveError> = match rename_res {
             Ok(()) => {
                 let st_ok = entry_fd
                     .fstatat_nofollow("git-admin")
@@ -2509,7 +2524,9 @@ impl<'a> PoolContext<'a> {
                 if !st_ok {
                     // Roll back the wrong admin dir before rolling back worktree!
                     let _ = entry_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
-                    Err("moved admin dir inode mismatch".to_string())
+                    Err(AdminMoveError::Rollback(
+                        "moved admin dir inode mismatch".to_string(),
+                    ))
                 } else {
                     // Post-move re-verification on the now-detached admin dir: catches any index,
                     // HEAD, lock, or reflog modification made between initial inspection and move.
@@ -2524,7 +2541,9 @@ impl<'a> PoolContext<'a> {
                                     &worktrees_fd,
                                     &wt_name,
                                 );
-                                Err("worktree became locked before move".to_string())
+                                Err(AdminMoveError::Rollback(
+                                    "worktree became locked before move".to_string(),
+                                ))
                             } else if let Err(msg) = self.verify_safe_to_set_aside_admin(
                                 &real_repo,
                                 &moved_admin_fd,
@@ -2536,7 +2555,7 @@ impl<'a> PoolContext<'a> {
                                     &worktrees_fd,
                                     &wt_name,
                                 );
-                                Err(msg)
+                                Err(AdminMoveError::Rollback(msg))
                             } else {
                                 Ok(())
                             }
@@ -2544,7 +2563,9 @@ impl<'a> PoolContext<'a> {
                         _ => {
                             let _ =
                                 entry_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
-                            Err("moved admin dir could not be re-verified".to_string())
+                            Err(AdminMoveError::Rollback(
+                                "moved admin dir could not be re-verified".to_string(),
+                            ))
                         }
                     }
                 }
@@ -2556,37 +2577,75 @@ impl<'a> PoolContext<'a> {
                 //    `.git/worktrees/<wt_name>` and we NEVER touch `.git/worktrees/<wt_name>`
                 //    during deletion (protecting any replacement registration!).
                 // 2. Verify inode and re-run `verify_safe_to_set_aside_admin` on the detached dir.
-                // 3. Copy with SHA-256 + `(dev, ino, size)` manifest into `entry_fd/git-admin`.
-                // 4. Re-verify EVERY entry in the detached dir against the manifest before unlinking
-                //    anything, so an updated/uncopied `index` or new file is NEVER deleted.
+                // 3. Copy with SHA-256 + `(dev, ino, size)` manifest into `entry_fd/git-admin`,
+                //    fsync destination copy, and verify parity.
+                // 4. Re-verify EVERY entry in the detached dir against the manifest BEFORE unlinking
+                //    anything; then retire the source while keeping open fds across `unlinkat`.
+                // 5. On any failure once unlinking starts (or if an untouched source cannot be
+                //    restored safely), NEVER delete the verified destination copy and NEVER restore
+                //    a partially emptied source — keep both and report both paths.
                 let retire_name = format!(".toolroll-retire-{}", random_hex(8));
+                let retire_dir_full = real_repo.join(".git").join(&retire_name);
+                let retire_admin_full = retire_dir_full.join("git-admin");
+                let dst_admin_full = aside_full.join("git-admin");
                 let retire_fd = repo_common_fd
                     .mkdirat_excl_and_open(&retire_name, 0o700 as libc::mode_t)
                     .map_err(|err| format!("create admin retire dir: {err}"))?;
-                let exdev_res: Result<(), String> = (|| {
+                let mut retain_retire_dir = false;
+                let exdev_res: Result<(), AdminMoveError> = (|| {
                     worktrees_fd
                         .renameat_noreplace(&wt_name, &retire_fd, "git-admin")
-                        .map_err(|err| format!("detach admin dir on repo volume: {err}"))?;
+                        .map_err(|err| {
+                            AdminMoveError::Rollback(format!(
+                                "detach admin dir on repo volume: {err}"
+                            ))
+                        })?;
+                    let restore_or_keep = |reason: String, retain: &mut bool| -> AdminMoveError {
+                        if retire_fd
+                            .renameat_noreplace("git-admin", &worktrees_fd, &wt_name)
+                            .is_ok()
+                        {
+                            AdminMoveError::Rollback(reason)
+                        } else {
+                            *retain = true;
+                            AdminMoveError::KeepBoth(format!(
+                                "{reason}; detached source could not be restored and is retained at {}",
+                                retire_admin_full.display()
+                            ))
+                        }
+                    };
                     let detached_ok = retire_fd
                         .fstatat_nofollow("git-admin")
                         .ok()
                         .is_some_and(|st| stat_is_dir(&st) && stat_dev_ino(&st) == admin_dev_ino);
                     if !detached_ok {
-                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
-                        return Err("detached admin dir inode mismatch".to_string());
+                        return Err(restore_or_keep(
+                            "detached admin dir inode mismatch".to_string(),
+                            &mut retain_retire_dir,
+                        ));
                     }
-                    let q_admin_fd = retire_fd
-                        .openat_dir("git-admin")
-                        .map_err(|err| format!("open detached admin dir: {err}"))?;
+                    let q_admin_fd = match retire_fd.openat_dir("git-admin") {
+                        Ok(fd) => fd,
+                        Err(err) => {
+                            return Err(restore_or_keep(
+                                format!("open detached admin dir: {err}"),
+                                &mut retain_retire_dir,
+                            ));
+                        }
+                    };
                     if q_admin_fd.dev_ino().ok() != Some(admin_dev_ino) {
                         drop(q_admin_fd);
-                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
-                        return Err("detached admin dir inode changed".to_string());
+                        return Err(restore_or_keep(
+                            "detached admin dir inode changed".to_string(),
+                            &mut retain_retire_dir,
+                        ));
                     }
                     if q_admin_fd.entry_exists_nofollow("locked") {
                         drop(q_admin_fd);
-                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
-                        return Err("worktree became locked before move".to_string());
+                        return Err(restore_or_keep(
+                            "worktree became locked before move".to_string(),
+                            &mut retain_retire_dir,
+                        ));
                     }
                     if let Err(msg) = self.verify_safe_to_set_aside_admin(
                         &real_repo,
@@ -2594,12 +2653,19 @@ impl<'a> PoolContext<'a> {
                         &request.branch,
                     ) {
                         drop(q_admin_fd);
-                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
-                        return Err(msg);
+                        return Err(restore_or_keep(msg, &mut retain_retire_dir));
                     }
-                    let dst_admin_fd = entry_fd
-                        .mkdirat_excl_and_open("git-admin", 0o700 as libc::mode_t)
-                        .map_err(|err| format!("create git-admin dir: {err}"))?;
+                    let dst_admin_fd =
+                        match entry_fd.mkdirat_excl_and_open("git-admin", 0o700 as libc::mode_t) {
+                            Ok(fd) => fd,
+                            Err(err) => {
+                                drop(q_admin_fd);
+                                return Err(restore_or_keep(
+                                    format!("create git-admin dir: {err}"),
+                                    &mut retain_retire_dir,
+                                ));
+                            }
+                        };
                     let mut manifest = crate::git_view::CopiedTreeManifest::default();
                     if let Err(copy_err) = q_admin_fd.copy_tree_nofollow_with_manifest(
                         &dst_admin_fd,
@@ -2610,10 +2676,21 @@ impl<'a> PoolContext<'a> {
                         drop(dst_admin_fd);
                         let _ = entry_fd.remove_subdir_nofollow("git-admin", 0);
                         drop(q_admin_fd);
-                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
-                        return Err(copy_err);
+                        if retire_fd
+                            .renameat_noreplace("git-admin", &worktrees_fd, &wt_name)
+                            .is_err()
+                        {
+                            retain_retire_dir = true;
+                            return Err(AdminMoveError::KeepBoth(format!(
+                                "cross-volume copy failed ({copy_err}) and detached source could not be restored; retained source at {}",
+                                retire_admin_full.display()
+                            )));
+                        }
+                        return Err(AdminMoveError::Rollback(copy_err));
                     }
                     drop(dst_admin_fd);
+                    let _ = entry_fd.fsync();
+                    let _ = aside_proj_fd.fsync();
 
                     #[cfg(test)]
                     if let Some(f) = hooks.after_exdev_copy {
@@ -2624,33 +2701,116 @@ impl<'a> PoolContext<'a> {
                     }
                     drop(q_admin_fd);
 
-                    if let Err(rem_err) = retire_fd.remove_verified_subdir_nofollow(
+                    match retire_fd.remove_verified_subdir_nofollow(
                         "git-admin",
                         admin_dev_ino,
                         &manifest,
                     ) {
-                        // Do NOT delete the changed/uncopied source! Restore it if `wt_name` is
-                        // still free (never overwriting a replacement registration) and remove the stale copy.
-                        let _ = entry_fd.remove_subdir_nofollow("git-admin", 0);
-                        let _ = retire_fd.renameat_noreplace("git-admin", &worktrees_fd, &wt_name);
-                        return Err(format!(
-                            "admin directory changed after cross-volume copy: {rem_err}"
-                        ));
+                        Ok(()) => Ok(()),
+                        Err(crate::git_view::VerifiedRemoveError::PreUnlink(rem_err)) => {
+                            // Zero entries were unlinked from source! Restore intact source if
+                            // `wt_name` is still free (never overwriting a replacement registration).
+                            if retire_fd
+                                .renameat_noreplace("git-admin", &worktrees_fd, &wt_name)
+                                .is_ok()
+                            {
+                                let _ = entry_fd.remove_subdir_nofollow("git-admin", 0);
+                                Err(AdminMoveError::Rollback(format!(
+                                    "admin directory changed after cross-volume copy: {rem_err}"
+                                )))
+                            } else {
+                                // Replacement registration occupies `wt_name`: keep BOTH copies and report.
+                                retain_retire_dir = true;
+                                let receipt = serde_json::json!({
+                                    "at": now_iso(),
+                                    "repo": request.repo,
+                                    "branch": request.branch,
+                                    "taskRef": task_ref,
+                                    "originalPath": target_str,
+                                    "worktreeAdminName": wt_name,
+                                    "reason": trigger_reason,
+                                    "partialSourceRetirement": true,
+                                    "retainedSource": retire_admin_full.to_string_lossy(),
+                                    "error": rem_err,
+                                    "preserved": ["worktree", "git-admin"],
+                                });
+                                if let Ok(bytes) = serde_json::to_vec_pretty(&receipt) {
+                                    let _ = entry_fd.atomic_write_file(
+                                        "set-aside.json",
+                                        &bytes,
+                                        0o600 as libc::mode_t,
+                                    );
+                                }
+                                let _ = entry_fd.fsync();
+                                let _ = aside_proj_fd.fsync();
+                                Err(AdminMoveError::KeepBoth(format!(
+                                    "admin directory changed after cross-volume copy ({rem_err}) and source could not be restored; preserved destination copy at {} and retained source at {}",
+                                    dst_admin_full.display(),
+                                    retire_admin_full.display()
+                                )))
+                            }
+                        }
+                        Err(crate::git_view::VerifiedRemoveError::DuringUnlink {
+                            unlinked_entries,
+                            reason,
+                        }) => {
+                            // Partial source retirement: NEVER delete the verified destination copy
+                            // and NEVER restore the partially emptied source into `.git/worktrees/`.
+                            retain_retire_dir = true;
+                            let receipt = serde_json::json!({
+                                "at": now_iso(),
+                                "repo": request.repo,
+                                "branch": request.branch,
+                                "taskRef": task_ref,
+                                "originalPath": target_str,
+                                "worktreeAdminName": wt_name,
+                                "reason": trigger_reason,
+                                "partialSourceRetirement": true,
+                                "unlinkedSourceEntries": unlinked_entries,
+                                "retainedSource": retire_admin_full.to_string_lossy(),
+                                "error": reason,
+                                "preserved": ["worktree", "git-admin"],
+                            });
+                            if let Ok(bytes) = serde_json::to_vec_pretty(&receipt) {
+                                let _ = entry_fd.atomic_write_file(
+                                    "set-aside.json",
+                                    &bytes,
+                                    0o600 as libc::mode_t,
+                                );
+                            }
+                            let _ = entry_fd.fsync();
+                            let _ = aside_proj_fd.fsync();
+                            Err(AdminMoveError::KeepBoth(format!(
+                                "cross-volume admin retirement failed after verifying destination copy ({unlinked_entries} source entries unlinked): {reason}; preserved destination copy at {} and retained source at {}",
+                                dst_admin_full.display(),
+                                retire_admin_full.display()
+                            )))
+                        }
                     }
-                    Ok(())
                 })();
                 drop(retire_fd);
-                let _ = repo_common_fd.unlinkat(&retire_name, true);
+                if !retain_retire_dir {
+                    let _ = repo_common_fd.unlinkat(&retire_name, true);
+                }
                 exdev_res
             }
-            Err(e) => Err(format!("move admin dir: {e}")),
+            Err(e) => Err(AdminMoveError::Rollback(format!("move admin dir: {e}"))),
         };
 
         if let Err(err) = admin_moved {
-            // Roll back working tree move so nothing is stranded.
-            let _ = entry_fd.renameat_noreplace("worktree", &project_fd, &target_name);
-            let _ = aside_proj_fd.unlinkat(&entry_name, true);
-            return Err(format!("cannot set aside: {err}"));
+            match err {
+                AdminMoveError::Rollback(msg) => {
+                    // Roll back working tree move so nothing is stranded.
+                    let _ = entry_fd.renameat_noreplace("worktree", &project_fd, &target_name);
+                    let _ = aside_proj_fd.unlinkat(&entry_name, true);
+                    return Err(format!("cannot set aside: {msg}"));
+                }
+                AdminMoveError::KeepBoth(msg) => {
+                    // Preserve BOTH the set-aside bundle (`worktree` + verified `git-admin`)
+                    // and the retained source under `<repo>/.git/.toolroll-retire-*`.
+                    return Err(format!("cannot set aside: {msg}"));
+                }
+            }
         }
 
         // Write human-readable receipt into set-aside folder.
@@ -2680,10 +2840,6 @@ impl<'a> PoolContext<'a> {
             return Err("cannot set aside: checkout row changed concurrently".to_string());
         }
 
-        let aside_full = real_root
-            .join(SET_ASIDE_DIR)
-            .join(&project_name)
-            .join(&entry_name);
         Ok(aside_full.to_string_lossy().into_owned())
     }
 
@@ -4979,6 +5135,154 @@ mod tests {
         assert!(
             wt_path.is_dir(),
             "worktree must also be rolled back when admin dir inode mismatches"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn set_aside_exdev_partial_source_unlink_keeps_destination_copy_and_source() {
+        let base = tmp_dir("exdev-partial-unlink");
+        let home = base.join("home");
+        let pool = base.join("pool");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&pool).unwrap();
+        let repo = init_repo(&base);
+        let conn = setup_db(&base);
+        let store = SqliteWorktreeStore { conn: &conn };
+        let ctx = make_ctx(&pool, &home, &store);
+
+        let req = LeaseRequest {
+            repo: repo.to_string_lossy().into_owned(),
+            branch: "feat/exdev-partial".to_string(),
+            runner: "mac".to_string(),
+            task_ref: Some(26),
+            now: now_iso(),
+            base: Some("main".to_string()),
+            reclaim: None,
+            reuse_branch: false,
+            fresh_base: None,
+            recover: true,
+            holder_pid: None,
+        };
+        let wt_path = match ctx.lease(&req) {
+            LeaseResult::Ok { worktree, .. } => PathBuf::from(worktree.path),
+            LeaseResult::Err {
+                reason, message, ..
+            } => panic!("lease failed: {reason}: {message}"),
+        };
+        assert!(ctx.release(&wt_path, &now_iso()).is_ok());
+
+        let admin_ptr = fs::read_to_string(wt_path.join(".git")).unwrap();
+        let admin_path = PathBuf::from(admin_ptr.trim().strip_prefix("gitdir:").unwrap().trim());
+        let orig_head = fs::read(admin_path.join("HEAD")).unwrap();
+        let orig_index = fs::read(admin_path.join("index")).unwrap();
+        // Ensure a subdirectory (`logs/HEAD`) exists in the admin dir and becomes non-writable
+        // after copy: pre-unlink read-only verification succeeds, earlier files (`HEAD`/`index`)
+        // unlink, and unlinking inside `logs/` fails with EACCES.
+        assert!(admin_path.join("logs").join("HEAD").is_file());
+
+        let make_logs_readonly = |_live_admin_path: &Path, pinned: &DirFd| {
+            use std::os::unix::io::AsRawFd;
+            let logs_fd = pinned.openat_dir("logs").unwrap();
+            let rc = unsafe { libc::fchmod(logs_fd.as_raw_fd(), 0o500 as libc::mode_t) };
+            assert_eq!(rc, 0, "fchmod 0500 on detached logs dir must succeed");
+        };
+        let hooks = SetAsideTestHooks {
+            force_admin_exdev: true,
+            after_exdev_copy: Some(&make_logs_readonly),
+            ..Default::default()
+        };
+        let res = ctx.set_aside_broken_checkout_with_hooks(
+            &req,
+            &wt_path,
+            26,
+            "exdev partial unlink",
+            &hooks,
+        );
+        // Restore writable perms before assertions/cleanup so cleanup never leaks temp files.
+        let restore_perms = |dir: &Path| {
+            if let Ok(rd) = fs::read_dir(dir) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() {
+                        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o700));
+                        let sub_logs = p.join("git-admin").join("logs");
+                        if sub_logs.exists() {
+                            let _ =
+                                fs::set_permissions(&sub_logs, fs::Permissions::from_mode(0o700));
+                        }
+                    }
+                }
+            }
+        };
+        let _ = fs::set_permissions(admin_path.join("logs"), fs::Permissions::from_mode(0o700));
+        restore_perms(&repo.join(".git"));
+
+        let err = res.expect_err("partial source unlink must fail closed and report");
+
+        // Find the preserved destination copy under `<pool>/.set-aside/<project>/<entry>/git-admin`.
+        let aside_proj = pool
+            .join(SET_ASIDE_DIR)
+            .join(wt_path.parent().unwrap().file_name().unwrap());
+        let mut preserved_dst_admins = Vec::new();
+        if let Ok(rd) = fs::read_dir(&aside_proj) {
+            for ent in rd.flatten() {
+                let candidate = ent.path().join("git-admin");
+                if candidate.is_dir() {
+                    preserved_dst_admins.push(candidate);
+                }
+            }
+        }
+        assert_eq!(
+            preserved_dst_admins.len(),
+            1,
+            "complete destination git-admin copy MUST be preserved on partial source-unlink failure; err={err}"
+        );
+        let dst_admin = &preserved_dst_admins[0];
+        assert_eq!(
+            fs::read(dst_admin.join("HEAD")).unwrap(),
+            orig_head,
+            "destination copy must keep HEAD intact"
+        );
+        assert_eq!(
+            fs::read(dst_admin.join("index")).unwrap(),
+            orig_index,
+            "destination copy must keep index intact"
+        );
+
+        // Source must be kept in its retire dir (NOT restored half-emptied into .git/worktrees/<wt_name>).
+        assert!(
+            !admin_path.exists(),
+            "partially emptied source must NOT be restored to .git/worktrees/<wt_name>"
+        );
+        let retained_retire: Vec<PathBuf> = fs::read_dir(repo.join(".git"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n.starts_with(".toolroll-retire-"))
+            })
+            .collect();
+        assert_eq!(
+            retained_retire.len(),
+            1,
+            "retained source retire dir must remain for operator inspection"
+        );
+        assert!(
+            retained_retire[0]
+                .join("git-admin")
+                .join("logs")
+                .join("HEAD")
+                .is_file(),
+            "unremoved source files must remain in retained retire dir"
+        );
+        assert!(
+            err.contains(&dst_admin.to_string_lossy().into_owned())
+                && err.contains(&retained_retire[0].to_string_lossy().into_owned()),
+            "error must report both preserved destination and retained source paths; got: {err}"
         );
 
         let _ = fs::remove_dir_all(&base);

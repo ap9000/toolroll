@@ -22,14 +22,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const REFUSED_CODE: i32 = 128;
@@ -793,13 +793,15 @@ impl DirFd {
         prefix: &str,
         depth: usize,
         manifest: &CopiedTreeManifest,
+        unlinked: &mut usize,
     ) -> Result<(), String> {
         if depth > 16 {
             return Err("directory nesting limit exceeded while removing admin dir".to_string());
         }
-        let names = self
+        let mut names = self
             .read_dir_names()
             .map_err(|e| format!("list admin dir for unlink: {e}"))?;
+        names.sort();
         let mut buf = [0u8; 65536];
         for name in names {
             let rel = if prefix.is_empty() {
@@ -821,10 +823,11 @@ impl DirFd {
                 if sub.dev_ino().ok() != Some(expected_id) {
                     return Err(format!("refusing to delete replaced admin subdir: {rel}"));
                 }
-                sub.unlink_verified_tree_inner(&rel, depth + 1, manifest)?;
+                sub.unlink_verified_tree_inner(&rel, depth + 1, manifest, unlinked)?;
                 drop(sub);
                 self.unlinkat(&name, true)
                     .map_err(|e| format!("rmdir admin subdir {rel}: {e}"))?;
+                *unlinked += 1;
             } else if ftype == libc::S_IFREG {
                 let Some(expected) = manifest.files.get(&rel) else {
                     return Err(format!("refusing to delete unlisted admin file: {rel}"));
@@ -842,6 +845,7 @@ impl DirFd {
                     return Err(format!("refusing to delete changed admin file: {rel}"));
                 }
                 let mut hasher = Sha256::new();
+                let mut read_len = 0u64;
                 loop {
                     let n = f
                         .read(&mut buf)
@@ -849,15 +853,62 @@ impl DirFd {
                     if n == 0 {
                         break;
                     }
+                    read_len = read_len.saturating_add(n as u64);
                     hasher.update(&buf[..n]);
                 }
                 let digest: [u8; 32] = hasher.finalize().into();
-                drop(f);
-                if digest != expected.sha256 {
+                if read_len != expected.size || digest != expected.sha256 {
                     return Err(format!("refusing to delete modified admin file: {rel}"));
+                }
+                // Re-confirm the directory entry still points to this exact open inode right before unlink,
+                // and keep `f` open across `unlinkat` so we can detect & salvage any concurrent in-place write.
+                let cur_st = self
+                    .fstatat_nofollow(&name)
+                    .map_err(|e| format!("re-stat admin file {rel} before unlink: {e}"))?;
+                if !stat_is_reg(&cur_st) || stat_dev_ino(&cur_st) != (expected.dev, expected.ino) {
+                    return Err(format!("refusing to delete replaced admin file: {rel}"));
                 }
                 self.unlinkat(&name, false)
                     .map_err(|e| format!("unlink admin file {rel}: {e}"))?;
+                *unlinked += 1;
+
+                // Post-unlink verification on the still-open descriptor: if a concurrent writer holding
+                // an open fd mutated this inode across `unlinkat`, salvage its updated bytes back to disk
+                // and fail so the caller keeps both the destination copy and the retained source.
+                f.seek(SeekFrom::Start(0))
+                    .map_err(|e| format!("post-unlink seek failed for admin file {rel}: {e}"))?;
+                let mut post_bytes = Vec::new();
+                let mut post_hasher = Sha256::new();
+                let mut post_len = 0u64;
+                let mut post_read_ok = true;
+                loop {
+                    match f.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            post_len = post_len.saturating_add(n as u64);
+                            post_hasher.update(&buf[..n]);
+                            if post_bytes.len() < (MAX_REGULAR_FILE_BYTES as usize) {
+                                let take =
+                                    ((MAX_REGULAR_FILE_BYTES as usize) - post_bytes.len()).min(n);
+                                post_bytes.extend_from_slice(&buf[..take]);
+                            }
+                        }
+                        Err(_) => {
+                            post_read_ok = false;
+                            break;
+                        }
+                    }
+                }
+                let post_digest: [u8; 32] = post_hasher.finalize().into();
+                if !post_read_ok || post_len != expected.size || post_digest != expected.sha256 {
+                    if post_read_ok && post_len <= MAX_REGULAR_FILE_BYTES {
+                        let _ = self.atomic_write_file(&name, &post_bytes, 0o600 as libc::mode_t);
+                    }
+                    return Err(format!(
+                        "admin file {rel} changed during unlink; salvaged into retained source"
+                    ));
+                }
+                drop(f);
             } else {
                 return Err(format!("refusing to delete unlisted admin entry: {rel}"));
             }
@@ -868,31 +919,49 @@ impl DirFd {
     /// Verify a pinned child directory still matches `expected_dev_ino` and every file/subdir in
     /// `manifest` (no new files, no modified `index` or other files) BEFORE unlinking anything,
     /// then remove only manifest-verified entries bottom-up.
+    ///
+    /// Distinguishes pre-unlink verification failure (`PreUnlink`, source untouched) from any
+    /// failure once unlinking has begun (`DuringUnlink`, caller must preserve destination copy
+    /// and retained source and report both).
     pub fn remove_verified_subdir_nofollow(
         &self,
         name: &str,
         expected_dev_ino: (u64, u64),
         manifest: &CopiedTreeManifest,
-    ) -> Result<(), String> {
-        let sub = self
-            .openat_dir(name)
-            .map_err(|e| format!("open quarantined admin dir {name}: {e}"))?;
-        let actual_id = sub
-            .dev_ino()
-            .map_err(|e| format!("stat quarantined admin dir {name}: {e}"))?;
+    ) -> Result<(), VerifiedRemoveError> {
+        let sub = self.openat_dir(name).map_err(|e| {
+            VerifiedRemoveError::PreUnlink(format!("open quarantined admin dir {name}: {e}"))
+        })?;
+        let actual_id = sub.dev_ino().map_err(|e| {
+            VerifiedRemoveError::PreUnlink(format!("stat quarantined admin dir {name}: {e}"))
+        })?;
         if actual_id != expected_dev_ino {
-            return Err("quarantined admin dir inode changed before removal".to_string());
+            return Err(VerifiedRemoveError::PreUnlink(
+                "quarantined admin dir inode changed before removal".to_string(),
+            ));
         }
         let mut seen_files = HashSet::new();
         let mut seen_dirs = HashSet::new();
-        sub.verify_tree_matches_manifest_inner("", 0, manifest, &mut seen_files, &mut seen_dirs)?;
+        sub.verify_tree_matches_manifest_inner("", 0, manifest, &mut seen_files, &mut seen_dirs)
+            .map_err(VerifiedRemoveError::PreUnlink)?;
         if seen_files.len() != manifest.files.len() || seen_dirs.len() != manifest.dirs.len() {
-            return Err("admin dir entries changed after cross-volume copy".to_string());
+            return Err(VerifiedRemoveError::PreUnlink(
+                "admin dir entries changed after cross-volume copy".to_string(),
+            ));
         }
-        sub.unlink_verified_tree_inner("", 0, manifest)?;
+        let mut unlinked = 0usize;
+        if let Err(reason) = sub.unlink_verified_tree_inner("", 0, manifest, &mut unlinked) {
+            return Err(VerifiedRemoveError::DuringUnlink {
+                unlinked_entries: unlinked,
+                reason,
+            });
+        }
         drop(sub);
         self.unlinkat(name, true)
-            .map_err(|e| format!("rmdir quarantined admin dir {name}: {e}"))
+            .map_err(|e| VerifiedRemoveError::DuringUnlink {
+                unlinked_entries: unlinked,
+                reason: format!("rmdir quarantined admin dir {name}: {e}"),
+            })
     }
 
     /// Recursively remove a single named child directory using `openat` + `unlinkat` (never follows symlinks).
@@ -923,6 +992,15 @@ pub struct CopiedFileInfo {
     pub sha256: [u8; 32],
 }
 
+#[derive(Debug, Clone)]
+pub enum VerifiedRemoveError {
+    PreUnlink(String),
+    DuringUnlink {
+        unlinked_entries: usize,
+        reason: String,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct CopiedTreeManifest {
     pub files: HashMap<String, CopiedFileInfo>,
@@ -939,6 +1017,11 @@ pub fn stat_is_symlink(st: &libc::stat) -> bool {
 
 pub fn stat_is_reg(st: &libc::stat) -> bool {
     ((st.st_mode as libc::mode_t) & libc::S_IFMT) == libc::S_IFREG
+}
+
+#[allow(clippy::unnecessary_cast)]
+fn stat_dev_ino(st: &libc::stat) -> (u64, u64) {
+    (st.st_dev as u64, st.st_ino as u64)
 }
 
 // ============================================================================
@@ -1630,6 +1713,328 @@ pub fn resolve_git_executable() -> String {
     "git".to_string()
 }
 
+struct DrainState {
+    stdout: Option<Vec<u8>>,
+    stderr: Option<Vec<u8>>,
+    stdin_done: bool,
+}
+
+fn set_fd_nonblocking(fd: RawFd) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+fn read_pipe_cancellable<P: AsRawFd>(
+    pipe: P,
+    max_bytes: Option<usize>,
+    cancel: &AtomicBool,
+    shared: &(Mutex<DrainState>, Condvar),
+    is_stdout: bool,
+) {
+    let fd = pipe.as_raw_fd();
+    set_fd_nonblocking(fd);
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    'outer: loop {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 50) };
+        if rc == 0 {
+            continue;
+        }
+        if rc < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                break 'outer;
+            }
+            let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if n > 0 {
+                let slice = &chunk[..n as usize];
+                match max_bytes {
+                    Some(cap) => {
+                        if out.len() < cap {
+                            let take = (cap - out.len()).min(slice.len());
+                            out.extend_from_slice(&slice[..take]);
+                        }
+                        if out.len() >= cap {
+                            break 'outer;
+                        }
+                    }
+                    None => out.extend_from_slice(slice),
+                }
+            } else if n == 0 {
+                break 'outer;
+            } else {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    break;
+                }
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break 'outer;
+            }
+        }
+        if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
+            && (pfd.revents & libc::POLLIN) == 0
+        {
+            break;
+        }
+    }
+    drop(pipe);
+    let (lock, cvar) = shared;
+    if let Ok(mut guard) = lock.lock() {
+        if is_stdout {
+            guard.stdout = Some(out);
+        } else {
+            guard.stderr = Some(out);
+        }
+        cvar.notify_all();
+    }
+}
+
+fn write_stdin_cancellable<P: AsRawFd>(
+    pipe: P,
+    data: &[u8],
+    cancel: &AtomicBool,
+    shared: &(Mutex<DrainState>, Condvar),
+) {
+    let fd = pipe.as_raw_fd();
+    set_fd_nonblocking(fd);
+    let mut written = 0usize;
+    while written < data.len() && !cancel.load(Ordering::Acquire) {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 50) };
+        if rc == 0 {
+            continue;
+        }
+        if rc < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+            break;
+        }
+        let n = unsafe { libc::write(fd, data[written..].as_ptr().cast(), data.len() - written) };
+        if n > 0 {
+            written += n as usize;
+        } else if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::WouldBlock || err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+    drop(pipe);
+    let (lock, cvar) = shared;
+    if let Ok(mut guard) = lock.lock() {
+        guard.stdin_done = true;
+        cvar.notify_all();
+    }
+}
+
+fn kill_process_group(child_pid: u32) {
+    if child_pid > 1 {
+        unsafe {
+            libc::kill(-(child_pid as libc::pid_t), libc::SIGKILL);
+        }
+    }
+}
+
+/// Wait for a `process_group(0)` child AND drain its stdout/stderr/stdin under ONE shared deadline.
+/// If either the child or any surviving helper holding stdout/stderr open outlives the deadline,
+/// the entire process group is SIGKILLed and reader threads are cancelled cleanly so joins never stall.
+pub(crate) fn wait_child_and_drain_bounded(
+    mut child: std::process::Child,
+    stdin_bytes: Option<&[u8]>,
+    max_output_bytes: Option<usize>,
+    timeout_ms: u64,
+) -> GitExecResult {
+    let shared = Arc::new((
+        Mutex::new(DrainState {
+            stdout: None,
+            stderr: None,
+            stdin_done: stdin_bytes.is_none(),
+        }),
+        Condvar::new(),
+    ));
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    let in_handle = if let Some(input) = stdin_bytes {
+        let data = input.to_vec();
+        let stdin_pipe = child.stdin.take();
+        let cancel_c = cancel.clone();
+        let shared_c = shared.clone();
+        Some(std::thread::spawn(move || {
+            if let Some(p) = stdin_pipe {
+                write_stdin_cancellable(p, &data, &cancel_c, &shared_c);
+            } else {
+                let (lock, cvar) = &*shared_c;
+                if let Ok(mut g) = lock.lock() {
+                    g.stdin_done = true;
+                    cvar.notify_all();
+                }
+            }
+        }))
+    } else {
+        None
+    };
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = {
+        let cancel_c = cancel.clone();
+        let shared_c = shared.clone();
+        std::thread::spawn(move || {
+            if let Some(p) = stdout_pipe {
+                read_pipe_cancellable(p, max_output_bytes, &cancel_c, &shared_c, true);
+            } else {
+                let (lock, cvar) = &*shared_c;
+                if let Ok(mut g) = lock.lock() {
+                    g.stdout = Some(Vec::new());
+                    cvar.notify_all();
+                }
+            }
+        })
+    };
+    let err_handle = {
+        let cancel_c = cancel.clone();
+        let shared_c = shared.clone();
+        std::thread::spawn(move || {
+            if let Some(p) = stderr_pipe {
+                read_pipe_cancellable(p, max_output_bytes, &cancel_c, &shared_c, false);
+            } else {
+                let (lock, cvar) = &*shared_c;
+                if let Ok(mut g) = lock.lock() {
+                    g.stderr = Some(Vec::new());
+                    cvar.notify_all();
+                }
+            }
+        })
+    };
+
+    let child_pid = child.id();
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    timed_out = true;
+                    kill_process_group(child_pid);
+                    let _ = child.kill();
+                    let reap_dl = Instant::now() + Duration::from_millis(500);
+                    break loop {
+                        match child.try_wait() {
+                            Ok(Some(st)) => break Some(st),
+                            Ok(None) if Instant::now() < reap_dl => {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            _ => break None,
+                        }
+                    };
+                }
+                let rem = deadline.saturating_duration_since(now);
+                std::thread::sleep(rem.min(Duration::from_millis(10)));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    // Wait for stdout/stderr/stdin threads under the SAME deadline so a surviving helper
+    // holding stdout or stderr open after the direct child exits can never stall the caller.
+    let (lock, cvar) = &*shared;
+    {
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !(guard.stdout.is_some() && guard.stderr.is_some() && guard.stdin_done) {
+            let now = Instant::now();
+            if now >= deadline {
+                timed_out = true;
+                break;
+            }
+            let rem = deadline.saturating_duration_since(now);
+            let (g, _) = cvar
+                .wait_timeout(guard, rem)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = g;
+        }
+    }
+
+    if timed_out {
+        // Kill the entire process group (including helpers surviving an already-exited child).
+        kill_process_group(child_pid);
+        // Allow brief EOF flush after process-group SIGKILL, then cancel reader polls so
+        // even an escaped grandchild in another process group can never block thread joins.
+        let post_kill_dl = Instant::now() + Duration::from_millis(150);
+        {
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !(guard.stdout.is_some() && guard.stderr.is_some() && guard.stdin_done) {
+                let now = Instant::now();
+                if now >= post_kill_dl {
+                    break;
+                }
+                let rem = post_kill_dl.saturating_duration_since(now);
+                let (g, _) = cvar
+                    .wait_timeout(guard, rem)
+                    .unwrap_or_else(|e| e.into_inner());
+                guard = g;
+            }
+        }
+        cancel.store(true, Ordering::Release);
+    }
+
+    if let Some(h) = in_handle {
+        let _ = h.join();
+    }
+    let _ = out_handle.join();
+    let _ = err_handle.join();
+
+    let (stdout_bytes, stderr_bytes) = {
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.stdout.take().unwrap_or_default(),
+            guard.stderr.take().unwrap_or_default(),
+        )
+    };
+    let code = if timed_out {
+        124
+    } else {
+        status.and_then(|s| s.code()).unwrap_or(1)
+    };
+    GitExecResult {
+        code,
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        timed_out,
+    }
+}
+
 /// Run git directly with strictly cleared/allowlisted environment and hard timeout.
 pub fn spawn_git_hardened(
     cwd: &Path,
@@ -1681,7 +2086,7 @@ pub fn spawn_git_hardened_with_stdin(
         cmd.env(k, v);
     }
 
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
             return GitExecResult {
@@ -1692,76 +2097,7 @@ pub fn spawn_git_hardened_with_stdin(
             };
         }
     };
-
-    let in_handle = if let Some(input) = stdin_bytes {
-        let data = input.to_vec();
-        let mut stdin_pipe = child.stdin.take();
-        Some(std::thread::spawn(move || {
-            if let Some(ref mut p) = stdin_pipe {
-                let _ = p.write_all(&data);
-            }
-        }))
-    } else {
-        None
-    };
-
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let out_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stdout_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stderr_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let child_pid = child.id();
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    timed_out = true;
-                    if child_pid > 1 {
-                        // Kill the entire process group so git helpers (ssh, git-remote-https) cannot hold pipes open.
-                        unsafe {
-                            libc::kill(-(child_pid as libc::pid_t), libc::SIGKILL);
-                        }
-                    }
-                    let _ = child.kill();
-                    break child.wait().ok();
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => break None,
-        }
-    };
-
-    if let Some(h) = in_handle {
-        let _ = h.join();
-    }
-    let stdout_bytes = out_handle.join().unwrap_or_default();
-    let stderr_bytes = err_handle.join().unwrap_or_default();
-    let code = if timed_out {
-        124
-    } else {
-        status.and_then(|s| s.code()).unwrap_or(1)
-    };
-    GitExecResult {
-        code,
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-        timed_out,
-    }
+    wait_child_and_drain_bounded(child, stdin_bytes, None, timeout_ms)
 }
 
 struct FrozenGitView {
@@ -2078,7 +2414,7 @@ impl FrozenGitView {
         )
     }
 
-    fn config_problem(&self, cwd: &Path) -> Option<String> {
+    fn config_problem(&self, cwd: &Path, timeout_ms: u64) -> Option<String> {
         if check_lfs_config(&self.dirs.checkout) {
             return Some(
                 "the checkout's .lfsconfig sets a git-lfs key that can run a command".to_string(),
@@ -2100,7 +2436,7 @@ impl FrozenGitView {
                 "-z",
             ],
             &env_refs,
-            WORKTREE_TIMEOUT_MS,
+            timeout_ms.clamp(1, WORKTREE_TIMEOUT_MS),
         );
         if cfg.code != 0 {
             return Some("its config couldn't be read".to_string());
@@ -2317,6 +2653,29 @@ pub fn run_teardown_git_with_timeout(
     doing: Option<&str>,
     timeout_ms: u64,
 ) -> GitExecResult {
+    run_teardown_git_checked(
+        cwd,
+        args,
+        binding_repo,
+        home,
+        doing,
+        timeout_ms,
+        timeout_ms,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_teardown_git_checked(
+    cwd: &Path,
+    args: &[&str],
+    binding_repo: Option<&Path>,
+    home: &Path,
+    doing: Option<&str>,
+    timeout_ms: u64,
+    preflight_timeout_ms: u64,
+    before_exec: Option<&dyn Fn() -> Result<(), String>>,
+) -> GitExecResult {
     let Some(root) = checkout_root_of(cwd) else {
         return GitExecResult {
             code: 128,
@@ -2343,13 +2702,27 @@ pub fn run_teardown_git_with_timeout(
         }
     };
 
+    let preflight_deadline = Instant::now() + Duration::from_millis(preflight_timeout_ms.max(1));
     let view = match FrozenGitView::open(&root, binding_repo, home, doing) {
         Ok(v) => v,
         Err(e) => return GitExecResult::refused(e),
     };
-    if let Some(problem) = view.config_problem(cwd) {
+    let rem_cfg_ms = preflight_deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis() as u64;
+    if rem_cfg_ms == 0 {
+        if let Some(check) = before_exec {
+            if let Err(reason) = check() {
+                return GitExecResult::refused(reason);
+            }
+        }
+        return GitExecResult::refused("git config preflight timed out");
+    }
+    if let Some(problem) = view.config_problem(cwd, rem_cfg_ms) {
         return GitExecResult::refused(problem);
     }
+    #[cfg(test)]
+    run_test_after_preflight_delay();
 
     let removal = args.len() >= 2 && args[0] == "worktree" && args[1] == "remove";
     let forced = removal && args.contains(&"--force");
@@ -2384,6 +2757,11 @@ pub fn run_teardown_git_with_timeout(
         removal || inspection || args.contains(&"checkout") || args.contains(&"clean");
 
     let run_with_env = |env_pairs: &[(String, String)]| -> GitExecResult {
+        if let Some(check) = before_exec {
+            if let Err(reason) = check() {
+                return GitExecResult::refused(reason);
+            }
+        }
         let arg_refs: Vec<&str> = safe_args.iter().map(String::as_str).collect();
         let env_refs: Vec<(&str, &str)> = env_pairs
             .iter()
@@ -2449,7 +2827,11 @@ pub fn run_teardown_git_with_timeout(
             Err(e) => return GitExecResult::refused(e),
         };
         if removal {
-            if let Some(problem) = target_view.config_problem(&target) {
+            let rem_target_cfg_ms = preflight_deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .max(1) as u64;
+            if let Some(problem) = target_view.config_problem(&target, rem_target_cfg_ms) {
                 return GitExecResult::refused(problem);
             }
         }
@@ -2534,7 +2916,7 @@ pub fn run_repo_git_no_worktree_with_stdin(
         Ok(v) => v,
         Err(e) => return GitExecResult::refused(e),
     };
-    if let Some(problem) = view.config_problem(repo) {
+    if let Some(problem) = view.config_problem(repo, timeout_ms) {
         return GitExecResult::refused(problem);
     }
     let mut full_args: Vec<&str> = Vec::with_capacity(args.len() + TEARDOWN_FLAGS.len() + 6);
@@ -2559,6 +2941,24 @@ pub fn run_repo_git_no_worktree_with_stdin(
         return GitExecResult::refused(why);
     }
     res
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_AFTER_PREFLIGHT_DELAY_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_after_preflight_delay_ms(ms: u64) {
+    TEST_AFTER_PREFLIGHT_DELAY_MS.with(|c| c.set(ms));
+}
+
+#[cfg(test)]
+fn run_test_after_preflight_delay() {
+    let ms = TEST_AFTER_PREFLIGHT_DELAY_MS.with(|c| c.get());
+    if ms > 0 {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 }
 
 #[cfg(test)]
@@ -2663,5 +3063,62 @@ mod tests {
             res.code, res.stdout, res.stderr
         );
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn spawn_git_hardened_deadline_covers_helper_holding_stdout_and_stderr() {
+        let base = tmp("helper-pipe");
+        let pid_file = base.join("helper.pid");
+        let cmd_str = format!(
+            "alias.linger=!sh -c 'sleep 30 & echo $! > {}; exit 0'",
+            pid_file.display()
+        );
+        let base_c = base.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            let res = spawn_git_hardened(&base_c, &["-c", &cmd_str, "linger"], &[], 300);
+            let _ = tx.send(res);
+        });
+        let res = match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(r) => r,
+            Err(_) => {
+                if let Ok(pid_txt) = fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = pid_txt.trim().parse::<libc::pid_t>() {
+                        unsafe {
+                            libc::kill(pid, libc::SIGKILL);
+                        }
+                    }
+                }
+                let _ = fs::remove_dir_all(&base);
+                panic!("spawn_git_hardened stalled past deadline while helper held pipes open");
+            }
+        };
+        let elapsed = started.elapsed();
+        assert!(res.timed_out);
+        assert_eq!(res.code, 124);
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        let pid: libc::pid_t = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // guard: bound ceiling for kernel reaping the SIGKILLed process-group member
+        let reap_dl = Instant::now() + Duration::from_millis(500);
+        let mut alive_rc = unsafe { libc::kill(pid, 0) };
+        while alive_rc == 0 && Instant::now() < reap_dl {
+            std::thread::sleep(Duration::from_millis(10));
+            alive_rc = unsafe { libc::kill(pid, 0) };
+        }
+        if alive_rc == 0 {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
+        assert_ne!(
+            alive_rc, 0,
+            "helper {pid} must be killed with process group"
+        );
     }
 }
