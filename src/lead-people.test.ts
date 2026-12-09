@@ -157,11 +157,12 @@ describe("the lead knows you and the people you work with", () => {
     expect(domain.execute(actor, { operation: "member", args: { conversationId, expectedRevision: 1, account: "sam.k", role: "contributor" } }, t0)).toMatchObject({ ok: true });
 
     const data = bundle(at(1), { redact: text => text.replace(/sam\.k|\bjo\b|alex\.pelletier/gi, "[approver]") });
-    expect(Object.keys(data)).toEqual([...Object.keys(data)].sort());
+    const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    expect(Object.keys(data)).toEqual([...Object.keys(data)].sort(cmp));
     expect(Object.keys(data)).toEqual(expect.arrayContaining(["me", "you", "aboutYou", "people", "channel"]));
     expect(data.aboutYou).toEqual(["Keep copy terse."]);
     // Only people who share a project; their first names are shown on purpose, projects by the ids the bundle names, id-sorted.
-    expect(data.people.people).toEqual([...data.people.people].sort());
+    expect(data.people.people).toEqual([...(data.people.people as string[])].sort(cmp));
     expect(data.people).toEqual({
       people: expect.arrayContaining([
         expect.stringMatching(/^p[0-9a-f]{8} Jo: approves work; r2$/),
