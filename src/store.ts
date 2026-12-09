@@ -18085,6 +18085,11 @@ export function handBackServiceStoppedReview(
     store.handle.prepare(
       "UPDATE build_review SET reviewer_run = NULL WHERE run = ? AND state = 'pending' AND reviewer_run = ?",
     ).run(sourceRunId, reviewerRunId);
+    if (tableExists(store.handle, "review_pass")) {
+      store.handle.prepare(
+        "UPDATE review_pass SET reviewer_run = NULL WHERE request_id = ? AND state = 'pending' AND reviewer_run = ?",
+      ).run(requestId, reviewerRunId);
+    }
     store.bumpWake();
     return true;
   });
