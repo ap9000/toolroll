@@ -33,6 +33,7 @@ import {
   type RunHostRecord,
   type RunHostSpec,
 } from "./run-host.js";
+import { OwnEngine } from "./engine-launch.js";
 import { openStore } from "./store.js";
 import { processGone, realProcessProbe } from "./runner-process.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -407,15 +408,20 @@ describe("detached run host (src/run-host.ts)", () => {
       createdAt: new Date().toISOString(),
     };
     writeRunHostRecord(stateDir, rec);
-    await expect(
-      superviseRunHost(stateDir, rec, { controlPollMs: 25, deadlineMs: 120 }),
-    ).rejects.toThrow(/Timed out supervising run host #304/);
+    const engine = await OwnEngine.start({ stateDir, dbPath: join(stateDir, "orders.db") });
+    try {
+      await expect(
+        superviseRunHost(stateDir, rec, { engine, controlPollMs: 25, deadlineMs: 120 }),
+      ).rejects.toThrow(/Timed out supervising run host #304/);
 
-    const ac = new AbortController();
-    ac.abort();
-    await expect(
-      superviseRunHost(stateDir, rec, { controlPollMs: 25, signal: ac.signal }),
-    ).rejects.toThrow(/Aborted supervising run host #304/);
+      const ac = new AbortController();
+      ac.abort();
+      await expect(
+        superviseRunHost(stateDir, rec, { engine, controlPollMs: 25, signal: ac.signal }),
+      ).rejects.toThrow(/Aborted supervising run host #304/);
+    } finally {
+      await engine.stop();
+    }
   });
 
   test("distSupportsAdopt and distSupportsCustodyReceipts read capabilities.json strictly", () => {

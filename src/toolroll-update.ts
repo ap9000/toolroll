@@ -1341,22 +1341,23 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       const { unit, watches } = switchable(j, system);
       if (!unit && watches.length === 0) refuseWhileWatching(j, system);
       // Target capability check (Milestone 8 / c7-rollback): never cross-transfer a live host between supervisors.
-      // A non-adopting target stops all live hosts; a legacy-only target (pre-engine) stops only engine-owned hosts.
+      // Forward/explicit switches run behind the activation gate until health passes; pre-receipt targets cannot
+      // rebind claims while gated, so only targets supporting both adoption and custody receipts carry live hosts.
       const targetAdopts = distSupportsAdopt(j.to.dist);
       const targetSupportsEngine = distSupportsEngineSupervision(j.to.dist);
-      j.handoff = true;
+      const targetCarriesLiveHosts = targetAdopts && targetSupportsEngine;
       j.activation = true;
+      // Record custody BEFORE exposing `handoff: true` so a live legacy tail never observes handoff without its obligation.
+      captureCustody(j, system.now());
+      j.handoff = true;
       j.timing = { ...j.timing, stopStartedAt: j.timing?.stopStartedAt ?? system.now().toISOString() };
       step("backing-up", unit || watches.length > 0
-        ? (targetAdopts ? "Stopping the worker (running agents stay alive), then taking the database snapshot." : "Stopping running work safely and the worker, then taking the database snapshot.")
+        ? (targetCarriesLiveHosts ? "Stopping the worker (running agents stay alive), then taking the database snapshot." : "Stopping running work safely and the worker, then taking the database snapshot.")
         : "Taking the database snapshot.");
-      captureCustody(j, system.now());
       await stopServices(j, system, unit, watches);
       captureCustody(j, system.now());
-      if (!targetAdopts) {
+      if (!targetCarriesLiveHosts) {
         await stopLiveRunHostsForSwitch(j, system, `Stopping before switching to ${j.to.version}`, "all");
-      } else if (!targetSupportsEngine) {
-        await stopLiveRunHostsForSwitch(j, system, `Stopping engine-supervised agents before switching to ${j.to.version}`, "engine-only");
       }
       // The old worker is gone now: only a heartbeat or adoption record after this moment is the new worker's.
       j.timing = { ...j.timing, stoppedAt: system.now().toISOString() };
@@ -2341,7 +2342,7 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false
         adoptionSinceMs = Date.parse(own.registered_at) - 1;
       }
       if (j.custody?.length) verifyCustodyDatabase(j, j.databaseFile);
-      const verifyLiveClaimOwner = (runId: number, lease: string, runnerName: string, requireFreshRebind: boolean): string | null => {
+      const verifyLiveClaimOwner = (runId: number, lease: string, runnerName: string): string | null => {
         const claim = db.prepare(`SELECT runner, released_at, heartbeat_at, task_ref, lease_generation
           FROM claim WHERE lease_id = ?`).get(lease) as {
             runner: string; released_at: string | null; heartbeat_at: string; task_ref: number; lease_generation: number;
@@ -2351,19 +2352,15 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false
           const newer = db.prepare("SELECT 1 FROM claim WHERE task_ref = ? AND lease_generation > ? LIMIT 1")
             .get(claim.task_ref, claim.lease_generation);
           if (newer !== undefined) return `claim for carried run #${runId} was superseded`;
-          if (requireFreshRebind) {
-            if (claim.runner !== runnerName) return `worker ${runnerName} does not own claim for carried run #${runId}`;
-            if (Number.isFinite(sinceMs) && !(Date.parse(String(claim.heartbeat_at)) > sinceMs)) {
-              return `worker has not rebound claim heartbeat for carried run #${runId} yet`;
-            }
+          if (claim.runner !== runnerName) return `worker ${runnerName} does not own claim for carried run #${runId}`;
+          if (Number.isFinite(sinceMs) && !(Date.parse(String(claim.heartbeat_at)) > sinceMs)) {
+            return `worker has not rebound claim heartbeat for carried run #${runId} yet`;
           }
           return null;
         }
-        if (requireFreshRebind) {
-          const runRow = db.prepare("SELECT runner FROM run WHERE id = ? AND outcome IS NULL").get(runId) as { runner: string } | undefined;
-          if (!runRow || runRow.runner !== runnerName) {
-            return `worker ${runnerName} does not own carried run #${runId}`;
-          }
+        const runRow = db.prepare("SELECT runner FROM run WHERE id = ? AND outcome IS NULL").get(runId) as { runner: string } | undefined;
+        if (!runRow || runRow.runner !== runnerName) {
+          return `worker ${runnerName} does not own carried run #${runId}`;
         }
         return null;
       };
@@ -2395,7 +2392,7 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false
               return { ok: false, why: `worker has not finished startup adoption for repository ${run.repo}` };
             }
           }
-          const claimProblem = verifyLiveClaimOwner(o.runId, o.lease, marker.runner, j.activation !== true);
+          const claimProblem = verifyLiveClaimOwner(o.runId, o.lease, marker.runner);
           if (claimProblem !== null) return { ok: false, why: claimProblem };
           continue;
         }
@@ -2411,7 +2408,10 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false
         if (accepted.claimed !== true) {
           return { ok: false, why: `worker has not acquired the claim for carried run #${o.runId} yet` };
         }
-        const claimProblem = verifyLiveClaimOwner(o.runId, o.lease, marker.runner, true);
+        if (o.legacy === true && accepted.supervised !== true) {
+          return { ok: false, why: `worker has not started active supervision for carried legacy run #${o.runId} yet` };
+        }
+        const claimProblem = verifyLiveClaimOwner(o.runId, o.lease, marker.runner);
         if (claimProblem !== null) return { ok: false, why: claimProblem };
       }
       if (!currentIncarnation && !adopts) return { ok: true };

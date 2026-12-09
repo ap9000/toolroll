@@ -38,7 +38,7 @@ import { currentContainment } from "./containment.js";
 import { isDatabaseBusy, recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
 import { heartbeat } from "./claim.js";
 import type { RunOptions } from "./exec.js";
-import { launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
+import { confirmLegacyHandoff, launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
   createRunHostDir, hostExitToExecResult, isCredentialEnvName, RUN_HOST_PROTOCOL_VERSION,
@@ -412,6 +412,7 @@ export async function invokeAgent(
       : await tailLegacyRunHost(stateDir, adoptRecord, {
         ...legacyRunHostCustodyCallbacks(store, runId, clock, adoptRecord, adoptRecord.lastSeq),
         ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+        confirmHandoff: info => confirmLegacyHandoff(store, stateDir, adoptRecord, info.lastSeq, clock()),
         shouldStopRun: shouldStopAdoptRun,
         ...(options.hostProbe === undefined ? {} : { probe: options.hostProbe }),
         onSessionId: onAdoptSessionId,

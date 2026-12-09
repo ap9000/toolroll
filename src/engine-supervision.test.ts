@@ -13,7 +13,7 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
@@ -53,17 +53,19 @@ import {
   runHostEventsPath,
   runHostExitPath,
   runHostPointerPath,
+  runHostProcess,
   runHostSpecPath,
   runHostStopPath,
   scanRunHosts,
   spawnRunHost,
   superviseRunHost,
+  tailLegacyRunHost,
   writeRunHostRecord,
   type RunHostEvent,
   type RunHostRecord,
   type RunHostSpec,
 } from "./run-host.js";
-import { launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
+import { confirmLegacyHandoff, launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import {
   credentialDigest,
   processStart,
@@ -76,7 +78,8 @@ import {
 import { register } from "./runner.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
 import { adoptableRunsOfRunner, openStore, rebindAdoptedRunClaim, retireCrashedRunHost } from "./store.js";
-import { hostIdentityKey, isEngineOwnedHost } from "./host-custody.js";
+import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
+import { requestTaskStop } from "./task-control.js";
 import { pruneRuntimes, resumeRuntimeUpdate, startRuntimeUpdate, workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
 import { durableJson, readWorkerAdoptionMarker, recordWorkerAdoptionDone } from "./update-primitives.js";
 import { PACKAGE_VERSION } from "./version.js";
@@ -3528,12 +3531,35 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
           await new Promise(r => setTimeout(r, 25)); // guard: bound poll waiting for legacy host-accepted receipt
         }
         expect(receiptRow).toBeDefined();
-        expect(JSON.parse(receiptRow!.value)).toMatchObject({ runner: "w-legacy", lease: "lease-legacy-1", claimed: true });
+        expect(JSON.parse(receiptRow!.value)).toMatchObject({ runner: "w-legacy", lease: "lease-legacy-1", claimed: true, supervised: true });
         expect(engineCalled).toBe(false);
         expect(workerAdoptedIfApplicable(journal)).toBe(true);
         // Settled historical witness (pid=settledPid) must NOT be duplicated.
         const witnessRows = store.handle.prepare("SELECT id FROM run_process WHERE run = ? AND pid = ?").all(runId, settledPid);
         expect(witnessRows).toHaveLength(1);
+        // Active gated supervision: events emitted while activation === true are observed into custody,
+        // and operator stop requests are forwarded immediately without waiting for activation to clear.
+        const gatedDescPid = fakePid(731);
+        appendFileSync(
+          runHostEventsPath(hostDir),
+          `${JSON.stringify({ v: RUN_HOST_PROTOCOL_VERSION, seq: 4, at: tAdopt.toISOString(), kind: "descendant", pid: gatedDescPid, group: false })}\n`,
+        );
+        const obsDeadline = Date.now() + 5_000;
+        let gatedWitness: unknown;
+        while (Date.now() < obsDeadline) {
+          gatedWitness = store.handle.prepare("SELECT id FROM run_process WHERE run = ? AND pid = ?").get(runId, gatedDescPid);
+          if (gatedWitness !== undefined) break;
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll waiting for gated legacy supervisor event drain
+        }
+        expect(gatedWitness).toBeDefined();
+        expect(store.serviceCursor(`legacy-host-seq:${runId}:${launchDigest}`)).toBe(4);
+        const stopReq = requestTaskStop(store, { taskId: "T-LEGACY-1", runId, by: "alex", via: "cli" }, tAdopt);
+        expect(stopReq.ok).toBe(true);
+        const stopDeadline = Date.now() + 5_000;
+        while (Date.now() < stopDeadline && !existsSync(runHostStopPath(hostDir))) {
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll waiting for gated legacy supervisor stop forwarding
+        }
+        expect(existsSync(runHostStopPath(hostDir))).toBe(true);
         stopFlag = true;
         await Promise.race([
           Promise.all(adoption.tasks),
@@ -3883,16 +3909,20 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       };
       // 1) claimed: false MUST be rejected even while activation === true.
       store.handle.prepare(`INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)`)
-        .run(`host-accepted:upd-b15:${launchKey}`, JSON.stringify({ runner: "w-b15", boot: markerBoot, version: PACKAGE_VERSION, lease: "lease-b15", claimed: false }), tAfter.toISOString());
+        .run(`host-accepted:upd-b15:${launchKey}`, JSON.stringify({ runner: "w-b15", boot: markerBoot, version: PACKAGE_VERSION, lease: "lease-b15", claimed: false, supervised: true }), tAfter.toISOString());
       expect(workerAdoptedIfApplicable(journalBase)).toBe(false);
-      // 2) claimed: true with stale claim heartbeat (<= sinceMs) MUST still be rejected.
+      // 2) claimed: true without supervised: true for a legacy obligation MUST be rejected.
       store.handle.prepare(`UPDATE housekeeping_cursor SET value = ?, updated_at = ? WHERE key = ?`)
         .run(JSON.stringify({ runner: "w-b15", boot: markerBoot, version: PACKAGE_VERSION, lease: "lease-b15", claimed: true }), tAfter.toISOString(), `host-accepted:upd-b15:${launchKey}`);
       expect(workerAdoptedIfApplicable(journalBase)).toBe(false);
-      // 3) Once claim heartbeat is genuinely rebound after sinceMs, health passes.
+      // 3) claimed: true + supervised: true with stale claim heartbeat (<= sinceMs) MUST still be rejected.
+      store.handle.prepare(`UPDATE housekeeping_cursor SET value = ?, updated_at = ? WHERE key = ?`)
+        .run(JSON.stringify({ runner: "w-b15", boot: markerBoot, version: PACKAGE_VERSION, lease: "lease-b15", claimed: true, supervised: true }), tAfter.toISOString(), `host-accepted:upd-b15:${launchKey}`);
+      expect(workerAdoptedIfApplicable(journalBase)).toBe(false);
+      // 4) Once claim heartbeat is genuinely rebound after sinceMs, health passes.
       expect(rebindAdoptedRunClaim(store, runId, "w-b15", "inc-b15-new", tAfter)).toBe(true);
       expect(workerAdoptedIfApplicable(journalBase)).toBe(true);
-      // 4) Pre-receipt target (0.9.155) rejects non-legacy (engine-owned) custody obligations.
+      // 5) Pre-receipt target (0.9.155) rejects non-legacy (engine-owned) custody obligations.
       recordWorkerAdoptionDone(stateDir, {
         version: "0.9.155", runner: "w-b15", repo: repoDir, carried: { adopted: 1, closedOut: 0, retired: 0 },
       }, tAfter);
@@ -3904,16 +3934,27 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         }],
       };
       expect(workerAdoptedIfApplicable(oldTargetEngine)).toBe(false);
-      // 5) Pre-receipt target on restore (activation: false) rejects legacy run if claim heartbeat wasn't rebound after stoppedAt.
+      // 6) Pre-receipt target rejects stale claim heartbeat BOTH when activation === false AND activation === true.
       store.handle.prepare("UPDATE claim SET heartbeat_at = ? WHERE lease_id = 'lease-b15'").run(t0.toISOString());
-      const oldTargetLegacy: RuntimeUpdateJournal = {
+      const oldTargetLegacyOff: RuntimeUpdateJournal = {
         ...journalBase, to: { version: "0.9.155", dist: oldDist }, activation: false,
         custody: [{
           runId, lease: "lease-b15", generation: 1, launch: launchKey,
           workspace: wsId.id, databaseGeneration: wsId.recoveryGeneration, applied: 0, legacy: true,
         }],
       };
-      expect(workerAdoptedIfApplicable(oldTargetLegacy)).toBe(false);
+      expect(workerAdoptedIfApplicable(oldTargetLegacyOff)).toBe(false);
+      const oldTargetLegacyGated: RuntimeUpdateJournal = {
+        ...oldTargetLegacyOff, activation: true,
+      };
+      expect(workerAdoptedIfApplicable(oldTargetLegacyGated)).toBe(false);
+      // Wrong claim owner with fresh heartbeat while activation === true MUST also be rejected.
+      store.handle.prepare("UPDATE claim SET runner = 'other-worker', heartbeat_at = ? WHERE lease_id = 'lease-b15'").run(tAfter.toISOString());
+      expect(workerAdoptedIfApplicable(oldTargetLegacyGated)).toBe(false);
+      // Genuine claim ownership + fresh heartbeat passes.
+      store.handle.prepare("UPDATE claim SET runner = 'w-b15', heartbeat_at = ? WHERE lease_id = 'lease-b15'").run(tAfter.toISOString());
+      expect(workerAdoptedIfApplicable(oldTargetLegacyGated)).toBe(true);
+      expect(workerAdoptedIfApplicable(oldTargetLegacyOff)).toBe(true);
     } finally {
       store.close();
     }
@@ -4001,6 +4042,239 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       expect((store.raw().prepare("SELECT released_at FROM claim WHERE lease_id = 'lease-d3-active-unc'").get() as { released_at: string | null }).released_at).toBeNull();
     } finally {
       store.close();
+    }
+  });
+
+  test("Blocker 3 (legacy): tailLegacyRunHost never detaches on shouldHandoff alone and requires confirmed custody acceptance", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-09T12:00:00.000Z");
+    const probe = sandboxAwareProbe();
+    const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 10_000)"], { detached: true, stdio: "ignore" });
+    try {
+      expect(sleeper.pid).toBeDefined();
+      const hostPid = sleeper.pid!;
+      const hostStarted = probe.start(hostPid)!;
+      expect(hostStarted).not.toBeNull();
+      register(store, { name: "w-l3", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-l3" });
+      store.createTask({ id: "T-L3", title: "Legacy handoff confirmation" }, now);
+      const taskRef = store.refFor("built-in", "T-L3").id;
+      store.placeTask(taskRef, repoDir);
+      expect(acquire(store, taskRef, "w-l3", { now, token: "tok-l3", newLeaseId: () => "lease-l3", ttlMs: 300_000 }).ok).toBe(true);
+      const runId = store.startRun({ taskRef, leaseId: "lease-l3", runner: "w-l3", branch: "t/l3", worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now });
+      const hostDir = createRunHostDir(stateDir, runId);
+      const specPath = runHostSpecPath(hostDir);
+      const specRaw = JSON.stringify({
+        v: RUN_HOST_PROTOCOL_VERSION, runId, runtimeDist: join(stateDir, "dist-old"), hostDir,
+        transport: "plain", file: process.execPath, args: ["-e", "process.exit(0)"], env: {}, secretEnv: [], owner: `l3-${runId}`,
+      });
+      writeFileSync(specPath, specRaw, { mode: 0o600 });
+      const specDigest = createHash("sha256").update(specRaw).digest("hex");
+      const record: RunHostRecord = {
+        v: RUN_HOST_PROTOCOL_VERSION, runId, hostDir, specPath, specDigest, runtimeDist: join(stateDir, "dist-old"),
+        pid: hostPid, started: hostStarted, role: "builder", provider: "claude", model: null,
+        taskRef, taskId: "T-L3", leaseId: "lease-l3", branch: "t/l3", worktree: repoDir,
+        phase: "build", lastSeq: 1, createdAt: now.toISOString(),
+      };
+      writeRunHostRecord(stateDir, record);
+      const launch = hostIdentityKey(record);
+
+      // 1) Without confirmHandoff, shouldHandoff alone MUST NOT detach; tail times out instead of detaching.
+      await expect(tailLegacyRunHost(stateDir, record, {
+        shouldHandoff: () => true,
+        probe,
+        pollMs: 25,
+        deadlineMs: 120,
+      })).rejects.toThrow("Timed out tailing legacy run host");
+
+      // 2) With confirmLegacyHandoff in phase "health" (post-restart):
+      //    - No receipt -> refuses to detach and keeps draining new events.
+      //    - Receipt with supervised: false -> still refuses to detach.
+      //    - Receipt with claimed: true, supervised: true from a different boot -> detaches cleanly.
+      const wsId = store.workspaceIdentity();
+      const healthJournal: RuntimeUpdateJournal = {
+        version: 1, id: "upd-l3-health", stateDir, stageDir: join(stateDir, "stage"),
+        kind: "update", databaseFile: dbPath,
+        from: { version: "0.9.155", dist: join(stateDir, "dist-old") },
+        to: { version: PACKAGE_VERSION, dist: join(stateDir, "dist-new") },
+        when: "now", at: null, actor: "alex", phase: "health", detail: "", steps: [],
+        startedAt: now.toISOString(), updatedAt: now.toISOString(), handoff: true, activation: true,
+        custody: [{ runId, lease: "lease-l3", generation: 1, launch, workspace: wsId.id, databaseGeneration: wsId.recoveryGeneration, applied: 1, legacy: true }],
+      };
+      durableJson(join(stateDir, "toolroll-update.json"), healthJournal);
+
+      let confirmCalls = 0;
+      const receiptKey = `host-accepted:${healthJournal.id}:${launch}`;
+      const descPid = fakePid(732);
+      const outcome = await tailLegacyRunHost(stateDir, record, {
+        ...legacyRunHostCustodyCallbacks(store, runId, () => now, record, record.lastSeq),
+        shouldHandoff: () => true,
+        confirmHandoff: info => {
+          confirmCalls += 1;
+          if (confirmCalls === 2) {
+            appendFileSync(runHostEventsPath(hostDir), `${JSON.stringify({ v: RUN_HOST_PROTOCOL_VERSION, seq: 2, at: now.toISOString(), kind: "descendant", pid: descPid, group: false })}\n`);
+            store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
+              .run(receiptKey, JSON.stringify({ runner: "w-l3-new", boot: "successor-boot-l3", version: PACKAGE_VERSION, lease: "lease-l3", claimed: true, supervised: false }), now.toISOString());
+          } else if (confirmCalls === 4) {
+            store.handle.prepare("UPDATE housekeeping_cursor SET value = ? WHERE key = ?")
+              .run(JSON.stringify({ runner: "w-l3-new", boot: "successor-boot-l3", version: PACKAGE_VERSION, lease: "lease-l3", claimed: true, supervised: true }), receiptKey);
+          }
+          return confirmLegacyHandoff(store, stateDir, record, info.lastSeq, now);
+        },
+        probe,
+        pollMs: 25,
+        deadlineMs: 4_000,
+      });
+      expect(outcome).toEqual({ kind: "handed-off", lastSeq: 2 });
+      expect(confirmCalls).toBe(4);
+      expect(store.serviceCursor(`legacy-host-seq:${runId}:${launch}`)).toBe(2);
+      expect(store.handle.prepare("SELECT id FROM run_process WHERE run = ? AND pid = ?").all(runId, descPid)).toHaveLength(1);
+
+      // 3) Pre-restart updater handoff (phase "backing-up"): refused without matching custody obligation,
+      //    confirmed and durably recorded once custody holds this exact launch.
+      durableJson(join(stateDir, "toolroll-update.json"), { ...healthJournal, id: "upd-l3-stop", phase: "backing-up", custody: [] });
+      expect(confirmLegacyHandoff(store, stateDir, record, 2, now)).toBe(false);
+      durableJson(join(stateDir, "toolroll-update.json"), { ...healthJournal, id: "upd-l3-stop", phase: "backing-up" });
+      expect(confirmLegacyHandoff(store, stateDir, record, 2, now)).toBe(true);
+      const handoffRow = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`legacy-host-handoff:${runId}:${launch}`) as { value: string } | undefined;
+      expect(handoffRow).toBeDefined();
+      expect(JSON.parse(handoffRow!.value)).toMatchObject({ journalId: "upd-l3-stop", lease: "lease-l3", lastSeq: 2 });
+    } finally {
+      if (sleeper.pid !== undefined) {
+        const real = realProcessProbe.start(sleeper.pid);
+        if (real !== null) try { process.kill(-sleeper.pid, "SIGKILL"); } catch { /* ignore */ }
+      }
+      store.close();
+    }
+  }, 15_000);
+
+  test("Pre-spawn fsync failure resolves appended spawn-reserved with spawn-failed instead of stranding custody", async () => {
+    const stateDir = scratch();
+    const dbPath = join(stateDir, "orders.db");
+    const repoDir = join(stateDir, "repo");
+    mkdirSync(repoDir, { recursive: true, mode: 0o700 });
+    const store = openStore(dbPath);
+    const now = new Date("2026-12-09T12:15:00.000Z");
+    try {
+      register(store, { name: "w-fsync", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-fsync" });
+      for (const [idx, failCalls] of [[1, new Set([2])], [2, new Set([2, 3])]] as const) {
+        const taskId = `T-FSYNC-${idx}`;
+        const leaseId = `lease-fsync-${idx}`;
+        store.createTask({ id: taskId, title: `Pre-spawn fsync failure ${idx}` }, now);
+        const taskRef = store.refFor("built-in", taskId).id;
+        store.placeTask(taskRef, repoDir);
+        expect(acquire(store, taskRef, "w-fsync", { now, token: "tok-fsync", newLeaseId: () => leaseId, ttlMs: 300_000 }).ok).toBe(true);
+        const runId = store.startRun({ taskRef, leaseId, runner: "w-fsync", branch: `t/fsync-${idx}`, worktree: repoDir, provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now });
+        const hostDir = createRunHostDir(stateDir, runId);
+        const specPath = runHostSpecPath(hostDir);
+        const markerFile = join(hostDir, "should-not-exist.txt");
+        const spec: RunHostSpec = {
+          v: RUN_HOST_PROTOCOL_VERSION,
+          runId,
+          runtimeDist: join(stateDir, "dist"),
+          hostDir,
+          transport: "plain",
+          file: process.execPath,
+          args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(markerFile)}, "spawned")`],
+          env: {},
+          secretEnv: [],
+          owner: `fsync-${runId}`,
+          processGroup: true,
+        };
+        const specRaw = JSON.stringify(spec);
+        writeFileSync(specPath, specRaw, { mode: 0o600 });
+        const specDigest = createHash("sha256").update(specRaw).digest("hex");
+
+        let fsyncCount = 0;
+        const exitCode = await runHostProcess(specPath, {
+          fsyncFd: () => {
+            fsyncCount += 1;
+            if (failCalls.has(fsyncCount)) {
+              const err = Object.assign(new Error("transient EIO on fsync"), { code: "EIO" });
+              throw err;
+            }
+          },
+        });
+        expect(exitCode).toBe(1);
+        expect(existsSync(markerFile)).toBe(false);
+        expect(existsSync(runHostExitPath(hostDir))).toBe(true);
+
+        const lines = readFileSync(runHostEventsPath(hostDir), "utf8").trim().split("\n").map(line => JSON.parse(line) as RunHostEvent);
+        expect(lines.map(e => ({ seq: e.seq, kind: e.kind }))).toEqual([
+          { seq: 1, kind: "host-started" },
+          { seq: 2, kind: "spawn-reserved" },
+          { seq: 3, kind: "spawn-failed" },
+          { seq: 4, kind: "stderr" },
+          { seq: 5, kind: "exited" },
+        ]);
+        const exitRec = JSON.parse(readFileSync(runHostExitPath(hostDir), "utf8")) as { lastSeq: number; code: number };
+        expect(exitRec.lastSeq).toBe(5);
+        expect(exitRec.code).toBe(1);
+
+        // Replaying the event log through the custody reducer leaves ZERO open pidless witnesses and unblocks retirement.
+        const hostStarted = lines[0]?.kind === "host-started" ? (lines[0].hostStarted ?? "started-fsync") : "started-fsync";
+        store.handle.prepare("INSERT INTO housekeeping_cursor(key, value, updated_at) VALUES(?, ?, ?)").run(
+          `run_launch:${runId}`,
+          JSON.stringify({ phase: "host-launch-started", hostDirName: basename(hostDir), specDigest, pid: process.pid, started: hostStarted }),
+          now.toISOString(),
+        );
+        const launchInfo = { runId, pid: process.pid, started: hostStarted, specDigest };
+        const launchDigest = hostIdentityKey(launchInfo);
+        const cbs = runHostCustodyCallbacks(store, runId, () => now, launchInfo);
+        for (const ev of lines) {
+          cbs.applyEvent(ev, () => {
+            if (ev.kind === "spawn-reserved") cbs.onSpawnReserved(ev.group, ev.seq);
+            else if (ev.kind === "spawn-failed") cbs.onSpawnFailed(ev.seq);
+            else if (ev.kind === "agent-spawned") cbs.onAgentSpawn(ev.pid, ev.group, ev.seq);
+          });
+        }
+        const evSeq = Number(store.handle.prepare(
+          "INSERT INTO engine_event(kind, run_id, payload_json, created_at) VALUES('run_host.exited', ?, '{}', ?)",
+        ).run(runId, now.toISOString()).lastInsertRowid);
+        store.handle.prepare("INSERT INTO housekeeping_cursor(key, value, updated_at) VALUES(?, ?, ?)").run(
+          `run_host_cursor:${runId}:${launchDigest}`,
+          JSON.stringify({ terminal: true, hostSeq: 5, engineEventSeq: evSeq }),
+          now.toISOString(),
+        );
+        cbs.sealExit(5);
+        expect(store.openRunProcessCount(runId, now)).toBe(0);
+        expect(hostedLeaseHeld(store, leaseId, now)).toBe(false);
+        expect(runOccupancyProblem(store, runId, now)).toBeNull();
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Blocker 19: createRunHostTracker never signals an unrelated process matched only by events.jsonl timestamp window", async () => {
+    const stateDir = scratch();
+    const hostDir = join(stateDir, "fake-host");
+    mkdirSync(hostDir, { recursive: true, mode: 0o700 });
+    const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 10_000)"], { detached: true, stdio: "ignore" });
+    try {
+      expect(unrelated.pid).toBeDefined();
+      const unrelatedPid = unrelated.pid!;
+      const unrelatedStart = realProcessProbe.start(unrelatedPid);
+      expect(unrelatedStart).not.toBeNull();
+      // Place unrelated PID inside a dead host's events.jsonl with a current timestamp (inside the old 10s window).
+      writeFileSync(
+        join(hostDir, "events.jsonl"),
+        `${JSON.stringify({ v: RUN_HOST_PROTOCOL_VERSION, seq: 1, at: new Date().toISOString(), kind: "agent-spawned", pid: unrelatedPid, group: true })}\n`,
+        { mode: 0o600 },
+      );
+      const tracker = createRunHostTracker();
+      tracker.track({ pid: fakePid(739), started: "dead-host-identity", hostDir });
+      await tracker.cleanup();
+      expect(realProcessProbe.exists(unrelatedPid)).not.toBe("absent");
+      expect(realProcessProbe.start(unrelatedPid)).toBe(unrelatedStart);
+    } finally {
+      if (unrelated.pid !== undefined) {
+        const real = realProcessProbe.start(unrelated.pid);
+        if (real !== null) try { process.kill(-unrelated.pid, "SIGKILL"); } catch { /* ignore */ }
+      }
     }
   });
 });

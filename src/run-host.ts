@@ -1732,6 +1732,15 @@ export function hostExitToExecResult(exit: RunHostExitRecord): ExecResult {
 
 // ---- legacy (pre-engine) run-host tailing (zero cross-supervisor transfer) --
 
+export type LegacyTailHandoffInfo = {
+  runId: number;
+  launch: string;
+  leaseId: string;
+  lastSeq: number;
+};
+
+export type LegacyTailRunHostOutcome = SuperviseRunHostOutcome | { kind: "yielded"; lastSeq: number };
+
 export type LegacyTailRunHostCallbacks = {
   appliedThrough?: () => number;
   applyLegacyEvent?: (event: RunHostEvent, apply: () => void) => void;
@@ -1745,6 +1754,10 @@ export type LegacyTailRunHostCallbacks = {
   onContainerEmpty?: (info?: { backend: string; id: string; identity: string | null }) => void;
   onUnknown?: () => void;
   shouldHandoff?: () => boolean;
+  /** Required before detaching on `shouldHandoff`: must confirm custody handoff / successor acceptance for this exact launch. */
+  confirmHandoff?: (info: LegacyTailHandoffInfo) => boolean | Promise<boolean>;
+  /** Optional yield predicate (e.g. gated adoption yielding into settlement once activation clears). */
+  shouldYield?: () => boolean;
   shouldStopRun?: () => string | null;
   probe?: ProcessProbe;
   pollMs?: number;
@@ -1848,14 +1861,25 @@ export function drainLegacyRunHostEvents(
 
 /**
  * Supervise a pre-engine legacy run host (launched before Slice 2, without `run_launch:<id>`) directly on the
- * legacy path until it exits, crashes, or hands off. Never registers the launch with the Rust engine and never
- * replays pre-update history from seq 1.
+ * legacy path until it exits, crashes, yields to settlement, or hands off after explicit custody confirmation.
+ * Never registers the launch with the Rust engine, never replays pre-update history from seq 1, and never detaches
+ * on `shouldHandoff` alone without `confirmHandoff` confirming custody for this exact launch.
  */
 export async function tailLegacyRunHost(
   stateDir: string,
   record: RunHostRecord,
+  callbacks: LegacyTailRunHostCallbacks & { shouldYield: () => boolean },
+): Promise<LegacyTailRunHostOutcome>;
+export async function tailLegacyRunHost(
+  stateDir: string,
+  record: RunHostRecord,
+  callbacks?: Omit<LegacyTailRunHostCallbacks, "shouldYield">,
+): Promise<SuperviseRunHostOutcome>;
+export async function tailLegacyRunHost(
+  stateDir: string,
+  record: RunHostRecord,
   callbacks: LegacyTailRunHostCallbacks = {},
-): Promise<SuperviseRunHostOutcome> {
+): Promise<LegacyTailRunHostOutcome> {
   const eventsPath = runHostEventsPath(record.hostDir);
   const pollMs = Math.max(25, callbacks.pollMs ?? 100);
   const probe = callbacks.probe ?? realProcessProbe;
@@ -1863,6 +1887,7 @@ export async function tailLegacyRunHost(
     ? Date.now() + Math.max(0, callbacks.deadlineMs)
     : null;
   const signal = callbacks.signal;
+  const launch = hostIdentityKey(record);
   let lastSeq = Math.max(record.lastSeq, callbacks.appliedThrough?.() ?? 0);
   let byteOffset = 0;
   let stopSent = false;
@@ -1886,7 +1911,27 @@ export async function tailLegacyRunHost(
       return { kind: "exited", exit, lastSeq };
     }
     if (callbacks.shouldHandoff?.() === true) {
-      return { kind: "handed-off", lastSeq };
+      drain();
+      const exitBeforeHandoff = readRunHostExit(record.hostDir);
+      if (legacyExitMatchesHostRecord(exitBeforeHandoff, record)) {
+        return { kind: "exited", exit: exitBeforeHandoff, lastSeq };
+      }
+      let confirmed = false;
+      if (callbacks.confirmHandoff !== undefined) {
+        try {
+          confirmed = (await callbacks.confirmHandoff({
+            runId: record.runId,
+            launch,
+            leaseId: record.leaseId,
+            lastSeq,
+          })) === true;
+        } catch {
+          confirmed = false;
+        }
+      }
+      if (confirmed) {
+        return { kind: "handed-off", lastSeq };
+      }
     }
     if (!stopSent) {
       const stopReason = callbacks.shouldStopRun?.() ?? null;
@@ -1905,6 +1950,10 @@ export async function tailLegacyRunHost(
         reason: `Run host process ${record.pid} exited without writing an exit record.`,
         lastSeq,
       };
+    }
+    if (callbacks.shouldYield?.() === true) {
+      drain();
+      return { kind: "yielded", lastSeq };
     }
     if (signal?.aborted) {
       throw Error(`Aborted tailing legacy run host #${record.runId} (pid ${record.pid}) at seq ${lastSeq}.`);
@@ -2134,6 +2183,45 @@ export async function runHostProcess(
     return counts;
   };
 
+  const publishExitRecord = async (recordToWrite: RunHostExitRecord): Promise<void> => {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        flushEventsFsync();
+        doWriteExit(runHostExitPath(spec.hostDir), recordToWrite);
+        return;
+      } catch (pubErr) {
+        lastErr = pubErr;
+        if (attempt < 2) await new Promise(r => setTimeout(r, 25 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
+  };
+
+  const emitSpawnFailedOnce = (): boolean => {
+    if (pendingSpawnReservations <= 0) return true;
+    const seqBefore = seq;
+    try {
+      emit({ kind: "spawn-failed" });
+      pendingSpawnReservations -= 1;
+      return true;
+    } catch {
+      if (seq > seqBefore) {
+        // Line was appended before fsync failed: count it resolved and let flushEventsFsync retry durability.
+        pendingSpawnReservations -= 1;
+        return true;
+      }
+      return false;
+    }
+  };
+
+  const resolvePendingSpawnReservations = (): boolean => {
+    while (pendingSpawnReservations > 0) {
+      if (!emitSpawnFailedOnce()) return false;
+    }
+    return true;
+  };
+
   try {
     const childEnv: Record<string, string> = withoutLeadTokenEnv({ ...spec.env, ...secrets }) as Record<string, string>;
     let fenceGrants: FenceGrants | undefined = spec.fenceGrants === undefined ? undefined : structuredClone(spec.fenceGrants);
@@ -2230,8 +2318,19 @@ export async function runHostProcess(
         if (stopped) return false;
         // Durably reserve the child witness BEFORE OS spawn() so a host crash between spawn() and
         // onSpawn() (e.g. on macOS without native cgroup containment) holds custody instead of retiring.
-        emit({ kind: "spawn-reserved", group: spec.processGroup ?? true });
-        pendingSpawnReservations += 1;
+        const seqBefore = seq;
+        try {
+          emit({ kind: "spawn-reserved", group: spec.processGroup ?? true });
+          pendingSpawnReservations += 1;
+        } catch (err) {
+          // If `spawn-reserved` was already appended before fsync failed, no child will start:
+          // record the pending reservation and resolve it with `spawn-failed` before failing out.
+          if (seq > seqBefore) {
+            pendingSpawnReservations += 1;
+            emitSpawnFailedOnce();
+          }
+          throw err;
+        }
         return true;
       },
       onSpawn: pid => {
@@ -2244,8 +2343,14 @@ export async function runHostProcess(
       },
       onSpawnFailed: () => {
         if (pendingSpawnReservations > 0) {
-          pendingSpawnReservations -= 1;
-          emit({ kind: "spawn-failed" });
+          const seqBefore = seq;
+          try {
+            emit({ kind: "spawn-failed" });
+            pendingSpawnReservations -= 1;
+          } catch (err) {
+            if (seq > seqBefore) pendingSpawnReservations -= 1;
+            throw err;
+          }
         }
       },
       onDescendant: (pid, group) => {
@@ -2277,9 +2382,8 @@ export async function runHostProcess(
     const result: ExecResult = stopped
       ? { code: 143, stdout: "", stderr: "", timedOut: false, notFound: false }
       : await transportFn(spec.file, spec.args, runOpts);
-    while (pendingSpawnReservations > 0) {
-      pendingSpawnReservations -= 1;
-      emit({ kind: "spawn-failed" });
+    if (!resolvePendingSpawnReservations()) {
+      throw Error("Failed to record spawn-failed for unspawned reservation");
     }
     if (result.stdout) emit({ kind: "stdout", data: result.stdout });
     if (result.stderr) emit({ kind: "stderr", data: result.stderr });
@@ -2325,20 +2429,6 @@ export async function runHostProcess(
       error: null,
     };
     pendingExitRecord = exitRecord;
-    const publishExitRecord = async (recordToWrite: RunHostExitRecord): Promise<void> => {
-      let lastErr: unknown;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          flushEventsFsync();
-          doWriteExit(runHostExitPath(spec.hostDir), recordToWrite);
-          return;
-        } catch (pubErr) {
-          lastErr = pubErr;
-          if (attempt < 2) await new Promise(r => setTimeout(r, 25 * (attempt + 1)));
-        }
-      }
-      throw lastErr;
-    };
     await publishExitRecord(exitRecord);
     return result.code;
   } catch (error) {
@@ -2346,8 +2436,7 @@ export async function runHostProcess(
     // synthetic code=1/empty-stdout exit file: retry publishing the original exit record instead.
     if (pendingExitRecord !== null) {
       try {
-        flushEventsFsync();
-        doWriteExit(runHostExitPath(spec.hostDir), pendingExitRecord);
+        await publishExitRecord(pendingExitRecord);
         return pendingExitRecord.code;
       } catch {
         return 1;
@@ -2355,7 +2444,8 @@ export async function runHostProcess(
     }
     const message = error instanceof Error ? error.message : String(error);
     const egressCounts = await cleanupOwned();
-    if (!exitEmitted) {
+    const reservationsResolved = resolvePendingSpawnReservations();
+    if (reservationsResolved && !exitEmitted) {
       const seqBeforeCatchExit = seq;
       try {
         emit({ kind: "exited", code: 1, timedOut: false, notFound: false, stopped, stoppedByPlane: false });
@@ -2364,7 +2454,7 @@ export async function runHostProcess(
         if (seq > seqBeforeCatchExit) exitEmitted = true;
       }
     }
-    if (exitEmitted) {
+    if (reservationsResolved && exitEmitted) {
       const exitRecord: RunHostExitRecord = {
         v: RUN_HOST_PROTOCOL_VERSION,
         runId: spec.runId,
@@ -2385,8 +2475,7 @@ export async function runHostProcess(
         error: message,
       };
       try {
-        flushEventsFsync();
-        doWriteExit(runHostExitPath(spec.hostDir), exitRecord);
+        await publishExitRecord(exitRecord);
       } catch { /* ignore */ }
     }
     return 1;

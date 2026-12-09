@@ -158,7 +158,7 @@ import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, wai
 import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { readActiveUpdateJournal, WORKER_ADOPTION_BOOT, recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { RunHostHandedOff } from "./invoke.js";
-import { legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
+import { confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
@@ -18608,6 +18608,7 @@ export async function adoptStartupRunsForRepo(
           tailed = await tailLegacyRunHost(args.stateDir, inspected.record, {
             ...legacyRunHostCustodyCallbacks(store, runId, args.clock, inspected.record, inspected.record.lastSeq),
             shouldHandoff: args.shouldHandoff,
+            confirmHandoff: info => confirmLegacyHandoff(store, args.stateDir, inspected.record, info.lastSeq, args.clock()),
             ...(inspected.status === "alive" ? { shouldStopRun: () => reason } : {}),
             ...(args.hostProbe === undefined ? {} : { probe: args.hostProbe }),
             signal: stopAbort.signal,
@@ -19042,7 +19043,7 @@ export async function adoptStartupRunsForRepo(
     }
 
     let loggedBusy = false;
-    const writeAcceptanceReceipt = (journalId: string, launch: string, claimed: boolean) => {
+    const writeAcceptanceReceipt = (journalId: string, launch: string, claimed: boolean, supervised: boolean) => {
       const key = `host-accepted:${journalId}:${launch}`;
       const value = JSON.stringify({
         runner: args.runner,
@@ -19050,6 +19051,7 @@ export async function adoptStartupRunsForRepo(
         version: PACKAGE_VERSION,
         lease: row.lease_id,
         claimed,
+        supervised,
       });
       store.handle.prepare(`INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)
         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at WHERE value<>excluded.value`)
@@ -19087,12 +19089,26 @@ export async function adoptStartupRunsForRepo(
             // Do not acquire claims or write acceptance receipts while waiting on a deferred folder or while a failed
             // runtime is rolling back before its database backup has been restored.
           } else {
+            if (!bindingCheck.engineOwned) {
+              // Legacy host: catch up witness custody and forward any pending stop BEFORE accepting custody so
+              // there is never an unsupervised gap behind the activation gate.
+              drainLegacyRunHostEvents(
+                inspected.record,
+                legacyRunHostCustodyCallbacks(store, runId, args.clock, inspected.record, inspected.record.lastSeq),
+              );
+              if (inspected.status === "alive") {
+                const pendingStop = store.applicableStopFor(runId);
+                if (pendingStop !== null) {
+                  writeRunHostStopBound(args.stateDir, inspected.record, `stopped by ${pendingStop.requestedBy}`, "safe-point");
+                }
+              }
+            }
             const rebindAttempt = await retryWriteOnBusy(
               store,
               () => store.transact(() => {
                 const rebound = rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock(), undefined, expectedOwner);
                 if (rebound && obligation && journal) {
-                  writeAcceptanceReceipt(journal.id, obligation.launch, true);
+                  writeAcceptanceReceipt(journal.id, obligation.launch, true, true);
                 }
                 return rebound;
               }),
@@ -19129,7 +19145,47 @@ export async function adoptStartupRunsForRepo(
             expectedOwner = args.incarnation;
             // Behind the forward update activation gate, claim ownership is already acquired and proven via
             // `claimed: true`, while settlement and pointer pruning stay deferred until the update commits.
+            // For a live legacy host (not supervised by Rust), actively supervise it here while gated so events,
+            // witness custody, and operator stops stay continuously covered until activation clears.
             if (updateActivationGated(args.stateDir)) {
+              if (!bindingCheck.engineOwned && inspected.status === "alive") {
+                const gatedRecord = inspected.record;
+                const gateAbort = new AbortController();
+                const gateStopPoll = setInterval(() => {
+                  if (store.isClosed || (args.shouldStop() && !args.shouldHandoff())) gateAbort.abort();
+                }, 100);
+                gateStopPoll.unref?.();
+                try {
+                  const gated = await tailLegacyRunHost(args.stateDir, gatedRecord, {
+                    ...legacyRunHostCustodyCallbacks(store, runId, args.clock, gatedRecord, gatedRecord.lastSeq),
+                    shouldHandoff: args.shouldHandoff,
+                    confirmHandoff: info => confirmLegacyHandoff(store, args.stateDir, gatedRecord, info.lastSeq, args.clock()),
+                    shouldStopRun: () => {
+                      const stop = store.applicableStopFor(runId);
+                      return stop === null ? null : `stopped by ${stop.requestedBy}`;
+                    },
+                    shouldYield: () => !updateActivationGated(args.stateDir),
+                    ...(args.hostProbe === undefined ? {} : { probe: args.hostProbe }),
+                    signal: gateAbort.signal,
+                  });
+                  if (gated.kind === "handed-off") return;
+                  if (gated.kind === "yielded") {
+                    if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+                    inspected = await inspect();
+                    continue;
+                  }
+                } catch (gateError) {
+                  if (store.isClosed || (gateAbort.signal.aborted && args.shouldStop())) return;
+                  throw gateError;
+                } finally {
+                  clearInterval(gateStopPoll);
+                }
+                if (!updateActivationGated(args.stateDir)) {
+                  if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+                  inspected = await inspect();
+                  continue;
+                }
+              }
               await new Promise(resolveWait => setTimeout(resolveWait, 250));
               if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
               inspected = await inspect();

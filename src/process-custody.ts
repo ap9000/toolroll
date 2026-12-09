@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "./canonical-json.js";
-import { hostIdentityKey, reserveHostedLaunch } from "./host-custody.js";
-import type { RunHostEvent } from "./run-host.js";
+import { hostIdentityKey, isEngineOwnedHost, reserveHostedLaunch } from "./host-custody.js";
+import type { RunHostEvent, RunHostRecord } from "./run-host.js";
 import type { ObservedProcess, ProcessObservationFailure } from "./process-tree.js";
 import type { Store } from "./store.js";
 import type { ExecResult, RunOptions } from "./exec.js";
+import { readActiveUpdateJournal, WORKER_ADOPTION_BOOT } from "./update-primitives.js";
 
 /** Existing append-only ledger; a diagnostic is not exit evidence. */
 function recordProcessObservationFailure(store: Store, runId: number, now: Date, failure: ProcessObservationFailure): void {
@@ -301,4 +302,83 @@ export function legacyRunHostCustodyCallbacks(
       store.reserveRunProcess(runId, clock(), true);
     },
   };
+}
+
+/**
+ * Confirm durable custody handoff for a pre-engine legacy run host before detaching `tailLegacyRunHost`.
+ * Never detaches on `shouldHandoff` alone: requires an open non-engine run matching `record.leaseId` and an
+ * active update journal with `handoff: true` where either:
+ *   1) a successor worker has already recorded `host-accepted:<journal>:<launch>` with `claimed: true`,
+ *      `supervised: true`, matching `lease`, and a different adoption boot; OR
+ *   2) the updater is stopping the worker for switch/rollback (`backing-up`, `switching`, or `rolling-back`)
+ *      with this exact legacy launch recorded in `journal.custody` and matching this database's
+ *      `workspace_identity`, in which case we atomically advance `legacy-host-seq` and persist
+ *      `legacy-host-handoff:<runId>:<launch>` before detaching.
+ */
+export function confirmLegacyHandoff(
+  store: Store,
+  stateDir: string,
+  record: Pick<RunHostRecord, "runId" | "pid" | "started" | "specDigest" | "leaseId">,
+  lastSeq: number,
+  now: Date,
+): boolean {
+  const journal = readActiveUpdateJournal(stateDir);
+  if (journal === null || journal.handoff !== true) return false;
+  const launch = hostIdentityKey(record);
+  const cursorKey = `legacy-host-seq:${record.runId}:${launch}`;
+  const handoffKey = `legacy-host-handoff:${record.runId}:${launch}`;
+  const receiptKey = `host-accepted:${journal.id}:${launch}`;
+  return store.transact(() => {
+    const run = store.handle.prepare("SELECT outcome, lease_id FROM run WHERE id = ?").get(record.runId) as { outcome: string | null; lease_id: string } | undefined;
+    if (!run || run.outcome !== null || run.lease_id !== record.leaseId) return false;
+    if (isEngineOwnedHost(store, record.runId)) return false;
+
+    const currentCursor = store.serviceCursor(cursorKey);
+    const nextSeq = Math.max(currentCursor, lastSeq);
+
+    // 1) Successor has already accepted custody (claimed + actively supervised) from another boot.
+    const receipt = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(receiptKey) as { value?: unknown } | undefined;
+    if (receipt !== undefined && typeof receipt.value === "string") {
+      try {
+        const parsed = JSON.parse(receipt.value) as {
+          lease?: unknown;
+          boot?: unknown;
+          claimed?: unknown;
+          supervised?: unknown;
+        };
+        if (parsed.lease === record.leaseId
+            && parsed.claimed === true
+            && parsed.supervised === true
+            && typeof parsed.boot === "string"
+            && parsed.boot !== ""
+            && parsed.boot !== WORKER_ADOPTION_BOOT) {
+          if (nextSeq > currentCursor) store.setServiceCursor(cursorKey, nextSeq, now);
+          return true;
+        }
+      } catch { /* ignore malformed receipt */ }
+    }
+
+    // 2) Stop-before-start updater handoff: the updater has already durably captured this exact legacy launch
+    //    in `journal.custody` for this database before stopping the old worker.
+    if (journal.phase !== "backing-up" && journal.phase !== "switching" && journal.phase !== "rolling-back") {
+      return false;
+    }
+    const obligation = journal.custody?.find(o =>
+      o.legacy === true && o.runId === record.runId && o.launch === launch && o.lease === record.leaseId);
+    if (!obligation) return false;
+    const identity = store.handle.prepare("SELECT workspace_id, recovery_generation FROM workspace_identity WHERE singleton = 1")
+      .get() as { workspace_id?: unknown; recovery_generation?: unknown } | undefined;
+    if (!identity || identity.workspace_id !== obligation.workspace || identity.recovery_generation !== obligation.databaseGeneration) {
+      return false;
+    }
+    if (nextSeq > currentCursor) store.setServiceCursor(cursorKey, nextSeq, now);
+    store.handle.prepare(
+      "INSERT INTO housekeeping_cursor(key, value, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    ).run(
+      handoffKey,
+      JSON.stringify({ journalId: journal.id, lease: record.leaseId, lastSeq: nextSeq, boot: WORKER_ADOPTION_BOOT }),
+      now.toISOString(),
+    );
+    return true;
+  });
 }
