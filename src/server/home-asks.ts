@@ -4,10 +4,12 @@
  * links to; nothing here acts: every row's one link opens its own page, whose own checks decide what this person may do
  * there. `homeView` (home.ts) assembles these with the work index's rows.
  */
+import { listDeferredProjectBlocks } from "../deferred-project-access.js";
 import { flowCardHref, flowDefinitionOf } from "../flow-engine.js";
 import { browserViewOf } from "../flow-browser.js";
 import type { FirstRunStep } from "../first-run.js";
 import { flowCardWaitsOn } from "../flow-view-data.js";
+import { projectName } from "../project.js";
 import { releaseAskOf, releaseTaskOf } from "../release-approval.js";
 import { autoPublishHeld, PUBLISH_ALLOWED_ACTION, PUBLISH_HELD_ACTION } from "../release-auto.js";
 import type { Store } from "../store.js";
@@ -28,9 +30,11 @@ export type HomeAsks = {
   flows: HomeAskRow[];
   /** First-run steps still to do, keyed by step. */
   setup: (HomeAskRow & { key: FirstRunStep["key"] })[];
+  /** Saved projects blocked from reading (e.g. macOS TCC refusal), waiting on a person to grant access or remove. */
+  projects?: HomeAskRow[];
 };
 
-export const NO_HOME_ASKS: HomeAsks = { release: () => null, held: [], flows: [], setup: [] };
+export const NO_HOME_ASKS: HomeAsks = { release: () => null, held: [], flows: [], setup: [], projects: [] };
 
 /** The release sheet: where a release is read and approved, never Home. */
 export const releaseSheetHref = (taskId: string): string => `/t/${encodeURIComponent(taskId)}/release`;
@@ -105,6 +109,23 @@ export function flowAsks(store: Store, repos: readonly string[], viewer: { name:
 const SETUP_TITLES: Readonly<Record<FirstRunStep["key"], string>> = {
   agent: "Sign in to a coding agent", project: "Add a project", builder: "Start taking work", task: "File your first task",
 };
+
+/** Saved projects whose folder the service cannot read (e.g. macOS privacy protection): surfaced once as needs-you
+ * for instance operators/approvers until they grant access (Try again) or remove the project. */
+export function blockedProjectAsks(store: Store, project: string | null, approver: boolean, allow: (repo: string) => boolean = () => true): HomeAskRow[] {
+  if (!approver) return [];
+  return listDeferredProjectBlocks(store)
+    .filter(block => (project === null || block.path === project) && allow(block.path))
+    .map(block => ({
+      id: `project-access:${block.path}`,
+      title: `${projectName(block.path)} can’t be read`,
+      href: "/projects",
+      repo: block.path,
+      at: block.blockedAt || null,
+      line: block.message,
+      action: { label: "Try again", href: "/projects" },
+    }));
+}
 
 /** The first-run steps (first-run.ts, with the builder step) still to do, for an approver. A step that is done, or only
  * being checked (no answer yet, so no action), is not a row. Null steps (a restricted console, the demo, after the first

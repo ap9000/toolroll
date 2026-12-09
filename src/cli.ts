@@ -1863,9 +1863,9 @@ async function runRemoteTuiCommand(argv: readonly string[], write: Write, connec
 /** The process entry the bin calls: the SQLite notice hushed, the exit code set. */
 export async function runCliProcess(argv: readonly string[]): Promise<void> {
   hushExperimentalSqlite();
-  // The Node SQLite floor at the door, before anything opens the database (node-floor-entry.ts).
-  const floor = await (await import("./node-floor-entry.js")).nodeFloorEntry(argv);
-  process.exitCode = floor ?? await main(argv);
+  // Warn once per start when this Node's SQLite lacks the WAL-reset fix (node-floor-entry.ts).
+  (await import("./node-floor-entry.js")).nodeFloorEntry(argv);
+  process.exitCode = await main(argv);
 }
 
 if (isDirectInvocation(import.meta.url, process.argv[1])) {

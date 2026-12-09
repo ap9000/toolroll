@@ -268,15 +268,25 @@ function fixWords(profile: ExecutionProfile): string {
     : `on ${model}, up to ${minutes(profile.repairTimeoutSeconds)}`;
 }
 
+/** Sealed native reasoning/thinking effort, in plain words. */
+function effortWords(profile: ExecutionProfile): string {
+  const parts: string[] = [];
+  if (profile.effort !== undefined) parts.push(profile.effort);
+  if (profile.repairEffort !== undefined && profile.repairEffort !== profile.effort) parts.push(`fixes: ${profile.repairEffort}`);
+  if (profile.provider === "claude" && profile.alwaysThinking !== undefined) parts.push(`always thinking ${profile.alwaysThinking ? "on" : "off"}`);
+  return parts.length === 0 ? "default" : parts.join(" · ");
+}
+
 /** The settings a person usually leaves alone, each with the profile keys it states and how to read them. */
 /** `routine`: whether this value may sit in the usual-settings fold when it equals the project's usual one. Risky access
  * (writing anywhere) is said in the open whatever the baseline is (the terms diet, Codex r1 finding 5). */
-type Setting = { label: string; fields: readonly string[]; words: (profile: ExecutionProfile) => string; routine: (profile: ExecutionProfile) => boolean };
+type Setting = { label: string; fields: readonly string[]; words: (profile: ExecutionProfile) => string; routine: (profile: ExecutionProfile) => boolean; optional?: true };
 const SETTINGS: readonly Setting[] = [
   { label: "Writes", fields: ["writes"], words: profile => writesWords(profile.writes), routine: profile => profile.writes === "workspace" },
   { label: "Reads", fields: ["fencePolicy", "readDeny"], words: profile => sandboxTermsWords(profile).reads, routine: () => true },
   { label: "Time limit", fields: ["maxTurns", "timeoutSeconds", "timeoutKind", "idleTimeoutSeconds"], words: limitWords, routine: () => true },
   { label: "Fixes", fields: ["repairModel", "repairMaxTurns", "repairTimeoutSeconds", "repairIdleTimeoutSeconds"], words: fixWords, routine: () => true },
+  { label: "Effort", fields: ["effort", "repairEffort", "alwaysThinking"], words: effortWords, routine: () => true, optional: true },
 ];
 
 const valueOf = (profile: ExecutionProfile, keys: readonly string[]): string =>
@@ -299,6 +309,7 @@ const ACCESS_GROUPS: readonly AccessGroup[] = [
   { name: "macOS services", fields: ["machLookup"], words: profile => sandboxTermsWords(profile).mach ?? "none beyond the sandbox's" },
   { name: "time limit", fields: ["maxTurns", "timeoutSeconds", "timeoutKind", "idleTimeoutSeconds"], words: limitWords },
   { name: "fixes", fields: ["repairModel", "repairMaxTurns", "repairTimeoutSeconds", "repairIdleTimeoutSeconds"], words: fixWords },
+  { name: "effort", fields: ["effort", "repairEffort", "alwaysThinking"], words: effortWords },
 ];
 
 /** A limit that differs between two readings: its name, and what it was and is, in words — or, where the words would
@@ -438,7 +449,9 @@ export function approvalSummaryOf(scope: Scope, context: SummaryContext = NO_CON
 
   if (profile !== null) {
     for (const setting of SETTINGS) {
-      const row: SummaryRow = { label: setting.label, words: setting.words(profile), fields: setting.fields.filter(key => key in profile).map(key => `profile.${key}` as BoundField) };
+      const presentFields = setting.fields.filter(key => key in profile).map(key => `profile.${key}` as BoundField);
+      if (setting.optional && presentFields.length === 0) continue;
+      const row: SummaryRow = { label: setting.label, words: setting.words(profile), fields: presentFields };
       if (usualProfile !== null && valueOf(profile, setting.fields) !== valueOf(usualProfile, setting.fields)) differs.push({ ...row, words: `${row.words} (usually ${setting.words(usualProfile)})`, ...(setting.routine(profile) ? {} : { risky: true }) });
       else if (!setting.routine(profile)) differs.push({ ...row, risky: true });
       else usual.push(row);
@@ -559,7 +572,13 @@ function usualSettingsOf(store: Store, repo: string | null, scope: Pick<Scope, "
   if (profile === null) return { profile: null, qualityMode };
   // The same reading filing uses, on this scope's own agent, without walking the checkout (the network is a decision
   // row, never compared).
-  const resolved = resolveScopeProfile(store, repo, undefined, { provider: profile.provider, model: profile.model }, platform, { walk: false });
+  const resolved = resolveScopeProfile(store, repo, undefined, {
+    provider: profile.provider,
+    model: profile.model,
+    ...(profile.effort === undefined ? {} : { effort: profile.effort }),
+    ...(profile.repairEffort === undefined ? {} : { repairEffort: profile.repairEffort }),
+    ...(profile.provider === "claude" && profile.alwaysThinking !== undefined ? { alwaysThinking: profile.alwaysThinking } : {}),
+  }, platform, { walk: false });
   return resolved.ok ? { profile: resolved.profile, qualityMode } : null;
 }
 

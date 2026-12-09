@@ -463,8 +463,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     while (!check()) await new Promise(resolve => setTimeout(resolve, 20)); // guard: bound poll interval; the wait is on the fact, the test timeout is the ceiling
   };
   const said = (pattern: RegExp): boolean => lines.some(line => pattern.test(line));
-  const up = async () => runOperate("up", ["--repo", repo, "--port", String(await freePort()), "--for", "120000"], line => lines.push(line), {
-    databaseFile: db, upSeams: { terminal: false, env: {} }, watchHeartbeatMs: 100, loopRelaunchMs: 50,
+  const up = async (extra: Partial<Parameters<typeof runOperate>[3]> = {}) => runOperate("up", ["--repo", repo, "--port", String(await freePort()), "--for", "120000"], line => lines.push(line), {
+    databaseFile: db, upSeams: { terminal: false, env: {} }, watchHeartbeatMs: 100, loopRelaunchMs: 50, ...extra,
   });
   /** Starts `up`, waits for its project lease, and hands the live row to the test; always stops `up` after. */
   const withUp = async (body: (observer: ReturnType<typeof openStore>, held: { runner: string; owner: string }, ended: () => boolean) => Promise<void>, expectCode: (code: number) => void) => {
@@ -537,5 +537,82 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       expect(live(observer)).toBeNull();
     }, () => { /* up reports this stop in words; its exit code is unchanged by this arc */ });
     expect(said(/builder restarted automatically/)).toBe(false);
+  });
+
+  test("up propagates a worker's shutdown-failed result instead of printing Toolroll stopped and exiting zero", async () => {
+    let done = false;
+    const running = up({ watchShutdownWriteMs: 300 }).finally(() => { done = true; });
+    let observer = null as ReturnType<typeof openStore> | null;
+    let storm: ReturnType<typeof lockHolder> | null = null;
+    try {
+      await until(() => { try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; } });
+      const held = live(observer!)!;
+      // Lock SQLite so the worker's watch cannot commit its episode end or lease release during shutdown.
+      storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", [held.runner]);
+      await storm.locked;
+      process.emit("SIGINT");
+      // Wait for the worker's watch to give up on its final writes and report shutdown-failed, then release the lock
+      // before runner retirement finishes (Astra's exact race: up must still fail instead of exiting 0).
+      await until(() => done || said(/watch stopped, but could not commit/));
+      await storm.release();
+      storm = null;
+      const code = await running;
+      expect(said(/watch stopped, but could not commit/)).toBe(true);
+      expect(code, lines.join("\n")).toBe(EXIT.failed);
+      expect(said(/Toolroll stopped\./)).toBe(false);
+    } finally {
+      await storm?.release().catch(() => {});
+      if (!done) process.emit("SIGINT");
+      await running.catch(() => EXIT.failed);
+      observer?.close();
+    }
+  });
+
+  test("seven project watches renewing leases under a SQLite write lock never block the worker event loop", async () => {
+    const repos: string[] = [repo];
+    for (let i = 1; i < 7; i++) {
+      const r = join(base, `project-${i}`);
+      await mkdir(r, { recursive: true });
+      await exec("git", ["init", "-q", "-b", "main"], { cwd: r });
+      await exec("git", ["config", "user.email", "test@example.com"], { cwd: r });
+      await exec("git", ["config", "user.name", "Test"], { cwd: r });
+      await writeFile(join(r, "README.md"), `hello ${i}\n`);
+      await exec("git", ["add", "."], { cwd: r });
+      await exec("git", ["commit", "-qm", "first"], { cwd: r });
+      repos.push(r);
+    }
+    let done = false;
+    const running = runOperate(
+      "up",
+      ["--repo", repos.join(","), "--port", String(await freePort()), "--for", "120000"],
+      line => lines.push(line),
+      { databaseFile: db, upSeams: { terminal: false, env: {} }, watchHeartbeatMs: 200, loopRelaunchMs: 50 },
+    ).finally(() => { done = true; });
+    let observer = null as ReturnType<typeof openStore> | null;
+    let storm: ReturnType<typeof lockHolder> | null = null;
+    try {
+      await until(() => {
+        try {
+          observer ??= openStore(db);
+          const rows = observer.handle.prepare("SELECT repo FROM watch_lease WHERE expires_at > ?").all(new Date().toISOString());
+          return rows.length >= repos.length;
+        } catch { return false; }
+      });
+      const runnerRow = observer!.handle.prepare("SELECT runner FROM watch_lease LIMIT 1").get() as { runner: string };
+      // Hold SQLite's write lock until all 7 project loops report busy on their lease heartbeat beat.
+      storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", [runnerRow.runner]);
+      await storm.locked;
+      await until(() => lines.filter(line => /the database is busy, so this worker can't prove it still holds the project yet/.test(line)).length >= repos.length);
+      await storm.release();
+      storm = null;
+      await until(() => lines.filter(line => /proved it still holds the project/.test(line)).length >= repos.length);
+      const blocks = lines.filter(line => /event loop blocked for /.test(line));
+      expect(blocks, lines.join("\n")).toEqual([]);
+    } finally {
+      await storm?.release().catch(() => {});
+      if (!done) process.emit("SIGINT");
+      await running.catch(() => EXIT.failed);
+      observer?.close();
+    }
   });
 });

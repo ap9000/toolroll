@@ -105,6 +105,8 @@ export interface ServerRuntime {
   ceiling: ProjectCeiling;
   taskViewData: (taskId: string, who: Who, problem: string | null, render?: { mintNonce?: boolean; }) => TaskViewInput | null;
   consoleProjects: () => string[];
+  /** Whether a stored unreadable-project block is within this console's project (or `up` deferred) scope. */
+  blockedProjectVisible: (repo: string) => boolean;
   flowRooms: FlowRooms;
   providerHome: string;
   toolHome: string | undefined;

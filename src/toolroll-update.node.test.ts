@@ -1,12 +1,11 @@
 /**
- * `toolroll update` and the Node the background service runs: a release with the engine needs a Node whose SQLite has
- * the WAL-reset fix (engine-sqlite-floor.ts). Every path that updates (the CLI, the console's and the phone's job, a
- * scheduled or when-idle update, laptop mode) goes through driveRuntimeUpdate, which refuses a too-old service Node
- * before anything waits, stops or switches; `--node <path>` moves the service to a patched Node in the same switch.
+ * `toolroll update` and the Node the background service runs: when a service runs a Node whose SQLite lacks the
+ * WAL-reset fix (engine-sqlite-floor.ts), an update warns once (listing candidate Nodes without executing them) and
+ * proceeds normally; `--node <path>` still validates strictly and moves the service to a patched Node in the same switch.
  * Nodes are stand-in answers and every file lives in a temporary folder: nothing reaches this Mac's launchd.
  */
 import { expect, test } from "vitest";
-import { readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pointUnitNode, unitNode, type UpdateSystem } from "./toolroll-update.js";
 import { launchdPlist } from "./daemon.js";
@@ -47,35 +46,35 @@ function engineFixture(node = OLD) {
   return { f, system, rehearsedWith, unitBefore };
 }
 
-test("a service Node whose SQLite has the WAL-reset bug is refused before anything stops or switches, with the fix", async () => {
-  const { f, system, unitBefore } = engineFixture();
-  try {
-    for (const when of ["now", "when-idle"] as const) {
+test("a service Node whose SQLite lacks the WAL-reset fix warns with candidate Nodes and proceeds with the update", async () => {
+  for (const when of ["now", "when-idle"] as const) {
+    const { f, system } = engineFixture();
+    try {
       const outcome = await f.start(system, when);
-      expect(outcome.phase).toBe("refused");
-      expect(outcome.message).toContain("Toolroll 0.7.0 can't run on this Node. The background service runs Node 22.22.0 (/nodes/v22.22.0/bin/node), whose SQLite 3.50.4 has the WAL-reset bug");
-      expect(outcome.message).toContain(`Node executables on this computer (not checked; \`<path> --version\` says which): ${NEW}.`);
-      expect(outcome.message).toContain("then run: toolroll update --node <path to that node> --yes.");
-      expect(outcome.message).toMatch(/Nothing was changed\.$/);
-      // Downloaded and verified only: nothing stopped, backed up, rehearsed or switched.
-      expect(f.calls.filter(one => one !== "install")).toEqual([]);
-      expect(readFileSync(f.unit, "utf8")).toBe(unitBefore);
-      for (const link of f.links) expect(readlinkSync(link)).toBe(join(f.oldDist, "bin.js"));
-      expect(outcome.journal!.backupPath).toBeUndefined();
-      f.calls.length = 0;
-    }
-  } finally { f.close(); }
+      expect(outcome.ok).toBe(true);
+      expect(outcome.phase).toBe("complete");
+      expect(outcome.warning).toContain("The background service runs Node 22.22.0 (/nodes/v22.22.0/bin/node). Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database when several Toolroll processes share it.");
+      expect(outcome.warning).toContain("Install Node 22.23+, 24.21+ or 26 from nodejs.org/nvm/NodeSource — then run: toolroll update --node <path> --yes.");
+      expect(outcome.warning).toContain(`Node executables on this computer (not checked; \`<path> --version\` says which): ${NEW}.`);
+      expect(outcome.journal!.backupPath).toBeTruthy();
+    } finally { f.close(); }
+  }
 });
 
 test("--node moves the service and the Node it hands the CLI to a patched Node in the same switch, PATH first", async () => {
   const { f, system, rehearsedWith } = engineFixture();
   try {
-    const outcome = await f.start(system);
-    expect(outcome.phase).toBe("refused");
-    f.calls.length = 0;
     const { startRuntimeUpdate } = await import("./toolroll-update.js");
+    // Explicit --node with an unpatched Node is still refused before anything changes.
+    const refused = await startRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "now", node: OLD }, system);
+    expect(refused.phase).toBe("refused");
+    expect(refused.message).toContain("--node:");
+    expect(refused.message).toContain("has the WAL-reset bug");
+    f.calls.length = 0;
+
     const done = await startRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "now", node: NEW }, system);
     expect(done.phase).toBe("complete");
+    expect(done.warning).toBeUndefined();
     const text = readFileSync(f.unit, "utf8");
     expect(text).toBe(pointUnitNode(serviceText(f.oldDist).replaceAll(f.oldDist, done.journal!.to.dist), NEW));
     expect(unitNode(text)).toBe(NEW);
@@ -86,16 +85,19 @@ test("--node moves the service and the Node it hands the CLI to a patched Node i
   } finally { f.close(); }
 });
 
-test("a release without the engine, and a service already on a patched Node, update as before", async () => {
+test("a release without the engine, and a service already on a patched Node, update without warning", async () => {
   const patched = engineFixture(NEW);
   try {
-    expect((await patched.f.start(patched.system)).phase).toBe("complete");
+    const outcome = await patched.f.start(patched.system);
+    expect(outcome.phase).toBe("complete");
+    expect(outcome.warning).toBeUndefined();
     expect(patched.rehearsedWith).toEqual([NEW]);
   } finally { patched.f.close(); }
   const old = engineFixture();
   try {
     const outcome = await old.f.start({ ...old.system, install: old.f.system.install });
     expect(outcome.phase).toBe("complete");
+    expect(outcome.warning).toBeUndefined();
   } finally { old.f.close(); }
 });
 
@@ -115,7 +117,7 @@ test("pointUnitNode changes only the Node a plist or a systemd unit runs, and pu
   expect(pointUnitNode(desktop, NEW)).toBe(desktop);
 });
 
-test("the CLI refuses at preview, validates --node, and offers the patched Node already here", async () => {
+test("the CLI warns once at preview and proceeds, validates --node strictly, and moves to a patched Node", async () => {
   const { f, system } = engineFixture();
   try {
     let using = system;
@@ -125,9 +127,13 @@ test("the CLI refuses at preview, validates --node, and offers the patched Node 
       return { code, text: lines.join("\n") };
     };
     const preview = await run();
-    expect(preview.code).toBe(1);
-    expect(preview.text).toContain("run: toolroll update --node <path to that node> --yes.");
-    expect((await run("--version", "0.7.0", "--yes")).text).toContain("toolroll update --version 0.7.0 --node <path to that node> --yes");
+    expect(preview.code).toBe(0);
+    expect(preview.text).toContain("Warning: The background service runs Node 22.22.0 (/nodes/v22.22.0/bin/node). Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database");
+    expect(preview.text).toContain("then run: toolroll update --node <path> --yes.");
+    expect(preview.text).toContain("Add --yes to update.");
+    const versionPreview = await run("--version", "0.7.0");
+    expect(versionPreview.code).toBe(0);
+    expect(versionPreview.text).toContain("toolroll update --version 0.7.0 --node <path> --yes");
     expect(await run("--node")).toMatchObject({ code: 2, text: "--node takes the path to a node executable." });
     expect((await run("--node", "/nowhere/node")).text).toBe("--node: /nowhere/node doesn't exist or can't be run. Nothing was changed.");
     expect((await run("--node", "/nodes/x64/bin/node")).text).toContain("is built for x64, but the service runs on arm64");
@@ -137,6 +143,7 @@ test("the CLI refuses at preview, validates --node, and offers the patched Node 
     const ok = await run("--node", NEW);
     expect(ok.code).toBe(0);
     expect(ok.text).toContain(`The background service moves from ${OLD} to ${NEW}.`);
+    expect(ok.text).not.toContain("Warning:");
     expect(f.calls).toEqual([]);
     // On the release the service already runs, --node alone realigns it onto the patched Node (verified, switched).
     const same = await run("--version", "0.6.0", "--node", NEW);
@@ -145,6 +152,23 @@ test("the CLI refuses at preview, validates --node, and offers the patched Node 
     const moved = await run("--version", "0.6.0", "--node", NEW, "--yes");
     expect(moved).toMatchObject({ code: 0, text: expect.stringContaining("Toolroll 0.6.0 is running.") });
     expect(unitNode(readFileSync(f.unit, "utf8"))).toBe(NEW);
+  } finally { f.close(); }
+});
+
+test("the CLI update with --yes on an unpatched service Node warns once and completes", async () => {
+  const { f, system } = engineFixture();
+  try {
+    const lines: string[] = [];
+    const code = await runUpdateCommand(["--yes"], line => lines.push(line), {
+      system,
+      current: f.current,
+      method: { kind: "npm" } as never,
+      latest: async () => ({ version: "0.7.0" }),
+      databaseFile: f.databaseFile,
+    });
+    expect(code, lines.join("\n")).toBe(0);
+    expect(lines.filter(line => line.startsWith("Warning:"))).toHaveLength(1);
+    expect(lines.join("\n")).toContain("Toolroll 0.7.0 is running.");
   } finally { f.close(); }
 });
 

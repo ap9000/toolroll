@@ -1,4 +1,5 @@
 import { buildsOnly, ownSignInOf } from "./acp-agents.js";
+import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { skillsContext } from "./project-skills.js";
 import type { LaunchSkills } from "./skills-manifest.js";
@@ -26,7 +27,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { run } from "./exec.js";
 import { checkoutGit } from "./teardown-git.js";
-import { auditOf, isProviderId } from "./provider.js";
+import { auditOf, defaultEffortFor, isProviderId, type EffortLevel } from "./provider.js";
 import type { Store } from "./store.js";
 import { isDatabaseBusy } from "./store.js";
 import { currentClaim, heartbeat } from "./claim.js";
@@ -99,6 +100,8 @@ export type PlanRequest = {
   model?: string;
   /** The harness this planning session runs on. */
   provider?: ProviderId;
+  /** Sealed or caller-specified native effort for this planning session. */
+  effort?: EffortLevel;
   maxTurns?: number;
   timeoutMs?: number;
   pulseMs?: number;
@@ -175,7 +178,9 @@ function plannerBrief(
   answers: readonly { question: string; choice: string; note: string | null }[],
   source: PlannerSource,
   structured: boolean,
+  limits: AgentBudgetLimits | null = null,
 ): string {
+  const limitsBlock = limits === null ? "" : formatAgentLimits(limits);
   const answeredBlock =
     answers.length === 0
       ? ""
@@ -265,6 +270,7 @@ function plannerBrief(
     "other before/after comparison: the machine gate runs only the candidate,",
     "so such a criterion cannot read verified and only sends the finished",
     "work back for evidence nobody can produce.",
+    ...(limitsBlock === "" ? [] : ["", limitsBlock]),
   ].join("\n");
 }
 
@@ -964,7 +970,12 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         brief: (() => {
           const planRepo = store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? undefined;
           const standingText = renderStandingDirectionsPrompt(store, planRepo === undefined ? {} : { project: planRepo });
-          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, request.answers ?? [], request.source, structured);
+          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, request.answers ?? [], request.source, structured, {
+            idleTimeoutMs: timeoutMs,
+            ...(provider === "claude" ? { maxTurns } : {}),
+            ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+            pacing: "finish",
+          });
         })(),
         maxTurns,
         // Claude's built-in `plan` permission mode diverts writes into its
@@ -972,6 +983,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         permissionMode: request.permissionMode ?? "acceptEdits",
         skipPermissions: false,
         resumeSession: null,
+        effort: request.effort ?? defaultEffortFor("plan", "routine"),
         ...(auditOf(provider).sessionIdentity === "minted" ? { startSessionId: randomUUID() } : {}),
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
         ...(structured ? { jsonSchema: PLAN_MODEL_SCHEMA } : {}),
@@ -1178,6 +1190,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
             permissionMode: request.permissionMode ?? "acceptEdits",
             skipPermissions: false,
             resumeSession: sessionId,
+            effort: "low",
             ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
             // A plan's correction is held to the same schema; a question's is not.
             ...(structured && expectedKind === "plan" ? { jsonSchema: PLAN_MODEL_SCHEMA } : {}),

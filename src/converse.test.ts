@@ -3,14 +3,20 @@ import {
   strictJsonParse,
   parseAssistantEnvelope,
   parseProviderWrapper,
+  parseLeadProviderWrapper,
   performChatRequest,
   performLeadRequest,
   composeRequest,
+  composeLeadRequest,
   priceOf,
   worstCaseForPrice,
   settleForPrice,
   credentialKeyOf,
   fetchOpenRouterCatalog,
+  leadWorstCaseForPrice,
+  maxOutputTokensForModel,
+  LEAD_THINKING_CAP_BYTES,
+  LEAD_TOOL_CALL_CAP_BYTES,
   MAX_OUTPUT_TOKENS,
   REPLY_CAP_BYTES,
 } from "./converse.js";
@@ -125,6 +131,156 @@ describe("the provider wrapper — layer one", () => {
     expect(
       parseProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({ type: "message", content: [{ type: "text", text: "x" }] }))),
     ).toMatchObject({ ok: false, problem: "no-usage" });
+    const withThinking = parseProviderWrapper(
+      "anthropic-api",
+      Buffer.from(
+        JSON.stringify({
+          type: "message",
+          content: [
+            { type: "redacted_thinking", data: "enc-payload" },
+            { type: "thinking", thinking: "Inspecting fleet state.", signature: "sig-1" },
+            { type: "text", text: "{}" },
+          ],
+          stop_reason: "end_turn",
+          usage: { input_tokens: 100, output_tokens: 50 },
+        }),
+      ),
+    );
+    expect(withThinking).toMatchObject({ ok: true, answer: { text: "{}", tokensIn: 100, tokensOut: 50 } });
+  });
+
+  test("lead direct API scales max_tokens by model, accepts thinking blocks, and allows larger tool calls", () => {
+    const reqFor = (provider: "anthropic-api" | "openrouter-api", model: string) =>
+      JSON.parse(composeLeadRequest({ provider, model, key: "k", system: "s", dataDocument: "{}", history: [{ role: "operator", text: "hi" }], tools: [] }).body) as { max_tokens: number };
+    expect(reqFor("anthropic-api", "claude-opus-5-5").max_tokens).toBe(32_000);
+    expect(reqFor("anthropic-api", "claude-sonnet-5").max_tokens).toBe(16_384);
+    expect(reqFor("anthropic-api", "claude-haiku-4-5").max_tokens).toBe(8_192);
+    expect(reqFor("anthropic-api", "claude-3-opus-20240229").max_tokens).toBe(4_096);
+    expect(reqFor("openrouter-api", "anthropic/claude-opus-5.5").max_tokens).toBe(32_000);
+    expect(reqFor("openrouter-api", "openai/gpt-5.2").max_tokens).toBe(16_384);
+    expect(reqFor("openrouter-api", "openai/gpt-4-turbo").max_tokens).toBe(4_096);
+    expect(maxOutputTokensForModel("unknown-custom-model")).toBe(MAX_OUTPUT_TOKENS);
+
+    const parsed = parseLeadProviderWrapper(
+      "anthropic-api",
+      Buffer.from(
+        JSON.stringify({
+          type: "message",
+          content: [
+            { type: "redacted_thinking", data: "opaque-redacted" },
+            { type: "thinking", thinking: "Need to check tasks.", signature: "sig-123" },
+            { type: "text", text: "Checking now." },
+            { type: "tool_use", id: "call-1", name: "propose_task", input: { goal: "g".repeat(3_500) } },
+          ],
+          usage: { input_tokens: 200, output_tokens: 3_000 },
+        }),
+      ),
+    );
+    expect(parsed.ok, parsed.ok ? "" : parsed.problem).toBe(true);
+    expect(LEAD_TOOL_CALL_CAP_BYTES).toBeGreaterThanOrEqual(8_192);
+    // Unsigned thinking block or unknown block type is still refused.
+    expect(
+      parseLeadProviderWrapper(
+        "anthropic-api",
+        Buffer.from(JSON.stringify({ type: "message", content: [{ type: "thinking", thinking: "no sig" }], usage: { input_tokens: 1, output_tokens: 1 } })),
+      ),
+    ).toMatchObject({ ok: false, problem: "bad-block" });
+    expect(
+      parseLeadProviderWrapper(
+        "anthropic-api",
+        Buffer.from(JSON.stringify({ type: "message", content: [{ type: "server_tool_use", id: "x" }], usage: { input_tokens: 1, output_tokens: 1 } })),
+      ),
+    ).toMatchObject({ ok: false, problem: "bad-block" });
+    // Summarized/omitted thinking (empty string with signature) is valid; oversized thinking is capped.
+    expect(
+      parseLeadProviderWrapper(
+        "anthropic-api",
+        Buffer.from(JSON.stringify({ type: "message", content: [{ type: "thinking", thinking: "", signature: "sig-omitted" }, { type: "text", text: "ok" }], usage: { input_tokens: 1, output_tokens: 1 } })),
+      ),
+    ).toMatchObject({ ok: true });
+    expect(
+      parseLeadProviderWrapper(
+        "anthropic-api",
+        Buffer.from(JSON.stringify({ type: "message", content: [{ type: "thinking", thinking: "x".repeat(LEAD_THINKING_CAP_BYTES), signature: "sig-big" }, { type: "text", text: "ok" }], usage: { input_tokens: 1, output_tokens: 1 } })),
+      ),
+    ).toMatchObject({ ok: false, problem: "thinking-over-cap" });
+    // Model-scaled output ceiling is enforced in parseLeadProviderWrapper.
+    const opusMax = maxOutputTokensForModel("claude-opus-5-5");
+    expect(
+      parseLeadProviderWrapper(
+        "anthropic-api",
+        Buffer.from(JSON.stringify({ type: "message", content: [{ type: "text", text: "ok" }], usage: { input_tokens: 10, output_tokens: 25_000 } })),
+        opusMax,
+      ),
+    ).toMatchObject({ ok: true, answer: { tokensOut: 25_000 } });
+    expect(
+      parseLeadProviderWrapper(
+        "anthropic-api",
+        Buffer.from(JSON.stringify({ type: "message", content: [{ type: "text", text: "ok" }], usage: { input_tokens: 10, output_tokens: opusMax + 1 } })),
+        opusMax,
+      ),
+    ).toMatchObject({ ok: false, problem: "no-usage" });
+    // Interleaved thinking + tool_use order is preserved unchanged; empty text blocks are omitted; cache_control never attaches to thinking blocks.
+    const interleaved = parseLeadProviderWrapper(
+      "anthropic-api",
+      Buffer.from(
+        JSON.stringify({
+          type: "message",
+          content: [
+            { type: "thinking", thinking: "step a", signature: "sig-a" },
+            { type: "tool_use", id: "c1", name: "recap", input: {} },
+            { type: "redacted_thinking", data: "redacted-b" },
+            { type: "text", text: "" },
+            { type: "thinking", thinking: "step b", signature: "sig-b" },
+            { type: "tool_use", id: "c2", name: "list_repos", input: {} },
+          ],
+          usage: { input_tokens: 50, output_tokens: 20 },
+        }),
+      ),
+    );
+    if (!interleaved.ok) throw new Error(interleaved.problem);
+    const nextReq = composeLeadRequest({
+      provider: "anthropic-api",
+      model: "claude-opus-5-5",
+      key: "k",
+      system: "s",
+      dataDocument: "{}",
+      cache: { coreTools: 0 },
+      tools: [],
+      history: [
+        { role: "operator", text: "check" },
+        {
+          role: "assistant",
+          text: interleaved.answer.text,
+          calls: interleaved.answer.calls,
+          ...(interleaved.answer.thinking === undefined ? {} : { thinking: interleaved.answer.thinking }),
+          ...(interleaved.answer.assistantBlocks === undefined ? {} : { blocks: interleaved.answer.assistantBlocks }),
+        },
+      ],
+    });
+    const nextMessages = (JSON.parse(nextReq.body) as { messages: { role: string; content: Record<string, unknown>[] }[] }).messages;
+    const assistantBlocks = nextMessages[1]!.content;
+    expect(assistantBlocks.map(b => b["type"])).toEqual(["thinking", "tool_use", "redacted_thinking", "thinking", "tool_use"]);
+    for (const block of assistantBlocks) {
+      if (block["type"] === "thinking" || block["type"] === "redacted_thinking") expect(block["cache_control"]).toBeUndefined();
+    }
+    expect(assistantBlocks.at(-1)?.["cache_control"]).toEqual({ type: "ephemeral" });
+    // Assistant message ending in only thinking blocks gets no cache_control attached to thinking.
+    const thinkingOnlyReq = composeLeadRequest({
+      provider: "anthropic-api",
+      model: "claude-opus-5-5",
+      key: "k",
+      system: "s",
+      dataDocument: "{}",
+      cache: { coreTools: 0 },
+      tools: [],
+      history: [
+        { role: "operator", text: "check" },
+        { role: "assistant", text: "", calls: [], blocks: [{ type: "thinking", thinking: "only", signature: "sig-only" }] },
+      ],
+    });
+    const onlyBlocks = (JSON.parse(thinkingOnlyReq.body) as { messages: { role: string; content: Record<string, unknown>[] }[] }).messages[1]!.content;
+    expect(onlyBlocks).toEqual([{ type: "thinking", thinking: "only", signature: "sig-only" }]);
   });
 
   test("openrouter: one choice, tool calls refused, usage required", () => {
@@ -148,6 +304,8 @@ describe("money — pinned prices, integer micro-dollars, fail closed", () => {
   test("worst case covers every prompt byte and the whole output allowance", () => {
     const price = priceOf("claude-sonnet-5")!;
     expect(worstCaseForPrice(price, 3_000)).toBe(1_000 * 3 + MAX_OUTPUT_TOKENS * 15);
+    expect(worstCaseForPrice(price, 3_000, maxOutputTokensForModel("claude-sonnet-5"))).toBe(1_000 * 3 + 16_384 * 15);
+    expect(leadWorstCaseForPrice(price, 3_000, { steps: 1, maxOutputTokens: 32_000, thinkingCap: 0 })).toBe(1_000 * 3 + 32_000 * 15);
     expect(priceOf("some-unpriced-model")).toBeNull();
     expect(settleForPrice(price, 100, 10)).toBe(300 + 150);
   });

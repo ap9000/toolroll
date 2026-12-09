@@ -28,9 +28,9 @@ describe("what a build keeps of the provider's own home", () => {
     const claude = join(dir, ".claude");
     mkdirSync(claude);
     expect(claudeDefaults(claude)).toEqual({});
-    writeFileSync(join(claude, "settings.json"), JSON.stringify({ model: "opus", alwaysThinkingEnabled: true, hooks: { SessionStart: [] }, enabledPlugins: { x: true } }));
-    expect(claudeDefaults(claude)).toEqual({ model: "opus", alwaysThinking: true });
-    writeFileSync(join(claude, "settings.json"), JSON.stringify({ model: "--dangerously-skip-permissions", alwaysThinkingEnabled: "yes" }));
+    writeFileSync(join(claude, "settings.json"), JSON.stringify({ model: "opus", alwaysThinkingEnabled: true, effortLevel: "high", hooks: { SessionStart: [] }, enabledPlugins: { x: true } }));
+    expect(claudeDefaults(claude)).toEqual({ model: "opus", alwaysThinking: true, effort: "high" });
+    writeFileSync(join(claude, "settings.json"), JSON.stringify({ model: "--dangerously-skip-permissions", alwaysThinkingEnabled: "yes", effortLevel: "high; rm -rf" }));
     expect(claudeDefaults(claude)).toEqual({});
     writeFileSync(join(claude, "settings.json"), "not json");
     expect(claudeDefaults(claude)).toEqual({});

@@ -423,4 +423,47 @@ describe("macOS process environment boundaries", () => {
     expect(parsed.firstRunAgents?.readinessSummary).toBe("1 agent ready (Claude Code) — pick a repo to start.");
   });
 
+  test("doctor warns once on unpatched Node SQLite without failing ok, lists candidates, and stays silent on patched SQLite", async () => {
+    const { run } = supervisor((_file, args) => args[0] === "getenv" ? { code: 0, stdout: "" } : undefined);
+    const common = {
+      platform: "darwin" as const,
+      home,
+      run,
+      env: {},
+      databaseFile: join(home, "missing.db"),
+      agentProblems: async () => [],
+      gitFloorProblem: null,
+      processIdentityProblem: null,
+      detectFirstRun: async () => ({ agents: [], readyAgents: [], recommendedDefault: null, readinessSummary: "Agents: none ready.", enrichedPath: "", checkedAt: "2026-12-08T00:00:00.000Z", tookMs: 0 }),
+    };
+
+    const warnLines: string[] = [];
+    const warnCode = await runDoctorCommand([], line => warnLines.push(line), {
+      ...common,
+      nodeSqlite: "3.50.4",
+      nodeCandidates: () => ["/nodes/v24.21.0/bin/node"],
+    });
+    expect(warnCode).toBe(0);
+    expect(warnLines.join("\n")).toContain("Warning: Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database when several Toolroll processes share it.");
+    expect(warnLines.join("\n")).toContain("/nodes/v24.21.0/bin/node");
+
+    const warnJson: string[] = [];
+    expect(await runDoctorCommand(["--json"], line => warnJson.push(line), {
+      ...common,
+      nodeSqlite: "3.50.4",
+      nodeCandidates: () => ["/nodes/v24.21.0/bin/node"],
+    })).toBe(0);
+    const parsedWarn = JSON.parse(warnJson[0]!) as { ok: boolean; nodeSqlite?: { sqlite: string | null; warning: string | null } };
+    expect(parsedWarn.ok).toBe(true);
+    expect(parsedWarn.nodeSqlite?.sqlite).toBe("3.50.4");
+    expect(parsedWarn.nodeSqlite?.warning).toContain("Your Node's SQLite 3.50.4 has a known bug that can rarely corrupt the database");
+
+    const okLines: string[] = [];
+    expect(await runDoctorCommand([], line => okLines.push(line), { ...common, nodeSqlite: "3.53.4", nodeCandidates: () => [] })).toBe(0);
+    expect(okLines.join("\n")).not.toContain("has a known bug that can rarely corrupt");
+    const okJson: string[] = [];
+    expect(await runDoctorCommand(["--json"], line => okJson.push(line), { ...common, nodeSqlite: "3.53.4", nodeCandidates: () => [] })).toBe(0);
+    expect((JSON.parse(okJson[0]!) as { nodeSqlite?: { warning: string | null } }).nodeSqlite?.warning).toBeNull();
+  });
+
 });

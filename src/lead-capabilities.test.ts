@@ -1,7 +1,6 @@
-/** The lead checks a capability before it claims it: get_capabilities reads agents, workers, tools and skills,
- * integrations and checks in one call, each with its next step and settings link; a proposal or promise that needs an
- * agent, a worker or an integration is refused unless that read ran in an earlier step; the contract says so, and says
- * to investigate a limitation before reporting it. */
+/** The lead reads capabilities up front (DATA.capabilities) or in full (get_capabilities): agents, workers, tools,
+ * skills, integrations and checks, each with its next step and settings link; proposals and promises no longer pay an
+ * extra get_capabilities round-trip. */
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +15,7 @@ import { register } from "./runner.js";
 import { addToolTo } from "./project-tools.js";
 import { changeSkills, importSkill, skillsView } from "./project-skills.js";
 import { setProjectCheckLevel } from "./check-levels.js";
-import { CAPABILITIES_UNREAD } from "./lead-capabilities.js";
+import { compactCapabilitiesOf } from "./lead-capabilities.js";
 import { pauseForAuth } from "./provider-auth.js";
 import type { Integration } from "./integrations.js";
 
@@ -180,54 +179,45 @@ describe("the lead checks a capability before it claims it", () => {
     expect(read().projects[0]!.agents.find(one => one.provider === "openrouter")).toMatchObject({ state: "Needs a working API key", ok: false, next: expect.stringContaining("toolroll keys set openrouter") });
   });
 
-  test("c2: a proposal or promise needing a provider, worker or integration is refused unless get_capabilities ran earlier that turn", () => {
-    const checked = new Map<string, number>();
-    const turn = (step: number, extra: Partial<LeadToolContext> = {}) => ctx(step, { checkedCapabilities: checked, ...extra });
-    // Nothing read: the task, a flow that starts work and a promise to watch crew work are refused before anything is drafted.
-    expect(executeLeadTool(turn(1), "propose_task", { repo: "r1", ...TASK_ARGS })).toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-    expect(executeLeadTool(turn(1), "propose_flow", { operation: "create", repo: "r1", name: "Triage", template: "triage" })).toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-    expect(executeLeadTool(turn(1), "commit_to", { what: "Tell you when it is ready", when: "task", task: "t1" })).toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-    // A timed promise on a chat app needs that chat app to work; one in the console conversation needs nothing.
-    expect(executeLeadTool(turn(1, { channel: "telegram" }), "commit_to", { what: "Ping you at noon", when: "time", at: later(60).toISOString() })).toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-    expect(executeLeadTool(turn(1, { channel: "chat" }), "commit_to", { what: "Ping you at noon", when: "time", at: later(60).toISOString() })).not.toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-    // A flow change that starts no work (a comment) is not held up.
-    expect(executeLeadTool(turn(1), "propose_flow", { operation: "comment", flow: 1, card: 1, note: "Looks right." })).not.toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-    expect(drafted).toBe(0);
+  test("c2: proposals and promises work on step 1 without a prior get_capabilities round-trip, and compactCapabilitiesOf summarizes readiness", () => {
+    register(store, { name: "laptop", host: "mac", capacity: 2, repos: [REPO], now: T0 });
+    store.recordProviderReadiness("laptop", [{ provider: "claude", state: "ready", reason: "logged in", probe: "identity" }], T0);
+    store.setVerifyCommand({ repo: REPO, command: "npm test", timeoutMs: 60_000, approvedBy: "alex" }, T0);
 
-    // Reading the other project covers only that project.
-    expect(executeLeadTool(turn(1), "get_capabilities", { repo: "r2" })).toMatchObject({ ok: true });
-    expect(executeLeadTool(turn(2), "propose_task", { repo: "r1", ...TASK_ARGS })).toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-    // Read in the same step as the proposal: still refused; a later step: drafted.
-    expect(executeLeadTool(turn(2), "get_capabilities", { repo: "r1" })).toMatchObject({ ok: true });
-    expect(executeLeadTool(turn(2), "propose_task", { repo: "r1", ...TASK_ARGS })).toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-    expect(executeLeadTool(turn(3), "propose_task", { repo: "r1", ...TASK_ARGS })).toMatchObject({ ok: true });
+    // Compact summary captures workers, per-project agents/checks, and connected/broken integrations cleanly.
+    const compact = compactCapabilitiesOf(store, { repos: [REPO, OTHER], admitted: [REPO, OTHER], actor: "alex", integrations: INTEGRATIONS, authMode: () => "subscription", now: T0 });
+    expect(compact).toEqual({
+      workers: ["laptop: Online · 0 of 2 busy"],
+      projects: [
+        { repo: "r1", agents: ["claude/sonnet (plan,build,fix failed checks,review): Signed in"], checks: "Full · release check set" },
+        { repo: "r2", agents: ["claude/sonnet (plan,build,fix failed checks,review): Not checked yet"], checks: "Full · no release check" },
+      ],
+      integrations: { connected: ["Telegram"], broken: [] },
+    });
+
+    // Proposals and promises succeed directly on step 1 without a forced get_capabilities pre-step.
+    expect(executeLeadTool(ctx(1), "propose_task", { repo: "r1", ...TASK_ARGS })).toMatchObject({ ok: true });
+    expect(executeLeadTool(ctx(1), "propose_flow", { operation: "create", repo: "r1", name: "Triage", template: "triage" })).toMatchObject({ ok: true });
+    expect(executeLeadTool(ctx(1, { thread: 1, turn: 1 }), "commit_to", { what: "Tell you when it is ready", when: "task", task: "t1" })).toMatchObject({ ok: true });
+    expect(executeLeadTool(ctx(1, { thread: 1, turn: 1, channel: "telegram" }), "commit_to", { what: "Ping you at noon", when: "time", at: later(60).toISOString() })).toMatchObject({ ok: true });
+    expect(drafted).toBe(2);
+
     // The goal's limit is stated in the tool and taken whole; over it, the lead is told the length and asked to shorten.
     expect(LEAD_TOOLS.find(one => one.name === "propose_task")!.inputSchema).toMatchObject({ properties: { goal: { maxLength: 8_000, description: expect.stringContaining("At most 8,000 characters") } } });
-    expect(executeLeadTool(turn(3), "propose_task", { repo: "r1", ...TASK_ARGS, goal: "g".repeat(8_000) })).toMatchObject({ ok: true });
-    expect(executeLeadTool(turn(3), "propose_task", { repo: "r1", ...TASK_ARGS, goal: "g".repeat(8_001) })).toEqual({ ok: false, message: "goal: over 8,000 characters (it is 8,001): shorten it and call again" });
-    expect(executeLeadTool(turn(3), "commit_to", { what: "Tell you when it is ready", when: "task", task: "t1" })).not.toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-
-    // One read over every project covers each of them.
-    const everywhere = new Map<string, number>();
-    executeLeadTool(ctx(1, { checkedCapabilities: everywhere }), "get_capabilities", {});
-    expect(executeLeadTool(ctx(2, { checkedCapabilities: everywhere }), "propose_task", { repo: "r2", ...TASK_ARGS })).toMatchObject({ ok: true });
+    expect(executeLeadTool(ctx(1), "propose_task", { repo: "r1", ...TASK_ARGS, goal: "g".repeat(8_000) })).toMatchObject({ ok: true });
+    expect(executeLeadTool(ctx(1), "propose_task", { repo: "r1", ...TASK_ARGS, goal: "g".repeat(8_001) })).toEqual({ ok: false, message: "goal: over 8,000 characters (it is 8,001): shorten it and call again" });
   });
 
-  test("c2: a read without a project covers only the projects it actually read; a proposal on one it left out is refused", () => {
-    // Ten projects: a read without a project shows the first eight and says so.
+  test("c2: get_capabilities without a project lists the first 8 and names the cap for projects past 8", () => {
     const repos = Array.from({ length: 10 }, (_, i) => join(dir, `p${i + 1}`));
     for (const repo of repos) { mkdirSync(repo); execFileSync("git", ["init", "-q", repo]); }
     const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, repos);
     if (!verified.ok) throw new Error(verified.reason);
     who = verified.who;
-    const checked = new Map<string, number>();
-    const all = executeLeadTool(ctx(1, { checkedCapabilities: checked }), "get_capabilities", {});
+    const all = executeLeadTool(ctx(1), "get_capabilities", {});
     expect(all.ok && (all.body as Read & { notice?: string })).toMatchObject({ notice: expect.stringContaining("first 8") });
-    expect([...checked.keys()]).toEqual(repos.slice(0, 8));
-    // A project it read: drafted. One it left out: refused until that project is read.
-    expect(executeLeadTool(ctx(2, { checkedCapabilities: checked }), "propose_task", { repo: "r8", ...TASK_ARGS })).toMatchObject({ ok: true });
-    expect(executeLeadTool(ctx(2, { checkedCapabilities: checked }), "propose_task", { repo: "r9", ...TASK_ARGS })).toEqual({ ok: false, message: CAPABILITIES_UNREAD });
-    executeLeadTool(ctx(2, { checkedCapabilities: checked }), "get_capabilities", { repo: "r9" });
-    expect(executeLeadTool(ctx(3, { checkedCapabilities: checked }), "propose_task", { repo: "r9", ...TASK_ARGS })).toMatchObject({ ok: true });
+    // Explicit repo read still works for projects past the first 8, and proposals are never blocked by a pre-call gate.
+    expect(executeLeadTool(ctx(1), "get_capabilities", { repo: "r9" })).toMatchObject({ ok: true });
+    expect(executeLeadTool(ctx(1), "propose_task", { repo: "r9", ...TASK_ARGS })).toMatchObject({ ok: true });
   });
 });

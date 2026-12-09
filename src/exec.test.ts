@@ -5,7 +5,7 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import {
   cumulativeLiveResult, runAcpSession, resolveChildEnv, withSandboxEnv,
   run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, terminateLiveProviders, NOT_FOUND_CODE,
-  JSONL_EVENT_HARD_CAP,
+  DEFAULT_TIMEOUT_MS, JSONL_EVENT_HARD_CAP,
   retryTransientSpawn, isTransientSpawnFailure, type SpawnAttempt,
   agentNamed, execTargetOf, PIPES_AFTER_EXIT_MS, PIPES_HELD_NOTE,
 } from "./exec.js";
@@ -199,6 +199,196 @@ describe("the provider process group (M6.12)", () => {
       vi.useRealTimers();
       const silent = await silentPromise;
       expect(silent.timedOut).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      for (const s of sockets) s.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  test("streaming agent runners without timeout options do not inherit the 15 s hard kill", async () => {
+    const sockets: Socket[] = [];
+    let onNextPeer: ((socket: Socket) => void) | null = null;
+    const nextPeer = (): Promise<Socket> => new Promise(resolve => { onNextPeer = resolve; });
+    const server = createServer(socket => {
+      sockets.push(socket);
+      socket.on("error", () => {});
+      const cb = onNextPeer;
+      onNextPeer = null;
+      cb?.(socket);
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+
+    try {
+      const waitScript = (doneLine: string) => `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        s.on("end", () => { process.stdout.write(${JSON.stringify(`${doneLine}\n`)}); process.exit(0); });
+        s.resume();
+      `;
+      const cases: { name: string; start: () => Promise<import("./exec.js").ExecResult> }[] = [
+        { name: "runStreamJsonl", start: () => runStreamJsonl(NODE, ["-e", waitScript(JSON.stringify({ type: "thread.started", thread_id: "t1" }))], { processGroup: true }) },
+        { name: "runClaudeStreamJsonl", start: () => runClaudeStreamJsonl(NODE, ["-e", waitScript(JSON.stringify({ type: "result", subtype: "success", result: "ok" }))], { processGroup: true }) },
+        { name: "runGeminiStreamJsonl", start: () => runGeminiStreamJsonl(NODE, ["-e", waitScript(JSON.stringify({ type: "result", status: "success" }))], { processGroup: true }) },
+        {
+          name: "runAcpSession",
+          start: () => runAcpSession(NODE, ["-e", `
+            const net = require("node:net");
+            const readline = require("node:readline");
+            const rl = readline.createInterface({ input: process.stdin });
+            const send = o => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
+            let promptId = null;
+            rl.on("line", line => {
+              const msg = JSON.parse(line);
+              if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "t", version: "1" }, agentCapabilities: {} } });
+              else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s1", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "m1" }] }] } });
+              else if (msg.method === "session/set_config_option") send({ id: msg.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "m1" }] }] } });
+              else if (msg.method === "session/prompt") {
+                promptId = msg.id;
+                const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+                s.on("end", () => {
+                  send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Survived." } } } });
+                  send({ id: promptId, result: { stopReason: "end_turn" } });
+                  s.end();
+                  rl.close();
+                });
+                s.resume();
+              }
+            });
+          `], { processGroup: true, acp: { prompt: "hi", model: "m1", expect: null } }),
+        },
+      ];
+      for (const one of cases) {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const connected = nextPeer();
+        const pending = one.start();
+        const peer = await connected;
+        // Advance past the 15 s short-command default; a streaming agent session must not be killed.
+        vi.advanceTimersByTime(DEFAULT_TIMEOUT_MS + 5_000);
+        vi.useRealTimers();
+        peer.end();
+        const result = await pending;
+        expect(result.timedOut, one.name).toBe(false);
+        expect(result.code, one.name).toBe(0);
+      }
+    } finally {
+      vi.useRealTimers();
+      for (const s of sockets) s.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  test("run() with only idleTimeoutMs honors the idle watchdog and does not inherit the 15 s hard kill", async () => {
+    const sockets: Socket[] = [];
+    let onNextPeer: ((socket: Socket) => void) | null = null;
+    const nextPeer = (): Promise<Socket> => new Promise(resolve => { onNextPeer = resolve; });
+    const server = createServer(socket => {
+      sockets.push(socket);
+      socket.on("error", () => {});
+      const cb = onNextPeer;
+      onNextPeer = null;
+      cb?.(socket);
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+
+    try {
+      const progressScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        let buf = "", n = 0;
+        s.setEncoding("utf8");
+        s.on("data", chunk => {
+          buf += chunk;
+          for (let nl = buf.indexOf("\\n"); nl >= 0; nl = buf.indexOf("\\n")) {
+            buf = buf.slice(nl + 1);
+            process.stdout.write("tick-" + (++n) + "\\n");
+          }
+        });
+        s.on("end", () => process.exit(0));
+      `;
+      const waitScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        s.on("end", () => { process.stdout.write("ok\\n"); process.exit(0); });
+        s.resume();
+      `;
+      const silentScript = `
+        const net = require("node:net");
+        const s = net.createConnection({ host: "127.0.0.1", port: ${port} });
+        s.on("error", () => {});
+        setInterval(() => {}, 1000);
+      `;
+
+      // processGroup: true — active output resets idleTimeoutMs past DEFAULT_TIMEOUT_MS (15 s).
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let seen = "";
+      let waitFor: { token: string; resolve: () => void } | null = null;
+      const awaitTick = (token: string): Promise<void> =>
+        seen.includes(token) ? Promise.resolve() : new Promise(resolve => { waitFor = { token, resolve }; });
+      const groupPeerPromise = nextPeer();
+      const groupActive = run(NODE, ["-e", progressScript], {
+        idleTimeoutMs: 5_000,
+        processGroup: true,
+        onStdout: chunk => {
+          seen += chunk;
+          if (waitFor !== null && seen.includes(waitFor.token)) {
+            const done = waitFor.resolve;
+            waitFor = null;
+            done();
+          }
+        },
+      });
+      const groupPeer = await groupPeerPromise;
+      // 4 x 4.5 s = 18 s > DEFAULT_TIMEOUT_MS (15 s), each gap < 5 s idle limit.
+      for (let step = 1; step <= 4; step++) {
+        vi.advanceTimersByTime(4_500);
+        const arrived = awaitTick(`tick-${step}\n`);
+        groupPeer.write("go\n");
+        const stepOutcome = await Promise.race([
+          arrived.then(() => "tick" as const),
+          groupActive.then(() => "exited" as const),
+        ]);
+        if (stepOutcome === "exited") break;
+      }
+      vi.useRealTimers();
+      groupPeer.end();
+      const groupResult = await groupActive;
+      expect(groupResult.timedOut).toBe(false);
+      expect(groupResult.code).toBe(0);
+      expect(groupResult.stdout).toContain("tick-4\n");
+
+      // processGroup: true — silent child is killed at idleTimeoutMs.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const groupSilentPeer = nextPeer();
+      const groupSilent = run(NODE, ["-e", silentScript], { idleTimeoutMs: 250, processGroup: true });
+      await groupSilentPeer;
+      vi.advanceTimersByTime(250);
+      vi.useRealTimers();
+      expect((await groupSilent).timedOut).toBe(true);
+
+      // processGroup: false — idleTimeoutMs > 15 s does not inherit the 15 s hard kill.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const plainPeerPromise = nextPeer();
+      const plainActive = run(NODE, ["-e", waitScript], { idleTimeoutMs: 60_000 });
+      const plainPeer = await plainPeerPromise;
+      vi.advanceTimersByTime(DEFAULT_TIMEOUT_MS + 5_000);
+      vi.useRealTimers();
+      plainPeer.end();
+      const plainResult = await plainActive;
+      expect(plainResult.timedOut).toBe(false);
+      expect(plainResult.code).toBe(0);
+      expect(plainResult.stdout.trim()).toBe("ok");
+
+      // processGroup: false — silent child is killed at idleTimeoutMs.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const plainSilentPeer = nextPeer();
+      const plainSilent = run(NODE, ["-e", silentScript], { idleTimeoutMs: 250 });
+      await plainSilentPeer;
+      vi.advanceTimersByTime(250);
+      vi.useRealTimers();
+      expect((await plainSilent).timedOut).toBe(true);
     } finally {
       vi.useRealTimers();
       for (const s of sockets) s.destroy();

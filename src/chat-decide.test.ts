@@ -362,7 +362,7 @@ describe("decisions finish in the chat app", () => {
       "Agent: Claude Sonnet plans, builds, fixes and reviews",
       "Files: only src/guard.ts", "Network: the agent's provider", "Tools: file edits and routine commands; anything risky stops",
       "May cost: up to $2.00 per attempt; the agent is stopped there",
-      "Your usual project settings: checks Default · writes only its checkout, its caches and its temp folder · reads your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written · time limit stops after 1000 turns or 20 min without progress · fixes on the same model, up to 4 turns and 5 min · project checks sandboxed",
+      "Your usual project settings: checks Default · writes only its checkout, its caches and its temp folder · reads your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written · time limit stops after 1000 turns or 20 min without progress · fixes on the same model, up to 4 turns and 5 min · effort medium · fixes: low · project checks sandboxed",
     ].join("\n")}\n\nApprove and start "Refuse over-limit payouts"? This approves exactly this plan.`);
     expect(script.current(BOB, card.messageId).labels).toEqual(["Approve & start", "Edit ↗", "Not now"]);
     expect(store.getScope("plan-5")!.approvedDigest).toBeNull();
@@ -664,7 +664,7 @@ describe("decisions finish in the chat app", () => {
       const card = script.cardWith(BOB, /^Approve all \(2\)$/);
       // Task sizing is off by default: neither request is clearly tiny, so each plans first, and its terms say why.
       const agent = "Planned first: task sizing is off (Settings → General)\n\nAgent: Claude Sonnet plans, builds, fixes and reviews (medium change: everyday agents)";
-      const usual = "Your usual project settings: checks Default · writes only its checkout, its caches and its temp folder · reads your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written · time limit stops after 1000 turns or 20 min without progress · fixes on the same model, up to 4 turns and 5 min · project checks sandboxed";
+      const usual = "Your usual project settings: checks Default · writes only its checkout, its caches and its temp folder · reads your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written · time limit stops after 1000 turns or 20 min without progress · fixes on the same model, up to 4 turns and 5 min · effort medium · fixes: low · project checks sandboxed";
       // One card for the pass, not one per request.
       expect(script.inChat(BOB).filter(call => call.method === "sendMessage" && String(call.params["text"]).includes("youiyoux change requests"))).toHaveLength(1);
       expect(card.text).toBe([

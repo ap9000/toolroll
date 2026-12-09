@@ -27,6 +27,7 @@ import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
 import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
+import { KButton } from "./ui/kit/index.js";
 import { Icon } from "./icons.js";
 import { returnSends } from "./return-sends.js";
 import { LiveState, NeedsDock, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
@@ -893,6 +894,12 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const crumbs = settingsPath ? (workspace.crumbs ?? []).filter(one => one.href === null || (one.href.startsWith("/") && !one.href.startsWith("//"))) : [];
   const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
   const update = workspace.update !== undefined && workspace.update.version !== dismissedUpdate ? workspace.update : null;
+  const NODE_SQLITE_DISMISSED_KEY = "toolroll.dismissed-node-sqlite";
+  const [dismissedNodeSqlite, setDismissedNodeSqlite] = useState<string | null>(null);
+  useEffect(() => {
+    try { setDismissedNodeSqlite(window.localStorage.getItem(NODE_SQLITE_DISMISSED_KEY)); } catch { /* storage unavailable */ }
+  }, []);
+  const nodeSqlite = workspace.nodeSqlite !== undefined && workspace.nodeSqlite.key !== dismissedNodeSqlite ? workspace.nodeSqlite : null;
   // The demo notice scrolls away with a page; a chat keeps it above.
   const demo = workspace.demo;
   const pageScrolls = !workspace.team && !(workspace.conversation && !docked && taskView === null);
@@ -954,7 +961,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
         : <h1>{isChat ? workspace.leadName ?? "Toolroll" : section}</h1>}
         {workspace.focus && isChat && <span className="so-focus-label" title={workspace.focus.title}>{workspace.focus.title}</span>}
       </header>}
-      {(workspace.notices.length > 0 || (workspace.signIn?.length ?? 0) > 0 || update !== null || phone !== null || workspace.reconnect !== undefined || (demo !== undefined && !pageScrolls)) && <div className="so-workspace-notices">
+      {(workspace.notices.length > 0 || (workspace.signIn?.length ?? 0) > 0 || update !== null || nodeSqlite !== null || phone !== null || workspace.reconnect !== undefined || (demo !== undefined && !pageScrolls)) && <div className="so-workspace-notices">
         {!pageScrolls && <DemoNotice demo={demo} />}
         {/* Easy-start C2: Toolroll restarted since this tab got its key: it reads, and reconnects to make changes. */}
         {workspace.reconnect !== undefined && <Alert className="so-update" data-reconnect={workspace.reconnect.kind}>
@@ -990,6 +997,13 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
           }}>
             <ViewButton className="max-[761px]:size-11 max-[761px]:min-h-11" variant="ghost" size="icon" type="submit" aria-label="Dismiss the phone notice"><Icon name="close" /></ViewButton>
           </PostForm>
+        </Alert>}
+        {nodeSqlite !== null && <Alert className="so-update so-node-sqlite-notice" data-node-sqlite={nodeSqlite.sqlite}>
+          <p>{nodeSqlite.message}</p>
+          <KButton variant="ghost" iconOnly="x" label="Dismiss the Node SQLite warning" className="max-[761px]:size-11 max-[761px]:min-h-11" onClick={() => {
+            setDismissedNodeSqlite(nodeSqlite.key);
+            try { window.localStorage.setItem(NODE_SQLITE_DISMISSED_KEY, nodeSqlite.key); } catch { /* kept in memory for this tab */ }
+          }} />
         </Alert>}
       </div>}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><Fragment key={epoch}>

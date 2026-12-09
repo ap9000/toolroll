@@ -71,10 +71,10 @@ const previews = () => store.handle.prepare("SELECT id, via, turn, actor FROM fa
 const START = { repo: "r1", title: "Fix the typo in the footer" };
 
 describe("propose_start", () => {
-  test("a small request drafts a Start card whose preview came from the loop, in this turn", async () => {
-    const script = scripted([answer([call("get_capabilities", { repo: "r1" })]), answer([call("propose_start", START)]), text("Tap Start work.")]);
+  test("a small request drafts a Start card on step 1 without a prior get_capabilities call", async () => {
+    const script = scripted([answer([call("propose_start", START)]), text("Tap Start work.")]);
     const outcome = await turn(script.fetcher);
-    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, proposals: 1 });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, proposals: 1, steps: 2 });
     const [card] = proposals();
     expect(card).toMatchObject({ kind: "action", state: "pending" });
     const action = readSharedAction(card!.payload);
@@ -97,17 +97,14 @@ describe("propose_start", () => {
     expect(action.value.request["preview"]).toBe(previews()[0]!["id"]);
   });
 
-  test("invalid input makes no classifier call: no capabilities read first, an unknown project, an empty title", async () => {
+  test("invalid input makes no classifier call: an unknown project or an empty title", async () => {
     const script = scripted([
-      answer([call("propose_start", START)]),
-      answer([call("get_capabilities", { repo: "r1" })]),
       answer([call("propose_start", { repo: "r9", title: "Fix it" }), call("propose_start", { repo: "r1", title: "" })]),
       text("couldn't"),
     ]);
     expect(await turn(script.fetcher)).toMatchObject({ ok: true, proposals: 0 });
     expect(sizerCalls).toBe(0);
     expect(previews()).toHaveLength(0);
-    expect(script.bodies[1]).toContain("Read get_capabilities first");
   });
 
   test("two calls in one turn get two previews, two cards", async () => {

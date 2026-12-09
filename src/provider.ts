@@ -31,11 +31,11 @@ import { REVIEW_OUTPUT_LIMITS } from "./structured-output.js";
 import { ACP_AGENTS, isAcpProvider, PI_AGENT, withAcp, type AcpProviderId, type NativeProviderId } from "./acp-agents.js";
 import { PI_BUILD_ENV, PI_BUILD_ISOLATION_ARGV, PI_INHERITED_ENV, piBuildArgv, piFinishedCleanly, piModelProblem, piTerminal, readPiOutcome, runPiStreamJsonl } from "./pi-build.js";
 import { acpParse } from "./acp-client.js";
-import { agentSpecSchema, MODEL_ID, modelIdSchema, PROVIDER_ID_VALUES, providerIdSchema, type AgentSpec, type ProviderId } from "./contracts/provider.js";
+import { agentSpecSchema, isEffortLevel, MODEL_ID, modelIdSchema, PROVIDER_ID_VALUES, providerEffort, providerIdSchema, type AgentSpec, type EffortLevel, type ProviderId } from "./contracts/provider.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 import { claudeResultReport, reportedModelOf, type ClaudeInitModel } from "./reported-usage.js";
 
-export type { AgentSpec, ProviderId } from "./contracts/provider.js";
+export { defaultEffortFor, providerEffort, type AgentSpec, type EffortLevel, type ProviderId } from "./contracts/provider.js";
 export const PROVIDER_IDS: readonly ProviderId[] = PROVIDER_ID_VALUES;
 
 export function isProviderId(value: string): value is ProviderId {
@@ -95,9 +95,13 @@ export type Invocation = {
   /** How the launch is fenced (invoke.ts fenceLaunch). Under `macos-sandbox` Codex's own sandbox is off: the OS fence
    * around its whole process holds it instead (codex-os-fence.md). */
   fenceMethod?: FenceMethod;
-  /** The operator's own model choices, for a build routed with no model
-   * (provider-home.ts): the model, Claude's always-on thinking and Codex's
-   * reasoning effort. Never rendered for a review or an explicit model. */
+  /** Sealed or caller-specified native reasoning/thinking effort (applied across builds, plans, scouts, repairs, and reviews). */
+  effort?: EffortLevel | undefined;
+  /** Sealed or caller-specified Claude alwaysThinkingEnabled setting (non-review phases). */
+  alwaysThinking?: boolean | undefined;
+  /** The operator's own model choices from provider home config (provider-home.ts):
+   * `model` applies only when the route names no model; `alwaysThinking` and `effort`
+   * apply on non-review phases whenever not explicitly sealed on the invocation. */
   inherited?: { model?: string; alwaysThinking?: boolean; effort?: string };
   /** More paths Claude's own file tools refuse, beside the fence: home
    * configuration its CLI still reads itself (so the sandbox around the
@@ -446,6 +450,7 @@ const claudeArgv = (invocation: Invocation): string[] => [
       ? ["--dangerously-skip-permissions"]
       : ["--permission-mode", invocation.permissionMode]),
   ...modelArgv("--model", invocation),
+  ...(() => { const effort = resolvedEffort(invocation, "claude"); return effort === null ? [] : ["--effort", effort]; })(),
   ...(invocation.maxBudgetUsd === undefined ? [] : ["--max-budget-usd", String(invocation.maxBudgetUsd)]),
   ...(invocation.phase === "review"
     ? [...CLAUDE_REVIEW_ISOLATION_ARGV, "--json-schema", JSON.stringify(CLAUDE_REVIEW_JSON_SCHEMA)]
@@ -470,8 +475,23 @@ function modelArgv(flag: string, invocation: Invocation): string[] {
   return model === undefined ? [] : [flag, model];
 }
 
-/** What else a no-model build keeps of the operator's setup. */
-const inheritedFrom = (invocation: Invocation): NonNullable<Invocation["inherited"]> => invocation.model === null && invocation.phase !== "review" ? invocation.inherited ?? {} : {};
+/** Operator home defaults on non-review phases (effort and thinking apply even when model is sealed). */
+const inheritedSettings = (invocation: Invocation): NonNullable<Invocation["inherited"]> =>
+  invocation.phase === "review" ? {} : invocation.inherited ?? {};
+
+/** Effective native effort for a provider: sealed/explicit invocation.effort wins (including on reviews),
+ * falling back to valid operator-home effort on non-review phases regardless of whether model is sealed. */
+export function resolvedEffort(invocation: Pick<Invocation, "phase" | "effort" | "inherited">, provider: ProviderId): EffortLevel | null {
+  const fromHome = inheritedSettings(invocation as Invocation).effort;
+  const raw: EffortLevel | undefined = invocation.effort ?? (isEffortLevel(fromHome) ? fromHome : undefined);
+  return providerEffort(raw, provider);
+}
+
+/** Effective Claude alwaysThinkingEnabled: sealed/explicit wins, else operator-home setting on non-review phases. */
+function resolvedAlwaysThinking(invocation: Invocation): boolean | undefined {
+  if (invocation.alwaysThinking !== undefined) return invocation.alwaysThinking;
+  return inheritedSettings(invocation).alwaysThinking;
+}
 
 /** The build's one --settings: its launch file (launch-settings.ts) when the gateway wrote one, else the JSON itself. */
 function claudeSettingsArgv(invocation: Invocation): string[] {
@@ -487,7 +507,7 @@ export function claudeSettingsCarryFence(invocation: Invocation): boolean {
 export function claudeSettingsJson(invocation: Invocation): string {
   const denied = [...(invocation.fence ?? []), ...(invocation.fileToolFence ?? [])];
   const readOnly = invocation.fenceGrants?.readOnly ?? [];
-  const thinking = inheritedFrom(invocation).alwaysThinking;
+  const thinking = resolvedAlwaysThinking(invocation);
   return JSON.stringify({
     autoMemoryEnabled: false,
     ...(thinking === undefined ? {} : { alwaysThinkingEnabled: thinking }),
@@ -750,8 +770,9 @@ const CODEX_REVIEW_ISOLATION_ARGV = (resuming: boolean): readonly string[] => [
  * combined bypass flag; that exact choice came from the sealed profile.
  * Never `--ephemeral`: repair resumes.
  */
-const codexArgv = (extra: readonly string[]) => (invocation: Invocation): string[] => {
+const codexArgv = (extra: readonly string[], provider: "codex" | "openrouter" = "codex") => (invocation: Invocation): string[] => {
   const resuming = invocation.resumeSession !== null;
+  const effort = resolvedEffort(invocation, provider);
   return [
     "exec",
     ...(invocation.resumeSession === null ? [] : ["resume", invocation.resumeSession]),
@@ -770,7 +791,7 @@ const codexArgv = (extra: readonly string[]) => (invocation: Invocation): string
           ? ["--dangerously-bypass-approvals-and-sandbox"]
           : codexSandboxArgv("workspace-write", resuming)),
     ...modelArgv("-m", invocation),
-    ...(inheritedFrom(invocation).effort === undefined ? [] : ["-c", `model_reasoning_effort=${toml(inheritedFrom(invocation).effort!)}`]),
+    ...(effort === null ? [] : ["-c", `model_reasoning_effort=${toml(effort)}`]),
     ...extra,
     // After `extra`: the tools' shell_environment_policy must be the last word (it keeps OpenRouter's key out too).
     ...(invocation.phase === "review" ? [] : invocation.toolArgv ?? []),
@@ -1145,7 +1166,7 @@ const ADAPTERS: Record<ProviderId, Adapter> = withAcp<NativeProviderId, Adapter>
   },
   codex: {
     binary: "codex",
-    argv: codexArgv([]),
+    argv: codexArgv([], "codex"),
     stdin: invocation => invocation.phase === "review" ? invocation.brief : undefined,
     parse: codexParse,
     defaultRunner: runStreamJsonl,
@@ -1155,7 +1176,7 @@ const ADAPTERS: Record<ProviderId, Adapter> = withAcp<NativeProviderId, Adapter>
   openrouter: {
     binary: "codex",
     stdin: invocation => invocation.phase === "review" ? invocation.brief : undefined,
-    argv: codexArgv(openRouterCodexArgs()),
+    argv: codexArgv(openRouterCodexArgs(), "openrouter"),
     parse: codexParse,
     defaultRunner: runStreamJsonl,
     extraOmitEnv: foreignCredentialEnv("openrouter"),
@@ -1171,7 +1192,10 @@ const ADAPTERS: Record<ProviderId, Adapter> = withAcp<NativeProviderId, Adapter>
   },
   pi: {
     binary: PI_AGENT.binary,
-    argv: invocation => piBuildArgv({ brief: invocation.brief, model: invocation.model, resumeSession: invocation.resumeSession, ...(invocation.toolArgv === undefined ? {} : { toolArgv: invocation.toolArgv }) }),
+    argv: invocation => {
+      const effort = resolvedEffort(invocation, "pi");
+      return piBuildArgv({ brief: invocation.brief, model: invocation.model, ...(effort === null ? {} : { effort }), resumeSession: invocation.resumeSession, ...(invocation.toolArgv === undefined ? {} : { toolArgv: invocation.toolArgv }) });
+    },
     env: () => ({ ...PI_BUILD_ENV }),
     parse: piParse,
     defaultRunner: runPiStreamJsonl,

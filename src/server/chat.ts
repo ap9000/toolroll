@@ -1379,7 +1379,7 @@ export function createChatHandlers(
     // Sprint 8: the organisation policy allows this chat's provider and model, or the turn doesn't start.
     const disallowed = store.agentPolicyRefusal(enabled.config.provider, enabled.config.model);
     if (disallowed !== null) return redirect(response, `/chat?said=${encodeURIComponent(disallowed)}`);
-    const reserved = worstCaseForPrice(enabled.price, Buffer.byteLength(composed.body, "utf8"));
+    const reserved = worstCaseForPrice(enabled.price, Buffer.byteLength(composed.body, "utf8"), composed.maxOutputTokens);
     // The password comes last, right where the turn opens: every refusal above leaves an explicit re-check unspent,
     // and a turn that doesn't open (a cap, a budget) puts it back.
     const password = body.get("token") ?? "";

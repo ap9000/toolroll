@@ -885,6 +885,15 @@ export type BrowserProjectCloneReview = {
   terms: string;
   problem: string | null;
 };
+export type BrowserBlockedProject = {
+  path: string;
+  name: string;
+  shortPath: string;
+  message: string;
+  checking: boolean;
+  canAct: boolean;
+};
+
 export type BrowserProjectsView = {
   kind: 'projects';
   /** Arrived from New task: choosing where the task belongs. */
@@ -896,6 +905,8 @@ export type BrowserProjectsView = {
   returnTo: string;
   recent: BrowserProjectRow[];
   available: BrowserProjectRow[];
+  /** Saved projects blocked from reading (e.g. macOS TCC refusal), shown once as needs-you with Try again / Remove. */
+  blocked?: BrowserBlockedProject[];
   /** The add ways, the clone review a preview minted, and whether the drawer opens at once
    * (a refused GitHub link, shown next to its field). */
   add: {
@@ -1744,6 +1755,8 @@ export type BrowserWorkspace = {
   demo?: { text: string; short: string };
   /** A newer Toolroll exists: a quiet notice for an operator, until they dismiss this version. */
   update?: BrowserUpdateNotice;
+  /** Running Node's SQLite lacks the WAL-reset fix: a quiet dismissible warning for an operator. */
+  nodeSqlite?: BrowserNodeSqliteNotice;
   /** Chat's first run, until the first Ready result: the three steps and first tasks to try. */
   firstRun?: BrowserFirstRun;
   /** Chat, after the first Ready result until put away: use it from the phone. */
@@ -1877,6 +1890,9 @@ export type BrowserPhoneCard = { chatApps: { label: string; href: string }[]; ta
 
 /** The console's update notice: neutral, never the accent — an update does not need a person. */
 export type BrowserUpdateNotice = { version: string; security: boolean; href: string; dismissHref: string };
+
+/** Unpatched Node SQLite warning in the console: neutral, dismissible per Node+SQLite version. */
+export type BrowserNodeSqliteNotice = { sqlite: string; key: string; message: string };
 
 /** A provider's sign-in pause, as the console shows it: the plain reason,
  * what to run, and the one action that resumes its work. */

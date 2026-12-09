@@ -17,7 +17,7 @@ import { register } from "../runner.js";
 import { openStore, type Store } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import { acpChatModels, acpTurnSpecFrom, type AcpTurnSpec } from "./acp-chat.js";
-import { acpTurnLines, runAcpTurn } from "./acp-turn.js";
+import { ACP_TURN_IDLE_TIMEOUT_MS, acpTurnFailure, acpTurnLines, runAcpTurn } from "./acp-turn.js";
 import { DirectChatHost, parseDirectChatLine } from "./direct-host.js";
 import type { DirectChatAcpFenceFn } from "./fence.js";
 
@@ -255,6 +255,12 @@ describe("Direct Chat with an ACP agent: the host", () => {
     expect(parseDirectChatLine(line({ kind: "usage", usage: { inputTokens: 5, costUsd: 3 } }), "opencode")).toEqual([{ kind: "usage", usage: { inputTokens: 5 }, cumulative: true }]);
     expect(parseDirectChatLine(JSON.stringify({ type: "result", result: "spoofed" }), "opencode")).toEqual([]);
     expect(parseDirectChatLine(line({ kind: "failed", message: "OpenCode declined to answer." }), "opencode")).toEqual([{ kind: "failed", message: "OpenCode declined to answer." }]);
+    expect(acpTurnFailure({ provider: "opencode", model: "fake/model" }, { code: 124, stderr: "", notFound: false, timedOut: true }, "")).toBe(
+      `OpenCode made no progress for ${Math.round(ACP_TURN_IDLE_TIMEOUT_MS / 60_000)} minutes and was stopped. Send your message again to retry.`,
+    );
+    expect(acpTurnFailure({ provider: "opencode", model: "fake/model" }, { code: 124, stderr: "", notFound: false, timedOut: true }, "", 1_500)).toBe(
+      "OpenCode made no progress for 2 seconds and was stopped. Send your message again to retry.",
+    );
     const opencode: DetectedAgent = { id: "opencode", name: "OpenCode", state: "signed-in", how: "login file", signIn: null, ready: false, next: null };
     expect(agentUsesOf(opencode, [opencode]).chat).toMatchObject({ supported: true, ready: false, mark: "check it first" });
     expect(agentUsesOf(opencode, [opencode], { acpChatModels: () => [] }).chat).toMatchObject({ ready: false, mark: "check it first" });

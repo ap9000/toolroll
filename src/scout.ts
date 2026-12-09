@@ -1,4 +1,5 @@
 import { readSnapshot, REFERENCE_LIMIT, referenceWords } from "./task-source.js";
+import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { buildsOnly, ownSignInOf } from "./acp-agents.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { TASK_TEXT_LIMITS } from "./task-text.js";
@@ -22,7 +23,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, isAbsolute } from "node:path";
 import { run } from "./exec.js";
 import { checkoutGit } from "./teardown-git.js";
-import { auditOf } from "./provider.js";
+import { auditOf, defaultEffortFor, type EffortLevel } from "./provider.js";
 import type { Store } from "./store.js";
 import { isDatabaseBusy } from "./store.js";
 import { currentClaim, heartbeat } from "./claim.js";
@@ -132,6 +133,8 @@ export type ScoutRequest = {
   model?: string;
   provider?: ProviderId;
   maxTurns?: number;
+  /** Sealed or caller-specified native effort for this scout session. */
+  effort?: EffortLevel;
   timeoutMs?: number;
   pulseMs?: number;
   onProviderSpawn?: (pid: number) => void;
@@ -206,7 +209,9 @@ export function scoutBrief(
   services: readonly { id: string; label: string }[] = [],
   /** v126: the outside event the work started from (task-source.ts), quoted as data; null for every other task. */
   outsideReference: string | null = null,
+  limits: AgentBudgetLimits | null = null,
 ): string {
+  const limitsBlock = limits === null ? "" : formatAgentLimits(limits);
   const answeredBlock =
     answers.length === 0
       ? ""
@@ -296,6 +301,7 @@ export function scoutBrief(
     "Write each field within its limit, most important first. Longer text is not cut: you will be asked once to shorten it.",
     "Each follow-up becomes a task the operator may file with one tap — write",
     "its goal as the contract a builder would be held to.",
+    ...(limitsBlock === "" ? [] : ["", limitsBlock]),
   ].join("\n");
 }
 
@@ -484,7 +490,12 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
       { provider: request.provider ?? "claude", model: request.model ?? null },
       {
         phase: "plan",
-        brief: projectSkillContext + scoutBrief(request.taskTitle, request.goal, request.outOfScope, mailbox, reportFile, request.answers ?? [], structured, briefBrowser, proxy !== null, research.services, outsideReferenceOf(store, request.taskId)),
+        brief: projectSkillContext + scoutBrief(request.taskTitle, request.goal, request.outOfScope, mailbox, reportFile, request.answers ?? [], structured, briefBrowser, proxy !== null, research.services, outsideReferenceOf(store, request.taskId), {
+          idleTimeoutMs: timeoutMs,
+          ...((request.provider ?? "claude") === "claude" ? { maxTurns } : {}),
+          ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+          pacing: "finish",
+        }),
         maxTurns,
         // Read-only by policy AND by check: `dontAsk` with only research and
         // screenshot tools allowed is the permission posture (plan mode
@@ -496,6 +507,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
         ...(research.withheld === undefined ? {} : { researchWithheld: research.withheld }),
         skipPermissions: false,
         resumeSession: null,
+        effort: request.effort ?? defaultEffortFor("plan", "routine"),
         ...(structured ? { jsonSchema: SCOUT_OUTPUT_JSON_SCHEMA } : {}),
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
         ...(auditOf(request.provider ?? "claude").sessionIdentity === "minted" ? { startSessionId: randomUUID() } : {}),
@@ -698,6 +710,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
           allowedTools: [],
           skipPermissions: false,
           resumeSession: session,
+          effort: "low",
           ...(structured ? { jsonSchema: SCOUT_OUTPUT_JSON_SCHEMA } : {}),
         },
         { cwd: worktree, timeoutMs: SHORTEN_TIMEOUT_MS, omitEnv: AGENT_ENV_DENYLIST, skills: projectSkills, evidenceRoot: root, ...(agent === undefined ? {} : { runner: agent }), clock },

@@ -41,7 +41,7 @@ import { removeTerminalUpdateGate } from "./terminal-catalog.js";
 import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
 import { installLaunchdService, launchdPlist, stopLaunchdService, writeFileDurably, type SupervisorRunner } from "./daemon.js";
 import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitCommand, unitFlag } from "./laptop-service.js";
-import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, nodeSwitchRefusal, readNodeRuntime, type NodeRuntime } from "./engine-sqlite-floor.js";
 import { processGone, readRunnerProcessRecord, realProcessProbe, recordStandsFor, RUNNER_PROCESS_DIR, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
 import type { Runner } from "./runner.js";
 import { NAME, withoutLeadTokenEnv } from "./names.js";
@@ -100,7 +100,7 @@ export type UpdateSystem = {
   rehearse: (dist: string, copy: string, node?: string) => Promise<void>;
   /** What the Node at `path` says it is (engine-sqlite-floor.ts readNodeRuntime). */
   nodeRuntime?: (path: string) => NodeRuntime | { problem: string };
-  /** Node paths found on this computer, listed in a refusal and never run (engine-sqlite-floor.ts nodeCandidates). */
+  /** Node paths found on this computer, listed in a warning/refusal and never run (engine-sqlite-floor.ts nodeCandidates). */
   nodeCandidates?: () => string[];
   /** Every `toolroll` and `standing-orders` command on PATH: each must be a link into `from` to be switched. */
   commands: (from: RuntimeRef) => string[];
@@ -139,7 +139,7 @@ export type UpdateSystem = {
   checkpoint?: (phase: RuntimePhase | "kept-aside") => void;
 };
 
-export type UpdateOutcome = { ok: boolean; phase: RuntimeUpdateJournal["phase"]; message: string; journal: RuntimeUpdateJournal | null };
+export type UpdateOutcome = { ok: boolean; phase: RuntimeUpdateJournal["phase"]; message: string; journal: RuntimeUpdateJournal | null; warning?: string };
 
 const TERMINAL: readonly RuntimePhase[] = ["complete", "restored", "refused", "cancelled"];
 export const runtimeUpdateTerminal = (phase: string) => TERMINAL.some(known => known === phase);
@@ -713,24 +713,37 @@ function serviceNodes(j: RuntimeUpdateJournal, system: UpdateSystem): string[] {
   return [...new Set(nodes)];
 }
 
-/** Whether the release at `dist` runs the engine and so needs a Node whose SQLite has the WAL-reset fix. */
+/** Whether the release at `dist` runs the engine and checks for the Node SQLite WAL-reset fix. */
 export function distNeedsSqliteFloor(dist: string): boolean {
   return existsSync(join(dist, "engine-sqlite-floor.js"));
 }
 
-/** Refuses, before anything is stopped or switched, an update whose service would run the new release on a Node whose
- * SQLite has the WAL-reset bug: what it runs, what works, and the one command that moves it to a patched Node already
- * here. A commands-only install has no service to check (its `toolroll up` refuses in the same words). */
-function nodeFloorPreflight(j: RuntimeUpdateJournal, system: UpdateSystem): void {
-  if (!distNeedsSqliteFloor(j.to.dist)) return;
+/**
+ * Checks the Node the new release will run on before anything is stopped or switched:
+ * - Explicit `--node <path>` (`j.node`): still strictly validated (must exist, answer as Node, and have a patched SQLite).
+ * - Existing service Node (`j.node === undefined`): warns once when unpatched (listing candidate Nodes without executing
+ *   them) and allows the update to proceed.
+ */
+function nodeFloorPreflight(j: RuntimeUpdateJournal, system: UpdateSystem): string | null {
+  if (!distNeedsSqliteFloor(j.to.dist)) return null;
   const read = system.nodeRuntime ?? readNodeRuntime;
+  if (j.node !== undefined) {
+    const runtime = read(j.node);
+    if ("problem" in runtime) throw new Refusal(`--node: ${runtime.problem}. Nothing was changed.`);
+    if (!isPatchedNodeSqlite(runtime.sqlite)) {
+      const found = (system.nodeCandidates ?? (() => nodeCandidates(homedir())))();
+      throw new Refusal(`--node: ${nodeSwitchRefusal(runtime, found, path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
+    }
+    return null;
+  }
   for (const node of serviceNodes(j, system)) {
     const runtime = read(node);
-    if ("problem" in runtime) throw new Refusal(`The background service's Node can't be checked: ${runtime.problem}. Run toolroll update --node <path to a patched node> --yes. Nothing was changed.`);
+    if ("problem" in runtime) continue;
     if (isPatchedNodeSqlite(runtime.sqlite)) continue;
     const found = (system.nodeCandidates ?? (() => nodeCandidates(homedir())))();
-    throw new Refusal(`Toolroll ${j.to.version} can't run on this Node. ${nodeFloorWords("The background service", runtime, found, path => `toolroll update --node ${path} --yes`)} Nothing was changed.`);
+    return nodeSqliteWarning(runtime, found, { subject: "The background service" });
   }
+  return null;
 }
 
 /** The Toolroll version a runtime folder holds (its package.json beside it), or null when it says none. */
@@ -1028,10 +1041,11 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
   const step = (phase: RuntimePhase, detail: string) => { save(j, phase, detail, system.now()); system.checkpoint?.(phase); };
   const noun = j.kind === "update" ? "update" : "rollback";
   const verb = j.kind === "update" ? `${j.from.version} → ${j.to.version}` : `${j.from.version} → ${j.to.version} (back)`;
+  let warning: string | null = null;
   const finish = (ok: boolean, phase: RuntimePhase, message: string, action: string, outcome: string, detail: string): UpdateOutcome => {
     save(j, phase, message, system.now());
     try { ledger(j.databaseFile, system.now(), j.actor, action, outcome, detail); } catch { /* the journal still says what happened */ }
-    return { ok, phase, message, journal: j };
+    return { ok, phase, message, journal: j, ...(warning === null ? {} : { warning }) };
   };
   try {
     // Scheduled: wait for the time, still cancellable.
@@ -1057,8 +1071,9 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
           return finish(true, "cancelled", `The ${noun} to ${j.to.version} was cancelled. Nothing changed.`, `toolroll ${noun} cancelled`, "cancelled", verb);
         }
       }
-      // The Node the new release will run on, before anything waits, stops or switches (engine-sqlite-floor.ts).
-      if (j.kind === "update") nodeFloorPreflight(j, system);
+      // Check the Node the new release will run on before anything waits, stops or switches (engine-sqlite-floor.ts).
+      // Explicit `--node` is validated strictly; an existing unpatched service Node warns and proceeds.
+      if (j.kind === "update") warning = nodeFloorPreflight(j, system);
       // --when-idle: its own waiting-for-idle phase, never pausing admission (c8-no-drain); Update now ends the wait.
       if (j.when === "when-idle" && resumedAt < at("backing-up")) {
         await waitForIdle(j, system);

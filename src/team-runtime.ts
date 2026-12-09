@@ -8,7 +8,7 @@ import { workIndexPage } from './work-index.js';
 import { TeamLeads, type TeamClaim } from './team-leads.js';
 import { teamScopeAllows, type TeamActor, type TeamChatAuthorization, type TeamExecute, type TeamResponse, type TeamSnapshot } from './team-contract.js';
 import { verifyApproverStanding } from './principal.js';
-import { credentialKeyOf, isDirectChatProvider, priceForConfig, subscriptionCredentialKey, leadWorstCaseForPrice } from './converse.js';
+import { LEAD_THINKING_CAP_BYTES, credentialKeyOf, isDirectChatProvider, priceForConfig, subscriptionCredentialKey, leadWorstCaseForPrice, maxOutputTokensForModel } from './converse.js';
 import { runLeadTurn, type LeadTurnInput } from './lead.js';
 import { teamChatAuthorization, type TeamChatProviderResolver } from './team-chat-authorization.js';
 import { updateAdmissionPaused } from './update-gate.js';
@@ -47,7 +47,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     const stamp=hash([grant.termsDigest,grant.enabled,session?.id,session?.spentMicrousd,used,weekly,Boolean(latched),legacyBusy]);
     let reason=grant.waitingReason??(!grant.enabled?'Enable chat using the current provider and limits.':null);
     if(!reason&&live&&session){
-      const price=priceForConfig(live.config),minimum=isDirectChatProvider(live.config.provider)&&price?leadWorstCaseForPrice(price,0,{steps:1}):0;
+      const price=priceForConfig(live.config),minimum=isDirectChatProvider(live.config.provider)&&price?leadWorstCaseForPrice(price,0,{steps:1,maxOutputTokens:maxOutputTokensForModel(live.config.model),thinkingCap:live.config.provider==='anthropic-api'?LEAD_THINKING_CAP_BYTES:0}):0;
       if(latched)reason='A previous chat cost is unconfirmed. Open Settings to inspect it.';
       else if(chatDailyCapReached(used,resolveChatDailyTurns(live.config.provider,live.config.dailyTurns)))reason='The daily chat limit is reached. Queued messages are saved.';
       else if(session.ceilingMicrousd-session.spentMicrousd<minimum)reason='This conversation has used its chat allowance. Queued messages are saved.';

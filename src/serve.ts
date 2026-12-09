@@ -84,6 +84,7 @@ import { WORK_INDEX_MAX_LIMIT, workCountsByProject, workIndexPage, type WorkInde
 import { askedPages, prefetchedPage, providePages, readerOf, withWorkReads } from "./work-reads.js";
 import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning } from "./engine-sqlite-floor.js";
 import { enterRehearsal } from "./rehearsal.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 import { prepareWorkspaceRevision,WorkspaceValidatorCache } from "./workspace-revision.js";
@@ -315,6 +316,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get passwordAllowed() { return passwordAllowed; },
     get sessions() { return sessions; },
     get browserKeys() { return browserKeys; },
+    get deferredProjectVisible() { return deferredProjectVisible; },
   });
 
   const { store, evidenceRoot } = options;
@@ -375,6 +377,20 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const workspaceIncarnation = randomBytes(16).toString('hex');
   const workspaceValidators = new WorkspaceValidatorCache();
   const providerHome = options.connectionHome ?? homedir();
+  // Unpatched Node SQLite warning (engine-sqlite-floor.ts): checked once at console startup, never executing any
+  // candidate Node, and surfaced to instance operators as a dismissible banner.
+  const serverNodeSqlite = options.nodeSqlite !== undefined ? options.nodeSqlite : (process.versions.sqlite ?? null);
+  const nodeSqliteNotice = (() => {
+    if (store.isDemo() || isPatchedNodeSqlite(serverNodeSqlite)) return null;
+    const found = (options.nodeCandidates ?? (() => nodeCandidates(providerHome)))();
+    const message = nodeSqliteWarning(
+      { path: process.execPath, version: process.versions.node, sqlite: serverNodeSqlite ?? "" },
+      found,
+    );
+    if (message === null) return null;
+    const sqlite = (serverNodeSqlite ?? "").trim() || "unknown";
+    return { sqlite, key: `${process.versions.node}:${sqlite}`, message };
+  })();
   // Sign-in status commands only from a trusted install outside every project and worktree, bounded, with their own
   // environment (status-probe.ts); tests pass their own probe.
   const checkConnection = createConnectionChecker({ home: providerHome, clock,
@@ -750,6 +766,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const gone = goneRepos(), shown = visibleNow();
     return [...new Set([...(admissionList() ?? []), ...managedRepos(), ...store.knownRepos()])].filter(one => shown(one) && !gone.has(one));
   };
+  /** Unreadable deferred projects that belong to this `up` console (narrowed by `up`, never widening `liveCeiling()`). */
+  const deferredProjectVisible = (repo: string): boolean => {
+    if (deletedRepos.has(repo) || restricted()) return false;
+    const deferred = options.deferredRepos?.();
+    if (deferred === undefined || !deferred.includes(repo)) return false;
+    const actor = requestContext.getStore()?.actor;
+    return actor === undefined || store.accountCanAccess(actor, repo);
+  };
+  /** Whether a stored blocked-project notice is within this console's configured project scope (or its own `up` deferred set). */
+  const blockedProjectVisible = (repo: string): boolean => !deletedRepos.has(repo) && (visible(repo) || deferredProjectVisible(repo));
 
   const server = createServer((request, response) => {
     instrumentRequest(store.telemetry, request, response);
@@ -1906,6 +1932,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         ...(s.refreshSeconds === undefined ? {} : { refreshSeconds: Math.max(5, Math.floor(s.refreshSeconds)) }),
         ...(s.chrome.signIn === undefined ? {} : { signIn: s.chrome.signIn }),
         ...(s.chrome.update === undefined ? {} : { update: s.chrome.update }),
+        ...(s.chrome.nodeSqlite === undefined ? {} : { nodeSqlite: s.chrome.nodeSqlite }),
         ...(extras.firstRun === undefined ? {} : { firstRun: extras.firstRun }),
         ...(extras.phone === undefined ? {} : { phone: extras.phone }),
         ...(extras.home == null ? {} : { home: extras.home }),
@@ -2073,6 +2100,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const update = updateFacts();
         if (update === null || !update.newer || update.release === null || facts.updateSeen === update.release.version) return {};
         return { update: { version: update.release.version, security: update.release.security, href: "/settings/system#updates", dismissHref: "/settings/updates/dismiss" } };
+      })(),
+      ...(() => {
+        // Operators only: only someone at this computer can upgrade Node, and candidate paths stay off restricted views.
+        if (nodeSqliteNotice === null || !facts?.csrf || !actor || !store.isInstanceOperator(actor)) return {};
+        return { nodeSqlite: nodeSqliteNotice };
       })(),
       ...(() => {
         const databaseFile = store.databaseFile();
@@ -2467,7 +2499,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     codingActorAllowed, codingProjectAllowed, store, sendScreen, chromeFor, visible, managedRepos, unscopedMode, admissionList, routeViewOf,
     workAccess, evidenceRoot, firstRunStepsNow, restricted, revisionDocOf, familyOf, failureOf, dockedConversation, planViewOf, mintApprovalNonce,
     planContractViewOf, familiesInView, runIsTaskResult, explainAttempt, taskChatFocus, familyTasksInView, clock, taskRooms, identify, liveCeiling,
-    taskScreen, runVisible, runIsLive, options, reviewFactsFor, resultDetailOf, taskRepoOf, ceiling, taskViewData, consoleProjects, flowRooms,
+    taskScreen, runVisible, runIsLive, options, reviewFactsFor, resultDetailOf, taskRepoOf, ceiling, taskViewData, consoleProjects, blockedProjectVisible, flowRooms,
     providerHome, toolHome, leadPrincipal, chatScopeOf, liveTurns, personalQueue, leadConversationRows, demoLeadHere, teamBrowserReply, team,
     teamChatProvider, pullRequestTargetOf, chatEnablement, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds,
     sharedIndexPage, chatKeyFor, chatCatalog, chatCatalogKnown, checkLocalAgents, localAgentsSettled, agentSignInCommand, connectionCheck,

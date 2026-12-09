@@ -11,8 +11,8 @@
 #                     it, a clean password-free start.
 #   no-userns         Docker's default profile: no user namespaces. Refused, with why and an explicit password road;
 #                     nothing made, so the second start says the same.
-#   alpine            Alpine (musl), busybox ps (no procps), sandbox working: opens, both times.
-#   fedora            Fedora, no procps-ng, sandbox working: opens, both times.
+#   alpine            Alpine (musl), busybox ps (no procps), sandbox working: opens both times with the unpatched SQLite warning.
+#   fedora            Fedora, no procps-ng, sandbox working: opens both times with the unpatched SQLite warning.
 #   debian12          Debian 12's git 2.39: refused at the git floor, nothing made.
 #   debian13          Debian 13 (git 2.47), sandbox working: opens, both times.
 #   node26            Ubuntu 24.04 with Node 26 (the runner's, mounted at /opt/node), sandbox working: opens, both times.
@@ -45,6 +45,7 @@ case "$lane" in
     exec su dev -c "PATH=$PATH node --disable-warning=ExperimentalWarning /work/container-smoke.mjs --tarball $tarball --umask 0002 --home-prefix --first refuse --words 'can.t be trusted' --words 'Fix it with:' --words 'chmod -R go-w' --repair --again open" ;;
   no-userns) smoke --first refuse --words 'Agents can.t run in a sandbox here' --words 'toolroll up' --again refuse ;;
   debian12) smoke --first refuse --words 'needs git 2\.41' --again refuse ;;
-  alpine|fedora|debian13) smoke --first open --again open ;;
+  alpine|fedora) smoke --first open --again open --warn "Your Node's SQLite .* has a known bug that can rarely corrupt the database" --warn "toolroll update --node <path> --yes" ;;
+  debian13) smoke --first open --again open ;;
   node26) smoke --node-major 26 --first open --again open ;;
 esac

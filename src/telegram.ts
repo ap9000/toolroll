@@ -8,7 +8,8 @@ import { randomBytes } from "node:crypto";
 import { readTelegramUpdate } from "./contracts/telegram-callback.js";
 import { nameTelegramBot } from "./chat-voice.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
-import type { Store } from "./store.js";
+import { writerFree } from "./loop-yield.js";
+import { briefly, isDatabaseBusy, type Store } from "./store.js";
 import { BRIDGE_LEASE_MS, type TelegramTransport } from "./telegram-api.js";
 import {
   deliverTelegramOutbox, deliverTelegramTeam, drainTelegramInbox, drainTelegramUpdates,
@@ -129,7 +130,7 @@ export async function bridgePass(
     if (pushed > 0) report.pushed = pushed;
     await drainTelegramUpdates(store, botId, transport, owner, lease.generation, lease.cursor, clock, report, 0, undefined, options.readProjects, options.conversation);
     if (options.conversation !== undefined && options.readProjects !== undefined) {
-      const renew = setInterval(() => { try { store.acquireBridgeLease(botId, owner, BRIDGE_LEASE_MS, clock()); } catch { /* */ } }, 30_000);
+      const renew = setInterval(() => { try { briefly(store, () => store.acquireBridgeLease(botId, owner, BRIDGE_LEASE_MS, clock()), 50); } catch { /* */ } }, 30_000);
       renew.unref?.();
       try {
         await processConversations(store, botId, transport, owner, clock, report, options.readProjects, options.conversation);
@@ -258,62 +259,86 @@ export async function followBridge(
 
   try {
     while (!signal.aborted) {
-      const lease = store.acquireBridgeLease(botId, owner, BRIDGE_LEASE_MS, clock());
+      // Wait off-loop for SQLite's write lock so a busy database never stalls the worker event loop or kills the follower.
+      if (!(await writerFree(store, 250))) {
+        if (signal.aborted) break;
+        await wait(FOLLOW_BACKOFF_MS[Math.min(failures, FOLLOW_BACKOFF_MS.length - 1)] as number);
+        failures = Math.min(failures + 1, FOLLOW_BACKOFF_MS.length - 1);
+        continue;
+      }
+      let lease: ReturnType<Store["acquireBridgeLease"]>;
+      try {
+        lease = briefly(store, () => store.acquireBridgeLease(botId, owner, BRIDGE_LEASE_MS, clock()), 50);
+      } catch (error) {
+        if (!isDatabaseBusy(error)) throw error;
+        if (signal.aborted) break;
+        await wait(FOLLOW_BACKOFF_MS[Math.min(failures, FOLLOW_BACKOFF_MS.length - 1)] as number);
+        failures = Math.min(failures + 1, FOLLOW_BACKOFF_MS.length - 1);
+        continue;
+      }
       if (!lease.ok) {
         await wait(FOLLOW_BACKOFF_MS[Math.min(failures, FOLLOW_BACKOFF_MS.length - 1)] as number);
         failures = Math.min(failures + 1, FOLLOW_BACKOFF_MS.length - 1);
         continue;
       }
-      if (!commandsListed && options.conversation !== undefined) {
-        commandsListed = true;
-        try { await transport("setMyCommands", { commands: TELEGRAM_COMMANDS }, signal); } catch { /* */ }
-        await nameTelegramBot(transport, "upgrade", signal);
-      }
       const startedAt = Date.now();
       const report: BridgeReport = { sent: 0, answered: 0, paired: 0, ignored: 0, backlog: false, problems: [] };
-      await managePush(report);
-      const deliveredThrough = newestNotificationIdOf(store);
-      if (options.deliver !== false) {
-        await deliverTelegramOutbox(store, botId, transport, owner, clock, report, options.readProjects, options.canDeliver, options.conversation?.phoneOrigin, options.conversation?.evidenceRoot);
-        await deliverTelegramTeam(store, botId, transport, clock, report, options.readProjects, options.canDeliver, options.conversation?.phoneOrigin, owner);
-      }
-      if (options.conversation !== undefined && options.readProjects !== undefined) {
-        await processConversations(store, botId, transport, owner, clock, report, options.readProjects, options.conversation, signal, "replies");
-      }
-      const pushed = await drainTelegramInbox({
-      store, botId, transport, clock, report,
-      ...(options.readProjects === undefined ? {} : { readProjects: options.readProjects }),
-      ...(options.conversation === undefined ? {} : { conversation: options.conversation }),
-    }, owner, lease.generation);
-      if (pushed > 0) report.pushed = pushed;
-      if (!pushing()) {
-        const seconds = inFlight === null ? pollSeconds : 1;
-        const poll = new AbortController();
-        const endPoll = (): void => poll.abort();
-        if (signal.aborted) poll.abort();
-        else signal.addEventListener("abort", endPoll, { once: true });
-        let woke = false;
-        const checker = options.deliver !== false && seconds > 1
-          ? setInterval(() => {
-            if (woke || poll.signal.aborted) return;
-            let due = false;
-            try { due = telegramOutboxDue(store, botId, deliveredThrough, clock()); } catch { due = false; }
-            if (!due) return;
-            woke = true;
-            poll.abort();
-          }, options.deliveryCheckMs ?? DELIVERY_CHECK_MS)
-          : null;
-        (checker as { unref?: () => void } | null)?.unref?.();
-        try {
-          await drainTelegramUpdates(
-            store, botId, transport, owner, lease.generation, lease.cursor, clock, report, seconds, poll.signal, options.readProjects, options.conversation,
-            () => woke && !signal.aborted,
-          );
-        } finally {
-          if (checker !== null) clearInterval(checker);
-          signal.removeEventListener("abort", endPoll);
+      try {
+        if (!commandsListed && options.conversation !== undefined) {
+          commandsListed = true;
+          try { await transport("setMyCommands", { commands: TELEGRAM_COMMANDS }, signal); } catch { /* */ }
+          await nameTelegramBot(transport, "upgrade", signal);
         }
-        if (report.webhookActive === true && push === null) await transport("deleteWebhook", { drop_pending_updates: false }, signal);
+        await managePush(report);
+        const deliveredThrough = newestNotificationIdOf(store);
+        if (options.deliver !== false) {
+          await deliverTelegramOutbox(store, botId, transport, owner, clock, report, options.readProjects, options.canDeliver, options.conversation?.phoneOrigin, options.conversation?.evidenceRoot);
+          await deliverTelegramTeam(store, botId, transport, clock, report, options.readProjects, options.canDeliver, options.conversation?.phoneOrigin, owner);
+        }
+        if (options.conversation !== undefined && options.readProjects !== undefined) {
+          await processConversations(store, botId, transport, owner, clock, report, options.readProjects, options.conversation, signal, "replies");
+        }
+        const pushed = await drainTelegramInbox({
+          store, botId, transport, clock, report,
+          ...(options.readProjects === undefined ? {} : { readProjects: options.readProjects }),
+          ...(options.conversation === undefined ? {} : { conversation: options.conversation }),
+        }, owner, lease.generation);
+        if (pushed > 0) report.pushed = pushed;
+        if (!pushing()) {
+          const seconds = inFlight === null ? pollSeconds : 1;
+          const poll = new AbortController();
+          const endPoll = (): void => poll.abort();
+          if (signal.aborted) poll.abort();
+          else signal.addEventListener("abort", endPoll, { once: true });
+          let woke = false;
+          const checker = options.deliver !== false && seconds > 1
+            ? setInterval(() => {
+              if (woke || poll.signal.aborted) return;
+              let due = false;
+              try { due = telegramOutboxDue(store, botId, deliveredThrough, clock()); } catch { due = false; }
+              if (!due) return;
+              woke = true;
+              poll.abort();
+            }, options.deliveryCheckMs ?? DELIVERY_CHECK_MS)
+            : null;
+          (checker as { unref?: () => void } | null)?.unref?.();
+          try {
+            await drainTelegramUpdates(
+              store, botId, transport, owner, lease.generation, lease.cursor, clock, report, seconds, poll.signal, options.readProjects, options.conversation,
+              () => woke && !signal.aborted,
+            );
+          } finally {
+            if (checker !== null) clearInterval(checker);
+            signal.removeEventListener("abort", endPoll);
+          }
+          if (report.webhookActive === true && push === null) await transport("deleteWebhook", { drop_pending_updates: false }, signal);
+        }
+      } catch (error) {
+        if (!isDatabaseBusy(error)) throw error;
+        if (signal.aborted) break;
+        await wait(FOLLOW_BACKOFF_MS[Math.min(failures, FOLLOW_BACKOFF_MS.length - 1)] as number);
+        failures = Math.min(failures + 1, FOLLOW_BACKOFF_MS.length - 1);
+        continue;
       }
       kick();
 
@@ -355,7 +380,7 @@ export async function followBridge(
         total.problems.push(...report.problems);
       }
     }
-    store.releaseBridgeLease(botId, owner, clock());
+    await retryWriteOnBusy(store, () => store.releaseBridgeLease(botId, owner, clock()), { budgetMs: 2_000 });
   }
   return total;
 }

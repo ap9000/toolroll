@@ -34,6 +34,7 @@ import { countingProvider, scriptedProvider, turnsOf } from "./fixtures/scripted
 import { makeTempRoot } from "./suite-lifecycle.mjs";
 import { acceptedLine, assertIsolated, BUILT_NAMES, CREDENTIAL_NAME, isolatedEnvironment, JOURNEY_NAMES, openedLines, PASS_NAMES, personHomes, residueCheck, startupHook, validOverrides } from "./isolated-env.mjs";
 import { result as checkResult } from "./check-results.mjs";
+import { chromiumLaunchOptions } from "./chrome-launch.mjs";
 
 // Every Toolroll an end-to-end run starts keeps tool secrets as files in its own temporary state folder, never in the
 // person's login keychain (tool-secret-store.ts): the keychain is the person's, and a run's sign-ins are throwaway.
@@ -571,7 +572,7 @@ export async function world(name, { seed, env = {}, groups = null } = {}) {
   await until("the console to answer", async () => (await fetch(`${base}/login`)).ok, { timeoutMs: 30_000, everyMs: 500 });
   say(`console ${base}, worker running`);
 
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(chromiumLaunchOptions({}, { ephemeral: true }));
   const problems = [];
   /** A person at a browser, signed in; everything that goes wrong in their pages is kept. */
   async function signIn(who, viewport = { width: 1440, height: 900 }, colorScheme = "light") {

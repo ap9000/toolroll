@@ -9,7 +9,7 @@
  * - Standalone (`toolroll watch`): spawns an ephemeral `toolroll-engine serve` inheriting one
  *   anonymous socketpair FD (FD 5 -> executor), automatically exiting when the watch stops.
  * - Self-check verifies schema version, baseline shape SHA-256, and bundled SQLite >= 3.54.0;
- *   coexistence preflight refuses unpatched Node SQLite (< 3.51.3 / < 3.50.7).
+ *   coexistence check warns once per start on unpatched Node SQLite (< 3.51.3 / < 3.50.7).
  */
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -18,7 +18,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { assertPatchedNodeSqliteForCoexistence, isPatchedNodeSqlite } from "./engine-sqlite-floor.js";
+import { isPatchedNodeSqlite, warnUnpatchedNodeSqliteOnce } from "./engine-sqlite-floor.js";
 import { BASELINE_SCHEMA_VERSION, BASELINE_SHAPE_SHA256 } from "./store-baseline.js";
 import { withoutLeadTokenEnv } from "./names.js";
 
@@ -265,7 +265,9 @@ function safeLog(onLog: ((line: string) => void) | undefined, line: string): voi
  */
 export async function spawnEngine(options: SpawnEngineOptions): Promise<SpawnedEngine> {
   if (options.skipSqliteFloorCheck !== true) {
-    assertPatchedNodeSqliteForCoexistence();
+    warnUnpatchedNodeSqliteOnce({
+      ...(options.onLog === undefined ? {} : { write: line => safeLog(options.onLog, line) }),
+    });
   }
   const binary = resolveEngineBinary();
   if (binary === null) throw new Error("toolroll-engine binary not found; build tui/crates/toolroll-engine first");

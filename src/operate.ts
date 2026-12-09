@@ -18,7 +18,7 @@ import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "./acp-agents.js";
 import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
-import { forgetUnnamedAcpCheck, runAcpChecks, settleAcpChecksForRunner, settleStrandedAcpCheck, settleStrandedAcpCheckInTx } from "./acp-check.js";
+import { runAcpChecks, settleAcpChecksForRunner, settleStrandedAcpCheck, settleStrandedAcpCheckInTx } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
 import { adapterPolicy } from "./server/route-policy.js";
@@ -59,7 +59,7 @@ import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
 import { LIFECYCLE_RETENTION_DAYS, NOTIFICATION_RETENTION_WORDS, notificationLifecyclePreview } from "./notification-retention.js";
 import { MIN_DAYS, RETENTION_KINDS, countWords, dailyRetention, isRetentionKind, lastSweepAt, parsePeriod, periodLabel, periodWords, retentionPlan, sweepWords, type RetentionKind, type RetentionSweep } from "./retention.js";
-import { checkPolicy, parseList, policyParts, type SavedPolicy } from "./policy.js";
+import { agentRefusal, checkPolicy, parseList, policyParts, type SavedPolicy } from "./policy.js";
 import { billingOf, budgetHoldWords, budgetLabel, budgetStates, monthNamed, monthOf, spendCsv, spendItems, subagentNames, usd as spendUsd, type BudgetAgent, type BudgetHold } from "./spend.js";
 import { buildExport, exportSummary, exportZip, writeExportFolder } from "./export.js";
 import { startBudgetAlerts } from "./budget-alerts.js";
@@ -160,7 +160,7 @@ import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, remo
 import type { ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -276,7 +276,8 @@ import {
   type TelegramTransport,
 } from "./telegram.js";
 import { projectIdentities, type ProjectIdentities } from "./project-identity.js";
-import { lookIdentities, type FolderLookOptions } from "./folder-look.js";
+import { lookIdentities, lookSavedRepo, type FolderLookOptions, type SavedRepoProbe } from "./folder-look.js";
+import { clearDeferredProjectBlocked, consumeDeferredProjectRetry, DEFERRED_PERMISSION_RETRY_MS, isPermissionRefusal, listDeferredProjectBlocks, recordDeferredProjectBlocked } from "./deferred-project-access.js";
 import { scanRepo } from "./capscan.js";
 import { computeGaps, describeCapability, type Gap } from "./gaps.js";
 import { ask as promptAsk, askHidden as promptHidden, confirm as promptConfirm, interactive as promptInteractive, underAgent } from "./prompt.js";
@@ -370,7 +371,7 @@ import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODEL
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
-import { isTaskSize, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
+import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
 import { routeWorkerModel } from "./model-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
 import { retryVanishedWhenStopped } from "./vanished-retry.js";
@@ -410,7 +411,7 @@ import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveP
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
 import { disableNodeAutoCheckpoint } from "./db-tuning.js";
 import { OwnEngine } from "./engine-launch.js";
-import { isPatchedNodeSqlite, nodeCandidates, nodeFloorWords } from "./engine-sqlite-floor.js";
+import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, warnUnpatchedNodeSqliteOnce } from "./engine-sqlite-floor.js";
 import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { noticeGitIncidents } from "./git-incident.js";
@@ -461,8 +462,10 @@ export type Write = (line: string) => void;
 export const EXIT = { ok: 0, failed: 1, usage: 2, refused: 3 } as const;
 
 export type OperateOptions = {
-  /** The running Node's SQLite version (tests); `up` and `watch` refuse an unpatched one before the database opens. */
+  /** The running Node's SQLite version (tests); `up`, `watch` and `status` warn on an unpatched one. */
   nodeSqlite?: string;
+  /** Test seam: captures the unpatched Node SQLite warning emitted by `up`/`watch`. */
+  onNodeSqliteWarning?: (line: string) => void;
   /** Native-shell proof key, passed in memory rather than command-line arguments. */
   desktopIdentity?: string;
   /** A desktop service directory is state, never an implicitly enrolled project. */
@@ -1352,13 +1355,15 @@ async function runOperateLocal(
     return validatePluginCommand(file, positional[1]!, write, json);
   }
 
-  // `up` and `watch` start the engine, which shares the database with this Node: one whose SQLite has the WAL-reset
-  // bug is refused here, before the migrating open below can move the database to this release's schema without an
-  // updater's backup (engine-sqlite-floor.ts; a process entry already ran node-floor-entry.ts, this covers the rest).
+  // `up` and `watch` start the engine, which shares the database with this Node: warn once per start if
+  // this Node's SQLite lacks the WAL-reset fix, then continue normally (engine-sqlite-floor.ts).
   const nodeSqlite = "nodeSqlite" in options ? options.nodeSqlite : process.versions.sqlite;
   if ((command === "up" || command === "watch") && options.upRole === undefined && file !== ":memory:" && !isPatchedNodeSqlite(nodeSqlite)) {
-    const runtime = { path: process.execPath, version: process.versions.node, sqlite: nodeSqlite ?? "", arch: process.arch };
-    return fail(write, json, command, "refused", `${nodeFloorWords("This Toolroll", runtime, nodeCandidates(homedir()), node => `toolroll update --node ${node} --yes`)} Nothing was changed.`, EXIT.refused);
+    warnUnpatchedNodeSqliteOnce({
+      sqlite: nodeSqlite ?? null,
+      write: options.onNodeSqliteWarning ?? longCommandProgress(write, json),
+      ...("nodeSqlite" in options ? { force: true } : {}),
+    });
   }
 
   let store: Store;
@@ -1580,7 +1585,7 @@ const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
   "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "watchShutdownWriteMs", "loopRelaunchMs",
   "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "releaseIo", "installBin",
-  "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent",
+  "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent", "nodeSqlite",
 ] as const;
 type Seam = typeof SEAMS[number];
 
@@ -3389,6 +3394,7 @@ async function tickCommand(
       }
       store.stampRun(planRunId, { scopeDigest: sourced.source.contract.scope?.digest ?? "" });
       budgetGate = null; // this planner's spend counts toward the next check
+      const planEffort = route === null ? null : legEffort(route.route, "plan");
       let outcome: Awaited<ReturnType<typeof planTask>>;
       try {
         outcome = await planTask(store, {
@@ -3410,6 +3416,7 @@ async function tickCommand(
           source: sourced.source,
           provider: spec.provider,
           ...(spec.model === null ? {} : { model: spec.model }),
+          ...(planEffort === null ? {} : { effort: planEffort }),
           ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
           ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
           ...(context.shouldHandoff === undefined ? {} : { shouldHandoff: context.shouldHandoff }),
@@ -3597,6 +3604,7 @@ async function tickCommand(
         demoUrl: projectDemoUrl(context.databaseFile, repo),
         provider: spec.provider,
         model: proof.effective.model,
+        ...(proof.effective.profile.effort === undefined ? {} : { effort: proof.effective.profile.effort }),
         ...(proof.effective.maxTurns === undefined ? {} : { maxTurns: proof.effective.maxTurns }),
         timeoutMs: proof.effective.timeoutMs,
         ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
@@ -4535,6 +4543,7 @@ export async function startConsole(options: {
   projectRoots?: string[];
   currentRepos?: () => readonly string[];
   admittedRepos?: () => readonly string[];
+  deferredRepos?: () => readonly string[];
   publicUrl?: string;
   registryPath?: string;
   upConsole?: boolean;
@@ -4582,6 +4591,7 @@ export async function startConsole(options: {
     ...(options.projectRoots === undefined ? {} : { projectRoots: options.projectRoots }),
     ...(options.currentRepos === undefined ? {} : { currentRepos: options.currentRepos }),
     ...(options.admittedRepos === undefined ? {} : { admittedRepos: options.admittedRepos }),
+    ...(options.deferredRepos === undefined ? {} : { deferredRepos: options.deferredRepos }),
     ...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
     ...(options.registryPath === undefined ? {} : { registryPath: options.registryPath }),
     ...(options.upConsole === undefined ? {} : { upConsole: options.upConsole }),
@@ -5252,6 +5262,8 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
   // check
   const model = text(flags, "model");
   if (model === undefined || !validModelId(model)) return fail(write, json, "agents check", "usage", "`agents check <agent> --model <id>` — a model the agent offers (its own list shows after the check)", EXIT.usage);
+  const policyRefusal = agentRefusal(store.orgPolicy(), provider, model);
+  if (policyRefusal !== null) return fail(write, json, "agents check", "policy", policyRefusal, EXIT.refused);
   const repoGiven = text(flags, "repo");
   const repo = repoGiven === undefined ? null : (canonicalProject(repoGiven) ?? resolve(repoGiven));
   if (repo !== null) {
@@ -7210,52 +7222,69 @@ async function runWatchLoop(args: {
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatStopped = false;
   let busyBeats = 0;
+  let beating = false;
   const scheduleBeat = (ms: number): void => {
-    if (heartbeatStopped) return;
+    if (heartbeatStopped || leaseLost) return;
     if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
-    heartbeatTimer = setTimeout(beat, ms);
+    heartbeatTimer = setTimeout(() => { void beat(); }, ms);
     heartbeatTimer.unref?.();
   };
-  function beat(): void {
+  async function beat(): Promise<void> {
     heartbeatTimer = null;
-    if (heartbeatStopped || leaseLost) return;
-    const ttlMs = draining ? shutdownLeaseTtlMs : WATCH_LEASE_MS;
-    const nextBeatMs = draining ? drainBeatMs : heartbeatEveryMs;
-    let answer: WatchRenewal | null = null;
-    let problem: string | null = null;
+    if (beating || heartbeatStopped || leaseLost) return;
+    beating = true;
     try {
-      // A short wait at the lock (Store.briefly): fifteen seconds blocked here starves every other timer of the worker.
-      answer = briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs }, new Date()));
-    } catch (error) {
-      if (isDatabaseBusy(error)) {
+      const ttlMs = draining ? shutdownLeaseTtlMs : WATCH_LEASE_MS;
+      const nextBeatMs = draining ? drainBeatMs : heartbeatEveryMs;
+      // Wait off-loop for SQLite's write lock before attempting the renewal so N project loops don't stack N × 250 ms
+      // of synchronous busy_timeout on the worker's single event loop when another process is writing.
+      const free = await writerFree(store, CONTROL_WRITER_WAIT_MS);
+      if (heartbeatStopped || leaseLost) return;
+      let answer: WatchRenewal | null = null;
+      let problem: string | null = null;
+      let busy = !free;
+      if (!busy) {
+        try {
+          answer = await loopLag.during("lease", async () =>
+            briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs }, new Date()), 50));
+        } catch (error) {
+          if (isDatabaseBusy(error)) busy = true;
+          else problem = `renewal could not be proved: ${describe(error)}`;
+        }
+      }
+      if (heartbeatStopped || leaseLost) return;
+      if (busy) {
         busyBeats++;
         if (!custodyUnknown) progress(`watch: ${runner} on ${repo}: the database is busy, so this worker can't prove it still holds the project yet — no new work starts until it can`);
         custodyUnknown = true;
         args.engineCoordinator?.syncAdmission(repo);
-        scheduleBeat(Math.min(nextBeatMs, 1_000 * 2 ** Math.min(busyBeats - 1, 4)));
+        // Tiny jitter spreads retries across project loops after a transient lock so they don't re-align on one tick.
+        const jitterMs = Math.floor(Math.random() * 150);
+        scheduleBeat(Math.min(nextBeatMs, 1_000 * 2 ** Math.min(busyBeats - 1, 4)) + jitterMs);
         return;
       }
-      problem = `renewal could not be proved: ${describe(error)}`;
-    }
-    if (answer !== null && answer.ok) {
-      busyBeats = 0;
-      if (answer.lateMs > 0) progress(`watch: renewal late by ${Math.max(1, Math.round(answer.lateMs / 1000))}s — this worker still holds ${repo}; carrying on`);
-      if (custodyUnknown) {
-        custodyUnknown = false;
-        args.engineCoordinator?.syncAdmission(repo);
-        progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
-        wakes.poke();
+      if (answer !== null && answer.ok) {
+        busyBeats = 0;
+        if (answer.lateMs > 0) progress(`watch: renewal late by ${Math.max(1, Math.round(answer.lateMs / 1000))}s — this worker still holds ${repo}; carrying on`);
+        if (custodyUnknown) {
+          custodyUnknown = false;
+          args.engineCoordinator?.syncAdmission(repo);
+          progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
+          wakes.poke();
+        }
+        scheduleBeat(nextBeatMs);
+        return;
       }
-      scheduleBeat(nextBeatMs);
-      return;
+      leaseLostReason = answer === null ? "error" : answer.reason;
+      leaseLost = true;
+      args.engineCoordinator?.syncAdmission(repo);
+      followController.abort();
+      // A lost lease ends every doze of this loop and its lanes now, not at the next beat (live-wakeups.md).
+      wakes.poke();
+      progress(`watch: ${runner} on ${repo}: ${problem ?? renewalRefusedWords(answer!.reason)} — stopping without admitting more work`);
+    } finally {
+      beating = false;
     }
-    leaseLostReason = answer === null ? "error" : answer.reason;
-    leaseLost = true;
-    args.engineCoordinator?.syncAdmission(repo);
-    followController.abort();
-    // A lost lease ends every doze of this loop and its lanes now, not at the next beat (live-wakeups.md).
-    wakes.poke();
-    progress(`watch: ${runner} on ${repo}: ${problem ?? renewalRefusedWords(answer!.reason)} — stopping without admitting more work`);
   }
   scheduleBeat(heartbeatEveryMs);
   const stopHeartbeat = (): void => {
@@ -7379,6 +7408,15 @@ async function runWatchLoop(args: {
           : deleteBranchHere(store, gitOf(context.gitRunner), item, () => new Date()),
       )
     : null;
+  // Store-wide maintenance & follow-up parts run once per process and database (follow-up-beat.ts), each under its own
+  // claim and labelled in loopLag, so N watched projects don't run the same whole-store scans N times on one event loop.
+  const followUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalProject(repo) ?? resolve(repo)])]);
+  async function storePart(part: string, everyMs: number, label: string, body: () => Promise<void>): Promise<void> {
+    if (stopping()) return;
+    const release = followUps.claimPart(part, everyMs);
+    if (release === null) return;
+    try { await loopLag.during(label, body); } finally { release(); }
+  }
   const housekeepingLoop = randomUUID();
   const maintenance = startMaintenance({
     intervalMs: reconcileEveryMs,
@@ -7454,7 +7492,7 @@ async function runWatchLoop(args: {
       }
       // Flexible Ships (flexible-ship.ts): settle interrupted imports, then complete each armed result once its check
       // passed on the exact candidate and merge it. An armed merge waits while interactive agent threads are off.
-      if (!stopping()) {
+      await storePart("ships", reconcileEveryMs, "ships", async () => {
         try {
           const shipped = await flexibleArmedPass(store, { root: context.evidenceRoot, ...(context.publishExec === undefined ? {} : { exec: context.publishExec }) });
           if (shipped.ok && shipped.merged > 0) progress(`watch: merged ${shipped.merged} Flexible result(s) whose checks passed`);
@@ -7469,8 +7507,9 @@ async function runWatchLoop(args: {
         } catch (error) {
           progress(`watch: the Direct Chat ship pass failed — ${describe(error)}; retrying on its next interval`);
         }
-      }
-      if (!stopping() && store.openedPublications().length > 0) {
+      });
+      await storePart("ci", reconcileEveryMs, "ci", async () => {
+        if (store.openedPublications().length === 0) return;
         try {
           const checks = await observeChecks(store, context.publishExec === undefined ? {} : { exec: context.publishExec });
           if (checks.failing > 0) progress(`watch: CI is red on ${checks.failing} published PR(s) — the outbox has it`);
@@ -7483,7 +7522,7 @@ async function runWatchLoop(args: {
         } catch (error) {
           progress(`watch: CI observation failed — ${describe(error)}; retrying on its next interval`);
         }
-      }
+      });
     },
   });
 
@@ -7493,12 +7532,10 @@ async function runWatchLoop(args: {
   // each waiting request runs once, on its exact commit, in a fresh checkout.
   // Each loop checks its own project's results; the store-wide parts run once per process and database, each under its
   // own claim (follow-up-beat.ts), so one project's long check or one slow part never holds the others.
-  const followUps = joinFollowUps(context.databaseFile, [...new Set([repo, resolve(repo), canonicalProject(repo) ?? resolve(repo)])]);
   const followUpChecks = startMaintenance({
     intervalMs: FOLLOW_UP_EVERY_MS,
     shouldStop: stopping,
     onError: error => progress(`watch: a follow-up check failed to run — ${describe(error)}; it is recorded on the result`),
-    onStop: () => followUps.leave(),
     run: async () => {
       if (store.isDemo()) return;
       // Each step gives the worker's one loop a turn once a slice of synchronous work has gone by (loop-yield.ts), and
@@ -7548,14 +7585,12 @@ async function runWatchLoop(args: {
   });
   /** One store-wide part, when this loop's claim on it comes up (follow-up-beat.ts), named in the loop monitor. */
   async function followUpPart(part: string, everyMs: number, body: () => Promise<void>): Promise<void> {
-    if (stopping()) return;
-    const release = followUps.claimPart(part, everyMs);
-    if (release === null) return;
-    try { await loopLag.during(`followUps:${part}`, body); } finally { release(); }
+    await storePart(part, everyMs, `followUps:${part}`, body);
   }
   /** The batch and individual checks of the results `only` takes; a finished check may send a build's card down its
    * failure path: now, not on the next beat. */
   async function projectChecks(only: (repo: string | null) => boolean, turn: () => Promise<void>): Promise<void> {
+    await turn();
     // Batch checks first: a cohort that is ready runs one check for all its results.
     const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping, only });
     if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
@@ -7623,24 +7658,26 @@ async function runWatchLoop(args: {
     run: async () => {
       if (paused()) return;
       await awaitWriter(store);
-      // Built work goes out in the same window it was built: the pass is one
-      // SELECT when nothing is owed, and each phase is durable if we crash.
-      // Except under a stop (audit IV-1): once the signal lands, nothing
-      // more is published this incarnation — the durable intent keeps the
-      // work safe for the successor.
-      if (!admissionStopped() && store.pendingPublications().length > 0) {
-        const published = await publishPass(store, {
-          repo,
-          evidenceRoot: context.evidenceRoot,
-          ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
-        });
-        if (published.pushed + published.opened + published.adopted + published.failed > 0) {
-          progress(
-            `watch: published — pushed ${published.pushed}, opened ${published.opened}, adopted ${published.adopted}` +
-              (published.failed > 0 ? `, gave up on ${published.failed}` : ""),
-          );
+      await loopLag.during("publish", async () => {
+        // Built work goes out in the same window it was built: the pass is one
+        // SELECT when nothing is owed, and each phase is durable if we crash.
+        // Except under a stop (audit IV-1): once the signal lands, nothing
+        // more is published this incarnation — the durable intent keeps the
+        // work safe for the successor.
+        if (!admissionStopped() && store.pendingPublications().length > 0) {
+          const published = await publishPass(store, {
+            repo,
+            evidenceRoot: context.evidenceRoot,
+            ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
+          });
+          if (published.pushed + published.opened + published.adopted + published.failed > 0) {
+            progress(
+              `watch: published — pushed ${published.pushed}, opened ${published.opened}, adopted ${published.adopted}` +
+                (published.failed > 0 ? `, gave up on ${published.failed}` : ""),
+            );
+          }
         }
-      }
+      });
     },
   });
 
@@ -7652,8 +7689,11 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: a code map check failed — ${describe(error)}; it tries again`),
     run: async () => {
       if (store.isDemo() || context.agentRunner !== undefined) return;
-      await refreshCodeMaps(store, { scratch: join(context.evidenceRoot, ".code-map"), clock: context.clock });
-      sweepDeliveries(store);
+      await storePart("codeMap", 60_000, "codeMap", async () => {
+        await refreshCodeMaps(store, { scratch: join(context.evidenceRoot, ".code-map"), clock: context.clock });
+        await writerFree(store, WRITER_WAIT_MS);
+        sweepDeliveries(store);
+      });
     },
   });
 
@@ -7675,8 +7715,11 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: flow cards couldn't move — ${describe(error)}; they try again shortly`),
     run: async () => {
       if (paused()) return;
-      const moved = moveCards(store, repo, context.clock(), context.evidenceRoot);
-      flowsDid(moved.moved, moved.filed.length, `moved ${moved.moved} flow card(s), filed ${moved.filed.length} task(s)`);
+      await writerFree(store, WRITER_WAIT_MS);
+      await loopLag.during("flowMoves", async () => {
+        const moved = moveCards(store, repo, context.clock(), context.evidenceRoot);
+        flowsDid(moved.moved, moved.filed.length, `moved ${moved.moved} flow card(s), filed ${moved.filed.length} task(s)`);
+      });
     },
   });
   const flowSteps = startMaintenance({
@@ -7685,16 +7728,18 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: a flow pass failed — ${describe(error)}; it runs again shortly`),
     run: async () => {
       if (paused()) return;
-      let base = text(flags, "base");
-      if (base === undefined) {
-        const head = await flowGit("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: repo });
-        // A detached HEAD: the tick says so; steps wait for a branch rather than guessing one.
-        if (head.code !== 0 || head.stdout.trim() === "") return;
-        base = head.stdout.trim();
-      }
-      const pass = await flowHousekeeping(store, repo, context.clock, flowIoOf(context, flowPool, flowGit, base), admissionStopped);
-      flowsDid(pass.flows.moved + pass.triggers.added + pass.steps.ran + pass.replies.taken, pass.flows.filed.length + pass.youiyoux.filed,
-        `flow pass — ${pass.triggers.added} card(s) added, ${pass.youiyoux.filed} youiyoux request(s) filed, ${pass.replies.taken} reply(ies) taken, ${pass.steps.ran} step(s) run, ${pass.flows.moved} moved`);
+      await loopLag.during("flowSteps", async () => {
+        let base = text(flags, "base");
+        if (base === undefined) {
+          const head = await flowGit("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: repo });
+          // A detached HEAD: the tick says so; steps wait for a branch rather than guessing one.
+          if (head.code !== 0 || head.stdout.trim() === "") return;
+          base = head.stdout.trim();
+        }
+        const pass = await flowHousekeeping(store, repo, context.clock, flowIoOf(context, flowPool, flowGit, base), admissionStopped);
+        flowsDid(pass.flows.moved + pass.triggers.added + pass.steps.ran + pass.replies.taken, pass.flows.filed.length + pass.youiyoux.filed,
+          `flow pass — ${pass.triggers.added} card(s) added, ${pass.youiyoux.filed} youiyoux request(s) filed, ${pass.replies.taken} reply(ies) taken, ${pass.steps.ran} step(s) run, ${pass.flows.moved} moved`);
+      });
     },
   });
 
@@ -7704,7 +7749,11 @@ async function runWatchLoop(args: {
     intervalMs: 15 * 60_000,
     shouldStop: stopping,
     onError: error => { if (!modelCheckStop.signal.aborted) progress(`watch: the model check failed — ${describe(error)}; it retries later`); },
-    run: async () => { if (await modelWatchPass(store, context.clock(), { signal: modelCheckStop.signal })) progress("watch: checked models and CLI versions"); },
+    run: async () => {
+      await storePart("modelWatch", 15 * 60_000, "modelWatch", async () => {
+        if (await modelWatchPass(store, context.clock(), { signal: modelCheckStop.signal })) progress("watch: checked models and CLI versions");
+      });
+    },
   });
 
   // The process's delivery and fast CI beats (live-wakeups.md): one set however many project loops run.
@@ -7980,6 +8029,7 @@ async function runWatchLoop(args: {
     await step("flow steps", () => flowSteps.stop());
     modelCheckStop.abort();
     await step("the model check", () => modelWatch.stop());
+    followUps.leave();
     await step("deliveries and fast CI", () => leaveServiceBeats());
     stopHeartbeat();
     await step("the housekeeping thread", async () => { await housekeeper?.release(); });
@@ -8005,23 +8055,21 @@ async function runWatchLoop(args: {
       progress("watch: database is busy during shutdown — retrying final writes");
     };
     const commitFinalWrites = (): void => {
-      let clearedAcpId: number | null = null;
       store.transact(() => {
         const now = new Date();
         if (!acpCheckCleared && strandedAtStop !== null) {
-          clearedAcpId = settleStrandedAcpCheckInTx(store, {
+          settleStrandedAcpCheckInTx(store, {
             runner,
             watch: acpWatch,
             id: strandedAtStop.id,
             reason: "the watch stopped while the check was running",
             allowReleaseToPending: strandedAtStop.taskRef === null && strandedAtStop.stepsUsed === 0,
             clock: context.clock,
-          }).clearedId;
+          });
         }
         if (!episodeEnded) store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, now);
         if (!leaseReleased) store.releaseWatchLease(runner, repo, incarnation, now);
       });
-      forgetUnnamedAcpCheck(clearedAcpId);
       acpCheckCleared = true;
       episodeEnded = true;
       leaseReleased = true;
@@ -8593,10 +8641,13 @@ async function upCommand(
   // saved list for backwards compatibility. Starting elsewhere is valid as
   // soon as a projects folder or saved repository exists.
   const repos: string[] = [];
+  const proveSavedAtStart = (input: string): Promise<SavedRepoProbe> =>
+    context.gitRunner === undefined ? lookSavedRepo(input, { deadlineMs: 10_000 }) : upProveSavedDetailed(gitRun, input);
   const proveRepo = async (input: string): Promise<string | null> => {
     // The checkout's real path is read off the thread, under a deadline (folder-look.ts): a folder that doesn't answer
     // is unavailable, never a wait.
-    return (await upProveSaved(gitRun, input))?.root ?? null;
+    const probed = await proveSavedAtStart(input);
+    return probed.kind === "ok" ? probed.root : null;
   };
   // A saved project that doesn't answer now (a drive not connected, a folder macOS is holding) is looked at again
   // while this start runs, and connects once it answers (upDeferredRetry).
@@ -8605,15 +8656,21 @@ async function upCommand(
   // The saved line(s) each project was proved from, so its removal is judged by its own line alone.
   const repoLines: Record<string, string[]> = {};
   for (const input of loadedRegistry.repos) {
-    const root = await proveRepo(input);
-    if (root === null) {
-      progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
+    const probed = await proveSavedAtStart(input);
+    if (probed.kind !== "ok") {
+      if (probed.kind === "permission") {
+        const noticed = recordDeferredProjectBlocked(store, { path: input, detail: probed.detail, now: clock() });
+        progress(noticed.message);
+      } else {
+        progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
+      }
       deferredRepos.push(input);
       // An unreadable removal record leaves no count that could match later: the authority can't be used.
       deferredGenerations[input] = removalsAtStart === null ? -1 : removalsAtStart[input] ?? 0;
     } else {
-      if (!repos.includes(root)) repos.push(root);
-      (repoLines[root] ??= []).push(input);
+      clearDeferredProjectBlocked(store, input);
+      if (!repos.includes(probed.root)) repos.push(probed.root);
+      (repoLines[probed.root] ??= []).push(input);
     }
   }
   const explicitRepos = context.repoList ?? [];
@@ -8866,7 +8923,7 @@ async function upCommand(
 
   const consoleConfig: UpConsoleConfig = {
     host: hostFlag, port, allowedHosts: allowFlag === undefined ? null : allowFlag.split(",").map(one => one.trim()).filter(one => one !== ""),
-    publicUrl: publicUrlFlag ?? null, localRunner: runnerName, poolRoot: pool, repos: [...repos], projectRoots, registryPath, editor: editorGiven !== undefined,
+    publicUrl: publicUrlFlag ?? null, localRunner: runnerName, poolRoot: pool, repos: [...repos], projectRoots, deferredRepos: [...deferredRepos], registryPath, editor: editorGiven !== undefined,
     startAuthority: (approver as UpApprover | null)?.startAuthority ?? "none",
   };
   const pendingLinks = new Map<number, (link: string | null) => void>();
@@ -8877,13 +8934,13 @@ async function upCommand(
   };
   consoleRole = startUpRole({
     role: "console", split, context, build, shutdownMs: 15_000, onSpawned: pid => roleSpawned("console", pid),
-    start: () => ({ type: "start", role: "console", databaseFile: context.databaseFile, containment: containmentFlag, build, config: { ...consoleConfig, repos: [...currentRepos] } }),
+    start: () => ({ type: "start", role: "console", databaseFile: context.databaseFile, containment: containmentFlag, build, config: { ...consoleConfig, repos: [...currentRepos], deferredRepos: [...deferredRepos] } }),
     onMessage: message => {
       if (message.type === "log") roleLine("console")(message.line);
       else if (message.type === "sign-in-link") { pendingLinks.get(message.id)?.(message.link); pendingLinks.delete(message.id); }
     },
     // A restarted console is told what the worker serves now.
-    onReady: (_, again) => { if (again) { roleLine("console")("started again"); consoleRole?.send({ type: "repos", repos: [...currentRepos] }); } },
+    onReady: (_, again) => { if (again) { roleLine("console")("started again"); consoleRole?.send({ type: "repos", repos: [...currentRepos] }); consoleRole?.send({ type: "deferred", repos: [...deferredRepos] }); } },
     onEnded: (detail, restarting) => {
       if (restarting) roleLine("console")(`${detail}; starting it again`);
       else if (!stopping) { fatal = detail; stop(); }
@@ -8934,6 +8991,7 @@ async function upCommand(
           const narrowed = upNarrowDeferred(deferredRepos, message.repos);
           deferredRepos.length = 0;
           deferredRepos.push(...narrowed);
+          consoleRole?.send({ type: "deferred", repos: [...deferredRepos] });
         }
         else if (message.type === "repos") {
           // The console's admitted projects widen only to what the builder is bound to in the store (the worker binds
@@ -9103,7 +9161,10 @@ async function upCommand(
   await stopped;
   // An unspent sign-in page goes as `up` stops (eight k1).
   removeSignInPageNow();
-  if (workerRole !== null) await Promise.race([workerRole.done, forced]);
+  const workerClosed = workerRole === null
+    ? { problem: null }
+    : await Promise.race([workerRole.done, forced.then(() => ({ problem: null }))]);
+  if (workerClosed.problem !== null && fatal === null) fatal = workerClosed.problem;
   clearInterval(runnerHeartbeat);
   if (runTimer !== undefined) clearTimeout(runTimer);
   dropSignals();
@@ -9997,6 +10058,13 @@ async function statusCommand(
   const waiting = waitingUpdate(context.databaseFile, run => context.store.stopQuiescenceProblem(run) !== null, context.clock());
   const updateWaiting = waiting === null ? {} : { updateWaiting: { app: waiting.app, version: waiting.version, stopped: waiting.stopped, run: waiting.run, on: waiting.on, action: waiting.action } };
   const legacyWebhookWarning = loadWebhookTargets(process.env, dirname(context.databaseFile)).length > 0 ? LEGACY_WEBHOOK_WARNING : null;
+  const nodeSqlite = context.nodeSqlite !== undefined ? context.nodeSqlite : process.versions.sqlite;
+  const nodeSqliteWarningLine = isPatchedNodeSqlite(nodeSqlite)
+    ? null
+    : nodeSqliteWarning(
+        { path: process.execPath, version: process.versions.node, sqlite: nodeSqlite ?? "" },
+        nodeCandidates(homedir()),
+      );
   // Toolroll's service for this database running another build than this command: said, with the one command.
   const drift = ["source", "npx", "desktop"].includes(method.kind) ? null : (() => { try { return serviceDriftHere(context.databaseFile, { version: current, dist: context.laptopSeams?.dist ?? currentRuntime(current).dist }, context.laptopSeams ?? {}); } catch { return null; } })();
   const driftLine = drift === null ? null : driftWords(drift.service, drift.cli);
@@ -10013,7 +10081,7 @@ async function statusCommand(
   const laptop = { laptop: await laptopStatus(context.store, context.databaseFile, context.laptopSeams) };
   // Nothing else on this computer is left to notice a builder that died: a look at status brings it back when it may.
   if (!laptop.laptop.running && laptop.laptop.background === "on" && !machineActing()) await restartOwnBuilder(context.store, context.databaseFile, context.laptopSeams, context.clock()).catch(() => null);
-  return succeed(context.write, context.json, command, { ...status, projects, ...laptop, ...update, ...integrations, ...signedOut, ...updateWaiting, ...runtimeDrift, ...unsentReplies, ...(legacyWebhookWarning === null ? {} : { legacyWebhookWarning }) }, () => [...(waiting === null ? [] : [waiting.words]), ...(unsentLine === null ? [] : [unsentLine]), ...renderInstallationStatus(status), ...(projectsLine === null ? [] : [projectsLine]), ...(line === null ? [] : [line]), ...(driftLine === null ? [] : [driftLine]), ...signedOutLines, ...(brokenLine === null ? [] : [brokenLine]), ...(legacyWebhookWarning === null ? [] : [legacyWebhookWarning])]);
+  return succeed(context.write, context.json, command, { ...status, projects, ...laptop, ...update, ...integrations, ...signedOut, ...updateWaiting, ...runtimeDrift, ...unsentReplies, ...(legacyWebhookWarning === null ? {} : { legacyWebhookWarning }), ...(nodeSqliteWarningLine === null ? {} : { nodeSqliteWarning: nodeSqliteWarningLine }) }, () => [...(waiting === null ? [] : [waiting.words]), ...(unsentLine === null ? [] : [unsentLine]), ...renderInstallationStatus(status), ...(projectsLine === null ? [] : [projectsLine]), ...(line === null ? [] : [line]), ...(driftLine === null ? [] : [driftLine]), ...signedOutLines, ...(brokenLine === null ? [] : [brokenLine]), ...(legacyWebhookWarning === null ? [] : [legacyWebhookWarning]), ...(nodeSqliteWarningLine === null ? [] : [`Warning: ${nodeSqliteWarningLine}`])]);
 }
 
 function unsentRepliesLine(unsent: readonly { since: string; error: string | null }[]): string | null {
@@ -13843,7 +13911,8 @@ function startUpRole(args: {
       livePid = null;
       if (!generations.wasReady()) resolveReady({ ok: false, ...(failed ?? { reason: "start" as const, detail: fatal ?? `the ${role} stopped while starting (exit ${code})` }) });
       else endForGood(fatal ?? `the ${role} stopped (exit ${code})`);
-      return { problem: closedProblem };
+      const problem = closedProblem ?? fatal ?? (code !== EXIT.ok ? `the ${role} stopped (exit ${code})` : null);
+      return { problem };
     });
     return {
       ready, done,
@@ -13857,6 +13926,7 @@ function startUpRole(args: {
 
   const controller = new AbortController();
   let child: ChildProcess | null = null;
+  let lastExit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
   const command = upRoleChildCommand(role);
   // The watchdog's facts about the current generation: when it last said anything, and since when it says it stops.
   let heardAt = Date.now();
@@ -13902,6 +13972,9 @@ function startUpRole(args: {
       child = owned;
       fatal = null;
       failed = null;
+      closedProblem = null;
+      lastExit = null;
+      owned.once("close", (code, signal) => { lastExit = { code, signal }; });
       generations.spawned();
       heardAt = Date.now();
       stoppingSince = null;
@@ -13961,7 +14034,10 @@ function startUpRole(args: {
     if (!generations.wasReady()) resolveReady({ ok: false, ...(failed ?? { reason: "start" as const, detail: fatal ?? `the ${role} did not start` }) });
     // The supervisor ended without `up` stopping it (an abort on a refusal emits no backoff): `up` hears it either way.
     else endForGood(generations.refusedWith() ?? fatal ?? `the ${role} stopped`);
-    return { problem: closedProblem };
+    const exitProblem = lastExit !== null && (lastExit.signal !== null || (lastExit.code !== null && lastExit.code !== EXIT.ok))
+      ? `the ${role} stopped (${lastExit.signal ?? `exit ${lastExit.code}`})`
+      : null;
+    return { problem: closedProblem ?? fatal ?? exitProblem };
   });
   return {
     ready, done,
@@ -14014,6 +14090,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
   // Mutated only by the worker's word (relayed by `up`): the console's project rail and unified chat follow the live
   // builder instead of freezing at process start.
   const activeRepos = new Set<string>(config.repos);
+  const activeDeferred = new Set<string>(config.deferredRepos ?? []);
   // Cockpit B1: this start's instance secret, minted once it is listening; the console answers its challenges with it.
   let instanceSecret: string | null = null;
   // v137: this console's lifecycle (service_lifecycle "console:<port>"): started, a short heartbeat, draining once
@@ -14038,6 +14115,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
       repos: config.repos,
       currentRepos: () => [...activeRepos],
       admittedRepos: () => [...activeRepos],
+      deferredRepos: () => [...activeDeferred],
       upConsole: true,
       registryPath: config.registryPath,
       // The machine registry is the source of truth (Settings → Projects saves there; `up` enrolled this start's folders
@@ -14067,6 +14145,10 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
     if (message.type === "repos") {
       activeRepos.clear();
       for (const repo of message.repos) activeRepos.add(repo);
+    } else if (message.type === "deferred") {
+      // Only ever narrows: a deferred line removed or connected never re-enters this console's scope.
+      const keep = new Set(message.repos);
+      for (const one of [...activeDeferred]) if (!keep.has(one)) activeDeferred.delete(one);
     } else if (message.type === "stopping") {
       draining = true;
       try { reportLifecycle(store, lifecycleComponent, "draining", lifecycleHolder, clock(), { drainUntil: new Date(clock().getTime() + 60_000) }); } catch { /* the flag above still answers */ }
@@ -14125,10 +14207,12 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const registryPath = config.registryPath;
   const pinnedRepos = new Set(config.pinnedRepos);
   const gitRun = context.gitRunner ?? ((file: string, args: readonly string[], opts?: { cwd?: string }) => run(file, [...args], { ...(opts?.cwd === undefined ? {} : { cwd: opts.cwd }), timeoutMs: 10_000 }));
+  const proveSavedOffLoop = (input: string): Promise<SavedRepoProbe> =>
+    context.gitRunner === undefined ? lookSavedRepo(input, { deadlineMs: 10_000 }) : upProveSavedDetailed(gitRun, input);
   const proveRepo = async (input: string): Promise<string | null> => {
-    // The checkout's real path is read off the thread, under a deadline (folder-look.ts): a folder that doesn't answer
-    // is unavailable, never a wait.
-    return (await upProveSaved(gitRun, input))?.root ?? null;
+    // Runs off the worker's control loop in a child process (folder-look.ts) so a TCC-protected folder never blocks it.
+    const probed = await proveSavedOffLoop(input);
+    return probed.kind === "ok" ? probed.root : null;
   };
   // The proved set this worker builds; `up` relays each change to the console.
   const activeRepos = new Set<string>(config.repos);
@@ -14470,7 +14554,32 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const lineIdentities = projectIdentities();
   /** The saved line(s) each active project came from: `up`'s proof for the start's own, the line admitted for later ones. */
   const admittedLines = new Map<string, string[]>(Object.entries(config.repoLines ?? {}));
-  const deferred = upDeferredRetry(config.deferredRepos ?? [], input => upProveSaved(gitRun, input));
+  const initialPermissionBlocked = (() => {
+    try { return listDeferredProjectBlocks(store).map(one => one.path); } catch { return []; }
+  })();
+  const deferred = upDeferredRetry(
+    config.deferredRepos ?? [],
+    async input => {
+      const probed = await proveSavedOffLoop(input);
+      return probed.kind === "ok" ? { kind: "ok" as const, value: { line: probed.line, root: probed.root } } : probed;
+    },
+    5_000,
+    Date.now,
+    DEFERRED_RETRY_MAX_MS,
+    {
+      permissionEveryMs: DEFERRED_PERMISSION_RETRY_MS,
+      initialPermissionBlocked,
+      onPermissionDenied: (input, detail) => {
+        try {
+          const noticed = briefly(store, () => recordDeferredProjectBlocked(store, { path: input, detail, now: clock() }));
+          if (noticed.surfaced) progress(noticed.message);
+        } catch { /* advisory when database is busy */ }
+      },
+      onRemoved: input => {
+        try { briefly(store, () => clearDeferredProjectBlocked(store, input)); } catch { /* advisory */ }
+      },
+    },
+  );
   const deferredGenerations = config.deferredGenerations ?? {};
   const reportDeferred = (): void => port.send({ type: "deferred", repos: deferred.list() });
   // The saved-projects pass, named in the worker's event-loop monitor (loop-lag.ts) like every other pass.
@@ -14506,7 +14615,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (stopping) break;
         // Skipped at start because it didn't answer: connected on the start's own authority once it does.
         if (deferred.has(candidate)) {
-          await registryLag.during("deferred", () => connectDeferred(candidate));
+          try { if (briefly(store, () => consumeDeferredProjectRetry(store, candidate))) deferred.retryNow(candidate); } catch { /* busy: try next beat */ }
+          if (deferred.isDue(candidate)) await registryLag.during("deferred", () => connectDeferred(candidate));
           continue;
         }
         const canonical = lineIdentities.known(candidate);
@@ -14561,6 +14671,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     // folder. A parent checkout, or the saved path now leading somewhere else, is another project needing admission.
     if (proved.line !== candidate || proved.root !== candidate) {
       deferred.revoke(candidate);
+      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
       reportDeferred();
       progress(proved.root !== proved.line
         ? `saved project not connected — ${candidate} came back as part of ${proved.root}; add it again to connect it`
@@ -14568,7 +14679,12 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       return;
     }
     const root = candidate;
-    if (activeRepos.has(root) || releasedRepos.has(root)) { deferred.revoke(candidate); reportDeferred(); return; }
+    if (activeRepos.has(root) || releasedRepos.has(root)) {
+      deferred.revoke(candidate);
+      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
+      reportDeferred();
+      return;
+    }
     // Bound under the saved list's lock: the line is still saved AND has not been removed since this start read it
     // (its removal count unchanged, so a removal and a save again during the proof still counts as removed).
     let launching: Promise<void> | null = null;
@@ -14587,11 +14703,13 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       return current;
     });
     if (removedSince) {
+      try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
       reportDeferred();
       progress(`saved project not connected — ${candidate} was removed while it was away; add it again to connect it`);
       return;
     }
     if (launching === null) return;
+    try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
     reportDeferred();
     progress(`saved project is back — connecting ${root}`);
     await launching;
@@ -14610,8 +14728,11 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       if (observing || stopping) return;
       observing = true;
       void observeProviderReadiness((file, args, options) => run(file, args, { timeoutMs: options?.timeoutMs ?? 5_000, ...(options?.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) }), process.env, PROVIDER_IDS, provider => store.acpAttestationFor(provider, runnerName))
-        .then(observed => {
-          if (!stopping) reportProviderReadinessAuthed(store, { name: runnerName, token: runnerToken, observations: observed }, clock());
+        .then(async observed => {
+          if (stopping) return;
+          if (await writerFree(store, 1_000)) {
+            if (!stopping) briefly(store, () => reportProviderReadinessAuthed(store, { name: runnerName, token: runnerToken, observations: observed }, clock()), 50);
+          }
         })
         .catch(() => {
           // A probe that cannot run leaves readiness as it was — never a fiction.
@@ -14806,50 +14927,138 @@ async function evalsAbandonCommand(flags: Map<string, string | true>, context: C
     () => [`Campaign ${id} ended incomplete. ${ended.attempts} unfinished attempt${ended.attempts === 1 ? "" : "s"} recorded as errors; what it spent is unknown. Nothing was stopped: check for its processes yourself.`]);
 }
 
+export { DEFERRED_PERMISSION_RETRY_MS } from "./deferred-project-access.js";
+
+export type DeferredProbeOutcome<T> =
+  | T
+  | null
+  | { kind: "ok"; value: T }
+  | { kind: "permission"; detail?: string }
+  | { kind: "unavailable"; detail?: string };
+
+function isTaggedProbeOutcome<T>(value: DeferredProbeOutcome<T>): value is { kind: "ok"; value: T } | { kind: "permission"; detail?: string } | { kind: "unavailable"; detail?: string } {
+  return value !== null && typeof value === "object" && "kind" in value
+    && (value.kind === "ok" || value.kind === "permission" || value.kind === "unavailable");
+}
+
 /**
- * The saved projects an `up` start couldn't reach (upCommand): each is proved again every `everyMs` while the worker
- * runs, by `prove` (upProveSaved), so a folder that answers again connects without a restart. Only what the start itself
- * read from the saved list is here, and the set only shrinks: a line connected, removed from the saved list
- * (`keepOnly`) or come back as some other checkout (`revoke`) is gone for good, so a line saved again later needs its
- * recorded admission like any other addition. `retry` answers the proof when one is due and answered, else null.
+ * The saved projects an `up` start couldn't reach (upCommand): each is proved again off the control loop while the
+ * worker runs, so a folder that answers again connects without a restart. Only what the start itself read from the
+ * saved list is here, and the set only shrinks: a line connected, removed from the saved list (`keepOnly`) or come
+ * back as some other checkout (`revoke`) is gone for good, so a line saved again later needs its recorded admission
+ * like any other addition. Ordinary failures back off exponentially up to `maxEveryMs` (5 min); persistent permission
+ * / macOS privacy refusals back off to `permissionEveryMs` (30 min) and fire `onPermissionDenied`. `retryNow` lets a
+ * person's "Try again" re-probe immediately.
  */
-export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: string) => Promise<T | null>, everyMs = 5_000, now: () => number = Date.now, maxEveryMs = DEFERRED_RETRY_MAX_MS): {
+export function upDeferredRetry<T>(
+  inputs: readonly string[],
+  prove: (input: string) => Promise<DeferredProbeOutcome<T>>,
+  everyMs = 5_000,
+  now: () => number = Date.now,
+  maxEveryMs = DEFERRED_RETRY_MAX_MS,
+  options: {
+    permissionEveryMs?: number;
+    initialPermissionBlocked?: readonly string[];
+    onPermissionDenied?: (input: string, detail: string) => void;
+    onRemoved?: (input: string) => void;
+  } = {},
+): {
   has: (input: string) => boolean;
   list: () => string[];
+  isDue: (input: string) => boolean;
+  retryNow: (input: string) => void;
   retry: (input: string) => Promise<T | null>;
   revoke: (input: string) => void;
   keepOnly: (saved: readonly string[]) => boolean;
 } {
+  const permissionEveryMs = options.permissionEveryMs ?? DEFERRED_PERMISSION_RETRY_MS;
+  const initiallyBlocked = new Set(options.initialPermissionBlocked ?? []);
   // Wall time, not the store's clock (a test's may stand still): this is only how often a folder is asked.
-  const nextAt = new Map<string, number>(inputs.map(input => [input, now() + everyMs]));
-  // Each proof is a git process started from this thread, and starting one in a folder the service can't read (macOS
-  // privacy folders: ~/Documents) took up to 1.9 s on 0.9.152, the worker's loop stopped meanwhile. A folder that keeps
-  // not answering is asked half as often each time, at least every `maxEveryMs`.
-  const waits = new Map<string, number>(inputs.map(input => [input, everyMs]));
+  const nextAt = new Map<string, number>(inputs.map(input => [input, now() + (initiallyBlocked.has(input) ? permissionEveryMs : everyMs)]));
+  const waits = new Map<string, number>(inputs.map(input => [input, initiallyBlocked.has(input) ? permissionEveryMs : everyMs]));
   return {
     has: input => nextAt.has(input),
     list: () => [...nextAt.keys()],
+    isDue: input => {
+      const due = nextAt.get(input);
+      return due !== undefined && now() >= due;
+    },
+    retryNow: input => {
+      if (!nextAt.has(input)) return;
+      nextAt.set(input, now());
+    },
     retry: async input => {
       const due = nextAt.get(input);
       if (due === undefined || now() < due) return null;
       const wait = waits.get(input) ?? everyMs;
       nextAt.set(input, now() + wait);
-      const proved = await prove(input);
-      if (proved === null && nextAt.has(input)) {
+      const outcome = await prove(input);
+      if (isTaggedProbeOutcome(outcome)) {
+        if (outcome.kind === "ok") return outcome.value;
+        if (outcome.kind === "permission") {
+          if (nextAt.has(input)) {
+            waits.set(input, permissionEveryMs);
+            nextAt.set(input, now() + permissionEveryMs);
+          }
+          options.onPermissionDenied?.(input, outcome.detail ?? "permission denied");
+          return null;
+        }
+        if (nextAt.has(input)) {
+          const next = Math.min(maxEveryMs, wait * 2);
+          waits.set(input, next);
+          nextAt.set(input, now() + next);
+        }
+        return null;
+      }
+      if (outcome === null && nextAt.has(input)) {
         const next = Math.min(maxEveryMs, wait * 2);
         waits.set(input, next);
         nextAt.set(input, now() + next);
       }
-      return proved;
+      return outcome;
     },
     revoke: input => { nextAt.delete(input); waits.delete(input); },
     keepOnly: saved => {
       const keep = new Set(saved);
       let changed = false;
-      for (const input of [...nextAt.keys()]) if (!keep.has(input)) { nextAt.delete(input); waits.delete(input); changed = true; }
+      for (const input of [...nextAt.keys()]) {
+        if (!keep.has(input)) {
+          nextAt.delete(input);
+          waits.delete(input);
+          options.onRemoved?.(input);
+          changed = true;
+        }
+      }
       return changed;
     },
   };
+}
+
+/**
+ * Prove whether a saved project's folder is a Git checkout, classifying permission / privacy refusals separately from
+ * ordinary unavailability. In production `up` / worker runs use `lookSavedRepo` (folder-look.ts child process, never
+ * setting `cwd` to `input` on the control loop); this helper serves injected test `gitRunner` seams.
+ */
+export async function upProveSavedDetailed(
+  gitRun: (file: string, args: readonly string[], opts?: { cwd?: string }) => Promise<{ code: number | null; stdout: string; stderr?: string }>,
+  input: string,
+  look: FolderLookOptions = {},
+): Promise<SavedRepoProbe> {
+  let top: { code: number | null; stdout: string; stderr?: string };
+  try {
+    top = await gitRun("git", ["rev-parse", "--show-toplevel"], { cwd: resolve(input) });
+  } catch (error) {
+    const detail = describe(error);
+    return isPermissionRefusal(error) ? { kind: "permission", detail } : { kind: "unavailable", detail };
+  }
+  if (top.code !== 0) {
+    const detail = (top.stderr ?? "").trim() || `git exited ${String(top.code)}`;
+    return isPermissionRefusal(detail) ? { kind: "permission", detail } : { kind: "unavailable", detail };
+  }
+  const answered = await lookIdentities([resolve(input), top.stdout.trim()], look);
+  if (!answered.ok) return { kind: "unavailable", detail: answered.why };
+  const line = answered.value.get(resolve(input)) ?? null, root = answered.value.get(top.stdout.trim()) ?? null;
+  return line === null || root === null ? { kind: "unavailable", detail: "unreadable path" } : { kind: "ok", line, root };
 }
 
 /**
@@ -14857,14 +15066,10 @@ export function upDeferredRetry<T>(inputs: readonly string[], prove: (input: str
  * --show-toplevel` (bounded, its own process), then the real paths of the saved line and of the checkout, resolved off
  * the thread under a deadline (folder-look.ts). Null when it isn't one, or didn't answer.
  */
-export async function upProveSaved(gitRun: (file: string, args: readonly string[], opts?: { cwd?: string }) => Promise<{ code: number | null; stdout: string }>,
+export async function upProveSaved(gitRun: (file: string, args: readonly string[], opts?: { cwd?: string }) => Promise<{ code: number | null; stdout: string; stderr?: string }>,
   input: string, look: FolderLookOptions = {}): Promise<{ line: string; root: string } | null> {
-  const top = await gitRun("git", ["rev-parse", "--show-toplevel"], { cwd: resolve(input) });
-  if (top.code !== 0) return null;
-  const answered = await lookIdentities([resolve(input), top.stdout.trim()], look);
-  if (!answered.ok) return null;
-  const line = answered.value.get(resolve(input)) ?? null, root = answered.value.get(top.stdout.trim()) ?? null;
-  return line === null || root === null ? null : { line, root };
+  const probed = await upProveSavedDetailed(gitRun, input, look);
+  return probed.kind === "ok" ? { line: probed.line, root: probed.root } : null;
 }
 
 /** What `up` hands its next worker after the worker reports which saved projects it still holds start authority for:
@@ -15621,10 +15826,15 @@ async function flakyCommand(positional: readonly string[], flags: Map<string, st
  * 30 minutes through the plane's own gh. A failure here never reaches the loop: it is tried on the next pass. */
 export async function refreshLearning(store: Store, now: () => Date, reads?: GhRead): Promise<void> {
   // Its writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait (loop-yield.ts).
+  const turn = loopSlicer();
   await writerFree(store, WRITER_WAIT_MS);
-  try { backfillMemoryUse(store, now()); } catch { /* advisory: the next pass tries again */ }
+  try { backfillMemoryUse(store, now(), 50); } catch { /* advisory: the next pass tries again */ }
+  await turn();
   // Project memory's clean-up proposals: deterministic, a quiet project at most weekly. Nothing changes until a person accepts.
-  for (const repo of store.knownRepos()) { try { scheduledTidy(store, repo, now()); } catch { /* the next pass tries again */ } }
+  for (const repo of store.knownRepos()) {
+    try { scheduledTidy(store, repo, now()); } catch { /* the next pass tries again */ }
+    await turn();
+  }
   for (const repo of store.knownRepos()) {
     try {
       const key = ciCursorKey(repo), at = now();
@@ -15632,6 +15842,7 @@ export async function refreshLearning(store: Store, now: () => Date, reads?: GhR
       store.setServiceCursor(key, at.getTime(), at);
       await observeCiAttempts(store, repo, reads ?? githubReads(releaseExec, releaseTools().gh, { retry: true }), at);
     } catch { /* advisory: the next pass tries again */ }
+    await turn();
   }
 }
 
@@ -18364,9 +18575,9 @@ function dispatchOffLoop(context: Context, runFor: number | null): boolean {
 type EngineDispatch = { coordinator: DispatchCoordinator; worker: DispatchWorkerHandle | null; close: () => Promise<void> };
 
 /**
- * Start a worker's engine dispatch, or say why it can't start (thrown: a missing engine, or a Node whose SQLite is
- * below the floor — engine-sqlite-floor.ts). Null only for an in-memory database (tests), which no engine can open:
- * such a watch reconciles and reviews but builds nothing.
+ * Start a worker's engine dispatch, or say why it can't start (thrown: a missing or mismatched engine).
+ * Null only for an in-memory database (tests), which no engine can open: such a watch reconciles and reviews
+ * but builds nothing.
  */
 async function startEngineDispatch(context: Context, args: { runner: string; repos: readonly string[]; runFor: number | null; progress: (line: string) => void }): Promise<EngineDispatch | null> {
   if (context.databaseFile === ":memory:") return null;
@@ -18375,6 +18586,8 @@ async function startEngineDispatch(context: Context, args: { runner: string; rep
     stateDir: dirname(context.databaseFile),
     runner: args.runner,
     repos: [...args.repos],
+    // `up` already emitted any unpatched Node SQLite warning once in the parent process.
+    skipSqliteFloorCheck: context.upRole !== undefined,
     onLog: line => args.progress(`engine: ${line}`),
   });
   setActiveGitEngineClient(engine);

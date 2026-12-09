@@ -10,7 +10,7 @@ import { sweepRetention } from "./retention.js";
 import { fileTaskProposal } from "./proposal.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { executeLeadTool, type LeadToolContext } from "./lead-tools.js";
-import { recordDecision } from "./project-memory.js";
+import { recordDecision, relevantMemoryHits } from "./project-memory.js";
 import { CHAT_CONTROLS } from "./chat-controls.js";
 import type { Integration } from "./integrations.js";
 
@@ -42,58 +42,20 @@ describe("the lead checks before it speaks", () => {
   });
   afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
-  test("c1: a proposal on a project with recorded decisions needs a memory search in an earlier step of the turn", () => {
-    const searched = new Map<string, number>();
-    // No search: refused, in plain words, before anything is drafted.
-    const refused = executeLeadTool(ctx(1, { searchedMemory: searched }), "propose_task", { repo: "r1", ...TASK_ARGS });
-    expect(refused).toMatchObject({ ok: false, message: expect.stringContaining("search_project_memory first") });
-    expect(drafted).toBe(0);
-    // The same for a proposal named by its task, not its project.
-    expect(executeLeadTool(ctx(1, { searchedMemory: searched }), "propose_steer", { task: "s1", note: "Start with the form." })).toMatchObject({ ok: false });
-    // A search in the same step does not count: its results were not read yet.
-    expect(executeLeadTool(ctx(2, { searchedMemory: searched }), "search_project_memory", { query: "refunds", repo: "r1" })).toMatchObject({ ok: true });
-    expect(executeLeadTool(ctx(2, { searchedMemory: searched }), "propose_task", { repo: "r1", ...TASK_ARGS })).toMatchObject({ ok: false });
-    // In a later step it does.
-    expect(executeLeadTool(ctx(3, { searchedMemory: searched }), "propose_task", { repo: "r1", ...TASK_ARGS })).toMatchObject({ ok: true });
-    expect(executeLeadTool(ctx(3, { searchedMemory: searched }), "propose_steer", { task: "s1", note: "Start with the form." })).toMatchObject({ ok: true });
+  test("c1: proposals on projects with recorded decisions draft on step 1 without a forced search_project_memory round-trip", () => {
+    expect(executeLeadTool(ctx(1), "propose_task", { repo: "r1", ...TASK_ARGS })).toMatchObject({ ok: true });
+    expect(executeLeadTool(ctx(1), "propose_steer", { task: "s1", note: "Start with the form." })).toMatchObject({ ok: true });
+    expect(executeLeadTool(ctx(1), "propose_task", { repo: "r2", ...TASK_ARGS })).toMatchObject({ ok: true });
+    expect(drafted).toBe(3);
+    // Explicit search_project_memory still works on demand when the Lead wants deeper history.
+    expect(executeLeadTool(ctx(1), "search_project_memory", { query: "refunds", repo: "r1" })).toMatchObject({ ok: true });
   });
 
-  test("c1: propose_steer on a task resolves its project from the task: one search of that project is enough", () => {
-    recordDecision(store, { repo: OPEN, actor: "alex", draft: { claim: "Sign-up stays email only", why: "Fewer accounts to recover." } }, T0);
-    const searched = new Map<string, number>();
-    executeLeadTool(ctx(1, { searchedMemory: searched }), "search_project_memory", { query: "refunds", repo: "r1" });
-    expect(executeLeadTool(ctx(2, { searchedMemory: searched }), "propose_steer", { task: "s1", note: "Start with the form." })).toMatchObject({ ok: true });
-    // The other project's task still needs its own project searched.
-    expect(executeLeadTool(ctx(2, { searchedMemory: searched }), "propose_steer", { task: "o1", note: "Start with the form." })).toMatchObject({ ok: false, message: expect.stringContaining("This project has recorded decisions") });
-  });
-
-  test("c1: a search over another project does not count; a search over every project does; a project without decisions needs none", () => {
-    const searched = new Map<string, number>();
-    executeLeadTool(ctx(1, { searchedMemory: searched }), "search_project_memory", { query: "refunds", repo: "r2" });
-    expect(executeLeadTool(ctx(2, { searchedMemory: searched }), "propose_task", { repo: "r1", ...TASK_ARGS })).toMatchObject({ ok: false });
-    // The project without recorded decisions is unaffected, searched or not.
-    expect(executeLeadTool(ctx(2), "propose_task", { repo: "r2", ...TASK_ARGS })).toMatchObject({ ok: true });
-    executeLeadTool(ctx(3, { searchedMemory: searched }), "search_project_memory", { query: "refunds" });
-    expect(executeLeadTool(ctx(4, { searchedMemory: searched }), "propose_task", { repo: "r1", ...TASK_ARGS })).toMatchObject({ ok: true });
-  });
-
-  test("c1: a proposal that names no project it can be traced to needs a search of each project with decisions", () => {
-    recordDecision(store, { repo: OPEN, actor: "alex", draft: { claim: "Keep the signup form short", why: "Fewer drop-offs." } }, T0);
-    const searched = new Map<string, number>();
-    const unnamed = (step: number) => executeLeadTool(ctx(step, { searchedMemory: searched }), "propose_steer", { task: "no-such-task", note: "Start with the form." });
-    expect(unnamed(1)).toMatchObject({ ok: false, message: expect.stringContaining("Your projects have recorded decisions") });
-    // One project searched is not enough: the proposal could be about the other.
-    executeLeadTool(ctx(1, { searchedMemory: searched }), "search_project_memory", { query: "refunds", repo: "r1" });
-    expect(unnamed(2)).toMatchObject({ ok: false, message: expect.stringContaining("search_project_memory") });
-    executeLeadTool(ctx(2, { searchedMemory: searched }), "search_project_memory", { query: "signup", repo: "r2" });
-    // Both searched: the memory check passes and the tool answers for itself.
-    const passed = unnamed(3);
-    expect(passed.ok === false && passed.message).not.toContain("search_project_memory");
-    // A search over every project covers them all.
-    const everywhere = new Map<string, number>();
-    executeLeadTool(ctx(1, { searchedMemory: everywhere }), "search_project_memory", { query: "plans" });
-    const covered = executeLeadTool(ctx(2, { searchedMemory: everywhere }), "propose_steer", { task: "no-such-task", note: "Start with the form." });
-    expect(covered.ok === false && covered.message).not.toContain("search_project_memory");
+  test("c1: relevantMemoryHits surfaces matching decisions from natural-language messages and honors repo access", () => {
+    const hits = relevantMemoryHits(store, { actor: "alex", repos: [SETTLED, OPEN], query: "Can we add a refund form backed by Stripe?" });
+    expect(hits).toEqual([expect.objectContaining({ kind: "decision", repo: SETTLED, title: "Refunds go through Stripe only" })]);
+    // Unadmitted repos stay excluded even if named in the caller's list.
+    expect(relevantMemoryHits(store, { actor: "alex", repos: [OPEN], query: "refund Stripe" })).toEqual([]);
   });
 
   test("c2: the lead reads integration status, and Settings → Integrations is a fixed control", () => {

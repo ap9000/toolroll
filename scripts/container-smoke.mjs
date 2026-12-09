@@ -15,7 +15,7 @@
  * under "Fix it with:" before the second start. Runs inside a throwaway container as the lane's user: it reads no
  * secret, calls no model, and needs only the public npm registry.
  *
- *   node container-smoke.mjs --tarball <file.tgz> [--umask <octal>] [--home-prefix] [--node-major <n>] --first open|refuse [--words <regex>]...
+ *   node container-smoke.mjs --tarball <file.tgz> [--umask <octal>] [--home-prefix] [--node-major <n>] --first open|refuse [--words <regex>]... [--warn <regex>]...
  *     [--repair] --again open|refuse
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -30,6 +30,7 @@ const tarball = flag("--tarball");
 const first = flag("--first");
 const again = flag("--again");
 const words = args.flatMap((one, at) => one === "--words" ? [new RegExp(args[at + 1])] : []);
+const warns = args.flatMap((one, at) => one === "--warn" ? [new RegExp(args[at + 1])] : []);
 const repair = args.includes("--repair");
 if (tarball === undefined || !["open", "refuse"].includes(first) || !["open", "refuse"].includes(again)) {
   process.stderr.write("usage: node container-smoke.mjs --tarball <file.tgz> --first open|refuse [--words <regex>]... [--repair] --again open|refuse\n");
@@ -137,6 +138,7 @@ async function expectRun(name, expected, result) {
   if (expected === "open") {
     const seen = result.opened;
     say(seen !== false, `${name}: the screen opened`, seen !== false ? "" : result.out.trim().split("\n").slice(-8).join(" | "));
+    for (const pattern of warns) say(pattern.test(result.out), `${name}: warns ${pattern}`, pattern.test(result.out) ? "" : result.out.trim().split("\n").slice(-12).join(" | "));
     say(localModeOn() === true, `${name}: password-free (local mode on in the database)`);
     if (seen === false) return;
     say(seen.stop.code === 0, `${name}: \`toolroll stop\` stopped it`, seen.stop.out.trim());
