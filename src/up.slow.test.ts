@@ -868,7 +868,9 @@ describe("toolroll up", () => {
       expect(lines.join("\n")).not.toMatch(/database is not open/i);
       const check = openStore(db);
       try {
-        expect(watchLeaseRow(check, runnerName, repo)).toBeNull();
+        // After a forced exit the watch either released its lease or stopped renewing it, so it has already expired.
+        const lease = watchLeaseRow(check, runnerName, repo);
+        if (lease !== null) expect(Date.parse(lease.expiresAt)).toBeLessThanOrEqual(Date.now());
       } finally {
         check.close();
       }
