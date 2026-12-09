@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
+import { updateActivationGated } from "../update-primitives.js";
 import { readRuntimeUpdateJournal, runtimeUpdateJournalSchema, stagedStartedAt, updaterStartingOf, type JournalRead } from "./update-journal.js";
 
 const verdict = (read: JournalRead<unknown>): SampleVerdict => read.ok ? { ok: true } : { ok: false, lines: read.issues.map(issue => issue.line) };
@@ -69,5 +73,24 @@ describe("the update journal contracts", () => {
     expect(stagedStartedAt({ startedAt: 5 })).toBe("5");
     expect(stagedStartedAt([])).toBe("");
     expect(stagedStartedAt(null)).toBeNull();
+  });
+
+  it("updateActivationGated ignores an empty owner-only agent-fence placeholder but fails closed on corrupt or symlink journals", () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-gate-placeholder-"));
+    try {
+      const file = join(dir, "toolroll-update.json");
+      expect(updateActivationGated(dir)).toBe(false);
+      writeFileSync(file, "", { mode: 0o600 });
+      expect(updateActivationGated(dir)).toBe(false);
+      writeFileSync(file, "{corrupt", { mode: 0o600 });
+      expect(updateActivationGated(dir)).toBe(true);
+      rmSync(file);
+      const target = join(dir, "real.json");
+      writeFileSync(target, "", { mode: 0o600 });
+      symlinkSync(target, file);
+      expect(updateActivationGated(dir)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

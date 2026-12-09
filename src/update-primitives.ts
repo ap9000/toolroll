@@ -201,7 +201,10 @@ function checkedActiveJournal(stateDir: string): RuntimeUpdateJournalRecord | nu
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
-  const read = readRuntimeUpdateJournal(JSON.parse(readFileSync(file, "utf8")));
+  const raw = readFileSync(file, "utf8");
+  // An empty owner-only regular file is the placeholder agent-fence.ts creates before any launch, not an active journal.
+  if (raw.length === 0) return null;
+  const read = readRuntimeUpdateJournal(JSON.parse(raw));
   if (!read.ok) throw Error("Invalid active update journal");
   return TERMINAL_PHASES.has(read.value.phase) ? null : read.value;
 }
