@@ -6,10 +6,11 @@ import { inject, test } from "vitest";
 
 declare module "vitest" { interface ProvidedContext { custodySeed: string } }
 import { briefly, openStore, rebindAdoptedRunClaim, handBackRunForSwitch } from "./store.js";
-import { hostedLeaseHeld, hostIdentityKey } from "./host-custody.js";
-import { runHostCustodyCallbacks } from "./process-custody.js";
+import { hostedLeaseHeld, hostIdentityKey, reserveHostedLaunch } from "./host-custody.js";
+import { launchWitnessedRunHost, runHostCustodyCallbacks } from "./process-custody.js";
 import { register } from "./runner.js";
 import { acquire, reap, release } from "./claim.js";
+import { fakePid } from "../test/fake-pid.js";
 
 test("expired hosted claims and ordered receipts survive interleaved recovery writers", () => {
   const dir = mkdtempSync(join(tmpdir(), "custody-"));
@@ -24,7 +25,7 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
     register(store, {name: "successor", host: "here", repos: ["/repo/custody"], now, newToken: () => "runner-token"});
     store.handle.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,heartbeat_at,expires_at) VALUES('l',?,1,'w',?,?,?)").run(task, at, at, at);
     const id = Number(store.handle.prepare("INSERT INTO run(task_ref,role,lease_id,runner,provider,started_at) VALUES(?,'reviewer','l','w','codex',?)").run(task, at).lastInsertRowid);
-    const launch = { runId: id, pid: 73, started: "proc:00000000-0000-0000-0000-000000000000:13", specDigest: "a".repeat(64) };
+    const launch = { runId: id, pid: fakePid(1), started: "proc:00000000-0000-0000-0000-000000000000:13", specDigest: "a".repeat(64) };
     const cursor = `run_host_cursor:${id}:${hostIdentityKey(launch)}`;
     const writeCursor = store.handle.prepare("INSERT OR REPLACE INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)");
     writeCursor.run(`run_launch:${id}`, JSON.stringify({ ...launch, phase: "host-launch-started" }), at);
@@ -111,6 +112,67 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
     assert.throws(() => handBackRunForSwitch(peer, id, "late rollback", now), /no longer owns/);
   } finally {
     peer.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("pre-spawn failure clears host-reserved while post-spawn failure preserves it, and sealed launches allow sequential re-reservation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "custody-gate-"));
+  const file = join(dir, "orders.db");
+  const store = openStore(file);
+  const now = new Date("2026-12-01T00:00:00.000Z");
+  const at = now.toISOString();
+  try {
+    const task = store.refFor("built-in", "custody-gate").id;
+    store.placeTask(task, "/repo/custody");
+    store.handle.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,heartbeat_at,expires_at) VALUES('l-gate',?,1,'w',?,?,?)").run(task, at, at, new Date(now.getTime() + 60_000).toISOString());
+    const runId = Number(store.handle.prepare("INSERT INTO run(task_ref,role,lease_id,runner,provider,branch,worktree,started_at) VALUES(?,'builder','l-gate','w','claude','task/gate',?,?)").run(task, dir, at).lastInsertRowid);
+
+    // 1) Pre-spawn throw before any OS process spawn attempt clears host-reserved.
+    await assert.rejects(() => launchWitnessedRunHost(store, runId, () => now, () => {
+      throw new Error("spec write failed before spawn");
+    }, () => {}), /spec write failed/);
+    assert.equal(store.serviceCursor(`host-reserved:${runId}`), 0);
+
+    // 2) Post-spawn failure (hostSpawnAttempted = true) preserves host-reserved fail-closed.
+    await assert.rejects(() => launchWitnessedRunHost(store, runId, () => now, () => {
+      const err = new Error("started handshake failed after spawn") as Error & { hostSpawnAttempted?: boolean };
+      err.hostSpawnAttempted = true;
+      throw err;
+    }, () => {}), /handshake failed/);
+    assert.equal(store.serviceCursor(`host-reserved:${runId}`), 1);
+
+    // Clear reservation for sequential launch test.
+    store.transact(() => { store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(`host-reserved:${runId}`); });
+
+    // 3) Sequential launch on same runId (e.g. ACP resume-unsupported fallback) succeeds once prior launch is sealed & quiescent.
+    const witness1 = reserveHostedLaunch(store, runId, now);
+    const launch1 = { runId, pid: fakePid(2), started: "proc:00000000-0000-0000-0000-000000000000:21", specDigest: "b".repeat(64) };
+    store.handle.prepare("INSERT OR REPLACE INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
+      .run(`run_launch:${runId}`, JSON.stringify({ ...launch1, phase: "host-launch-started" }), at);
+    store.finishUnspawnedProcess(witness1, now);
+    const cb1 = runHostCustodyCallbacks(store, runId, () => now, launch1);
+    cb1.applyEvent({ v: 1, seq: 1, at, kind: "exited", code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false }, () => {});
+    const term1 = store.handle.prepare("INSERT INTO engine_event(kind,run_id,payload_json,created_at) VALUES('run_host.exited',?,'{}',?)").run(runId, at);
+    store.handle.prepare("INSERT OR REPLACE INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
+      .run(`run_host_cursor:${runId}:${hostIdentityKey(launch1)}`, JSON.stringify({ terminal: true, hostSeq: 1, engineEventSeq: Number(term1.lastInsertRowid) }), at);
+    cb1.sealExit(1);
+    // Quiescence settles once sealed + unoccupied; re-reserving the same runId then succeeds and re-holds the lease.
+    assert.equal(hostedLeaseHeld(store, "l-gate", now), false);
+    assert.equal(store.serviceCursor(`host-quiescent:${runId}`), 1);
+    const witness2 = reserveHostedLaunch(store, runId, now);
+    assert.equal(store.serviceCursor(`host-quiescent:${runId}`), 0);
+    assert.equal(hostedLeaseHeld(store, "l-gate", now), true);
+    store.finishUnspawnedProcess(witness2, now);
+
+    // 4) Stale-runner bulk releaseClaimsOf preserves a live lease when only a closed unsealed reserved run remains on it.
+    store.handle.prepare("UPDATE run SET outcome = 'failed', reason = 'interrupted', finished_at = ? WHERE id = ?").run(at, runId);
+    store.handle.prepare("DELETE FROM service_cursor WHERE key LIKE 'host-sealed:%'").run();
+    assert.deepEqual(store.releaseClaimsOf("w", new Date(now.getTime() + 1_000)), []);
+    const claimRow = store.handle.prepare("SELECT released_at FROM claim WHERE lease_id = 'l-gate'").get() as { released_at: string | null };
+    assert.equal(claimRow.released_at, null);
+  } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

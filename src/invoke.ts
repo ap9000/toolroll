@@ -233,10 +233,12 @@ async function waitForHostCustody(
   runId: number,
   hostDir: string,
   clock: () => Date,
-  options: { shouldHandoff?: () => boolean; shouldStop?: () => boolean },
+  options: { shouldHandoff?: () => boolean; shouldStop?: () => boolean; stopGraceMs?: number },
 ): Promise<void> {
   let lastBeatWall = 0;
   let lastBeatClock = Number.NEGATIVE_INFINITY;
+  let stopSeenAt: number | null = null;
+  const stopGraceMs = options.stopGraceMs ?? 0;
   for (;;) {
     const now = clock();
     let surviving = true;
@@ -248,8 +250,14 @@ async function waitForHostCustody(
       surviving = true;
     }
     if (!surviving) return;
-    if (options.shouldHandoff?.() === true || options.shouldStop?.() === true) {
+    if (options.shouldHandoff?.() === true) {
       throw new RunHostHandedOff(runId, hostDir);
+    }
+    if (options.shouldStop?.() === true) {
+      if (stopSeenAt === null) stopSeenAt = Date.now();
+      if (Date.now() - stopSeenAt >= stopGraceMs) {
+        throw new RunHostHandedOff(runId, hostDir);
+      }
     }
     if (Date.now() - lastBeatWall >= 60_000 || now.getTime() - lastBeatClock >= 60_000) {
       try {
@@ -423,7 +431,11 @@ export async function invokeAgent(
         },
       };
     }
-    await waitForHostCustody(store, runId, adoptRecord.hostDir, clock, options);
+    await waitForHostCustody(store, runId, adoptRecord.hostDir, clock, {
+      ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+      ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
+      stopGraceMs: 2_000,
+    });
     // Behind an update's activation gate the record stays until the update commits: if it rolls back, the restored
     // database still has this run open and the old worker closes it out from the same exit record.
     const adoptExit = tailed.exit;
@@ -1480,8 +1492,17 @@ export async function invokeAgent(
         hostMayRun = false;
         result = { code: 1, stdout: "", stderr: tailed.reason, timedOut: false, notFound: false };
       } else {
+        try {
+          await waitForHostCustody(store, runId, hostDir, clock, {
+            ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
+            ...(launchShouldStop === undefined ? {} : { shouldStop: launchShouldStop }),
+            stopGraceMs: 2_000,
+          });
+        } catch (err) {
+          if (err instanceof RunHostHandedOff) handedOff = true;
+          throw err;
+        }
         hostMayRun = false;
-        await waitForHostCustody(store, runId, hostDir, clock, options);
         // Kept until an update behind its activation gate commits (see the adopted path above).
         hostEgressCounts = tailed.exit.egressCounts;
         result = hostExitToExecResult(tailed.exit);

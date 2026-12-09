@@ -1068,11 +1068,19 @@ fn inspect_private_run_host_in_json(
     }
     match read_bound_exit(&host_dir, &record) {
         Ok(Some(exit)) => {
+            let post_liveness = if matches!(liveness, ProcessLiveness::ProvenGone { .. }) {
+                liveness
+            } else {
+                verify_process_liveness(record.pid, &record.started, probe)
+            };
             return serde_json::json!({
                 "status": "exited",
                 "record": raw_record,
                 "spec": raw_spec,
                 "exit": exit,
+                "hostGone": matches!(post_liveness, ProcessLiveness::ProvenGone { .. }),
+                "hostAlive": matches!(post_liveness, ProcessLiveness::Alive),
+                "livenessUnknown": matches!(post_liveness, ProcessLiveness::Unknown { .. }),
             });
         }
         Err(err) => {
@@ -1248,6 +1256,26 @@ where
                     });
                 }
                 records.push(raw_rec);
+            }
+            Some("exited") => {
+                if inspected.get("livenessUnknown").and_then(Value::as_bool) == Some(true) {
+                    return serde_json::json!({
+                        "status": "unknown",
+                        "reason": format!("run #{id}: host process liveness could not be verified after exit.json"),
+                    });
+                }
+                records.push(raw_rec);
+                if inspected.get("hostAlive").and_then(Value::as_bool) == Some(true) {
+                    live_pids.push(parsed.pid);
+                    if let Some(dist) = inspected
+                        .pointer("/spec/runtimeDist")
+                        .and_then(Value::as_str)
+                    {
+                        if !dist.is_empty() && !live_runtimes.iter().any(|d| d == dist) {
+                            live_runtimes.push(dist.to_string());
+                        }
+                    }
+                }
             }
             Some("alive") => {
                 records.push(raw_rec);
@@ -1599,7 +1627,9 @@ enum WatchCmd {
         std::sync::mpsc::Sender<Result<(), String>>,
     ),
     RemovePath(WatchHandle),
+    #[cfg(target_os = "macos")]
     WatchPid(u32, std::sync::mpsc::Sender<Result<(), String>>),
+    #[cfg(target_os = "macos")]
     UnwatchPid(u32),
     Shutdown,
 }
@@ -1673,14 +1703,27 @@ impl RunHostWatcher {
     }
 
     pub fn watch_pid(&self, pid: u32) -> Result<(), String> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.push_cmd(WatchCmd::WatchPid(pid, tx))?;
-        rx.recv().map_err(|_| "watcher dropped".to_string())?
+        #[cfg(target_os = "macos")]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.push_cmd(WatchCmd::WatchPid(pid, tx))?;
+            rx.recv().map_err(|_| "watcher dropped".to_string())?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = pid;
+            Ok(())
+        }
     }
 
     pub fn unwatch_pid(&self, pid: u32) {
+        #[cfg(target_os = "macos")]
         if !self.closed.load(Ordering::Acquire) {
             let _ = self.push_cmd(WatchCmd::UnwatchPid(pid));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = pid;
         }
     }
 
@@ -2306,10 +2349,6 @@ mod os_watch {
                             }
                         }
                     }
-                    WatchCmd::WatchPid(_, reply) => {
-                        let _ = reply.send(Ok(()));
-                    }
-                    WatchCmd::UnwatchPid(_) => {}
                 }
             }
         }
@@ -3397,6 +3436,50 @@ mod tests {
             ),
             "expected UnsupportedVersion with host_gone=true after exit, got {gone_inspected:?}"
         );
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn census_preserves_live_or_unknown_host_after_exit_file() {
+        let state_dir = scratch_private_dir("s2wire-c16-exit-liveness");
+        let started = format!("darwin:{BOOT_A}:1700000000:123456");
+        let probe = FakeProbe::new(Some(BOOT_A));
+        let (host, binding) = setup_valid_host(&state_dir, 91, 4911, &started, 1);
+        let exit = serde_json::json!({
+            "v": 1, "runId": 91, "hostPid": 4911, "hostStarted": started,
+            "specDigest": binding.spec_digest, "code": 0, "timedOut": false,
+            "notFound": false, "stopped": false, "stoppedByPlane": false,
+            "stdout": "", "stderr": "", "sessionId": null, "lastSeq": 1,
+            "finishedAt": "2026-12-08T12:00:01.000Z", "error": null,
+        });
+        host.write_atomic("exit.json", &serde_json::to_vec(&exit).unwrap())
+            .expect("write exit");
+        let mut bindings = HashMap::new();
+        bindings.insert(91, Ok(binding));
+
+        // Still alive after publishing exit.json: status is exited, but census still protects pid + runtimeDist.
+        probe.set_alive(4911, IdentityProvider::DarwinLibproc, &started);
+        let live_census = list_private_run_hosts_json(&state_dir, &bindings, &probe);
+        assert_eq!(live_census["status"], "ok");
+        assert_eq!(live_census["livePids"], serde_json::json!([4911]));
+        assert_eq!(
+            live_census["liveRuntimes"],
+            serde_json::json!(["/tmp/dist"])
+        );
+
+        // Unknown liveness after publishing exit.json: census fails closed as unknown.
+        probe.remove(4911);
+        probe.set_existence(4911, crate::liveness::ProcessExistence::Unknown);
+        let unknown_census = list_private_run_hosts_json(&state_dir, &bindings, &probe);
+        assert_eq!(unknown_census["status"], "unknown");
+
+        // Proven gone after publishing exit.json: census clears livePids + liveRuntimes.
+        probe.remove(4911);
+        let gone_census = list_private_run_hosts_json(&state_dir, &bindings, &probe);
+        assert_eq!(gone_census["status"], "ok");
+        assert_eq!(gone_census["livePids"], serde_json::json!([]));
+        assert_eq!(gone_census["liveRuntimes"], serde_json::json!([]));
 
         let _ = std::fs::remove_dir_all(&state_dir);
     }

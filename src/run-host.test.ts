@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   createRunHostDir,
   distSupportsAdopt,
+  distSupportsCustodyReceipts,
   inspectRunHost,
   isCredentialEnvName,
   liveRunHostRuntimes,
@@ -200,8 +201,16 @@ describe("detached run host (src/run-host.ts)", () => {
       onEvent: ev => firstSeen.push(ev),
     });
     expect(first.kind).toBe("exited");
-    expect(firstSeen.length).toBeGreaterThanOrEqual(2);
-    expect(first.lastSeq).toBe(firstSeen[firstSeen.length - 1]!.seq);
+    const diskEvents = readFileSync(join(hostDir, "events.jsonl"), "utf8")
+      .split("\n")
+      .filter(line => line.trim().length > 0)
+      .map(line => JSON.parse(line) as RunHostEvent);
+    expect(firstSeen).toEqual(diskEvents);
+    expect(firstSeen.map(e => e.kind)).toContain("host-started");
+    expect(firstSeen.map(e => e.kind)).toContain("agent-spawned");
+    expect(firstSeen.some(e => e.kind === "stdout" && e.data.includes("idempotent-replay\n"))).toBe(true);
+    expect(firstSeen[firstSeen.length - 1]?.kind).toBe("exited");
+    expect(first.lastSeq).toBe(diskEvents[diskEvents.length - 1]!.seq);
 
     // Re-supervising from `first.lastSeq` replays zero duplicate events (rollback/restart idempotency).
     const replayAtEnd: RunHostEvent[] = [];
@@ -213,14 +222,14 @@ describe("detached run host (src/run-host.ts)", () => {
     expect(replayAtEnd).toEqual([]);
     expect(second.lastSeq).toBe(first.lastSeq);
 
-    // Re-supervising from seq 1 delivers strictly seq > 1.
+    // Re-supervising from seq 1 delivers strictly seq > 1 matching the independent producer log.
     const replayFromOne: RunHostEvent[] = [];
     const third = await superviseRunHost(stateDir, rec, {
       deadlineMs: 12_000,
       onEvent: ev => replayFromOne.push(ev),
     }, 1);
     expect(third.kind).toBe("exited");
-    expect(replayFromOne.map(e => e.seq)).toEqual(firstSeen.filter(e => e.seq > 1).map(e => e.seq));
+    expect(replayFromOne).toEqual(diskEvents.filter(e => e.seq > 1));
   });
 
   test("refuses an unknown protocol version in spec parsing, inspection, and host process", async () => {
@@ -405,13 +414,86 @@ describe("detached run host (src/run-host.ts)", () => {
     ).rejects.toThrow(/Aborted supervising run host #304/);
   });
 
-  test("distSupportsAdopt reads capabilities.json strictly", () => {
+  test("distSupportsAdopt and distSupportsCustodyReceipts read capabilities.json strictly", () => {
     const dir = scratch();
     expect(distSupportsAdopt(dir)).toBe(false);
+    expect(distSupportsCustodyReceipts(dir)).toBe(false);
+    // 0.9.155 capability file: adopts run hosts but does not emit Slice-2 custody receipts.
     writeFileSync(join(dir, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
     expect(distSupportsAdopt(dir)).toBe(true);
-    writeFileSync(join(dir, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: false }));
+    expect(distSupportsCustodyReceipts(dir)).toBe(false);
+    // Slice-2 capability file: adopts run hosts and emits per-launch custody receipts.
+    writeFileSync(join(dir, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true, runHostProtocol: [1] }));
+    expect(distSupportsAdopt(dir)).toBe(true);
+    expect(distSupportsCustodyReceipts(dir)).toBe(true);
+    writeFileSync(join(dir, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: false, custodyReceipts: true }));
     expect(distSupportsAdopt(dir)).toBe(false);
+    expect(distSupportsCustodyReceipts(dir)).toBe(false);
+  });
+
+  test("superviseRunHost accepts legacy identity-less container-empty events from 0.9.155 hosts", async () => {
+    const stateDir = scratch();
+    const runId = 319;
+    const hostDir = createRunHostDir(stateDir, runId);
+    const specDigest = "d".repeat(64);
+    const started = "2026-12-08T12:00:00.000Z";
+    const rec: RunHostRecord = {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      hostDir,
+      specPath: runHostSpecPath(hostDir),
+      specDigest,
+      runtimeDist: join(stateDir, "dist"),
+      pid: 424319,
+      started,
+      role: "builder",
+      provider: "claude",
+      model: null,
+      taskRef: 1,
+      taskId: "t-319",
+      leaseId: "l-319",
+      branch: null,
+      worktree: null,
+      phase: "build",
+      lastSeq: 0,
+      createdAt: started,
+    };
+    const events = [
+      { seq: 1, event: { v: 1, seq: 1, at: started, kind: "host-started", hostPid: rec.pid, hostStarted: started } },
+      { seq: 2, event: { v: 1, seq: 2, at: started, kind: "container-empty" } },
+      { seq: 3, event: { v: 1, seq: 3, at: started, kind: "exited", code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false } },
+    ];
+    let emptyCalls = 0;
+    const outcome = await superviseRunHost(stateDir, rec, {
+      engine: {
+        async request<T>(method: "GET" | "POST" | "DELETE", path: string): Promise<{ status: number; body: T }> {
+          if (method === "POST" && (path.endsWith("/launch") || path.endsWith("/ack"))) return { status: 200, body: { ok: true } as T };
+          if (method === "GET" && path.includes("/events")) {
+            const afterSeq = Number(new URL(`http://x${path}`).searchParams.get("afterSeq") ?? "0");
+            return { status: 200, body: { runId, summary: { runId, lastSeq: 3, status: "exited" }, events: events.filter(e => e.seq > afterSeq) } as T };
+          }
+          if (method === "GET" && path.endsWith("/exit")) {
+            return {
+              status: 200,
+              body: {
+                v: 1, runId, hostPid: rec.pid, hostStarted: started, specDigest,
+                code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false,
+                stdout: "", stderr: "", sessionId: null, lastSeq: 3, egressCounts: null, finishedAt: started, error: null,
+              } as T,
+            };
+          }
+          return { status: 404, body: {} as T };
+        },
+        onEvent() { return () => {}; },
+      },
+      deadlineMs: 3_000,
+      onContainerEmpty: (info) => {
+        expect(info).toBeUndefined();
+        emptyCalls += 1;
+      },
+    });
+    expect(outcome.kind).toBe("exited");
+    expect(emptyCalls).toBe(1);
   });
 
   test("plain transport spec with only idleTimeoutMs honors the idle watchdog instead of the 15 s hard kill", async () => {

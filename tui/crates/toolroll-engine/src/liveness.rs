@@ -593,12 +593,35 @@ mod native_os {
         })
     }
 
+    fn boot_time_secs() -> Option<u64> {
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        for line in stat.lines() {
+            if let Some(rest) = line.strip_prefix("btime ") {
+                if let Ok(v) = rest.trim().parse::<u64>() {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+
+    fn clk_tck() -> Option<u64> {
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        (hz > 0).then_some(hz as u64)
+    }
+
     pub fn identity(pid: u32, provider: Option<IdentityProvider>) -> Option<String> {
         if pid <= 1 || pid > i32::MAX as u32 {
             return None;
         }
         match provider {
-            Some(IdentityProvider::DarwinLibproc | IdentityProvider::PsIso) => None,
+            Some(IdentityProvider::DarwinLibproc) => None,
+            Some(IdentityProvider::PsIso) => {
+                let start_ticks = inspect(pid)?.start_ticks?;
+                let btime = boot_time_secs()?;
+                let hz = clk_tck()?;
+                unix_secs_to_iso(btime.checked_add(start_ticks / hz)?)
+            }
             Some(IdentityProvider::Proc) | None => Some(format!(
                 "proc:{}:{}",
                 boot_id()?,

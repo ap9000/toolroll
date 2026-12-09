@@ -908,7 +908,27 @@ impl SupervisionHandle {
                         if existing == rec_write {
                             return Ok(false);
                         }
-                        return Ok(true);
+                        let prior_sealed = existing.require_binding().ok().is_some_and(|b| {
+                            let lk = launch_cursor_key_from_binding(run_id, &b);
+                            let seal_key = lk.replacen("run_host_cursor:", "host-sealed:", 1);
+                            let sealed = txn
+                                .query_row(
+                                    "SELECT value FROM service_cursor WHERE key = ?",
+                                    [&seal_key],
+                                    |r| r.get::<_, i64>(0),
+                                )
+                                .ok()
+                                .unwrap_or(0)
+                                > 0;
+                            let term_ok = read_cursor_json::<PersistedCursor>(txn, &lk)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|c| c.terminal && c.event_gap.is_none());
+                            sealed && term_ok
+                        });
+                        if !prior_sealed {
+                            return Ok(true);
+                        }
                     }
                 }
                 record_durable_launch(txn, run_id, &rec_write)?;
@@ -1922,20 +1942,41 @@ impl RunHostSupervisor {
         run_id: i64,
         observed_at: Option<Instant>,
     ) {
-        if self.runs.get(&run_id).is_some_and(|t| {
-            t.summary.status.is_terminal()
-                || (t.summary.status == SupervisedStatus::UnsupportedVersion
-                    && t.summary.host_gone == Some(true))
-        }) {
-            return;
-        }
         let binding = match self.ctx.load_launch_binding(run_id).await {
             Ok(b) => b,
             Err(reason) => {
+                if self.runs.get(&run_id).is_some_and(|t| {
+                    t.summary.status.is_terminal()
+                        || (t.summary.status == SupervisedStatus::UnsupportedVersion
+                            && t.summary.host_gone == Some(true))
+                }) {
+                    return;
+                }
                 self.record_storage_error(run_id, reason).await;
                 return;
             }
         };
+        let binding_lk = launch_cursor_key_from_binding(run_id, &binding);
+        if let Some(existing) = self.runs.get(&run_id) {
+            if existing.launch_key != binding_lk {
+                // A newer sequential launch replaced a prior sealed launch for this run_id.
+                if let Some(mut old) = self.runs.remove(&run_id) {
+                    old.unwatch(&self.watcher);
+                }
+                if let Ok(mut set) = self.ctx.stop_requested.lock() {
+                    set.remove(&run_id);
+                }
+                if let Ok(mut g) = self.ctx.summaries.lock() {
+                    g.remove(&run_id);
+                }
+                self.storage_errors.clear_dedup(Some(run_id));
+            } else if existing.summary.status.is_terminal()
+                || (existing.summary.status == SupervisedStatus::UnsupportedVersion
+                    && existing.summary.host_gone == Some(true))
+            {
+                return;
+            }
+        }
         match inspect_run_host_in(root_dir, run_id, &binding, self.ctx.probe.as_ref()) {
             InspectedRunHost::NoPointer => {
                 if self

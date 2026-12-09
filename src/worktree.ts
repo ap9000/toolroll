@@ -290,6 +290,13 @@ export function recordWorktreeProcess(store: Store, path: string, runner: string
 
 /** Read-only occupancy witness shared with stop settlement (routed through Rust `toolroll-engine liveness`). */
 export function worktreeProcessOccupancy(path: string, requireExisting = false): { held: true; by: number } | { held: false } {
+  if (!requireExisting) {
+    const absent = (file: string): boolean => {
+      try { lstatSync(file); return false; }
+      catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+    };
+    if (absent(reservationPath(path)) && absent(join(path, MARKER))) return { held: false };
+  }
   const machine = thisMachine();
   const bootId = currentBootId();
   const args = [
@@ -303,7 +310,7 @@ export function worktreeProcessOccupancy(path: string, requireExisting = false):
   ];
   const res = execEngineLivenessSync<{ held: boolean; by?: number; unreadable?: string }>(args);
   if (res === null || res.unreadable !== undefined) {
-    return { held: true, by: 0 };
+    throw new Error(res?.unreadable ?? `${path}: workspace occupancy could not be verified`);
   }
   return res.held ? { held: true, by: typeof res.by === "number" ? res.by : 0 } : { held: false };
 }
@@ -403,7 +410,8 @@ export class WorktreePool {
    * may be in costs a retry, and taking one they are in costs their work.
    */
   inUse(path: string): { held: true; by: number } | { held: false } {
-    return worktreeProcessOccupancy(path);
+    try { return worktreeProcessOccupancy(path); }
+    catch { return { held: true, by: 0 }; }
   }
 
   /**

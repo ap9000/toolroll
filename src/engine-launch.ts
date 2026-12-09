@@ -12,7 +12,7 @@
  *   coexistence check warns once per start on unpatched Node SQLite (< 3.51.3 / < 3.50.7).
  */
 import { randomBytes } from "node:crypto";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -38,10 +38,19 @@ export type EngineSelfCheckResult = {
   reason: string;
 };
 
+let testEngineBinaryOverride: string | null = null;
+
+/** Explicit in-process test seam for engine binary injection (never read from process.env). */
+export function setEngineBinaryForTests(binary: string | null): void {
+  testEngineBinaryOverride = binary;
+  cachedLivenessBin = undefined;
+}
+
 /** Locate the native `toolroll-engine` binary: bundled dist/engine/<platform>-<arch>/ first, then local dev build. */
-export function resolveEngineBinary(env: NodeJS.ProcessEnv = process.env): string | null {
-  const override = env["TOOLROLL_ENGINE_BIN"];
-  if (typeof override === "string" && override !== "" && existsSync(override)) return realpathSync(override);
+export function resolveEngineBinary(): string | null {
+  if (testEngineBinaryOverride !== null) {
+    return existsSync(testEngineBinaryOverride) ? realpathSync(testEngineBinaryOverride) : testEngineBinaryOverride;
+  }
   const here = dirname(fileURLToPath(import.meta.url));
   const pkgRoot = resolve(here, "..");
   const target = `${process.platform}-${process.arch}`;
@@ -454,15 +463,15 @@ export function activeEngineClient(): EngineChannel | null {
   return currentEngineClient;
 }
 
+function resolvedLivenessBinary(): string | null {
+  if (testEngineBinaryOverride !== null) return testEngineBinaryOverride;
+  if (cachedLivenessBin === undefined) cachedLivenessBin = resolveEngineBinary();
+  return cachedLivenessBin;
+}
+
 /** Run a one-shot `toolroll-engine liveness <args>` check with minimal env; returns parsed JSON or null. */
 export function execEngineLivenessSync<T>(args: readonly string[], timeoutMs = 5_000): T | null {
-  let bin: string | null;
-  const override = process.env["TOOLROLL_ENGINE_BIN"];
-  if (typeof override === "string" && override !== "") bin = override;
-  else {
-    if (cachedLivenessBin === undefined) cachedLivenessBin = resolveEngineBinary();
-    bin = cachedLivenessBin;
-  }
+  const bin = resolvedLivenessBinary();
   if (bin === null) return null;
   const ran = spawnSync(bin, ["liveness", ...args], {
     cwd: "/",
@@ -478,6 +487,32 @@ export function execEngineLivenessSync<T>(args: readonly string[], timeoutMs = 5
   } catch {
     return null;
   }
+}
+
+/** Non-blocking one-shot `toolroll-engine liveness <args>` for startup adoption (never blocks the worker event loop). */
+export function execEngineLivenessAsync<T>(args: readonly string[], timeoutMs = 5_000): Promise<T | null> {
+  const bin = resolvedLivenessBinary();
+  if (bin === null) return Promise.resolve(null);
+  return new Promise(resolveCall => {
+    execFile(bin, ["liveness", ...args], {
+      cwd: "/",
+      env: ENGINE_CHECK_ENV,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer: 8 * 1024 * 1024,
+    }, (err, stdout) => {
+      if (err !== null || typeof stdout !== "string") {
+        resolveCall(null);
+        return;
+      }
+      try {
+        resolveCall(JSON.parse(stdout.trim()) as T);
+      } catch {
+        resolveCall(null);
+      }
+    });
+  });
 }
 
 type PortEngineReqMsg = { type: "engine-req"; id: number; method: "GET" | "POST" | "DELETE"; path: string; body: unknown; timeoutMs: number };

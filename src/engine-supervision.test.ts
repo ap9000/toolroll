@@ -26,7 +26,9 @@ import {
   proveRunAbsentViaEngine,
   proveRunnerHolderGoneViaEngine,
   registerRunHostLaunch,
+  resolveEngineBinary,
   setActiveEngineClient,
+  setEngineBinaryForTests,
   spawnEngine,
   type EngineChannel,
   type RolePushEvent,
@@ -73,6 +75,7 @@ import { adoptStartupRunsForRepo } from "./operate.js";
 import { adoptableRunsOfRunner, openStore } from "./store.js";
 import { pruneRuntimes, startRuntimeUpdate } from "./toolroll-update.js";
 import { createRunHostTracker, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 
@@ -939,10 +942,12 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       createdAt: new Date().toISOString(),
     };
 
+    const pidA = fakePid(10);
+    const pidB = fakePid(11);
     const allEvents = [
       { seq: 1, event: { v: 1, seq: 1, at: new Date().toISOString(), kind: "host-started", hostPid: record.pid, hostStarted: started } },
-      { seq: 2, event: { v: 1, seq: 2, at: new Date().toISOString(), kind: "agent-spawned", pid: 7001, group: true } },
-      { seq: 3, event: { v: 1, seq: 3, at: new Date().toISOString(), kind: "descendant", pid: 7002, group: false } },
+      { seq: 2, event: { v: 1, seq: 2, at: new Date().toISOString(), kind: "agent-spawned", pid: pidA, group: true } },
+      { seq: 3, event: { v: 1, seq: 3, at: new Date().toISOString(), kind: "descendant", pid: pidB, group: false } },
     ];
     let eventsCalls = 0;
     const mockEngine: EngineChannel = {
@@ -1011,7 +1016,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     });
     expect(outcome.kind).toBe("exited");
     expect(outcome.lastSeq).toBe(3);
-    expect(appliedPids).toEqual([7001, 7002]);
+    expect(appliedPids).toEqual([pidA, pidB]);
     expect(eventsCalls).toBeGreaterThanOrEqual(4);
   });
 
@@ -1028,28 +1033,31 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const runId = Number(store.handle.prepare(
         "INSERT INTO run (task_ref, role, lease_id, runner, provider, branch, worktree, started_at) VALUES (?, 'builder', 'lease-c1', 'w-1', 'claude', 'task/c1', ?, ?)",
       ).run(taskRef, stateDir, now.toISOString()).lastInsertRowid);
-      const launch = { runId, pid: 9101, started: "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796718000:1", specDigest: "a".repeat(64) };
+      const launchPid = fakePid(12);
+      const agentPid = fakePid(13);
+      const childPid = fakePid(14);
+      const launch = { runId, pid: launchPid, started: "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796718000:1", specDigest: "a".repeat(64) };
       const cb = runHostCustodyCallbacks(store, runId, () => now, launch);
 
       // Apply once with monotonic seqs, mark descendant exited, then replay the exact same custody events as on abrupt worker restart.
-      cb.onAgentSpawn(8101, true, 2);
-      cb.onDescendant(8102, false, 3);
-      cb.onDescendantExit(8102, false, 4);
+      cb.onAgentSpawn(agentPid, true, 2);
+      cb.onDescendant(childPid, false, 3);
+      cb.onDescendantExit(childPid, false, 4);
       cb.onContainer({ backend: "cgroup", id: "cg-1", identity: "id-1" }, 5);
       cb.onContainerEmpty({ backend: "cgroup", id: "cg-1", identity: "id-1" }, 6);
       cb.onUnknown(7);
       // Replay pass: must insert zero duplicates and must not resurrect the exited descendant.
-      cb.onAgentSpawn(8101, true, 2);
-      cb.onDescendant(8102, false, 3);
-      cb.onDescendantExit(8102, false, 4);
+      cb.onAgentSpawn(agentPid, true, 2);
+      cb.onDescendant(childPid, false, 3);
+      cb.onDescendantExit(childPid, false, 4);
       cb.onContainer({ backend: "cgroup", id: "cg-1", identity: "id-1" }, 5);
       cb.onContainerEmpty({ backend: "cgroup", id: "cg-1", identity: "id-1" }, 6);
       cb.onUnknown(7);
       const rows = store.handle.prepare("SELECT pid, containment, container, container_empty_at FROM run_process WHERE run = ? ORDER BY id").all(runId) as {
         pid: number | null; containment: string | null; container: string | null; container_empty_at: string | null;
       }[];
-      expect(rows.filter(r => r.pid === 8101)).toHaveLength(1);
-      expect(rows.filter(r => r.pid === 8102)).toHaveLength(1);
+      expect(rows.filter(r => r.pid === agentPid)).toHaveLength(1);
+      expect(rows.filter(r => r.pid === childPid)).toHaveLength(1);
       expect(rows.filter(r => r.container === "cg-1")).toHaveLength(1);
       expect(rows.find(r => r.container === "cg-1")?.container_empty_at).not.toBeNull();
       expect(rows.filter(r => r.pid === null && r.container === null)).toHaveLength(1);
@@ -1209,8 +1217,17 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     writeFileSync(fakeBin, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
     const slowBin = join(stateDir, "slow-engine");
     writeFileSync(slowBin, "#!/bin/sh\nsleep 5\n", { mode: 0o700 });
-    const prevBin = process.env["TOOLROLL_ENGINE_BIN"];
+    // Security invariant: environment TOOLROLL_ENGINE_BIN must NEVER hijack production liveness/census resolution.
+    const prevEnvBin = process.env["TOOLROLL_ENGINE_BIN"];
     process.env["TOOLROLL_ENGINE_BIN"] = fakeBin;
+    try {
+      expect(resolveEngineBinary()).not.toBe(fakeBin);
+      expect(scanRunHosts(stateDir).status).toBe("ok");
+    } finally {
+      if (prevEnvBin === undefined) delete process.env["TOOLROLL_ENGINE_BIN"];
+      else process.env["TOOLROLL_ENGINE_BIN"] = prevEnvBin;
+    }
+    setEngineBinaryForTests(fakeBin);
     try {
       expect(scanRunHosts(stateDir).status).toBe("unknown");
       expect(liveRunHostRuntimes(stateDir)).toBe("unknown");
@@ -1218,11 +1235,11 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       expect(countLiveRunHosts(stateDir)).toBe("unknown");
       expect(listRunHostRecords(stateDir)).toBe("unknown");
       // Timed-out native scan is also 'unknown', never empty/zero.
-      process.env["TOOLROLL_ENGINE_BIN"] = slowBin;
+      setEngineBinaryForTests(slowBin);
       expect(scanRunHosts(stateDir, { timeoutMs: 80 }).status).toBe("unknown");
 
       // With an unavailable census, pruneRuntimes MUST refuse to delete any staged runtimes.
-      process.env["TOOLROLL_ENGINE_BIN"] = fakeBin;
+      setEngineBinaryForTests(fakeBin);
       expect(pruneRuntimes(stateDir, [])).toEqual([]);
       for (const d of dirsToKeep) expect(existsSync(d)).toBe(true);
 
@@ -1243,8 +1260,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       expect(outcome.message).toMatch(/live running agents/i);
       expect(f.calls.filter(c => c.startsWith("stop:"))).toEqual([]);
     } finally {
-      if (prevBin === undefined) delete process.env["TOOLROLL_ENGINE_BIN"];
-      else process.env["TOOLROLL_ENGINE_BIN"] = prevBin;
+      setEngineBinaryForTests(null);
     }
   });
 
@@ -1466,7 +1482,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const gapEvents = [
       { seq: 1, event: { v: 1, seq: 1, at: new Date().toISOString(), kind: "host-started", hostPid: record.pid, hostStarted: started } },
       // seq 2 is missing!
-      { seq: 3, event: { v: 1, seq: 3, at: new Date().toISOString(), kind: "descendant", pid: 7703, group: false } },
+      { seq: 3, event: { v: 1, seq: 3, at: new Date().toISOString(), kind: "descendant", pid: fakePid(15), group: false } },
     ];
     const mockEngine: EngineChannel = {
       async request<T>(method: "GET" | "POST" | "DELETE", path: string): Promise<{ status: number; body: T }> {
@@ -1523,27 +1539,29 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         "INSERT INTO run (task_ref, role, lease_id, runner, provider, branch, worktree, started_at) VALUES (?, 'builder', 'lease-c2', 'w-1', 'claude', 'task/c2', ?, ?)",
       ).run(taskRef, stateDir, now.toISOString()).lastInsertRowid);
 
-      const launch = { runId, pid: 9801, started: "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796724500:1", specDigest: "b".repeat(64) };
+      const launchPid = fakePid(16);
+      const reusedPid = fakePid(17);
+      const launch = { runId, pid: launchPid, started: "darwin:0f6a3c1e-2b4d-4e5f-8a9b-0c1d2e3f4a5b:1796724500:1", specDigest: "b".repeat(64) };
       const cb = runHostCustodyCallbacks(store, runId, () => now, launch);
-      // 1) PID 8801 spawns (seq 2), exits (seq 3), then is reused by a genuinely new process (seq 4).
-      cb.onAgentSpawn(8801, true, 2);
-      cb.onDescendantExit(8801, true, 3);
-      cb.onDescendant(8801, true, 4);
-      const openFor8801 = store.handle.prepare(
-        "SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND pid = 8801 AND exited_at IS NULL",
-      ).get(runId) as { n: number };
-      expect(openFor8801.n).toBe(1);
+      // 1) PID spawns (seq 2), exits (seq 3), then is reused by a genuinely new process (seq 4).
+      cb.onAgentSpawn(reusedPid, true, 2);
+      cb.onDescendantExit(reusedPid, true, 3);
+      cb.onDescendant(reusedPid, true, 4);
+      const openForReused = store.handle.prepare(
+        "SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND pid = ? AND exited_at IS NULL",
+      ).get(runId, reusedPid) as { n: number };
+      expect(openForReused.n).toBe(1);
 
       // Replaying seq 2, 3, 4 after an abrupt restart must neither duplicate nor let replayed seq 3 close seq 4's open witness.
-      cb.onAgentSpawn(8801, true, 2);
-      cb.onDescendantExit(8801, true, 3);
-      cb.onDescendant(8801, true, 4);
-      const allFor8801 = store.handle.prepare(
-        "SELECT exited_at FROM run_process WHERE run = ? AND pid = 8801 ORDER BY id",
-      ).all(runId) as { exited_at: string | null }[];
-      expect(allFor8801).toHaveLength(2);
-      expect(allFor8801[0]!.exited_at).not.toBeNull();
-      expect(allFor8801[1]!.exited_at).toBeNull();
+      cb.onAgentSpawn(reusedPid, true, 2);
+      cb.onDescendantExit(reusedPid, true, 3);
+      cb.onDescendant(reusedPid, true, 4);
+      const allForReused = store.handle.prepare(
+        "SELECT exited_at FROM run_process WHERE run = ? AND pid = ? ORDER BY id",
+      ).all(runId, reusedPid) as { exited_at: string | null }[];
+      expect(allForReused).toHaveLength(2);
+      expect(allForReused[0]!.exited_at).not.toBeNull();
+      expect(allForReused[1]!.exited_at).toBeNull();
 
       // 2) Two containers open concurrently: targeted container-empty marks ONLY cg-r2-1 empty, leaving cg-r2-2 open.
       cb.onContainer({ backend: "cgroup", id: "cg-r2-1", identity: "id-1" }, 5);
@@ -1566,6 +1584,20 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         "SELECT container FROM run_process WHERE run = ? AND container IS NOT NULL AND container_empty_at IS NULL ORDER BY id",
       ).all(runId) as { container: string }[];
       expect(stillOpen.map(r => r.container)).toEqual(["cg-r2-2", "cg-r2-1"]);
+
+      // 5) Adopting a pre-Slice-2 run from a fresh zero prefix must not duplicate already-open witnesses.
+      const freshLaunch = { runId, pid: launchPid, started: launch.started, specDigest: "c".repeat(64) };
+      const freshCb = runHostCustodyCallbacks(store, runId, () => now, freshLaunch);
+      freshCb.onDescendant(reusedPid, true, 4);
+      freshCb.onContainer({ backend: "cgroup", id: "cg-r2-1", identity: "id-1" }, 8);
+      const afterFreshReplay = store.handle.prepare(
+        "SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND pid = ? AND exited_at IS NULL",
+      ).get(runId, reusedPid) as { n: number };
+      expect(afterFreshReplay.n).toBe(1);
+      const cgAfterFreshReplay = store.handle.prepare(
+        "SELECT COUNT(*) AS n FROM run_process WHERE run = ? AND container = 'cg-r2-1' AND container_empty_at IS NULL",
+      ).get(runId) as { n: number };
+      expect(cgAfterFreshReplay.n).toBe(1);
     } finally {
       store.close();
     }
@@ -1664,7 +1696,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
 
     const partialEvents = [
       { seq: 1, event: { v: 1, seq: 1, at: new Date().toISOString(), kind: "host-started", hostPid: record.pid, hostStarted: started } },
-      { seq: 2, event: { v: 1, seq: 2, at: new Date().toISOString(), kind: "agent-spawned", pid: 7704, group: true } },
+      { seq: 2, event: { v: 1, seq: 2, at: new Date().toISOString(), kind: "agent-spawned", pid: fakePid(18), group: true } },
     ];
     let eventCalls = 0;
     const acked: number[] = [];
@@ -1848,7 +1880,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       createdAt: new Date().toISOString(),
     };
     const ev1 = JSON.stringify({ v: 1, seq: 1, at: new Date().toISOString(), kind: "host-started", hostPid: process.pid, hostStarted: started });
-    const ev2 = JSON.stringify({ v: 1, seq: 2, at: new Date().toISOString(), kind: "agent-spawned", pid: 7709, group: true });
+    const ev2 = JSON.stringify({ v: 1, seq: 2, at: new Date().toISOString(), kind: "agent-spawned", pid: fakePid(19), group: true });
     // seq 3 is permanently missing while exit.json claims lastSeq: 3.
     writeFileSync(join(hostDir, "events.jsonl"), `${ev1}\n${ev2}\n`, { mode: 0o600 });
     writeFileSync(runHostExitPath(hostDir), JSON.stringify({
@@ -1895,6 +1927,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const probe = sandboxAwareProbe();
     let stopFlag = false;
     let survivingAgentPid: number | null = null;
+    let survivingAgentStarted: string | null = null;
     try {
       register(store, { name: "w-r3-b1a", host: hostname(), capacity: 4, repos: [repoDir], now, newToken: () => "tok-r3-b1a" });
       store.createTask({ id: "T-R3-B1A", title: "Round 3 Blocker 1a" }, now);
@@ -1978,6 +2011,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
+                survivingAgentStarted = probe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -2051,7 +2085,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       expect(existsSync(runHostPointerPath(stateDir, runId))).toBe(false);
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();
@@ -2351,6 +2385,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const probe = sandboxAwareProbe();
     let stopFlag = false;
     let survivingAgentPid: number | null = null;
+    let survivingAgentStarted: string | null = null;
     try {
       register(store, { name: "w-r4-b1", host: hostname(), capacity: 4, repos: [repoDir], now: t0, newToken: () => "tok-r4-b1" });
       store.createTask({ id: "T-R4-B1", title: "Round 4 Blocker 1" }, t0);
@@ -2433,6 +2468,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
+                survivingAgentStarted = probe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -2555,7 +2591,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();
@@ -2576,6 +2612,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const probe = sandboxAwareProbe();
     let stopFlag = false;
     let survivingAgentPid: number | null = null;
+    let survivingAgentStarted: string | null = null;
     try {
       store.setPhaseConfig("installation", "build", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
       store.setPhaseConfig("installation", "plan", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
@@ -2668,6 +2705,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
+                survivingAgentStarted = probe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -2783,7 +2821,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();
@@ -2804,6 +2842,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const probe = sandboxAwareProbe();
     let stopFlag = false;
     let survivingAgentPid: number | null = null;
+    let survivingAgentStarted: string | null = null;
     try {
       store.setPhaseConfig("installation", "build", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
       store.setPhaseConfig("installation", "plan", "claude", "claude-sonnet-4-6", "test", new Date("2026-12-08T12:00:00.000Z"));
@@ -2894,6 +2933,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
+                survivingAgentStarted = probe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -2965,7 +3005,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();
@@ -2985,6 +3025,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     const probe = sandboxAwareProbe();
     let stopFlag = false;
     let survivingAgentPid: number | null = null;
+    let survivingAgentStarted: string | null = null;
     try {
       register(store, { name: "w-r5-b1", host: hostname(), capacity: 4, repos: [repoDir], now: t0, newToken: () => "tok-r5-b1" });
       store.createTask({ id: "T-R5-B1", title: "Round 5 Blocker 1" }, t0);
@@ -3066,6 +3107,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
               if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
                 survivingAgentPid = ev.pid;
+                survivingAgentStarted = probe.start(ev.pid);
                 break;
               }
             } catch { /* partial line */ }
@@ -3204,10 +3246,26 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect(agentRecorded).toBe(true);
         expect(store.getRun(runId)?.outcome).toBeNull();
 
-        try { process.kill(-survivingAgentPid!, "SIGKILL"); } catch { /* ignore */ }
+        if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
+          try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
+        }
         const exitWait = Date.now() + 5_000;
-        while (Date.now() < exitWait) {
-          try { process.kill(-survivingAgentPid!, 0); } catch { survivingAgentPid = null; break; }
+        while (survivingAgentPid !== null && Date.now() < exitWait) {
+          try {
+            process.kill(-survivingAgentPid, 0);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === "ESRCH") {
+              survivingAgentPid = null;
+              break;
+            }
+          }
+          if (survivingAgentStarted !== null) {
+            const current = probe.start(survivingAgentPid);
+            if (current !== null && current !== survivingAgentStarted) {
+              survivingAgentPid = null;
+              break;
+            }
+          }
           await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for surviving agent group ESRCH
         }
         await Promise.race([
@@ -3223,7 +3281,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
     } finally {
       stopFlag = true;
-      if (survivingAgentPid !== null) {
+      if (survivingAgentPid !== null && survivingAgentStarted !== null && probe.start(survivingAgentPid) === survivingAgentStarted) {
         try { process.kill(-survivingAgentPid, "SIGKILL"); } catch { /* ignore */ }
       }
       store.close();

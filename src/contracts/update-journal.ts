@@ -123,6 +123,7 @@ export const runtimeUpdateJournalSchema = z.object({
   custody: z.array(z.object({
     runId: z.number().int().positive(), lease: z.string(), generation: z.number().int().nonnegative(),
     launch: z.string(), workspace: z.string(), databaseGeneration: z.string(), applied: z.number().int().nonnegative(),
+    legacy: z.boolean().exactOptional(),
   })).exactOptional(),
 });
 

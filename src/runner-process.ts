@@ -97,7 +97,7 @@ export const realProcessProbe: ProcessProbe = {
  * Proved gone: no process has this id, or the one that has it started at another time (the id was reused), read by the
  * recorded identity's own provider. Production routes through native Rust `toolroll-engine liveness verify`.
  */
-export function processGone(entry: RunnerProcess, probe: ProcessProbe = realProcessProbe): boolean {
+export function processGone(entry: Pick<RunnerProcess, "pid" | "started"> & { role?: RunnerProcessRole }, probe: ProcessProbe = realProcessProbe): boolean {
   if (probe === realProcessProbe) {
     const res = execEngineLivenessSync<{ status: "alive" | "gone" | "unknown" }>([
       "verify", "--pid", String(entry.pid), "--started", entry.started,

@@ -119,6 +119,7 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   beforeRelease: (spawned: T) => void | Promise<void>,
   afterAbortedExit?: () => void,
 ): Promise<HostWitnessLaunch<T>> {
+  const previousReserved = store.serviceCursor(`host-reserved:${runId}`);
   const witness = reserveHostedLaunch(store, runId, clock());
   let spawned: T | null = null;
   try {
@@ -136,6 +137,13 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
           store.recordRunProcessExits(runId, clock());
         });
       }
+    } else if (!(error as { hostSpawnAttempted?: boolean } | null)?.hostSpawnAttempted) {
+      try {
+        store.transact(() => {
+          store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
+          store.finishUnspawnedProcess(witness, clock());
+        });
+      } catch { /* ignore */ }
     }
     try { store.finishUnspawnedProcess(witness, clock()); } catch { /* ignore */ }
     throw error;

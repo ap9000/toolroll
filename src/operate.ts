@@ -157,12 +157,12 @@ import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { readActiveUpdateJournal, WORKER_ADOPTION_BOOT, recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { RunHostHandedOff } from "./invoke.js";
 import { runHostCustodyCallbacks } from "./process-custody.js";
-import { runOccupancyProblem } from "./host-custody.js";
-import { inspectRunHost, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, superviseRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
+import { hostedLeaseHeld, runOccupancyProblem } from "./host-custody.js";
+import { inspectRunHostAsync, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, superviseRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, canRebindAdoptedRunClaim, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -14657,7 +14657,11 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     wakeHubFor(store, read => briefly(store, read)).poke();
     if (handingOff) {
       progress("Stopping worker for update handoff; running agent hosts stay alive for the new worker to adopt.");
-      void engineDispatch?.handoff().catch(() => {});
+      void engineDispatch?.handoff().then(ok => {
+        if (!ok) progress("Engine handoff was not acknowledged; active run consumers will keep retrying.");
+      }).catch(() => {
+        progress("Engine handoff request failed; active run consumers will keep retrying.");
+      });
       // A run that could not get a host of its own (its project's tool broker lives in this worker) stops now at a safe
       // point: its work is kept and it resumes on the new version with no strike, the ordinary keep-and-resume path.
       // Detached run hosts are not this worker's providers, so nothing here reaches them.
@@ -18399,12 +18403,7 @@ export async function adoptStartupRunsForRepo(
   });
 
   const probe = args.hostProbe ?? realProcessProbe;
-  const hostProvenGone = (pid: number, started: string): boolean => {
-    const state = probe.exists(pid);
-    if (state === "absent") return true;
-    const current = probe.start(pid);
-    return current !== null && current !== started;
-  };
+  const hostProvenGone = (pid: number, started: string): boolean => processGone({ pid, started }, probe);
   const checkLaunchBinding = (runId: number, rowLeaseId: string, record: RunHostRecord): { ok: true; hasBinding: boolean } | { ok: false; reason: string } => {
     const binding = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`);
     if (binding !== undefined) {
@@ -18428,8 +18427,8 @@ export async function adoptStartupRunsForRepo(
 
   await Promise.all(matchingRows.map(async row => {
     const runId = Number(row.id);
-    const inspect = () => inspectRunHost(args.stateDir, runId, args.hostProbe, store.databaseFile() ?? undefined);
-    const first = inspect();
+    const inspect = () => inspectRunHostAsync(args.stateDir, runId, args.hostProbe, store.databaseFile() ?? undefined);
+    const first = await inspect();
     const hasLaunch = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`) !== undefined
       || store.serviceCursor(`host-reserved:${runId}`) !== 0;
     if (first.status === "no-host" && !hasLaunch) return;
@@ -18443,6 +18442,64 @@ export async function adoptStartupRunsForRepo(
         store.addRunNote(runId, "Toolroll", problem, args.clock());
         previousProblem = problem;
       } catch (writeError) { if (!isDatabaseBusy(writeError)) throw writeError; }
+    };
+
+    const crashReplayDeadlineMs = Math.max(100, args.crashReplayDeadlineMs ?? 10_000);
+    const crashReplayRetryMs = Math.max(25, args.crashReplayRetryMs ?? 1_000);
+    const claimRenewRetryMs = Math.max(10, Math.min(crashReplayRetryMs, 100));
+
+    const settleAndHandBackHost = async (
+      inspected: Extract<InspectedRunHost, { status: "alive" | "exited" }>,
+      reason: string,
+    ): Promise<void> => {
+      const stopAbort = new AbortController();
+      const stopPoll = setInterval(() => {
+        if (store.isClosed || (args.shouldStop() && !args.shouldHandoff())) stopAbort.abort();
+      }, 100);
+      stopPoll.unref?.();
+      let tailed: Awaited<ReturnType<typeof superviseRunHost>>;
+      try {
+        const hasBindingNow = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`) !== undefined;
+        tailed = await superviseRunHost(args.stateDir, inspected.record, {
+          ...runHostCustodyCallbacks(store, runId, args.clock, inspected.record),
+          alreadyRegistered: hasBindingNow,
+          ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
+          shouldHandoff: args.shouldHandoff,
+          ...(inspected.status === "alive" ? { shouldStopRun: () => reason } : {}),
+          signal: stopAbort.signal,
+        });
+      } finally {
+        clearInterval(stopPoll);
+      }
+      if (tailed.kind === "handed-off") return;
+      if (tailed.kind === "crashed") {
+        const retired = retireCrashedRunHost(store, runId, tailed.reason, args.clock());
+        if (retired.action === "held") throw Error(retired.message);
+        if (retired.action !== "noop") {
+          carried.retired += 1;
+          if (!updateActivationGated(args.stateDir)) {
+            removeVerifiedRunHostRecord(args.stateDir, inspected.record);
+          }
+        }
+        return;
+      }
+      while (!store.isClosed && !args.shouldStop() && !args.shouldHandoff()) {
+        if (store.getRun(runId)?.outcome !== null) return;
+        const dead = hostProvenGone(inspected.record.pid, inspected.record.started);
+        const held = hostedLeaseHeld(store, row.lease_id, args.clock());
+        const problem = runOccupancyProblem(store, runId, args.clock());
+        if (dead && !held && problem === null) break;
+        if (problem !== null) noteProblem(problem);
+        await new Promise(resolveWait => setTimeout(resolveWait, Math.min(250, crashReplayRetryMs)));
+      }
+      if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+      if (store.getRun(runId)?.outcome !== null) return;
+      handBackRunForSwitch(store, runId, reason, args.clock());
+      if (row.worktree !== null) await worktrees.release(row.worktree, args.clock());
+      if (!updateActivationGated(args.stateDir)) {
+        removeVerifiedRunHostRecord(args.stateDir, inspected.record);
+      }
+      carried.retired += 1;
     };
 
     const settle = async (inspected: Extract<InspectedRunHost, { status: "alive" | "exited" }>) => {
@@ -18502,11 +18559,7 @@ export async function adoptStartupRunsForRepo(
           .map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
         const sourced = plannerSourceOf(store, args.evidenceRoot, row.task_id, answers);
         if (!sourced.ok) {
-          handBackRunForSwitch(store, runId, sourced.message, args.clock());
-          await worktrees.release(row.worktree, args.clock());
-          if (!updateActivationGated(args.stateDir)) {
-            removeVerifiedRunHostRecord(args.stateDir, inspected.record);
-          }
+          await settleAndHandBackHost(inspected, sourced.message);
           return;
         }
         const outcome = await planTask(store, {
@@ -18565,15 +18618,14 @@ export async function adoptStartupRunsForRepo(
           shouldHandoff: args.shouldHandoff,
           ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
         });
+      } else {
+        await settleAndHandBackHost(inspected, `Adopted ${row.role} run #${runId} cannot resume inline; handing back cleanly.`);
+        return;
       }
       if (!updateActivationGated(args.stateDir) && store.getRun(runId)?.outcome !== null) {
         try { pruneClosedRunHostRecords(args.stateDir, store, args.clock()); } catch { /* next pass retries */ }
       }
     };
-
-    const crashReplayDeadlineMs = Math.max(100, args.crashReplayDeadlineMs ?? 10_000);
-    const crashReplayRetryMs = Math.max(25, args.crashReplayRetryMs ?? 1_000);
-    const claimRenewRetryMs = Math.max(10, Math.min(crashReplayRetryMs, 100));
 
     const tryRebindClaim = (): "ok" | "closed" | "busy" => {
       try {
@@ -18607,13 +18659,16 @@ export async function adoptStartupRunsForRepo(
     if (first.status === "unsupported-version") {
       const origRecord = first.record;
       const unsupportedMsg = first.message;
-      if (first.hostGone !== true) {
-        writeRunHostStopBound(args.stateDir, origRecord, unsupportedMsg, "safe-point");
-      }
+      let stopWritten = first.hostGone === true || writeRunHostStopBound(args.stateDir, origRecord, unsupportedMsg, "safe-point");
       const tryFinishUnsupported = (): boolean => {
         if (store.isClosed || store.getRun(runId)?.outcome !== null) return true;
         if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
-        if (!hostProvenGone(origRecord.pid, origRecord.started)) return false;
+        if (!hostProvenGone(origRecord.pid, origRecord.started)) {
+          if (!stopWritten) {
+            stopWritten = writeRunHostStopBound(args.stateDir, origRecord, unsupportedMsg, "safe-point");
+          }
+          return false;
+        }
         const problem = runOccupancyProblem(store, runId, args.clock());
         if (problem !== null) {
           noteProblem(problem);
@@ -18625,7 +18680,12 @@ export async function adoptStartupRunsForRepo(
         args.progress(`watch: handed back run #${runId} (unsupported host protocol: ${unsupportedMsg})`);
         return true;
       };
-      if (tryFinishUnsupported()) return;
+      try {
+        if (tryFinishUnsupported()) return;
+      } catch (error) {
+        if (store.isClosed) return;
+        noteProblem(describe(error));
+      }
       tasks.push((async () => {
         while (!store.isClosed && !args.shouldStop() && !args.shouldHandoff()) {
           try {
@@ -18654,7 +18714,7 @@ export async function adoptStartupRunsForRepo(
           let lastReplayRebindWall = Date.now();
           let lastReplayRebindClock = args.clock().getTime();
           const stopPoll = setInterval(() => {
-            if (store.isClosed || args.shouldStop()) {
+            if (store.isClosed || (args.shouldStop() && !args.shouldHandoff())) {
               replayAbort.abort();
               return;
             }
@@ -18678,7 +18738,7 @@ export async function adoptStartupRunsForRepo(
               ...runHostCustodyCallbacks(store, runId, args.clock, record),
               alreadyRegistered: hasBindingNow,
               ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
-              shouldHandoff: () => args.shouldStop() || args.shouldHandoff(),
+              shouldHandoff: args.shouldHandoff,
               signal: replayAbort.signal,
               deadlineMs: replayDeadlineMs,
             });
@@ -18693,7 +18753,7 @@ export async function adoptStartupRunsForRepo(
           }
           if (replayed.kind === "handed-off") return { state: "stopped", reason: initialReason };
           if (replayed.kind === "exited") {
-            const rechecked = inspect();
+            const rechecked = await inspect();
             if (rechecked.status === "exited" || rechecked.status === "alive") {
               await settle(rechecked);
               return { state: "exited", reason: initialReason };
@@ -18829,6 +18889,19 @@ export async function adoptStartupRunsForRepo(
     }
 
     let loggedBusy = false;
+    const writeAcceptanceReceipt = (journalId: string, launch: string, claimed: boolean) => {
+      const key = `host-accepted:${journalId}:${launch}`;
+      const value = JSON.stringify({
+        runner: args.runner,
+        boot: WORKER_ADOPTION_BOOT,
+        version: PACKAGE_VERSION,
+        lease: row.lease_id,
+        claimed,
+      });
+      store.handle.prepare(`INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at WHERE value<>excluded.value`)
+        .run(key, value, args.clock().toISOString());
+    };
     const job = async () => {
       let inspected: InspectedRunHost = first;
       while (!store.isClosed && !args.shouldStop() && !args.shouldHandoff()) {
@@ -18850,21 +18923,27 @@ export async function adoptStartupRunsForRepo(
             if (report.status !== 200 || !supervised || supervised.pid !== inspected.record.pid || supervised.started !== inspected.record.started
                 || supervised.specDigest !== inspected.record.specDigest || (supervised.status !== "alive" && supervised.status !== "exited"))
               throw Error("Waiting for the successor engine to supervise this launch");
-            const key = `host-accepted:${journal.id}:${obligation.launch}`;
-            const value = JSON.stringify({runner: args.runner, boot: WORKER_ADOPTION_BOOT, version: PACKAGE_VERSION, lease: row.lease_id});
-            store.handle.prepare(`INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)
-              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at WHERE value<>excluded.value`)
-              .run(key,value,args.clock().toISOString());
           }
           if (!counted) {
             if (inspected.status === "alive") carried.adopted++;
             if (inspected.status === "exited") carried.closedOut++;
             counted = true;
           }
-          if (!args.waitingForFolder?.() && !updateActivationGated(args.stateDir)) {
+          if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) {
+            if (updateActivationGated(args.stateDir) && obligation && journal) {
+              if (!canRebindAdoptedRunClaim(store, runId, expectedOwner)) return;
+              writeAcceptanceReceipt(journal.id, obligation.launch, false);
+            }
+          } else {
             const rebindAttempt = await retryWriteOnBusy(
               store,
-              () => rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock(), undefined, expectedOwner),
+              () => store.transact(() => {
+                const rebound = rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock(), undefined, expectedOwner);
+                if (rebound && obligation && journal) {
+                  writeAcceptanceReceipt(journal.id, obligation.launch, true);
+                }
+                return rebound;
+              }),
               {
                 budgetMs: WRITER_WAIT_MS,
                 // Checked again right before the rebind: a stop, handoff, deferred folder or update gate wins.
@@ -18885,7 +18964,7 @@ export async function adoptStartupRunsForRepo(
               if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) {
                 await new Promise(resolveWait => setTimeout(resolveWait, 250));
                 if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
-                inspected = inspect();
+                inspected = await inspect();
                 continue;
               }
               throw rebindAttempt.error;
@@ -18894,13 +18973,24 @@ export async function adoptStartupRunsForRepo(
             expectedOwner = args.incarnation;
             if (inspected.status === "crashed") {
               const record = inspected.record;
-              const replay = await superviseRunHost(args.stateDir, record, {
-                ...runHostCustodyCallbacks(store, runId, args.clock, record),
-                alreadyRegistered: bindingCheck.hasBinding,
-                ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
-                shouldHandoff: () => args.shouldStop() || args.shouldHandoff(),
-                deadlineMs: crashReplayDeadlineMs,
-              });
+              const replayAbort = new AbortController();
+              const stopPoll = setInterval(() => {
+                if (store.isClosed || (args.shouldStop() && !args.shouldHandoff())) replayAbort.abort();
+              }, 100);
+              stopPoll.unref?.();
+              let replay: Awaited<ReturnType<typeof superviseRunHost>>;
+              try {
+                replay = await superviseRunHost(args.stateDir, record, {
+                  ...runHostCustodyCallbacks(store, runId, args.clock, record),
+                  alreadyRegistered: bindingCheck.hasBinding,
+                  ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
+                  shouldHandoff: args.shouldHandoff,
+                  signal: replayAbort.signal,
+                  deadlineMs: crashReplayDeadlineMs,
+                });
+              } finally {
+                clearInterval(stopPoll);
+              }
               if (replay.kind === "handed-off") return;
               if (replay.kind === "crashed") {
                 const result = retireCrashedRunHost(store, runId, replay.reason, args.clock());
@@ -18922,7 +19012,7 @@ export async function adoptStartupRunsForRepo(
         }
         await new Promise(resolveWait => setTimeout(resolveWait, args.waitingForFolder?.() || updateActivationGated(args.stateDir) ? 250 : crashReplayRetryMs));
         if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
-        inspected = inspect();
+        inspected = await inspect();
       }
     };
     tasks.push(job());
@@ -19517,7 +19607,7 @@ function dispatchOffLoop(context: Context, runFor: number | null): boolean {
 type EngineDispatch = {
   coordinator: DispatchCoordinator;
   worker: DispatchWorkerHandle | null;
-  handoff: () => Promise<void>;
+  handoff: () => Promise<boolean>;
   beginShutdown: () => void;
   close: () => Promise<void>;
 };
@@ -19549,7 +19639,8 @@ async function startEngineDispatch(context: Context, args: { runner: string; rep
     coordinator,
     worker,
     handoff: async () => {
-      await engine.request("POST", "/v1/supervise/handoff", {}, 2_000);
+      const res = await engine.request("POST", "/v1/supervise/handoff", {}, 2_000);
+      return res.status === 200;
     },
     beginShutdown: () => {
       engine.suppressRestarts();

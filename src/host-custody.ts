@@ -69,7 +69,23 @@ export function reserveHostedLaunch(store: Store, runId: number, now: Date): num
         AND NOT EXISTS (SELECT 1 FROM claim newer WHERE newer.task_ref = c.task_ref AND newer.lease_generation > c.lease_generation)`).get(runId, now.toISOString());
       if (!owner) throw Error("Host launch no longer owns this claim");
     }
-    if (store.serviceCursor(`host-reserved:${runId}`) !== 0) throw Error("Host launch no longer owns this claim");
+    if (store.serviceCursor(`host-reserved:${runId}`) !== 0) {
+      // Allow a sequential re-launch on the same runId (e.g. ACP resume-unsupported fallback) ONLY once
+      // the prior bound launch is durably sealed and completely quiescent.
+      const priorRow = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_launch:${runId}`);
+      let priorSealed = false;
+      if (priorRow !== undefined) {
+        try {
+          const prior = JSON.parse(String(priorRow.value)) as { phase?: unknown; pid?: unknown; started?: unknown; specDigest?: unknown };
+          if (prior?.phase === "host-launch-started" && typeof prior.pid === "number" && typeof prior.started === "string" && typeof prior.specDigest === "string") {
+            const digest = hostIdentityKey({ runId, pid: prior.pid, started: prior.started, specDigest: prior.specDigest });
+            priorSealed = store.serviceCursor(`host-sealed:${runId}:${digest}`) > 0 && runOccupancyProblem(store, runId, now) === null;
+          }
+        } catch { priorSealed = false; }
+      }
+      if (!priorSealed) throw Error("Host launch no longer owns this claim");
+      store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(`host-quiescent:${runId}`);
+    }
     store.setServiceCursor(`host-reserved:${runId}`, 1, now);
     return store.reserveRunProcess(runId, now, true);
   });

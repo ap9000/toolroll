@@ -5034,39 +5034,44 @@ export class Store {
    */
   releaseClaimsOf(runner: string, now: Date, requeued?: string[]): string[] {
     const preserved = adoptableRunsOfRunner(this, runner);
-    const held = this.getAll("SELECT lease_id, task_ref FROM claim WHERE runner = ? AND released_at IS NULL", runner)
-      .filter(row => !preserved.leases.has(String(row["lease_id"])));
-    if (held.length === 0) return [];
+    return this.transact(() => {
+      const held = this.getAll("SELECT lease_id, task_ref FROM claim WHERE runner = ? AND released_at IS NULL", runner)
+        .filter(row => {
+          const leaseId = String(row["lease_id"]);
+          return !preserved.leases.has(leaseId) && !hostedLeaseHeld(this, leaseId, now);
+        });
+      if (held.length === 0) return [];
 
-    for (const row of held) {
-      this.runSql("UPDATE claim SET released_at = ?, released_by = 'recovered' WHERE lease_id = ? AND released_at IS NULL", now.toISOString(), String(row["lease_id"]));
-    }
+      for (const row of held) {
+        this.runSql("UPDATE claim SET released_at = ?, released_by = 'recovered' WHERE lease_id = ? AND released_at IS NULL", now.toISOString(), String(row["lease_id"]));
+      }
 
-    // Releasing the lease is only half of it. Claiming a task moves it to
-    // `running`, and the ready query asks for `queued` — so a lease taken back
-    // from a dead machine without this leaves the task stranded in `running`
-    // forever: not claimed by anybody, and never offered to anybody either.
-    // The most expensive kind of bug, because nothing anywhere reports it.
-    //
-    // Matched on backend as well as id. Claims are backend-agnostic and ids
-    // are only unique within a backend, so requeuing by id alone would let a
-    // dead runner's GitHub issue #17 reset a built-in task that happens to be
-    // called `17`. Somebody else's work, moved by a coincidence of naming.
-    //
-    // And only when nobody newer owns the task (P0.1a): a lease that ran out
-    // unreleased is still a row under this runner's name after a successor
-    // acquired the next generation. Requeueing on its account would yank the
-    // task out from under the live holder — the one liveness fact the
-    // recovery walks guard on, guarded here too.
-    for (const row of held) {
-      const taskRef = Number(row["task_ref"]);
-      if (this.currentLiveLease(taskRef, now) !== null) continue;
-      const ref = this.getOne("SELECT backend, external_id FROM task_ref WHERE id = ?", taskRef);
-      if (ref === undefined || String(ref["backend"]) !== BUILT_IN) continue;
-      if (settleVanished(this, taskRef, now) === "queued") requeued?.push(String(ref["external_id"]));
-    }
+      // Releasing the lease is only half of it. Claiming a task moves it to
+      // `running`, and the ready query asks for `queued` — so a lease taken back
+      // from a dead machine without this leaves the task stranded in `running`
+      // forever: not claimed by anybody, and never offered to anybody either.
+      // The most expensive kind of bug, because nothing anywhere reports it.
+      //
+      // Matched on backend as well as id. Claims are backend-agnostic and ids
+      // are only unique within a backend, so requeuing by id alone would let a
+      // dead runner's GitHub issue #17 reset a built-in task that happens to be
+      // called `17`. Somebody else's work, moved by a coincidence of naming.
+      //
+      // And only when nobody newer owns the task (P0.1a): a lease that ran out
+      // unreleased is still a row under this runner's name after a successor
+      // acquired the next generation. Requeueing on its account would yank the
+      // task out from under the live holder — the one liveness fact the
+      // recovery walks guard on, guarded here too.
+      for (const row of held) {
+        const taskRef = Number(row["task_ref"]);
+        if (this.currentLiveLease(taskRef, now) !== null) continue;
+        const ref = this.getOne("SELECT backend, external_id FROM task_ref WHERE id = ?", taskRef);
+        if (ref === undefined || String(ref["backend"]) !== BUILT_IN) continue;
+        if (settleVanished(this, taskRef, now) === "queued") requeued?.push(String(ref["external_id"]));
+      }
 
-    return held.map(row => String(row["lease_id"]));
+      return held.map(row => String(row["lease_id"]));
+    });
   }
 
   // ---- worktrees ----------------------------------------------------------
@@ -12898,7 +12903,10 @@ export class Store {
       const stamp = now.toISOString();
       const preserved = adoptableRunsOfRunner(this, runner);
       const claims = this.getAll(`SELECT lease_id, task_ref FROM claim WHERE runner = ? AND incarnation = ? AND released_at IS NULL AND lease_generation = ( SELECT MAX(newest.lease_generation) FROM claim AS newest WHERE newest.task_ref = claim.task_ref )`, runner, incarnation)
-        .filter(row => !preserved.leases.has(String(row["lease_id"])));
+        .filter(row => {
+          const leaseId = String(row["lease_id"]);
+          return !preserved.leases.has(leaseId) && !hostedLeaseHeld(this, leaseId, now);
+        });
 
       for (const row of claims) {
         const leaseId = String(row["lease_id"]);
@@ -13308,12 +13316,7 @@ export class Store {
   ): boolean {
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("a process witness needs a valid spawned PID");
     return this.transact(() => {
-      if (replay !== undefined) {
-        if (replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
-        this.recordRunProcess(runId, pid, now, group);
-        this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
-        return true;
-      }
+      if (replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
       const host = hostname();
       const bootId = currentBootId();
       const machineId = currentMachineId();
@@ -13321,8 +13324,12 @@ export class Store {
         "SELECT 1 AS hit FROM run_process WHERE run = ? AND pid = ? AND process_group = ? AND host = ? AND boot_id IS ? AND machine_id IS ? AND containment IS NULL AND container IS NULL AND exited_at IS NULL LIMIT 1",
         runId, pid, group ? 1 : 0, host, bootId, machineId,
       );
-      if (existing !== undefined) return false;
+      if (existing !== undefined) {
+        if (replay !== undefined) this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
+        return false;
+      }
       this.recordRunProcess(runId, pid, now, group);
+      if (replay !== undefined) this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
       return true;
     });
   }
@@ -13365,26 +13372,24 @@ export class Store {
     replay?: { launchKey: string; eventSeq: number },
   ): number {
     return this.transact(() => {
-      if (replay !== undefined) {
-        if (replay.eventSeq <= this.serviceCursor(replay.launchKey)) {
-          const existing = this.getOne(
-            "SELECT id FROM run_process WHERE run = ? AND containment = ? AND container = ? AND container_identity IS ? ORDER BY id DESC LIMIT 1",
-            runId, backend, container, identity ?? null,
-          );
-          return existing === undefined ? 0 : Number(existing["id"]);
-        }
-        const witness = this.reserveRunProcess(runId, now, true);
-        this.recordRunContainer(witness, backend, container, identity);
-        this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
-        return witness;
+      if (replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey)) {
+        const existing = this.getOne(
+          "SELECT id FROM run_process WHERE run = ? AND containment = ? AND container = ? AND container_identity IS ? ORDER BY id DESC LIMIT 1",
+          runId, backend, container, identity ?? null,
+        );
+        return existing === undefined ? 0 : Number(existing["id"]);
       }
       const existing = this.getOne(
         "SELECT id FROM run_process WHERE run = ? AND containment = ? AND container = ? AND container_identity IS ? AND container_empty_at IS NULL LIMIT 1",
         runId, backend, container, identity ?? null,
       );
-      if (existing !== undefined) return Number(existing["id"]);
+      if (existing !== undefined) {
+        if (replay !== undefined) this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
+        return Number(existing["id"]);
+      }
       const witness = this.reserveRunProcess(runId, now, true);
       this.recordRunContainer(witness, backend, container, identity);
+      if (replay !== undefined) this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
       return witness;
     });
   }
@@ -13434,18 +13439,17 @@ export class Store {
     replay?: { launchKey: string; eventSeq: number },
   ): boolean {
     return this.transact(() => {
-      if (replay !== undefined) {
-        if (replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
-        this.reserveRunProcess(runId, now, true);
-        this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
-        return true;
-      }
+      if (replay !== undefined && replay.eventSeq <= this.serviceCursor(replay.launchKey)) return false;
       const existing = this.getOne(
         "SELECT 1 AS hit FROM run_process WHERE run = ? AND pid IS NULL AND containment IS NULL AND container IS NULL AND exited_at IS NULL AND host = ? AND boot_id IS ? AND machine_id IS ? LIMIT 1",
         runId, hostname(), currentBootId(), currentMachineId(),
       );
-      if (existing !== undefined) return false;
+      if (existing !== undefined) {
+        if (replay !== undefined) this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
+        return false;
+      }
       this.reserveRunProcess(runId, now, true);
+      if (replay !== undefined) this.setServiceCursor(replay.launchKey, replay.eventSeq, now);
       return true;
     });
   }
@@ -18010,8 +18014,8 @@ export function retireCrashedRunHost(
       db.prepare("UPDATE claim SET released_at = ?, released_by = 'failed' WHERE lease_id = ? AND released_at IS NULL")
         .run(stamp, run.leaseId);
       if (run.worktree !== null) {
-        db.prepare("UPDATE worktree SET released_at = ?, verified = 0 WHERE path = ? AND released_at IS NULL")
-          .run(stamp, run.worktree);
+        db.prepare("UPDATE worktree SET released_at = ?, verified = 0 WHERE path = ? AND task_ref = ? AND runner = ? AND released_at IS NULL")
+          .run(stamp, run.worktree, run.taskRef, run.runner);
       }
       if (ref !== undefined && String(ref["backend"]) === BUILT_IN && taskId !== null) {
         moveTask(db, taskId, "giveUp", new Date(stamp));
@@ -18037,8 +18041,8 @@ export function retireCrashedRunHost(
       .run(stamp, run.leaseId);
     if (run.worktree !== null) {
       // Keep the worktree uncommitted changes on disk (released unverified -> builder keep-and-resume path picks it up).
-      db.prepare("UPDATE worktree SET released_at = ?, verified = 0 WHERE path = ? AND released_at IS NULL")
-        .run(stamp, run.worktree);
+      db.prepare("UPDATE worktree SET released_at = ?, verified = 0 WHERE path = ? AND task_ref = ? AND runner = ? AND released_at IS NULL")
+        .run(stamp, run.worktree, run.taskRef, run.runner);
     }
     if (ref !== undefined && String(ref["backend"]) === BUILT_IN && taskId !== null) {
       moveTask(db, taskId, "requeue", new Date(stamp));
@@ -18084,8 +18088,8 @@ export function handBackRunForSwitch(
     db.prepare("UPDATE claim SET released_at = ?, released_by = 'interrupted' WHERE lease_id = ? AND released_at IS NULL")
       .run(stamp, run.leaseId);
     if (run.worktree !== null) {
-      db.prepare("UPDATE worktree SET released_at = ?, verified = 0 WHERE path = ? AND released_at IS NULL")
-        .run(stamp, run.worktree);
+      db.prepare("UPDATE worktree SET released_at = ?, verified = 0 WHERE path = ? AND task_ref = ? AND runner = ? AND released_at IS NULL")
+        .run(stamp, run.worktree, run.taskRef, run.runner);
     }
     if (ref !== undefined && String(ref["backend"]) === BUILT_IN && taskId !== null) {
       moveTask(db, taskId, "requeue", new Date(stamp));
@@ -18107,12 +18111,35 @@ export function handBackRunForSwitch(
 
 /** Recovery runs under the SQLite writer lock. An earlier run cannot change a successor's task or workspace. */
 function recoveryOwnerStands(store: Store, run: Run): boolean {
-  const claim = store.handle.prepare(`SELECT 1 FROM claim c WHERE c.lease_id=? AND c.task_ref=?
-    AND c.released_at IS NULL AND NOT EXISTS (SELECT 1 FROM claim newer
-    WHERE newer.task_ref=c.task_ref AND newer.lease_generation>c.lease_generation)`).get(run.leaseId, run.taskRef);
-  if (!claim) return false;
+  const hasClaim = store.handle.prepare("SELECT 1 FROM claim WHERE lease_id = ?").get(run.leaseId) !== undefined;
+  const isClaimlessReview = run.role === "reviewer" && run.leaseId.startsWith("review:") && !hasClaim;
+  const isUnclaimedStandalone = run.leaseId === "unclaimed" && !hasClaim;
+  if (!isClaimlessReview && !isUnclaimedStandalone) {
+    const claim = store.handle.prepare(`SELECT 1 FROM claim c WHERE c.lease_id=? AND c.task_ref=?
+      AND c.released_at IS NULL AND NOT EXISTS (SELECT 1 FROM claim newer
+      WHERE newer.task_ref=c.task_ref AND newer.lease_generation>c.lease_generation)`).get(run.leaseId, run.taskRef);
+    if (!claim) return false;
+  }
   const workspace = run.worktree === null ? null : store.getWorktree(run.worktree);
   return !workspace || workspace.releasedAt !== null || (workspace.taskRef === run.taskRef && workspace.runner === run.runner);
+}
+
+/** Read-only check matching `rebindAdoptedRunClaim`'s ownership preconditions (used behind the update activation gate). */
+export function canRebindAdoptedRunClaim(
+  store: Store,
+  runId: number,
+  expectedIncarnation?: string | null,
+): boolean {
+  const run = store.getRun(runId);
+  if (run === null || run.outcome !== null) return false;
+  const db = store.handle;
+  const hasClaim = db.prepare("SELECT 1 FROM claim WHERE lease_id = ?").get(run.leaseId) !== undefined;
+  if ((run.role === "reviewer" && run.leaseId.startsWith("review:") && !hasClaim) || (run.leaseId === "unclaimed" && !hasClaim)) {
+    return expectedIncarnation === undefined || run.watchIncarnation === expectedIncarnation;
+  }
+  return db.prepare(`SELECT 1 FROM claim WHERE lease_id = ? AND released_at IS NULL AND (? = 0 OR incarnation IS ?)
+    AND NOT EXISTS (SELECT 1 FROM claim successor WHERE successor.task_ref = claim.task_ref AND successor.lease_generation > claim.lease_generation)`)
+    .get(run.leaseId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null) !== undefined;
 }
 
 /** Transfer an adopted open run's claim and watch incarnation to the newly started worker so heartbeats and finalize succeed. */
@@ -18128,6 +18155,7 @@ export function rebindAdoptedRunClaim(
   return store.transact(() => {
     const run = store.getRun(runId);
     if (run === null || run.outcome !== null) return false;
+    const priorRunner = run.runner;
     const db = store.handle;
     const hasClaim = db.prepare("SELECT 1 FROM claim WHERE lease_id = ?").get(run.leaseId) !== undefined;
     if (run.role === "reviewer" && run.leaseId.startsWith("review:") && !hasClaim) {
@@ -18136,6 +18164,17 @@ export function rebindAdoptedRunClaim(
         WHERE id = ? AND outcome IS NULL AND (? = 0 OR watch_incarnation IS ?)`)
         .run(runner, incarnation, runId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null);
       return Number(changed.changes) === 1;
+    }
+    if (run.leaseId === "unclaimed" && !hasClaim) {
+      const changed = db.prepare(`UPDATE run SET runner = ?, watch_incarnation = ?
+        WHERE id = ? AND outcome IS NULL AND (? = 0 OR watch_incarnation IS ?)`)
+        .run(runner, incarnation, runId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null);
+      if (Number(changed.changes) !== 1) return false;
+      if (run.worktree !== null) {
+        db.prepare("UPDATE worktree SET runner = ? WHERE path = ? AND task_ref = ? AND runner = ? AND released_at IS NULL")
+          .run(runner, run.worktree, run.taskRef, priorRunner);
+      }
+      return true;
     }
     const expires = new Date(now.getTime() + leaseMs).toISOString();
     const changed = db.prepare(`UPDATE claim SET runner = ?, incarnation = ?, expires_at = ?, heartbeat_at = ?
@@ -18151,8 +18190,8 @@ export function rebindAdoptedRunClaim(
         .run(runner, runId);
     }
     if (run.worktree !== null) {
-      db.prepare("UPDATE worktree SET runner = ? WHERE path = ? AND released_at IS NULL")
-        .run(runner, run.worktree);
+      db.prepare("UPDATE worktree SET runner = ? WHERE path = ? AND task_ref = ? AND runner = ? AND released_at IS NULL")
+        .run(runner, run.worktree, run.taskRef, priorRunner);
     }
     return true;
   });
