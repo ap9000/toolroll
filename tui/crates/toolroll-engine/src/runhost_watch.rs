@@ -630,6 +630,7 @@ pub enum InspectedRunHost {
         record: Box<RunHostRecord>,
         host_dir_name: String,
         message: String,
+        host_gone: bool,
     },
     StorageError {
         reason: String,
@@ -802,6 +803,9 @@ fn inspect_run_host_with_dir(
         Err(StorageError::NotFound) => return (InspectedRunHost::NoPointer, None),
         Err(e) => return storage_err(e.to_string(), None),
     };
+    // Probe PID liveness BEFORE inspecting spec.json so an unsupported protocol version or
+    // damaged spec never reports without probing the host process first.
+    let liveness = verify_process_liveness(record.pid, &record.started, probe);
     let host_dir = match root_dir.open_subdir(&host_dir_name) {
         Ok(d) => d,
         Err(e) => return storage_err(format!("host dir: {e}"), None),
@@ -813,6 +817,7 @@ fn inspect_run_host_with_dir(
                     record: Box::new(record),
                     host_dir_name,
                     message: msg,
+                    host_gone: matches!(liveness, ProcessLiveness::ProvenGone { .. }),
                 },
                 None,
             )
@@ -834,7 +839,7 @@ fn inspect_run_host_with_dir(
     if let Some(res) = check_exit("exit.json") {
         return (res, Some(host_dir));
     }
-    let state = match verify_process_liveness(record.pid, &record.started, probe) {
+    let state = match liveness {
         ProcessLiveness::Alive | ProcessLiveness::Unknown { .. } => InspectedRunHost::Alive {
             record: Box::new(record),
             host_dir_name,
@@ -3280,6 +3285,77 @@ mod tests {
         assert!(
             matches!(res, Err(StorageError::Io(_))),
             "expected StorageError::Io on readdir EBADF, got {res:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn inspect_run_host_probes_pid_before_unsupported_version() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingProbe {
+            inner: FakeProbe,
+            calls: AtomicUsize,
+        }
+        impl ProcessProbe for CountingProbe {
+            fn exists(&self, pid: u32) -> crate::liveness::ProcessExistence {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.exists(pid)
+            }
+            fn pgid_exists(&self, pgid: u32) -> crate::liveness::ProcessExistence {
+                self.inner.pgid_exists(pgid)
+            }
+            fn identity(&self, pid: u32, provider: Option<IdentityProvider>) -> Option<String> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.identity(pid, provider)
+            }
+            fn inspect(&self, pid: u32) -> Option<crate::liveness::ProcessInfo> {
+                self.inner.inspect(pid)
+            }
+            fn boot_id(&self) -> Option<String> {
+                self.inner.boot_id()
+            }
+        }
+
+        let state_dir = scratch_private_dir("s2wire-r3-b2-probe");
+        let started = "2026-12-08T12:00:00.000Z";
+        let probe = CountingProbe {
+            inner: FakeProbe::new(Some("11111111-1111-1111-1111-111111111111")),
+            calls: AtomicUsize::new(0),
+        };
+        let (_host, binding) = setup_valid_host(&state_dir, 88, 4888, started, 99);
+        probe
+            .inner
+            .set_alive(4888, IdentityProvider::PsIso, started);
+
+        let inspected = inspect_run_host(&state_dir, 88, &binding, &probe);
+        assert!(
+            matches!(
+                inspected,
+                InspectedRunHost::UnsupportedVersion {
+                    host_gone: false,
+                    ..
+                }
+            ),
+            "expected UnsupportedVersion with host_gone=false while live, got {inspected:?}"
+        );
+        assert!(
+            probe.calls.load(Ordering::SeqCst) > 0,
+            "inspect_run_host must probe the host PID before emitting UnsupportedVersion"
+        );
+
+        probe.inner.remove(4888);
+        let gone_inspected = inspect_run_host(&state_dir, 88, &binding, &probe);
+        assert!(
+            matches!(
+                gone_inspected,
+                InspectedRunHost::UnsupportedVersion {
+                    host_gone: true,
+                    ..
+                }
+            ),
+            "expected UnsupportedVersion with host_gone=true after exit, got {gone_inspected:?}"
         );
 
         let _ = std::fs::remove_dir_all(&state_dir);

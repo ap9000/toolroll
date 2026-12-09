@@ -120,9 +120,9 @@ pub enum SupervisedStatus {
 
 impl SupervisedStatus {
     pub fn is_terminal(self) -> bool {
-        !matches!(
+        matches!(
             self,
-            SupervisedStatus::Alive | SupervisedStatus::StorageError
+            SupervisedStatus::Exited | SupervisedStatus::Crashed | SupervisedStatus::HandedOff
         )
     }
 }
@@ -186,6 +186,8 @@ pub struct TrackedRunSummary {
     pub exit: Option<ExitSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_gap: Option<EventGap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_gone: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -559,6 +561,7 @@ impl TrackedRun {
             stop_requested: false,
             exit: None,
             event_gap: None,
+            host_gone: None,
             detail: None,
         };
         Self {
@@ -604,6 +607,9 @@ impl TrackedRun {
         self.unwatch(watcher);
         self.summary.status = status;
         self.summary.exit = exit;
+        if status != SupervisedStatus::UnsupportedVersion {
+            self.summary.host_gone = None;
+        }
         self.summary.detail = detail;
         ctx.sync_summary(&mut self.summary);
     }
@@ -712,7 +718,12 @@ impl SupervisionHandle {
             self.ctx.instance_id.clone(),
         );
         let should_forward = move |rev: &RoleEvent| -> bool {
-            if role == Role::Executor && rev.event == "run_host.handed_off" {
+            if role == Role::Executor
+                && matches!(
+                    rev.event.as_str(),
+                    "run_host.handed_off" | "run_host.unsupported_version"
+                )
+            {
                 return rev.payload.get("engineInstance").and_then(Value::as_str)
                     == Some(instance_id.as_str());
             }
@@ -945,15 +956,15 @@ impl SupervisionHandle {
                 .db
                 .read(Duration::from_secs(5), false, move |conn| {
                     // Only true run-terminal events are merged from SQLite. `run_host.handed_off`
-                    // is an engine-instance transition (never run-terminal), so a replacement
-                    // engine's adoption must never be overwritten by an earlier engine's handoff.
+                    // and `run_host.unsupported_version` are observing-engine-local (never
+                    // run-terminal), so an earlier engine's handoff or version refusal must never
+                    // override a compatible engine's current durable/live supervision state.
                     let mut stmt = conn
                         .prepare(
                             "SELECT seq, kind, payload_json FROM engine_event
                              WHERE run_id = ?1
                                AND kind IN (
-                                 'run_host.event','run_host.exited','run_host.crashed',
-                                 'run_host.unsupported_version'
+                                 'run_host.event','run_host.exited','run_host.crashed'
                                )
                              ORDER BY seq ASC",
                         )
@@ -1036,7 +1047,7 @@ impl SupervisionHandle {
             let effective_gap = payload_gap.or_else(|| durable_gap.clone());
             let needs_terminal = summary.as_ref().is_none_or(|s| !s.status.is_terminal());
             if needs_terminal {
-                let (status, exit, event_gap, detail) = match term_kind.as_str() {
+                let resolved = match term_kind.as_str() {
                     "run_host.exited" => {
                         let ex = term_payload.get("exit").map(|e| ExitSummary {
                             code: e.get("code").and_then(Value::as_i64).unwrap_or(0) as i32,
@@ -1058,9 +1069,9 @@ impl SupervisionHandle {
                                 .to_string(),
                             has_error: e.get("error").is_some_and(|v| !v.is_null()),
                         });
-                        (SupervisedStatus::Exited, ex, effective_gap, None)
+                        Some((SupervisedStatus::Exited, ex, effective_gap, None))
                     }
-                    "run_host.crashed" => (
+                    "run_host.crashed" => Some((
                         SupervisedStatus::Crashed,
                         None,
                         None,
@@ -1068,49 +1079,46 @@ impl SupervisionHandle {
                             .get("reason")
                             .and_then(Value::as_str)
                             .map(str::to_string),
-                    ),
-                    _ => (
-                        SupervisedStatus::UnsupportedVersion,
-                        None,
-                        None,
-                        term_payload
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                    ),
+                    )),
+                    _ => None,
                 };
-                if let Some(ref mut s) = summary {
-                    s.status = status;
-                    s.exit = exit;
-                    s.event_gap = event_gap;
-                    s.detail = detail;
-                    s.last_seq = s.last_seq.max(ingested_seq);
-                    s.applied_seq = s.applied_seq.max(applied_seq);
-                } else {
-                    summary = Some(TrackedRunSummary {
-                        run_id,
-                        task_ref: term_payload
-                            .get("taskRef")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0),
-                        task_id: term_payload
-                            .get("taskId")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        role: String::new(),
-                        provider: String::new(),
-                        pid: term_payload.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32,
-                        started: String::new(),
-                        spec_digest: String::new(),
-                        last_seq: ingested_seq,
-                        applied_seq,
-                        status,
-                        stop_requested: false,
-                        exit,
-                        event_gap,
-                        detail,
-                    });
+                if let Some((status, exit, event_gap, detail)) = resolved {
+                    if let Some(ref mut s) = summary {
+                        s.status = status;
+                        s.exit = exit;
+                        s.event_gap = event_gap;
+                        s.host_gone = None;
+                        s.detail = detail;
+                        s.last_seq = s.last_seq.max(ingested_seq);
+                        s.applied_seq = s.applied_seq.max(applied_seq);
+                    } else {
+                        summary = Some(TrackedRunSummary {
+                            run_id,
+                            task_ref: term_payload
+                                .get("taskRef")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0),
+                            task_id: term_payload
+                                .get("taskId")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            role: String::new(),
+                            provider: String::new(),
+                            pid: term_payload.get("pid").and_then(Value::as_u64).unwrap_or(0)
+                                as u32,
+                            started: String::new(),
+                            spec_digest: String::new(),
+                            last_seq: ingested_seq,
+                            applied_seq,
+                            status,
+                            stop_requested: false,
+                            exit,
+                            event_gap,
+                            host_gone: None,
+                            detail,
+                        });
+                    }
                 }
             } else if let Some(ref mut s) = summary {
                 if s.event_gap.is_none() && effective_gap.is_some() {
@@ -1930,7 +1938,11 @@ impl RunHostSupervisor {
         ids.extend(
             self.runs
                 .iter()
-                .filter(|(_, t)| !t.summary.status.is_terminal())
+                .filter(|(_, t)| {
+                    !t.summary.status.is_terminal()
+                        && !(t.summary.status == SupervisedStatus::UnsupportedVersion
+                            && t.summary.host_gone == Some(true))
+                })
                 .map(|(&id, _)| id),
         );
         for run_id in ids {
@@ -1945,11 +1957,11 @@ impl RunHostSupervisor {
         run_id: i64,
         observed_at: Option<Instant>,
     ) {
-        if self
-            .runs
-            .get(&run_id)
-            .is_some_and(|t| t.summary.status.is_terminal())
-        {
+        if self.runs.get(&run_id).is_some_and(|t| {
+            t.summary.status.is_terminal()
+                || (t.summary.status == SupervisedStatus::UnsupportedVersion
+                    && t.summary.host_gone == Some(true))
+        }) {
             return;
         }
         let binding = match self.ctx.load_launch_binding(run_id).await {
@@ -1980,9 +1992,23 @@ impl RunHostSupervisor {
                 record,
                 host_dir_name,
                 message,
+                host_gone,
             } => {
+                let unchanged = self.runs.get(&run_id).is_some_and(|t| {
+                    t.summary.status == SupervisedStatus::UnsupportedVersion
+                        && t.summary.host_gone == Some(host_gone)
+                        && t.summary.detail.as_deref() == Some(message.as_str())
+                });
+                if unchanged {
+                    return;
+                }
                 let payload = json!({
-                    "runId": run_id, "taskRef": record.task_ref, "taskId": record.task_id, "message": message,
+                    "runId": run_id,
+                    "taskRef": record.task_ref,
+                    "taskId": record.task_id,
+                    "engineInstance": self.ctx.instance_id,
+                    "hostGone": host_gone,
+                    "message": message,
                 });
                 if self
                     .ctx
@@ -1997,7 +2023,12 @@ impl RunHostSupervisor {
                 {
                     self.storage_errors.clear_dedup(Some(run_id));
                     let lk = launch_cursor_key(&record);
-                    let mut t = TrackedRun::new(*record, host_dir_name, lk, 0);
+                    let pid = record.pid;
+                    let t = self
+                        .runs
+                        .entry(run_id)
+                        .or_insert_with(|| TrackedRun::new(*record, host_dir_name, lk, 0));
+                    t.summary.host_gone = Some(host_gone);
                     t.transition(
                         &self.watcher,
                         &self.ctx,
@@ -2005,7 +2036,9 @@ impl RunHostSupervisor {
                         None,
                         Some(message),
                     );
-                    self.runs.insert(run_id, t);
+                    if !host_gone && !t.pid_watched {
+                        t.pid_watched = self.watcher.watch_pid(pid).is_ok();
+                    }
                 }
             }
             InspectedRunHost::Alive {
@@ -4897,6 +4930,88 @@ mod tests {
         let _ = task2.await;
         let _ = task.await;
         db2.shutdown();
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn earlier_engine_unsupported_version_never_overrides_compatible_engine_alive_summary() {
+        let state_dir = scratch_state_dir("s2wire-r3-b2-local-unsupported");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let started = format!("darwin:{BOOT_A}:1700000964:0");
+        probe.set_alive(5964, IdentityProvider::DarwinLibproc, &started);
+        let (_host_dir, host_name, digest) = setup_host_fixture(&state_dir, 964, 5964, &started, 1);
+        record_bound_launch(&db, 964, &host_name, &digest, 5964, &started).await;
+
+        // Seed an earlier engine's unsupported-version refusal in SQLite `engine_event`.
+        let now = now_iso_utc();
+        let foreign_payload = json!({
+            "runId": 964,
+            "taskRef": 964,
+            "taskId": "t-964",
+            "engineInstance": "older-engine-instance",
+            "hostGone": false,
+            "message": "Unsupported run-host protocol version 2; runtime speaks v1.",
+        });
+        db.write_immediate(WritePriority::P1, move |txn| {
+            insert_engine_event_tx(
+                txn,
+                "run_host.unsupported_version",
+                Some(964),
+                Some(964),
+                &foreign_payload,
+                &now,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let mut cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg.safety_liveness_interval = Duration::from_secs(60);
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics.clone(), probe.clone())
+                .expect("spawn compatible engine");
+
+        let runs = handle.reconcile().await.unwrap();
+        let local = runs.iter().find(|r| r.run_id == 964).unwrap();
+        assert_eq!(local.status, SupervisedStatus::Alive);
+
+        // Durable lookup MUST NOT let the earlier engine's version refusal override this engine's Alive summary.
+        let (_evs, summary, _, _) = handle.read_run_events_with_state(964, 0).await.unwrap();
+        let summary = summary.expect("alive summary");
+        assert_eq!(
+            summary.status,
+            SupervisedStatus::Alive,
+            "earlier engine's run_host.unsupported_version must not override compatible engine's Alive summary"
+        );
+
+        // Executor role stream MUST also filter out foreign-instance run_host.unsupported_version events.
+        let mut exec_rx = handle.subscribe_role_events(Role::Executor, 0);
+        let mut saw_adopted = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, exec_rx.recv()).await {
+                Ok(Some(rev)) => {
+                    assert_ne!(
+                        rev.event, "run_host.unsupported_version",
+                        "foreign-instance run_host.unsupported_version must not reach compatible Executor stream"
+                    );
+                    if rev.event == "run_host.adopted" && rev.payload["runId"] == 964 {
+                        saw_adopted = true;
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        assert!(saw_adopted, "expected run_host.adopted on Executor stream");
+
+        handle.shutdown();
+        let _ = task.await;
         db.shutdown();
         let _ = std::fs::remove_dir_all(&state_dir);
     }
