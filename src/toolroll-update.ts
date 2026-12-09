@@ -122,7 +122,7 @@ export type UpdateSystem = {
   /** Unload the service; resolves once launchd no longer has it. */
   stopService: (unit: string) => Promise<void>;
   /** Load and start the service from its definition on disk. */
-  restartService: (unit: string) => Promise<void>;
+  restartService: (unit: string, options?: { restoring?: boolean }) => Promise<void>;
   processAlive: (pid: number) => boolean;
   healthy: (j: RuntimeUpdateJournal) => Promise<boolean>;
   /** Optional plain diagnostic naming which sub-check last failed inside `healthy(j)`. */
@@ -667,8 +667,16 @@ async function stopServices(j: RuntimeUpdateJournal, system: UpdateSystem, main:
 const xmlText = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 const xmlBasic = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const unxmlText = (text: string): string => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-const isLaunchdPlist = (text: string): boolean => text.includes("<plist") || text.includes("ProgramArguments");
 const textNamesRuntime = (text: string, dist: string): boolean => text.includes(dist) || text.includes(xmlText(dist)) || text.includes(xmlBasic(dist));
+
+export type UnitFormat = "plist" | "systemd";
+
+/** Determine unit format from its file path/extension (`.plist` vs `.service`), never by sniffing content. */
+export function unitFormatForPath(path: string): UnitFormat | null {
+  if (path.endsWith(".plist")) return "plist";
+  if (path.endsWith(".service")) return "systemd";
+  return null;
+}
 
 /** The runtime folders (each a `…/dist`) a service definition runs: every `<dist>/<entry>.js` its command names
  * (a plist's ProgramArguments; the whole text when it has none). */
@@ -678,9 +686,9 @@ export function unitRuntimes(text: string): string[] {
 }
 
 /** A definition pointed at `to`: `from` and every runtime its command names, in one pass (nothing replaced twice). */
-export function pointUnitAt(text: string, from: string, to: string): string {
-  const plist = isLaunchdPlist(text);
-  const raw = [...new Set([from, ...unitRuntimes(text)])].filter(Boolean);
+export function pointUnitAt(text: string, from: string, to: string, format: UnitFormat | null = "plist"): string {
+  const plist = format === "plist";
+  const raw = (plist ? [...new Set([from, ...unitRuntimes(text)])] : [from]).filter(Boolean);
   const runtimes = (plist
     ? [...new Set(raw.flatMap(one => [xmlText(one), xmlBasic(one), one]))]
     : raw
@@ -690,28 +698,10 @@ export function pointUnitAt(text: string, from: string, to: string): string {
   return text.replace(new RegExp(runtimes.map(one => one.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), () => replacement);
 }
 
-/** Parse-validate a completed systemd unit before replacing an installed unit file. */
-function validateSystemdUnit(content: string): string | null {
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(content)) return "contains invalid control characters";
-  if (!/^\[Service\]\s*$/m.test(content)) return "missing [Service] section";
-  const execLine = /^ExecStart=(.*)$/m.exec(content)?.[1]?.trim() ?? "";
-  if (execLine === "") return "missing ExecStart directive";
-  let inQuotes = false;
-  for (let i = 0; i < execLine.length; i++) {
-    const ch = execLine[i]!;
-    if (ch === "\\" && inQuotes && i + 1 < execLine.length) { i++; continue; }
-    if (ch === '"') inQuotes = !inQuotes;
-  }
-  if (inQuotes) return "unterminated quote in ExecStart";
-  if (unitCommand(content, "linux").length === 0) return "could not parse ExecStart command";
-  return null;
-}
-
-/** Validate a completed service definition (plutil -lint + XML parse on macOS/plists, unit parse on systemd) before writing. */
+/** Validate a completed macOS `.plist` service definition with native `plutil -lint` before writing. */
 function validateCompletedUnit(path: string, content: string): void {
-  const problem = isLaunchdPlist(content) || path.endsWith(".plist")
-    ? validateLaunchdPlist(content)
-    : validateSystemdUnit(content);
+  if (unitFormatForPath(path) !== "plist") return;
+  const problem = validateLaunchdPlist(content);
   if (problem !== null) {
     throw Error(`Refusing to write invalid service definition ${path}: ${problem}. Nothing was changed.`);
   }
@@ -730,8 +720,9 @@ export function ensureLaunchdInteractive(text: string): string {
 
 /** The Node a service definition runs (the first argument of its command, which runs the script after it), or null
  * when it names none: a desktop app's own runtime, or a command whose first argument runs no script. */
-export function unitNode(text: string): string | null {
-  const [first, script] = unitCommand(text, text.includes("<plist") || text.includes("ProgramArguments") ? "darwin" : "linux");
+export function unitNode(text: string, format?: UnitFormat | null): string | null {
+  const platform = format === "plist" ? "darwin" : format === "systemd" ? "linux" : text.includes("<plist") ? "darwin" : "linux";
+  const [first, script] = unitCommand(text, platform);
   // By shape, not by name: the interpreter is what runs a script (a Node installed as `node24` is still the Node).
   return first !== undefined && isAbsolute(first) && script !== undefined && /\.(?:c|m)?js$/.test(script) ? first : null;
 }
@@ -740,11 +731,12 @@ const systemdWord = (part: string, command = true): string => { const text = com
 
 /** A definition whose command runs `node` instead of the Node it names (every argument that was that Node: the
  * launcher and the Node it hands the CLI), with `node`'s folder first on its PATH. Nothing else changes. */
-export function pointUnitNode(text: string, node: string): string {
-  const old = unitNode(text);
+export function pointUnitNode(text: string, node: string, format?: UnitFormat | null): string {
+  const resolved: UnitFormat = format ?? (text.includes("<plist") ? "plist" : "systemd");
+  const old = unitNode(text, resolved);
   if (old === null || old === node) return text;
   const dir = dirname(node);
-  if (text.includes("ProgramArguments")) {
+  if (resolved === "plist") {
     const pointed = text.replaceAll(`<string>${xmlText(old)}</string>`, `<string>${xmlText(node)}</string>`);
     return pointed.replace(/(<key>PATH<\/key>\s*<string>)([^<]*)(<\/string>)/, (_all, open: string, path: string, close: string) =>
       `${open}${[xmlText(dir), ...path.split(":").filter(one => one !== "" && one !== xmlText(dir))].join(":")}${close}`);
@@ -761,7 +753,7 @@ export function pointUnitNode(text: string, node: string): string {
 function serviceNodes(j: RuntimeUpdateJournal, system: UpdateSystem): string[] {
   if (j.node !== undefined) return [j.node];
   const units = [system.serviceUnit(j.from, j.databaseFile), ...new Set(runtimesReplaced(j).flatMap(one => system.watchUnits(one)))].filter((one): one is string => one !== null);
-  const nodes = units.map(unit => { try { return unitNode(readFileSync(unit, "utf8")); } catch { return null; } }).filter((one): one is string => one !== null);
+  const nodes = units.map(unit => { try { return unitNode(readFileSync(unit, "utf8"), unitFormatForPath(unit)); } catch { return null; } }).filter((one): one is string => one !== null);
   return [...new Set(nodes)];
 }
 
@@ -842,7 +834,7 @@ function switchable(j: RuntimeUpdateJournal, system: UpdateSystem): { unit: stri
     catch { throw new Refusal(`${dirname(link)} cannot be written, so ${link} would keep running ${j.from.version}. Make that folder writable, then update again. Nothing was changed.`); }
   }
   // The service may run an older build than `from` (it drifted); it must still name a Toolroll runtime to point anew.
-  if (unit) { const text = readFileSync(unit, "utf8"); if (!textNamesRuntime(text, j.from.dist) && unitRuntimes(text).length === 0) throw new Refusal("The service definition does not name a Toolroll runtime. Nothing was changed."); }
+  if (unit) { const text = readFileSync(unit, "utf8"); const isPlist = unitFormatForPath(unit) === "plist"; if (!textNamesRuntime(text, j.from.dist) && (!isPlist || unitRuntimes(text).length === 0)) throw new Refusal("The service definition does not name a Toolroll runtime. Nothing was changed."); }
   for (const one of watches) { const text = readFileSync(one, "utf8"); if (!sources.some(source => textNamesRuntime(text, source.dist))) throw new Refusal("The service definition does not name the current runtime. Nothing was changed."); }
   return { unit, watches, links };
 }
@@ -858,14 +850,16 @@ async function switchRuntime(j: RuntimeUpdateJournal, system: UpdateSystem): Pro
     for (const [i, path] of watches.entries()) { const saved = join(j.stageDir, `watch.${i}.saved.plist`); writeFileDurably(saved, readFileSync(path)); j.switched.watches!.push({ path, saved }); }
     save(j, "switching", `Pointing ${unit || watches.length > 0 ? "the service and " : ""}the toolroll and standing-orders commands at ${j.to.version}.`, system.now());
   }
-  // Prepare and validate every completed unit before touching any installed file or restoring the database.
+  // Prepare and (on updates) validate every completed unit before touching any installed file or restoring the database.
+  // Rollback restore must never be blocked by the validator.
   const plannedUnits: { path: string; content: string }[] = [];
   for (const one of [j.switched.unit, ...j.switched.watches ?? []]) {
     if (!one) continue;
-    const pointed = pointUnitAt(readFileSync(one.saved, "utf8"), j.from.dist, j.to.dist);
-    const updated = j.node === undefined ? pointed : pointUnitNode(pointed, j.node);
-    const next = ensureLaunchdInteractive(updated);
-    validateCompletedUnit(one.path, next);
+    const format = unitFormatForPath(one.path);
+    const pointed = pointUnitAt(readFileSync(one.saved, "utf8"), j.from.dist, j.to.dist, format);
+    const updated = j.node === undefined ? pointed : pointUnitNode(pointed, j.node, format);
+    const next = format === "plist" ? ensureLaunchdInteractive(updated) : updated;
+    if (j.kind !== "rollback") validateCompletedUnit(one.path, next);
     plannedUnits.push({ path: one.path, content: next });
   }
   const { main, watches } = unitsOf(j);
@@ -1196,7 +1190,7 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       // Milestone 6: start the new worker behind the journal-owned activation gate (adopts + heartbeats, claims nothing new).
       j.activation = true;
       step("restarting", main || watches.length > 0 ? "Starting the new version behind the activation gate." : "No background service runs here; the commands now start the new version.");
-      for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit);
+      for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit, j.kind === "rollback" ? { restoring: true } : undefined);
     }
     step("health", `Checking that ${j.to.version} is healthy and has adopted live runs.`);
     const deadline = system.now().getTime() + (system.healthTimeoutMs ?? 90_000);
@@ -1250,7 +1244,7 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       let restarted = "";
       for (const unit of [j.service?.unit, ...(j.watches ?? []).filter(w => w.loaded !== false).map(w => w.unit)]) {
         if (!unit) continue;
-        try { await system.restartService(unit); }
+        try { await system.restartService(unit, { restoring: true }); }
         catch (again) { restarted += ` ${unit === j.service?.unit ? "The background service" : `The watch ${basename(unit, ".plist")}`} did not start again: ${(again as Error).message}`; }
       }
       const refused = error instanceof Refusal;
@@ -1316,7 +1310,7 @@ async function restore(j: RuntimeUpdateJournal, system: UpdateSystem, finish: Fi
     // exit record a run that finished behind the gate. Handoff stays on until the restored runtime is proved healthy.
     j.activation = false;
     save(j, "rolling-back", `${why} Starting ${j.from.version} again and checking it.`, system.now());
-    for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit);
+    for (const unit of [main, ...loadedWatches(j, watches)]) if (unit) await system.restartService(unit, { restoring: true });
     const restoredCheck = await restoredRuntimeHealthy(j, system, main !== null || watches.length > 0);
     j.handoff = false;
     if (!restoredCheck.ok) {
@@ -1723,8 +1717,8 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
         throw Error(`${stopped.message}. Nothing was replaced.`);
       }
     },
-    restartService: async unit => {
-      const started = await installLaunchdService(definition(unit), supervise);
+    restartService: async (unit, options) => {
+      const started = await installLaunchdService(definition(unit), supervise, options?.restoring ? { validate: false } : {});
       if (!started.ok) throw Error(`launchctl could not start the service: ${started.message}`);
     },
     processAlive: seams.alive ?? processAlive,

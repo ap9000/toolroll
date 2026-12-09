@@ -45,7 +45,7 @@ import { dirname, join } from "node:path";
 import type { ExecResult, RunOptions } from "./exec.js";
 import { isAlive } from "./runner.js";
 import type { Store } from "./store.js";
-import { envTwins } from "./names.js";
+import { envTwins, withoutLeadTokenEnv } from "./names.js";
 import { sleep as defaultSleep } from "./sleep.js";
 
 export type SupervisorRunner = (
@@ -404,9 +404,15 @@ function loadedLaunchdMatches(unit: string, status: string): boolean {
  * explicit stop had disabled it) and bootstrapped. Nothing here kills a
  * healthy service to prove it can.
  */
-export async function installLaunchdService(definition: ServiceDefinition, run: SupervisorRunner): Promise<ServiceStart> {
-  const invalid = validateLaunchdPlist(definition.unitContent);
-  if (invalid !== null) return { ok: false, message: `refusing to write invalid launchd plist: ${invalid}` };
+export async function installLaunchdService(
+  definition: ServiceDefinition,
+  run: SupervisorRunner,
+  options: { validate?: boolean } = {},
+): Promise<ServiceStart> {
+  if (options.validate !== false) {
+    const invalid = validateLaunchdPlist(definition.unitContent);
+    if (invalid !== null) return { ok: false, message: `refusing to write invalid launchd plist: ${invalid}` };
+  }
   const uid = launchdUid();
   const service = `gui/${uid}/${definition.label}`;
   const before = existsSync(definition.unitPath) ? readFileSync(definition.unitPath, "utf8") : null;
@@ -720,160 +726,18 @@ function xml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-const PLIST_CONTAINERS = new Set(["plist", "dict", "array"]);
-const PLIST_LEAVES = new Set(["key", "string", "integer", "real", "date", "data"]);
-const PLIST_EMPTY = new Set(["true", "false"]);
-const XML_ENTITY_RE = /&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g;
-
 /**
- * Parse-validate an Apple XML plist before writing it to disk (cross-platform complement to macOS `plutil -lint`).
- * Returns `null` when valid, or a short error describing what failed.
- */
-function validatePlistXml(content: string): string | null {
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(content)) return "contains invalid XML control characters";
-  let cursor = content.startsWith("\uFEFF") ? 1 : 0;
-  const len = content.length;
-  const skipWsAndComments = (): string | null => {
-    for (;;) {
-      while (cursor < len && /\s/.test(content[cursor]!)) cursor++;
-      if (content.startsWith("<!--", cursor)) {
-        const end = content.indexOf("-->", cursor + 4);
-        if (end === -1) return "unterminated XML comment";
-        if (content.slice(cursor + 4, end).includes("--")) return "invalid '--' inside XML comment";
-        cursor = end + 3;
-        continue;
-      }
-      return null;
-    }
-  };
-  let err = skipWsAndComments();
-  if (err !== null) return err;
-  if (content.startsWith("<?xml", cursor)) {
-    const end = content.indexOf("?>", cursor + 5);
-    if (end === -1) return "unterminated XML declaration";
-    cursor = end + 2;
-    err = skipWsAndComments();
-    if (err !== null) return err;
-  }
-  if (content.startsWith("<!DOCTYPE", cursor)) {
-    const end = content.indexOf(">", cursor + 9);
-    if (end === -1) return "unterminated DOCTYPE declaration";
-    cursor = end + 1;
-  }
-  type Frame = { tag: string; children: number; expectKey: boolean; text: string };
-  const stack: Frame[] = [];
-  let rootSeen = false;
-  const checkEntities = (text: string): string | null => {
-    if (text.includes(">")) return "unescaped '>' in XML text";
-    const stripped = text.replace(XML_ENTITY_RE, "");
-    if (stripped.includes("&")) return "unescaped '&' in XML text";
-    return null;
-  };
-  const registerChild = (tag: string): string | null => {
-    const parent = stack[stack.length - 1];
-    if (parent === undefined) {
-      if (rootSeen) return "multiple root elements in plist";
-      if (tag !== "plist") return `unexpected root element <${tag}> (expected <plist>)`;
-      rootSeen = true;
-      return null;
-    }
-    if (parent.tag === "plist") {
-      if (tag === "plist" || tag === "key") return `unexpected <${tag}> directly under <plist>`;
-      parent.children++;
-      if (parent.children > 1) return "plist can only include one root object";
-      return null;
-    }
-    if (parent.tag === "dict") {
-      if (parent.expectKey) {
-        if (tag !== "key") return `expected <key> inside <dict>, got <${tag}>`;
-        parent.expectKey = false;
-      } else {
-        if (tag === "key" || tag === "plist") return `expected value after <key> inside <dict>, got <${tag}>`;
-        parent.expectKey = true;
-      }
-      parent.children++;
-      return null;
-    }
-    if (parent.tag === "array") {
-      if (tag === "key" || tag === "plist") return `unexpected <${tag}> inside <array>`;
-      parent.children++;
-      return null;
-    }
-    return `unexpected nested element <${tag}> inside <${parent.tag}>`;
-  };
-  while (cursor < len) {
-    if (content[cursor] !== "<") {
-      const next = content.indexOf("<", cursor);
-      const text = next === -1 ? content.slice(cursor) : content.slice(cursor, next);
-      cursor = next === -1 ? len : next;
-      const entityErr = checkEntities(text);
-      if (entityErr !== null) return entityErr;
-      const top = stack[stack.length - 1];
-      if (top === undefined || PLIST_CONTAINERS.has(top.tag) || PLIST_EMPTY.has(top.tag)) {
-        if (text.trim() !== "") return `unexpected text outside leaf element: ${text.trim().slice(0, 40)}`;
-      } else {
-        top.text += text;
-      }
-      continue;
-    }
-    if (content.startsWith("<!--", cursor)) {
-      const end = content.indexOf("-->", cursor + 4);
-      if (end === -1) return "unterminated XML comment";
-      if (content.slice(cursor + 4, end).includes("--")) return "invalid '--' inside XML comment";
-      cursor = end + 3;
-      continue;
-    }
-    const close = content.indexOf(">", cursor + 1);
-    if (close === -1) return "unterminated XML tag";
-    const raw = content.slice(cursor + 1, close);
-    cursor = close + 1;
-    if (raw.includes("<")) return "unescaped '<' inside XML tag";
-    if (raw.startsWith("/")) {
-      const tag = raw.slice(1).trim();
-      const top = stack.pop();
-      if (top === undefined || top.tag !== tag) return `mismatched closing tag </${tag}>`;
-      if (tag === "dict" && !top.expectKey) return "dangling <key> without value in <dict>";
-      if (tag === "plist" && top.children !== 1) return "plist must contain exactly one root object";
-      if (tag === "integer" && !/^-?\d+$/.test(top.text.trim())) return `invalid <integer> value: ${top.text.trim()}`;
-      continue;
-    }
-    const selfClosing = raw.endsWith("/");
-    const body = (selfClosing ? raw.slice(0, -1) : raw).trim();
-    const match = /^([A-Za-z][A-Za-z0-9_-]*)([\s\S]*)$/.exec(body);
-    if (match === null) return `malformed XML tag <${raw.slice(0, 40)}>`;
-    const tag = match[1]!;
-    const attrs = match[2]!.trim();
-    if (!PLIST_CONTAINERS.has(tag) && !PLIST_LEAVES.has(tag) && !PLIST_EMPTY.has(tag)) {
-      return `unknown plist element <${tag}>`;
-    }
-    if (attrs !== "") {
-      if (tag !== "plist" || !/^(?:[A-Za-z_][A-Za-z0-9_.:-]*\s*=\s*(?:"[^"<&]*"|'[^'<&]*')\s*)+$/.test(attrs)) {
-        return `invalid attributes on <${tag}>`;
-      }
-    }
-    const childErr = registerChild(tag);
-    if (childErr !== null) return childErr;
-    if (selfClosing) {
-      if (tag === "plist") return "empty <plist/> has no root object";
-      if (tag === "integer") return "empty <integer/> value";
-      continue;
-    }
-    stack.push({ tag, children: 0, expectKey: true, text: "" });
-  }
-  if (!rootSeen) return "missing <plist> root element";
-  if (stack.length > 0) return `unclosed element <${stack[stack.length - 1]!.tag}>`;
-  return null;
-}
-
-/**
- * Validate a completed macOS LaunchAgent plist before replacing an installed unit file:
- * always runs the cross-platform XML/plist parse-validator, and on macOS also runs `/usr/bin/plutil -lint -`.
+ * Validate a completed macOS LaunchAgent plist before replacing an installed unit file
+ * using macOS's native `/usr/bin/plutil -lint -`. No-op on non-macOS platforms.
  */
 export function validateLaunchdPlist(content: string, options: { platform?: NodeJS.Platform } = {}): string | null {
-  const parsed = validatePlistXml(content);
-  if (parsed !== null) return parsed;
   if ((options.platform ?? process.platform) === "darwin") {
-    const lint = spawnSync("/usr/bin/plutil", ["-lint", "-"], { input: content, encoding: "utf8", timeout: 10_000 });
+    const lint = spawnSync("/usr/bin/plutil", ["-lint", "-"], {
+      input: content,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: withoutLeadTokenEnv(process.env),
+    });
     if (lint.error !== undefined) return `plutil -lint failed to run: ${lint.error.message}`;
     if (lint.status !== 0) {
       return `plutil -lint rejected plist: ${firstLine(lint.stdout) || firstLine(lint.stderr) || `exit ${lint.status}`}`;

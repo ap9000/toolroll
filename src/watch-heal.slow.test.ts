@@ -268,6 +268,82 @@ describe("self-healing: the watch survives a busy storm", () => {
     }
   });
 
+  test("a startup watch draining a project removal does not prevent the empty-adoption marker for update health", async () => {
+    const registryPath = join(base, "repos.json");
+    expect(await updateRepos(registryPath, () => [])).toMatchObject({ ok: true });
+    const dist = join(base, "dist");
+    await mkdir(dist, { recursive: true });
+    await writeFile(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true }));
+    const before = new Date(Date.now() - 1_000);
+    const store = openStore(db);
+    const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [repo], now: before });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) { store.close(); return; }
+    // Seed a predecessor watch on `repo` with an open claim needing recovery while the restarted worker no longer names `repo` (project removal in progress).
+    store.createTask({ id: "draining-removed", title: "Recover on removed project" }, before);
+    const taskRef = store.refFor("built-in", "draining-removed").id;
+    store.placeTask(taskRef, repo);
+    const expired = new Date(Date.now() - 500).toISOString();
+    store.handle.prepare(
+      "INSERT INTO watch_lease(runner,repo,owner,generation,started_at,expires_at,heartbeat_at) VALUES('builder-1',?,'predecessor-inc',1,?,?,?)",
+    ).run(repo, before.toISOString(), expired, before.toISOString());
+    store.handle.prepare(
+      "INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at,incarnation) VALUES('claim-draining',?,1,'builder-1',?,?,?,'predecessor-inc')",
+    ).run(taskRef, before.toISOString(), new Date(Date.now() + 60_000).toISOString(), before.toISOString());
+    const channel = memoryChannel("worker");
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+    const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
+    const running = runOperate("up", [], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent,
+      upRole: {
+        port: channel.port,
+        start: {
+          type: "start", role: "worker", build, containment: null, databaseFile: db,
+          config: {
+            runner: "builder-1", token: reg.token, repos: [], deferredRepos: [], deferredGenerations: {},
+            pinnedRepos: [], projectRoots: [], registryPath, pool, forMs: null, publicUrl: null,
+            stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0,
+          },
+        },
+      },
+    });
+    try {
+      await Promise.race([ready, running.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
+      expect(store.getRunner("builder-1")?.runner.repos).toEqual([]);
+      expect(store.liveWatchLeaseOf("builder-1", new Date())).toBeNull();
+      const marker = readWorkerAdoptionMarker(base);
+      expect(marker).toMatchObject({
+        version: PACKAGE_VERSION,
+        runner: "builder-1",
+        carried: { adopted: 0, closedOut: 0, retired: 0 },
+      });
+      expect(Date.parse(marker!.at)).toBeGreaterThan(before.getTime());
+      expect(workerAdoptedIfApplicable({
+        version: 1,
+        id: "upd-draining-only",
+        stateDir: base,
+        stageDir: join(base, "stage"),
+        kind: "update",
+        databaseFile: db,
+        from: { version: "0.9.154", dist },
+        to: { version: PACKAGE_VERSION, dist },
+        when: "now",
+        at: null,
+        actor: "alex",
+        phase: "health",
+        detail: "",
+        steps: [],
+        startedAt: before.toISOString(),
+        updatedAt: before.toISOString(),
+        timing: { stoppedAt: before.toISOString() },
+      })).toBe(true);
+    } finally {
+      channel.parent.stop(false);
+      await running;
+      store.close();
+    }
+  });
+
   test("a zero-loop worker startup leaves another runner's fresh claim intact", async () => {
     const blocked = join(base, "blocked");
     const registryPath = join(base, "repos.json");

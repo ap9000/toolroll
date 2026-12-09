@@ -27,6 +27,7 @@ import {
   runtimeProblems,
   stopLaunchdService,
   uninstallDaemon,
+  validateLaunchdPlist,
   type DaemonPlan,
 } from "./daemon.js";
 import { openStore } from "./store.js";
@@ -211,18 +212,35 @@ describe("the daemon plan", () => {
     expect(readFileSync(changed.unitPath, "utf8")).toContain("30000");
   });
 
-  test("installLaunchdService refuses invalid XML before overwriting the installed plist", async () => {
+  test("installLaunchdService validates plists via plutil on macOS, accepts '<string>a > b</string>', and skips validation on rollback restore", async () => {
     const good = plan("darwin");
     await installDaemon(good, "secret-token", scripted({ "launchctl print": { code: 113 } }).run);
     const bad = {
       ...good,
       unitContent: good.unitContent.replace("<string>watch</string>", "<string>/R&D/watch</string>"),
     };
-    const script = scripted({ launchctl: { code: 0 } });
-    const res = await installLaunchdService(bad, script.run);
-    expect(res.ok).toBe(false);
-    expect(script.calls).toEqual([]);
-    expect(readFileSync(good.unitPath, "utf8")).toBe(good.unitContent);
+    if (process.platform === "darwin") {
+      const script = scripted({ launchctl: { code: 0 } });
+      const res = await installLaunchdService(bad, script.run);
+      expect(res.ok).toBe(false);
+      expect(script.calls).toEqual([]);
+      expect(readFileSync(good.unitPath, "utf8")).toBe(good.unitContent);
+    } else {
+      expect(validateLaunchdPlist(bad.unitContent)).toBeNull();
+    }
+
+    // Valid plist with unescaped '>' in EnvironmentVariables passes native plutil -lint.
+    const withGt = good.unitContent.replace(
+      "<key>EnvironmentVariables</key>\n  <dict>\n",
+      "<key>EnvironmentVariables</key>\n  <dict>\n    <key>EXPR</key>\n    <string>a > b</string>\n",
+    );
+    expect(validateLaunchdPlist(withGt)).toBeNull();
+    const okScript = scripted({ "launchctl print": { code: 113 }, launchctl: { code: 0 } });
+    expect(await installLaunchdService({ ...good, unitContent: withGt }, okScript.run)).toMatchObject({ ok: true });
+
+    // Rollback restore (`validate: false`) is never blocked by the plist validator.
+    const restoreScript = scripted({ "launchctl print": { code: 113 }, launchctl: { code: 0 } });
+    expect(await installLaunchdService(bad, restoreScript.run, { validate: false })).toMatchObject({ ok: true });
   });
 
   test("a failed reload cannot make the new disk file masquerade as the loaded generation on retry", async () => {

@@ -4029,7 +4029,7 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
   const toolrollLink = join(bin, "toolroll");
   symlinkSync(join(distA, "bin.js"), toolrollLink);
   const unitPath = join(root, "com.toolroll.browser.plist");
-  writeFileSync(unitPath, `<plist><string>${distA}/controller-service.js</string><string>${distA}/bin.js</string></plist>`);
+  writeFileSync(unitPath, `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ProgramArguments</key><array><string>${distA}/controller-service.js</string><string>${distA}/bin.js</string></array><key>ProcessType</key><string>Interactive</string></dict></plist>`);
 
   // Isolated environment: never touches the user's real HOME, PATH or credentials.
   const computer = isolatedEnvironment({ root });

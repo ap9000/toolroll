@@ -16,7 +16,7 @@ import { DispatchCoordinator } from "./dispatch-worker.js";
 import { run as execRun } from "./exec.js";
 import { type Runner as CommandRunner } from "./builder.js";
 import { sweepServiceRunning } from "./storage-sweep-schedule.js";
-import { openStore } from "./store.js";
+import { openStore, watchLeaseRow } from "./store.js";
 import { register } from "./runner.js";
 import { addApprover, authenticateApprover } from "./scope.js";
 import { addRepos, loadProjectRegistry, registryRemovals, updateRepos } from "./repos.js";
@@ -792,35 +792,88 @@ describe("toolroll up", () => {
     expect(envelope()).toMatchObject({ ok: false });
   });
 
-  test("single-process shutdown bounds awaiting role done past forced stop instead of hanging forever", async () => {
+  test("single-process shutdown triggers bounded force-exit and never closes the shared store while a role is still live", async () => {
     const port = await freePort();
     let releaseWait: () => void = () => {};
     const stalled = new Promise<void>(resolve => { releaseWait = resolve; });
     const waitSpy = vi.spyOn(DispatchCoordinator.prototype, "waitForRepo").mockReturnValueOnce(stalled);
+    let workerClosed = false;
+    let storeClosed = false;
+    let workerClosedBeforeStoreClose: boolean | null = null;
     let resolveDrained: () => void = () => {};
     const drained = new Promise<void>(resolve => { resolveDrained = resolve; });
     const origClose = Object.getOwnPropertyDescriptor(DispatchCoordinator.prototype, "close")!.value as (this: DispatchCoordinator) => Promise<void>;
     const closeSpy = vi.spyOn(DispatchCoordinator.prototype, "close").mockImplementation(function (this: DispatchCoordinator) {
-      return origClose.call(this).finally(() => resolveDrained());
+      return origClose.call(this).finally(() => {
+        workerClosed = true;
+        resolveDrained();
+      });
     });
+    let forcedExitCode: number | null = null;
+    let resolveForcedExit: () => void = () => {};
+    const forcedExit = new Promise<void>(resolve => { resolveForcedExit = resolve; });
     let readyResolve: () => void = () => {};
+    let runnerName = "";
     const started = new Promise<void>(resolve => { readyResolve = resolve; });
+    let runningSettled = false;
     const running = runOperate("up", ["--repo", repo, "--port", String(port), "--single-process", "--stop-grace", "50", "--json"], line => {
       lines.push(line);
-      if (line.trim().startsWith("{")) readyResolve();
+      if (line.trim().startsWith("{")) {
+        try { runnerName = String((JSON.parse(line) as { runner?: unknown }).runner ?? ""); } catch { /* ignore */ }
+        readyResolve();
+      }
     }, {
       databaseFile: db,
-      upSeams: { terminal: false, env: {}, stopDeadlineMs: 150, singleProcessDoneDeadlineMs: 150 },
+      openDatabase: file => {
+        const opened = openStore(file);
+        const origStoreClose = opened.close.bind(opened);
+        opened.close = () => {
+          workerClosedBeforeStoreClose = workerClosed;
+          storeClosed = true;
+          origStoreClose();
+        };
+        return opened;
+      },
+      upSeams: {
+        terminal: false,
+        env: {},
+        stopDeadlineMs: 150,
+        singleProcessDoneDeadlineMs: 150,
+        forceExit: code => {
+          forcedExitCode = code;
+          resolveForcedExit();
+        },
+      },
     });
+    void running.then(() => { runningSettled = true; }, () => { runningSettled = true; });
     try {
       await Promise.race([started, running.then(code => { throw new Error(`up exited early (${code}): ${lines.join("\n")}`); })]);
       process.emit("SIGINT");
+      await Promise.race([forcedExit, running.then(code => { throw new Error(`up returned (${code}) before forceExit`); })]);
+      await Promise.resolve();
+      // While the stalled worker is still live, forceExit fired at the deadline, but the shared store stays open.
+      expect(forcedExitCode).toBe(1);
+      expect(workerClosed).toBe(false);
+      expect(storeClosed).toBe(false);
+      expect(runningSettled).toBe(false);
+      // Releasing the worker lets its final DB cleanup finish against the still-open store before store.close() runs.
+      releaseWait();
       const code = await running;
+      await drained;
       expect(waitSpy).toHaveBeenCalled();
       expect(code).not.toBe(0);
+      expect(workerClosed).toBe(true);
+      expect(storeClosed).toBe(true);
+      expect(workerClosedBeforeStoreClose).toBe(true);
+      expect(lines.join("\n")).not.toMatch(/database is not open/i);
+      const check = openStore(db);
+      try {
+        expect(watchLeaseRow(check, runnerName, repo)).toBeNull();
+      } finally {
+        check.close();
+      }
     } finally {
       releaseWait();
-      await drained;
       closeSpy.mockRestore();
       waitSpy.mockRestore();
       await running.catch(() => 1);

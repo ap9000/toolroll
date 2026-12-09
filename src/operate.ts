@@ -531,7 +531,7 @@ export type OperateOptions = {
   /** Injected by tests: `onboard`'s home folder, terminal and probes. */
   onboardSeams?: OnboardSeams;
   /** Injected by tests: whether `up` has a person at a terminal, and how it opens a browser. */
-  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number; /** Tests: stand-in for first-run-detect.ts detectFirstRunAgents. */ detectFirstRun?: () => Promise<FirstRunDetection>; /** Tests: the Telegram follower's pause after an idle poll cycle, in `up` and `watch` (default 1 s, telegram.ts FOLLOW_IDLE_FLOOR_MS). */ telegramIdleFloorMs?: number; /** Tests: bound for `up`'s forced-stop timer (default stopGraceMs + 20 s). */ stopDeadlineMs?: number; /** Tests: bound for awaiting single-process role `done` promises during shutdown (default 5 s). */ singleProcessDoneDeadlineMs?: number };
+  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number; /** Tests: stand-in for first-run-detect.ts detectFirstRunAgents. */ detectFirstRun?: () => Promise<FirstRunDetection>; /** Tests: the Telegram follower's pause after an idle poll cycle, in `up` and `watch` (default 1 s, telegram.ts FOLLOW_IDLE_FLOOR_MS). */ telegramIdleFloorMs?: number; /** Tests: bound for `up`'s forced-stop timer (default stopGraceMs + 20 s). */ stopDeadlineMs?: number; /** Tests: bound for awaiting single-process role `done` promises during shutdown (default 5 s). */ singleProcessDoneDeadlineMs?: number; /** Tests: stand-in for process.exit when a single-process role misses its shutdown deadline. */ forceExit?: (code: number, detail: string) => void };
   /** Injected by tests: the background service handoff's supervisor, HOME, processes and console proof (laptop-background.ts). */
   laptopSeams?: LaptopSeams;
   /** Injected by tests: `open`, `welcome` and `password set` — the terminal, the easy start's seams, the prompts. */
@@ -1377,6 +1377,18 @@ async function runOperateLocal(
   }
   // Toolroll's folder for the secrets it holds, beside this database: made before any build can run.
   if (file !== ":memory:") startToolSecrets(store, file, () => new Date(), { eager: SECRETS_FIRST.has(command) });
+  // Never close the shared store while an in-process role is still live (single-process `up`).
+  const storeHolds: Promise<unknown>[] = [];
+  const holdStoreWhile = (wait: Promise<unknown>): void => { storeHolds.push(wait); };
+  const closeStore = (): void => {
+    if (storeHolds.length === 0) {
+      store.close();
+      return;
+    }
+    void Promise.allSettled(storeHolds).finally(() => {
+      try { store.close(); } catch { /* already closed */ }
+    });
+  };
   // Easy-start C3: the terminal UI's commands run as the local owner (runAsLocalOwner; never argv or the environment):
   // bound here from local mode as it reads now, and only a command marked for the local owner (surface.ts LOCAL_ALLOW).
   // A person's own shell on a laptop install is the same door as the terminal UI: no password for what the workbench
@@ -1388,9 +1400,9 @@ async function runOperateLocal(
       return fail(write, json, command, "refused", admitted.message, EXIT.refused);
     }
     try {
-      return await dispatchOn(command, positional, flags, parsed.repoList, { store, write, json, file, now }, options, run => asLocalOwner(admitted.principal, run));
+      return await dispatchOn(command, positional, flags, parsed.repoList, { store, write, json, file, now, holdStoreWhile }, options, run => asLocalOwner(admitted.principal, run));
     } finally {
-      store.close();
+      closeStore();
     }
   }
   // The lead (a lead token, as --token or TOOLROLL_LEAD_TOKEN) acts for its owner in single commands; its work
@@ -1414,10 +1426,10 @@ async function runOperateLocal(
     actor = { account: lead.owner, lead: true };
   }
   try {
-    return await dispatchOn(command, positional, flags, parsed.repoList, { store, write, json, file, now, ...(actor === null ? {} : { leadToken: presented! }) }, options,
+    return await dispatchOn(command, positional, flags, parsed.repoList, { store, write, json, file, now, holdStoreWhile, ...(actor === null ? {} : { leadToken: presented! }) }, options,
       run => LEAD_COMMANDS.has(command) ? withActor(actor, run) : run());
   } finally {
-    store.close();
+    closeStore();
   }
 }
 
@@ -1431,7 +1443,7 @@ async function dispatchOn(
   positional: readonly string[],
   flags: Map<string, string | true>,
   repoList: string[],
-  base: { store: Store; write: Write; json: boolean; file: string; now: Date; leadToken?: string },
+  base: { store: Store; write: Write; json: boolean; file: string; now: Date; leadToken?: string; holdStoreWhile?: (wait: Promise<unknown>) => void },
   options: OperateOptions,
   enter: (run: () => Promise<number>) => Promise<number>,
 ): Promise<number> {
@@ -1451,6 +1463,7 @@ async function dispatchOn(
   try {
     const run = (): Promise<number> => dispatch(command, positional, flags, {
       ...(base.leadToken === undefined ? {} : { leadToken: base.leadToken }),
+      ...(base.holdStoreWhile === undefined ? {} : { holdStoreWhile: base.holdStoreWhile }),
       store,
       write,
       json,
@@ -1619,6 +1632,8 @@ type Context = Pick<OperateOptions, Seam> & {
   tailnetNames?: () => Promise<readonly string[]>;
   /** A pass on the housekeeping thread (housekeeper.ts), not on a watch's control loop. */
   offLoop?: boolean;
+  /** Keep the shared store open until an in-process role finishes (single-process `up`). */
+  holdStoreWhile?: (wait: Promise<unknown>) => void;
 };
 
 
@@ -9086,6 +9101,28 @@ async function upCommand(
     }
     return settled;
   };
+  const finishSingleProcessRoles = async (
+    roles: readonly { name: UpRoleName; done: Promise<{ problem: string | null }> }[],
+    onTimeoutMessage: () => string,
+  ): Promise<void> => {
+    if (split) return;
+    const settled = await Promise.all(roles.map(async role => ({ role, ok: await waitDoneBounded(role.name, role.done) })));
+    const unsettled = settled.filter(one => !one.ok).map(one => one.role.done);
+    if (unsettled.length === 0) return;
+    for (const pending of unsettled) context.holdStoreWhile?.(pending);
+    if (forceTimer !== undefined) clearTimeout(forceTimer);
+    const message = onTimeoutMessage();
+    // Never return and let runOperate close the shared store under a still-live in-process role:
+    // a standalone CLI exits without closing the store (ending the wedged role with the process),
+    // while an in-process caller waits for every role to finish before closing the store.
+    if (context.upSeams?.forceExit !== undefined) {
+      context.upSeams.forceExit(EXIT.failed, message);
+    } else if (context.upSeams === undefined && process.env["VITEST"] === undefined) {
+      process.stderr.write(`up: ${message}\n`);
+      process.exit(EXIT.failed);
+    }
+    await Promise.allSettled(unsettled);
+  };
   const stop = (): void => {
     if (stopping) {
       workerRole?.hardStop();
@@ -9168,7 +9205,8 @@ async function upCommand(
     if (forceTimer !== undefined) clearTimeout(forceTimer);
     dropSignals();
     try { briefly(store, () => retireRunnerIfCurrent(store, runnerName, runnerToken, clock()), 250); } catch { /* best effort on failed start */ }
-    await waitDoneBounded("console", consoleRole.done);
+    if (split) await waitDoneBounded("console", consoleRole.done);
+    else await finishSingleProcessRoles([{ name: "console", done: consoleRole.done }], () => fatal ?? consoleReady.detail);
     if (consoleReady.reason === "port-busy") return fail(write, json, "up", "port-busy", `${consoleReady.detail} — the port was taken while starting; try again`, EXIT.refused);
     return fail(write, json, "up", "failed", `the console could not start (${consoleReady.detail}) — nothing was left running`, EXIT.failed);
   }
@@ -9416,8 +9454,13 @@ async function upCommand(
     consoleRole.stop();
     closed = await Promise.race([consoleRole.done, forced.then(() => ({ problem: null }))]);
     if (!split) {
-      if (workerRole !== null) await waitDoneBounded("worker", workerRole.done);
-      await waitDoneBounded("console", consoleRole.done);
+      await finishSingleProcessRoles(
+        [
+          ...(workerRole === null ? [] : [{ name: "worker" as const, done: workerRole.done }]),
+          { name: "console" as const, done: consoleRole.done },
+        ],
+        () => fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s`,
+      );
     }
     if (forceTimer !== undefined) clearTimeout(forceTimer);
   }
@@ -14844,12 +14887,16 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     }
     const startupRepos = [...new Set([...config.repos, ...adoptionRepos])];
     await Promise.all(startupRepos.map(repo => launchRepo(repo, false)));
-    const zeroLoopStartup = draining.length === 0 && startupRepos.length === 0;
-    // When startup launches zero watch loops (e.g. every saved repo is deferred and none has an open run), prune closed
-    // run-host records when not gated. The authenticated runner heartbeat and empty-adoption marker are written below
-    // after the remaining worker initialization succeeds and before announcing readiness. Skip global claim cleanup here
-    // so an idle worker starting up cannot release another runner's freshly taken claim before it opens its run.
-    if (zeroLoopStartup && fatal === null && !stopping && context.databaseFile !== ":memory:") {
+    // Removal-draining watches start with stopping() already true and unbind themselves without publishing a heartbeat
+    // or adoption marker, so only active/adoption startup loops count here; otherwise an update can time out waiting
+    // for a marker that no loop will write.
+    const needsEmptyAdoptionMarker = startupRepos.length === 0;
+    // When startup launches zero non-draining watch loops (e.g. every saved repo is deferred and none has an open run,
+    // or the only startup watch was finishing a project removal), prune closed run-host records when not gated. The
+    // authenticated runner heartbeat and empty-adoption marker are written below after the remaining worker
+    // initialization succeeds and before announcing readiness. Skip global claim cleanup here so an idle worker
+    // starting up cannot release another runner's freshly taken claim before it opens its run.
+    if (needsEmptyAdoptionMarker && fatal === null && !stopping && context.databaseFile !== ":memory:") {
       const stateDir = dirname(context.databaseFile);
       if (!startupAdoptionSwept.has(store)) {
         startupAdoptionSwept.add(store);
@@ -15118,9 +15165,9 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       ? startLiveBackups(store, context.databaseFile, () => [...new Set([...activeRepos, ...store.knownRepos(), pool])])
       : null;
 
-    // For zero-loop startup, write the empty-adoption health marker only after worker initialization completes AND an
-    // authenticated runner heartbeat actually succeeds (never on a thrown error or auth refusal).
-    if (zeroLoopStartup && fatal === null && !stopping && context.databaseFile !== ":memory:") {
+    // For startups with zero non-draining watch loops, write the empty-adoption health marker only after worker
+    // initialization completes AND an authenticated runner heartbeat actually succeeds (never on a thrown error or auth refusal).
+    if (needsEmptyAdoptionMarker && fatal === null && !stopping && context.databaseFile !== ":memory:") {
       const stateDir = dirname(context.databaseFile);
       const marker = { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } };
       const beatRes = await heartbeatRunnerWithRetry(store, runnerName, runnerToken, clock, {
