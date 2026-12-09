@@ -4,6 +4,18 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.155 — 2026-12-09
+
+Updates finish their health check again.
+
+### Fixed
+- Startup no longer waits 10 s per project folder macOS won't let the service read: projects are checked in parallel
+  and in the background, stay registered, and can still hand over their live runs.
+- The background service is marked interactive for macOS, so it isn't throttled under load.
+- Stopping the service before its worker has started no longer hangs, so a rollback can complete.
+- Startup work is staggered and yields, lease checks win the database first, and a busy renewal pauses new work
+  instead of claiming a lease it can't prove.
+
 ## 0.9.154 — 2026-12-08
 
 Unpatched Node SQLite warns instead of blocking; the worker stays responsive on unreadable folders and busy loops.
