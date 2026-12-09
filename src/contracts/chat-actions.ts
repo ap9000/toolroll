@@ -21,6 +21,25 @@ const nested = z.unknown();
 const skillFile = z.strictObject({ path: z.string(), base64: z.string() });
 /** An object whose keys its own reader knows (a script draft, an action's staleness fence). */
 const anyObject = z.object({}).catchall(z.unknown());
+const handoffModeAction = z.enum(["investigate", "fix", "build", "refactor", "review"]);
+const handoffBoundariesAction = z.strictObject({
+  ownsPaths: z.array(words).optional(),
+  doNotTouch: z.array(words).optional(),
+});
+const handoffIntentAction = z.strictObject({
+  userWords: words.nullable().optional(),
+  objective: words.optional(),
+  mode: handoffModeAction.optional(),
+  acceptance: z.array(words).optional(),
+  constraints: z.array(words).optional(),
+  decisions: z.array(z.strictObject({ what: words, why: words })).optional(),
+  rejected: z.array(z.strictObject({ approach: words, why: words })).optional(),
+  relevantFiles: z.array(z.strictObject({ path: words, why: words })).optional(),
+  currentState: words.optional(),
+  boundaries: handoffBoundariesAction.optional(),
+  budget: z.strictObject({ minutes: z.int().min(1).max(240).optional(), effort: z.enum(["low", "medium", "high"]).optional() }).optional(),
+  refs: z.array(words).optional(),
+});
 
 /**
  * Each action's data, field order as the lead reads it in `get_actions`. Fields a branch ignores or reads through
@@ -121,7 +140,7 @@ export const chatActionRequestSchemas = {
   direct_chat_reply: z.strictObject({ repo: words, chat: words, prompt: words }),
   direct_chat_promote: z.strictObject({ repo: words, chat: words, title: words, goal: words, planning: z.enum(["auto", "required", "skip"]).optional() }),
   direct_chat_ship: z.strictObject({ repo: words, chat: words, mode: z.enum(["ship", "keep-branch"]).optional(), title: words.optional(), goal: words.optional() }),
-  task_handoff: z.strictObject({ task: words, toAgent: words, toModel: words.optional(), note: words.optional() }),
+  task_handoff: z.strictObject({ task: words, toAgent: words, toModel: words.optional(), note: words.optional(), handoffIntent: handoffIntentAction.optional() }),
   workflow_orchestrate: z.strictObject({
     repo: words,
     title: words,
@@ -132,10 +151,15 @@ export const chatActionRequestSchemas = {
       agent: words,
       model: words.optional(),
       role: z.enum(["build", "review", "test", "research"]).optional(),
+      mode: handoffModeAction.optional(),
       instructions: words,
       handoffFromPrevious: z.boolean().optional(),
+      constraints: z.array(words).optional(),
+      boundaries: handoffBoundariesAction.optional(),
+      refs: z.array(words).optional(),
     })).min(2).max(8),
     acceptance: z.array(z.unknown()).optional(),
+    handoffIntent: handoffIntentAction.optional(),
   }),
 } as const;
 

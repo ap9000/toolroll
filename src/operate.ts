@@ -18310,14 +18310,15 @@ async function handoffTaskCommand(
     branch: res.branch,
     headSha: res.headSha,
     relayChain: res.relayChain,
-    packetSummary: res.packetSummary,
+    brief: res.brief,
+    briefSummary: res.briefSummary,
     state: res.state,
     message: res.words,
   }, () => [
     res.words,
     `  relay    ${res.relayChain.join(" -> ")}`,
     ...(res.branch ? [`  branch   ${res.branch}${res.headSha ? ` @ ${res.headSha.slice(0, 10)}` : ""}`] : []),
-    `  changes  ${res.packetSummary.changedFilesCount} files (+${res.packetSummary.insertions}/-${res.packetSummary.deletions}) · packet ${res.packetSummary.bytes} B`,
+    `  changes  ${res.briefSummary.changedFilesCount} files (+${res.briefSummary.insertions}/-${res.briefSummary.deletions}) · brief ${res.briefSummary.bytes} B (${res.briefSummary.mode})`,
     ...(note !== "" ? [`  note     ${note}`] : []),
   ]);
 }

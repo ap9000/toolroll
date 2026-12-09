@@ -19,7 +19,7 @@ import { formatSkillsBrief } from "../skill-library.js";
 import type { SkillsManifest } from "../skills-manifest.js";
 import { listStandingDirections } from "../standing-directions.js";
 import type { Store } from "../store.js";
-import { buildHandoffPacket, renderHandoffPrompt, summarizeHandoffPacket, type HandoffPacket, type HandoffPacketSummary } from "../agent-handoff.js";
+import { buildHandoffBrief, normalizeRelayChain, renderHandoffBrief, summarizeHandoffBrief, type HandoffBrief, type HandoffBriefSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO } from "./custody.js";
 import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, directChatPiPin, directChatPiPinHolds, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
@@ -828,15 +828,16 @@ export class DirectChatHost {
     } catch { /* nothing left, or nothing readable to remove */ }
     for (const path of [`${base}.owned.json`, `${base}.acp.json`, `${base}.chat.json`]) { try { rmSync(path, { force: true }); } catch {} }
   }
-  private buildSwitchHandoffPacket(
+  private buildSwitchHandoffBrief(
     thread: DirectChatThreadRow,
     fromAgent: DirectChatProvider,
     toAgent: DirectChatProvider,
     toModel: string,
     opts?: { diff?: DirectChatDiffSummary | null; note?: string | null },
-  ): HandoffPacket {
+  ): { brief: HandoffBrief; briefSummary: HandoffBriefSummary; relayChain: string[]; rendered: string } {
     const diff = opts?.diff ?? this.refreshDiffCache(thread);
     const turns = this.loadTurns(thread.id);
+    const latestUserPrompt = [...turns].reverse().find(t => t.userPrompt.trim() !== "")?.userPrompt.trim() ?? null;
     const priorSummary = turns
       .filter(t => t.userPrompt.trim() !== "" || t.assistantText.trim() !== "")
       .slice(-4)
@@ -848,22 +849,31 @@ export class DirectChatHost {
       .join("\n");
     const standingDirections = listStandingDirections(this.store, { project: thread.repo, includeGlobal: true, enabledOnly: true }).map(d => d.text);
     const existingChain = this.threadRelayChains.get(thread.id) ?? [fromAgent];
-    return buildHandoffPacket({
-      fromAgent,
-      toAgent,
-      toModel,
-      branch: thread.branch,
-      headSha: thread.baseSha,
-      goal: thread.title,
-      standingDirections,
+    const relayChain = normalizeRelayChain(existingChain, fromAgent, toAgent);
+    const stateParts = [
+      ...(opts?.note && opts.note.trim() !== "" ? [`Handoff note: ${opts.note.trim()}`] : []),
+      ...(diff.changedFiles.length > 0 ? [`${diff.changedFiles.length} ${diff.changedFiles.length === 1 ? "file" : "files"} changed in worktree`] : []),
+      ...(priorSummary !== "" ? [priorSummary] : []),
+    ];
+    const brief = buildHandoffBrief({
+      userWords: latestUserPrompt,
+      objective: thread.title,
+      mode: "build",
+      constraints: standingDirections,
+      relevantFiles: diff.changedFiles.map(path => ({ path, why: "changed in chat clone" })),
+      currentState: stateParts.join(" · "),
+      base: { branch: thread.branch ?? "", sha: thread.baseSha ?? "" },
+    });
+    const rendered = renderHandoffBrief(brief, { fromAgent, toAgent, toModel, relayChain });
+    const briefSummary = summarizeHandoffBrief(brief, {
       changedFiles: diff.changedFiles,
       diffStat: diff.changedFiles.length > 0 ? `${diff.changedFiles.length} ${diff.changedFiles.length === 1 ? "file" : "files"} changed` : "",
       diffExcerpt: diff.diffText.slice(0, 3_600),
-      checkSummary: { status: "none", command: null, summary: null },
-      priorSummary,
-      note: opts?.note ?? "",
-      relayChain: existingChain,
+      checkStatus: "none",
+      standingDirectionsCount: standingDirections.length,
+      relayChain,
     });
+    return { brief, briefSummary, relayChain, rendered };
   }
   private applyModelSwitchNow(
     thread: DirectChatThreadRow,
@@ -874,9 +884,9 @@ export class DirectChatHost {
     if (changed) {
       this.pendingSwitchFrom.set(thread.id, target.fromProvider);
       if (opts?.skipHandoffPacket !== true) {
-        const packet = this.buildSwitchHandoffPacket(thread, target.fromProvider, target.provider, target.modelId, { diff: opts?.diff ?? null });
-        this.pendingHandoffPrompt.set(thread.id, renderHandoffPrompt(packet));
-        this.threadRelayChains.set(thread.id, packet.relayChain);
+        const built = this.buildSwitchHandoffBrief(thread, target.fromProvider, target.provider, target.modelId, { diff: opts?.diff ?? null });
+        this.pendingHandoffPrompt.set(thread.id, built.rendered);
+        this.threadRelayChains.set(thread.id, built.relayChain);
       }
     }
     this.touchAndNotify(thread.id, null, "change", {
@@ -923,7 +933,7 @@ export class DirectChatHost {
     return { ok: true, thread: updated, queued: false, queuedSwitch: null };
   }
   handoffThread(asked: { owner: string; threadId: string; toAgent: DirectChatProvider; toModel?: string | null; effort?: string | null; note?: string | null }):
-    | { ok: true; thread: DirectChatThreadRow; fromAgent: DirectChatProvider; toAgent: DirectChatProvider; toModel: string; relayChain: string[]; packet: HandoffPacket; packetSummary: HandoffPacketSummary }
+    | { ok: true; thread: DirectChatThreadRow; fromAgent: DirectChatProvider; toAgent: DirectChatProvider; toModel: string; relayChain: string[]; brief: HandoffBrief; briefSummary: HandoffBriefSummary }
     | { ok: false; status: number; error: string } {
     const found = this.lookupOwned(asked.owner, asked.threadId); if ("error" in found) return { ok: false, ...found };
     const thread = found.thread;
@@ -934,26 +944,26 @@ export class DirectChatHost {
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "Stop the running turn before handing off this chat." };
     const fromAgent = thread.provider;
     const toModel = input.toModel?.trim() || this.defaultModelOf(input.toAgent);
-    const packet = this.buildSwitchHandoffPacket(thread, fromAgent, input.toAgent, toModel, { note: input.note ?? "" });
+    const built = this.buildSwitchHandoffBrief(thread, fromAgent, input.toAgent, toModel, { note: input.note ?? "" });
     const nextEffort = input.effort !== undefined
       ? normalizeDirectChatEffort(input.effort, input.toAgent)
       : (fromAgent !== input.toAgent ? null : thread.effort);
     this.queuedSwitchByThread.delete(thread.id);
     this.applyModelSwitchNow(thread, { provider: input.toAgent, modelId: toModel, effort: nextEffort, fromProvider: fromAgent }, { skipHandoffPacket: true });
-    // Always reset provider_session_id on handoff so the receiving agent opens a clean session on the same clone/branch with the Handoff Packet.
+    // Always reset provider_session_id on handoff so the receiving agent opens a clean session on the same clone/branch with the HandoffBrief v2.
     this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
     this.pendingSwitchFrom.set(thread.id, fromAgent);
-    this.pendingHandoffPrompt.set(thread.id, renderHandoffPrompt(packet));
-    this.threadRelayChains.set(thread.id, packet.relayChain);
+    this.pendingHandoffPrompt.set(thread.id, built.rendered);
+    this.threadRelayChains.set(thread.id, built.relayChain);
     return {
       ok: true,
       thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id)!),
       fromAgent,
       toAgent: input.toAgent,
       toModel,
-      relayChain: packet.relayChain,
-      packet,
-      packetSummary: summarizeHandoffPacket(packet),
+      relayChain: built.relayChain,
+      brief: built.brief,
+      briefSummary: built.briefSummary,
     };
   }
   stopThread(owner: string, threadId: string): { ok: true; stopped: boolean; stopping: boolean } | { ok: false; status: number; error: string } {

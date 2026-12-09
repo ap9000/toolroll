@@ -82,6 +82,7 @@ import { activeUnattendedGrant } from "./flow-unattended.js";
 import { planInChat } from "./chat-decide.js";
 import { flowDecisionAt } from "./chat-flow.js";
 import { flowPersonOf } from "./flow-send.js";
+import { parseHandoffIntentInput } from "./agent-handoff.js";
 import { findingsInReach, findingSourceWords, findingStandingWords } from "./findings.js";
 import { flowInsights } from "./flow-insights.js";
 import { CARD_SOURCES, cardCatalogWords, readCardSpec } from "./card-catalog.js";
@@ -117,6 +118,8 @@ export type LeadToolContext = {
   /** The conversation and turn this call runs in: where a promise (commit_to) is reported. Absent: no promise can be kept. */
   thread?: number;
   turn?: number;
+  /** The verbatim human message for this turn (null on automated wake/follow turns), used as default HandoffBrief.userWords. */
+  operatorMessage?: string | null;
   /** The chat this turn arrived on, where a promise is reported; absent: the console or terminal conversation. */
   channel?: CommitmentChannel;
   /** The integrations as Settings → Integrations shows them; absent: read from the files beside the database. */
@@ -1966,14 +1969,27 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (acceptance === null) return { ok: false, message: "acceptance is required: at least one criterion with an id, statement, and evidence kinds" };
       const planning = args["planning"] ?? "auto";
       if (planning !== "auto" && planning !== "required" && planning !== "skip") return { ok: false, message: "planning is auto, required, or skip" };
-      const report = args["report"] === true;
+      const parsedIntent = parseHandoffIntentInput(args as Record<string, unknown>, ctx.operatorMessage ?? null);
+      if (!parsedIntent.ok) return { ok: false, message: parsedIntent.message };
+      const intentMode = parsedIntent.intent.mode;
+      const report = args["report"] === true || intentMode === "investigate";
+      const mergedTouches = parsedIntent.intent.boundaries?.ownsPaths?.length
+        ? [...new Set([...touches, ...parsedIntent.intent.boundaries.ownsPaths])].slice(0, 50)
+        : touches;
       // A level, or the person's own words ("skip the tests", "run the full checks").
       const checks = args["checks"] === undefined ? null : isCheckLevel(args["checks"]) ? args["checks"] : typeof args["checks"] === "string" ? checkLevelFromWords(args["checks"]) : null;
       if (args["checks"] !== undefined && checks === null) return { ok: false, message: "checks is quick, full or off" };
+      const handoffIntent = parsedIntent.hasExplicitFields || parsedIntent.intent.userWords !== undefined
+        ? { ...parsedIntent.intent, ...(report && intentMode === undefined ? { mode: "investigate" as const } : {}) }
+        : undefined;
       return draftProposal(
         ctx,
         "task",
-        { repo, repoId: args["repo"], title: args["title"], goal: args["goal"], not, touches, acceptance, planning, report, ...(checks === null || report ? {} : { checks }) },
+        {
+          repo, repoId: args["repo"], title: args["title"], goal: args["goal"], not, touches: mergedTouches, acceptance, planning, report,
+          ...(checks === null || report ? {} : { checks }),
+          ...(handoffIntent === undefined ? {} : { handoffIntent }),
+        },
         { repo: args["repo"], deliverable: report ? "report" : "branch", planning: report ? "not needed for a scout" : planning, awaiting: "the operator's confirmation" },
       );
     },
@@ -2780,7 +2796,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   handoff_task: {
-    description: "Draft a confirmable agent-to-agent handoff card for an existing task, transferring its live worktree/branch and a bounded Handoff Packet to another agent (e.g. claude -> codex or gemini) without discarding uncommitted changes.",
+    description: "Draft a confirmable agent-to-agent handoff card for an existing task, transferring its live worktree/branch and a typed HandoffBrief v2 (userWords, mode, constraints, decisions, rejected, relevantFiles, boundaries, refs) to another agent without discarding uncommitted changes.",
     handle: (ctx, args) => {
       const target = requireAdmittedRef(ctx, { task: args.task });
       if (!target.ok) return target.result;
@@ -2796,6 +2812,9 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (noteText !== "" && scanForSecrets(noteText).length > 0) {
         return { ok: false, message: "Handoff note cannot contain credentials." };
       }
+      const parsedIntent = parseHandoffIntentInput(args as Record<string, unknown>, ctx.operatorMessage ?? null);
+      if (!parsedIntent.ok) return { ok: false, message: parsedIntent.message };
+      const hasIntent = parsedIntent.hasExplicitFields || parsedIntent.intent.userWords !== undefined;
       return draftSharedAction(
         ctx,
         "task_handoff",
@@ -2804,13 +2823,14 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           toAgent,
           ...(toModel ? { toModel } : {}),
           ...(noteText !== "" ? { note: noteText } : {}),
+          ...(hasIntent ? { handoffIntent: parsedIntent.intent } : {}),
         },
         { awaiting: "human confirmation", fallback: "That handoff could not be drafted." },
       );
     },
   },
   orchestrate_workflow: {
-    description: "Draft a confirmable multi-stage or parallel workflow plan assigning explicit coding agents per step (e.g. Stage 1: claude builds -> Handoff -> Stage 2: codex reviews & hardens tests). Surfaces one proposal card for the operator to confirm.",
+    description: "Draft a confirmable multi-stage or parallel workflow plan assigning explicit coding agents and typed HandoffBrief v2 intents per step (e.g. Stage 1: claude builds -> Stage 2: codex reviews). Surfaces one proposal card for the operator to confirm.",
     handle: (ctx, args) => {
       const repo = repoPathOf(ctx.who, args.repo);
       if (repo === null) return { ok: false, message: "repo must be one of the ids from list_repos" };
@@ -2820,6 +2840,10 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (scanForSecrets(args.title).length > 0 || scanForSecrets(args.goal).length > 0) {
         return { ok: false, message: "Workflow text cannot contain credentials." };
       }
+      // Extract shared typed HandoffBrief intent (excluding top-level sequential|parallel `mode`).
+      const { mode: _wfMode, ...rootIntentRaw } = args as Record<string, unknown>;
+      const parsedRootIntent = parseHandoffIntentInput(rootIntentRaw, ctx.operatorMessage ?? null);
+      if (!parsedRootIntent.ok) return { ok: false, message: parsedRootIntent.message };
       const normalizedSteps = [];
       for (let i = 0; i < args.steps.length; i += 1) {
         const step = args.steps[i]!;
@@ -2836,15 +2860,22 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         if (scanForSecrets(step.title).length > 0 || scanForSecrets(step.instructions).length > 0) {
           return { ok: false, message: `Step ${i + 1}: cannot contain credentials.` };
         }
+        const stepIntentParsed = parseHandoffIntentInput(step as Record<string, unknown>, null);
+        if (!stepIntentParsed.ok) return { ok: false, message: `Step ${i + 1}: ${stepIntentParsed.message}` };
         normalizedSteps.push({
           title: step.title,
           agent,
           ...(model ? { model } : {}),
           ...(step.role ? { role: step.role } : {}),
+          ...(step.mode ? { mode: step.mode } : {}),
           instructions: step.instructions,
           ...(step.handoffFromPrevious !== undefined ? { handoffFromPrevious: step.handoffFromPrevious } : {}),
+          ...(stepIntentParsed.intent.constraints ? { constraints: stepIntentParsed.intent.constraints } : {}),
+          ...(stepIntentParsed.intent.boundaries ? { boundaries: stepIntentParsed.intent.boundaries } : {}),
+          ...(stepIntentParsed.intent.refs ? { refs: stepIntentParsed.intent.refs } : {}),
         });
       }
+      const hasRootIntent = parsedRootIntent.hasExplicitFields || parsedRootIntent.intent.userWords !== undefined;
       return draftSharedAction(
         ctx,
         "workflow_orchestrate",
@@ -2855,6 +2886,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           goal: args.goal,
           steps: normalizedSteps,
           ...(args.acceptance !== undefined ? { acceptance: args.acceptance } : {}),
+          ...(hasRootIntent ? { handoffIntent: parsedRootIntent.intent } : {}),
         },
         { awaiting: "human confirmation", fallback: "That workflow plan could not be drafted." },
       );

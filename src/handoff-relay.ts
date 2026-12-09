@@ -26,7 +26,13 @@ export type WaitingHandoffNote = { body: string; by: string; at: string; toAgent
 /** The pending change being applied, as the worker read it (local-owner-acts.ts). */
 export type AppliedPick = { phase: "plan" | "build"; provider: string; model: string; at: string };
 
-type StoredTask = { coordinator?: string | null; relayChain: string[]; hops: HandoffRelayHop[]; waitingNote?: WaitingHandoffNote | null };
+type StoredTask = {
+  coordinator?: string | null;
+  relayChain: string[];
+  hops: HandoffRelayHop[];
+  waitingNote?: WaitingHandoffNote | null;
+  savedBrief?: Record<string, unknown> | null;
+};
 export type StoredRelayState = { version: 1; tasks: Record<string, StoredTask> };
 
 const memoryRelayStores = new WeakMap<Store, StoredRelayState>();
@@ -135,6 +141,20 @@ function handoffNoteFiled(store: Store, taskId: string, note: WaitingHandoffNote
   const ref = store.lookupRef(taskId);
   if (ref === null) return false;
   return store.handle.prepare("SELECT 1 AS hit FROM task_steer WHERE task_ref = ? AND note = ? AND created_at >= ? LIMIT 1").get(ref.id, note.body, note.at) !== undefined;
+}
+
+/** Persist a task's typed HandoffBrief v2 in the sidecar so fresh runs, previews, and handovers share one record. */
+export function saveTaskHandoffBrief(store: Store, taskId: string, brief: Record<string, unknown>): void {
+  const state = readRelayState(store);
+  const prev = state.tasks[taskId] ?? { relayChain: [], hops: [] };
+  state.tasks[taskId] = { ...prev, savedBrief: brief };
+  writeRelayState(store, state);
+}
+
+/** Read a task's persisted HandoffBrief v2 from the sidecar, or null when none was saved. */
+export function readTaskHandoffBrief(store: Store, taskId: string): Record<string, unknown> | null {
+  const saved = readRelayState(store).tasks[taskId]?.savedBrief ?? null;
+  return saved !== null && typeof saved === "object" && !Array.isArray(saved) ? saved : null;
 }
 
 /** Whether `note` is done waiting once `appliedAt`'s pick applied: filed with it, or bound to a pick it replaced. */

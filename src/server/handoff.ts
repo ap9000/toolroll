@@ -96,7 +96,8 @@ export function createHandoffHandlers(runtime: ServerRuntime, deps: { bus?: Live
       branch: res.branch,
       headSha: res.headSha,
       relayChain: res.relayChain,
-      packetSummary: res.packetSummary,
+      brief: res.brief,
+      briefSummary: res.briefSummary,
       state: res.state,
       message: res.words,
     });
