@@ -17,7 +17,7 @@ import { widerThan } from "./check-access.js";
 import { localChecksStanding, LocalChecksLapsed } from "./local-checks.js";
 import { recheckStanding } from "./check-only-standing.js";
 import { actualCheckAccess, checkoutLaunchOf, checkoutRunner, ranAtLine, widestRan } from "./invoke.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Runner } from "./backend.js";
@@ -327,7 +327,6 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
     // A local owner's request: its standing read again at every launch (solo, local mode, the stored access level).
     if (wanted.why === "local-owner") { const standing = localChecksStanding(store, { by: wanted.actor, taskId: target.taskId }); if (!standing.ok) throw new LocalChecksLapsed(standing.problem); }
   };
-  const guardedRunner: Runner = (file, args, options) => { proveLaunch(); return runner(file, args, options); };
   // Hardened Git may issue more than one inner command; reprove at each actual launch too.
   const git = deps.git ?? hardenedGit((file, args, options) => { proveLaunch(); return execRun(file, args, options); });
   const launched = (inner: Runner): Runner => (file, args, options) => {
@@ -337,7 +336,7 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
     return inner(file, args, options);
   };
 
-  const folder = mkdtempSync(join(deps.scratch ?? tmpdir(), "toolroll-checks-"));
+  const folder = realpathSync(mkdtempSync(join(deps.scratch ?? tmpdir(), "toolroll-checks-")));
   const checkout = join(folder, "checkout");
   const log: string[] = [];
   // How each command actually ran (check-access.ts): the widest is on the receipt and in the log.
@@ -361,7 +360,9 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
       let ready = true;
       if (setup !== null) {
         const shell = approvedCommandShell(setup.command);
-        const prepared = await runWithIsolatedDatabase(launched(checkoutRunner(store, target.repo, checkout, guardedRunner, [runId], level => ranAt.push(level), undefined, root)), shell.file, shell.args, { cwd: checkout, timeoutMs: setup.timeoutMs, processGroup: true, env: target.base === null ? {} : { TOOLROLL_TASK_BASE: target.base }, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
+        // Pass `runner` (runCommand in production) directly to checkoutRunner so fencedCheckoutCommands applies the OS fence;
+        // `proveLaunch` runs both before checkoutRunner (via `launched`) and right before spawn (via `beforeLaunch`).
+        const prepared = await runWithIsolatedDatabase(launched(checkoutRunner(store, target.repo, checkout, runner, [runId], level => ranAt.push(level), undefined, root, proveLaunch)), shell.file, shell.args, { cwd: checkout, timeoutMs: setup.timeoutMs, processGroup: true, env: target.base === null ? {} : { TOOLROLL_TASK_BASE: target.base }, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
         note("Approved project setup", setup.command, prepared);
         proveLaunch();
         if (prepared.code !== 0 || prepared.timedOut || prepared.notFound) { ready = false; result = { ran: false, failure: "The project's setup failed, so the check didn't run." }; }
@@ -373,7 +374,7 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
           result = { ran: false, failure: "The approved check changed before it started." };
         } else {
           const shell = approvedCommandShell(live.command);
-          const ran = await runWithIsolatedDatabase(launched(checkoutRunner(store, target.repo, checkout, guardedRunner, [runId], level => ranAt.push(level), undefined, root)), shell.file, shell.args, { cwd: checkout, timeoutMs: live.timeoutMs, processGroup: true, env: target.base === null ? {} : { TOOLROLL_TASK_BASE: target.base }, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
+          const ran = await runWithIsolatedDatabase(launched(checkoutRunner(store, target.repo, checkout, runner, [runId], level => ranAt.push(level), undefined, root, proveLaunch)), shell.file, shell.args, { cwd: checkout, timeoutMs: live.timeoutMs, processGroup: true, env: target.base === null ? {} : { TOOLROLL_TASK_BASE: target.base }, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
           note(`${CHECK_LEVEL_WORDS[target.level]} check`, live.command, ran);
           proveLaunch();
           // Its screenshots, while its checkout is still here: reviewer evidence of exactly this commit (check-screenshots.ts).
