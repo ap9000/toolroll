@@ -805,6 +805,7 @@ export type SuperviseRunHostCallbacks = {
   appliedThrough?: () => number;
   applyEvent?: (event: RunHostEvent, apply: () => void) => void;
   sealExit?: (lastSeq: number) => void;
+  sealCrash?: (lastSeq: number) => void;
   onEvent?: (event: RunHostEvent) => void;
   onSessionId?: (sessionId: string) => void;
   onStreamEvent?: (event: Record<string, unknown>) => void;
@@ -1292,6 +1293,8 @@ export async function superviseRunHost(
           fail(Error(`Run host #${runId} (pid ${record.pid}) reported crashed, but host exit is not confirmed.`));
           return "done";
         }
+        try { callbacks.sealCrash?.(lastSeq); }
+        catch (error) { fail(Error(`Run #${runId} crashed and its custody remains held: ${String(error)}`)); return "done"; }
         await flushAck();
         finish({ kind: "crashed", reason, lastSeq });
         return "done";

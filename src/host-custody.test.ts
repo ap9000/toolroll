@@ -98,7 +98,13 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
     original.applyEvent({ v: 1, seq: 2, kind: "exited", at, code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false }, () => {});
     const terminal = store.handle.prepare("INSERT INTO engine_event(kind,run_id,payload_json,created_at) VALUES('run_host.exited',?,'{}',?)").run(id, at);
     writeCursor.run(cursor, JSON.stringify({ terminal: true, hostSeq: 2, engineEventSeq: Number(terminal.lastInsertRowid) }), at);
+    assert.throws(() => original.sealCrash(2), /seal/);
     original.sealExit(2);
+    store.handle.prepare("UPDATE engine_event SET kind='run_host.crashed' WHERE seq=?").run(terminal.lastInsertRowid);
+    writeCursor.run(cursor, JSON.stringify({ terminal: true, hostSeq: 2, engineEventSeq: Number(terminal.lastInsertRowid), eventGap: { committedSeq: 2, exitLastSeq: 2 } }), at);
+    assert.throws(() => original.sealCrash(2), /seal/);
+    writeCursor.run(cursor, JSON.stringify({ terminal: true, hostSeq: 2, engineEventSeq: Number(terminal.lastInsertRowid) }), at);
+    original.sealCrash(2);
     assert.equal(reap(peer, now).length, 1);
     assert.equal(reap(store, now).length, 0);
     assert.equal(rebindAdoptedRunClaim(peer, id, "w", "third", now), false);

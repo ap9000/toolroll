@@ -2360,9 +2360,16 @@ impl RunHostSupervisor {
                 terminal_gap = Some(EventGap {
                     committed_seq: final_seq,
                     exit_last_seq: e.last_seq,
-                    reason: invalid_reason,
+                    reason: invalid_reason.clone(),
                 });
             }
+        }
+        if exit.is_none() && invalid_reason.is_some() {
+            terminal_gap = Some(EventGap {
+                committed_seq: committed_before,
+                exit_last_seq: final_seq,
+                reason: invalid_reason.clone(),
+            });
         }
         self.storage_errors.clear_dedup(Some(run_id));
         let (kind, payload) = if let Some(ref e) = exit {

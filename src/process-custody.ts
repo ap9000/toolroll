@@ -175,6 +175,16 @@ export function runHostCustodyCallbacks(
         || bound.started !== launch.started || bound.specDigest !== launch.specDigest)
       throw Error("Custody launch binding changed");
   };
+  const sealTerminal = (last: number, kind: "run_host.exited" | "run_host.crashed") => store.transact(() => {
+    if (!launch || !prefixKey || last < 1 || store.serviceCursor(prefixKey) !== last
+        || store.serviceCursor(`${prefixKey}:exit`) !== last) throw Error("Incomplete custody prefix or missing exit event");
+    verifyBinding();
+    const digest = hostIdentityKey(launch);
+    const cursor = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_host_cursor:${runId}:${digest}`);
+    const seal = JSON.parse(String(cursor?.value ?? null));
+    if (!seal?.terminal || seal.hostSeq !== last || !store.handle.prepare("SELECT 1 FROM engine_event WHERE seq = ? AND run_id = ? AND kind = ?").get(seal.engineEventSeq ?? -1, runId, kind) || seal.eventGap != null) throw Error("Host exit has no complete terminal seal");
+    store.setServiceCursor(`host-sealed:${runId}:${digest}`, last, clock());
+  });
   return {
     appliedThrough: () => prefixKey === null ? 0 : store.serviceCursor(prefixKey),
     applyEvent: (event: RunHostEvent, apply: () => void) => store.transact(() => {
@@ -195,16 +205,8 @@ export function runHostCustodyCallbacks(
       store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)").run(key, digest, clock().toISOString());
       store.setServiceCursor(prefixKey, event.seq, clock());
     }),
-    sealExit: (last: number) => store.transact(() => {
-      if (!launch || !prefixKey || last < 1 || store.serviceCursor(prefixKey) !== last
-          || store.serviceCursor(`${prefixKey}:exit`) !== last) throw Error("Incomplete custody prefix or missing exit event");
-      verifyBinding();
-      const digest = hostIdentityKey(launch);
-      const cursor = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(`run_host_cursor:${runId}:${digest}`);
-      const seal = JSON.parse(String(cursor?.value ?? null));
-      if (!seal?.terminal || seal.hostSeq !== last || !store.handle.prepare("SELECT 1 FROM engine_event WHERE seq = ? AND run_id = ? AND kind = 'run_host.exited'").get(seal.engineEventSeq ?? -1, runId) || seal.eventGap != null) throw Error("Host exit has no complete terminal seal");
-      store.setServiceCursor(`host-sealed:${runId}:${digest}`, last, clock());
-    }),
+    sealExit: (last: number) => sealTerminal(last, "run_host.exited"),
+    sealCrash: (last: number) => sealTerminal(last, "run_host.crashed"),
     onAgentSpawn: (pid: number, group: boolean, seq?: number) => {
       store.recordRunProcessIfAbsent(runId, pid, clock(), group, replayOf(seq));
     },
