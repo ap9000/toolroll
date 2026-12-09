@@ -14,7 +14,7 @@ import { databasePath } from "./store.js";
 import { neverAnswered, unreachableWhy } from "./unreachable.js";
 import { PACKAGE_VERSION } from "./version.js";
 import {
-  currentRuntime, driftFact, lastCompletedUpdate, machineSystem, serviceDrift, requestRuntimeUpdateCancel, resumeRuntimeUpdate, retireUpdateJob,
+  cancelRuntimeUpdate, currentRuntime, driftFact, lastCompletedUpdate, machineSystem, serviceDrift, resumeRuntimeUpdate, retireUpdateJob,
   readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitFormatForPath, unitNode, type RuntimeRef, type UpdateSystem, type When,
 } from "./toolroll-update.js";
 import { updateStatus, updateStatusLines } from "./update-status.js";
@@ -96,7 +96,11 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
       write(asked.message); return asked.ok ? 0 : 1;
     }
   }
-  if (has("cancel")) { write(requestRuntimeUpdateCancel(stateDir)); return 0; }
+  if (has("cancel")) {
+    const cancelled = await cancelRuntimeUpdate(stateDir, system(), { current, actor });
+    write(cancelled.message);
+    return cancelled.ok ? 0 : 1;
+  }
   if (has("resume")) {
     // The console's job names its journal: it resumes that update or nothing, then removes its own definition.
     const id = value("id");
@@ -210,6 +214,11 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
     write(`${mode}. Brief restart (~${preview.expectedRestartSeconds}s).${carry}`);
     // Whether an older release can adopt is known only once it is downloaded (distSupportsAdopt): said either way.
     if (downgrade) write("If that release can't carry agents over, running agents will stop at a safe point with work kept and resume after restart.");
+    let stuck = null;
+    try { stuck = readRuntimeUpdate(stateDir); } catch { stuck = null; }
+    if (stuck !== null && stuck.phase === "needs-attention" && isNewer(version, stuck.to.version) && (stuck.kind !== "rollback" || isNewer(version, stuck.from.version))) {
+      write(`Clears the stuck ${stuck.to.version} update record (keeping its backup) once the running service checks out.`);
+    }
     write(`Verifies the package came from ap9000/toolroll's publish workflow, backs up and rehearses the database, and keeps ${current.version} for toolroll update --rollback.`);
     write("Add --yes to update.");
     return 0;

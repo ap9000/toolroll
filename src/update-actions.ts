@@ -80,7 +80,16 @@ export async function requestUpdate(deps: UpdateActDeps, request: UpdateRequest)
   if (version === null) return refused("version", `Toolroll ${deps.current.version} is current. Check for updates first.`);
   if (!VERSION.test(version)) return refused("request", `${version} is not a release version (x.y.z).`);
   if (!isNewer(version, deps.current.version)) return refused("version", `Toolroll ${version} is not newer than ${deps.current.version}. To go back, roll back instead.`);
-  if (waiting) return refused("busy", `An update to ${active.to.version} is already under way.`);
+  if (waiting) {
+    if (active.phase === "needs-attention" && isNewer(version, active.to.version) && (active.kind !== "rollback" || isNewer(version, active.from.version))) {
+      const cleared = requestRuntimeUpdateCancel(deps.stateDir, deps.now, { supersededBy: version, actor: deps.actor });
+      if (!/^Cleared /.test(cleared)) return refused("busy", cleared);
+    } else if (active.phase === "needs-attention") {
+      return refused("busy", `An earlier ${active.kind === "rollback" ? "rollback" : "update"} to ${active.to.version} needs attention. Run toolroll update --resume to retry it, cancel it first, or update to a release newer than ${active.to.version}.`);
+    } else {
+      return refused("busy", `An update to ${active.to.version} is already under way.`);
+    }
+  }
   const prepared = prepareRuntimeUpdate({ stateDir: deps.stateDir, databaseFile: deps.databaseFile, current: deps.current, actor: deps.actor, version, when, at }, deps.now);
   if ("refused" in prepared) return refused("busy", prepared.refused);
   const done = when === "at" ? `Update to ${version} scheduled for ${at}. Work continues normally.`
@@ -94,8 +103,9 @@ export function cancelUpdate(deps: Pick<UpdateActDeps, "stateDir" | "now">): Upd
   const active = readJournal(deps.stateDir);
   if (active === null || runtimeUpdateTerminal(active.phase)) return refused("nothing", "No update is in progress.");
   const message = requestRuntimeUpdateCancel(deps.stateDir, deps.now);
-  // requestRuntimeUpdateCancel says "Cancelled …" (it held the lock) or "Cancelling …" (the updater stops at its next wait).
-  const cancelled = /^Cancell(ed|ing) /.test(message);
+  // requestRuntimeUpdateCancel says "Cancelled …" (it held the lock), "Cancelling …" (the updater stops at its next wait),
+  // or "Cleared …" (a stuck needs-attention record was closed as superseded).
+  const cancelled = /^(?:Cancell(?:ed|ing)|Cleared) /.test(message);
   return cancelled ? { ok: true, error: null, message, id: active.id } : refused("past-switch", message);
 }
 

@@ -57,7 +57,7 @@ export type UpdateStatus = {
 /** How long a finished update (failed, cancelled, rolled back, done and not dismissed) is still said before the
  * status returns to available or idle. Needs attention is said until it is resolved. */
 const FINISHED_SHOWN_MS = 24 * 60 * 60 * 1000;
-const CANCELLABLE = new Set(["scheduled", "verifying", "waiting-for-idle"]);
+const CANCELLABLE = new Set(["scheduled", "verifying", "waiting-for-idle", "needs-attention"]);
 const RESTARTING = new Set(["backing-up", "rehearsing", "switching", "restarting", "health", "rolling-back"]);
 const RELEASES_PAGE = "https://github.com/ap9000/toolroll/releases/tag/";
 
@@ -95,7 +95,8 @@ function stateOf(j: RuntimeUpdateJournal, now: Date): UpdateState | null {
     case "complete": return stale || j.seen === true ? null : "done";
     case "refused": return stale ? null : "failed";
     case "restored": return stale ? null : "rolled-back";
-    case "cancelled": return stale ? null : "cancelled";
+    case "cancelled":
+    case "superseded": return stale ? null : "cancelled";
     default: return RESTARTING.has(j.phase) ? "restarting" : null;
   }
 }
@@ -144,7 +145,7 @@ function updateLines(s: Omit<UpdateStatus, "primary" | "secondary" | "next">, de
       secondary: `${reason}. ${plural(M, "agent", "agents")} continued on ${s.from}.${s.keptAside === null ? "" : ` Data from the attempt was saved to ${s.keptAside}.`}`,
       next: "toolroll update --yes",
     };
-    case "needs-attention": return { primary: `${noun} to ${to} needs attention`, secondary: `${reason}. Run toolroll update --resume${s.keptAside === null ? "" : ` (backup kept at ${s.keptAside})`}.`, next: "toolroll update --resume" };
+    case "needs-attention": return { primary: `${noun} to ${to} needs attention`, secondary: `${reason}. Run toolroll update --resume, or toolroll update --cancel to clear it${s.keptAside === null ? "" : ` (backup kept at ${s.keptAside})`}.`, next: "toolroll update --resume, or toolroll update --cancel" };
     case "cancelled": return { primary: `${noun} to ${to} cancelled`, secondary: `Still on ${s.from}. Nothing changed.`, next: "toolroll update --yes" };
   }
 }
