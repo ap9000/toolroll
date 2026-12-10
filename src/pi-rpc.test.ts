@@ -568,7 +568,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       expect(next.turn.switchedFromProvider).toBe("claude");
       expect(spawned[1]?.binary).toBe("/fake/codex");
       const codexPrompt = spawned[1]!.args.at(-1)!;
-      expect(codexPrompt).toContain("[Agent Handoff Packet v1]");
+      expect(codexPrompt).toContain("[Handoff Brief v2");
       expect(codexPrompt).toContain("Relay: claude -> codex");
       expect(codexPrompt).toContain("parser.ts");
       expect(codexPrompt).toContain("Drafted parser.ts.");
@@ -649,7 +649,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       expect(spawned[1]?.binary).toBe("/fake/pi");
       expect(spawned[1]?.args.slice(0, 2)).toEqual(["--mode", "json"]);
       const piPrompt = spawned[1]?.args[spawned[1].args.indexOf("-p") + 1];
-      expect(piPrompt).toContain("[Agent Handoff Packet v1]");
+      expect(piPrompt).toContain("[Handoff Brief v2");
       expect(piPrompt).toContain("Relay: claude -> pi");
       expect(piPrompt).toContain("Now polish with Pi");
     } finally {

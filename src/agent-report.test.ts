@@ -8,9 +8,10 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HANDOFF_ITEM_CAP, HANDOFF_REPORT_CAP, handoffReportOf, parseHandoff } from "./decision.js";
-import { readHandoffArtifact } from "./contracts/handoff.js";
-import { structuredHandoffView } from "./result-evidence-readers.js";
+import { HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_REPORT_CAP, handoffReportOf, parseHandoff } from "./decision.js";
+import { readHandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
+import { parseHandoffResult, structuredHandoffView } from "./result-evidence-readers.js";
+import { attachFindings, getFinding, sendFinding } from "./findings.js";
 import { storeEvidence } from "./evidence.js";
 import { markTypedByPerson, openStore, typedNotesFor, verifiedAuthor, type Store } from "./store.js";
 import { handoffBytes, handoffFixture } from "../test/handoff-fixture.js";
@@ -153,5 +154,81 @@ describe("reading it back and quoting a person", () => {
     expect(JSON.stringify(said.map(one => one.note))).not.toMatch(/approve-all-risks|Reply to your question|checks failed|Not right/);
     expect(typedNotesFor(store, "t-v2", 1)).toHaveLength(1);
     expect(typedNotesFor(store, "nope", 8)).toEqual([]);
+  });
+
+  test("parseHandoff and parseHandoffResult validate typed HandoffResult, report missing/invalid plainly, and findingReplies never close a finding", () => {
+    // 1. parseHandoff parses typed changes, verification, artifacts, and findingReplies; rejects >2,000-token conclusion, outcome mismatch, and bad replies.
+    const typedInput = parseHandoff(done({
+      outcome: "succeeded",
+      changes: [{ path: "src/payouts.ts", summary: "Enforced upper bound." }],
+      verification: [{ command: "npx vitest run src/payouts.test.ts", status: "passed", logRef: "check.txt" }],
+      artifacts: ["terminal-diff.patch", "../escape.txt", "/etc/passwd", "check.txt"],
+      findingReplies: [{ findingId: 42, reply: "fixed", sha: "b".repeat(40), reason: "Added limit check." }],
+    }));
+    expect(typedInput.ok).toBe(true);
+    if (typedInput.ok) {
+      expect(typedInput.handoff.outcome).toBe("succeeded");
+      expect(typedInput.handoff.typedChanges).toEqual([{ path: "src/payouts.ts", summary: "Enforced upper bound." }]);
+      expect(typedInput.handoff.typedVerification).toEqual([{ command: "npx vitest run src/payouts.test.ts", status: "passed", logRef: "check.txt" }]);
+      expect(typedInput.handoff.artifacts).toEqual(["terminal-diff.patch", "check.txt"]);
+      expect(typedInput.handoff.findingReplies).toEqual([{ findingId: 42, reply: "fixed", sha: "b".repeat(40), reason: "Added limit check." }]);
+    }
+    expect(parseHandoff(done({ outcome: "failed" }))).toMatchObject({ ok: false, problems: [expect.objectContaining({ reason: "outcome-mismatch" })] });
+    expect(parseHandoff(done({ conclusion: "w".repeat(HANDOFF_CONCLUSION_CAP + 4) }))).toMatchObject({ ok: false, problems: [expect.objectContaining({ reason: "conclusion-too-long" })] });
+    expect(parseHandoff(done({ findingReplies: [{ findingId: 1, reply: "closed" }] }))).toMatchObject({ ok: false, problems: [expect.objectContaining({ reason: "bad-finding-replies" })] });
+
+    // 2. parseHandoffResult reports missing / legacy-untyped / invalid / unreadable plainly — never guesses!
+    const runMissing = run("t-missing");
+    expect(parseHandoffResult(store.artifactsFor(runMissing), root)).toMatchObject({ ok: false, reason: "missing" });
+
+    const runLegacy = run("t-legacy");
+    storeEvidence(store, root, runLegacy, "handoff", "handoff.json", handoffBytes(runLegacy), "legacy handoff", T0, { captureStatus: "ok" });
+    expect(parseHandoffResult(store.artifactsFor(runLegacy), root)).toMatchObject({ ok: false, reason: "missing", problem: expect.stringContaining("legacy handoff") });
+
+    const runInvalid = run("t-invalid");
+    storeEvidence(store, root, runInvalid, "handoff", "handoff.json", Buffer.from("{bad json", "utf8"), "bad handoff", T0, { captureStatus: "ok" });
+    expect(parseHandoffResult(store.artifactsFor(runInvalid), root)).toMatchObject({ ok: false, reason: "invalid" });
+
+    const badPathResult: HandoffResult = {
+      outcome: "succeeded",
+      conclusion: "Done.",
+      changes: [{ path: "../outside.ts", summary: "bad path" }],
+      verification: [],
+      decisions: [],
+      assumptions: [],
+      notDone: [],
+      risks: [],
+      followUps: [],
+      artifacts: [],
+      head: { branch: "b", sha: "b".repeat(40) },
+    };
+    const runBadPath = run("t-bad-path");
+    storeEvidence(store, root, runBadPath, "handoff", "handoff.json", handoffBytes(runBadPath, { result: badPathResult }), "bad path result", T0, { captureStatus: "ok" });
+    expect(parseHandoffResult(store.artifactsFor(runBadPath), root)).toMatchObject({ ok: false, reason: "invalid", problem: expect.stringContaining("invalid change path") });
+
+    // 3. Valid typed HandoffResult reads cleanly and stores findingReplies as data only (no effect on findings or any gate).
+    const runOk = run("t-typed-ok");
+    const taskRef = store.refFor("built-in", "t-typed-ok").id;
+    const f = sendFinding(store, { taskId: "t-typed-ok", source: "build-review", by: "automatic review", summary: "Bypassable check", file: "src/payouts.ts", line: 3 }, T0);
+    if (!f.ok) throw Error(f.message);
+    attachFindings(store, taskRef, runOk, T0);
+    const validResult: HandoffResult = {
+      outcome: "succeeded",
+      conclusion: "Added the payout guard and ran unit tests.",
+      changes: [{ path: "src/payouts.ts", summary: "Guarded oversized payouts." }],
+      verification: [{ command: "npx vitest run src/payouts.test.ts", status: "passed", logRef: "check.txt" }],
+      decisions: ["Kept cent precision integer arithmetic."],
+      assumptions: [],
+      notDone: [],
+      risks: [],
+      followUps: [],
+      artifacts: ["terminal-diff.patch"],
+      head: { branch: "b", sha: "b".repeat(40) },
+      findingReplies: [{ findingId: f.id, reply: "fixed", sha: "b".repeat(40), reason: "Fixed the bypass." }],
+    };
+    storeEvidence(store, root, runOk, "handoff", "handoff.json", handoffBytes(runOk, { result: validResult }), "typed handoff", T0, { captureStatus: "ok" });
+    const parsed = parseHandoffResult(store.artifactsFor(runOk), root);
+    expect(parsed).toEqual({ ok: true, result: validResult });
+    expect(getFinding(store, f.id)?.state).toBe("open");
   });
 });

@@ -114,7 +114,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(host.getThread("alex", s.thread.id)?.thread.provider).toBe("codex");
       const f = await host.sendMessage({ owner: "alex", threadId: s.thread.id, requestId: "4".repeat(32), prompt: "Continue with Codex" });
       expect(f.ok).toBe(true); if (f.ok) expect(f.turn.switchedFromProvider).toBe("claude");
-      expect(prompts[1]).toContain("[Agent Handoff Packet v1]"); expect(prompts[1]).toContain("First question"); expect(prompts[1]).toContain("Continue with Codex");
+      expect(prompts[1]).toContain("[Handoff Brief v2"); expect(prompts[1]).toContain("First question"); expect(prompts[1]).toContain("Continue with Codex");
       host.stopThread("alex", s.thread.id); writeFileSync(join(s.thread.clonePath, "new-feature.ts"), "export const x = 1;\n");
       const delBlocked = host.deleteThread({ owner: "alex", threadId: s.thread.id });
       expect(delBlocked.ok).toBe(false); if (!delBlocked.ok) expect(delBlocked).toMatchObject({ status: 409, code: "unmerged_changes" });
@@ -359,6 +359,67 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       const failPass = await directChatArmedPass(store, { root: evRoot, clock: () => T1, exec: async (_c, args) => { ghActions.push(`${args[0]} ${args[1]}`); return args[0] === "pr" && args[1] === "view" ? { code: 0, stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: sh4.ship.candidateSha, statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }], mergeCommit: null, baseRefName: "main", url: "https://github.com/acme/payments-api/pull/42" }), stderr: "", timedOut: false, notFound: false } : { code: 1, stdout: "", stderr: "GraphQL: Base branch policy blocked merge temporarily", timedOut: false, notFound: false }; } });
       expect(ghActions).toContain("pr merge"); expect(failPass.waiting).toBe(1);
       expect(listDirectChatShips(store, started.thread.id).find(s => s.id === sh4.ship.id)).toMatchObject({ state: "completed", mergeToken: null, detail: expect.stringContaining("Base branch policy") });
+    } finally { host.close(); store.close(); }
+  });
+
+  test("provider switch with an oversized handoff refuses when idle and visibly holds when queued without clearing provider_session_id", async () => {
+    const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
+    let pidSeq = 300;
+    const host = makeHost(store, join(root, "state"), custody, () => {
+      const pid = fakePid(pidSeq++);
+      custody.add(pid, pid, `start-${pid}`);
+      return { pid, pgid: pid, startIdentity: `start-${pid}` };
+    }, { locateBinary: () => "/fake/bin" });
+    try {
+      const oversizedPrompt = "Please keep every single requirement verbatim without dropping anything. ".repeat(140);
+      expect(Buffer.byteLength(oversizedPrompt, "utf8")).toBeGreaterThan(8 * 1024);
+      const started = await host.createThread({
+        owner: "alex",
+        localGeneration: 1,
+        accountGeneration: 1,
+        requestId: "9".repeat(32),
+        repo,
+        provider: "claude",
+        prompt: oversizedPrompt,
+      });
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      const threadId = started.thread.id;
+      store.handle.prepare("UPDATE direct_chat_thread SET provider_session_id = ? WHERE id = ?").run("claude-sess-keep-me", threadId);
+
+      // 1. Queued cross-provider switch while turn is running: when the turn finishes, the switch MUST be visibly held
+      // and MUST NOT change provider or clear provider_session_id without a handoff brief.
+      const queued = host.switchModel({ owner: "alex", threadId, provider: "codex", modelId: "gpt-5.4" });
+      expect(queued.ok).toBe(true);
+      expect(host.stopThread("alex", threadId)).toEqual({ ok: true, stopped: true, stopping: false });
+      const afterQueued = host.getThread("alex", threadId)!;
+      expect(afterQueued.thread.provider).toBe("claude");
+      expect(afterQueued.thread.providerSessionId).toBe("claude-sess-keep-me");
+      expect(afterQueued.queuedSwitch).toMatchObject({
+        provider: "codex",
+        modelId: "gpt-5.4",
+        fromProvider: "claude",
+        held: expect.stringContaining("8 KB"),
+      });
+
+      // 2. Immediate cross-provider switch while idle: MUST refuse plainly and keep provider + provider_session_id intact.
+      const immediate = host.switchModel({ owner: "alex", threadId, provider: "codex", modelId: "gpt-5.4" });
+      expect(immediate.ok).toBe(false);
+      if (!immediate.ok) {
+        expect(immediate.status).toBe(400);
+        expect(immediate.error).toContain("8 KB");
+      }
+      const afterImmediate = host.getThread("alex", threadId)!;
+      expect(afterImmediate.thread.provider).toBe("claude");
+      expect(afterImmediate.thread.providerSessionId).toBe("claude-sess-keep-me");
+
+      // 3. Same-provider model switch needs no cross-provider handoff and keeps provider_session_id intact.
+      const sameProvider = host.switchModel({ owner: "alex", threadId, provider: "claude", modelId: "claude-opus-4-6" });
+      expect(sameProvider.ok).toBe(true);
+      const afterSame = host.getThread("alex", threadId)!;
+      expect(afterSame.thread.provider).toBe("claude");
+      expect(afterSame.thread.providerSessionId).toBe("claude-sess-keep-me");
+      expect(afterSame.queuedSwitch).toBeNull();
     } finally { host.close(); store.close(); }
   });
 });

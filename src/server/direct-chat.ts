@@ -316,7 +316,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       toModel: res.toModel,
       branch: res.thread.branch,
       relayChain: res.relayChain,
-      packetSummary: res.packetSummary,
+      brief: res.brief,
+      briefSummary: res.briefSummary,
     }));
   }
 
@@ -485,7 +486,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           effort: thread.effort,
           models,
           agents: directChatAgentsOf(runtime.localAgents, chatFacts(thread.repo)),
-          queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort } : null,
+          queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort, ...(queuedSwitch.held ? { held: queuedSwitch.held } : {}) } : null,
           queuedFollowUp: queuedFollowUp ? { prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
           running,
           isLegacy: thread.isLegacy,

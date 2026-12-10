@@ -18,6 +18,7 @@ import { normalizeStructuredJson } from "./structured-json.js";
 
 import type { ContractIssue } from "./contracts/contract.js";
 import { readDecisionPayload, type DecisionPayload } from "./contracts/decision.js";
+import { HANDOFF_RESULT_CONCLUSION_MAX_CHARS, HANDOFF_RESULT_MAX_TOKENS, type HandoffChange, type HandoffFindingReply, type HandoffVerification } from "./contracts/handoff.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 
 /** A decision as read: the payload's fields, its text trimmed, and the optional ones present or null. */
@@ -246,12 +247,20 @@ function truncate(text: string, at: number): string {
  */
 export type ParsedHandoff = {
   status: "completed" | "no-change" | "failed";
+  /** Typed HandoffResult outcome: "succeeded" for completed/no-change, "failed" for failed. */
+  outcome: "succeeded" | "failed";
   conclusion: string;
-  /** Compact, structured operator output. Version-1 handoffs rehydrate with
-   * empty lists; version 2 agents fill these directly. */
+  /** Compact, display-formatted lists (derived from typedChanges/typedVerification or legacy strings). */
   changes: string[];
   verification: string[];
   followUps: string[];
+  /** Typed HandoffResult structured changes and verification entries (never fabricated from prose). */
+  typedChanges: HandoffChange[];
+  typedVerification: HandoffVerification[];
+  /** Paths or artifact ids in the shared store, never inlined contents. */
+  artifacts: string[];
+  /** Structured replies to open findings for the review loop; untrusted for the gate, never closes a finding. */
+  findingReplies: HandoffFindingReply[];
   /** The agent's own account of its judgement calls (one-workspace S5): what it decided, what it assumed, what it left
    * undone and the risks it sees. Optional: an agent that reports none (and every handoff before these existed) has
    * empty lists, which a page says as "didn't report", never as "none". Display text, never a check. */
@@ -262,7 +271,8 @@ export type ParsedHandoff = {
 };
 
 export const HANDOFF_VERSION = 2;
-export const HANDOFF_CONCLUSION_CAP = 600;
+export const HANDOFF_CONCLUSION_MAX_TOKENS = HANDOFF_RESULT_MAX_TOKENS;
+export const HANDOFF_CONCLUSION_CAP = HANDOFF_RESULT_CONCLUSION_MAX_CHARS;
 /** The handoff's whole-file and list caps, exported so the brief states
  * exactly what the parser holds it to (raw authority repair). */
 export const HANDOFF_PAYLOAD_CAP = 16 * 1024;
@@ -271,6 +281,24 @@ export const HANDOFF_ITEM_CAP = 240;
 /** The agent's report lists (decisions, assumptions, notDone, risks): fewer items than the other lists, each one line. */
 export const HANDOFF_REPORT_CAP = 5;
 export const HANDOFF_REPORT_FIELDS = ["decisions", "assumptions", "notDone", "risks"] as const;
+
+/** Conservative token estimate (~4 chars/token) used to enforce the 2,000-token HandoffResult conclusion limit. */
+export function estimateHandoffTokens(text: string): number {
+  const clean = text.trim();
+  return clean === "" ? 0 : Math.ceil(clean.length / 4);
+}
+
+/** Whether a string is a safe relative path or artifact ref (no traversal, leading slash/dash, controls, or pasted content). */
+export function isSafeHandoffPath(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed.length > 300) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("-") || trimmed.includes("\\")) return false;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(trimmed) || FORBIDDEN_INVISIBLES.test(trimmed)) return false;
+  if (trimmed.split("/").some(seg => seg === "" || seg === ".." || seg === ".")) return false;
+  return true;
+}
+
+const SHA_HEX = /^[0-9a-f]{7,64}$/i;
 
 /** Agent prose is display material, not authority. Once the structural
  * outcome is valid, excess verbosity is compacted deterministically rather
@@ -292,6 +320,131 @@ function handoffList(value: unknown): string[] {
     .filter((one): one is string => typeof one === "string" && one.trim() !== "" && !FORBIDDEN_MULTILINE.test(one))
     .slice(0, HANDOFF_LIST_CAP)
     .map(one => compactHandoffText(one, HANDOFF_ITEM_CAP));
+}
+
+function parseHandoffChanges(value: unknown): { display: string[]; typed: HandoffChange[] } {
+  if (!Array.isArray(value)) return { display: [], typed: [] };
+  const display: string[] = [];
+  const typed: HandoffChange[] = [];
+  for (const item of value) {
+    if (typeof item === "string") {
+      if (item.trim() !== "" && !FORBIDDEN_MULTILINE.test(item) && display.length < HANDOFF_LIST_CAP) {
+        display.push(compactHandoffText(item, HANDOFF_ITEM_CAP));
+      }
+      continue;
+    }
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const path = typeof rec["path"] === "string" ? rec["path"].trim() : "";
+    const summary = typeof rec["summary"] === "string" ? rec["summary"] : "";
+    if (!isSafeHandoffPath(path) || summary.trim() === "" || hasDisguisedText(summary)) continue;
+    const cleanSummary = compactHandoffText(summary, HANDOFF_ITEM_CAP);
+    if (typed.length < 64) typed.push({ path, summary: cleanSummary });
+    if (display.length < HANDOFF_LIST_CAP) display.push(compactHandoffText(`${path}: ${cleanSummary}`, HANDOFF_ITEM_CAP));
+  }
+  return { display, typed };
+}
+
+function parseHandoffVerification(value: unknown): { display: string[]; typed: HandoffVerification[] } {
+  if (!Array.isArray(value)) return { display: [], typed: [] };
+  const display: string[] = [];
+  const typed: HandoffVerification[] = [];
+  for (const item of value) {
+    if (typeof item === "string") {
+      if (item.trim() !== "" && !FORBIDDEN_MULTILINE.test(item) && display.length < HANDOFF_LIST_CAP) {
+        display.push(compactHandoffText(item, HANDOFF_ITEM_CAP));
+      }
+      continue;
+    }
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const command = typeof rec["command"] === "string" ? rec["command"] : "";
+    const status = rec["status"];
+    const logRef = typeof rec["logRef"] === "string" ? rec["logRef"].trim() : "";
+    if (command.trim() === "" || hasDisguisedText(command) || (status !== "passed" && status !== "failed")) continue;
+    if (logRef !== "" && !isSafeHandoffPath(logRef)) continue;
+    const cleanCommand = compactHandoffText(command, HANDOFF_ITEM_CAP);
+    if (typed.length < 32) typed.push({ command: cleanCommand, status, logRef });
+    if (display.length < HANDOFF_LIST_CAP) {
+      display.push(compactHandoffText(`${cleanCommand}: ${status}${logRef ? ` (${logRef})` : ""}`, HANDOFF_ITEM_CAP));
+    }
+  }
+  return { display, typed };
+}
+
+function parseHandoffArtifacts(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!isSafeHandoffPath(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
+function parseHandoffFindingReplies(value: unknown, problems: Problem[]): HandoffFindingReply[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    problems.push({ reason: "bad-finding-replies", message: "findingReplies must be an array" });
+    return [];
+  }
+  if (value.length > 64) {
+    problems.push({ reason: "bad-finding-replies", message: "findingReplies may contain at most 64 items" });
+    return [];
+  }
+  const out: HandoffFindingReply[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const entry = value[i];
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}] must be an object` });
+      continue;
+    }
+    const rec = entry as Record<string, unknown>;
+    const allowed = new Set(["findingId", "reply", "sha", "reason", "file"]);
+    const unknownKey = Object.keys(rec).find(k => !allowed.has(k));
+    if (unknownKey !== undefined) {
+      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}] has unknown key "${unknownKey}"` });
+      continue;
+    }
+    const findingId = rec["findingId"];
+    const reply = rec["reply"];
+    if (typeof findingId !== "number" || !Number.isSafeInteger(findingId) || findingId < 1) {
+      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].findingId must be a positive integer` });
+      continue;
+    }
+    if (reply !== "fixed" && reply !== "disagree" && reply !== "question") {
+      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].reply must be "fixed", "disagree", or "question"` });
+      continue;
+    }
+    const sha = rec["sha"];
+    if (sha !== undefined && (typeof sha !== "string" || !SHA_HEX.test(sha.trim()))) {
+      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].sha must be a git commit SHA` });
+      continue;
+    }
+    const reason = rec["reason"];
+    if (reason !== undefined && (typeof reason !== "string" || reason.trim() === "" || hasDisguisedText(reason))) {
+      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].reason must be plain non-empty text` });
+      continue;
+    }
+    const file = rec["file"];
+    if (file !== undefined && (typeof file !== "string" || !isSafeHandoffPath(file))) {
+      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].file must be a relative repository path` });
+      continue;
+    }
+    out.push({
+      findingId,
+      reply,
+      ...(sha === undefined ? {} : { sha: sha.trim() }),
+      ...(reason === undefined ? {} : { reason: compactHandoffText(reason, 500) }),
+      ...(file === undefined ? {} : { file: file.trim() }),
+    });
+  }
+  return out;
 }
 
 /** One of the agent's report lists: shown to a person at the moment they decide, so an item with controls or
@@ -344,6 +497,19 @@ export function parseHandoff(
       message: `status must be "completed", "no-change", or "failed" (got ${describe(status)})`,
     });
   }
+  const rawOutcome = body["outcome"];
+  if (rawOutcome !== undefined) {
+    if (rawOutcome !== "succeeded" && rawOutcome !== "failed") {
+      problems.push({
+        reason: "bad-outcome",
+        message: `outcome must be "succeeded" or "failed" (got ${describe(rawOutcome)})`,
+      });
+    } else if (status === "failed" && rawOutcome !== "failed") {
+      problems.push({ reason: "outcome-mismatch", message: 'status "failed" disagrees with outcome "succeeded"' });
+    } else if ((status === "completed" || status === "no-change") && rawOutcome !== "succeeded") {
+      problems.push({ reason: "outcome-mismatch", message: `status "${status}" disagrees with outcome "failed"` });
+    }
+  }
   const rawConclusion = body["conclusion"];
   let conclusion: string | null = null;
   if (typeof rawConclusion !== "string" || rawConclusion.trim() === "") {
@@ -351,18 +517,36 @@ export function parseHandoff(
   } else if (FORBIDDEN_MULTILINE.test(rawConclusion)) {
     problems.push({ reason: "conclusion-control-characters", message: "conclusion contains control characters — text only" });
   } else {
-    conclusion = compactHandoffText(rawConclusion, HANDOFF_CONCLUSION_CAP);
+    const clean = rawConclusion.replace(/\s+/g, " ").trim();
+    if (estimateHandoffTokens(clean) > HANDOFF_CONCLUSION_MAX_TOKENS) {
+      problems.push({
+        reason: "conclusion-too-long",
+        message: `conclusion exceeds ${HANDOFF_CONCLUSION_MAX_TOKENS.toLocaleString("en-US")} tokens (${HANDOFF_CONCLUSION_CAP} characters)`,
+      });
+    } else {
+      conclusion = clean;
+    }
   }
 
+  const findingReplies = parseHandoffFindingReplies(body["findingReplies"], problems);
   if (problems.length > 0) return { ok: false, problems };
+
+  const parsedChanges = parseHandoffChanges(body["changes"]);
+  const parsedVerification = parseHandoffVerification(body["verification"]);
+  const resolvedStatus = status as ParsedHandoff["status"];
   return {
     ok: true,
     handoff: {
-      status: status as ParsedHandoff["status"],
+      status: resolvedStatus,
+      outcome: resolvedStatus === "failed" ? "failed" : "succeeded",
       conclusion: conclusion as string,
-      changes: handoffList(body["changes"]),
-      verification: handoffList(body["verification"]),
+      changes: parsedChanges.display,
+      verification: parsedVerification.display,
       followUps: handoffList(body["followUps"]),
+      typedChanges: parsedChanges.typed,
+      typedVerification: parsedVerification.typed,
+      artifacts: parseHandoffArtifacts(body["artifacts"]),
+      findingReplies,
       decisions: handoffReportList(body["decisions"]),
       assumptions: handoffReportList(body["assumptions"]),
       notDone: handoffReportList(body["notDone"]),

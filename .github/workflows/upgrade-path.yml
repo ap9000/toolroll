@@ -101,6 +101,22 @@ jobs:
           # 24.21.0 bundles SQLite 3.53.4, between the two, so every tested release and the candidate run cleanly.
           node-version: "24.21.0"
           cache: npm
+      - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
+        shell: bash
+        run: |
+          toolchain="$(sed -n 's/^channel = "\([0-9][0-9.]*\)"$/\1/p' tui/rust-toolchain.toml | head -n 1)"
+          test -n "$toolchain"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup default "$toolchain"
+      - name: Cargo downloads (checked against tui/Cargo.lock)
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/Cargo.lock') }}
+          restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
       - name: The candidate's user and its copy of the checkout
         shell: bash
         run: |
@@ -109,9 +125,22 @@ jobs:
           mkdir -p "$RUNNER_TEMP/harness"
           cp "$harness/ci-candidate.mjs" "$harness/ci-candidate-probe.cjs" "$RUNNER_TEMP/harness/"
           sudo -n "$(command -v node)" "$RUNNER_TEMP/harness/ci-candidate.mjs" prepare --workspace "$GITHUB_WORKSPACE" --temp "$RUNNER_TEMP" --npm-cache "$(npm config get cache)" --tool-cache "$RUNNER_TOOL_CACHE"
+          rustup_src="${RUSTUP_HOME:-$HOME/.rustup}"
+          cargo_src="${CARGO_HOME:-$HOME/.cargo}"
+          cand_home="/var/so-c/home"
+          sudo -n cp -a "$rustup_src" "$cand_home/.rustup"
+          sudo -n cp -a "$cargo_src" "$cand_home/.cargo"
+          if [ "$cargo_src" != "$HOME/.cargo" ] && [ -d "$HOME/.cargo" ]; then
+            for sub in registry git; do
+              if [ -d "$HOME/.cargo/$sub" ]; then sudo -n cp -a "$HOME/.cargo/$sub" "$cand_home/.cargo/$sub"; fi
+            done
+          fi
+          sudo -n chown -hR so-candidate:so-candidate "$cand_home/.rustup" "$cand_home/.cargo"
       - run: '"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts'
       # Inside this job, not beside it: what it proves is this job's own isolation.
       - run: '"$RUNNER_TEMP/candidate" canary'
+      # Candidate engine compilation and self-check run strictly inside the restricted candidate account.
+      - run: '"$RUNNER_TEMP/candidate" run -- node scripts/engine-build.mjs --bundle-host dist/engine --profile ci'
       - run: '"$RUNNER_TEMP/candidate" run -- npm run build'
       # The release check's default set: the last five releases, the baseline and 0.5.0.
       - run: '"$RUNNER_TEMP/candidate" run --env CI=true -- node scripts/upgrade-path.mjs'

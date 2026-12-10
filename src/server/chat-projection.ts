@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import type { TaskOrigin } from "../task-source.js";
 import type { AssignmentSnapshot } from "../assignment.js";
+import { handoffIntentTerms, parseHandoffIntentInput } from "../agent-handoff.js";
 import { assignmentCardOf } from "../assignment-presentation.js";
 import type {
   BrowserActionCard,
@@ -456,6 +457,11 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
       : planning === "skip" ? "start from this proposed scope"
       : "inspect first when the work needs repository context";
     const checksWords = isCheckLevel(payload["checks"]) ? { quick: "Quick checks", full: "Full checks", off: "Off — built, not checked" }[payload["checks"]] : "";
+    const rawIntent = payload["handoffIntent"];
+    const parsedIntent = rawIntent !== undefined && rawIntent !== null && typeof rawIntent === "object" && !Array.isArray(rawIntent)
+      ? parseHandoffIntentInput(rawIntent as Record<string, unknown>, null, { allowUserWordsField: true })
+      : null;
+    const intentLines = parsedIntent?.ok ? handoffIntentTerms(parsedIntent.intent) : [];
     bodyBlocks = [
       { kind: "heading", parts: [text("title")] },
       { kind: "p", parts: [text("goal")], className: "proposal-summary" },
@@ -467,6 +473,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
         ["out of scope", text("not") === "" ? [] : [text("not")]],
         ["may touch", monoSpanLines(payload["touches"])],
       ),
+      ...intentLines.map(line => ({ kind: "p" as const, parts: [line], wrap: true })),
     ];
   } else if (view.kind === "action") {
     const action = sharedActionPayload(payload);

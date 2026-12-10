@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
-import { handoffSchema, parseHandoffArtifact, readHandoffArtifact } from "./handoff.js";
+import { handoffResultSchema, handoffSchema, HANDOFF_RESULT_CONCLUSION_MAX_CHARS, parseHandoffArtifact, readHandoffArtifact, readHandoffResult, type HandoffResult } from "./handoff.js";
 import { evidenceBaseline, evidenceSamples } from "../../test/evidence-replay.js";
 import { handoffFixture } from "../../test/handoff-fixture.js";
 
@@ -47,6 +47,43 @@ describe("the handoff contract", () => {
 
   it("refuses bytes that are not JSON by path", () => {
     expect(parseHandoffArtifact("{")).toEqual({ ok: false, issues: [{ path: "payload", kind: "invalid", line: "payload: not JSON" }] });
+  });
+
+  it("validates typed HandoffResult contract and round-trips through handoffSchema", () => {
+    const validResult: HandoffResult = {
+      outcome: "succeeded",
+      conclusion: "Fixed cent rounding and verified all unit tests.",
+      changes: [{ path: "src/x.ts", summary: "rounded payout amounts at cent precision" }],
+      verification: [{ command: "npx vitest run src/x.test.ts", status: "passed", logRef: "check.txt" }],
+      decisions: ["Used banker's rounding for half-cent ties."],
+      assumptions: ["Inputs are positive integer cents."],
+      notDone: [],
+      risks: ["Legacy callers passing floats should be migrated."],
+      followUps: ["Audit CSV export rounding."],
+      artifacts: ["terminal-diff.patch", "check.txt"],
+      head: { branch: "standing-orders/t-1", sha: "a".repeat(40) },
+      findingReplies: [{ findingId: 7, reply: "fixed", sha: "a".repeat(40), reason: "added cent rounding check" }],
+    };
+    const readResult = (input: unknown): SampleVerdict => {
+      const parsed = readHandoffResult(input);
+      return parsed.ok ? { ok: true } : { ok: false, lines: parsed.issues.map(issue => issue.line) };
+    };
+    assertContract({
+      schema: handoffResultSchema,
+      read: readResult,
+      valid: [
+        { name: "full typed HandoffResult with findingReplies", input: validResult },
+        { name: "failed HandoffResult without findingReplies", input: { ...validResult, outcome: "failed", findingReplies: undefined } },
+      ],
+      invalid: [
+        { name: "bad outcome", input: { ...validResult, outcome: "built" }, paths: ["outcome"] },
+        { name: "conclusion over 2,000 tokens", input: { ...validResult, conclusion: "a".repeat(HANDOFF_RESULT_CONCLUSION_MAX_CHARS + 1) }, paths: ["conclusion"] },
+        { name: "bad verification status", input: { ...validResult, verification: [{ command: "npm test", status: "skipped", logRef: "" }] }, paths: ["verification[0].status"] },
+        { name: "bad finding reply kind", input: { ...validResult, findingReplies: [{ findingId: 1, reply: "closed" }] }, paths: ["findingReplies[0].reply"] },
+        { name: "extra unknown key", input: { ...validResult, closedFindings: [1] }, paths: ["payload"] },
+      ],
+    });
+    expect(readHandoffArtifact({ ...current, result: validResult })).toMatchObject({ ok: true, value: { result: validResult } });
   });
 });
 

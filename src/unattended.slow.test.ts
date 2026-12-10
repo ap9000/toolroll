@@ -602,7 +602,7 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
     await tick(at(2));
     const after = allowWhereUnfenced(openStore(db));
     expect(prompts).toHaveLength(2);
-    expect(prompts[1]).toContain("--- BEGIN HANDOVER NOTE ---");
+    expect(prompts[1]).toContain("--- BEGIN HANDOFF BRIEF ---");
     expect(checkRepairsOfTask(after, "t-check")).toMatchObject([{ state: "fixed", repairTask: row!.repairTask }]);
     expect(evidencePairsOf(after, evidenceRoot, "t-check", at(3))).toMatchObject([{ reading: "fixed" }]);
     expect(after.repairChainForRoot("t-check")).toMatchObject([{ attempt: 1 }]);

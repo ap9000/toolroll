@@ -19,6 +19,15 @@ import { checkLeadCommitments, commitmentMetLine, getCommitment, type Commitment
 import { moveSweepCursor, OBSERVE_ROUNDS, OwnWrites, sweepIfMovedAsync, writeObserved } from './sweep-gate.js';
 import { WORKSPACE_REVISION_KEY } from './workspace-revision.js';
 import { loopSlicer } from './loop-yield.js';
+import { WakePoker, wakeHubFor } from './wake-hub.js';
+import {
+  hasFreshPendingWorkerDoneReceipts,
+  latestWorkerDoneReceiptForRun,
+  readWorkerDoneReceiptsAfter,
+  reconstructPendingWorkerDoneReceipts,
+  type WorkerDoneCheckSummary,
+  type WorkerDoneReceipt,
+} from './worker-receipt.js';
 
 const CONFIG = 'lead follow configured';
 /** What follow status reads while nothing is waiting on the lead. */
@@ -132,6 +141,8 @@ function dispatchStallOverride(store: Store, a: AssignmentSnapshot, grant: Grant
  * becomes an immutable status event in the grant's own inbox. */
 async function observe(input: LeadFollowInput, grant: Grant, now: Date): Promise<void> {
   const { store } = input, root = input.evidenceRoot;
+  // Reconstruct any done receipts whose initial emission failed so the assignment sweep never loses a finished run.
+  reconstructPendingWorkerDoneReceipts(store, root, grant.repos, now);
   const cursor = `lead:${grant.id}:scan`;
   const roots = store.handle.prepare(`SELECT id,external_id FROM task_ref WHERE backend='built-in' AND revision_of IS NULL
     AND repo IN (SELECT value FROM json_each(?)) AND id>? ORDER BY id LIMIT 50`).all(JSON.stringify(grant.repos), store.serviceCursor(cursor));
@@ -230,14 +241,69 @@ function baselineOf(store: Store, grant: Grant): string {
   return row !== undefined && String(row['at']) > grant.at ? String(row['at']) : grant.at;
 }
 
-/** What wakes the lead from one page: each task's latest result, question, completion or cancellation. */
-function wakeUpdates(events: readonly AssignmentDeliveryEvent[]) {
-  const latest = new Map<string, { id: number; task: string; repo: string; title: string; state: string; detail: string; result: number | null; checks: string | null; decision: number | null }>();
+/** Observe only the targeted roots named by new worker done receipts (O(receipts), never a 50-root poll). */
+async function consumeWorkerDoneReceipts(
+  input: LeadFollowInput,
+  grant: Grant,
+  now: Date,
+): Promise<{ count: number; receiptsByRoot: Map<string, WorkerDoneReceipt> }> {
+  const { store } = input, root = input.evidenceRoot;
+  // Recover any pending receipts that failed initial build/store before reading the receipt stream.
+  reconstructPendingWorkerDoneReceipts(store, root, grant.repos, now);
+  const cursor = `lead:${grant.id}:receipts`;
+  const floor = Math.max(store.serviceCursor(cursor), grant.id);
+  const { maxId, receipts } = readWorkerDoneReceiptsAfter(store, floor, grant.repos);
+  const receiptsByRoot = new Map<string, WorkerDoneReceipt>();
+  for (const one of receipts) receiptsByRoot.set(one.receipt.rootId, one.receipt);
+  let pending = [...receiptsByRoot.keys()];
+  const own = new OwnWrites();
+  for (let round = 0; round < OBSERVE_ROUNDS && pending.length > 0; round++) {
+    const observed = input.observe !== undefined
+      ? await input.observe({ grant, now: now.toISOString(), root, ids: pending })
+      : await leadObservationsHere(store, grant, now, root, pending);
+    const moved: string[] = [];
+    for (const one of observed) {
+      if (one.seen === null || followStatusCurrent(store, grant.id, one.seen.assignment, one.seen.override)) continue;
+      const seen = one.seen;
+      let at = -1;
+      // Worker receipts always represent fresh news on the root, never a silent pre-grant baseline.
+      const written = writeObserved(store, one.revision, seen, value => {
+        if (authorized(store, grant, input.repos()) !== null) noteFollowStatus(store, grant.id, value.assignment, now, ASSIGNMENT_STATUS_ACTION, value.override);
+      }, current => { at = current; return own.stands(one.revision, current); });
+      if (written) own.wrote(store, at); else moved.push(one.externalId);
+    }
+    pending = moved;
+  }
+  if (pending.length === 0 && maxId > floor) moveSweepCursor(store, cursor, maxId, now);
+  return { count: receipts.length, receiptsByRoot };
+}
+
+/** Whether any enabled lead follow grant has unread worker done receipts or fresh pending intents waiting (O(grants) indexed check). */
+export function hasUnreadWorkerDoneReceipts(store: Store): boolean {
+  for (const grant of enabledGrants(store)) {
+    const floor = Math.max(store.serviceCursor(`lead:${grant.id}:receipts`), grant.id);
+    if (readWorkerDoneReceiptsAfter(store, floor, grant.repos, 1).receipts.length > 0) return true;
+    if (hasFreshPendingWorkerDoneReceipts(store, grant.repos)) return true;
+  }
+  return false;
+}
+
+/** What wakes the lead from one page: each task's latest result, question, completion or cancellation, enriched with its typed worker done receipt when present. */
+function wakeUpdates(store: Store, events: readonly AssignmentDeliveryEvent[], receiptsByRoot: ReadonlyMap<string, WorkerDoneReceipt>) {
+  const latest = new Map<string, {
+    id: number; task: string; repo: string; title: string; state: string; detail: string;
+    result: number | null; checks: string | null; decision: number | null;
+    receipt?: { outcome: "succeeded" | "failed"; files: string[]; checks: WorkerDoneCheckSummary; runId: number };
+  }>();
   for (const event of events) {
     if ('unavailable' in event || !LEAD_WAKE_STATES.includes(event.assignment.state)) continue;
     const a = event.assignment;
-    latest.set(a.rootId, { id: event.id, task: a.rootId, repo: event.project, title: a.title.slice(0, 200), state: a.state, detail: a.detail.slice(0, 400),
-      result: a.result?.runId ?? null, checks: a.result?.checks.status ?? null, decision: a.primaryAction?.target.decisionId ?? null });
+    const receipt = receiptsByRoot.get(a.rootId) ?? (a.result?.runId != null ? latestWorkerDoneReceiptForRun(store, a.result.runId) : null);
+    latest.set(a.rootId, {
+      id: event.id, task: a.rootId, repo: event.project, title: a.title.slice(0, 200), state: a.state, detail: a.detail.slice(0, 400),
+      result: a.result?.runId ?? null, checks: a.result?.checks.status ?? null, decision: a.primaryAction?.target.decisionId ?? null,
+      ...(receipt === null ? {} : { receipt: { outcome: receipt.outcome, files: receipt.files, checks: receipt.checks, runId: receipt.runId } }),
+    });
   }
   return [...latest.values()];
 }
@@ -272,6 +338,8 @@ export type LeadFollowInput = {
   subscriptionRunner?: LeadTurnInput['subscriptionRunner']; fetcher?: typeof fetch;
   /** The console's read workers (read-executor.ts): observe's projections run there, off the console's event loop. */
   observe?: (job: LeadObservationJob) => Promise<LeadObservation[]>;
+  /** "receipt": wake-triggered pass that consumes only targeted worker done receipts (zero 50-root scan). "sweep" (default): full fallback sweep. */
+  trigger?: "receipt" | "sweep";
 };
 
 export async function runLeadFollowPass(input: LeadFollowInput): Promise<void> {
@@ -337,13 +405,62 @@ async function followGrant(input: LeadFollowInput, grant: Grant, clock: () => Da
   if (clear) await followCommitments(input, grant, clock);
 }
 
+/**
+ * Wake-driven listener for Lead follow (Wave 2 — "Wake, don't poll"): watches `store.wakeSeq()` through the shared
+ * `WakeHub` and wakes Lead immediately whenever a worker records a typed done receipt, instead of waiting on a poll.
+ */
+export function startLeadFollowWake(args: {
+  store: Store;
+  shouldStop: () => boolean;
+  onReceiptWake: () => Promise<void>;
+  onError?: (error: unknown) => void;
+}): { stop: () => Promise<void> } {
+  const hub = wakeHubFor(args.store);
+  const poker = new WakePoker();
+  let stopped = false;
+  const loop = (async () => {
+    while (!stopped && !args.shouldStop()) {
+      const baseline = args.store.wakeSeq();
+      try {
+        if (hasUnreadWorkerDoneReceipts(args.store)) {
+          await args.onReceiptWake();
+        }
+      } catch (error) {
+        try { args.onError?.(error); } catch { /* never create an unhandled rejection */ }
+      }
+      if (stopped || args.shouldStop()) break;
+      try {
+        await hub.changed({
+          baseline,
+          deadline: Date.now() + 60_000,
+          until: () => stopped || args.shouldStop(),
+          poker,
+        });
+      } catch (error) {
+        if (stopped || args.shouldStop()) break;
+        try { args.onError?.(error); } catch { /* ignore */ }
+      }
+    }
+  })();
+  return {
+    stop: async () => {
+      stopped = true;
+      poker.poke();
+      await loop;
+    },
+  };
+}
+
 /** Handle one inbox page for a grant. Returns true when no wake turn is still pending/refused on this session. */
 async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Date): Promise<boolean> {
   const { store } = input;
   const access = authorized(store, grant, input.repos());
   if (!access || updateAdmissionPaused(store.raw())) return false;
   const now = clock();
-  await sweepIfMovedAsync(store, `lead:${grant.id}:scan`, now, () => observe(input, grant, now));
+  const { receiptsByRoot } = await consumeWorkerDoneReceipts(input, grant, now);
+  if (input.trigger !== "receipt") {
+    await sweepIfMovedAsync(store, `lead:${grant.id}:scan`, now, () => observe(input, grant, now));
+  }
   // A burst of one sweep's updates waits (bounded) so it lands on one page.
   if (holdForSweeps(store, grant, clock())) return true;
   const page = leadFollowInbox(store, grant, { consumer: CONSUMER, limit: PAGE }, clock());
@@ -360,7 +477,7 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
     if (turnStopped && authorized(store, grant, input.repos())) store.appendLeadMessage({ thread: grant.thread, turn: null, role: 'assistant', text: status }, clock());
   });
   // Transitions that ask nothing of the lead (work started, a check began) are read and acknowledged without a model turn.
-  const updates = wakeUpdates(batch.events);
+  const updates = wakeUpdates(store, batch.events, receiptsByRoot);
   if (updates.length === 0) { acknowledge(null, false); return true; }
   const wake = await wakeTurn(input, grant, clock, batchId, { grant: grant.id, batch: batchId }, () => {
     const sweeps = sweepGroups(store, grant, updates, clock());

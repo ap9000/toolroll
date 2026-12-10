@@ -963,8 +963,8 @@ describe("the upgrade test on pull requests (.github/workflows/upgrade-path.yml)
 
   test("the candidate's code runs only as the candidate's user, from the base revision's harness, with its canary", () => {
     const runs = runsOf(job).filter(one => one !== "");
-    const loaders = runs.filter(one => /\b(npm (ci|run)|upgrade-path\.mjs)\b/.test(one) && !one.includes("config get cache"));
-    expect(loaders.length).toBeGreaterThanOrEqual(3);
+    const loaders = runs.filter(one => /\b(npm (ci|run)|upgrade-path\.mjs|engine-build\.mjs|cargo)\b/.test(one) && !one.includes("config get cache") && !one.includes("cargo_src"));
+    expect(loaders.length).toBeGreaterThanOrEqual(4);
     for (const one of loaders) expect(one, one).toMatch(/^"\$RUNNER_TEMP\/candidate" run /);
     expect(runs.some(one => one.includes('"$RUNNER_TEMP/candidate" canary'))).toBe(true);
     expect(runs.find(one => one.includes("prepare --workspace"))).toContain("harness=.trusted-base/scripts");

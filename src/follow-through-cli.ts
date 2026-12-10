@@ -6,7 +6,7 @@
 import { checkRepairsOfTask, checkRepairWords } from "./check-repair.js";
 import { askFailingFirst, dropFailingFirst, evidencePairsOf, evidenceWords, failingFirstOf, failingFirstWords, rerunEvidence, saveEvidencePair } from "./evidence-pair.js";
 import { closeFinding, findingFromWords, findingLine, findingsOfTask, findingStandingWords, getFinding, resendFinding, sendCheckFinding, sendFinding, sendReviewFinding, waitingFindings, type Finding, type SendAnswer } from "./findings.js";
-import { handoverLines, handoverNoteOf } from "./handover-note.js";
+import { handoffBriefForTask, taskHandoffLines } from "./agent-handoff.js";
 import { captureFixture, labelProviderCapture, providerCapture, providerCaptures } from "./provider-capture.js";
 import type { Store } from "./store.js";
 
@@ -80,9 +80,9 @@ export function handoverCommand(positional: readonly string[], context: FollowTh
   const id = positional[0];
   const command = "task handover";
   if (id === undefined) return context.no(command, "usage", "which task?");
-  const note = handoverNoteOf(context.store, context.evidenceRoot, id, context.now);
-  if (note === null) return context.no(command, "unknown-task", `no task \`${id}\``);
-  return context.ok(command, { note, checkRepairs: checkRepairsOfTask(context.store, id).map(checkRepairWords) }, () => handoverLines(note));
+  const view = handoffBriefForTask(context.store, context.evidenceRoot, id, context.now);
+  if (view === null) return context.no(command, "unknown-task", `no task \`${id}\``);
+  return context.ok(command, { brief: view.brief, note: view, checkRepairs: checkRepairsOfTask(context.store, id).map(checkRepairWords) }, () => taskHandoffLines(view));
 }
 
 export async function evidenceCommand(positional: readonly string[], flags: Flags, context: FollowThroughContext): Promise<number> {

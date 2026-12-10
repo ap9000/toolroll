@@ -37,6 +37,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "./exec.js";
 import { carriedSettings, checkoutGit, CONFIG_READ_BYTES, CONFIG_READ_MS, resolveGitExecutable, setActiveGitEngineClient, syncWriteArgv, teardownGit, TEARDOWN_FLAGS, viewedGitSync } from "./teardown-git.js";
+import { setEngineBinaryForTests } from "./engine-launch.js";
 import { onGitIncident, type GitIncident } from "./git-incident.js";
 import { WorktreePool } from "./worktree.js";
 import { openStore } from "./store.js";
@@ -322,8 +323,7 @@ test("a config parse that doesn't finish in time still refuses, and says so, not
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
   const slowEngine = join(dir, "..", `slow-engine-${process.pid}-${Date.now()}`);
   writeFileSync(slowEngine, `#!/bin/sh\ncase " $* " in *" config-include "*) sleep 30 ;; esac\nexit 0\n`, { mode: 0o755 });
-  const prevEngine = process.env["TOOLROLL_ENGINE_BIN"];
-  process.env["TOOLROLL_ENGINE_BIN"] = slowEngine;
+  setEngineBinaryForTests(slowEngine);
   const seen: string[][] = [];
   const started = Date.now();
   try {
@@ -333,8 +333,7 @@ test("a config parse that doesn't finish in time still refuses, and says so, not
     expect(seen).toEqual([]);
     expect(Date.now() - started).toBeLessThan(25_000);
   } finally {
-    if (prevEngine === undefined) delete process.env["TOOLROLL_ENGINE_BIN"];
-    else process.env["TOOLROLL_ENGINE_BIN"] = prevEngine;
+    setEngineBinaryForTests(null);
     rmSync(dir, { recursive: true, force: true }); rmSync(slowEngine, { force: true });
   }
 }, 40_000);
@@ -509,8 +508,7 @@ test("HIGH (d): engine outage during post-write pinned check retries via CLI, ca
     // but the write is still recorded and told as unverified, so a swap that also stopped the check isn't missed.
     const brokenBin = join(dir, "..", `broken-engine-${process.pid}-${Date.now()}`);
     writeFileSync(brokenBin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    const prevBin = process.env["TOOLROLL_ENGINE_BIN"];
-    process.env["TOOLROLL_ENGINE_BIN"] = brokenBin;
+    setEngineBinaryForTests(brokenBin);
     pinnedCalls = 0;
     try {
       const res = await git("git", ["checkout", "-q", "main"], { cwd: dir, env });
@@ -520,8 +518,7 @@ test("HIGH (d): engine outage during post-write pinned check retries via CLI, ca
       expect(why).toMatch(/verified|unavailable|checked/i);
       expect(incidents.map(one => one.cause)).toEqual(["unverified"]);
     } finally {
-      if (prevBin === undefined) delete process.env["TOOLROLL_ENGINE_BIN"];
-      else process.env["TOOLROLL_ENGINE_BIN"] = prevBin;
+      setEngineBinaryForTests(null);
       rmSync(brokenBin, { force: true });
     }
   } finally {

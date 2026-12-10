@@ -33,7 +33,7 @@ import { compareInstalled, detectOtherServices, laptopServiceDefinition, unitCom
 import { packageVersion } from "./monitoring.js";
 import { admitBuilderRestart, builderWish, databaseFormat, recordBuilderWish, restartPaused } from "./builder-restart.js";
 import { underAgent } from "./prompt.js";
-import { processGone, readRunnerProcessRecord, realProcessProbe, recordedHolderProvedGone, recordStandsFor, runnerProcessFile, type ProcessProbe } from "./runner-process.js";
+import { processGone, proveRunnerHolderGone, realProcessProbe, recordedHolderProvedGone, runnerProcessFile, verifyRunnerRecord, type ProcessProbe } from "./runner-process.js";
 import type { Runner } from "./runner.js";
 import { laptopPortOf, type Store } from "./store.js";
 
@@ -233,10 +233,9 @@ function findController(store: Store, databaseFile: string, console_: { pid: num
     if (runner.retiredAt !== null || !sameMachineHost(runner.host, s.host)) continue;
     const holder = store.getRunner(runner.name);
     if (holder === null) continue;
-    let file: string;
-    try { file = runnerProcessFile(databaseFile, runner.name); } catch { continue; }
-    const record = readRunnerProcessRecord(file);
-    if (recordStandsFor(record, holder, s.host) !== null || record === null) continue;
+    const verified = verifyRunnerRecord(databaseFile, runner.name, s.host);
+    if (!verified.stands) continue;
+    const record = verified.record;
     const consoleEntry = record.processes.find(one => one.role === "console" && one.pid === console_.pid);
     if (consoleEntry === undefined) continue;
     if (s.probe.start(console_.pid) !== consoleEntry.started) return { why: `process ${console_.pid} is not the console its record names (it started at another time)` };
@@ -260,7 +259,9 @@ async function drainController(databaseFile: string, controller: ControllerProof
   const file = runnerProcessFile(databaseFile, controller.runner);
   let last = "";
   for (const deadline = Date.now() + s.exitTimeoutMs; ;) {
-    const proof = recordedHolderProvedGone(file, controller.holder, s.host, s.probe);
+    const proof = s.probe === realProcessProbe
+      ? proveRunnerHolderGone(databaseFile, controller.runner, s.host)
+      : recordedHolderProvedGone(file, controller.holder, s.host, s.probe);
     if (proof.gone) return null;
     last = proof.why;
     if (Date.now() >= deadline) return `Toolroll (process ${controller.pid}) did not finish stopping: ${last}`;
@@ -442,7 +443,9 @@ async function restartPrevious(s: Resolved, platform: "darwin" | "linux", path: 
 async function waitControllerGone(databaseFile: string, controller: ControllerProof, s: Resolved): Promise<string | null> {
   const file = runnerProcessFile(databaseFile, controller.runner);
   for (const deadline = Date.now() + s.exitTimeoutMs; ;) {
-    const proof = recordedHolderProvedGone(file, controller.holder, s.host, s.probe);
+    const proof = s.probe === realProcessProbe
+      ? proveRunnerHolderGone(databaseFile, controller.runner, s.host)
+      : recordedHolderProvedGone(file, controller.holder, s.host, s.probe);
     if (proof.gone) return null;
     if (Date.now() >= deadline) return `Toolroll (process ${controller.pid}) did not finish stopping: ${proof.why}`;
     await s.sleep(250);
@@ -600,7 +603,11 @@ function recordedRuntimeGone(store: Store, databaseFile: string, s: Resolved): b
   for (const runner of store.listRunners()) {
     if (runner.retiredAt !== null || !sameMachineHost(runner.host, s.host)) continue;
     const holder = store.getRunner(runner.name);
-    if (holder === null || !recordedHolderProvedGone(runnerProcessFile(databaseFile, runner.name), holder, s.host, s.probe).gone) return false;
+    if (holder === null) return false;
+    const proof = s.probe === realProcessProbe
+      ? proveRunnerHolderGone(databaseFile, runner.name, s.host)
+      : recordedHolderProvedGone(runnerProcessFile(databaseFile, runner.name), holder, s.host, s.probe);
+    if (!proof.gone) return false;
     proved++;
   }
   return proved > 0;

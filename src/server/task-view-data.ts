@@ -50,7 +50,7 @@ import { findingFromWords, findingLine, findingsOfTask, findingStandingWords } f
 import { taskRoad, type RoadChecks } from "../first-run.js";
 import { starterForWork } from "../flow-starters.js";
 import type { Gap } from "../gaps.js";
-import { handoverHasContent, handoverLines, handoverNoteOf } from "../handover-note.js";
+import { handoffBriefForTask, taskHandoffLines } from "../agent-handoff.js";
 import { passwordlessRendering } from "../html.js";
 import { failedAttemptSentence, retryNoteOf, START_BUILDER_COMMAND, startBuilderHref, STORAGE_HOLD_PREFIX, type FailureExplanation } from "../needs-you.js";
 import { PHASES as ROUTE_PHASES, TASK_SIZES } from "../phase-routing.js";
@@ -129,7 +129,7 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
   const familyRuns = new Set((family?.versions.map(one => one.id) ?? [taskId]).flatMap(id => { const r = store.lookupRef(id); return r === null ? [] : store.runsFor(r.id).map(run => run.id); }));
   const captures = providerCaptures(store, null, 200).filter(one => familyRuns.has(one.run)).slice(0, 5);
   const latestFailed = repairs.find(one => one.state !== "fixed");
-  const note1 = handoverNoteOf(store, root, taskId, now);
+  const briefView = handoffBriefForTask(store, root, taskId, now);
   return {
     findingCount: findings.length,
     openFindings: open,
@@ -178,9 +178,9 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
       hasRun,
       captures: captures.map(one => ({ id: one.id, provider: one.provider, run: one.run, label: one.label, text: one.text.slice(0, 500) })),
     },
-    handover: note1 === null || !handoverHasContent(note1) ? null : {
+    handover: briefView === null || !briefView.hasContent ? null : {
       kind: "handover-note",
-      text: handoverLines(note1).join("\n"),
+      text: taskHandoffLines(briefView).join("\n"),
     },
   };
 }

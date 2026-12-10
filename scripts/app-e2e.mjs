@@ -4019,7 +4019,7 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
     writeFileSync(join(pkgDir, "CHANGELOG.md"), `# Changelog\n\n## ${ver} — 2026-12-06\n\n${notes.map(n => `- **${n}.** Details.`).join("\n\n")}\n`);
     cpSync(distDir, targetDist, { recursive: true });
     writeFileSync(join(targetDist, "version.js"), `export const PACKAGE_VERSION = ${JSON.stringify(ver)};\n`);
-    writeFileSync(join(targetDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }, null, 2) + "\n");
+    writeFileSync(join(targetDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true, runHostProtocol: [1] }, null, 2) + "\n");
     chmodSync(join(targetDist, "bin.js"), 0o755);
     return targetDist;
   };

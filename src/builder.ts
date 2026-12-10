@@ -1,3 +1,4 @@
+import { readTaskHandoffMode } from "./agent-handoff.js";
 import { endedInterrupted } from "./run-ending.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { builderRevisionContext } from "./builder-revision.js";
@@ -65,7 +66,7 @@ import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches,
  * repair remains narrowly time-bounded because its job is narrowly scoped.
  */
 
-import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdtempSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { purposeCheckMode } from "./contracts/release-terms.js";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
@@ -87,7 +88,7 @@ import { missingCapability } from "./dispatch.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { keepCheckTimeline } from "./latency-timeline.js";
 import { MARKER as LEASE_MARKER } from "./worktree.js";
-import { parseDecision, parseHandoff, repairPrompt, HEADLESS_RULE, HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_LIST_CAP, HANDOFF_REPORT_CAP, handoffReportOf, HANDOFF_PAYLOAD_CAP, type ParsedDecision, type Problem } from "./decision.js";
+import { parseDecision, parseHandoff, repairPrompt, HEADLESS_RULE, HANDOFF_CONCLUSION_CAP, HANDOFF_CONCLUSION_MAX_TOKENS, HANDOFF_ITEM_CAP, HANDOFF_LIST_CAP, HANDOFF_REPORT_CAP, handoffReportOf, HANDOFF_PAYLOAD_CAP, isSafeHandoffPath, type ParsedDecision, type ParsedHandoff, type Problem } from "./decision.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fencedCommands, invokeAgent, RunHostHandedOff, type AgentOutcome, type InvokeResult } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
@@ -134,7 +135,7 @@ import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "
 import { openStatusFile, pulseAgentBoard, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
 import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
-import { parseHandoffArtifact, type HandoffArtifact } from "./contracts/handoff.js";
+import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { captureReviewContext } from "./review-context.js";
 import {
   authoritySnapshotDigest,
@@ -939,6 +940,31 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
   }
 
+  // INVESTIGATE MODE (HandoffBrief v2 Blocker 9): if this task's saved brief sets mode = "investigate"
+  // (including handoffs onto existing branch tasks) or deliverable = "report" (or the adoption record
+  // recorded investigate mode), narrow the approved execution profile to read-only BEFORE launch.
+  // Unreadable/corrupt brief storage fails closed.
+  const adoptBuilderEarly = request.adoptRunHost?.context?.builder;
+  let investigateMode =
+    store.refForId(taskRef)?.deliverable === "report" ||
+    adoptBuilderEarly?.investigateMode === true ||
+    adoptBuilderEarly?.investigateDir !== undefined;
+  try {
+    if (readTaskHandoffMode(store, taskId) === "investigate") investigateMode = true;
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "no-op",
+      message: error instanceof Error ? error.message : "The task's saved handoff brief could not be read; refusing to start.",
+    };
+  }
+  if (investigateMode) {
+    const narrowedProfile: ExecutionProfile = effective.profile.provider === "claude"
+      ? { ...effective.profile, permissionArgv: "acceptEdits", writes: "workspace" }
+      : { ...effective.profile, writes: "workspace" };
+    effective = { ...effective, profile: narrowedProfile, skipPermissions: false };
+  }
+
   // The external-mirror re-proof, pre-spawn (dispatch v3 §2): admission
   // already refused stale/closed/revoked/blocked mirrors, but a latch can
   // land between claim and spawn — this is the last look before money.
@@ -1074,6 +1100,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       store.recordAction({ at: (request.clock ?? (() => now))().toISOString(), actor: "toolroll", repo: leased.repo, taskId, runId: request.runId, action: NOTHING_STARTED_ACTION, outcome: "refused", source: "work", detail: message.slice(0, 300) });
       return { ok: false, reason: "no-op", message };
     };
+    if (investigateMode) return refusedUnrun("Investigate mode cannot use a prepared candidate; start a read-only investigation without one.");
     const refusal = await proveCandidate(git, worktree, preparedCandidate, store.firstBuilderBase(taskRef, branch));
     if (refusal !== null) return refusedUnrun(refusal);
     // Check the exact candidate before setup or the full gate spends anything.
@@ -1086,6 +1113,37 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     try { if (required || listed.stdout.length > 0) preparedEvidence = readPreparedEvidence(worktree, preparedCandidate, required); }
     catch (error) { return refusedUnrun(error instanceof Error ? error.message : "The committed screenshots could not be verified."); }
   }
+  const adopting = request.adoptRunHost !== undefined;
+  const adoptBuilder = request.adoptRunHost?.context?.builder;
+  // Capture before setup: approved commands must preserve an investigation workspace too.
+  let investigateBefore: InvestigateWorkspaceSnapshot | null = null;
+  if (investigateMode) {
+    if (adopting) {
+      const savedBefore = adoptBuilder?.investigateBefore;
+      if (
+        savedBefore === undefined ||
+        typeof savedBefore.branch !== "string" ||
+        typeof savedBefore.head !== "string" ||
+        typeof savedBefore.digest !== "string" ||
+        savedBefore.branch === "" ||
+        savedBefore.head === "" ||
+        savedBefore.digest === ""
+      ) {
+        return {
+          ok: false,
+          reason: "no-op",
+          message: "Cannot adopt read-only investigation: original pre-launch workspace snapshot is missing from the adoption record.",
+        };
+      }
+      investigateBefore = savedBefore;
+    } else {
+      investigateBefore = await captureInvestigateSnapshot(git, worktree);
+      if (investigateBefore === null) {
+        return { ok: false, reason: "git", message: `Could not capture pre-launch workspace snapshot for read-only investigation in ${worktree}.` };
+      }
+    }
+  }
+
   const observeSpawn = request.onProviderSpawn;
   request = { ...request, onProviderSpawn: pid => {
     recordWorktreeProcess(store, worktree, runner, pid, leased.leaseEpoch);
@@ -1155,8 +1213,6 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
     return null;
   };
-  const adopting = request.adoptRunHost !== undefined;
-  const adoptBuilder = request.adoptRunHost?.context?.builder;
   if (preparedCandidate === null && !adopting) {
     const setupFailure = await runApprovedSetup();
     if (setupFailure !== null) return setupFailure;
@@ -1382,9 +1438,47 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // ignored by the dirty-tree checks.
   const steerFolder = adoptBuilder?.steerNonce ?? steerFolderName();
   const rubric = adoptBuilder?.rubricNonce ?? rubricFileName();
+  let investigateDir: string | null = null;
+  if (investigateMode) {
+    if (adopting) {
+      const savedDir = adoptBuilder?.investigateDir;
+      if (typeof savedDir !== "string" || savedDir.trim() === "") {
+        return {
+          ok: false,
+          reason: "no-op",
+          message: "Cannot adopt read-only investigation: original investigation output directory is missing from the adoption record.",
+        };
+      }
+      try {
+        const st = lstatSync(savedDir);
+        if (
+          !st.isDirectory() ||
+          st.isSymbolicLink() ||
+          realpathSync(savedDir) !== resolve(savedDir) ||
+          (process.platform !== "win32" && typeof process.getuid === "function" && st.uid !== process.getuid())
+        ) {
+          return {
+            ok: false,
+            reason: "no-op",
+            message: "Cannot adopt read-only investigation: persisted investigation output directory is missing or untrusted.",
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          reason: "no-op",
+          message: "Cannot adopt read-only investigation: persisted investigation output directory is missing or unreadable.",
+        };
+      }
+      investigateDir = savedDir;
+    } else {
+      investigateDir = realpathSync(mkdtempSync(join(tmpdir(), "so-cmd-investigate-")));
+    }
+  }
+  const rubricDir = investigateDir ?? worktree;
   if (!adopting) {
     quarantineMailboxes(worktree, root, request.runId);
-    writeFileSync(join(worktree, rubric), JSON.stringify(scope?.acceptance ?? [], null, 2), { flag: "wx", mode: 0o600 });
+    writeFileSync(join(rubricDir, rubric), JSON.stringify(scope?.acceptance ?? [], null, 2), { flag: "wx", mode: 0o600 });
   }
 
   // The pulse: while the agent runs, the lease is extended and the runner
@@ -1708,8 +1802,8 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // below. Repair and planner briefs never consume steering.
   const steering = store.attachSteerNotes(taskRef, request.runId, clock());
   // The steering folder exists before the brief names it, and only on the
-  // agent road: a prepared candidate spawns no agent to read it.
-  steerBox = steerable && (scope?.candidate ?? null) === null ? openSteerMailbox(worktree, steerFolder, request.runId, taskRef, randomBytes(8).toString("hex")) : null;
+  // agent road: a prepared candidate or read-only investigate run spawns no writable worktree mailbox.
+  steerBox = !investigateMode && steerable && (scope?.candidate ?? null) === null ? openSteerMailbox(worktree, steerFolder, request.runId, taskRef, randomBytes(8).toString("hex")) : null;
   if (steerBox !== null) {
     store.markSteerFolderOpened(request.runId, clock());
     // Only through a transport that keeps stdin open: an injected runner opts in (exec.ts STREAM_INPUT).
@@ -1742,7 +1836,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // The Agents board (agent-board.ts): turn states recorded under this run's attempt key, and a status file the
   // agent appends to, read on the pulse. A legacy run with no key records nothing; a prepared candidate runs no agent.
   const attemptKey = attemptKeyOf(store, request.runId);
-  const statusName = adoptBuilder?.statusNonce ? adoptBuilder.statusNonce : (attemptKey !== null && steerable && (scope?.candidate ?? null) === null ? statusFileName() : null);
+  const statusName = investigateMode ? null : (adoptBuilder?.statusNonce ? adoptBuilder.statusNonce : (attemptKey !== null && steerable && (scope?.candidate ?? null) === null ? statusFileName() : null));
   const statusPath = statusName === null ? null : (adopting ? join(worktree, statusName) : openStatusFile(worktree, statusName));
   // The live window (arc 1): display state beside the run, never evidence.
   // Every streaming transport emits events now (peek); a file that cannot
@@ -1775,11 +1869,20 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   if (repairTranscriptFallbackRun !== null) {
     store.addRunNote(request.runId, "Toolroll", NO_SESSION_RESUME_NOTE, clock());
   }
-  const briefText = sendBackFolderNote + repositoryInstructions + standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
+  const investigateHostRule = investigateMode && investigateDir !== null
+    ? [
+        "HOST MODE RULE (enforced by Toolroll — non-negotiable): This run is in INVESTIGATE (read-only) mode.",
+        "Do NOT modify, create, delete, or stage any file in the repository checkout, and do NOT create commits or switch branches.",
+        `Write your terminal handoff JSON (with "status": "no-change" and your findings in "conclusion") to: ${join(investigateDir, done)}`,
+        "Any workspace modification or non-no-change completion will be rejected at settlement.",
+        "",
+      ].join("\n")
+    : "";
+  const briefText = investigateHostRule + sendBackFolderNote + repositoryInstructions + standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
     scope as Scope,
     branch,
-    mailbox,
-    done,
+    investigateDir !== null ? join(investigateDir, mailbox) : mailbox,
+    investigateDir !== null ? join(investigateDir, done) : done,
     proof,
     answers,
     planDocument,
@@ -1805,7 +1908,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
       pacing: "finish",
     },
-  ) + repairFallbackText + `\nCanonical signed rubric: ${rubric}. Its statement fields are exact; evidence requirements are separate fields. Do not edit this input. The lead or user reads these criteria directly; no restatement is needed.\n` + sharedDepsBrief(store, worktree)
+  ) + repairFallbackText + `\nCanonical signed rubric: ${investigateDir !== null ? join(investigateDir, rubric) : rubric}. Its statement fields are exact; evidence requirements are separate fields. Do not edit this input. The lead or user reads these criteria directly; no restatement is needed.\n` + sharedDepsBrief(store, worktree)
     + (statusPath === null || statusName === null ? "" : statusBrief(statusName, steerBox === null ? null : steerFolder))
     + ((scope?.candidate ?? null) !== null ? "" : followThroughBrief(store, root, { taskId: request.taskId, taskRef, runId: request.runId, newSession: resumeSession === null, steer: steerBox === null ? null : { folder: steerFolder, key: steerBox.key }, now: clock() }));
 
@@ -1848,10 +1951,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       if (sinceHead.code !== 0 || sinceBase.code !== 0) return { ok: false, reason: "git", message: firstLine(sinceHead.stderr || sinceBase.stderr) };
       const unchanged = sinceHead.stdout.split("\0").filter(Boolean).length === 0;
       writeFileSync(join(worktree, done), JSON.stringify({
-        version: 1,
+        version: 2,
         status: unchanged ? "no-change" : "completed",
+        outcome: "succeeded",
         conclusion: `Prepared candidate ${prepared} was checked out by the machine; no agent ran. ${unchanged ? "The branch already matched it." : "The sealed diff spans this task's base to that candidate."}`,
-        changes: sinceBase.stdout.split("\0").filter(Boolean).slice(0, HANDOFF_LIST_CAP),
+        changes: sinceBase.stdout.split("\0").filter(Boolean).slice(0, HANDOFF_LIST_CAP).map(path => ({ path, summary: "included in prepared candidate" })),
         verification: [],
         followUps: [],
       }, null, 2), { mode: 0o600 });
@@ -1887,11 +1991,13 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         phase: "build",
         brief: briefArg,
         maxTurns: effective.maxTurns ?? maxTurns,
-        permissionMode:
-          effective.profile.provider === "claude" && effective.profile.permissionArgv !== "bypassPermissions"
+        permissionMode: investigateMode
+          ? "dontAsk"
+          : effective.profile.provider === "claude" && effective.profile.permissionArgv !== "bypassPermissions"
             ? effective.profile.permissionArgv
             : permissionMode,
-        skipPermissions: effective.skipPermissions,
+        skipPermissions: investigateMode ? false : effective.skipPermissions,
+        ...(investigateMode ? { readOnly: true, readOnlyTools: {} } : {}),
         resumeSession: resumeArg,
         ...(effective.profile.effort === undefined ? {} : { effort: effective.profile.effort }),
         ...(effective.profile.provider === "claude" && effective.profile.alwaysThinking !== undefined ? { alwaysThinking: effective.profile.alwaysThinking } : {}),
@@ -1912,11 +2018,14 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         ...watchdogsOf(effective.profile, effective.timeoutMs),
         omitEnv: AGENT_ENV_DENYLIST,
         network: launchNetworkOf(store, request.taskRef, effective.profile),
-        writes: launchWritesOf(effective.profile), sandbox: launchSandboxOf(effective.profile),
+        writes: investigateMode ? "workspace" : launchWritesOf(effective.profile),
+        sandbox: launchSandboxOf(effective.profile),
+        ...(investigateMode && investigateDir !== null ? { readOnlyWorkspace: true, extraWritable: [investigateDir] } : {}),
         skills: projectSkills,
         evidenceRoot: root,
         ...(agent === undefined ? {} : { runner: agent }),
         ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+        ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
         ...(request.hostProbe === undefined ? {} : { hostProbe: request.hostProbe }),
         ...(request.adoptRunHost === undefined ? {} : { adoptHost: request.adoptRunHost }),
         adoptionContext: {
@@ -1948,6 +2057,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
             ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
             ...(request.recoveredDraftRun === undefined ? {} : { recoveredDraftRun: request.recoveredDraftRun }),
             ...(request.recoveredDraftKind === undefined ? {} : { recoveredDraftKind: request.recoveredDraftKind }),
+            ...(investigateMode && investigateDir !== null && investigateBefore !== null ? {
+              investigateMode: true,
+              investigateDir,
+              investigateBefore,
+            } : {}),
           },
         },
         onSpawn: (pid: number) => { spawned = true; request.onProviderSpawn?.(pid); },
@@ -1985,7 +2099,10 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     closeSteering();
     closeAgentPulse();
     liveLog?.close();
-    try { unlinkSync(join(worktree, rubric)); } catch { /* already consumed */ }
+    try { unlinkSync(join(rubricDir, rubric)); } catch { /* already consumed */ }
+    if (!adopting && investigateDir !== null) {
+      try { rmSync(investigateDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
     throw error;
   }
   // The agent has exited: one last read of what it moved to handled/, and
@@ -2021,11 +2138,18 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     clock, fenced: () => fencedMidBuild,
     plan: { proposal, revision: planRevisionNumber, authority, progress: progressState },
     ...(liveSession === null ? {} : { live: { close: liveSession.closeReason, maxTurns: liveSession.maxTurns } }),
+    ...(investigateMode && investigateDir !== null && investigateBefore !== null ? { investigate: { dir: investigateDir, before: investigateBefore } } : {}),
     skills: projectSkills,
   };
-  return await settleProviderOutcome(captured, result);
+  const settled = await settleProviderOutcome(captured, result);
+  // Settlement can run verification, including for no-change handoffs. Recheck on every exit.
+  const modified = await proveInvestigateWorkspace(captured);
+  return modified ?? settled;
   } finally {
-    try { unlinkSync(join(worktree, rubric)); } catch { /* already consumed */ }
+    try { unlinkSync(join(rubricDir, rubric)); } catch { /* already consumed */ }
+    if (investigateDir !== null) {
+      try { rmSync(investigateDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
     // Custody covers commit, proof correction and verification as well as
     // provider execution. Reconciliation must not reclaim a live check.
     if (pulseTimer !== undefined) clearInterval(pulseTimer);
@@ -2108,7 +2232,48 @@ type CapturedBuild = {
   skills?: LaunchSkills | null;
   /** A Claude build's live input (live-input.ts): why Toolroll closed its stdin, and its total turn budget. */
   live?: { close: LiveCloseReason | null; maxTurns: number };
+  /** Read-only investigate mode enforcement (Blocker 9): private handoff dir and pre-launch workspace snapshot. */
+  investigate?: { dir: string; before: InvestigateWorkspaceSnapshot };
 };
+
+type InvestigateWorkspaceSnapshot = {
+  branch: string;
+  head: string;
+  digest: string;
+};
+
+async function captureInvestigateSnapshot(git: Runner, worktree: string): Promise<InvestigateWorkspaceSnapshot | null> {
+  const [br, hd, st, ig] = await Promise.all([
+    git(GIT, ["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], { cwd: worktree }),
+    git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree }),
+    git(GIT, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall"], { cwd: worktree }),
+    git(GIT, ["--no-optional-locks", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { cwd: worktree }),
+  ]);
+  if (br.code !== 0 || hd.code !== 0 || st.code !== 0 || ig.code !== 0) return null;
+  const tokens = st.stdout.split("\0");
+  const records: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i]!;
+    if (entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const path = entry.slice(3);
+    const extra = xy[0] === "R" || xy[0] === "C" ? (tokens[++i] ?? "") : "";
+    if (path === LEASE_MARKER || path.endsWith(`/${LEASE_MARKER}`) || looksLikeProtocolFile(path)) continue;
+    let fileDigest = "missing";
+    try {
+      const full = join(worktree, path);
+      const stFile = lstatSync(full);
+      if (stFile.isSymbolicLink()) fileDigest = `link:${realpathSync(full)}`;
+      else if (stFile.isDirectory()) fileDigest = "dir";
+      else if (stFile.isFile()) fileDigest = `file:${stFile.mode}:${createHash("sha256").update(readFileSync(full)).digest("hex")}`;
+    } catch { /* deleted/unreadable */ }
+    records.push(`${xy}\0${path}\0${extra}\0${fileDigest}`);
+  }
+  records.sort();
+  const ignored = ig.stdout.split("\0").filter(p => p !== "" && p !== LEASE_MARKER && !looksLikeProtocolFile(p)).sort();
+  const digest = createHash("sha256").update(JSON.stringify({ records, ignored })).digest("hex");
+  return { branch: br.stdout.trim(), head: hd.stdout.trim(), digest };
+}
 
 /** What settlement needs to know about the plan this attempt built against. */
 type PlanBinding = {
@@ -2209,6 +2374,68 @@ function routeProvenanceOf(store: Store, runId: number): { route: NonNullable<Ha
   return stamped === null ? {} : { route: { digest: stamped.routeDigest, phase: stamped.phase, provider: stamped.provider, model: stamped.model, chosen: stamped.chosen } };
 }
 
+/** Build the typed Wave 2 HandoffResult stamped with Toolroll's verified git head and artifact store paths.
+ * Returns undefined if head metadata is not a valid git branch/SHA or fails the strict contract, so post-commit
+ * handoff storage never aborts settlement. */
+function typedHandoffResultOf(
+  store: Store,
+  runId: number,
+  handoff: ParsedHandoff,
+  head: { branch: string; sha: string },
+): HandoffResult | undefined {
+  const branch = head.branch.trim();
+  const sha = head.sha.trim();
+  if (branch === "" || branch.length > 200 || !/^[0-9a-f]{7,64}$/i.test(sha)) return undefined;
+  const artifacts: string[] = [];
+  const seen = new Set<string>();
+  const addPath = (raw: string) => {
+    const clean = raw.trim();
+    if (!isSafeHandoffPath(clean) || seen.has(clean) || artifacts.length >= 32) return;
+    seen.add(clean);
+    artifacts.push(clean);
+  };
+  for (const art of store.artifactsFor(runId)) addPath(art.key);
+  for (const ref of handoff.artifacts) addPath(ref);
+  const candidate: HandoffResult = {
+    outcome: handoff.outcome,
+    conclusion: handoff.conclusion,
+    changes: handoff.typedChanges,
+    verification: handoff.typedVerification,
+    decisions: handoff.decisions,
+    assumptions: handoff.assumptions,
+    notDone: handoff.notDone,
+    risks: handoff.risks,
+    followUps: handoff.followUps,
+    artifacts,
+    head: { branch, sha },
+    ...(handoff.findingReplies.length === 0 ? {} : { findingReplies: handoff.findingReplies }),
+  };
+  const checked = readHandoffResult(candidate);
+  return checked.ok ? checked.value : undefined;
+}
+
+/** Re-prove the read-only workspace at each settlement boundary, including after park evidence capture. */
+async function proveInvestigateWorkspace(captured: CapturedBuild): Promise<BuildResult | null> {
+  if (captured.investigate !== undefined) {
+    const afterSnap = await captureInvestigateSnapshot(captured.git, captured.worktree);
+    if (afterSnap === null) {
+      return { ok: false, reason: "git", message: `Could not verify workspace state after read-only investigation in ${captured.worktree}.` };
+    }
+    if (
+      afterSnap.branch !== captured.investigate.before.branch ||
+      afterSnap.head !== captured.investigate.before.head ||
+      afterSnap.digest !== captured.investigate.before.digest
+    ) {
+      return {
+        ok: false,
+        reason: "no-op",
+        message: "Investigate mode is read-only: the workspace was modified during the run; nothing was committed or accepted.",
+      };
+    }
+  }
+  return null;
+}
+
 async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
   // The canonical input is consumed before parking, committing, or returning
   // a no-change result. Leaving it behind would make the next lease dirty.
@@ -2259,7 +2486,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   if (result.code !== 0 && !liveEnding) {
     // Out of plan on an approved chain: its changes become a commit, so the next agent continues from them, but only
     // under the same lease, branch and HEAD laws every commit here obeys. A law or commit that fails is the ending.
-    if (ranOutOnChain(store, request.runId)) {
+    if (captured.investigate === undefined && ranOutOnChain(store, request.runId)) {
       const kept = await keepForNextAgent(captured);
       if (kept !== null) return kept;
     }
@@ -2269,13 +2496,17 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     const said = agentSaidTail(result.stderr.trim() !== "" ? result.stderr : result.finalMessage);
     return { ok: false, reason: ceiling ? "agent" : "agent-error", message: agentExitWords(result), ...(said.length === 0 ? {} : { agentSaid: said }) };
   }
-  if (captured.live?.close === "turn-budget" && ![done, mailbox, captured.plan?.proposal].some(name => name !== undefined && existsSync(join(worktree, name)))) {
+  if (captured.live?.close === "turn-budget" && ![done, mailbox, captured.plan?.proposal].some(name => name !== undefined && (existsSync(join(worktree, name)) || (captured.investigate !== undefined && existsSync(join(captured.investigate.dir, name)))))) {
     return { ok: false, reason: "agent", message: agentExitWords({ ...result, ending: { subtype: "error_max_turns", turns: captured.live.maxTurns } }) };
   }
 
   // The claim is re-proved *after* the agent, synchronously, whatever the
   // pulse said (proveLeaseNow).
   { const lapsed = proveLeaseNow(captured); if (lapsed !== null) return lapsed; }
+
+  // Read-only investigate mode proof: verify zero workspace changes occurred (preserving any pre-existing
+  // uncommitted edits intact) BEFORE ingesting any park, proposal, or handoff.
+  { const modified = await proveInvestigateWorkspace(captured); if (modified !== null) return modified; }
 
   // The park, if the agent chose it. Checked after the fence re-proof and
   // before anything commits: a park never commits — whatever work is in
@@ -2292,8 +2523,10 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // this same worktree for a short turn to finish and hand off, before the
   // ordinary settlement below reads whatever that turn produced.
   const acpLoadSession = result.acp?.loadSession ?? null;
-  const resumed = await resumeUnhandedWork(captured, result.sessionId ?? undefined, acpLoadSession);
-  if (resumed !== null) return resumed;
+  if (captured.investigate === undefined) {
+    const resumed = await resumeUnhandedWork(captured, result.sessionId ?? undefined, acpLoadSession);
+    if (resumed !== null) return resumed;
+  }
 
   // The adaptive-execution-plan settlement, checked at exactly the point
   // park is: both are "stop without committing" endings, and both must be
@@ -2322,6 +2555,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     agent,
     git,
     worktree,
+    ...(captured.investigate !== undefined ? { mailboxDir: captured.investigate.dir, investigateMode: true } : {}),
     mailbox,
     baseRevision,
     root,
@@ -2329,7 +2563,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     acpLoadSession,
   });
   if (parked !== null && "exhausted" in parked) {
-    const kept = await keepForNextAgent(captured);
+    const kept = captured.investigate === undefined ? await keepForNextAgent(captured) : null;
     return kept ?? { ok: false, reason: "agent", message: "The agent ran out of its plan while correcting its answer." };
   }
   if (parked !== null) {
@@ -2340,7 +2574,11 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         message: `${taskId}'s lease did not survive its repair turns — the park is not this lease's to seal`,
       };
     }
-    if (parked.ok) return { ok: true, parked: parked.park, branch };
+    if (parked.ok) {
+      const modified = await proveInvestigateWorkspace(captured);
+      if (modified !== null) return modified;
+      return { ok: true, parked: parked.park, branch };
+    }
     return {
       ok: false,
       reason: "malformed-decision",
@@ -2356,14 +2594,20 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // clean tree is a success only when the agent said no-change; changes are
   // committed only when it said completed; anything else is a protocol
   // failure that earns a strike, never a guess that earns a commit.
-  const spoken = readMailbox(join(worktree, done));
+  const investigateDonePath = captured.investigate !== undefined ? join(captured.investigate.dir, done) : null;
+  const spoken = investigateDonePath !== null && existsSync(investigateDonePath)
+    ? readMailbox(investigateDonePath)
+    : readMailbox(join(worktree, done));
+  try {
+    if (investigateDonePath !== null) unlinkSync(investigateDonePath);
+  } catch { /* ignore */ }
   try {
     unlinkSync(join(worktree, done));
   } catch {
     // Missing or unremovable — either way the sweep and the commit-path
     // exclusions keep it out of anybody's repository.
   }
-  if (!spoken.ok) {
+  if (!spoken.ok && captured.investigate === undefined) {
     const kept = await keepUnhandedWork(captured, result.sessionId ?? undefined, acpLoadSession);
     if (kept !== null) return kept;
   }
@@ -2378,8 +2622,10 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   }
   const parsedHandoff = parseHandoff(spoken.raw.toString("utf8"));
   if (!parsedHandoff.ok) {
-    const kept = await keepUnhandedWork(captured, result.sessionId ?? undefined);
-    if (kept !== null) return kept;
+    if (captured.investigate === undefined) {
+      const kept = await keepUnhandedWork(captured, result.sessionId ?? undefined);
+      if (kept !== null) return kept;
+    }
     return {
       ok: false,
       reason: "no-op",
@@ -2394,6 +2640,14 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     // failure, distinct from infrastructure breaking.
     store.recordOutcomeFacts(request.runId, { handoff: handoff.conclusion });
     return { ok: false, reason: "agent-reported", message: handoff.conclusion };
+  }
+
+  if (captured.investigate !== undefined && handoff.status !== "no-change") {
+    return {
+      ok: false,
+      reason: "no-op",
+      message: "Investigate mode is read-only and cannot commit changes; finish with status \"no-change\".",
+    };
   }
 
   let observation;
@@ -2427,7 +2681,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   const pinnedBase = wholeChangeBaseOf(store, taskRef, branch) ?? baseRevision;
 
   if (handoff.status === "no-change") {
-    if (dirty.length > 0) {
+    if (dirty.length > 0 && captured.investigate === undefined) {
       return {
         ok: false,
         reason: "no-op",
@@ -2441,6 +2695,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     // honest diff is whatever earlier attempts already committed.
     store.setRunPhase(request.runId, "capturing-evidence");
     const diffEvidence = await captureTerminalDiff(store, git, worktree, pinnedBase, baseRevision, root, request.runId, clock());
+    const noChangeResult = typedHandoffResultOf(store, request.runId, handoff, { branch, sha: baseRevision });
     storeHandoffArtifact(store, root, {
       taskId,
       runId: request.runId,
@@ -2460,6 +2715,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
       verification: handoff.verification,
       followUps: handoff.followUps,
       ...handoffReportOf(handoff),
+      ...(noChangeResult === undefined ? {} : { result: noChangeResult }),
       freshness: { stampedAt: clock().toISOString(), currentAsOf: baseRevision },
     }, clock());
     if (observation) {
@@ -2539,6 +2795,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
       // the whole branch rather than just its own incremental slice.
       store.setRunPhase(request.runId, "capturing-evidence");
       const diffEvidence = await captureTerminalDiff(store, git, worktree, pinnedBase, head, root, request.runId, clock());
+      const builtResult = typedHandoffResultOf(store, request.runId, handoff, { branch, sha: head });
       storeHandoffArtifact(store, root, {
         taskId,
         runId: request.runId,
@@ -2558,6 +2815,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         verification: handoff.verification,
         followUps: handoff.followUps,
         ...handoffReportOf(handoff),
+        ...(builtResult === undefined ? {} : { result: builtResult }),
         freshness: { stampedAt: clock().toISOString(), currentAsOf: head },
       }, clock());
 
@@ -3794,6 +4052,9 @@ async function ingestPark(args: {
   agent: Runner | undefined;
   git: Runner;
   worktree: string;
+  mailboxDir?: string;
+  /** Investigation parks may be accepted as written, but never relaunch an agent to repair them. */
+  investigateMode?: boolean;
   mailbox: string;
   baseRevision: string | null;
   root: string;
@@ -3812,8 +4073,8 @@ async function ingestPark(args: {
   | { exhausted: true }
   | null
 > {
-  const { store, request, agent, git, worktree, mailbox, baseRevision, root } = args;
-  const path = join(worktree, mailbox);
+  const { store, request, agent, git, worktree, mailboxDir, mailbox, baseRevision, root } = args;
+  const path = join(mailboxDir ?? worktree, mailbox);
   const read = readMailbox(path);
   if (!read.ok && read.missing) return null;
 
@@ -3887,6 +4148,10 @@ async function ingestPark(args: {
   } else {
     problems = first.problems;
   }
+
+  // The approved profile can be broader than the read-only investigation launch. Fail closed
+  // before repair admission or invocation construction; malformed output never buys a relaunch.
+  if (args.investigateMode === true) return { ok: false, problems };
 
   // Bounded repair (§6): the same session, a compact error naming exactly
   // what failed, the instruction to re-emit only the file — twice, then it
@@ -4497,11 +4762,16 @@ function brief(
     "- When you finish — and you must always end explicitly, unless you",
     `  parked — write ONE file named exactly ${done} in the worktree root:`,
     '    { "version": 2, "status": "completed" | "no-change" | "failed",',
-    `      "conclusion": "<short outcome or blocker, at most ${HANDOFF_CONCLUSION_CAP} characters>" }`,
-    `  Optional changes, verification and followUps lists may add useful caveats:`,
-    `  at most ${HANDOFF_LIST_CAP} items each, ${HANDOFF_ITEM_CAP} characters per item. The conclusion is the operator's`,
+    '      "outcome": "succeeded" | "failed",',
+    `      "conclusion": "<outcome or blocker, at most ${HANDOFF_CONCLUSION_MAX_TOKENS.toLocaleString("en-US")} tokens (${HANDOFF_CONCLUSION_CAP} chars)>",`,
+    '      "changes": [{ "path": "<rel-path>", "summary": "<what changed>" }],',
+    '      "verification": [{ "command": "<cmd>", "status": "passed" | "failed", "logRef": "<path or empty>" }],',
+    '      "artifacts": ["<relative artifact path, never pasted contents>"],',
+    '      "findingReplies": [{ "findingId": 1, "reply": "fixed" | "disagree" | "question", "sha": "<sha>", "reason": "<why>" }] }',
+    `  Optional changes, verification, followUps, artifacts and findingReplies lists add structured context`,
+    `  (at most ${HANDOFF_LIST_CAP} display items each, ${HANDOFF_ITEM_CAP} characters per item). The conclusion is the operator's`,
     "  compact result, not a transcript: never include a preamble, file dump,",
-    "  or repeated explanation. The machine stores full diffs separately.",
+    "  or repeated explanation. The machine stamps head {branch, sha} and stores full diffs separately.",
     "  Also tell the person who reviews this what they can't see in the diff,",
     `  in four optional lists of at most ${HANDOFF_REPORT_CAP} short lines each: "decisions" (choices`,
     '  you made that they might have made differently), "assumptions" (what you',

@@ -45,7 +45,7 @@ import { CONSOLE_FORMS,readForm,type FormFieldOf,type FormView } from "./contrac
 import type { DemoLead } from "./demo.js";
 import { createFlowRooms,flowFingerprint } from "./flow-live.js";
 import { type GoogleVisit } from "./google-mail.js";
-import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFollowPass } from './lead-follow.js';
+import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFollowPass,startLeadFollowWake } from './lead-follow.js';
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
 import { startMaintenance } from './maintenance.js';
@@ -2333,6 +2333,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // Only explicitly authorized conversations receive automatic turns. The
   // deterministic scan is idle without new meaningful work; shutdown drains it.
   let leadMaintenance: ReturnType<typeof startMaintenance> | null = null;
+  let leadFollowWake: ReturnType<typeof startLeadFollowWake> | null = null;
   let leadClosing = false;
   // Started in the console's folder scope (folder-gate.ts), so their own timers and the personal queue's kick (which
   // restores the context it was started in, never a request's) read folders as the console's work does.
@@ -2340,13 +2341,28 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   if (options.rehearsal !== true) server.once('listening', () => consoleFolders(options, identities, () => {
     team.start();
     personalQueue.start();
-    leadMaintenance = startMaintenance({ intervalMs: 5_000, shouldStop: () => leadClosing,
-      run: () => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock,
-        provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
-        fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
-        // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
-        ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) }),
+    const runFollow = (trigger: "receipt" | "sweep") => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
+      provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
+      fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
+      // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
+      ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });
+    // Safety fallback sweep (10 s) for commitments and non-worker transitions; worker done receipts wake immediately via WakeHub below.
+    leadMaintenance = startMaintenance({ intervalMs: 10_000, shouldStop: () => leadClosing,
+      run: () => runFollow("sweep"),
       // Pending delivery is durable and is read again on the next pass; a failure is said where follow status is read.
+      onError: error => recordLeadFollowFailure(store, error, clock()),
+    });
+    let receiptWakeInFlight: Promise<void> | null = null;
+    leadFollowWake = startLeadFollowWake({
+      store,
+      shouldStop: () => leadClosing,
+      onReceiptWake: () => {
+        if (receiptWakeInFlight !== null) return receiptWakeInFlight;
+        receiptWakeInFlight = runFollow("receipt")
+          .catch(error => recordLeadFollowFailure(store, error, clock()))
+          .finally(() => { receiptWakeInFlight = null; });
+        return receiptWakeInFlight;
+      },
       onError: error => recordLeadFollowFailure(store, error, clock()),
     });
   }));
@@ -2484,7 +2500,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     sharedBrowserManagerRef?.closeAll();
     detachReads();
     liveFollower.close();
-    void Promise.all([closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    void Promise.all([closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.

@@ -1,5 +1,7 @@
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -12,8 +14,24 @@ use toolroll_engine::ipc::{
     adopt_socketpair_fd, bind_cli_socket, make_engine_state, serve_cli_socket, serve_role_stream,
     spawn_lag_monitor, Role, RoleEvent, RoleRouter, CLI_SOCKET_NAME, ENGINE_IPC_DIR,
 };
+use toolroll_engine::liveness::{
+    compat_process_identity, darwin_proven_reused, inspect_worktree_occupancy,
+    machine_context_from_os, native_boot_source, native_process_group_rss_bytes,
+    process_may_be_alive_native, verify_process_liveness, GoneReason, IdentityProvider,
+    MachineContext, NativeProcessProbe, ProcessExistence, ProcessInfo, ProcessLiveness,
+    ProcessProbe, WorktreeOccupancy,
+};
 use toolroll_engine::metrics::EngineMetrics;
+use toolroll_engine::runhost_watch::{
+    inspect_private_run_host_json, list_private_run_hosts_json_lazy, read_runner_process_file_in,
+    record_stands_for, recorded_holder_proved_gone, runner_process_filename, HolderGoneProof,
+    LaunchBinding, RunnerHolder, RUNNER_PROCESS_DIR,
+};
 use toolroll_engine::scheduler::{DispatchReport, Scheduler};
+use toolroll_engine::supervise::{
+    handle_supervision_route, DurableLaunchRecord, RunHostSupervisor, SupervisionHandle,
+    SupervisorConfig,
+};
 use toolroll_engine::{schema_contract, version_line};
 
 fn main() {
@@ -34,6 +52,7 @@ fn main() {
     match args[0].as_str() {
         "backup-copy" => run_backup_copy(&args[1..]),
         "git-check" => run_git_check(&args[1..]),
+        "liveness" => run_liveness(&args[1..]),
         "serve" => {
             if let Err(err) = protect_from_dumps() {
                 eprintln!("toolroll-engine: {err}");
@@ -184,14 +203,607 @@ fn run_git_check(args: &[String]) -> ! {
     }
 }
 
+struct BootOverrideProbe {
+    boot_id: Option<String>,
+}
+
+impl ProcessProbe for BootOverrideProbe {
+    fn exists(&self, pid: u32) -> ProcessExistence {
+        NativeProcessProbe.exists(pid)
+    }
+    fn pgid_exists(&self, pgid: u32) -> ProcessExistence {
+        NativeProcessProbe.pgid_exists(pgid)
+    }
+    fn identity(&self, pid: u32, provider: Option<IdentityProvider>) -> Option<String> {
+        NativeProcessProbe.identity(pid, provider)
+    }
+    fn inspect(&self, pid: u32) -> Option<ProcessInfo> {
+        NativeProcessProbe.inspect(pid)
+    }
+    fn boot_id(&self) -> Option<String> {
+        self.boot_id.clone()
+    }
+}
+
+fn parse_provider_flag(raw: Option<&str>) -> Result<Option<IdentityProvider>, String> {
+    match raw {
+        None | Some("compat") => Ok(None),
+        Some("proc") => Ok(Some(IdentityProvider::Proc)),
+        Some("ps") => Ok(Some(IdentityProvider::PsIso)),
+        Some("darwin") => Ok(Some(IdentityProvider::DarwinLibproc)),
+        Some(other) => Err(format!("unknown identity provider {other}")),
+    }
+}
+
+fn open_readonly_db(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("open db {}: {e}", path.display()))?;
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    Ok(conn)
+}
+
+fn load_machine_aliases_from_conn(conn: &Connection, machine_id: &str) -> Vec<String> {
+    let Ok(mut stmt) = conn.prepare("SELECT host FROM machine_host_alias WHERE machine_id = ?1")
+    else {
+        return Vec::new();
+    };
+    stmt.query_map([machine_id], |r| r.get::<_, String>(0))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
+fn load_runner_holder_from_db(
+    db_path: &Path,
+    runner_name: &str,
+    explicit_host: Option<&str>,
+) -> Result<(PathBuf, Option<RunnerHolder>, MachineContext), String> {
+    let real_db = std::fs::canonicalize(db_path).unwrap_or_else(|_| db_path.to_path_buf());
+    let db_parent = real_db
+        .parent()
+        .ok_or_else(|| "database path has no parent".to_string())?
+        .to_path_buf();
+    let conn = open_readonly_db(&real_db)?;
+    let holder = conn
+        .query_row(
+            "SELECT name, host, registered_at, credential_hash FROM runner WHERE name = ?1",
+            [runner_name],
+            |r| {
+                Ok(RunnerHolder {
+                    name: r.get(0)?,
+                    host: r.get(1)?,
+                    registered_at: r.get(2)?,
+                    credential_hash: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let mut machine = if let Some(h) = explicit_host {
+        let base = machine_context_from_os(Vec::new());
+        let matches_self = base.hosts.iter().any(|one| one == h);
+        if matches_self {
+            base
+        } else {
+            MachineContext {
+                machine_id: None,
+                hosts: vec![h.to_string()],
+                current_pid: std::process::id(),
+            }
+        }
+    } else {
+        machine_context_from_os(Vec::new())
+    };
+    if let Some(ref mid) = machine.machine_id {
+        for alias in load_machine_aliases_from_conn(&conn, mid) {
+            if !alias.is_empty() && !machine.hosts.contains(&alias) {
+                machine.hosts.push(alias);
+            }
+        }
+    }
+    Ok((db_parent, holder, machine))
+}
+
+fn has_table(conn: &rusqlite::Connection, name: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |_| Ok(true),
+    )
+    .optional()
+    .map(|opt| opt.unwrap_or(false))
+    .map_err(|e| format!("check table {name}: {e}"))
+}
+
+fn load_launch_binding_from_db(
+    db_path: &Path,
+    run_id: i64,
+) -> Result<Option<LaunchBinding>, String> {
+    let conn = open_readonly_db(db_path)?;
+    if !has_table(&conn, "housekeeping_cursor")? {
+        return Ok(None);
+    }
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM housekeeping_cursor WHERE key = ?1",
+            [format!("run_launch:{run_id}")],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("read run_launch:{run_id}: {e}"))?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let rec: DurableLaunchRecord =
+        serde_json::from_str(&raw).map_err(|e| format!("parse run_launch:{run_id}: {e}"))?;
+    rec.require_binding().map(Some)
+}
+
+fn load_all_launch_bindings_from_db(
+    db_path: &Path,
+) -> Result<HashMap<i64, Result<LaunchBinding, String>>, String> {
+    let conn = open_readonly_db(db_path)?;
+    if !has_table(&conn, "housekeeping_cursor")? || !has_table(&conn, "run")? {
+        return Ok(HashMap::new());
+    }
+    let mut stmt = conn
+        .prepare("SELECT h.key, h.value FROM run r JOIN housekeeping_cursor h ON h.key = 'run_launch:' || r.id WHERE r.outcome IS NULL")
+        .map_err(|e| format!("prepare run_launch scan: {e}"))?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| format!("query run_launch scan: {e}"))?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (key, val) = row.map_err(|e| format!("read run_launch row: {e}"))?;
+        let Some(run_id) = key
+            .strip_prefix("run_launch:")
+            .and_then(|s| s.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let parsed = serde_json::from_str::<DurableLaunchRecord>(&val)
+            .map_err(|e| format!("parse {key}: {e}"))
+            .and_then(|rec| rec.require_binding());
+        out.insert(run_id, parsed);
+    }
+    Ok(out)
+}
+
+fn run_liveness(args: &[String]) -> ! {
+    if args.is_empty() {
+        eprintln!(
+            "usage: toolroll-engine liveness <identity|inspect-pid|verify|group-rss|boot-id|may-be-alive|darwin-reused|worktree-occupancy|read-runner-record|verify-runner-record|prove-holder-gone|inspect-run-host|list-run-hosts> ..."
+        );
+        std::process::exit(2);
+    }
+    let rest = &args[1..];
+    match args[0].as_str() {
+        "identity" => {
+            let (values, _) =
+                parse_cli_flags("liveness identity", rest, &["--pid", "--provider"], &[]);
+            let pid: u32 = values
+                .get("--pid")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let provider = match parse_provider_flag(values.get("--provider").copied()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("toolroll-engine liveness identity: {e}");
+                    std::process::exit(2);
+                }
+            };
+            let id = compat_process_identity(pid, provider);
+            println!("{}", json!({ "identity": id }));
+            std::process::exit(0);
+        }
+        "inspect-pid" => {
+            let (values, _) = parse_cli_flags("liveness inspect-pid", rest, &["--pid"], &[]);
+            let pid: u32 = values
+                .get("--pid")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            if let Some(info) = NativeProcessProbe.inspect(pid) {
+                println!(
+                    "{}",
+                    json!({
+                        "found": true,
+                        "pid": info.pid,
+                        "ppid": info.ppid,
+                        "pgid": info.pgid,
+                        "identity": NativeProcessProbe.identity(pid, None),
+                        "compatIdentity": compat_process_identity(pid, None),
+                    })
+                );
+            } else {
+                println!("{}", json!({ "found": false }));
+            }
+            std::process::exit(0);
+        }
+        "verify" => {
+            let (values, _) =
+                parse_cli_flags("liveness verify", rest, &["--pid", "--started"], &[]);
+            let pid: u32 = values
+                .get("--pid")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let started = values.get("--started").copied().unwrap_or("");
+            let out = match verify_process_liveness(pid, started, &NativeProcessProbe) {
+                ProcessLiveness::Alive => json!({ "status": "alive" }),
+                ProcessLiveness::ProvenGone {
+                    reason: GoneReason::NoSuchProcess,
+                } => json!({ "status": "gone", "reason": "no-such-process" }),
+                ProcessLiveness::ProvenGone {
+                    reason: GoneReason::IdentityMismatch { recorded, observed },
+                } => json!({
+                    "status": "gone",
+                    "reason": "identity-mismatch",
+                    "recorded": recorded,
+                    "observed": observed,
+                }),
+                ProcessLiveness::Unknown { reason } => {
+                    json!({ "status": "unknown", "detail": reason })
+                }
+            };
+            println!("{out}");
+            std::process::exit(0);
+        }
+        "group-rss" => {
+            let (values, _) = parse_cli_flags("liveness group-rss", rest, &["--pgid"], &[]);
+            let pgid: u32 = values
+                .get("--pgid")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            println!(
+                "{}",
+                json!({ "bytes": native_process_group_rss_bytes(pgid) })
+            );
+            std::process::exit(0);
+        }
+        "boot-id" => {
+            println!(
+                "{}",
+                json!({
+                    "bootId": NativeProcessProbe.boot_id(),
+                    "source": native_boot_source(),
+                })
+            );
+            std::process::exit(0);
+        }
+        "may-be-alive" => {
+            let (values, bools) = parse_cli_flags(
+                "liveness may-be-alive",
+                rest,
+                &["--pid", "--observed", "--finished", "--exited"],
+                &["--group"],
+            );
+            let pid: u32 = values
+                .get("--pid")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let alive = process_may_be_alive_native(
+                pid,
+                bools.contains("--group"),
+                values.get("--observed").copied(),
+                values.get("--finished").copied(),
+                values.get("--exited").copied(),
+                &NativeProcessProbe,
+            );
+            println!("{}", json!({ "alive": alive }));
+            std::process::exit(0);
+        }
+        "darwin-reused" => {
+            let (values, bools) = parse_cli_flags(
+                "liveness darwin-reused",
+                rest,
+                &["--pid", "--observed", "--finished", "--exited"],
+                &["--group"],
+            );
+            let pid: u32 = values
+                .get("--pid")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let reused = darwin_proven_reused(
+                pid,
+                bools.contains("--group"),
+                values.get("--observed").copied(),
+                values.get("--finished").copied(),
+                values.get("--exited").copied(),
+                &NativeProcessProbe,
+            );
+            println!("{}", json!({ "reused": reused }));
+            std::process::exit(0);
+        }
+        "worktree-occupancy" => {
+            let usage = "toolroll-engine liveness worktree-occupancy --worktree <path> [--self-pid <n>] [--boot-id <id>] [--boot-unknown] [--machine-id <id>] [--hosts <csv>]";
+            let (values, bools) = parse_cli_flags(
+                "liveness worktree-occupancy",
+                rest,
+                &[
+                    "--worktree",
+                    "--self-pid",
+                    "--boot-id",
+                    "--machine-id",
+                    "--hosts",
+                ],
+                &["--boot-unknown", "--allow-uncreated"],
+            );
+            let wt = require_path(&values, "--worktree", usage);
+            let extra_hosts: Vec<String> = values
+                .get("--hosts")
+                .map(|s| {
+                    s.split(',')
+                        .map(str::trim)
+                        .filter(|h| !h.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut machine = if values.contains_key("--hosts") {
+                MachineContext {
+                    machine_id: values
+                        .get("--machine-id")
+                        .filter(|s| !s.is_empty())
+                        .map(|s| (*s).to_string()),
+                    hosts: extra_hosts,
+                    current_pid: values
+                        .get("--self-pid")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or_else(std::process::id),
+                }
+            } else {
+                let mut m = machine_context_from_os(extra_hosts);
+                if let Some(pid) = values.get("--self-pid").and_then(|s| s.parse().ok()) {
+                    m.current_pid = pid;
+                }
+                if let Some(mid) = values.get("--machine-id") {
+                    m.machine_id = (!mid.is_empty()).then(|| (*mid).to_string());
+                }
+                m
+            };
+            if machine.hosts.is_empty() {
+                machine = machine_context_from_os(Vec::new());
+            }
+            let occ = if bools.contains("--boot-unknown") {
+                let probe = BootOverrideProbe { boot_id: None };
+                inspect_worktree_occupancy(
+                    &wt,
+                    &machine,
+                    &probe,
+                    bools.contains("--allow-uncreated"),
+                )
+            } else if let Some(b) = values.get("--boot-id") {
+                let probe = BootOverrideProbe {
+                    boot_id: Some((*b).to_string()),
+                };
+                inspect_worktree_occupancy(
+                    &wt,
+                    &machine,
+                    &probe,
+                    bools.contains("--allow-uncreated"),
+                )
+            } else {
+                inspect_worktree_occupancy(
+                    &wt,
+                    &machine,
+                    &NativeProcessProbe,
+                    bools.contains("--allow-uncreated"),
+                )
+            };
+            let out = match occ {
+                WorktreeOccupancy::Unheld => json!({ "held": false }),
+                WorktreeOccupancy::Held { by, reason } => {
+                    json!({ "held": true, "by": by, "reason": reason })
+                }
+                WorktreeOccupancy::Unreadable { reason } => {
+                    json!({ "held": true, "unreadable": reason })
+                }
+            };
+            println!("{out}");
+            std::process::exit(0);
+        }
+        "read-runner-record" => {
+            #[derive(serde::Serialize)]
+            struct ReadOut {
+                record: Option<toolroll_engine::runhost_watch::RunnerProcessRecord>,
+            }
+            let usage = "toolroll-engine liveness read-runner-record --file <path>";
+            let (values, _) =
+                parse_cli_flags("liveness read-runner-record", rest, &["--file"], &[]);
+            let file = require_path(&values, "--file", usage);
+            let record = (|| -> Option<toolroll_engine::runhost_watch::RunnerProcessRecord> {
+                let fname = file.file_name()?.to_str()?;
+                let dir = file.parent()?;
+                if dir.file_name()?.to_str()? != RUNNER_PROCESS_DIR {
+                    return None;
+                }
+                let db_parent = dir.parent()?;
+                // Ensure the caller's path did not traverse a symlinked runner-processes folder
+                // or a non-canonical parent path mismatching PrivateDir::open_root.
+                read_runner_process_file_in(db_parent, fname)
+                    .ok()
+                    .filter(|record| {
+                        record.processes.iter().all(|p| {
+                            p.started.starts_with("darwin:")
+                                || p.started.starts_with("proc:")
+                                || p.started.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        })
+                    })
+            })();
+            // Serialize directly via typed struct so RunnerProcessRecord preserves canonical field order.
+            println!(
+                "{}",
+                serde_json::to_string(&ReadOut { record })
+                    .unwrap_or_else(|_| "{\"record\":null}".into())
+            );
+            std::process::exit(0);
+        }
+        "verify-runner-record" => {
+            #[derive(serde::Serialize)]
+            struct VerifyOut<'a> {
+                stands: bool,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                record: Option<&'a toolroll_engine::runhost_watch::RunnerProcessRecord>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                why: Option<String>,
+            }
+            let usage = "toolroll-engine liveness verify-runner-record --db <path> --runner <name> [--host <h>]";
+            let (values, _) = parse_cli_flags(
+                "liveness verify-runner-record",
+                rest,
+                &["--db", "--runner", "--host"],
+                &[],
+            );
+            let db_path = require_path(&values, "--db", usage);
+            let Some(&runner_name) = values.get("--runner") else {
+                eprintln!("usage: {usage}");
+                std::process::exit(2);
+            };
+            let line = match load_runner_holder_from_db(
+                &db_path,
+                runner_name,
+                values.get("--host").copied(),
+            ) {
+                Ok((db_parent, Some(holder), machine)) => {
+                    let fname = runner_process_filename(&holder.name);
+                    let rec = read_runner_process_file_in(&db_parent, &fname).ok();
+                    match record_stands_for(rec.as_ref(), &holder, &machine) {
+                        Ok(valid) => serde_json::to_string(&VerifyOut {
+                            stands: true,
+                            record: Some(valid),
+                            why: None,
+                        }),
+                        Err(why) => serde_json::to_string(&VerifyOut {
+                            stands: false,
+                            record: None,
+                            why: Some(why),
+                        }),
+                    }
+                }
+                Ok((_, None, _)) => serde_json::to_string(&VerifyOut {
+                    stands: false,
+                    record: None,
+                    why: Some("runner not registered".to_string()),
+                }),
+                Err(why) => serde_json::to_string(&VerifyOut {
+                    stands: false,
+                    record: None,
+                    why: Some(why),
+                }),
+            };
+            println!(
+                "{}",
+                line.unwrap_or_else(|_| "{\"stands\":false,\"why\":\"serialize error\"}".into())
+            );
+            std::process::exit(0);
+        }
+        "prove-holder-gone" => {
+            let usage = "toolroll-engine liveness prove-holder-gone --db <path> --runner <name> [--host <h>]";
+            let (values, _) = parse_cli_flags(
+                "liveness prove-holder-gone",
+                rest,
+                &["--db", "--runner", "--host"],
+                &[],
+            );
+            let db_path = require_path(&values, "--db", usage);
+            let Some(&runner_name) = values.get("--runner") else {
+                eprintln!("usage: {usage}");
+                std::process::exit(2);
+            };
+            let out = match load_runner_holder_from_db(
+                &db_path,
+                runner_name,
+                values.get("--host").copied(),
+            ) {
+                Ok((db_parent, Some(holder), machine)) => match recorded_holder_proved_gone(
+                    &db_parent,
+                    &holder,
+                    &machine,
+                    &NativeProcessProbe,
+                ) {
+                    HolderGoneProof::Gone { detail } => json!({ "gone": true, "detail": detail }),
+                    HolderGoneProof::NotGone { why } => json!({ "gone": false, "why": why }),
+                },
+                Ok((_, None, _)) => json!({ "gone": false, "why": "runner not registered" }),
+                Err(why) => json!({ "gone": false, "why": why }),
+            };
+            println!("{out}");
+            std::process::exit(0);
+        }
+        "inspect-run-host" => {
+            let usage = "toolroll-engine liveness inspect-run-host --state-dir <dir> --run-id <n> [--db <path>]";
+            let (values, _) = parse_cli_flags(
+                "liveness inspect-run-host",
+                rest,
+                &["--state-dir", "--run-id", "--db"],
+                &[],
+            );
+            let state_dir = require_path(&values, "--state-dir", usage);
+            let run_id: i64 = values
+                .get("--run-id")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            if run_id <= 0 {
+                println!("{}", json!({ "status": "no-host" }));
+                std::process::exit(0);
+            }
+            let binding = match values.get("--db") {
+                Some(p) => match load_launch_binding_from_db(Path::new(p), run_id) {
+                    Ok(b) => b,
+                    Err(reason) => {
+                        println!("{}", json!({ "status": "storage-error", "reason": reason }));
+                        std::process::exit(0);
+                    }
+                },
+                None => None,
+            };
+            let res = inspect_private_run_host_json(
+                &state_dir,
+                run_id,
+                binding.as_ref(),
+                &NativeProcessProbe,
+            );
+            println!("{res}");
+            std::process::exit(0);
+        }
+        "list-run-hosts" => {
+            let usage = "toolroll-engine liveness list-run-hosts --state-dir <dir> [--db <path>]";
+            let (values, _) = parse_cli_flags(
+                "liveness list-run-hosts",
+                rest,
+                &["--state-dir", "--db"],
+                &[],
+            );
+            let state_dir = require_path(&values, "--state-dir", usage);
+            let res = list_private_run_hosts_json_lazy(
+                &state_dir,
+                || match values.get("--db") {
+                    Some(p) => load_all_launch_bindings_from_db(Path::new(p)),
+                    None => Ok(HashMap::new()),
+                },
+                &NativeProcessProbe,
+            );
+            println!("{res}");
+            std::process::exit(0);
+        }
+        other => {
+            eprintln!("toolroll-engine liveness: unknown subcommand {other}");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn build_role_router(
     scheduler: Arc<Scheduler>,
+    supervisor: SupervisionHandle,
     metrics: Arc<EngineMetrics>,
     exec_events_tx: Option<mpsc::Sender<RoleEvent>>,
 ) -> RoleRouter {
     Arc::new(
         move |role: Role, method: String, path: String, body: Value| {
             let sched = scheduler.clone();
+            let sup = supervisor.clone();
             let met = metrics.clone();
             let ev_tx = exec_events_tx.clone();
             Box::pin(async move {
@@ -350,8 +962,8 @@ fn build_role_router(
                         }
                     }
 
-                    // Anything else falls through to 403 route-not-permitted.
-                    _ => None,
+                    // Slice 2 supervision & liveness routes (role-isolated inside handle_supervision_route).
+                    _ => handle_supervision_route(role, &method, &path, body, &sup).await,
                 }
             })
         },
@@ -468,6 +1080,9 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
             .map(|n| (n.get() / 2).clamp(2, 8))
             .unwrap_or(4)
     });
+    // Start OS machine-id probing concurrently with opening SQLite reader connections so macOS
+    // boot latency stays well inside the /v1/health startup probe window.
+    let machine_task = tokio::task::spawn_blocking(|| machine_context_from_os(Vec::new()));
     let db = match EngineDb::open(
         std::path::Path::new(&config.db_path),
         readers,
@@ -497,6 +1112,56 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(&config.state_dir));
     let scheduler = Scheduler::new(db.clone(), PathBuf::from(&config.state_dir), home_dir);
+
+    let mut machine = machine_task.await.unwrap_or_else(|_| MachineContext {
+        machine_id: None,
+        hosts: Vec::new(),
+        current_pid: std::process::id(),
+    });
+    if let Some(mid) = machine.machine_id.clone() {
+        if let Ok(aliases) = db
+            .read(Duration::from_secs(2), false, move |conn| {
+                Ok(load_machine_aliases_from_conn(conn, &mid))
+            })
+            .await
+        {
+            for alias in aliases {
+                if !alias.is_empty() && !machine.hosts.contains(&alias) {
+                    machine.hosts.push(alias);
+                }
+            }
+        }
+    }
+
+    // Capture the current engine_event high-water mark before spawning the supervisor so both role
+    // streams receive every event emitted by this boot without replaying old history.
+    let initial_event_seq: i64 = db
+        .read(Duration::from_secs(2), false, |conn| {
+            let seq: i64 = conn
+                .query_row("SELECT COALESCE(MAX(seq), 0) FROM engine_event", [], |r| {
+                    r.get(0)
+                })
+                .unwrap_or(0);
+            Ok(seq)
+        })
+        .await
+        .unwrap_or(0);
+
+    let sup_cfg = SupervisorConfig::new(PathBuf::from(&config.state_dir), machine);
+    let (sup_handle, sup_task) = match RunHostSupervisor::spawn(
+        sup_cfg,
+        db.clone(),
+        metrics.clone(),
+        Arc::new(NativeProcessProbe),
+    ) {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("toolroll-engine: start supervisor failed: {err}");
+            db.shutdown();
+            return 1;
+        }
+    };
+
     let (stop_tx, stop_rx) = watch::channel(false);
     let lag_task = spawn_lag_monitor(metrics.clone(), stop_rx.clone());
 
@@ -507,15 +1172,38 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
     }
 
     let (exec_events_tx, exec_events_rx) = if config.executor_fd.is_some() {
-        let (tx, rx) = mpsc::channel::<RoleEvent>(64);
+        let (tx, rx) = mpsc::channel::<RoleEvent>(256);
         (Some(tx), Some(rx))
     } else {
         (None, None)
     };
 
-    let router = build_role_router(scheduler.clone(), metrics.clone(), exec_events_tx.clone());
+    let router = build_role_router(
+        scheduler.clone(),
+        sup_handle.clone(),
+        metrics.clone(),
+        exec_events_tx.clone(),
+    );
 
     if let Some(ev_tx) = exec_events_tx {
+        let mut sup_exec_rx = sup_handle.subscribe_role_events(Role::Executor, initial_event_seq);
+        let sup_fwd_tx = ev_tx.clone();
+        let mut sup_fwd_stop = stop_rx.clone();
+        tasks.push(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = sup_fwd_stop.changed() => {
+                        if *sup_fwd_stop.borrow() { break; }
+                    }
+                    ev = sup_exec_rx.recv() => match ev {
+                        Some(item) => {
+                            if sup_fwd_tx.send(item).await.is_err() { break; }
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }));
         tasks.push(spawn_wake_watcher(
             scheduler.clone(),
             PathBuf::from(&config.db_path),
@@ -546,6 +1234,8 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
             Err(err) => {
                 eprintln!("toolroll-engine: bind cli socket failed: {err}");
                 let _ = stop_tx.send(true);
+                sup_handle.shutdown();
+                let _ = sup_task.await;
                 db.shutdown();
                 return 1;
             }
@@ -555,19 +1245,24 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
     if let (Some(fd), Some(token)) = (config.console_fd, config.console_token) {
         match adopt_socketpair_fd(fd) {
             Ok(stream) => {
+                // Console receives allowlisted summary-only supervision events (never run_host.event or raw output).
+                let console_events_rx =
+                    sup_handle.subscribe_role_events(Role::Console, initial_event_seq);
                 tasks.push(tokio::spawn(serve_role_stream(
                     Role::Console,
                     stream,
                     token,
                     state.clone(),
                     Some(router.clone()),
-                    None,
+                    Some(console_events_rx),
                     stop_rx.clone(),
                 )));
             }
             Err(err) => {
                 eprintln!("toolroll-engine: adopt console fd failed: {err}");
                 let _ = stop_tx.send(true);
+                sup_handle.shutdown();
+                let _ = sup_task.await;
                 db.shutdown();
                 return 1;
             }
@@ -604,6 +1299,8 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
             Err(err) => {
                 eprintln!("toolroll-engine: adopt executor fd failed: {err}");
                 let _ = stop_tx.send(true);
+                sup_handle.shutdown();
+                let _ = sup_task.await;
                 db.shutdown();
                 return 1;
             }
@@ -632,13 +1329,49 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
     }
 
     let _ = stop_tx.send(true);
+    sup_handle.shutdown();
     for t in tasks {
         let _ = t.await;
     }
+    let _ = sup_task.await;
     let _ = lag_task.await;
     if let Some(path) = cli_sock_to_clean {
         let _ = std::fs::remove_file(path);
     }
     db.shutdown();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_launch_bindings_handles_pre_slice1_db_without_housekeeping_cursor() {
+        let dir = std::env::temp_dir().join(format!(
+            "toolroll-pre-s1-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE run (id INTEGER PRIMARY KEY, outcome TEXT);")
+            .unwrap();
+        drop(conn);
+
+        assert!(load_launch_binding_from_db(&db_path, 1).unwrap().is_none());
+        assert!(load_all_launch_bindings_from_db(&db_path)
+            .unwrap()
+            .is_empty());
+
+        // Corrupt database MUST still fail closed rather than returning empty bindings.
+        std::fs::write(&db_path, b"not a sqlite database").unwrap();
+        assert!(load_all_launch_bindings_from_db(&db_path).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
