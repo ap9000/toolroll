@@ -17,7 +17,8 @@ import {
   type DecideChoice,
   type DecideDeckRead,
 } from "../../decide-deck-types.js";
-import { ACT_TIMEOUT_MS, mintedNonce, mintRead, offersApprove, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
+import { approvalAsk } from "../../design/kit.js";
+import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { keyed } from "../mutation-key.js";
 import { renderMatches } from "../render-env.js";
@@ -293,7 +294,8 @@ export async function executeDecideChoice(input: {
       }
       const latest = snapshotOf(minted);
       const nonce = mintedNonce(minted);
-      if (latest === null || nonce === null || latest.taskId !== choice.taskId || latest.digest !== choice.digest || !offersApprove(latest, minted.sensitive)) {
+      const ask = latest === null ? "password" : approvalAsk(latest.kind, latest.facts);
+      if (latest === null || nonce === null || latest.taskId !== choice.taskId || latest.digest !== choice.digest || (ask !== "click" && ask !== "automatic")) {
         return {
           ok: false,
           words: "This plan changed or now needs your password. Open the card to review.",
@@ -779,7 +781,7 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
     if (!aliveRef.current) return;
     setSendingLabel(null);
     if (result.ok) {
-      setStatusNote(`${held.choice.label}: ${result.words}`);
+      setStatusNote(result.words);
       window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
       return;
     }
@@ -914,11 +916,10 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
       return;
     }
     const cardId = notePrompt.card.id;
-    const label = notePrompt.choice.label;
     setNotePrompt(null);
     setNoteText("");
     setDismissedIds(prev => new Set([...prev, cardId]));
-    setStatusNote(`${label}: ${result.words}`);
+    setStatusNote(result.words);
     window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
   }, [csrf, fetchImpl, noteBusy, notePrompt, noteText]);
 
@@ -1283,17 +1284,14 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
               </div>
             </div>
 
-            {!reducedMotion && (
-              <p className="dd-cues" aria-hidden="true">
-                {leftLabel !== null && <span>← {leftLabel}</span>}
-                {currentCard.upChoice !== null && <span>↑ {currentCard.upChoice.label}</span>}
-                {mainChoice !== null && (
-                  <span>→ {mainChoice.swipeAllowed && !mainChoice.destructive ? mainChoice.label : "Open card"}</span>
-                )}
-              </p>
-            )}
           </div>
         </div>
+      )}
+
+      {!reducedMotion && currentCard !== null && (
+        <p className="dd-cues" aria-hidden="true">
+          Drag or press ← / →{currentCard.upChoice !== null ? " / ↑" : ""} · z to undo
+        </p>
       )}
 
       {/* Send back note sheet */}

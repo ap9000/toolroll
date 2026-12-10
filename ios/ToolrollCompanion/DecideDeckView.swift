@@ -764,7 +764,7 @@ struct DecideDeckView: View {
                 sendingLabel = nil
                 if outcome.ok {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    statusMessage = "\(choice.label): \(outcome.message)"
+                    statusMessage = outcome.message
                     holdState.restoreAfterFailure(cardId: card.id)
                 } else {
                     UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -828,7 +828,7 @@ struct DecideDeckView: View {
         sendingLabel = nil
         if outcome.ok {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            statusMessage = "\(held.choice.label): \(outcome.message)"
+            statusMessage = outcome.message
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             holdState.restoreAfterFailure(cardId: held.card.id)
@@ -848,7 +848,7 @@ struct DecideDeckView: View {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             notePrompt = nil
             noteText = ""
-            statusMessage = "\(choice.label): \(outcome.message)"
+            statusMessage = outcome.message
         } else {
             noteError = outcome.message
         }

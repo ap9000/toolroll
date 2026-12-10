@@ -22,7 +22,7 @@ const mode = { minify: !development, define: { "process.env.NODE_ENV": developme
 // and attached before render on in-place loads (e.g. roadmap-shared.tsx ensureRoadmapStyles).
 const LAZY_STYLES = {
   roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },
-  decideDeck: { source: "src/browser/views/decide-deck.css", parts: ["decide-deck"], define: "__SO_DECIDE_DECK_CSS__" },
+  "decide-deck": { source: "src/browser/views/decide-deck.css", parts: ["decide-deck"], define: "__SO_DECIDE_DECK_CSS__" },
 };
 
 // Remove stale bundles produced by an earlier entry point or compiler config.
