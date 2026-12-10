@@ -151,6 +151,7 @@ const ABSENT: Record<string, { status: number; why: string }> = {
   "direct-chat.page": { status: 403, why: "Direct Chat is only on a solo install, from this computer" },
   "direct-chat.page-ship-review-again": { status: 403, why: "Direct Chat is only on a solo install, from this computer" },
   "direct-chat.page-ship-done": { status: 403, why: "Direct Chat is only on a solo install, from this computer" },
+  "roadmap.item": { status: 404, why: "no roadmap item exists in the demo sandbox" },
 };
 /** Each mixed row's two answers, as the demo gives them (welcome's page: the empty console's first run). */
 const MIXED: Record<string, { page: { world: "demo" | "operator"; path: string }; alias: { world: "demo" | "operator"; path: string } }> = {

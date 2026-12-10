@@ -69,6 +69,8 @@ export type RoadmapWriteContext = {
   provenance: RoadmapProvenance;
   /** `null` = unrestricted instance-wide access; array = exact canonical repos admitted. */
   repos: readonly string[] | null;
+  /** When `repos` is a bounded list from a server ceiling (not a project-limited account), allow `repo IS NULL` items. */
+  includeUnscoped?: boolean | undefined;
   role: "approver" | "viewer";
   now: Date;
   originAutoReview?: boolean;
@@ -133,11 +135,11 @@ export function ensureGlobalBoard(store: Store, now: Date): void {
 
 function canonicalizeAdmittedRepo(
   store: Store,
-  ctx: Pick<RoadmapWriteContext, "actor" | "repos">,
+  ctx: Pick<RoadmapWriteContext, "actor" | "repos" | "includeUnscoped">,
   rawRepo: string | null | undefined,
 ): { ok: true; repo: string | null } | RoadmapWriteError {
   if (rawRepo === undefined || rawRepo === null || rawRepo.trim() === "") {
-    if (ctx.repos !== null) {
+    if (ctx.repos !== null && ctx.includeUnscoped !== true) {
       return fail(403, "repo-required", "Pick one of your projects for this item.");
     }
     return { ok: true, repo: null };
@@ -274,7 +276,7 @@ function pruneExpiredIdempotency(store: Store, now: Date): void {
 
 function readItemForWrite(
   store: Store,
-  ctx: Pick<RoadmapWriteContext, "repos" | "role">,
+  ctx: Pick<RoadmapWriteContext, "repos" | "role" | "includeUnscoped">,
   itemIdRaw: string,
 ): { ok: true; row: Record<string, unknown>; idNum: number } | RoadmapWriteError {
   if (ctx.role !== "approver") return fail(403, "viewer-read-only", "Only an approver can change Roadmap items.");
@@ -283,7 +285,7 @@ function readItemForWrite(
   const row = store.handle.prepare("SELECT * FROM roadmap_item WHERE id = ?").get(idNum) as Record<string, unknown> | undefined;
   if (row === undefined) return fail(404, "not-found", `Roadmap item ${itemIdRaw} was not found.`);
   const repo = row["repo"] == null ? null : String(row["repo"]);
-  if (!repoVisibleTo({ repos: ctx.repos }, repo)) {
+  if (!repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, repo)) {
     return fail(404, "not-found", `Roadmap item ${itemIdRaw} was not found.`);
   }
   return { ok: true, row, idNum };
@@ -395,7 +397,7 @@ export function createRoadmapItem(store: Store, ctx: RoadmapWriteContext, input:
       if (String(parentRow["board_id"]) !== boardId) return fail(400, "cross-board-parent", "Sub-items must stay on the same board as their parent.");
       if (parentRow["parent_item_id"] != null) return fail(400, "nested-subitem", "Sub-items can only be nested one level deep.");
       const parentRepo = parentRow["repo"] == null ? null : String(parentRow["repo"]);
-      if (!repoVisibleTo({ repos: ctx.repos }, parentRepo)) return fail(404, "unknown-parent", `Parent item ${input.parentItemId} was not found.`);
+      if (!repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, parentRepo)) return fail(404, "unknown-parent", `Parent item ${input.parentItemId} was not found.`);
       parentIdNum = parsedParent;
     }
 
@@ -1211,10 +1213,21 @@ export function previewRoadmapPromote(
   });
 
   const projectRows = store.handle.prepare("SELECT path FROM project ORDER BY path ASC").all() as { path: string }[];
-  const projects = projectRows
-    .map(r => String(r.path))
-    .filter(p => repoVisibleTo(access, p))
-    .map(p => ({ path: p, name: projectName(p) }));
+  const seenProjects = new Set<string>();
+  const projects: { path: string; name: string }[] = [];
+  for (const row of projectRows) {
+    const p = String(row.path);
+    if (seenProjects.has(p) || !repoVisibleTo(access, p)) continue;
+    seenProjects.add(p);
+    projects.push({ path: p, name: projectName(p) });
+  }
+  if (access.repos !== null) {
+    for (const p of access.repos) {
+      if (seenProjects.has(p)) continue;
+      seenProjects.add(p);
+      projects.push({ path: p, name: projectName(p) });
+    }
+  }
 
   return {
     ok: true,
@@ -1480,7 +1493,7 @@ export function saveRoadmapView(
     const board = store.handle.prepare("SELECT id, repo FROM roadmap_board WHERE id = ?").get(boardId) as Record<string, unknown> | undefined;
     if (board === undefined) return fail(404, "unknown-board", `Board ${boardId} was not found.`);
     const boardRepo = board["repo"] == null ? null : String(board["repo"]);
-    if (boardRepo !== null && !repoVisibleTo({ repos: ctx.repos }, boardRepo)) {
+    if (boardRepo !== null && !repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, boardRepo)) {
       return fail(404, "unknown-board", `Board ${boardId} was not found.`);
     }
 
@@ -1540,7 +1553,7 @@ export function updateRoadmapConfig(
     const board = store.handle.prepare("SELECT id, repo, name, config_json FROM roadmap_board WHERE id = ?").get(boardId) as Record<string, unknown> | undefined;
     if (board === undefined) return fail(404, "unknown-board", `Board ${boardId} was not found.`);
     const boardRepo = board["repo"] == null ? null : String(board["repo"]);
-    if (boardRepo !== null && !repoVisibleTo({ repos: ctx.repos }, boardRepo)) {
+    if (boardRepo !== null && !repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, boardRepo)) {
       return fail(404, "unknown-board", `Board ${boardId} was not found.`);
     }
 

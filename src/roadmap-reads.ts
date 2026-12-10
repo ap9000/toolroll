@@ -51,6 +51,8 @@ export type RoadmapViewerAccess = {
   person: string;
   /** `null` = unrestricted instance-wide access; array = exact canonical repo paths this viewer may see. */
   repos: readonly string[] | null;
+  /** When `repos` is a bounded list from a server ceiling (not a project-limited account), allow `repo IS NULL` items. */
+  includeUnscoped?: boolean | undefined;
   canEdit: boolean;
   canPromote?: boolean;
 };
@@ -78,21 +80,25 @@ export function parseBoardConfig(raw: string | null | undefined, columns: readon
 }
 
 /** Whether `repo` (null = global/unscoped) is visible under `access`. */
-export function repoVisibleTo(access: Pick<RoadmapViewerAccess, "repos">, repo: string | null): boolean {
+export function repoVisibleTo(access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">, repo: string | null): boolean {
   if (access.repos === null) return true;
-  return repo !== null && access.repos.includes(repo);
+  if (repo === null) return access.includeUnscoped === true;
+  return access.repos.includes(repo);
 }
 
 /** SQL WHERE fragment and bind parameters enforcing repo admission BEFORE counting/pagination. */
-function repoFilterSql(access: Pick<RoadmapViewerAccess, "repos">, columnExpr: string, extraRepo?: string | null): { clause: string; params: (string | number)[] } {
+function repoFilterSql(access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">, columnExpr: string, extraRepo?: string | null): { clause: string; params: (string | number)[] } {
   if (extraRepo !== undefined && extraRepo !== null && extraRepo !== "") {
     if (!repoVisibleTo(access, extraRepo)) return { clause: "1 = 0", params: [] };
     return { clause: `${columnExpr} = ?`, params: [extraRepo] };
   }
   if (access.repos === null) return { clause: "1 = 1", params: [] };
-  if (access.repos.length === 0) return { clause: "1 = 0", params: [] };
+  const allowNull = access.includeUnscoped === true;
+  if (access.repos.length === 0) return allowNull ? { clause: `${columnExpr} IS NULL`, params: [] } : { clause: "1 = 0", params: [] };
   const placeholders = access.repos.map(() => "?").join(", ");
-  return { clause: `${columnExpr} IN (${placeholders})`, params: [...access.repos] };
+  return allowNull
+    ? { clause: `(${columnExpr} IS NULL OR ${columnExpr} IN (${placeholders}))`, params: [...access.repos] }
+    : { clause: `${columnExpr} IN (${placeholders})`, params: [...access.repos] };
 }
 
 function visibleProjectsOf(store: Store, access: Pick<RoadmapViewerAccess, "repos">): RoadmapProjectOption[] {
@@ -749,17 +755,23 @@ export function readRoadmapSchema(store: Store, access: RoadmapViewerAccess, opt
 
 /**
  * Fast per-viewer repo-filtered fingerprint for SSE `room=roadmap[:<boardId>]`.
- * Never leaks existence or mutations of items in repositories outside `access.repos`.
+ * Never leaks existence or mutations of items in repositories outside `access.repos` —
+ * including the first lazy seed of the default global board.
  */
-export function roadmapFingerprint(store: Store, access: Pick<RoadmapViewerAccess, "repos">, boardId = ROADMAP_GLOBAL_BOARD_ID): string | null {
-  const boardRow = store.handle.prepare("SELECT repo, updated_at FROM roadmap_board WHERE id = ?").get(boardId) as Record<string, unknown> | undefined;
-  if (boardRow === undefined) {
-    return boardId === ROADMAP_GLOBAL_BOARD_ID ? "unseeded:0" : null;
+export function roadmapFingerprint(store: Store, access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">, boardId = ROADMAP_GLOBAL_BOARD_ID): string | null {
+  const meta = readBoardAndColumns(store, boardId, access);
+  if (meta === null) return null;
+  const shapeKey = JSON.stringify({
+    name: meta.board.name,
+    inbox: meta.board.agentInboxColumnId,
+    sync: meta.board.statusSync,
+    cols: meta.columns.map(c => [c.id, c.name, c.role, c.wipLimit, c.position]),
+  });
+  if (!meta.seeded) {
+    return `${shapeKey}|0:0|0:`;
   }
-  const boardRepo = boardRow["repo"] == null ? null : String(boardRow["repo"]);
-  if (boardRepo !== null && !repoVisibleTo(access, boardRepo)) return null;
   const rf = repoFilterSql(access, "repo");
   const ev = store.handle.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq, COUNT(*) AS n FROM roadmap_event WHERE board_id = ? AND ${rf.clause}`).get(boardId, ...rf.params) as Record<string, unknown>;
   const it = store.handle.prepare(`SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), '') AS u FROM roadmap_item WHERE board_id = ? AND ${rf.clause}`).get(boardId, ...rf.params) as Record<string, unknown>;
-  return `${String(boardRow["updated_at"])}|${Number(ev["seq"])}:${Number(ev["n"])}|${Number(it["n"])}:${String(it["u"])}`;
+  return `${shapeKey}|${Number(ev["seq"])}:${Number(ev["n"])}|${Number(it["n"])}:${String(it["u"])}`;
 }
