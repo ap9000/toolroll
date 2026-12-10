@@ -2,8 +2,171 @@
  * Shared compact primitives & API helper for Roadmap views (Board/List, Detail, Overlays).
  * Strictly monochrome/semantic tokens (zero raw colors, zero warning tokens).
  */
+import { GLOBAL_SHORTCUTS, ROADMAP_KEY_EVENT, type RoadmapShortcutAction, type Shortcut } from "../../keymap-global.js";
+import { ROADMAP_SHORTCUTS } from "../../keymap-roadmap.js";
 import type { RoadmapActor, RoadmapColumnRole, RoadmapPriority } from "../../roadmap-types.js";
 import { keyed } from "../mutation-key.js";
+import { registerRoadmapShortcuts, type ShortcutDelegate } from "../shortcuts.js";
+
+/** Injected by scripts/browser-build.mjs (`LAZY_STYLES.roadmap`); empty in SSR and tests. */
+declare const __SO_ROADMAP_CSS__: string | undefined;
+
+type Act = Shortcut["web"];
+
+function buildLookup(list: readonly Shortcut[]) {
+  const single = new Map<string, Act>();
+  const afterG = new Map<string, Act>();
+  const afterM = new Map<string, Act>();
+  for (const one of list) {
+    const parts = one.keys.split(" ");
+    if (parts.length === 1) single.set(parts[0]!, one.web);
+    else if (parts[0] === "g") afterG.set(parts[1]!, one.web);
+    else if (parts[0] === "m") afterM.set(parts[1]!, one.web);
+  }
+  return { single, afterG, afterM };
+}
+
+function modifiedRoadmapKey(event: KeyboardEvent): string | null {
+  const mod = event.metaKey || event.ctrlKey;
+  if (mod && !event.altKey && !event.shiftKey) {
+    const lower = event.key.toLowerCase();
+    if (lower === "b") return "Cmd+B";
+    if (lower === "i") return "Cmd+I";
+    if (lower === "d") return "Cmd+D";
+    if (lower === "m") return "Cmd+M";
+    if (event.key === ".") return "Cmd+.";
+    if (event.key === "Enter") return "Cmd+Enter";
+    return null;
+  }
+  if (mod && event.shiftKey && !event.altKey) {
+    if (event.key === "," || event.key === "<" || event.code === "Comma") return "Shift+Cmd+,";
+    return null;
+  }
+  if (!mod && event.altKey && event.shiftKey) {
+    if (event.key.toLowerCase() === "f" || event.code === "KeyF") return "Opt+Shift+F";
+    return null;
+  }
+  return null;
+}
+
+function dispatchRoadmap(action: RoadmapShortcutAction): boolean {
+  window.dispatchEvent(new CustomEvent(ROADMAP_KEY_EVENT, { detail: { action } }));
+  return true;
+}
+
+function createRoadmapShortcutDelegate(): ShortcutDelegate {
+  const roadmapMap = buildLookup(ROADMAP_SHORTCUTS);
+  const globalAfterG = buildLookup(GLOBAL_SHORTCUTS).afterG;
+  let pending: "g" | "m" | null = null;
+  let pendingTimer: number | null = null;
+  const clearPending = () => {
+    pending = null;
+    if (pendingTimer !== null) { window.clearTimeout(pendingTimer); pendingTimer = null; }
+  };
+  const setPending = (chord: "g" | "m") => {
+    clearPending();
+    pending = chord;
+    pendingTimer = window.setTimeout(clearPending, 800);
+  };
+  return {
+    clearPending,
+    helpRows: () => ({
+      title: "Roadmap keyboard shortcuts",
+      rows: [
+        ...ROADMAP_SHORTCUTS.map(one => [one.keys.split(" "), one.says, " then "] as const),
+        [["g", "t"], "go to Work", " then "] as const,
+      ],
+    }),
+    handleKey(event, ctx) {
+      const run = (act: Act): boolean => act.kind === "roadmap" ? dispatchRoadmap(act.action) : ctx.runGlobal(act);
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        if (ctx.helpOpen() || ctx.inEditable || ctx.inDialog) return true;
+        const modKey = modifiedRoadmapKey(event);
+        if (modKey === null) return true;
+        const act = roadmapMap.single.get(modKey);
+        if (act !== undefined && run(act)) event.preventDefault();
+        return true;
+      }
+      if (ctx.inEditable || ctx.inDialog) return true;
+      if (event.key === "Escape") {
+        clearPending();
+        if (ctx.helpOpen()) { ctx.toggleHelp(); event.preventDefault(); return true; }
+        dispatchRoadmap("escape");
+        event.preventDefault();
+        return true;
+      }
+      if (ctx.helpOpen()) return true;
+      if (event.repeat && event.key !== "j" && event.key !== "k" && event.key !== "ArrowDown" && event.key !== "ArrowUp") return true;
+      if (event.key === "ArrowDown" || event.key === "j") { dispatchRoadmap("move-down"); event.preventDefault(); return true; }
+      if (event.key === "ArrowUp" || event.key === "k") { dispatchRoadmap("move-up"); event.preventDefault(); return true; }
+      if (pending === "g") {
+        clearPending();
+        const act = roadmapMap.afterG.get(event.key) ?? globalAfterG.get(event.key);
+        if (act !== undefined && run(act)) event.preventDefault();
+        return true;
+      }
+      if (pending === "m") {
+        clearPending();
+        const act = roadmapMap.afterM.get(event.key);
+        if (act !== undefined && run(act)) event.preventDefault();
+        return true;
+      }
+      if (event.key === "g") { setPending("g"); return true; }
+      if (event.key === "m") { setPending("m"); return true; }
+      const lookupKey = event.key === " " ? "Space"
+        : event.key === "Enter" ? "Enter"
+        : event.shiftKey && event.key === "L" ? "Shift+L"
+        : event.shiftKey && event.key === "P" ? "Shift+P"
+        : event.shiftKey && event.key === "F" ? "Shift+F"
+        : event.key;
+      const act = roadmapMap.single.get(lookupKey);
+      if (act !== undefined && run(act)) event.preventDefault();
+      return true;
+    },
+  };
+}
+
+if (typeof document !== "undefined") {
+  registerRoadmapShortcuts(createRoadmapShortcutDelegate());
+}
+
+let roadmapStyleReady: Promise<void> | null = null;
+
+/** Ensure the lazy Roadmap stylesheet is attached and loaded before rendering (no-op when already linked in `<head>` or outside a browser). */
+export function ensureRoadmapStyles(): Promise<void> {
+  const href = typeof __SO_ROADMAP_CSS__ === "string" ? __SO_ROADMAP_CSS__ : "";
+  if (href === "" || typeof document === "undefined") return Promise.resolve();
+  const existing = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).find(one => one.getAttribute("href") === href) ?? null;
+  if (existing?.sheet != null) return Promise.resolve();
+  if (roadmapStyleReady !== null) return roadmapStyleReady;
+  roadmapStyleReady = new Promise<void>(resolve => {
+    const link = existing ?? document.createElement("link");
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      link.removeEventListener("load", onLoad);
+      link.removeEventListener("error", onError);
+      if (!ok) {
+        if (existing === null) link.remove();
+        roadmapStyleReady = null;
+      }
+      resolve();
+    };
+    const onLoad = () => done(true);
+    const onError = () => done(false);
+    link.addEventListener("load", onLoad, { once: true });
+    link.addEventListener("error", onError, { once: true });
+    if (existing === null) {
+      link.rel = "stylesheet";
+      link.href = href;
+      document.head.append(link);
+    } else if (existing.sheet != null) {
+      done(true);
+    }
+  });
+  return roadmapStyleReady;
+}
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 export const PRIORITY_LABELS: Readonly<Record<RoadmapPriority, string>> = { 0: "None", 1: "Low", 2: "Medium", 3: "High" };

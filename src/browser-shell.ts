@@ -41,8 +41,8 @@ const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=ut
 /** A build's file for one bundle: its name, the full SHA-256 of its exact bytes, its kind. The name is the proof: a
  * file is served under it only when its bytes (decoded, for a compressed copy) hash to it. */
 const HASHED = /^(workspace|terminal)\.([0-9a-f]{64})\.(js|css)$/;
-/** A chunk of the split workspace (scripts/browser-build.mjs): a view's or shared code, named by its digest the same way. */
-const CHUNK = /^chunk-([a-z0-9-]{1,40})\.([0-9a-f]{64})\.js$/;
+/** A chunk of the split workspace (scripts/browser-build.mjs): a view's JS, lazy CSS or shared code, named by its digest the same way. */
+const CHUNK = /^chunk-([a-z0-9-]{1,40})\.([0-9a-f]{64})\.(js|css)$/;
 const NOTICES = 'THIRD_PARTY_NOTICES.txt';
 /** Builds whose assets stay readable after an upgrade, this one included, so a tab opened before it still loads. */
 export const RETAINED_BUILDS = 4;
@@ -58,8 +58,8 @@ type Encoding = 'br' | 'gzip';
  * `kept`: a retained build's, whose folder and files must be plain and this user's own at every read. */
 type Entry = { dir: string; file: string; digest: string; type: string; encodings: readonly Encoding[]; kept: boolean; bytes?: number };
 /** `chunks`: the split workspace's chunks by file; `imports`: those the workspace bundle imports at once; `lazy`: each
- * split view's chunks. A build from before the split has none. */
-type Manifest = { raw: Buffer; entries: Map<BrowserAssetName, Entry>; chunks: Map<string, Entry>; imports: readonly string[]; lazy: ReadonlyMap<LazyPart, readonly string[]> };
+ * split view's JS chunks; `lazyStyles`: each split view's page-only CSS chunks. A build from before the split has none. */
+type Manifest = { raw: Buffer; entries: Map<BrowserAssetName, Entry>; chunks: Map<string, Entry>; imports: readonly string[]; lazy: ReadonlyMap<LazyPart, readonly string[]>; lazyStyles: ReadonlyMap<LazyPart, readonly string[]> };
 /** The earlier builds one server still serves, by address (retainBrowserAssets). */
 export type RetainedBrowserAssets = ReadonlyMap<string, Entry>;
 
@@ -89,7 +89,7 @@ function readManifest(dir: string, kept: boolean): Manifest | null {
   try {
     const raw = readPlain(join(dir, 'manifest.json'), MAX_MANIFEST_BYTES, kept);
     if (raw === null) return null;
-    const parsed = JSON.parse(raw.toString('utf8')) as { schemaVersion?: unknown; assets?: unknown; chunks?: unknown; imports?: unknown; lazy?: unknown };
+    const parsed = JSON.parse(raw.toString('utf8')) as { schemaVersion?: unknown; assets?: unknown; chunks?: unknown; imports?: unknown; lazy?: unknown; lazyStyles?: unknown };
     if (parsed.schemaVersion !== 1 || parsed.assets === null || typeof parsed.assets !== 'object') return null;
     const entries = new Map<BrowserAssetName, Entry>();
     for (const name of ASSET_NAMES) {
@@ -108,14 +108,22 @@ function readManifest(dir: string, kept: boolean): Manifest | null {
         if (match === null || one === null || typeof one !== 'object') continue;
         const { br, gzip, bytes } = one as Record<string, unknown>;
         const encodings = (['br', 'gzip'] as const).filter(encoding => ({ br, gzip })[encoding] !== null && typeof ({ br, gzip })[encoding] === 'object');
-        chunks.set(file, { dir, file, digest: match[2]!, type: TYPES.js, encodings, kept, ...(Number.isSafeInteger(bytes) ? { bytes: bytes as number } : {}) });
+        chunks.set(file, { dir, file, digest: match[2]!, type: TYPES[match[3] as keyof typeof TYPES], encodings, kept, ...(Number.isSafeInteger(bytes) ? { bytes: bytes as number } : {}) });
       }
     }
     // Only chunks this manifest lists: a name it doesn't list is nothing to preload.
-    const listed = (value: unknown): string[] => Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string' && chunks.has(one)) : [];
+    const listed = (value: unknown, ext: '.js' | '.css' = '.js'): string[] =>
+      Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string' && one.endsWith(ext) && chunks.has(one)) : [];
     const lazy = new Map<LazyPart, readonly string[]>();
-    if (parsed.lazy !== null && typeof parsed.lazy === 'object') for (const part of LAZY_PARTS) lazy.set(part, listed((parsed.lazy as Record<string, unknown>)[part]));
-    return { raw, entries, chunks, imports: listed(parsed.imports), lazy };
+    if (parsed.lazy !== null && typeof parsed.lazy === 'object') for (const part of LAZY_PARTS) lazy.set(part, listed((parsed.lazy as Record<string, unknown>)[part], '.js'));
+    const lazyStyles = new Map<LazyPart, readonly string[]>();
+    if (parsed.lazyStyles !== null && typeof parsed.lazyStyles === 'object') {
+      for (const part of LAZY_PARTS) {
+        const styles = listed((parsed.lazyStyles as Record<string, unknown>)[part], '.css');
+        if (styles.length > 0) lazyStyles.set(part, styles);
+      }
+    }
+    return { raw, entries, chunks, imports: listed(parsed.imports, '.js'), lazy, lazyStyles };
   } catch { return null; }
 }
 
@@ -178,6 +186,12 @@ export function browserPreloadPaths(parts: readonly LazyPart[]): string[] {
   if (build === null) return [];
   const size = (file: string) => build.chunks.get(file)?.bytes ?? 0;
   return [...new Set([...build.imports, ...parts.flatMap(part => build.lazy.get(part) ?? [])])].sort((a, b) => size(b) - size(a)).map(file => `/assets/${file}`);
+}
+/** Page-only stylesheets belonging to the split views this page shows (e.g. Roadmap), each once. */
+export function browserStylePaths(parts: readonly LazyPart[]): string[] {
+  const build = currentBuild();
+  if (build === null) return [];
+  return [...new Set(parts.flatMap(part => build.lazyStyles.get(part) ?? []))].map(file => `/assets/${file}`);
 }
 
 /**
@@ -363,7 +377,9 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   // The chunks the bundle imports, and those of a split view this page shows, fetched beside it rather than after it. A
   // password page too: its Settings view is a chunk the bundle would import the moment it ran, a round trip later; the
   // asking rides in its one script, so it gains no script of its own.
-  const preloads = browserPreloadPaths(lazyPartsOf(workspace));
+  const parts = lazyPartsOf(workspace);
+  const preloads = browserPreloadPaths(parts);
+  const extraStyles = browserStylePaths(parts);
   const entry = browserAssetPath('workspace.js');
   // A page the server drew paints from its markup and stylesheets alone, so its scripts never share the line with what
   // the first paint waits on, over HTTP/1.1 or HTTP/2 (where a front interleaves every stream alike). They are asked for
@@ -377,7 +393,7 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   const fetchAhead = ahead ? scriptElement(FETCH_NOW, { nonce }) : null;
   let early = false;
   let out = head === null ? document : replaceMarkup(document, /<meta charset="utf-8">/, () => { early = true; return html`<meta charset="utf-8">${head}`; });
-  out = replaceMarkup(out, /<\/head>/, () => html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${head === null || early ? "" : head}${fetchAhead ?? ""}</head>`);
+  out = replaceMarkup(out, /<\/head>/, () => html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${extraStyles.map(path => html`<link rel="stylesheet" href="${path}">`)}${head === null || early ? "" : head}${fetchAhead ?? ""}</head>`);
   // Any other page fetches them at once, beside the bundle.
   const own = drawn === null ? initialize : initialize + scriptLoader(entry, fetchAhead === null ? [entry, ...preloads] : []);
   const data = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(own, { nonce })}`;

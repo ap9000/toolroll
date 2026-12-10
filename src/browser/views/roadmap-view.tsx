@@ -6,7 +6,7 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import type { BrowserRoadmapView } from "../../browser-workspace.js";
-import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../../keymap.js";
+import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../../keymap-global.js";
 import {
   ROADMAP_CREATED_VIA,
   ROADMAP_DEFAULT_DISPLAY_OPTIONS,
@@ -50,6 +50,7 @@ import {
 } from "../ui/kit/index.js";
 import type { RoadmapOverlayState } from "./roadmap-overlays.js";
 import { actorText, apiFetch, ColumnGlyph, PRIORITY_LABELS, PriorityBars, shortDate } from "./roadmap-shared.js";
+export { ensureRoadmapStyles as ensureStyles } from "./roadmap-shared.js";
 
 const LazyRoadmapOverlays = lazy(() => import("./roadmap-overlays.js"));
 const LazyItemDetailBody = lazy(() => import("./roadmap-detail.js").then(m => ({ default: m.ItemDetailBody })));

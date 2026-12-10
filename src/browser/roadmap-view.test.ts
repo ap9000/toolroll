@@ -19,6 +19,7 @@ import { parseRoadmapMarkdown } from "../roadmap-markdown.js";
 import type { RoadmapBoardRead, RoadmapCard, RoadmapItemDetailRead } from "../roadmap-types.js";
 import { RoadmapView } from "./views/roadmap-view.js";
 import { RoadmapItemView } from "./views/roadmap-detail.js";
+import { installShortcuts } from "./shortcuts.js";
 import { installKitBehavior } from "./ui/kit/behavior.js";
 
 function sampleCard(over: Partial<RoadmapCard> = {}): RoadmapCard {
@@ -674,4 +675,32 @@ test("BLOCKER 16 & 17 (browser): Load more forwards all active filters and works
   await vi.waitFor(() => {
     expect(urls.some(u => u.includes("/engine/roadmap/column/next_up?"))).toBe(true);
   });
+});
+
+test("lazy Roadmap shortcut delegate handles Roadmap keydown events and ? help overlay when on /roadmap", () => {
+  const prevPath = window.location.pathname;
+  window.history.replaceState(null, "", "/roadmap");
+  const stop = installShortcuts();
+  const actions: RoadmapShortcutAction[] = [];
+  const onKey = (event: Event) => {
+    actions.push((event as CustomEvent<{ action: RoadmapShortcutAction }>).detail.action);
+  };
+  window.addEventListener(ROADMAP_KEY_EVENT, onKey);
+  try {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "i", bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
+    expect(actions).toEqual(["move-down", "toggle-layout", "go-inbox", "dep-blocks"]);
+    const help = document.querySelector<HTMLElement>(".kbd-help");
+    expect(help?.hidden).toBe(false);
+    expect(help?.textContent).toContain("Roadmap keyboard shortcuts");
+  } finally {
+    window.removeEventListener(ROADMAP_KEY_EVENT, onKey);
+    stop();
+    window.history.replaceState(null, "", prevPath || "/");
+  }
 });

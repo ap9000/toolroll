@@ -52,11 +52,48 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 
+/** Verify the lazy Roadmap CSS chunk is linked in `<head>`, loaded before first paint, and styling the page without flash. */
+async function assertRoadmapCssLoaded(on, label, selector, expectedDisplay) {
+  const info = await on.evaluate(({ sel }) => {
+    const links = [...document.querySelectorAll('head link[rel="stylesheet"]')];
+    const rmLinks = links.filter(link => /^\/assets\/chunk-roadmap\.[0-9a-f]{64}\.css$/.test(link.getAttribute("href") ?? ""));
+    const link = rmLinks[0] ?? null;
+    const rulesLoaded = link !== null && !link.disabled && (link.media === "" || link.media === "all") && (() => {
+      try { return link.sheet !== null && link.sheet.cssRules.length > 0; } catch { return false; }
+    })();
+    const el = document.querySelector(sel);
+    const style = el ? getComputedStyle(el) : null;
+    const perfEntry = performance.getEntriesByType("resource")
+      .find(entry => /\/assets\/chunk-roadmap\.[0-9a-f]{64}\.css$/.test(new URL(entry.name).pathname)) ?? null;
+    const fcp = performance.getEntriesByType("paint").find(entry => entry.name === "first-contentful-paint") ?? null;
+    return {
+      rmCount: rmLinks.length,
+      rulesLoaded,
+      display: style?.display ?? null,
+      cssEnd: perfEntry?.responseEnd ?? null,
+      fcpStart: fcp?.startTime ?? null,
+    };
+  }, { sel: selector });
+  assert(info.rmCount === 1, `${label}: expected 1 lazy roadmap stylesheet link in <head>, found ${info.rmCount}`);
+  assert(info.rulesLoaded, `${label}: lazy roadmap stylesheet failed to load CSS rules`);
+  assert(info.display === expectedDisplay, `${label}: expected ${selector} display=${expectedDisplay}, got ${info.display}`);
+  if (info.cssEnd !== null && info.fcpStart !== null) {
+    assert(info.cssEnd <= info.fcpStart + 1, `${label}: roadmap stylesheet finished after first paint (cssEnd=${info.cssEnd.toFixed(1)}ms > fcp=${info.fcpStart.toFixed(1)}ms)`);
+  }
+}
+
 // ---- 1. Empty state (desktop) ---------------------------------------------------------------------------------------
 
 await w.check("Roadmap empty state at desktop viewport", [], async () => {
+  // Non-Roadmap page must not load the lazy Roadmap CSS chunk.
+  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  const workHasRoadmapCss = await page.evaluate(() =>
+    [...document.querySelectorAll('link[rel="stylesheet"]')].some(link => (link.getAttribute("href") ?? "").includes("chunk-roadmap.")));
+  assert(!workHasRoadmapCss, "Work page (/) unexpectedly linked lazy Roadmap stylesheet");
+
   await page.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(".rm-page", { timeout: 15_000 });
+  await assertRoadmapCssLoaded(page, "desktop /roadmap", ".rm-page", "flex");
   const text = await page.locator(".rm-page").innerText();
   assert(text.includes("Roadmap"), "missing Roadmap heading");
   assert(text.includes("Inbox") && text.includes("Next up") && text.includes("In progress") && text.includes("Done"), "missing default columns");
@@ -178,6 +215,7 @@ await w.check("Inspect detail sheet, add sub-item/dep/comment, and check long-co
   // Open standalone long-content item page (/roadmap/rm-5).
   await page.goto(`${base}/roadmap/rm-5`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-roadmap-detail="rm-5"]', { timeout: 10_000 });
+  await assertRoadmapCssLoaded(page, "desktop /roadmap/rm-5", ".rm-detail-grid", "grid");
   await assertNoHorizontalOverflow(page, "desktop long-content item");
   await saveShot(page, "06-desktop-long-content");
 }, { mode: SCRIPTED });
@@ -333,6 +371,7 @@ await w.check("Phone 390x844 viewport: KSeg pager, Display/Filter bottom sheets,
   const projBoard = rows("SELECT id FROM roadmap_board WHERE id != 'global' LIMIT 1")[0]?.id ?? "global";
   await phone.goto(`${base}/roadmap?board=${encodeURIComponent(projBoard)}`, { waitUntil: "domcontentloaded" });
   await phone.waitForSelector(".rm-phone-pager", { timeout: 15_000 });
+  await assertRoadmapCssLoaded(phone, "phone /roadmap", ".rm-phone-pager", "flex");
   await assertNoHorizontalOverflow(phone, "phone board pager");
 
   // Verify input font size >= 16px (prevents iOS auto-zoom) and card tap height >= 44px.
@@ -379,6 +418,7 @@ await w.check("Phone 390x844 viewport: KSeg pager, Display/Filter bottom sheets,
   // Open standalone item detail on phone.
   await phone.goto(`${base}/roadmap/rm-1`, { waitUntil: "domcontentloaded" });
   await phone.waitForSelector('[data-roadmap-detail="rm-1"]', { timeout: 10_000 });
+  await assertRoadmapCssLoaded(phone, "phone /roadmap/rm-1", ".rm-detail-grid", "grid");
   await assertNoHorizontalOverflow(phone, "phone item detail");
   await saveShot(phone, "11-phone-detail");
 }, { mode: SCRIPTED });

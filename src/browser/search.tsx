@@ -10,7 +10,7 @@ import { KButton, KChip, KIcon, KInput } from "./ui/kit/index.js";
 import { isPhone } from "./ui/kit/behavior.js";
 import type { ChipTone } from "../design/kit.js";
 import { OPEN_SEARCH_EVENT, ShellOverlay } from "./shell.js";
-import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../keymap.js";
+import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../keymap-global.js";
 
 export type SearchEntry = { kind: "task" | "roadmap" | "project" | "chat" | "setting" | "page" | "action"; title: string; sub: string; href: string; chip?: { word: string; tone: ChipTone } | null; also?: string; legacy?: boolean; needs?: boolean; roadmapAction?: RoadmapShortcutAction };
 

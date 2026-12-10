@@ -1,18 +1,29 @@
 /**
- * The console's keyboard shortcuts in the workspace (keymap.ts, one table with the terminal UI):
+ * The console's keyboard shortcuts in the workspace (keymap-global.ts, one table with the terminal UI):
  * - Global: n / c new task, a/b/r/p press the page's Approve/Accept, Send back, Retry, Plan, / search,
  *   g h / g t Work, g r Roadmap, ? shortcuts list, and j/k row navigation.
- * - Roadmap (scope: "roadmap"): Linear-compatible shortcuts (j/k, Enter, Space peek, Esc, Cmd+B, Cmd+I,
- *   /, g i/m/b/d/p/s, x, c, s, p, l/Shift+L, a, i, e, r, Cmd+D, Shift+P, Cmd+M, Cmd+Enter, Cmd+.,
- *   Shift+Cmd+,, m r/x/b, t Turn into task, f/Shift+F/Opt+Shift+F).
+ * - Roadmap shortcuts are registered lazily by the Roadmap chunk (`registerRoadmapShortcuts`) so non-Roadmap
+ *   pages never bundle Roadmap's shortcut table or dispatch code.
  *
  * Never fires inside editable fields, during IME composition, with unbound modifiers, or while a dialog is open.
  * Installed once per document (app.tsx), on the document.
  */
-import { GLOBAL_SHORTCUTS, ROADMAP_KEY_EVENT, ROADMAP_SHORTCUTS, type RoadmapShortcutAction, type Shortcut } from "../keymap.js";
+import { GLOBAL_SHORTCUTS, type Shortcut } from "../keymap-global.js";
 import { OPEN_SEARCH_EVENT } from "./shell.js";
 
 type Act = Shortcut["web"];
+
+export type ShortcutDelegate = {
+  handleKey(event: KeyboardEvent, ctx: { inEditable: boolean; inDialog: boolean; helpOpen: () => boolean; toggleHelp: () => void; runGlobal: (act: Act) => boolean }): boolean;
+  clearPending(): void;
+  helpRows(): { title: string; rows: readonly (readonly [keys: readonly string[], says: string, joiner: string])[] };
+};
+
+let roadmapDelegate: ShortcutDelegate | null = null;
+/** Register the Roadmap shortcut handler from the lazy Roadmap chunk. */
+export function registerRoadmapShortcuts(delegate: ShortcutDelegate): void {
+  roadmapDelegate = delegate;
+}
 
 const isRoadmapPath = (): boolean => window.location.pathname === "/roadmap" || window.location.pathname.startsWith("/roadmap/");
 
@@ -47,7 +58,6 @@ function helpOverlay(forRoadmap: boolean): HTMLElement {
   box.setAttribute("aria-label", "keyboard shortcuts");
   box.tabIndex = -1;
   const heading = document.createElement("h2");
-  heading.textContent = forRoadmap ? "Roadmap keyboard shortcuts" : "Keyboard shortcuts";
   const table = document.createElement("table");
   const row = (keys: readonly string[], says: string, joiner: string) => {
     const tr = table.insertRow();
@@ -60,75 +70,41 @@ function helpOverlay(forRoadmap: boolean): HTMLElement {
     });
     right.textContent = says;
   };
-  const list = forRoadmap ? ROADMAP_SHORTCUTS : GLOBAL_SHORTCUTS;
-  for (const one of list) row(one.keys.split(" "), one.says, " then ");
-  if (!forRoadmap) {
+  if (forRoadmap && roadmapDelegate !== null) {
+    const spec = roadmapDelegate.helpRows();
+    heading.textContent = spec.title;
+    for (const [keys, says, joiner] of spec.rows) row(keys, says, joiner);
+  } else {
+    heading.textContent = "Keyboard shortcuts";
+    for (const one of GLOBAL_SHORTCUTS) row(one.keys.split(" "), one.says, " then ");
     row(["j", "k"], "move through the rows on this page", " / ");
     row(["Escape"], "close this", "");
-  } else {
-    row(["g", "t"], "go to Work", " then ");
   }
   box.append(heading, table);
   return box;
 }
 
-function dispatchRoadmap(action: RoadmapShortcutAction): boolean {
-  window.dispatchEvent(new CustomEvent(ROADMAP_KEY_EVENT, { detail: { action } }));
-  return true;
-}
-
-function buildLookup(list: readonly Shortcut[]) {
+export function installShortcuts(): () => void {
+  const stop = new AbortController();
   const single = new Map<string, Act>();
   const afterG = new Map<string, Act>();
-  const afterM = new Map<string, Act>();
-  for (const one of list) {
+  for (const one of GLOBAL_SHORTCUTS) {
     const parts = one.keys.split(" ");
     if (parts.length === 1) single.set(parts[0]!, one.web);
     else if (parts[0] === "g") afterG.set(parts[1]!, one.web);
-    else if (parts[0] === "m") afterM.set(parts[1]!, one.web);
   }
-  return { single, afterG, afterM };
-}
-
-/** Normalize a modified Roadmap keydown to the keymap token (e.g. "Cmd+B", "Shift+Cmd+,", "Opt+Shift+F"). */
-function modifiedRoadmapKey(event: KeyboardEvent): string | null {
-  const mod = event.metaKey || event.ctrlKey;
-  if (mod && !event.altKey && !event.shiftKey) {
-    const lower = event.key.toLowerCase();
-    if (lower === "b") return "Cmd+B";
-    if (lower === "i") return "Cmd+I";
-    if (lower === "d") return "Cmd+D";
-    if (lower === "m") return "Cmd+M";
-    if (event.key === ".") return "Cmd+.";
-    if (event.key === "Enter") return "Cmd+Enter";
-    return null;
-  }
-  if (mod && event.shiftKey && !event.altKey) {
-    if (event.key === "," || event.key === "<" || event.code === "Comma") return "Shift+Cmd+,";
-    return null;
-  }
-  if (!mod && event.altKey && event.shiftKey) {
-    if (event.key.toLowerCase() === "f" || event.code === "KeyF") return "Opt+Shift+F";
-    return null;
-  }
-  return null;
-}
-
-export function installShortcuts(): () => void {
-  const stop = new AbortController();
-  const globalMap = buildLookup(GLOBAL_SHORTCUTS);
-  const roadmapMap = buildLookup(ROADMAP_SHORTCUTS);
 
   let help: HTMLElement | null = null, helpForRoadmap = false, helpBack: Element | null = null;
-  let pending: "g" | "m" | null = null;
+  let pendingG = false;
   let pendingTimer: number | null = null;
   const clearPending = () => {
-    pending = null;
+    pendingG = false;
     if (pendingTimer !== null) { window.clearTimeout(pendingTimer); pendingTimer = null; }
+    roadmapDelegate?.clearPending();
   };
-  const setPending = (chord: "g" | "m") => {
+  const setPendingG = () => {
     clearPending();
-    pending = chord;
+    pendingG = true;
     pendingTimer = window.setTimeout(clearPending, 800);
   };
 
@@ -149,9 +125,8 @@ export function installShortcuts(): () => void {
     if (act.kind === "go") { window.location.assign(act.href); return true; }
     if (act.kind === "press") return press(act.selectors);
     if (act.kind === "search") { window.dispatchEvent(new CustomEvent(OPEN_SEARCH_EVENT, { detail: document.activeElement })); return true; }
-    if (act.kind === "roadmap") return dispatchRoadmap(act.action);
-    toggleHelp();
-    return true;
+    if (act.kind === "help") { toggleHelp(); return true; }
+    return false;
   };
 
   // j/k: a roving focus over the page's rows on non-Roadmap pages.
@@ -176,62 +151,26 @@ export function installShortcuts(): () => void {
       || (target instanceof HTMLElement && target.isContentEditable)
       || target?.closest("[role=textbox]") != null;
     const inDialog = target?.closest("[role=dialog]:not(.kbd-help)") != null;
-    const onRoadmap = isRoadmapPath();
 
-    // Roadmap modifier shortcuts (Cmd+B, Cmd+I, Cmd+D, Cmd+M, Cmd+., Shift+Cmd+,, Opt+Shift+F)
-    if (event.metaKey || event.ctrlKey || event.altKey) {
-      if (!onRoadmap || helpOpen() || inEditable || inDialog) return;
-      const modKey = modifiedRoadmapKey(event);
-      if (modKey === null) return;
-      const act = roadmapMap.single.get(modKey);
-      if (act !== undefined && run(act)) event.preventDefault();
+    if (isRoadmapPath()) {
+      if (roadmapDelegate !== null) roadmapDelegate.handleKey(event, { inEditable, inDialog, helpOpen, toggleHelp, runGlobal: run });
       return;
     }
 
-    if (inEditable || inDialog) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || inEditable || inDialog) return;
 
     if (event.key === "Escape") {
       clearPending();
-      if (helpOpen()) { toggleHelp(); event.preventDefault(); return; }
-      if (onRoadmap) { dispatchRoadmap("escape"); event.preventDefault(); }
+      if (helpOpen()) { toggleHelp(); event.preventDefault(); }
       return;
     }
     if (helpOpen()) return;
-    if (event.repeat && event.key !== "j" && event.key !== "k" && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.repeat && event.key !== "j" && event.key !== "k") return;
 
-    if (onRoadmap) {
-      if (event.key === "ArrowDown" || event.key === "j") { dispatchRoadmap("move-down"); event.preventDefault(); return; }
-      if (event.key === "ArrowUp" || event.key === "k") { dispatchRoadmap("move-up"); event.preventDefault(); return; }
-      if (pending === "g") {
-        clearPending();
-        const act = roadmapMap.afterG.get(event.key) ?? globalMap.afterG.get(event.key);
-        if (act !== undefined && run(act)) event.preventDefault();
-        return;
-      }
-      if (pending === "m") {
-        clearPending();
-        const act = roadmapMap.afterM.get(event.key);
-        if (act !== undefined && run(act)) event.preventDefault();
-        return;
-      }
-      if (event.key === "g") { setPending("g"); return; }
-      if (event.key === "m") { setPending("m"); return; }
-      const lookupKey = event.key === " " ? "Space"
-        : event.key === "Enter" ? "Enter"
-        : event.shiftKey && event.key === "L" ? "Shift+L"
-        : event.shiftKey && event.key === "P" ? "Shift+P"
-        : event.shiftKey && event.key === "F" ? "Shift+F"
-        : event.key;
-      const act = roadmapMap.single.get(lookupKey);
-      if (act !== undefined && run(act)) event.preventDefault();
-      return;
-    }
-
-    // Global (non-Roadmap) shortcuts
     if (event.key === "j" || event.key === "k") { rove(event.key === "j" ? 1 : -1, event); return; }
-    if (pending === "g") { clearPending(); const act = globalMap.afterG.get(event.key); if (act !== undefined && run(act)) event.preventDefault(); return; }
-    if (event.key === "g") { setPending("g"); return; }
-    const act = globalMap.single.get(event.key);
+    if (pendingG) { clearPending(); const act = afterG.get(event.key); if (act !== undefined && run(act)) event.preventDefault(); return; }
+    if (event.key === "g") { setPendingG(); return; }
+    const act = single.get(event.key);
     if (act !== undefined && run(act)) event.preventDefault();
   }, { signal: stop.signal });
   return () => { clearPending(); stop.abort(); help?.remove(); };

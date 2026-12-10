@@ -17,9 +17,43 @@ const outdir = join(root, "dist", "browser");
 const development = process.argv.includes("--development");
 const mode = { minify: !development, define: { "process.env.NODE_ENV": development ? '"development"' : '"production"' } };
 
+// Split views whose stylesheet stays out of shared workspace.css: built with esbuild into a content-hashed CSS chunk
+// (`chunk-<name>.<sha256>.css`), linked in <head> and preloaded only on pages showing one of `parts` (browser-shell.ts),
+// and attached before render on in-place loads (e.g. roadmap-shared.tsx ensureRoadmapStyles).
+const LAZY_STYLES = {
+  roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },
+};
+
 // Remove stale bundles produced by an earlier entry point or compiler config.
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
+const lazyStyleChunks = {};
+const lazyStyles = {};
+const lazyStyleDefines = {};
+for (const [name, spec] of Object.entries(LAZY_STYLES)) {
+  const cssBuild = await build({
+    absWorkingDir: root,
+    entryPoints: { [name]: spec.source },
+    outdir,
+    bundle: true,
+    preserveSymlinks: true,
+    minify: mode.minify,
+    sourcemap: false,
+    charset: "utf8",
+    legalComments: "eof",
+    external: ["/fonts/*"],
+    write: false,
+    logLevel: "info",
+  });
+  const out = cssBuild.outputFiles.find(file => file.path.endsWith(".css"));
+  if (out === undefined) throw new Error(`browser build: lazy stylesheet ${name} (${spec.source}) produced no CSS output`);
+  const bytes = Buffer.from(out.contents);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const file = `chunk-${name}.${sha256}.css`;
+  lazyStyleChunks[file] = { name: `${name}.css`, bytes, sha256 };
+  lazyStyleDefines[spec.define] = JSON.stringify(`/assets/${file}`);
+  for (const part of spec.parts) (lazyStyles[part] ??= []).push(file);
+}
 const browserOptions = {
   absWorkingDir: root,
   outdir,
@@ -39,7 +73,7 @@ const browserOptions = {
   metafile: true,
   // Typefaces are the console's own pre-auth assets (pages-assets.ts), never bundled.
   external: ["/fonts/*"],
-  define: mode.define,
+  define: { ...mode.define, ...lazyStyleDefines },
   banner: { js: "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */" },
   logLevel: "info",
 };
@@ -148,8 +182,9 @@ async function joinAtOnce(built) {
     chunks[file] = { name, bytes, sha256 };
     return file;
   };
-  for (const name of files.keys()) if (name.startsWith("chunk-") && name.endsWith(".css")) throw new Error(`browser build: a split chunk has its own stylesheet (${name}); import its CSS from a module the workspace loads at once`);
+  for (const name of files.keys()) if (name.startsWith("chunk-") && name.endsWith(".css")) throw new Error(`browser build: a split chunk has its own stylesheet (${name}); import shared CSS from the entry or register page-only CSS in LAZY_STYLES`);
   for (const name of joined.keys()) if (name.startsWith("chunk-")) nameOf(name);
+  Object.assign(chunks, lazyStyleChunks);
   // The workspace entry, its chunk names final.
   await writeFile(join(outdir, "workspace.js"), rewrite("workspace.js"));
   await writeFile(join(outdir, "workspace.css"), Buffer.from(files.get("workspace.css").contents));
@@ -193,7 +228,7 @@ const ssr = await build({
   mainFields: ["module", "main"],
   loader: { ".css": "empty" },
   external: ["/fonts/*"],
-  define: mode.define,
+  define: { ...mode.define, ...Object.fromEntries(Object.values(LAZY_STYLES).map(spec => [spec.define, '""'])) },
   // React's Node server renderer requires Node built-ins (util, stream), which an ESM bundle has no `require` for.
   banner: { js: 'import { createRequire as __ssrCreateRequire } from "node:module"; const require = __ssrCreateRequire(import.meta.url); /*! Third-party notices: browser/THIRD_PARTY_NOTICES.txt */' },
   logLevel: "info",
@@ -249,7 +284,7 @@ const ssr = await build({
   ]);
   const assets = Object.fromEntries(assetResults);
   const chunkEntries = Object.fromEntries(chunkResults);
-  await writeFile(join(outdir, "manifest.json"), `${JSON.stringify({ schemaVersion: 1, assets, chunks: chunkEntries, imports: workspaceImports, lazy }, null, 2)}\n`);
+  await writeFile(join(outdir, "manifest.json"), `${JSON.stringify({ schemaVersion: 1, assets, chunks: chunkEntries, imports: workspaceImports, lazy, lazyStyles }, null, 2)}\n`);
 }
 
 // Browser dependencies are bundled, so their package LICENSE files would

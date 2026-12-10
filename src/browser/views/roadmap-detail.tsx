@@ -5,7 +5,7 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { BrowserRoadmapItemView } from "../../browser-workspace.js";
-import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../../keymap.js";
+import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../../keymap-global.js";
 import type {
   RoadmapEventView,
   RoadmapItemDetailRead,
@@ -30,6 +30,7 @@ import {
   KTextarea,
 } from "../ui/kit/index.js";
 import { actorText, apiFetch, ColumnGlyph, isoDateInput, PRIORITY_LABELS, shortDate } from "./roadmap-shared.js";
+export { ensureRoadmapStyles as ensureStyles } from "./roadmap-shared.js";
 
 const LazyRoadmapOverlays = lazy(() => import("./roadmap-overlays.js"));
 

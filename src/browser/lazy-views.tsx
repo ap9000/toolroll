@@ -35,11 +35,15 @@ export type Modules = { [P in LazyPart]: Awaited<ReturnType<(typeof loaders)[P]>
 const loaded: Partial<Modules> = {};
 const loading = new Map<LazyPart, Promise<unknown>>();
 const failed = new Set<LazyPart>();
-/** One part's chunk, fetched once. A failed fetch resolves to null (the view says so until the next page asks again). */
+/** One part's chunk, fetched once (together with any page-only stylesheet it exports). A failed fetch resolves to null (the view says so until the next page asks again). */
 function load<P extends LazyPart>(part: P): Promise<Modules[P] | null> {
   let held = loading.get(part) as Promise<Modules[P] | null> | undefined;
   if (held === undefined) {
-    held = (loaders[part]() as Promise<Modules[P]>).then(module => { loaded[part] = module; return module; }, () => { failed.add(part); return null; });
+    held = (loaders[part]() as Promise<Modules[P]>).then(async module => {
+      if ("ensureStyles" in module) await module.ensureStyles();
+      loaded[part] = module;
+      return module;
+    }, () => { failed.add(part); return null; });
     loading.set(part, held);
   }
   return held;
