@@ -46,7 +46,6 @@ const handoffBudget = z.strictObject({
   effort: z.enum(["low", "medium", "high"]).optional(),
 });
 const handoffIntentCommon = {
-  userWords: z.string().nullable().optional(),
   constraints: z.array(z.string()).optional(),
   decisions: z.array(z.strictObject({ what: z.string(), why: z.string() })).optional(),
   rejected: z.array(z.strictObject({ approach: z.string(), why: z.string() })).optional(),

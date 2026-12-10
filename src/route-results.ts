@@ -8,7 +8,6 @@
  *
  * Read-only in slice 1: nothing here suggests, routes or switches anything.
  */
-import { readingFleet } from "./fleet-schema.js";
 import { protectedChanges } from "./approval-policy.js";
 import { assignmentChecksForRun } from "./assignment.js";
 import {
@@ -199,19 +198,9 @@ export function evaluateFamily(store: Store, rootTaskId: string, evidenceRoot: s
   return { ...value, state: "mature", acceptedAt, decidedAt: new Date(matureAt).toISOString(), settled: true };
 }
 
-/** Whether the automatic review graded any of these runs' results HIGH (plan-v2 §2.1: reads unified `finding` first,
- * with pre-v211 `build_review.findings_json` fallback; unreadable JSON fails closed). */
+/** Whether the automatic review graded any of these runs' results HIGH. */
 function highFinding(store: Store, runs: readonly number[]): boolean {
-  if (runs.length === 0) return false;
-  const runJson = JSON.stringify(runs);
-  const unifiedHit = readingFleet(
-    () => store.handle.prepare(`SELECT 1 FROM finding
-      WHERE source = 'build-review' AND source_run IN (SELECT value FROM json_each(?))
-        AND (tier = 'blocker' OR severity = 'HIGH') LIMIT 1`).get(runJson) !== undefined,
-    false,
-  );
-  if (unifiedHit) return true;
-  const rows = store.handle.prepare("SELECT findings_json FROM build_review WHERE run IN (SELECT value FROM json_each(?)) AND findings_json IS NOT NULL").all(runJson);
+  const rows = store.handle.prepare("SELECT findings_json FROM build_review WHERE run IN (SELECT value FROM json_each(?)) AND findings_json IS NOT NULL").all(JSON.stringify(runs));
   return rows.some(row => {
     try {
       const findings = (JSON.parse(String(row["findings_json"])) as { findings?: { severity?: unknown }[] }).findings;

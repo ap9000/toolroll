@@ -284,6 +284,10 @@ export async function invokeAgent(
   spec: AgentSpec,
   invocation: Omit<Invocation, "model">,
   options: RunOptions & { runner?: ProviderRunner; clock?: () => Date; versionProbe?: VersionProbe; keyHome?: string; accumulateUsage?: boolean; network?: LaunchNetwork; writes?: WritesMode; sandbox?: LaunchSandbox;
+    /** Narrow workspace access to read-only (investigate mode): checkout and git data stay write-denied in the OS fence. */
+    readOnlyWorkspace?: boolean;
+    /** Run-private folders outside the checkout allowed for writing in read-only mode (e.g. handoff output dir). */
+    extraWritable?: readonly string[];
     /** The project skills this launch's brief names (skills-manifest.ts): their folder denied wherever it is, and this
      * launch's files rechecked, then granted file by file. */
     skills?: LaunchSkills | null;
@@ -682,6 +686,8 @@ export async function invokeAgent(
     network: launchNetwork,
     writes: launchWrites,
     sandbox: launchSandbox,
+    readOnlyWorkspace: launchReadOnlyWorkspace,
+    extraWritable: launchExtraWritable,
     shouldHandoff: launchShouldHandoff,
     shouldStop: launchShouldStop,
     hostProbe: launchHostProbe,
@@ -853,7 +859,9 @@ export async function invokeAgent(
   // tool servers outside its command sandbox, so its own launch folder is
   // fenced too; Claude reads its config from there, inside the sandbox.
   const ownTools = tools?.privateDir === undefined ? null : realpathSync(tools.privateDir);
-  const fenceOf = invocation.phase === "review" ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined } : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null);
+  const readOnlyWorkspace = launchReadOnlyWorkspace === true || invocation.readOnly === true;
+  const extraWritable = (launchExtraWritable ?? []).map(p => realpathSync(p));
+  const fenceOf = invocation.phase === "review" ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined } : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null, readOnlyWorkspace, extraWritable);
   // A skill file that changed since Toolroll wrote it is not granted; the run says so, and the agent works without it.
   if ("skillsProblem" in fenceOf && fenceOf.skillsProblem !== undefined) {
     try { store.addRunNote(runId, "Toolroll", `Project skills weren't shared with the agent: ${fenceOf.skillsProblem}.`, clock()); } catch { /* the launch goes on without them either way */ }
@@ -884,6 +892,10 @@ export async function invokeAgent(
   // Pi inside the OS fence: its own agent folder read and written as this launch's.
   if (fence.length > 0 && piHome !== null) {
     grants.runFolders = { ...(grants.runFolders ?? runFolders(ownTools)), alsoOwn: [...(grants.runFolders?.alsoOwn ?? []), realpathSync(piHome.dir)] };
+  }
+  // Extra run-private writable folders (e.g. investigate mode's handoff folder outside the read-only checkout).
+  if (fence.length > 0 && extraWritable.length > 0) {
+    grants.runFolders = { ...(grants.runFolders ?? runFolders(ownTools)), alsoOwn: [...new Set([...(grants.runFolders?.alsoOwn ?? []), ...extraWritable])] };
   }
   const fastMode = ownerMode(store) === "fast";
   if (fence.length > 0 && (spec.provider === "antigravity" || (fastMode && invocation.phase !== "review")) && process.platform === "darwin") {
@@ -1382,6 +1394,7 @@ export async function invokeAgent(
           dbPath: databaseFileForHost,
           stateDir,
           disableCheckpointer: true,
+          readerThreads: 1,
         });
         runEngine = ownedEngine;
       }
@@ -1829,7 +1842,7 @@ function linkedFor(store: Store, worktree: string | null): { repo: string; setup
 /** The paths this run's agent may not reach: the state folder around the live database (but not its own worktree),
  * ~/.toolroll (or its older name), its task boundary and other launches' private folders; what the fence gives back
  * (FenceGrants); and what only Claude's file tools refuse. */
-async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string }> {
+async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null, readOnlyWorkspace = false, extraWritable: readonly string[] = []): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string }> {
   let skillsProblem: { skillsProblem?: string } = {};
   try {
     // A plane always has a database file; an in-memory store (a test) has nothing to fence.
@@ -1852,8 +1865,18 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
     const evidenceDeny = customEvidenceRoot ?? skills?.root ?? null;
     // A build with a checkout writes only its workspace unless its approval said anywhere (arc 2): its checkout and
     // Git data, its launch folder, its project's caches and the provider state its CLI must write.
-    const allowed = worktree === null || row === null || writes !== "workspace" ? null
-      : writeAllowlist({ provider, home: keyHome ?? homedir(), worktree, binding, launchFolder: ownTools, cache: buildCacheFolder(row.repo, keyHome ?? homedir()) });
+    // Under readOnlyWorkspace (investigate mode), writes are ALWAYS narrowed to the read-only allowlist (never anywhere).
+    const allowed = worktree === null || row === null || (!readOnlyWorkspace && writes !== "workspace") ? null
+      : writeAllowlist({
+          provider,
+          home: keyHome ?? homedir(),
+          worktree,
+          binding,
+          launchFolder: ownTools,
+          cache: readOnlyWorkspace ? null : buildCacheFolder(row.repo, keyHome ?? homedir()),
+          readOnlyWorkspace,
+          extraWritable,
+        });
     // The shared install is granted only as the plane linked it: this checkout's project and stamped setup.
     // Every plane checkout pool is denied around this one: the plane's own beside the database, and the one this
     // checkout was recorded in (a --pool elsewhere), so another project's worktree, present at launch, is out of reach. Native wrappers also cover later creations.

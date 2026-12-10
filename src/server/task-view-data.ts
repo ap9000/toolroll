@@ -126,11 +126,6 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
   const ref = store.lookupRef(taskId);
   const hasRun = ref !== null && store.runsFor(ref.id).some(one => one.role === "builder" && one.finishedAt !== null);
   const family = store.taskFamilyOf(taskId, null, true);
-  const currentTaskId = family !== null && family.problem === null ? family.current.id : taskId;
-  const currentRef = store.lookupRef(currentTaskId);
-  const currentCandidateRun = currentRef === null ? null : store.runsFor(currentRef.id).find(one => one.role === "builder" && one.finishedAt !== null) ?? null;
-  const currentScopeDigest = currentCandidateRun?.scopeDigest ?? store.getScope(currentTaskId)?.digest ?? null;
-  const currentHead = currentCandidateRun?.headRevision ?? currentCandidateRun?.baseRevision ?? null;
   const familyRuns = new Set((family?.versions.map(one => one.id) ?? [taskId]).flatMap(id => { const r = store.lookupRef(id); return r === null ? [] : store.runsFor(r.id).map(run => run.id); }));
   const captures = providerCaptures(store, null, 200).filter(one => familyRuns.has(one.run)).slice(0, 5);
   const latestFailed = repairs.find(one => one.state !== "fixed");
@@ -142,25 +137,15 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
       kind: "findings",
       taskHref: href,
       canAct,
-      items: findings.map(one => {
-        const boundRun = currentCandidateRun ?? (one.sourceRun === null ? null : store.getRun(one.sourceRun));
-        const boundTask = boundRun === null ? null : store.externalIdFor(boundRun.taskRef);
-        const boundHead = boundRun === null ? currentHead : (boundRun.headRevision ?? boundRun.baseRevision ?? null);
-        const boundScope = boundRun === null ? currentScopeDigest : (boundRun.scopeDigest ?? (boundTask === null ? null : store.getScope(boundTask)?.digest ?? null));
-        return {
-          id: one.id,
-          state: one.state,
-          line: findingLine(one),
-          standing: findingStandingWords(one),
-          from: findingFromWords(one),
-          round: one.rounds,
-          runId: boundRun?.id ?? null,
-          head: boundHead,
-          scopeDigest: boundScope,
-          canClose: one.state !== "closed",
-          canResend: one.state === "accepted" || one.state === "rejected",
-        };
-      }),
+      items: findings.map(one => ({
+        id: one.id,
+        state: one.state,
+        line: findingLine(one),
+        standing: findingStandingWords(one),
+        from: findingFromWords(one),
+        canClose: one.state !== "closed",
+        canResend: one.state === "accepted" || one.state === "rejected",
+      })),
     },
     repairs: repairs.length === 0 ? null : {
       kind: "repairs",

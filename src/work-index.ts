@@ -17,7 +17,6 @@ import type { WorkStatus, WorkView } from './workspace-projection.js';
 import { approvedCheckOf, checkBackingOf, completionBlockersOf, leadOnIt, plainReasonOf, replacedWords, requirementsOf, stageOfCode, taskStatusOf, unverifiedWhenRefuted, workToneOf, type ChecksFact, type TaskStatusFacts } from './task-status.js';
 import { releaseCoverageOf, type ReleaseMemo } from './release-coverage.js';
 import { buildReviewOf } from './review-switch.js';
-import { candidateReviewStanding } from './findings.js';
 import { shownVerdictOf } from './proof.js';
 import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TASK_LEVEL_ACTION } from './check-levels.js';
 import { MARKER } from './worktree.js';
@@ -955,17 +954,14 @@ function resultReadinessFacts(store: Store, now: Date, root: string | undefined,
   // Without the evidence root nothing can be read, so the row makes no claim about the check at all: a recorded
   // failure or checks Off still say so; a pass, or a missing check, is the result's own page to say.
   const checks = report ? covered : root === undefined ? unreadChecksOf(covered) : approvedCheckOf(proof?.verdict ?? null, proof?.reasons ?? [], covered);
-  const resultHead = s(row, 'result_head');
-  const resultRun = store.getRun(run);
-  const scopeDigest = resultRun?.scopeDigest ?? store.getScope(String(row['id']))?.digest ?? null;
-  const standing = candidateReviewStanding(store, run, resultHead, scopeDigest);
-  const high = standing.unresolvedBlockers.length;
+  const review = buildReviewOf(store, run);
+  const high = review === null || review.sentBackAs !== null || review.state !== 'reviewed' ? 0 : review.high.length;
   const checkRequired = root === undefined && checks === null ? false : requiredCheckCommandFor(store, repo, String(row['id']), checks?.level) !== null;
   const backing = checkBackingOf(checks);
   const requirements = requirementsOf(proof?.matrix, backing);
-  const verdict = shownVerdictOf(proof?.verdict ?? null, { checkFailed: !report && checks?.status === 'failed', highFindings: high, reviewPending: standing.reviewState === 'pending',
+  const verdict = shownVerdictOf(proof?.verdict ?? null, { checkFailed: !report && checks?.status === 'failed', highFindings: high, reviewPending: review?.state === 'pending',
     criteriaPassed: requirements === null || requirements.met === requirements.total });
-  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix: proof?.matrix, verdict: proof?.verdict ?? null, accepted, high, finalPassBlocker: standing.finalPassBlocker });
+  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix: proof?.matrix, verdict: proof?.verdict ?? null, accepted, high });
   return { checks, requirements: unverifiedWhenRefuted(requirements, verdict), ...(accepted ? { accepted } : {}), ...(blockers.length === 0 ? {} : { blockers }) };
 }
 

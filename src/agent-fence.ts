@@ -679,32 +679,50 @@ function commitGitData(common: string): { subpaths: string[]; prefixes: WritePre
  * folders named here are made first, so the provider never has to make them where it can't. `deny` is what this
  * provider must not even read (Claude's live sessions' keys).
  */
-export function writeAllowlist(options: { provider: string; home: string; worktree: string; binding: WorktreeBinding | null; launchFolder: string | null; cache: string | null }): { writes: WriteAllowlist; readOnly: string[]; deny: string[] } {
+export function writeAllowlist(options: {
+  provider: string;
+  home: string;
+  worktree: string;
+  binding: WorktreeBinding | null;
+  launchFolder: string | null;
+  cache: string | null;
+  /** Narrow workspace access to read-only (investigate mode): checkout and git data stay unreadable-for-write. */
+  readOnlyWorkspace?: boolean;
+  /** Run-private folders outside the checkout that remain writable in read-only mode (e.g. handoff output dir). */
+  extraWritable?: readonly string[];
+}): { writes: WriteAllowlist; readOnly: string[]; deny: string[] } {
   const home = real(options.home);
   const worktree = real(options.worktree);
-  const subpaths = new Set<string>([worktree]);
+  const readOnlyWorkspace = options.readOnlyWorkspace === true;
+  const subpaths = new Set<string>(readOnlyWorkspace ? [] : [worktree]);
   const prefixes = new Map<string, WritePrefix>();
-  const readOnly = new Set<string>();
+  const readOnly = new Set<string>(readOnlyWorkspace ? [worktree] : []);
   const deny = new Set<string>();
   const made = (path: string): string => { try { mkdirSync(path, { recursive: true, mode: 0o700 }); } catch { /* granted as named either way */ } return real(path); };
   const grant = (path: string, create = true) => { const at = grantFolder(path, create); if (at !== null) subpaths.add(at); };
   if (options.binding !== null) {
     const common = real(join(options.binding.main, ".git"));
     const gitdir = real(options.binding.gitdir);
-    grant(gitdir, false);
-    // The shared Git data a commit writes, and nothing Git reads as commands or settings: the shared config (filters,
-    // hooks path, fsmonitor), hooks, info (attributes, excludes), other worktrees' data and submodules' stay as they are.
-    const data = commitGitData(common);
-    for (const path of data.subpaths) subpaths.add(path);
-    for (const one of data.prefixes) prefixes.set(`${one.path}\0${one.suffix}`, one);
-    for (const path of data.readOnly) readOnly.add(path);
-    // This worktree's own settings file, present (empty) so it is held read-only everywhere, a bind included.
-    const own = join(gitdir, "config.worktree");
-    try { if (!existsSync(own)) writeFileSync(own, "", { mode: 0o644, flag: "wx" }); } catch { /* held read-only by name */ }
-    readOnly.add(own);
+    if (readOnlyWorkspace) {
+      readOnly.add(gitdir);
+      readOnly.add(common);
+    } else {
+      grant(gitdir, false);
+      // The shared Git data a commit writes, and nothing Git reads as commands or settings: the shared config (filters,
+      // hooks path, fsmonitor), hooks, info (attributes, excludes), other worktrees' data and submodules' stay as they are.
+      const data = commitGitData(common);
+      for (const path of data.subpaths) subpaths.add(path);
+      for (const one of data.prefixes) prefixes.set(`${one.path}\0${one.suffix}`, one);
+      for (const path of data.readOnly) readOnly.add(path);
+      // This worktree's own settings file, present (empty) so it is held read-only everywhere, a bind included.
+      const own = join(gitdir, "config.worktree");
+      try { if (!existsSync(own)) writeFileSync(own, "", { mode: 0o644, flag: "wx" }); } catch { /* held read-only by name */ }
+      readOnly.add(own);
+    }
   }
+  for (const path of options.extraWritable ?? []) grant(path, true);
   if (options.launchFolder !== null) grant(options.launchFolder, false);
-  if (options.cache !== null) grant(options.cache);
+  if (!readOnlyWorkspace && options.cache !== null) grant(options.cache);
   if (options.provider === "claude") {
     const folder = claudeProjectFolder(home, worktree);
     if (folder.byPrefix) { made(dirname(folder.path)); prefixes.set(folder.path, { path: folder.path, suffix: CLAUDE_SHORTENED }); }
@@ -972,6 +990,7 @@ function codexFilesystem(fence: readonly string[], fullAccess: boolean, grants: 
   // profile instead, with exactly the allowlist (its checkout among it) written back.
   if (grants.writes !== undefined) for (const path of grants.writes.subpaths) access.set(real(path), "write");
   else if (fullAccess) access.set("/", "write");
+  const readOnlySet = new Set(readOnly.map(real));
   for (const path of readOnly) if (!pooled(real(path))) access.set(real(path), "read");
   if (pool !== undefined) {
     const held = codexPool(pool);
@@ -980,7 +999,7 @@ function codexFilesystem(fence: readonly string[], fullAccess: boolean, grants: 
     // A sealed folder (flows' scratch) is denied whole, but on the way to this launch's own folder (Codex can't deny an
     // ancestor and still reach inside it: its other entries are denied one by one, by codexPool, from the same split).
     for (const sealed of pool.sealed ?? []) if (!(pool.own !== null && (pool.own === sealed || inside(pool.own, sealed)))) access.set(sealed, "deny");
-    for (const path of held.write) access.set(path, "write");
+    for (const path of held.write) access.set(path, readOnlySet.has(real(path)) ? "read" : "write");
   }
   // What no launch writes (homeWriteDenies): read-only, where Codex writes at all (Full access, or an allowlist).
   // Never inside a denied path: Codex lets the more specific path win, so a read there would bring it back.

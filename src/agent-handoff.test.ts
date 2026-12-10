@@ -9,21 +9,30 @@ import {
   executeTaskHandoff,
   HANDOFF_BRIEF_MAX_BYTES,
   handoffBriefForTask,
+  parseHandoffIntentInput,
   previewTaskHandoff,
   renderHandoffBrief,
   summarizeHandoffBrief,
+  taskHandoffBriefForAgent,
 } from "./agent-handoff.js";
+import { fenceFor, macosFenceAvailable, runFolders, sandboxedSpawn, writeAllowlist } from "./agent-fence.js";
 import { agentsLiveOf } from "./agents-live.js";
 import { mintApiToken } from "./api-tokens.js";
+import { build } from "./builder.js";
 import { prepareSharedAction } from "./chat-actions.js";
+import { acquire } from "./claim.js";
+import { readTaskHandoffBrief, saveTaskHandoffBrief } from "./handoff-relay.js";
 import { declareNewInstallSolo } from "./install-mode.js";
 import { confirmLeadProposal } from "./lead-doors.js";
 import { executeLeadTool, findLeadTools, LEAD_CORE_TOOLS } from "./lead-tools.js";
 import { verifyApproverStanding } from "./principal.js";
-import { addApprover } from "./scope.js";
+import { register } from "./runner.js";
+import { addApprover, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
+import { leadProposalCardData } from "./server/chat-projection.js";
 import { addStandingDirection } from "./standing-directions.js";
 import { openStore, type LeadProposalKind, type Store } from "./store.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 
 const tempDirs: string[] = [];
 
@@ -740,6 +749,453 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
           boundaries: { ownsPaths: ["src/auth.ts"], doNotTouch: ["src/billing.ts"] },
         });
       }
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 14, 15)", () => {
+  test("B8: Lead cannot override or null userWords; userWords are never truncated; over-budget fails plainly", () => {
+    const store = openStore(":memory:");
+    try {
+      const now = new Date("2026-12-02T12:00:00.000Z");
+      const repo = "/repo/b8";
+      const op = addApprover(store, "operator", now);
+      if (!op.ok) throw new Error("approver");
+      store.createTask({ id: "t-b8", title: "Guard billing" }, now);
+      const ref = store.refFor("built-in", "t-b8");
+      store.placeTask(ref.id, repo, {}, now);
+      configureBuilders(store, now);
+      const verified = verifyApproverStanding(store, "operator", 1, [repo]);
+      if (!verified.ok) throw new Error("verified");
+      const drafted: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+      const ctx = {
+        store,
+        who: verified.who,
+        now,
+        step: 1,
+        readDecisions: new Map(),
+        operatorMessage: "NEVER TOUCH BILLING — only trace retries.",
+        draft: (kind: LeadProposalKind, payload: Record<string, unknown>) => {
+          drafted.push({ kind, payload });
+          return drafted.length;
+        },
+      };
+      // Direct parser refuses untrusted userWords override; Lead tool schema strips userWords so Lead cannot forge or null it.
+      expect(parseHandoffIntentInput({ userWords: "Forged" }, "Real words")).toMatchObject({ ok: false });
+      expect(parseHandoffIntentInput({ userWords: null }, "Real words")).toMatchObject({ ok: false });
+
+      const r1 = executeLeadTool(ctx, "handoff_task", {
+        task: "t-b8",
+        toAgent: "codex",
+        userWords: "Forged words from lead",
+      });
+      const r2 = executeLeadTool(ctx, "handoff_task", {
+        task: "t-b8",
+        toAgent: "codex",
+        userWords: null,
+      });
+      const r3 = executeLeadTool(ctx, "propose_task", {
+        repo: "r1",
+        title: "Trace retries",
+        goal: "Trace retries",
+        acceptance: [{ id: "c1", statement: "Done", evidence: ["manual-review"] }],
+        userWords: "Forged words",
+      });
+      expect(r1.ok && r2.ok && r3.ok).toBe(true);
+      expect(drafted).toHaveLength(3);
+      for (const item of drafted) {
+        const intent = (item.kind === "action"
+          ? (item.payload["request"] as Record<string, unknown>)["handoffIntent"]
+          : item.payload["handoffIntent"]) as Record<string, unknown>;
+        expect(intent["userWords"]).toBe("NEVER TOUCH BILLING — only trace retries.");
+      }
+
+      // Over-budget operatorMessage (> 8 KB) fails plainly in Lead tools instead of silently truncating.
+      const hugeCtx = { ...ctx, operatorMessage: `${"Do not break production. ".repeat(400)}TRAILING_CANARY` };
+      expect(executeLeadTool(hugeCtx, "handoff_task", { task: "t-b8", toAgent: "codex" })).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("8 KB"),
+      });
+      expect(executeLeadTool(hugeCtx, "propose_task", {
+        repo: "r1",
+        title: "Trace retries",
+        goal: "Trace retries",
+        acceptance: [{ id: "c1", statement: "Done", evidence: ["manual-review"] }],
+      })).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("8 KB"),
+      });
+    } finally {
+      store.close();
+    }
+
+    // Long userWords (> 1400 B, under 8 KB) are preserved 100% verbatim, never truncated.
+    const tail = "NEVER TOUCH BILLING OR AUTH.";
+    const longWords = `${"Keep this exact requirement in mind. ".repeat(70)}${tail}`;
+    expect(Buffer.byteLength(longWords, "utf8")).toBeGreaterThan(2_000);
+    const brief = buildHandoffBrief({
+      userWords: longWords,
+      objective: "Investigate retries",
+      mode: "investigate",
+      constraints: Array.from({ length: 15 }, (_, i) => `Constraint ${i}: ${"detail ".repeat(30)}`),
+      currentState: "x".repeat(1_500),
+    });
+    expect(brief.userWords).toBe(longWords);
+    expect(renderHandoffBrief(brief)).toContain(tail);
+
+    // Over-budget userWords (> 8 KB) MUST fail plainly rather than silently dropping words.
+    const hugeWords = `${"Do not break production. ".repeat(400)}TRAILING_CANARY`;
+    expect(Buffer.byteLength(hugeWords, "utf8")).toBeGreaterThan(HANDOFF_BRIEF_MAX_BYTES);
+    expect(() => buildHandoffBrief({ userWords: hugeWords, objective: "Fix", mode: "fix" })).toThrow();
+  });
+
+  test("B15: final fenced taskHandoffBriefForAgent output stays <= 8 KB UTF-8 bytes", () => {
+    const store = openStore(":memory:");
+    try {
+      const now = new Date("2026-12-02T12:05:00.000Z");
+      store.createTask({ id: "t-b15", title: "Maximal handoff" }, now);
+      const ref = store.refFor("built-in", "t-b15");
+      store.placeTask(ref.id, "/repo/b15", {}, now);
+      const tail = "KEEP_THIS_EXACT_TAIL_VERBATIM";
+      const words = `${"Please preserve every single word of my request. ".repeat(50)}${tail}`;
+      const view = handoffBriefForTask(store, "", "t-b15", now, {
+        userWords: words,
+        objective: "Maximal objective ".repeat(60),
+        mode: "build",
+        acceptance: Array.from({ length: 15 }, (_, i) => `Criterion ${i}: ${"verify ".repeat(30)}`),
+        constraints: Array.from({ length: 15 }, (_, i) => `Constraint ${i}: ${"rule ".repeat(30)}`),
+        decisions: Array.from({ length: 10 }, (_, i) => ({ what: `Decision ${i} ${"x".repeat(150)}`, why: "reason" })),
+        relevantFiles: Array.from({ length: 20 }, (_, i) => ({ path: `src/file-${i}.ts`, why: "important ".repeat(15) })),
+        currentState: "State details ".repeat(120),
+        refs: Array.from({ length: 12 }, (_, i) => `src/file-${i}.ts`),
+      })!;
+      const agentBlock = taskHandoffBriefForAgent(view).join("\n");
+      expect(Buffer.byteLength(agentBlock, "utf8")).toBeLessThanOrEqual(HANDOFF_BRIEF_MAX_BYTES);
+      expect(agentBlock).toContain(tail);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("B13: briefs persist in per-task atomic files and corrupt storage throws an error instead of returning empty", () => {
+    const dir = realpathSync(makeTempDir("toolroll-brief-store-"));
+    const dbFile = join(dir, "orders.db");
+    const store = openStore(dbFile);
+    try {
+      const now = new Date("2026-12-02T12:10:00.000Z");
+      store.createTask({ id: "t-a", title: "Task A" }, now);
+      store.createTask({ id: "t-b", title: "Task B" }, now);
+      const briefA = buildHandoffBrief({ userWords: "Words A", objective: "Obj A", mode: "investigate" });
+      const briefB = buildHandoffBrief({ userWords: "Words B", objective: "Obj B", mode: "build" });
+
+      saveTaskHandoffBrief(store, "t-a", briefA as unknown as Record<string, unknown>);
+      saveTaskHandoffBrief(store, "t-b", briefB as unknown as Record<string, unknown>);
+
+      // Stored in per-task files under handoff-briefs/, NOT one shared agent-handoffs.json RMW blob.
+      const briefsDir = join(dir, "handoff-briefs");
+      expect(existsSync(briefsDir)).toBe(true);
+      expect(readTaskHandoffBrief(store, "t-a")).toMatchObject({ userWords: "Words A", mode: "investigate" });
+      expect(readTaskHandoffBrief(store, "t-b")).toMatchObject({ userWords: "Words B", mode: "build" });
+
+      // Corrupt task-a's brief file: reading task-a MUST throw an error, never return null/empty, while task-b still works.
+      const files = execFileSync("ls", [briefsDir], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
+      expect(files.length).toBeGreaterThanOrEqual(2);
+      const fileA = files.find(f => readFileSync(join(briefsDir, f), "utf8").includes("Words A"))!;
+      writeFileSync(join(briefsDir, fileA), "{corrupt-json", "utf8");
+      expect(() => readTaskHandoffBrief(store, "t-a")).toThrow();
+      expect(() => handoffBriefForTask(store, "", "t-a", now)).toThrow();
+      expect(readTaskHandoffBrief(store, "t-b")).toMatchObject({ userWords: "Words B", mode: "build" });
+    } finally {
+      store.close();
+    }
+  });
+
+  test("B14: confirmation cards show every execution field verbatim without truncation", () => {
+    const store = openStore(":memory:");
+    try {
+      const now = new Date("2026-12-02T12:15:00.000Z");
+      const repo = "/repo/b14";
+      const op = addApprover(store, "operator", now);
+      if (!op.ok) throw new Error("approver");
+      store.createTask({ id: "t-b14", title: "Auth hardening" }, now);
+      const ref = store.refFor("built-in", "t-b14");
+      store.placeTask(ref.id, repo, {}, now);
+      configureBuilders(store, now);
+      const verified = verifyApproverStanding(store, "operator", 1, [repo]);
+      if (!verified.ok) throw new Error("verified");
+
+      const longUserWords = `${"Keep every word visible before approval. ".repeat(8)}FINAL_USER_SENTENCE`;
+      const longNote = `${"Detailed handoff note text. ".repeat(14)}FINAL_NOTE_SENTENCE`;
+      const card = prepareSharedAction(store, verified.who, "task_handoff", {
+        task: "t-b14",
+        toAgent: "codex",
+        toModel: "gpt-6-astra",
+        note: longNote,
+        handoffIntent: {
+          userWords: longUserWords,
+          objective: "Harden JWT verification without changing billing",
+          mode: "investigate",
+          acceptance: ["Cite exact file:line findings"],
+          constraints: ["Zero runtime dependency changes"],
+          decisions: [{ what: "Keep stateless JWT", why: "CLI tokens depend on it" }],
+          rejected: [{ approach: "Session cookies", why: "Breaks headless CLI" }],
+          relevantFiles: [{ path: "src/auth.ts", why: "Token verifier" }],
+          currentState: "Tests fail on expired clock skew",
+          boundaries: { ownsPaths: ["src/auth.ts"], doNotTouch: ["src/billing.ts"] },
+          budget: { minutes: 25, effort: "high" },
+          refs: ["src/auth.ts", "task:t-b14"],
+        },
+      }, undefined, now);
+      const terms = card.terms.join("\n");
+      for (const expected of [
+        "FINAL_USER_SENTENCE",
+        "FINAL_NOTE_SENTENCE",
+        "Harden JWT verification without changing billing",
+        "investigate",
+        "Cite exact file:line findings",
+        "Zero runtime dependency changes",
+        "Keep stateless JWT",
+        "Session cookies",
+        "src/auth.ts",
+        "Tests fail on expired clock skew",
+        "src/billing.ts",
+        "25",
+        "high",
+        "task:t-b14",
+      ]) {
+        expect(terms, `missing ${expected} in task_handoff terms`).toContain(expected);
+      }
+
+      // propose_task ("task" proposal card) also renders all handoffIntent execution fields.
+      const taskCard = leadProposalCardData({
+        id: 7,
+        thread: 1,
+        turn: 1,
+        kind: "task",
+        state: "pending",
+        createdAt: now.toISOString(),
+        resolvedAt: null,
+        resolvedBy: null,
+        outcome: null,
+        ceilingDigest: verified.who.ceilingDigest,
+        payload: {
+          repo,
+          repoId: "r1",
+          title: "Trace timeout",
+          goal: "Find root cause",
+          report: true,
+          handoffIntent: {
+            userWords: longUserWords,
+            mode: "investigate",
+            constraints: ["No schema changes"],
+            decisions: [{ what: "Check retries first", why: "Recent incident" }],
+            rejected: [{ approach: "Blind timeout bump", why: "Masks bug" }],
+            relevantFiles: [{ path: "src/retry.ts", why: "Loop site" }],
+            currentState: "Reproduces on 500s",
+            boundaries: { ownsPaths: ["src/retry.ts"], doNotTouch: ["src/billing.ts"] },
+            budget: { minutes: 15, effort: "low" },
+            refs: ["src/retry.ts"],
+          },
+        },
+      }, false, null);
+      const renderedTaskCard = JSON.stringify(taskCard.body);
+      for (const expected of [
+        "FINAL_USER_SENTENCE",
+        "No schema changes",
+        "Check retries first",
+        "Blind timeout bump",
+        "src/retry.ts",
+        "Reproduces on 500s",
+        "src/billing.ts",
+        "15",
+      ]) {
+        expect(renderedTaskCard, `missing ${expected} in task proposal card`).toContain(expected);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("B9: investigate mode narrows approved execution profile to read-only (OS fence + provider flags + settlement) on existing branch tasks", async () => {
+    const dir = realpathSync(makeTempDir("toolroll-b9-investigate-"));
+    const repoDir = join(dir, "repo");
+    const wtDir = join(dir, "wt");
+    const handoffDir = join(dir, "handoff-out");
+    const evRoot = join(dir, "evidence");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(handoffDir, { recursive: true });
+    mkdirSync(evRoot, { recursive: true });
+    initGitRepo(repoDir);
+    execFileSync("git", ["worktree", "add", "-b", "toolroll/t-b9", wtDir], { cwd: repoDir, stdio: "ignore" });
+    const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim();
+
+    // 1. OS fence check: writeAllowlist with readOnlyWorkspace denies writes to worktree while allowing reads + extraWritable.
+    const binding = { main: repoDir, gitdir: realpathSync(join(repoDir, ".git", "worktrees", "wt")) };
+    const allowed = writeAllowlist({
+      provider: "claude",
+      home: dir,
+      worktree: wtDir,
+      binding,
+      launchFolder: null,
+      cache: null,
+      readOnlyWorkspace: true,
+      extraWritable: [handoffDir],
+    });
+    expect(allowed.writes.subpaths).not.toContain(realpathSync(wtDir));
+    expect(allowed.readOnly).toContain(realpathSync(wtDir));
+    if (process.platform === "darwin" && macosFenceAvailable()) {
+      const launch = fenceFor("build", {
+        databaseFile: join(dir, "orders.db"),
+        worktree: wtDir,
+        home: dir,
+        boundary: null,
+        binding,
+        runFolders: runFolders(null),
+        poolRoots: [],
+        writes: { writes: allowed.writes, readOnly: allowed.readOnly },
+      });
+      const probe = join(wtDir, "should-not-write.txt");
+      const out = join(handoffDir, "probe.txt");
+      const script = `const fs=require("fs");let err="NONE";try{fs.writeFileSync(${JSON.stringify(probe)},"x")}catch(e){err=e.code}const r=fs.readFileSync(${JSON.stringify(join(wtDir, "app.ts"))},"utf8");fs.writeFileSync(${JSON.stringify(out)},err+"|"+r.trim());`;
+      const wrapped = sandboxedSpawn(process.execPath, ["-e", script], launch.fence, launch.fenceGrants, wtDir);
+      execFileSync(wrapped.file, wrapped.args, { cwd: wtDir, env: { ...process.env, ...wrapped.env }, stdio: "ignore" });
+      expect(existsSync(probe)).toBe(false);
+      expect(readFileSync(out, "utf8")).toMatch(/^EPERM\|export const version = 1;/);
+    }
+
+    // 2. End-to-end build() on an existing BRANCH task approved with bypassPermissions + writes:anywhere, handed off as mode: "investigate".
+    const dbFile = join(dir, "orders.db");
+    const store = allowWhereUnfenced(openStore(dbFile));
+    try {
+      const now = new Date("2026-12-02T12:20:00.000Z");
+      const op = addApprover(store, "operator", now);
+      if (!op.ok) throw new Error("approver");
+      configureBuilders(store, now);
+      store.createTask({ id: "t-b9", title: "Existing branch task" }, now);
+      const ref = store.refFor("built-in", "t-b9");
+      store.placeTask(ref.id, repoDir, {}, now);
+      register(store, { name: "local-b9", host: "h", capacity: 4, repos: [repoDir], now, newToken: () => "tok-b9" });
+      const proposed = propose(store, {
+        taskId: "t-b9",
+        goal: "Build feature",
+        outOfScope: null,
+        touches: ["app.ts"],
+        acceptance: [{ id: "c1", statement: "Done", evidence: ["manual-review"], how: null }],
+        profile: {
+          provider: "claude",
+          model: "claude-opus-5-5",
+          permissionArgv: "bypassPermissions",
+          maxTurns: 10,
+          repairMaxTurns: 3,
+          timeoutSeconds: 300,
+          repairTimeoutSeconds: 60,
+          repairModel: "inherit",
+          writes: "anywhere",
+        },
+        now,
+      });
+      const approved = approve(store, "t-b9", "operator", now, proposed.digest, op.token);
+      if (!approved.ok) throw new Error(`approve failed: ${JSON.stringify(approved)}`);
+
+      // Hand off existing branch task with mode: "investigate" (keeps deliverable: "branch"!)
+      const brief = buildHandoffBrief({
+        userWords: "Just investigate why version is 1; do not edit any files.",
+        objective: "Investigate version",
+        mode: "investigate",
+      });
+      saveTaskHandoffBrief(store, "t-b9", brief as unknown as Record<string, unknown>);
+      expect(store.lookupRef("t-b9")?.deliverable).toBe("branch");
+
+      // Pre-existing uncommitted edit from prior builder must be preserved untouched.
+      writeFileSync(join(wtDir, "app.ts"), "export const version = 2;\n", "utf8");
+      store.saveWorktree({
+        path: wtDir,
+        repo: repoDir,
+        branch: "toolroll/t-b9",
+        runner: "local-b9",
+        taskRef: ref.id,
+        createdAt: now.toISOString(),
+        leasedAt: now.toISOString(),
+        releasedAt: null,
+        verified: true,
+      });
+
+      const runAttempt = async (mutateWorkspace: boolean, handoffStatus: "no-change" | "completed", attemptIdx: number) => {
+        const leaseId = `lease-b9-${attemptIdx}`;
+        const lease = acquire(store, ref.id, "local-b9", { token: "tok-b9", ttlMs: 60_000, now, newLeaseId: () => leaseId });
+        if (!lease.ok) throw new Error(`acquire failed: ${JSON.stringify(lease)}`);
+        const auth = store.routeAuthorityFor(ref.id, "builder", { provider: "claude", model: "claude-opus-5-5" });
+        const runId = store.startRun({
+          taskRef: ref.id,
+          leaseId: lease.claim.leaseId,
+          runner: "local-b9",
+          role: "builder",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          branch: "toolroll/t-b9",
+          worktree: wtDir,
+          now,
+          ...(auth !== null && auth.ok ? { route: auth.stamp } : {}),
+        });
+        const capturedArgs: string[] = [];
+        const res = await build(store, {
+          taskId: "t-b9",
+          taskRef: ref.id,
+          runner: "local-b9",
+          runId,
+          worktree: wtDir,
+          branch: "toolroll/t-b9",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          evidenceRoot: evRoot,
+          now,
+          agent: async (_file: string, args: readonly string[]) => {
+            capturedArgs.push(...args);
+            const prompt = args[args.indexOf("-p") + 1] ?? args.at(-1) ?? "";
+            if (mutateWorkspace) {
+              writeFileSync(join(wtDir, "sneaky-edit.txt"), "edited in investigate mode\n", "utf8");
+            }
+            // Write handoff to the investigate handoff path named in the prompt (or fallback to worktree).
+            const absMatch = /(\/[^\s"']+STANDING-ORDERS-DONE-[0-9a-f]{16}\.json)/.exec(prompt);
+            const relMatch = /(STANDING-ORDERS-DONE-[0-9a-f]{16}\.json)/.exec(prompt);
+            const targetPath = absMatch ? absMatch[1]! : join(wtDir, relMatch![1]!);
+            writeFileSync(targetPath, JSON.stringify({
+              version: 2,
+              status: handoffStatus,
+              conclusion: "Investigated app.ts: version was updated to 2.",
+              changes: [],
+              verification: [],
+              followUps: [],
+            }));
+            return { code: 0, stdout: JSON.stringify({ type: "result", subtype: "success", result: "Done" }), stderr: "", timedOut: false, notFound: false };
+          },
+        });
+        store.handle.prepare("DELETE FROM claim WHERE lease_id = ?").run(lease.claim.leaseId);
+        return { res, capturedArgs };
+      };
+
+      // Attempt A: fake runner mutates a file -> MUST be refused and provider flags MUST be read-only!
+      const badEdit = await runAttempt(true, "no-change", 1);
+      expect(badEdit.capturedArgs).not.toContain("--dangerously-skip-permissions");
+      expect(badEdit.capturedArgs).toContain("--permission-mode");
+      expect(badEdit.capturedArgs[badEdit.capturedArgs.indexOf("--permission-mode") + 1]).toBe("dontAsk");
+      expect(badEdit.res.ok).toBe(false);
+      expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim()).toBe(baseSha);
+      rmSync(join(wtDir, "sneaky-edit.txt"), { force: true });
+
+      // Attempt B: fake runner claims status "completed" -> MUST be refused!
+      const badComplete = await runAttempt(false, "completed", 2);
+      expect(badComplete.res.ok).toBe(false);
+      expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim()).toBe(baseSha);
+
+      // Attempt C: clean read-only investigation preserving pre-existing uncommitted app.ts -> succeeds as no-change without committing!
+      const clean = await runAttempt(false, "no-change", 3);
+      expect(clean.res.ok, JSON.stringify(clean.res)).toBe(true);
+      if (clean.res.ok && "committed" in clean.res) expect(clean.res.committed).toBe(false);
+      expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim()).toBe(baseSha);
+      expect(readFileSync(join(wtDir, "app.ts"), "utf8")).toBe("export const version = 2;\n");
     } finally {
       store.close();
     }

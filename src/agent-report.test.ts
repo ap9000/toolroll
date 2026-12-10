@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_REPORT_CAP, handoffReportOf, parseHandoff } from "./decision.js";
 import { readHandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { parseHandoffResult, structuredHandoffView } from "./result-evidence-readers.js";
-import { attachFindings, candidateReviewStanding, getFinding, ingestHandoffFindingReplies, sendFinding } from "./findings.js";
+import { attachFindings, getFinding, sendFinding } from "./findings.js";
 import { storeEvidence } from "./evidence.js";
 import { markTypedByPerson, openStore, typedNotesFor, verifiedAuthor, type Store } from "./store.js";
 import { handoffBytes, handoffFixture } from "../test/handoff-fixture.js";
@@ -206,10 +206,10 @@ describe("reading it back and quoting a person", () => {
     storeEvidence(store, root, runBadPath, "handoff", "handoff.json", handoffBytes(runBadPath, { result: badPathResult }), "bad path result", T0, { captureStatus: "ok" });
     expect(parseHandoffResult(store.artifactsFor(runBadPath), root)).toMatchObject({ ok: false, reason: "invalid", problem: expect.stringContaining("invalid change path") });
 
-    // 3. Valid typed HandoffResult reads cleanly and its findingReplies NEVER close a finding or pass the gate by themselves.
+    // 3. Valid typed HandoffResult reads cleanly and stores findingReplies as data only (no effect on findings or any gate).
     const runOk = run("t-typed-ok");
     const taskRef = store.refFor("built-in", "t-typed-ok").id;
-    const f = sendFinding(store, { taskId: "t-typed-ok", source: "build-review", by: "automatic review", summary: "Bypassable check", file: "src/payouts.ts", line: 3, severity: "HIGH", tier: "blocker", run: runOk, revision: "a".repeat(40) }, T0);
+    const f = sendFinding(store, { taskId: "t-typed-ok", source: "build-review", by: "automatic review", summary: "Bypassable check", file: "src/payouts.ts", line: 3 }, T0);
     if (!f.ok) throw Error(f.message);
     attachFindings(store, taskRef, runOk, T0);
     const validResult: HandoffResult = {
@@ -229,14 +229,6 @@ describe("reading it back and quoting a person", () => {
     storeEvidence(store, root, runOk, "handoff", "handoff.json", handoffBytes(runOk, { result: validResult }), "typed handoff", T0, { captureStatus: "ok" });
     const parsed = parseHandoffResult(store.artifactsFor(runOk), root);
     expect(parsed).toEqual({ ok: true, result: validResult });
-
-    // Security: ingesting builder findingReplies from HandoffResult never closes the finding or clears candidateReviewStanding.
-    if (parsed.ok && parsed.result.findingReplies) {
-      expect(ingestHandoffFindingReplies(store, runOk, parsed.result.findingReplies, at(1))).toBe(1);
-    }
     expect(getFinding(store, f.id)?.state).toBe("open");
-    store.handle.prepare(`INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, state, reviewed_head, queued_at, finished_at)
-      VALUES (?, 't-typed-ok', '/repo', 'primary', 'full', 'reviewed', ?, ?, ?)`).run(runOk, "b".repeat(40), T0.toISOString(), at(1).toISOString());
-    expect(candidateReviewStanding(store, runOk, "b".repeat(40), null).passed).toBe(false);
   });
 });

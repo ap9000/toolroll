@@ -140,6 +140,8 @@ export type Invocation = {
   readOnlyTools?: Readonly<Record<string, readonly string[]>>;
   /** Why a research step's connected service was left out, by server, when it isn't the usual reason (its grant writes). */
   researchWithheld?: Readonly<Record<string, string>>;
+  /** Narrow this invocation to read-only (investigate mode): no bypass/edit approvals, read-only sandbox/tools. */
+  readOnly?: boolean;
 };
 
 export type ProviderRunner = (
@@ -446,9 +448,11 @@ const claudeArgv = (invocation: Invocation): string[] => [
   ...(invocation.maxTurns === undefined ? [] : ["--max-turns", String(invocation.maxTurns)]),
   ...(invocation.phase === "review"
     ? ["--permission-mode", invocation.permissionMode === "bypassPermissions" ? "plan" : invocation.permissionMode]
-    : invocation.skipPermissions
-      ? ["--dangerously-skip-permissions"]
-      : ["--permission-mode", invocation.permissionMode]),
+    : invocation.readOnly === true
+      ? ["--permission-mode", "dontAsk"]
+      : invocation.skipPermissions
+        ? ["--dangerously-skip-permissions"]
+        : ["--permission-mode", invocation.permissionMode]),
   ...modelArgv("--model", invocation),
   ...(() => { const effort = resolvedEffort(invocation, "claude"); return effort === null ? [] : ["--effort", effort]; })(),
   ...(invocation.maxBudgetUsd === undefined ? [] : ["--max-budget-usd", String(invocation.maxBudgetUsd)]),
@@ -457,7 +461,7 @@ const claudeArgv = (invocation: Invocation): string[] => [
     : [
         // Headless (run 2085): a wakeup, cron job or monitor needs a later
         // turn that a -p process never gets. Denied at the harness too.
-        "--disallowedTools", HEADLESS_DISALLOWED_TOOLS.join(","),
+        "--disallowedTools", (invocation.readOnly === true ? [...HEADLESS_DISALLOWED_TOOLS, "Edit", "Write", "NotebookEdit"] : HEADLESS_DISALLOWED_TOOLS).join(","),
         ...(invocation.allowedTools === undefined || invocation.allowedTools.length === 0 ? [] : ["--allowedTools", invocation.allowedTools.join(",")]),
         ...CLAUDE_BUILD_ISOLATION_ARGV,
         ...(invocation.workspace === undefined ? [] : ["--add-dir", invocation.workspace]),
@@ -786,10 +790,12 @@ const codexArgv = (extra: readonly string[], provider: "codex" | "openrouter" = 
       // with network, instead of no sandbox (which fenced nothing).
       : invocation.fence !== undefined && invocation.fence.length > 0
         ? invocation.fenceMethod === "macos-sandbox" ? ["--dangerously-bypass-approvals-and-sandbox"]
-          : codexFenceArgv(invocation.fence, invocation.skipPermissions, invocation.fenceGrants)
-        : invocation.skipPermissions
-          ? ["--dangerously-bypass-approvals-and-sandbox"]
-          : codexSandboxArgv("workspace-write", resuming)),
+          : codexFenceArgv(invocation.fence, invocation.readOnly === true ? false : invocation.skipPermissions, invocation.fenceGrants)
+        : invocation.readOnly === true
+          ? codexSandboxArgv("read-only", resuming)
+          : invocation.skipPermissions
+            ? ["--dangerously-bypass-approvals-and-sandbox"]
+            : codexSandboxArgv("workspace-write", resuming)),
     ...modelArgv("-m", invocation),
     ...(effort === null ? [] : ["-c", `model_reasoning_effort=${toml(effort)}`]),
     ...extra,
@@ -931,7 +937,7 @@ const geminiArgv = (invocation: Invocation): string[] => [
   "--output-format",
   "stream-json",
   "--approval-mode",
-  invocation.skipPermissions ? "yolo" : "auto_edit",
+  invocation.readOnly === true ? "plan" : invocation.skipPermissions ? "yolo" : "auto_edit",
   ...(invocation.resumeSession !== null
     ? ["--resume", invocation.resumeSession]
     : invocation.startSessionId !== undefined

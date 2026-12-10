@@ -134,7 +134,7 @@ export const CHECK_COMMAND_CHANGED = "The check command changed since this check
 const unreadableAsk = (checks: Pick<ChecksFact, "cause"> | null | undefined): string => checks?.cause === "command-changed" ? CHECK_COMMAND_CHANGED : CHECK_UNREADABLE_ASK;
 
 /** What stands between a finished result and Complete (`completionBlockersOf`): each with the exact next step. */
-export type CompletionBlocker = { key: "check-failed" | "check-missing" | "criteria" | "high" | "review-final"; message: string };
+export type CompletionBlocker = { key: "check-failed" | "check-missing" | "criteria" | "high"; message: string };
 /** `waiting`: the result waits to be checked with others. Otherwise how its check ran: `together` on the
  * temporary batch commit `tested` with `peers`; `split` (its batch failed), `conflict` or `alone` on its own commit. */
 export type ChecksBatch = { state: "waiting" | "together" | "split" | "conflict" | "alone"; tested: string | null; peers: string[] };
@@ -556,7 +556,6 @@ export function requirementsOf(matrix: readonly RequirementRow[] | null | undefi
 export function completionBlockersOf(f: {
   report: boolean; checks: Pick<ChecksFact, "status" | "exitCode" | "level" | "release" | "running" | "batch" | "cause"> | null; checkRequired: boolean;
   matrix: readonly RequirementRow[] | null | undefined; verdict: string | null | undefined; accepted: boolean; high: number;
-  finalPassBlocker?: "pending" | "not-reviewed" | null;
 }): CompletionBlocker[] {
   const blockers: CompletionBlocker[] = [];
   const release = releaseStateOf(f.checks);
@@ -579,8 +578,6 @@ export function completionBlockersOf(f: {
     }
   }
   if (f.high > 0) blockers.push({ key: "high", message: `The automatic review found ${f.high === 1 ? "a high-severity problem" : `${f.high} high-severity problems`}. Send it back before accepting it.` });
-  if (f.finalPassBlocker === "pending") blockers.push({ key: "review-final", message: "The required final review pass is still running. Wait for it to finish before accepting." });
-  else if (f.finalPassBlocker === "not-reviewed") blockers.push({ key: "review-final", message: "The required final review pass did not finish. Retry the final review before accepting." });
   return blockers;
 }
 

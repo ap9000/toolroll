@@ -1,3 +1,4 @@
+import { readTaskHandoffMode } from "./agent-handoff.js";
 import { endedInterrupted } from "./run-ending.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { builderRevisionContext } from "./builder-revision.js";
@@ -65,7 +66,7 @@ import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches,
  * repair remains narrowly time-bounded because its job is narrowly scoped.
  */
 
-import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdtempSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { purposeCheckMode } from "./contracts/release-terms.js";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
@@ -135,7 +136,6 @@ import { openStatusFile, pulseAgentBoard, removeStatusFile, statusBrief, type Ag
 import { withAgentTurns } from "./agent-turns.js";
 import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
-import { ingestHandoffFindingReplies } from "./findings.js";
 import { captureReviewContext } from "./review-context.js";
 import {
   authoritySnapshotDigest,
@@ -940,6 +940,26 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
   }
 
+  // INVESTIGATE MODE (HandoffBrief v2 Blocker 9): if this task's saved brief sets mode = "investigate"
+  // (including handoffs onto existing branch tasks) or deliverable = "report", narrow the approved execution
+  // profile to read-only BEFORE launch. Unreadable/corrupt brief storage fails closed.
+  let investigateMode = store.refForId(taskRef)?.deliverable === "report";
+  try {
+    if (readTaskHandoffMode(store, taskId) === "investigate") investigateMode = true;
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "no-op",
+      message: error instanceof Error ? error.message : "The task's saved handoff brief could not be read; refusing to start.",
+    };
+  }
+  if (investigateMode) {
+    const narrowedProfile: ExecutionProfile = effective.profile.provider === "claude"
+      ? { ...effective.profile, permissionArgv: "acceptEdits", writes: "workspace" }
+      : { ...effective.profile, writes: "workspace" };
+    effective = { ...effective, profile: narrowedProfile, skipPermissions: false };
+  }
+
   // The external-mirror re-proof, pre-spawn (dispatch v3 §2): admission
   // already refused stale/closed/revoked/blocked mirrors, but a latch can
   // land between claim and spawn — this is the last look before money.
@@ -1383,9 +1403,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // ignored by the dirty-tree checks.
   const steerFolder = adoptBuilder?.steerNonce ?? steerFolderName();
   const rubric = adoptBuilder?.rubricNonce ?? rubricFileName();
+  const investigateDir = investigateMode ? realpathSync(mkdtempSync(join(tmpdir(), "so-cmd-investigate-"))) : null;
+  const rubricDir = investigateDir ?? worktree;
   if (!adopting) {
     quarantineMailboxes(worktree, root, request.runId);
-    writeFileSync(join(worktree, rubric), JSON.stringify(scope?.acceptance ?? [], null, 2), { flag: "wx", mode: 0o600 });
+    writeFileSync(join(rubricDir, rubric), JSON.stringify(scope?.acceptance ?? [], null, 2), { flag: "wx", mode: 0o600 });
   }
 
   // The pulse: while the agent runs, the lease is extended and the runner
@@ -1709,8 +1731,8 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // below. Repair and planner briefs never consume steering.
   const steering = store.attachSteerNotes(taskRef, request.runId, clock());
   // The steering folder exists before the brief names it, and only on the
-  // agent road: a prepared candidate spawns no agent to read it.
-  steerBox = steerable && (scope?.candidate ?? null) === null ? openSteerMailbox(worktree, steerFolder, request.runId, taskRef, randomBytes(8).toString("hex")) : null;
+  // agent road: a prepared candidate or read-only investigate run spawns no writable worktree mailbox.
+  steerBox = !investigateMode && steerable && (scope?.candidate ?? null) === null ? openSteerMailbox(worktree, steerFolder, request.runId, taskRef, randomBytes(8).toString("hex")) : null;
   if (steerBox !== null) {
     store.markSteerFolderOpened(request.runId, clock());
     // Only through a transport that keeps stdin open: an injected runner opts in (exec.ts STREAM_INPUT).
@@ -1743,7 +1765,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // The Agents board (agent-board.ts): turn states recorded under this run's attempt key, and a status file the
   // agent appends to, read on the pulse. A legacy run with no key records nothing; a prepared candidate runs no agent.
   const attemptKey = attemptKeyOf(store, request.runId);
-  const statusName = adoptBuilder?.statusNonce ? adoptBuilder.statusNonce : (attemptKey !== null && steerable && (scope?.candidate ?? null) === null ? statusFileName() : null);
+  const statusName = investigateMode ? null : (adoptBuilder?.statusNonce ? adoptBuilder.statusNonce : (attemptKey !== null && steerable && (scope?.candidate ?? null) === null ? statusFileName() : null));
   const statusPath = statusName === null ? null : (adopting ? join(worktree, statusName) : openStatusFile(worktree, statusName));
   // The live window (arc 1): display state beside the run, never evidence.
   // Every streaming transport emits events now (peek); a file that cannot
@@ -1776,11 +1798,20 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   if (repairTranscriptFallbackRun !== null) {
     store.addRunNote(request.runId, "Toolroll", NO_SESSION_RESUME_NOTE, clock());
   }
-  const briefText = sendBackFolderNote + repositoryInstructions + standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
+  const investigateHostRule = investigateMode && investigateDir !== null
+    ? [
+        "HOST MODE RULE (enforced by Toolroll — non-negotiable): This run is in INVESTIGATE (read-only) mode.",
+        "Do NOT modify, create, delete, or stage any file in the repository checkout, and do NOT create commits or switch branches.",
+        `Write your terminal handoff JSON (with "status": "no-change" and your findings in "conclusion") to: ${join(investigateDir, done)}`,
+        "Any workspace modification or non-no-change completion will be rejected at settlement.",
+        "",
+      ].join("\n")
+    : "";
+  const briefText = investigateHostRule + sendBackFolderNote + repositoryInstructions + standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
     scope as Scope,
     branch,
-    mailbox,
-    done,
+    investigateDir !== null ? join(investigateDir, mailbox) : mailbox,
+    investigateDir !== null ? join(investigateDir, done) : done,
     proof,
     answers,
     planDocument,
@@ -1806,7 +1837,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
       pacing: "finish",
     },
-  ) + repairFallbackText + `\nCanonical signed rubric: ${rubric}. Its statement fields are exact; evidence requirements are separate fields. Do not edit this input. The lead or user reads these criteria directly; no restatement is needed.\n` + sharedDepsBrief(store, worktree)
+  ) + repairFallbackText + `\nCanonical signed rubric: ${investigateDir !== null ? join(investigateDir, rubric) : rubric}. Its statement fields are exact; evidence requirements are separate fields. Do not edit this input. The lead or user reads these criteria directly; no restatement is needed.\n` + sharedDepsBrief(store, worktree)
     + (statusPath === null || statusName === null ? "" : statusBrief(statusName, steerBox === null ? null : steerFolder))
     + ((scope?.candidate ?? null) !== null ? "" : followThroughBrief(store, root, { taskId: request.taskId, taskRef, runId: request.runId, newSession: resumeSession === null, steer: steerBox === null ? null : { folder: steerFolder, key: steerBox.key }, now: clock() }));
 
@@ -1874,6 +1905,17 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
   }
 
+  let investigateBefore: InvestigateWorkspaceSnapshot | null = null;
+  if (investigateMode) {
+    investigateBefore = await captureInvestigateSnapshot(git, worktree);
+    if (investigateBefore === null) {
+      if (investigateDir !== null) rmSync(investigateDir, { recursive: true, force: true });
+      if (pulseTimer !== undefined) clearInterval(pulseTimer);
+      liveLog?.close();
+      return { ok: false, reason: "git", message: `Could not capture pre-launch workspace snapshot for read-only investigation in ${worktree}.` };
+    }
+  }
+
   let invoked: InvokeResult;
   let spawned = false;
   if (attemptKey !== null && statusPath !== null) agentPulse = { run: request.runId, attemptKey, root, worktree, status: statusPath, base: undefined, looking: false };
@@ -1889,11 +1931,13 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         phase: "build",
         brief: briefArg,
         maxTurns: effective.maxTurns ?? maxTurns,
-        permissionMode:
-          effective.profile.provider === "claude" && effective.profile.permissionArgv !== "bypassPermissions"
+        permissionMode: investigateMode
+          ? "dontAsk"
+          : effective.profile.provider === "claude" && effective.profile.permissionArgv !== "bypassPermissions"
             ? effective.profile.permissionArgv
             : permissionMode,
-        skipPermissions: effective.skipPermissions,
+        skipPermissions: investigateMode ? false : effective.skipPermissions,
+        ...(investigateMode ? { readOnly: true, readOnlyTools: {} } : {}),
         resumeSession: resumeArg,
         ...(effective.profile.effort === undefined ? {} : { effort: effective.profile.effort }),
         ...(effective.profile.provider === "claude" && effective.profile.alwaysThinking !== undefined ? { alwaysThinking: effective.profile.alwaysThinking } : {}),
@@ -1914,7 +1958,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         ...watchdogsOf(effective.profile, effective.timeoutMs),
         omitEnv: AGENT_ENV_DENYLIST,
         network: launchNetworkOf(store, request.taskRef, effective.profile),
-        writes: launchWritesOf(effective.profile), sandbox: launchSandboxOf(effective.profile),
+        writes: investigateMode ? "workspace" : launchWritesOf(effective.profile),
+        sandbox: launchSandboxOf(effective.profile),
+        ...(investigateMode && investigateDir !== null ? { readOnlyWorkspace: true, extraWritable: [investigateDir] } : {}),
         skills: projectSkills,
         evidenceRoot: root,
         ...(agent === undefined ? {} : { runner: agent }),
@@ -2024,11 +2070,15 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     clock, fenced: () => fencedMidBuild,
     plan: { proposal, revision: planRevisionNumber, authority, progress: progressState },
     ...(liveSession === null ? {} : { live: { close: liveSession.closeReason, maxTurns: liveSession.maxTurns } }),
+    ...(investigateMode && investigateDir !== null && investigateBefore !== null ? { investigate: { dir: investigateDir, before: investigateBefore } } : {}),
     skills: projectSkills,
   };
   return await settleProviderOutcome(captured, result);
   } finally {
-    try { unlinkSync(join(worktree, rubric)); } catch { /* already consumed */ }
+    try { unlinkSync(join(rubricDir, rubric)); } catch { /* already consumed */ }
+    if (investigateDir !== null) {
+      try { rmSync(investigateDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
     // Custody covers commit, proof correction and verification as well as
     // provider execution. Reconciliation must not reclaim a live check.
     if (pulseTimer !== undefined) clearInterval(pulseTimer);
@@ -2111,7 +2161,48 @@ type CapturedBuild = {
   skills?: LaunchSkills | null;
   /** A Claude build's live input (live-input.ts): why Toolroll closed its stdin, and its total turn budget. */
   live?: { close: LiveCloseReason | null; maxTurns: number };
+  /** Read-only investigate mode enforcement (Blocker 9): private handoff dir and pre-launch workspace snapshot. */
+  investigate?: { dir: string; before: InvestigateWorkspaceSnapshot };
 };
+
+type InvestigateWorkspaceSnapshot = {
+  branch: string;
+  head: string;
+  digest: string;
+};
+
+async function captureInvestigateSnapshot(git: Runner, worktree: string): Promise<InvestigateWorkspaceSnapshot | null> {
+  const [br, hd, st, ig] = await Promise.all([
+    git(GIT, ["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], { cwd: worktree }),
+    git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree }),
+    git(GIT, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall"], { cwd: worktree }),
+    git(GIT, ["--no-optional-locks", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { cwd: worktree }),
+  ]);
+  if (br.code !== 0 || hd.code !== 0 || st.code !== 0 || ig.code !== 0) return null;
+  const tokens = st.stdout.split("\0");
+  const records: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i]!;
+    if (entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const path = entry.slice(3);
+    const extra = xy[0] === "R" || xy[0] === "C" ? (tokens[++i] ?? "") : "";
+    if (path === LEASE_MARKER || path.endsWith(`/${LEASE_MARKER}`) || looksLikeProtocolFile(path)) continue;
+    let fileDigest = "missing";
+    try {
+      const full = join(worktree, path);
+      const stFile = lstatSync(full);
+      if (stFile.isSymbolicLink()) fileDigest = `link:${realpathSync(full)}`;
+      else if (stFile.isDirectory()) fileDigest = "dir";
+      else if (stFile.isFile()) fileDigest = `file:${stFile.mode}:${createHash("sha256").update(readFileSync(full)).digest("hex")}`;
+    } catch { /* deleted/unreadable */ }
+    records.push(`${xy}\0${path}\0${extra}\0${fileDigest}`);
+  }
+  records.sort();
+  const ignored = ig.stdout.split("\0").filter(p => p !== "" && p !== LEASE_MARKER && !looksLikeProtocolFile(p)).sort();
+  const digest = createHash("sha256").update(JSON.stringify({ records, ignored })).digest("hex");
+  return { branch: br.stdout.trim(), head: hd.stdout.trim(), digest };
+}
 
 /** What settlement needs to know about the plan this attempt built against. */
 type PlanBinding = {
@@ -2302,7 +2393,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   if (result.code !== 0 && !liveEnding) {
     // Out of plan on an approved chain: its changes become a commit, so the next agent continues from them, but only
     // under the same lease, branch and HEAD laws every commit here obeys. A law or commit that fails is the ending.
-    if (ranOutOnChain(store, request.runId)) {
+    if (captured.investigate === undefined && ranOutOnChain(store, request.runId)) {
       const kept = await keepForNextAgent(captured);
       if (kept !== null) return kept;
     }
@@ -2320,6 +2411,26 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // pulse said (proveLeaseNow).
   { const lapsed = proveLeaseNow(captured); if (lapsed !== null) return lapsed; }
 
+  // Read-only investigate mode proof: verify zero workspace changes occurred (preserving any pre-existing
+  // uncommitted edits intact) BEFORE ingesting any park, proposal, or handoff.
+  if (captured.investigate !== undefined) {
+    const afterSnap = await captureInvestigateSnapshot(git, worktree);
+    if (afterSnap === null) {
+      return { ok: false, reason: "git", message: `Could not verify workspace state after read-only investigation in ${worktree}.` };
+    }
+    if (
+      afterSnap.branch !== captured.investigate.before.branch ||
+      afterSnap.head !== captured.investigate.before.head ||
+      afterSnap.digest !== captured.investigate.before.digest
+    ) {
+      return {
+        ok: false,
+        reason: "no-op",
+        message: "Investigate mode is read-only: the workspace was modified during the run; nothing was committed or accepted.",
+      };
+    }
+  }
+
   // The park, if the agent chose it. Checked after the fence re-proof and
   // before anything commits: a park never commits — whatever work is in
   // progress stays in the worktree, preserved for the resume — and this
@@ -2335,8 +2446,10 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // this same worktree for a short turn to finish and hand off, before the
   // ordinary settlement below reads whatever that turn produced.
   const acpLoadSession = result.acp?.loadSession ?? null;
-  const resumed = await resumeUnhandedWork(captured, result.sessionId ?? undefined, acpLoadSession);
-  if (resumed !== null) return resumed;
+  if (captured.investigate === undefined) {
+    const resumed = await resumeUnhandedWork(captured, result.sessionId ?? undefined, acpLoadSession);
+    if (resumed !== null) return resumed;
+  }
 
   // The adaptive-execution-plan settlement, checked at exactly the point
   // park is: both are "stop without committing" endings, and both must be
@@ -2372,7 +2485,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     acpLoadSession,
   });
   if (parked !== null && "exhausted" in parked) {
-    const kept = await keepForNextAgent(captured);
+    const kept = captured.investigate === undefined ? await keepForNextAgent(captured) : null;
     return kept ?? { ok: false, reason: "agent", message: "The agent ran out of its plan while correcting its answer." };
   }
   if (parked !== null) {
@@ -2399,14 +2512,20 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // clean tree is a success only when the agent said no-change; changes are
   // committed only when it said completed; anything else is a protocol
   // failure that earns a strike, never a guess that earns a commit.
-  const spoken = readMailbox(join(worktree, done));
+  const investigateDonePath = captured.investigate !== undefined ? join(captured.investigate.dir, done) : null;
+  const spoken = investigateDonePath !== null && existsSync(investigateDonePath)
+    ? readMailbox(investigateDonePath)
+    : readMailbox(join(worktree, done));
+  try {
+    if (investigateDonePath !== null) unlinkSync(investigateDonePath);
+  } catch { /* ignore */ }
   try {
     unlinkSync(join(worktree, done));
   } catch {
     // Missing or unremovable — either way the sweep and the commit-path
     // exclusions keep it out of anybody's repository.
   }
-  if (!spoken.ok) {
+  if (!spoken.ok && captured.investigate === undefined) {
     const kept = await keepUnhandedWork(captured, result.sessionId ?? undefined, acpLoadSession);
     if (kept !== null) return kept;
   }
@@ -2421,8 +2540,10 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   }
   const parsedHandoff = parseHandoff(spoken.raw.toString("utf8"));
   if (!parsedHandoff.ok) {
-    const kept = await keepUnhandedWork(captured, result.sessionId ?? undefined);
-    if (kept !== null) return kept;
+    if (captured.investigate === undefined) {
+      const kept = await keepUnhandedWork(captured, result.sessionId ?? undefined);
+      if (kept !== null) return kept;
+    }
     return {
       ok: false,
       reason: "no-op",
@@ -2437,6 +2558,14 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     // failure, distinct from infrastructure breaking.
     store.recordOutcomeFacts(request.runId, { handoff: handoff.conclusion });
     return { ok: false, reason: "agent-reported", message: handoff.conclusion };
+  }
+
+  if (captured.investigate !== undefined && handoff.status !== "no-change") {
+    return {
+      ok: false,
+      reason: "no-op",
+      message: "Investigate mode is read-only and cannot commit changes; finish with status \"no-change\".",
+    };
   }
 
   let observation;
@@ -2470,7 +2599,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   const pinnedBase = wholeChangeBaseOf(store, taskRef, branch) ?? baseRevision;
 
   if (handoff.status === "no-change") {
-    if (dirty.length > 0) {
+    if (dirty.length > 0 && captured.investigate === undefined) {
       return {
         ok: false,
         reason: "no-op",
@@ -2507,9 +2636,6 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
       ...(noChangeResult === undefined ? {} : { result: noChangeResult }),
       freshness: { stampedAt: clock().toISOString(), currentAsOf: baseRevision },
     }, clock());
-    if (handoff.findingReplies.length > 0) {
-      try { ingestHandoffFindingReplies(store, request.runId, handoff.findingReplies, clock()); } catch { /* untrusted replies never fail a run */ }
-    }
     if (observation) {
       try {
         const mailbox = readMailbox(join(worktree, OBSERVATION_MAILBOX), 16 * 1024);
@@ -2610,9 +2736,6 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         ...(builtResult === undefined ? {} : { result: builtResult }),
         freshness: { stampedAt: clock().toISOString(), currentAsOf: head },
       }, clock());
-      if (handoff.findingReplies.length > 0) {
-        try { ingestHandoffFindingReplies(store, request.runId, handoff.findingReplies, clock()); } catch { /* untrusted replies never fail a run */ }
-      }
 
       // The proof (Priority 2): read after the handoff, re-run the
       // repository's approved verification command, and adjudicate — all

@@ -19,7 +19,7 @@ import { formatSkillsBrief } from "../skill-library.js";
 import type { SkillsManifest } from "../skills-manifest.js";
 import { listStandingDirections } from "../standing-directions.js";
 import type { Store } from "../store.js";
-import { buildHandoffBrief, normalizeRelayChain, renderHandoffBrief, summarizeHandoffBrief, type HandoffBrief, type HandoffBriefSummary } from "../agent-handoff.js";
+import { buildHandoffBrief, HandoffBriefBudgetError, normalizeRelayChain, renderHandoffBrief, summarizeHandoffBrief, type HandoffBrief, type HandoffBriefSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO } from "./custody.js";
 import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, directChatPiPin, directChatPiPinHolds, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
@@ -884,9 +884,13 @@ export class DirectChatHost {
     if (changed) {
       this.pendingSwitchFrom.set(thread.id, target.fromProvider);
       if (opts?.skipHandoffPacket !== true) {
-        const built = this.buildSwitchHandoffBrief(thread, target.fromProvider, target.provider, target.modelId, { diff: opts?.diff ?? null });
-        this.pendingHandoffPrompt.set(thread.id, built.rendered);
-        this.threadRelayChains.set(thread.id, built.relayChain);
+        try {
+          const built = this.buildSwitchHandoffBrief(thread, target.fromProvider, target.provider, target.modelId, { diff: opts?.diff ?? null });
+          this.pendingHandoffPrompt.set(thread.id, built.rendered);
+          this.threadRelayChains.set(thread.id, built.relayChain);
+        } catch (error) {
+          if (!(error instanceof HandoffBriefBudgetError)) throw error;
+        }
       }
     }
     this.touchAndNotify(thread.id, null, "change", {
@@ -944,7 +948,13 @@ export class DirectChatHost {
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "Stop the running turn before handing off this chat." };
     const fromAgent = thread.provider;
     const toModel = input.toModel?.trim() || this.defaultModelOf(input.toAgent);
-    const built = this.buildSwitchHandoffBrief(thread, fromAgent, input.toAgent, toModel, { note: input.note ?? "" });
+    let built: ReturnType<DirectChatHost["buildSwitchHandoffBrief"]>;
+    try {
+      built = this.buildSwitchHandoffBrief(thread, fromAgent, input.toAgent, toModel, { note: input.note ?? "" });
+    } catch (error) {
+      if (error instanceof HandoffBriefBudgetError) return { ok: false, status: 400, error: error.message };
+      throw error;
+    }
     const nextEffort = input.effort !== undefined
       ? normalizeDirectChatEffort(input.effort, input.toAgent)
       : (fromAgent !== input.toAgent ? null : thread.effort);

@@ -183,19 +183,12 @@ describe("a family's record", () => {
     expect(stateOf(after, at(1))).toBe("rejected:cancelled-after-result");
   });
 
-  test("a HIGH finding (from build_review or unified finding), a refuted proof and a failed effective check each reject", () => {
+  test("a HIGH finding, a refuted proof and a failed effective check each reject", () => {
     const high = file("high");
     const run = build(high);
     store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at) VALUES (?, ?, ?, 'reviewed', ?, ?)")
       .run(run, high, REPO, JSON.stringify({ version: 1, findings: [{ severity: "HIGH", file: "a.ts", line: 1, scenario: "x" }] }), T0.toISOString());
     expect(stateOf(high, at(1))).toBe("rejected:high-finding");
-    // Unified finding table (v211) also rejects even without legacy build_review.findings_json.
-    const unified = file("high-unified");
-    const uRun = build(unified);
-    store.handle.prepare(`INSERT INTO finding (family_root, task_id, repo, source, source_run, severity, tier, summary, action, state, rounds, sent_by, sent_at)
-      VALUES (?, ?, ?, 'build-review', ?, 'HIGH', 'blocker', 'unified blocker', 'fix', 'open', 1, 'automatic review', ?)`)
-      .run(unified, unified, REPO, uRun, T0.toISOString());
-    expect(stateOf(unified, at(1))).toBe("rejected:high-finding");
     const refuted = file("refuted");
     const proof = build(refuted);
     store.saveProofVerdict(proof, "refuted", ["the report doesn't match the changes"], T0);

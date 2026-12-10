@@ -82,7 +82,7 @@ import { activeUnattendedGrant } from "./flow-unattended.js";
 import { planInChat } from "./chat-decide.js";
 import { flowDecisionAt } from "./chat-flow.js";
 import { flowPersonOf } from "./flow-send.js";
-import { parseHandoffIntentInput } from "./agent-handoff.js";
+import { buildHandoffBrief, HandoffBriefBudgetError, parseHandoffIntentInput } from "./agent-handoff.js";
 import { findingsInReach, findingSourceWords, findingStandingWords } from "./findings.js";
 import { flowInsights } from "./flow-insights.js";
 import { CARD_SOURCES, cardCatalogWords, readCardSpec } from "./card-catalog.js";
@@ -1982,6 +1982,13 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const handoffIntent = parsedIntent.hasExplicitFields || parsedIntent.intent.userWords !== undefined
         ? { ...parsedIntent.intent, ...(report && intentMode === undefined ? { mode: "investigate" as const } : {}) }
         : undefined;
+      if (handoffIntent !== undefined) {
+        try { buildHandoffBrief({ ...handoffIntent, objective: handoffIntent.objective ?? String(args["goal"] ?? "") }); }
+        catch (error) {
+          if (error instanceof HandoffBriefBudgetError) return { ok: false, message: error.message };
+          throw error;
+        }
+      }
       return draftProposal(
         ctx,
         "task",
@@ -2796,7 +2803,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   handoff_task: {
-    description: "Draft a confirmable agent-to-agent handoff card for an existing task, transferring its live worktree/branch and a typed HandoffBrief v2 (userWords, mode, constraints, decisions, rejected, relevantFiles, boundaries, refs) to another agent without discarding uncommitted changes.",
+    description: "Draft a confirmable agent-to-agent handoff card for an existing task, transferring its live worktree/branch and a typed HandoffBrief v2 (mode, constraints, decisions, rejected, relevantFiles, boundaries, refs; user words are attached verbatim by the host) to another agent without discarding uncommitted changes.",
     handle: (ctx, args) => {
       const target = requireAdmittedRef(ctx, { task: args.task });
       if (!target.ok) return target.result;
@@ -2814,6 +2821,11 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       }
       const parsedIntent = parseHandoffIntentInput(args as Record<string, unknown>, ctx.operatorMessage ?? null);
       if (!parsedIntent.ok) return { ok: false, message: parsedIntent.message };
+      try { buildHandoffBrief(parsedIntent.intent); }
+      catch (error) {
+        if (error instanceof HandoffBriefBudgetError) return { ok: false, message: error.message };
+        throw error;
+      }
       const hasIntent = parsedIntent.hasExplicitFields || parsedIntent.intent.userWords !== undefined;
       return draftSharedAction(
         ctx,
@@ -2844,6 +2856,11 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const { mode: _wfMode, ...rootIntentRaw } = args as Record<string, unknown>;
       const parsedRootIntent = parseHandoffIntentInput(rootIntentRaw, ctx.operatorMessage ?? null);
       if (!parsedRootIntent.ok) return { ok: false, message: parsedRootIntent.message };
+      try { buildHandoffBrief({ ...parsedRootIntent.intent, objective: args.goal }); }
+      catch (error) {
+        if (error instanceof HandoffBriefBudgetError) return { ok: false, message: error.message };
+        throw error;
+      }
       const normalizedSteps = [];
       for (let i = 0; i < args.steps.length; i += 1) {
         const step = args.steps[i]!;

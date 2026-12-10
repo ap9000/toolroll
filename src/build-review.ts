@@ -37,7 +37,7 @@ import type { ProcessProbe } from "./runner-process.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
-import { appendFindingEvent, candidateReviewStanding, reconcileVerifiedBlockersOnCleanReview, recordReviewFindings, sameFinding, type ReviewPassKind } from "./findings.js";
+import { recordReviewFindings } from "./findings.js";
 import { requestResultChanges } from "./result-actions.js";
 import { fileTaskProposal } from "./proposal.js";
 import { revisionSourceOf } from "./result-review.js";
@@ -116,7 +116,7 @@ export function regateAttempt(store: Store, run: Run): boolean {
   return store.builderAttemptsAt(run.taskRef, run.headRevision) >= 2;
 }
 
-function queueLocked(store: Store, repo: string, runId: number, root: string, now: Date, passKind: ReviewPassKind = "primary"): void {
+function queueLocked(store: Store, repo: string, runId: number, root: string, now: Date): void {
   const run = store.getRun(runId);
   if (run === null || run.role !== "builder") return;
   const regate = regateAttempt(store, run);
@@ -125,8 +125,7 @@ function queueLocked(store: Store, repo: string, runId: number, root: string, no
   const taskRef = store.refForId(run.taskRef);
   const taskChoseReviewer = taskRef?.reviewerProvider != null && reviewSwitch.source !== "project";
   if (!reviewSwitch.on && !taskChoseReviewer) return;
-  if (store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = ? AND state IN ('pending', 'reviewed')").get(runId, passKind) !== undefined) return;
-  if (passKind === "primary" && store.handle.prepare("SELECT 1 FROM build_review WHERE run = ?").get(runId) !== undefined) return;
+  if (store.handle.prepare("SELECT 1 FROM build_review WHERE run = ?").get(runId) !== undefined) return;
   // A regate counts only for a passing check on the exact prepared candidate (regateAttempt bound its head to it).
   if (regate ? !checkPassedOn(store, root, runId, run.headRevision!) : !checkPassed(store, root, runId)) return;
   const taskId = store.externalIdFor(run.taskRef);
@@ -134,73 +133,17 @@ function queueLocked(store: Store, repo: string, runId: number, root: string, no
   // A release or nightly candidate check only verifies an existing commit: no diff of its own to review. A regate
   // re-checks this task's own earlier attempt and is reviewed as that build would have been.
   if ((store.getScope(taskId)?.candidate ?? null) !== null && !regate) return;
-  const asked = store.requestReview(runId, AUTOMATIC_REVIEWER, now, undefined, "automatic", passKind);
-  const state = asked.ok ? "pending" : "not-reviewed";
-  const reason = asked.ok ? null : `the review could not start (${asked.detail ?? asked.reason})`;
-  const finishedAt = asked.ok ? null : now.toISOString();
-  store.handle.prepare(`INSERT INTO review_pass (
-    source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, reason, queued_at, finished_at
-  ) VALUES (?, ?, ?, ?, 'full', ?, ?, ?, ?, ?, ?, ?)`)
-    .run(runId, taskId, repo, passKind, asked.ok ? asked.id : null, state, run.baseRevision ?? null, run.headRevision ?? run.baseRevision ?? null, reason, now.toISOString(), finishedAt);
-  // Conservative rollback-safe legacy `build_review` projection: a pending required `final` pass keeps `state = 'pending'`
-  // so older pre-v211 readers fail closed instead of treating an unfinished final pass as green.
-  if (passKind === "primary") {
-    store.handle.prepare(`INSERT INTO build_review (run, task_id, repo, state, request, reason, queued_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(runId, taskId, repo, state, asked.ok ? asked.id : null, reason, now.toISOString(), finishedAt);
-  } else {
-    store.handle.prepare(`INSERT INTO build_review (run, task_id, repo, state, request, reason, queued_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(run) DO UPDATE SET state = CASE WHEN excluded.state = 'pending' THEN 'pending' ELSE excluded.state END, request = excluded.request, reason = excluded.reason, finished_at = excluded.finished_at`)
-      .run(runId, taskId, repo, state, asked.ok ? asked.id : null, reason, now.toISOString(), finishedAt);
-  }
+  const asked = store.requestReview(runId, AUTOMATIC_REVIEWER, now, undefined, "automatic");
+  store.handle.prepare(`INSERT INTO build_review (run, task_id, repo, state, request, reason, queued_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(runId, taskId, repo, asked.ok ? "pending" : "not-reviewed", asked.ok ? asked.id : null,
+      asked.ok ? null : `the review could not start (${asked.detail ?? asked.reason})`, now.toISOString(), asked.ok ? null : now.toISOString());
   store.bumpWake();
 }
 
-function settle(
-  store: Store,
-  runId: number,
-  state: "reviewed" | "not-reviewed",
-  fields: { findings?: BuildFinding[]; reason?: string; sentBackAs?: string | null; passKind?: ReviewPassKind; requestId?: number | null },
-  now: Date,
-): void {
-  const passKind = fields.passKind ?? "primary";
-  const finishedAt = now.toISOString();
-  if (fields.requestId != null) {
-    store.handle.prepare("UPDATE review_pass SET state = ?, reason = ?, sent_back_as = ?, finished_at = ? WHERE request_id = ? AND state = 'pending'")
-      .run(state, fields.reason ?? null, fields.sentBackAs ?? null, finishedAt, fields.requestId);
-  } else {
-    store.handle.prepare("UPDATE review_pass SET state = ?, reason = ?, sent_back_as = ?, finished_at = ? WHERE source_run = ? AND pass_kind = ? AND state = 'pending'")
-      .run(state, fields.reason ?? null, fields.sentBackAs ?? null, finishedAt, runId, passKind);
-  }
-  // Rollback-safe conservative projection into `build_review`:
-  // - pending required `final` pass keeps `state = 'pending'` so older readers never see green;
-  // - `findings_json` carries unresolved blockers as `HIGH` alongside follow-ups so older readers fail closed.
-  const pendingFinal = store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'final' AND state = 'pending' LIMIT 1").get(runId) !== undefined;
-  const projectedState: "pending" | "reviewed" | "not-reviewed" = pendingFinal ? "pending" : state;
-  const runRow = store.getRun(runId);
-  const head = runRow?.headRevision ?? runRow?.baseRevision ?? null;
-  const taskId = runRow === null ? null : store.externalIdFor(runRow.taskRef);
-  const scopeDigest = runRow?.scopeDigest ?? (taskId === null ? null : store.getScope(taskId)?.digest ?? null);
-  let projectedFindings = fields.findings;
-  if (projectedState === "reviewed" && fields.findings !== undefined && (fields.sentBackAs ?? null) === null) {
-    const standing = candidateReviewStanding(store, runId, head, scopeDigest);
-    if (standing.unresolvedBlockers.length > 0) {
-      const currentHighs = fields.findings.filter(one => one.severity === "HIGH");
-      const extraHigh: BuildFinding[] = standing.unresolvedBlockers
-        .filter(one => !currentHighs.some(h => sameFinding({ file: one.file, line: one.line, summary: one.summary }, { file: h.file, line: h.line, summary: h.scenario })))
-        .map(one => ({ severity: "HIGH", file: one.file ?? "(unresolved)", line: one.line ?? 1, scenario: one.summary }));
-      projectedFindings = [...fields.findings, ...extraHigh];
-    }
-  }
-  store.handle.prepare("UPDATE build_review SET state = ?, findings_json = ?, reason = ?, sent_back_as = ?, finished_at = ? WHERE run = ? AND (state = 'pending' OR ? = 'final')")
-    .run(
-      projectedState,
-      projectedFindings === undefined ? null : JSON.stringify({ version: FINDINGS_VERSION, findings: projectedFindings } satisfies BuildFindings),
-      fields.reason ?? null,
-      fields.sentBackAs ?? null,
-      projectedState === "pending" ? null : finishedAt,
-      runId,
-      passKind,
-    );
+function settle(store: Store, runId: number, state: "reviewed" | "not-reviewed", fields: { findings?: BuildFinding[]; reason?: string; sentBackAs?: string | null }, now: Date): void {
+  store.handle.prepare("UPDATE build_review SET state = ?, findings_json = ?, reason = ?, sent_back_as = ?, finished_at = ? WHERE run = ? AND state = 'pending'")
+    .run(state, fields.findings === undefined ? null : JSON.stringify({ version: FINDINGS_VERSION, findings: fields.findings } satisfies BuildFindings), fields.reason ?? null,
+      fields.sentBackAs ?? null, now.toISOString(), runId);
   store.bumpWake();
 }
 
@@ -272,20 +215,6 @@ export function fileReviewFollowUp(store: Store, input: { run: number; taskId: s
       if (!made.ok) throw new Error(made.message);
       store.recordAction({ at: now.toISOString(), actor: AUTOMATIC_REVIEWER, repo: input.repo, taskId: input.taskId, runId: input.run,
         action: REVIEW_FOLLOW_UP_ACTION, outcome: made.id, source: "work", detail: `Filed ${made.id} for ${listed.length} review finding${listed.length === 1 ? "" : "s"}` });
-      const followUpRows = store.handle.prepare("SELECT id, rounds FROM finding WHERE source = 'build-review' AND source_run = ? AND tier = 'follow-up' AND follow_up_task IS NULL").all(input.run);
-      for (const row of followUpRows) {
-        const fid = Number(row["id"]);
-        store.handle.prepare("UPDATE finding SET follow_up_task = ? WHERE id = ?").run(made.id, fid);
-        appendFindingEvent(store, {
-          findingId: fid,
-          actorKind: "system",
-          runId: input.run,
-          round: Number(row["rounds"]),
-          kind: "follow_up_filed",
-          detail: `Filed follow-up task ${made.id}.`,
-          at: now.toISOString(),
-        });
-      }
       return made.id;
     }));
   } catch {
@@ -564,18 +493,10 @@ function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => 
   // A pending review whose reviewer ended without settling it (a crash, a
   // recovered dead worker) is over: not reviewed, never run again.
   store.transact(() => {
-    const stale = store.handle.prepare(`SELECT b.run, b.repo, b.request, rr.pass_kind FROM build_review b JOIN review_request rr ON rr.id = b.request
+    const stale = store.handle.prepare(`SELECT b.run, b.repo FROM build_review b JOIN review_request rr ON rr.id = b.request
       LEFT JOIN run r ON r.id = b.reviewer_run
       WHERE b.state = 'pending' AND rr.consumed_at IS NOT NULL AND (b.reviewer_run IS NULL OR r.outcome IS NOT NULL)`).all();
-    for (const row of stale) {
-      if (mine(String(row["repo"]))) {
-        settle(store, Number(row["run"]), "not-reviewed", {
-          reason: "the review was interrupted",
-          passKind: row["pass_kind"] === "final" ? "final" : "primary",
-          requestId: row["request"] === null ? null : Number(row["request"]),
-        }, clock());
-      }
-    }
+    for (const row of stale) if (mine(String(row["repo"]))) settle(store, Number(row["run"]), "not-reviewed", { reason: "the review was interrupted" }, clock());
   });
 }
 
@@ -586,8 +507,7 @@ type AdmittedReview =
 
 function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, options: BuildReviewOptions): AdmittedReview {
   const { clock } = options;
-  const pending = store.handle.prepare("SELECT source_run AS run FROM review_pass WHERE request_id = ? AND state = 'pending'").get(request.id)
-    ?? store.handle.prepare("SELECT run FROM build_review WHERE request = ? AND state = 'pending'").get(request.id);
+  const pending = store.handle.prepare("SELECT run FROM build_review WHERE request = ? AND state = 'pending'").get(request.id);
   if (pending === undefined) {
     store.consumeReviewRequest(request.id, "model-review-retired", clock());
     return { kind: "done", report: null };
@@ -597,7 +517,7 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
   const notReviewed = (words: string): AdmittedReview => {
     store.transact(() => {
       store.consumeReviewRequest(request.id, "not-reviewed", clock());
-      settle(store, request.run, "not-reviewed", { reason: words, passKind: request.passKind, requestId: request.id }, clock());
+      settle(store, request.run, "not-reviewed", { reason: words }, clock());
     });
     return { kind: "done", report: { run: request.run, outcome: "not-reviewed", detail: words } };
   };
@@ -626,10 +546,7 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
       runner: options.runner, token: options.token, provider: spec.provider, model: spec.model,
       ...(options.watchIncarnation === undefined ? {} : { watchIncarnation: options.watchIncarnation }),
     }, clock());
-    if (outcome.ok) {
-      store.handle.prepare("UPDATE review_pass SET reviewer_run = ? WHERE request_id = ? AND state = 'pending'").run(outcome.reviewerRunId, request.id);
-      store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(outcome.reviewerRunId, request.run);
-    }
+    if (outcome.ok) store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(outcome.reviewerRunId, request.run);
     return outcome;
   });
   if (!admitted.ok) {
@@ -650,7 +567,7 @@ function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: 
     const reviewerRun = row["reviewer_run"] === null ? null : store.getRun(Number(row["reviewer_run"]));
     if (reviewerRun !== null && reviewerRun.outcome === null) store.finishRun(reviewerRun.id, { outcome: "failed", reason: "reviewer-error", now: clock() });
     store.consumeReviewRequest(request.id, "not-reviewed", clock());
-    settle(store, request.run, "not-reviewed", { reason: words, passKind: request.passKind, requestId: request.id }, clock());
+    settle(store, request.run, "not-reviewed", { reason: words }, clock());
   });
   return { run: request.run, outcome: "not-reviewed", detail: words };
 }
@@ -660,27 +577,20 @@ function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: 
  * run, send back on HIGH findings while send-backs remain, settle `build_review`, record HIGH findings, and file one
  * idempotent unapproved plan-first follow-up task for remaining MEDIUM/LOW findings whenever the pass does not send back.
  */
-function settleReviewPass(
+export function settleReviewPass(
   store: Store,
-  input: { reviewerRunId: number; sourceRunId: number; taskId: string; repo: string; root: string; findings: BuildFinding[]; clock: () => Date; passKind?: ReviewPassKind; requestId?: number | null },
+  input: { reviewerRunId: number; sourceRunId: number; taskId: string; repo: string; root: string; findings: BuildFinding[]; clock: () => Date },
 ): BuildReviewReport {
   const { reviewerRunId, sourceRunId, taskId, repo, root, findings, clock } = input;
-  const passKind = input.passKind ?? "primary";
   const high = findings.filter(one => one.severity === "HIGH");
-  const followUps = findings.filter(one => one.severity !== "HIGH");
-  const sourceRunRow = store.getRun(sourceRunId);
-  const reviewedHead = sourceRunRow?.headRevision ?? sourceRunRow?.baseRevision ?? null;
-  // The reviewer's ending, the send-back, unified findings, the settled row, and any follow-up commit together.
+  // The reviewer's ending, the send-back, the settled row, and any follow-up commit together.
   const settled = store.transact(() => {
     store.finishRun(reviewerRunId, { outcome: "no-change", reason: "reviewed", now: clock() });
     const sent = high.length > 0 && mayResend(store, taskId) ? sendBack(store, root, sourceRunId, taskId, repo, high, clock()) : null;
     const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
     const sentBackAs = sent?.ok ? sent.id : null;
-    if (sentBackAs === null) {
-      reconcileVerifiedBlockersOnCleanReview(store, { taskId, sourceRunId, reviewerRunId, reviewedHead, currentHigh: high }, clock());
-    }
-    recordReviewFindings(store, { run: sourceRunId, taskId, sentBackAs, high, followUps, allFindings: findings, revision: reviewedHead, reviewerRun: reviewerRunId }, clock());
-    settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(problem === null ? {} : { reason: problem }), passKind, requestId: input.requestId ?? null }, clock());
+    settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(problem === null ? {} : { reason: problem }) }, clock());
+    recordReviewFindings(store, { run: sourceRunId, taskId, sentBackAs, high }, clock());
     const followUp = sentBackAs === null ? fileReviewFollowUp(store, { run: sourceRunId, taskId, repo, findings }, clock()) : null;
     return { sentBackAs, problem, followUp };
   });
@@ -718,7 +628,7 @@ async function runAdmittedReview(
       }
       store.transact(() => {
         store.finishRun(admitted.reviewerRunId, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
-        settle(store, request.run, "not-reviewed", { reason: reviewed.words, passKind: request.passKind, requestId: request.id }, clock());
+        settle(store, request.run, "not-reviewed", { reason: reviewed.words }, clock());
       });
       return { run: request.run, outcome: "not-reviewed", detail: reviewed.words };
     }
@@ -730,8 +640,6 @@ async function runAdmittedReview(
       root: options.root,
       findings: reviewed.findings,
       clock,
-      passKind: request.passKind,
-      requestId: request.id,
     });
   } catch (error) {
     if (error instanceof RunHostHandedOff) {
@@ -752,15 +660,12 @@ export async function adoptReviewHost(
   const run = store.getRun(adopt.record.runId);
   if (run === null || run.outcome !== null || run.role !== "reviewer") return null;
   const repo = store.lookupRef(adopt.record.taskId)?.repo ?? "";
-  const passRow = store.handle.prepare("SELECT pass_kind FROM review_request WHERE id = ?").get(rev.requestId);
-  const passKind: ReviewPassKind = passRow?.["pass_kind"] === "final" ? "final" : "primary";
   const request: OpenReviewRequest = {
     id: rev.requestId,
     run: rev.sourceRunId,
     requestedBy: AUTOMATIC_REVIEWER,
     basis: "mode",
     origin: "automatic",
-    passKind,
     modeDigest: null,
     requestedAt: run.startedAt,
     taskRef: run.taskRef,
@@ -789,7 +694,7 @@ export async function adoptReviewHost(
     if (!reviewed.ok) {
       store.transact(() => {
         store.finishRun(run.id, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
-        settle(store, rev.sourceRunId, "not-reviewed", { reason: reviewed.words, passKind, requestId: rev.requestId }, clock());
+        settle(store, rev.sourceRunId, "not-reviewed", { reason: reviewed.words }, clock());
       });
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: reviewed.words };
     }
@@ -801,8 +706,6 @@ export async function adoptReviewHost(
       root: rev.evidenceRoot ?? options.root,
       findings: reviewed.findings,
       clock,
-      passKind,
-      requestId: rev.requestId,
     });
   } catch (error) {
     if (error instanceof RunHostHandedOff) {

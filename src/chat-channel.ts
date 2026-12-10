@@ -1,3 +1,4 @@
+import { handoffIntentTerms, parseHandoffIntentInput } from "./agent-handoff.js";
 import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
 /** Shared membership-chat identity, proposal previews and result links. Transport adapters never grant authority. */
 import { TYPED_START_LINE } from "./typed-start.js";
@@ -507,7 +508,12 @@ export function proposalPreview(
             action.terms.map((term) => phoneText(term, 1200)),
           );
     }
-    case "task":
+    case "task": {
+      const rawIntent = payload["handoffIntent"];
+      const parsedIntent = rawIntent !== undefined && rawIntent !== null && typeof rawIntent === "object" && !Array.isArray(rawIntent)
+        ? parseHandoffIntentInput(rawIntent as Record<string, unknown>, null, { allowUserWordsField: true })
+        : null;
+      const intentLines = parsedIntent?.ok ? handoffIntentTerms(parsedIntent.intent).map(line => phoneText(line, 1200)) : [];
       return card(
         `Create task in ${repoLabel || "the project"}: ${t("title", 120)}`,
         [
@@ -516,11 +522,13 @@ export function proposalPreview(
           ...(payload["report"] === true
             ? ["A scout task: it delivers a report, never a branch."]
             : []),
+          ...intentLines,
         ],
         payload["report"] === true
           ? "Confirm files it; a scout needs no approval."
           : "Confirm files it. You still approve its scope before work starts.",
       );
+    }
     case "next":
       return card(
         `Move ${taskName} to the front of its queue (now ${String(payload["position"] ?? "?")} of ${String(payload["of"] ?? "?")}).`,

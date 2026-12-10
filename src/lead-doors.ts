@@ -26,7 +26,7 @@ import { TURN_WALL_CLOCK_MS } from './converse.js';
 import { teamChatAuthorization, subscriptionTeamChatProvider, type TeamChatProviderResolver } from './team-chat-authorization.js';
 import { readProjectAccess } from "./project-access.js";
 import { TeamLeads } from './team-leads.js';
-import { parseHandoffIntentInput, persistTaskHandoffIntent } from "./agent-handoff.js";
+import { HandoffBriefBudgetError, HandoffBriefStorageError, parseHandoffIntentInput, persistTaskHandoffIntent } from "./agent-handoff.js";
 import { fileTaskProposal } from "./proposal.js";
 import { APPROVAL_PROOF, approvalOf, machineActing, proofDetailOf, proposeGuarded } from "./scope.js";
 import { ACCEPT_PROVED_ACTION } from "./assignment.js";
@@ -570,7 +570,7 @@ const DIRECT_EXECUTORS: Partial<Record<ProposalKind, (ctx: ExecBase) => DoorOutc
     if (planning === null) return refuse("refused", "that proposal carries an invalid planning choice");
     const rawIntent = payload["handoffIntent"];
     const parsedIntent = rawIntent !== undefined && rawIntent !== null && typeof rawIntent === "object" && !Array.isArray(rawIntent)
-      ? parseHandoffIntentInput(rawIntent as Record<string, unknown>, null)
+      ? parseHandoffIntentInput(rawIntent as Record<string, unknown>, null, { allowUserWordsField: true })
       : null;
     if (parsedIntent !== null && !parsedIntent.ok) return refuse("refused", parsedIntent.message);
     const intent = parsedIntent?.ok ? parsedIntent.intent : null;
@@ -587,13 +587,20 @@ const DIRECT_EXECUTORS: Partial<Record<ProposalKind, (ctx: ExecBase) => DoorOutc
     if (isCheckLevel(payload["checks"])) setTaskCheckLevel(store, filed.id, payload["checks"], actor.name, now);
     if (intent !== null) {
       const scope = store.getScope(filed.id);
-      persistTaskHandoffIntent(store, filed.id, {
-        ...intent,
-        objective: intent.objective ?? goal,
-        mode: intent.mode ?? (isInvestigate ? "investigate" : "build"),
-        acceptance: intent.acceptance ?? (scope?.acceptance ?? []).map(a => a.statement),
-        constraints: [...(intent.constraints ?? []), ...(scope?.outOfScope ? [scope.outOfScope] : [])],
-      });
+      try {
+        persistTaskHandoffIntent(store, filed.id, {
+          ...intent,
+          objective: intent.objective ?? goal,
+          mode: intent.mode ?? (isInvestigate ? "investigate" : "build"),
+          acceptance: intent.acceptance ?? (scope?.acceptance ?? []).map(a => a.statement),
+          constraints: [...(intent.constraints ?? []), ...(scope?.outOfScope ? [scope.outOfScope] : [])],
+        });
+      } catch (error) {
+        if (error instanceof HandoffBriefBudgetError || error instanceof HandoffBriefStorageError) {
+          return refuse("refused", error.message);
+        }
+        throw error;
+      }
     }
     return { ok: true, kind, said: filed.planning ? `filed ${filed.id} — the planner is reading the project before you approve anything` : `Filed ${filed.id}. Approve its plan to start work.`, taskId: filed.id };
   },

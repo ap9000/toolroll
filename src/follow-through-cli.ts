@@ -67,33 +67,11 @@ export async function findingCommand(positional: readonly string[], flags: Flags
   }
   if (action === "close") {
     const note = text(flags, "note");
-    if (target === undefined || note === undefined) return no(command, "usage", '`toolroll finding close <id> --note "why" [--round <n> --run <id> --head <sha> --scope-digest <digest>] --as <you> --token <t>`');
-    const findingId = Number(target);
-    const by = await prove(command, getFinding(store, findingId)?.repo ?? null);
+    if (target === undefined || note === undefined) return no(command, "usage", '`toolroll finding close <id> --note "why" --as <you> --token <t>`');
+    const by = await prove(command, getFinding(store, Number(target))?.repo ?? null);
     if (by === null) return 1;
-    // Re-read inside the closing boundary after proof (never decide before auth and write after).
-    const roundFlag = text(flags, "round");
-    const runFlag = text(flags, "run");
-    const headFlag = text(flags, "head");
-    const scopeFlag = text(flags, "scope-digest");
-    const closed = store.transact(() => {
-      const live = getFinding(store, findingId);
-      const expectedRound = roundFlag !== undefined ? Number(roundFlag) : (live?.rounds ?? NaN);
-      const defaultRun = live === null ? null : (
-        (live.sourceRun !== null ? store.getRun(live.sourceRun) : null)
-        ?? (() => {
-          const ref = store.lookupRef(live.taskId);
-          return ref === null ? null : store.runsFor(ref.id).find(one => one.role === "builder" && one.finishedAt !== null) ?? null;
-        })()
-      );
-      const runId = runFlag !== undefined ? Number(runFlag) : (defaultRun?.id ?? null);
-      const runObj = runId !== null && Number.isSafeInteger(runId) ? store.getRun(runId) : null;
-      const runTask = runObj === null ? null : store.externalIdFor(runObj.taskRef);
-      const head = headFlag !== undefined ? headFlag : (runObj?.headRevision ?? runObj?.baseRevision ?? null);
-      const scopeDigest = scopeFlag !== undefined ? scopeFlag : (runObj?.scopeDigest ?? (runTask === null ? null : store.getScope(runTask)?.digest ?? null));
-      return closeFinding(store, { id: findingId, expectedRound, runId, head, scopeDigest, by, note }, now);
-    });
-    return closed.ok ? ok(command, { finding: findingId, closedBy: by }, () => [`Finding #${target} is closed.`]) : no(command, "refused", closed.message);
+    const closed = closeFinding(store, Number(target), by, note, now);
+    return closed.ok ? ok(command, { finding: Number(target), closedBy: by }, () => [`Finding #${target} is closed.`]) : no(command, "refused", closed.message);
   }
   return no("finding", "usage", `try ${FINDING_ACTIONS.join(", ")}`);
 }

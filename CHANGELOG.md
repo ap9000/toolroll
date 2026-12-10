@@ -15,14 +15,12 @@ The Rust engine supervises live runs natively; Lead handoffs, results, and wakes
   of waiting on a full-queue sweep, speeding up automatic follow-through in Lead chat.
 
 ### Changed
-- Task handoffs (`toolroll task handoff` and Lead proposals) use a single typed intent brief and a strict, bounded
-  `HandoffResult` contract; agent `findingReplies` are recorded on the task page without ever auto-closing blockers.
-- Review findings and pass history (`primary` and `final`) are now tracked per candidate revision in a unified schema
-  (v211), scoping review gates and `close_finding` actions to the exact candidate while staying rollback-safe.
+- Task handoffs (`toolroll task handoff` and Lead proposals) use a single typed intent brief with read-only enforcement
+  for `investigate` mode and a strict, bounded `HandoffResult` contract (storing agent `findingReplies` as data only).
 
 ### Fixed
-- Run custody, hosted lease fencing, crash-replay settlement, and service-stopped review handbacks stay bound to the
-  exact launch and claim generation across worker restarts, `toolroll update`, and rollbacks.
+- Run custody, hosted lease fencing, crash-replay settlement, and operator stop forwarding stay bound to the exact
+  launch and claim generation across worker restarts, `toolroll update`, and rollbacks.
 
 ## 0.9.157 — 2026-12-09
 
