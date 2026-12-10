@@ -68,7 +68,7 @@ export function sendBackResumeOf(store: Store, taskRef: number, provider: string
 }
 
 /** Claude's own folder: CLAUDE_CONFIG_DIR when set, else `<home>/.claude` (as invoke.ts reads it). */
-export function claudeConfigDir(home: string, env: NodeJS.ProcessEnv = process.env): string {
+function claudeConfigDir(home: string, env: NodeJS.ProcessEnv = process.env): string {
   const set = env["CLAUDE_CONFIG_DIR"];
   return set !== undefined && set.trim() !== "" ? set : join(home, ".claude");
 }
@@ -291,7 +291,7 @@ export function carryPiSession(store: Store, sourceTaskRef: number, targetTaskRe
 }
 
 /** Copy the single authorized predecessor session file for cross-worktree resume (after transactional proof). */
-export function carryBuilderSessionFile(
+function carryBuilderSessionFile(
   store: Store,
   args: {
     provider: string;

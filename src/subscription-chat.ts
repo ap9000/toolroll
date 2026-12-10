@@ -663,7 +663,7 @@ export type SubscriptionSessionMode =
   | { kind: "agy-conversation"; binary: string }
   | { kind: "per-step" };
 
-export type SubscriptionLeadStepResult =
+type SubscriptionLeadStepResult =
   | { ok: true; answer: LeadProviderAnswer }
   | { ok: false; problem: string; quiet?: boolean; fallbackEligible?: boolean };
 

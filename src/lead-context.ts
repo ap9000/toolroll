@@ -315,17 +315,17 @@ export function leadContext(store: Store, repos: readonly string[], now: Date, o
   return leadContextData(store, repos, now, options).document;
 }
 
-export type LeadContextListDelta<T, K extends string | number> = {
+type LeadContextListDelta<T, K extends string | number> = {
   updated?: T[];
   removed?: K[];
 };
 
-export type LeadContextStringSetDelta = {
+type LeadContextStringSetDelta = {
   added?: string[];
   removed?: string[];
 };
 
-export type LeadContextProjectDelta = {
+type LeadContextProjectDelta = {
   repo: string;
   name?: string;
   decisions?: LeadContextListDelta<LeadContextBundle['projects'][number]['decisions'][number], number>;
