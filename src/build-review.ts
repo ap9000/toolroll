@@ -203,7 +203,10 @@ function settle(
           const projIndex = nextFindings.length;
           nextFindings.push({ severity: "HIGH", file: one.file ?? "(unresolved)", line: one.line ?? 1, scenario: one.summary });
           if (one.id !== null) {
-            recordFindingOccurrence(store, `build-review:${runId}:${projIndex}`, one.id, runId, finishedAt);
+            const projKey = passKind === "final"
+              ? `build-review:${runId}:final:${projIndex}`
+              : `build-review:${runId}:${projIndex}`;
+            recordFindingOccurrence(store, projKey, one.id, runId, finishedAt);
           }
         }
         projectedFindings = nextFindings;
@@ -689,6 +692,7 @@ function settleReviewPass(
   const followUps = findings.filter(one => one.severity !== "HIGH");
   const sourceRunRow = store.getRun(sourceRunId);
   const reviewedHead = sourceRunRow?.headRevision ?? sourceRunRow?.baseRevision ?? null;
+  const scopeDigest = sourceRunRow?.scopeDigest ?? store.getScope(taskId)?.digest ?? null;
   // The reviewer's ending, the send-back, unified findings, the settled row, and any follow-up commit together.
   const settled = store.transact(() => {
     store.finishRun(reviewerRunId, { outcome: "no-change", reason: "reviewed", now: clock() });
@@ -696,9 +700,9 @@ function settleReviewPass(
     const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
     const sentBackAs = sent?.ok ? sent.id : null;
     if (sentBackAs === null) {
-      reconcileVerifiedBlockersOnCleanReview(store, { taskId, sourceRunId, reviewerRunId, reviewedHead, currentHigh: high }, clock());
+      reconcileVerifiedBlockersOnCleanReview(store, { taskId, sourceRunId, reviewerRunId, reviewedHead, scopeDigest, currentHigh: high }, clock());
     }
-    recordReviewFindings(store, { run: sourceRunId, taskId, sentBackAs, high, followUps, allFindings: findings, revision: reviewedHead, reviewerRun: reviewerRunId }, clock());
+    recordReviewFindings(store, { run: sourceRunId, taskId, sentBackAs, high, followUps, allFindings: findings, revision: reviewedHead, reviewerRun: reviewerRunId, passKind }, clock());
     settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(problem === null ? {} : { reason: problem }), passKind, requestId: input.requestId ?? null }, clock());
     const followUp = sentBackAs === null ? fileReviewFollowUp(store, { run: sourceRunId, taskId, repo, findings }, clock()) : null;
     return { sentBackAs, problem, followUp };
