@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.162 — 2026-12-10
+
+The Roadmap on the Mac, work that never silently stops, and faster releases.
+
+### New
+- **Roadmap in the Mac app**: board and list, inspector, ⌘K actions, ⌘Z undo, the same Linear shortcuts as the web,
+  and Swipe to decide with a two-finger swipe or ←/→.
+- `toolroll doctor` shows the private-data check: each app folder's last result and which program needs Full Disk Access.
+
+### Changed
+- When Toolroll can't finish reading another app's data (Safari and others), builds keep running with that whole
+  folder blocked, instead of every build being refused; it explains once which program needs Full Disk Access.
+- Roadmap grouping and sorting cover all items, not just the loaded page; every shortcut shown in help works.
+- The worker log names why a build couldn't start, and identical lines repeat at most once every 5 minutes.
+
+### Fixed
+- A review picked up after a restart checks that it saw the whole change, like a fresh review.
+
 ## 0.9.161 — 2026-12-10
 
 Swipe to decide, reviews that read only your change, and a leaner disk.
