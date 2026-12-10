@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test } from "vitest";
-import { assignmentOf, finishAutomatically } from "./assignment.js";
+import { assignmentOf, checkAssignmentAsOperator, finishAutomatically } from "./assignment.js";
 import { buildReviewOf, buildReviewPass, startReviewSlots } from "./build-review.js";
 import type { Runner } from "./builder.js";
 import { followBuiltRun } from "./check-repair.js";
@@ -44,12 +44,19 @@ import {
 } from "./findings.js";
 import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
 import { runOperate } from "./operate.js";
+import { verifyApproverByPassword } from "./principal.js";
+import { requestResultChanges } from "./result-actions.js";
+import { revisionSourceOf } from "./result-review.js";
 import { followThroughData } from "./server/task-view-data.js";
 import { register } from "./runner.js";
+import * as installedScope from "./scope.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { BUILT_IN, openStore, type Store } from "./store.js";
+import { reviewStandingBlockers } from "./task-status.js";
 import { changedHistory, historySnapshot } from "./toolroll-update.js";
-import { sealVerificationReceipt } from "./verification-evidence.js";
+import { sealVerificationReceipt, verificationEvidence } from "./verification-evidence.js";
+import { workIndexPage } from "./work-index.js";
+import { deploymentCandidate } from "../scripts/deploy-candidate.mjs";
 import { fakePid } from "../test/fake-pid.js";
 import { v210Schema } from "../test/schema-history.js";
 
@@ -211,7 +218,7 @@ function makeWorld() {
 }
 
 describe("Hole 1 — trust-boundary classification on the production review path (no NULL class)", () => {
-  test("omitted invariantClass defaults to trust-boundary and model 'functional' on protected/auth findings is overridden", async () => {
+  test("omitted invariantClass and model 'functional' labels both stay trust-boundary (never downgraded by model)", async () => {
     const world = makeWorld();
     const { store, repo, root, fileTask, finishBuild, runReview } = world;
     store.setApprovalRules(repo, { notRequester: false, protectProject: false, protectedPaths: ["src/billing/**"] }, "alex", T0);
@@ -224,27 +231,22 @@ describe("Hole 1 — trust-boundary classification on the production review path
     maybeRequestAutoReview(store, repo, run1, true, false, at(1), root);
 
     await runReview([
-      // Omitted invariantClass on an ordinary-looking file -> must still default to trust-boundary (never NULL).
+      // Omitted invariantClass -> defaults to trust-boundary (never NULL).
       { severity: "HIGH", file: "src/math.ts", line: 1, scenario: "Division by zero returns NaN." },
-      // Model claims 'functional' on a protected path -> overridden to trust-boundary.
+      // Model claims 'functional' on a protected path -> stays trust-boundary.
       { severity: "HIGH", file: "src/billing/pay.ts", line: 1, scenario: "Rounding error in total.", invariantClass: "functional" },
-      // Model claims 'functional' on an auth/approval scenario -> overridden to trust-boundary.
+      // Model claims 'functional' on an auth/approval scenario -> stays trust-boundary.
       { severity: "HIGH", file: "src/math.ts", line: 10, scenario: "Caller can bypass approval without password.", invariantClass: "functional" },
-      // Truly non-protected functional finding -> stays functional.
+      // Even an ordinary-looking finding labeled 'functional' by a model stays trust-boundary (model cannot downgrade).
       { severity: "HIGH", file: "src/math.ts", line: 30, scenario: "Off-by-one when formatting display label.", invariantClass: "functional" },
     ]);
 
     const saved = findingsOfTask(store, "t-h1");
     expect(saved).toHaveLength(4);
-    // Zero build-review rows may ever have NULL invariant_class.
-    for (const one of saved) expect(one.invariantClass).not.toBeNull();
-    expect(saved.find(f => f.summary.includes("Division by zero"))?.invariantClass).toBe("trust-boundary");
-    expect(saved.find(f => f.file === "src/billing/pay.ts")?.invariantClass).toBe("trust-boundary");
-    expect(saved.find(f => f.summary.includes("bypass approval"))?.invariantClass).toBe("trust-boundary");
-    expect(saved.find(f => f.summary.includes("Off-by-one"))?.invariantClass).toBe("functional");
+    for (const one of saved) expect(one.invariantClass).toBe("trust-boundary");
 
     // Clean subsequent review with a real git diff + counted builder answers:
-    // ONLY the truly functional finding auto-closes; every trust-boundary finding moves to proposed-close and keeps standing blocked.
+    // NO model-reported finding auto-closes; every protected finding moves only to proposed-close and keeps standing blocked.
     const revTask = buildReviewOf(store, run1)!.sentBackAs!;
     const head2 = git.commit({ "src/auth.ts": "v3\n", "src/billing/pay.ts": "v3\n", "src/math.ts": "v3\n" }, "r2");
     const { run: run2, scopeDigest: scope2 } = finishBuild(revTask, { base: head1, head: head2, worktree: git.dir });
@@ -258,14 +260,14 @@ describe("Hole 1 — trust-boundary classification on the production review path
     await runReview([]);
 
     const after = findingsOfTask(store, revTask);
-    expect(after.find(f => f.summary.includes("Off-by-one"))).toMatchObject({ state: "closed", verifiedSha: head2 });
-    for (const tb of after.filter(f => f.invariantClass === "trust-boundary")) {
+    for (const tb of after) {
       expect(tb.state).toBe("accepted");
       expect(tb.closureState).toBe("proposed-close");
+      expect(tb.verifiedSha).toBeNull();
     }
     const standing = candidateReviewStanding(store, run2, head2, scope2);
     expect(standing.passed).toBe(false);
-    expect(standing.unresolvedBlockers).toHaveLength(3);
+    expect(standing.unresolvedBlockers).toHaveLength(4);
   });
 
   test("even a manually NULLed invariant_class row never auto-closes on clean review", () => {
@@ -794,5 +796,513 @@ describe("HandoffResult.findingReplies — untrusted builder reply channel", () 
     const standing = candidateReviewStanding(store, run2, head2, scope2);
     expect(standing.passed).toBe(false);
     expect(standing.unresolvedBlockers).toHaveLength(3);
+  });
+});
+
+describe("Codex rl1full BLOCKERs 1-6 and follow-ups 7-9", () => {
+  test("BLOCKER 1 — model 'functional' label never downgrades or authorizes auto-closure (including invoices.ts cross-customer IDOR)", async () => {
+    const world = makeWorld();
+    const { store, repo, root, fileTask, finishBuild, runReview } = world;
+    const git = makeGitRepo({ "src/api/invoices.ts": "v1\n", "src/math.ts": "v1\n" });
+    const base = git.head();
+    const head1 = git.commit({ "src/api/invoices.ts": "v2\n", "src/math.ts": "v2\n" }, "r1");
+
+    fileTask("t-b1", "Expose invoice list", ["src/api/invoices.ts", "src/math.ts"]);
+    const { run: run1 } = finishBuild("t-b1", { base, head: head1, worktree: git.dir });
+    maybeRequestAutoReview(store, repo, run1, true, false, at(1), root);
+    await runReview([
+      { severity: "HIGH", file: "src/api/invoices.ts", line: 1, scenario: "Changing customerId returns another customer's invoices.", invariantClass: "functional" },
+      { severity: "HIGH", file: "src/math.ts", line: 1, scenario: "Off-by-one when formatting display label.", invariantClass: "functional" },
+    ]);
+
+    const revTask = buildReviewOf(store, run1)!.sentBackAs!;
+    const saved = findingsOfTask(store, revTask);
+    expect(saved).toHaveLength(2);
+    // Model labels can NEVER downgrade a finding to functional: both remain protected (trust-boundary).
+    for (const one of saved) expect(one.invariantClass).toBe("trust-boundary");
+
+    const head2 = git.commit({ "src/api/invoices.ts": "v3\n", "src/math.ts": "v3\n" }, "r2");
+    const { run: run2, scopeDigest: scope2 } = finishBuild(revTask, { base: head1, head: head2, worktree: git.dir });
+    attachFindings(store, store.lookupRef(revTask)!.id, run2, at(2));
+    for (const f of saved) {
+      saveFindingAnswer(store, run2, { key: "k", finding: f.id, answer: "fixed", detail: "Fixed in commit" }, at(2));
+    }
+    settleFindingAnswers(store, run2, git.dir, at(3));
+    maybeRequestAutoReview(store, repo, run2, true, false, at(3), root);
+    await runReview([]);
+
+    // Neither finding auto-closed: protected findings stay blocking until a person closes them.
+    for (const f of findingsOfTask(store, revTask)) {
+      expect(f.state).toBe("accepted");
+      expect(f.closureState).toBe("proposed-close");
+      expect(f.verifiedSha).toBeNull();
+    }
+    const standing = candidateReviewStanding(store, run2, head2, scope2);
+    expect(standing.passed).toBe(false);
+    expect(standing.unresolvedBlockers).toHaveLength(2);
+
+    // Even a host-classified functional label NEVER downgrades billing/API/cross-customer/data-access findings.
+    const hostSecurity = sendFinding(store, {
+      taskId: revTask,
+      source: "build-review",
+      by: "automatic review",
+      summary: "Changing customerId returns another customer's invoices.",
+      file: "src/api/invoices.ts",
+      line: 25,
+      severity: "HIGH",
+      tier: "blocker",
+      invariantClass: "functional",
+      invariantClassOrigin: "host",
+      run: run2,
+      revision: head2,
+      key: `build-review:${run2}:host-probe`,
+    }, at(4));
+    if (!hostSecurity.ok) throw new Error(hostSecurity.message);
+    expect(getFinding(store, hostSecurity.id)?.invariantClass).toBe("trust-boundary");
+  });
+
+  test("BLOCKER 2 — automatic closure requires counted answer on exact reviewed head AND passing review_check_receipt", async () => {
+    const world = makeWorld();
+    const { store, repo, root, fileTask, finishBuild, runReview } = world;
+    const git = makeGitRepo({ "src/calc.ts": "export const x = 1;\n" });
+    const base = git.head();
+    const headA = git.commit({ "src/calc.ts": "export const x = 2;\n" }, "a");
+    const headB = git.commit({ "src/calc.ts": "export const x = 3;\n" }, "b");
+    const headC = git.commit({ "src/calc.ts": "export const x = 3; // comment\n" }, "c");
+
+    fileTask("t-b2", "Fix calculation");
+    const { run: runA } = finishBuild("t-b2", { base, head: headA, worktree: git.dir });
+    const sent = sendFinding(store, {
+      taskId: "t-b2",
+      source: "build-review",
+      by: "automatic review",
+      summary: "Off-by-one when formatting display label.",
+      file: "src/calc.ts",
+      line: 1,
+      severity: "HIGH",
+      tier: "blocker",
+      invariantClass: "functional",
+      invariantClassOrigin: "host",
+      run: runA,
+      revision: headA,
+      key: `build-review:${runA}:0`,
+    }, at(1));
+    if (!sent.ok) throw new Error(sent.message);
+    expect(getFinding(store, sent.id)?.invariantClass).toBe("functional");
+
+    // Count answer at headB.
+    const { run: runB, scopeDigest: scopeB } = finishBuild("t-b2", { base: headA, head: headB, worktree: git.dir });
+    attachFindings(store, store.lookupRef("t-b2")!.id, runB, at(2));
+    saveFindingAnswer(store, runB, { key: "k", finding: sent.id, answer: "fixed", detail: "Updated calc" }, at(2));
+    settleFindingAnswers(store, runB, git.dir, at(3));
+    expect(getFinding(store, sent.id)?.state).toBe("accepted");
+
+    // Probe 1 (Codex's exact probe): review at headC with ZERO review_check_receipts and answer only on headB (not headC).
+    const { run: runC, scopeDigest: scopeC } = finishBuild("t-b2", { base: headB, head: headC, worktree: git.dir });
+    maybeRequestAutoReview(store, repo, runC, true, false, at(4), root);
+    await runReview([]);
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", closureState: "proposed-close", verifiedSha: null });
+    expect(candidateReviewStanding(store, runC, headC, scopeC)).toMatchObject({ passed: false });
+
+    // Probe 2: review at exact headB with ZERO review_check_receipts -> STILL stays proposed-close!
+    maybeRequestAutoReview(store, repo, runB, true, false, at(5), root);
+    await runReview([]);
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", closureState: "proposed-close", verifiedSha: null });
+    expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: false });
+
+    // Probe 3: with a passing broker-authored review_check_receipt on exact (reviewerRun, runB, headB) -> auto-closes cleanly!
+    const revRunB = buildReviewOf(store, runB)!.reviewerRun!;
+    store.handle.prepare(`INSERT INTO review_check_receipt (
+      reviewer_run, source_run, head, command_id, approval_digest, targets_json, status, exit_code, timed_out, at
+    ) VALUES (?, ?, ?, 'quick', 'appr-b', '[]', 'passed', 0, 0, ?)`).run(revRunB, runB, headB, at(6).toISOString());
+    reconcileVerifiedBlockersOnCleanReview(store, {
+      taskId: "t-b2",
+      sourceRunId: runB,
+      reviewerRunId: revRunB,
+      reviewedHead: headB,
+      scopeDigest: scopeB,
+      currentHigh: [],
+    }, at(6));
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", closureState: null, verifiedSha: headB, verifiedByRun: revRunB });
+    expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: true, unresolvedBlockers: [] });
+  });
+
+  test("BLOCKER 3 & Hole 6 — verified closure NEVER carries to another head or another scope (no verifiedByRun < runId shortcut)", async () => {
+    const world = makeWorld();
+    const { store, repo, root, fileTask, finishBuild, runReview } = world;
+    const git = makeGitRepo({ "src/calc.ts": "v1\n" });
+    const base = git.head();
+    const headA = git.commit({ "src/calc.ts": "v2\n" }, "a");
+    const headB = git.commit({ "src/calc.ts": "v3\n" }, "b-reverts-fix");
+
+    fileTask("t-b3", "Fix calc");
+    const { run: runA, scopeDigest: scopeA } = finishBuild("t-b3", { base, head: headA, worktree: git.dir });
+    const sent = sendFinding(store, {
+      taskId: "t-b3",
+      source: "build-review",
+      by: "automatic review",
+      summary: "Off-by-one when formatting display label.",
+      file: "src/calc.ts",
+      line: 1,
+      severity: "HIGH",
+      tier: "blocker",
+      invariantClass: "functional",
+      run: runA,
+      revision: base,
+      key: `build-review:${runA}:0`,
+    }, at(1));
+    if (!sent.ok) throw new Error(sent.message);
+    store.handle.prepare("UPDATE finding SET invariant_class = 'functional' WHERE id = ?").run(sent.id);
+
+    // Run A gets a clean review and a verified closure on (headA, scopeA) with reviewerRun < runB.
+    maybeRequestAutoReview(store, repo, runA, true, false, at(1), root);
+    await runReview([]);
+    const revRunA = buildReviewOf(store, runA)!.reviewerRun!;
+    const receiptA = Number(store.handle.prepare(`INSERT INTO review_check_receipt (
+      reviewer_run, source_run, head, command_id, approval_digest, targets_json, status, exit_code, timed_out, at
+    ) VALUES (?, ?, ?, 'quick', 'appr-a', '[]', 'passed', 0, 0, ?)`).run(revRunA, runA, headA, at(2).toISOString()).lastInsertRowid);
+    store.handle.prepare("UPDATE finding SET state = 'closed', closure_state = NULL, verified_sha = ?, verified_by_run = ?, closed_by = 'automatic review', closed_note = 'verified', closed_at = ? WHERE id = ?")
+      .run(headA, revRunA, at(2).toISOString(), sent.id);
+    store.handle.prepare(`INSERT INTO finding_event (finding_id, actor_kind, run_id, round, kind, sha, receipt_id, verdict, at)
+      VALUES (?, 'reviewer', ?, 1, 'closed', ?, ?, ?, ?)`).run(sent.id, revRunA, headA, receiptA, scopeA, at(2).toISOString());
+
+    // Exact (headA, scopeA) passes.
+    expect(candidateReviewStanding(store, runA, headA, scopeA)).toMatchObject({ passed: true, unresolvedBlockers: [] });
+
+    // Candidate B on a DIFFERENT head (headB) with runB > revRunA and clean review (no receipt on headB):
+    // MUST NOT inherit verified closure from headA!
+    const { run: runB } = finishBuild("t-b3", { base: headA, head: headB, worktree: git.dir });
+    maybeRequestAutoReview(store, repo, runB, true, false, at(3), root);
+    await runReview([]);
+    expect(revRunA).toBeLessThan(runB);
+    const standingDiffHead = candidateReviewStanding(store, runB, headB, scopeA);
+    expect(standingDiffHead.passed).toBe(false);
+    expect(standingDiffHead.unresolvedBlockers.map(b => b.id)).toContain(sent.id);
+
+    // Candidate C on the SAME headA but a DIFFERENT scope digest: MUST NOT inherit verified closure from scopeA!
+    propose(store, {
+      taskId: "t-b3",
+      goal: "Changed scope after verification",
+      acceptance: [{ id: "c1", statement: "Checks pass", how: null, evidence: ["check"] }],
+      now: at(4),
+    });
+    const scopeC = store.getScope("t-b3")!.digest;
+    expect(scopeC).not.toBe(scopeA);
+    expect(approve(store, "t-b3", "alex", at(4), scopeC, world.token)).toMatchObject({ ok: true });
+    const { run: runC } = finishBuild("t-b3", { base, head: headA, worktree: git.dir });
+    maybeRequestAutoReview(store, repo, runC, true, false, at(4), root);
+    await runReview([]);
+    const standingDiffScope = candidateReviewStanding(store, runC, headA, scopeC);
+    expect(standingDiffScope.passed).toBe(false);
+    expect(standingDiffScope.unresolvedBlockers.map(b => b.id)).toContain(sent.id);
+  });
+
+  test("BLOCKER 4 — manual completion, Work readiness, and deployment enforce complete standing (mismatched head/scope blocks all gates)", async () => {
+    const world = makeWorld();
+    const { store, repo, root, token, fileTask, finishBuild, runReview } = world;
+    const git = makeGitRepo({ "src/ok.ts": "v1\n" });
+    const base = git.head();
+    const head1 = git.commit({ "src/ok.ts": "v2\n" }, "clean");
+    const wrongHead = "e".repeat(40);
+
+    fileTask("t-b4", "Clean feature");
+    const { run, scopeDigest } = finishBuild("t-b4", { base, head: head1, worktree: git.dir });
+    maybeRequestAutoReview(store, repo, run, true, false, at(1), root);
+    await runReview([]);
+
+    // Corrupt review_pass.reviewed_head (primary pass reviewed wrong commit, 0 HIGHs).
+    store.handle.prepare("UPDATE review_pass SET reviewed_head = ? WHERE source_run = ?").run(wrongHead, run);
+    expect(candidateReviewStanding(store, run, head1, scopeDigest)).toMatchObject({ passed: false, mismatchReason: "reviewed-head-mismatch" });
+
+    // 1. assignmentOf readiness MUST carry a blocker (not empty!).
+    const snap = assignmentOf(store, "t-b4", at(2), { principal: "operator", repos: [repo] }, root)!;
+    expect(snap.readiness?.blockers.length).toBeGreaterThan(0);
+
+    // 2. Work index MUST report the same blocker (Needs you, not Ready).
+    const page = workIndexPage(store, at(2), { principal: "operator", repos: [repo] }, { root });
+    const item = page.items.find(one => one.rootId === "t-b4");
+    expect(item?.status.label).not.toBe("Ready");
+
+    // 3. Manual completion MUST refuse.
+    const verified = verifyApproverByPassword(store, "alex", token, [repo]);
+    if (!verified.ok) throw new Error("approver fixture");
+    const manual = checkAssignmentAsOperator(store, "t-b4", snap.receipt!.digest, verified.who, at(2), root);
+    expect(manual).toMatchObject({ ok: false, reason: "not-ready" });
+
+    // 4. Even if completion was recorded earlier before review_pass drifted, deploymentCandidate MUST refuse!
+    store.handle.prepare("UPDATE review_pass SET reviewed_head = ? WHERE source_run = ?").run(head1, run);
+    const greenSnap = assignmentOf(store, "t-b4", at(2), { principal: "operator", repos: [repo] }, root)!;
+    expect(checkAssignmentAsOperator(store, "t-b4", greenSnap.receipt!.digest, verified.who, at(2), root)).toMatchObject({ ok: true });
+    store.handle.prepare("UPDATE review_pass SET scope_digest = 'other-scope' WHERE source_run = ?").run(run);
+    expect(() => deploymentCandidate(store, { runId: run, head: head1, evidenceRoot: root, now: at(3) }, {
+      assignmentOf,
+      verificationEvidence,
+      installedScope,
+      installedStanding: { candidateReviewStanding, reviewStandingBlockers },
+    })).toThrow(/isn't ready to deploy/i);
+
+    // 5. Review-disabled work (no review pass, no blockers) still completes manually and deploys cleanly.
+    fileTask("t-b4-norev", "Review disabled feature");
+    const { run: noRevRun } = finishBuild("t-b4-norev", { base, head: head1, worktree: git.dir });
+    const noRevSnap = assignmentOf(store, "t-b4-norev", at(4), { principal: "operator", repos: [repo] }, root)!;
+    expect(noRevSnap.readiness?.blockers).toEqual([]);
+    expect(checkAssignmentAsOperator(store, "t-b4-norev", noRevSnap.receipt!.digest, verified.who, at(4), root)).toMatchObject({ ok: true });
+    expect(deploymentCandidate(store, { runId: noRevRun, head: head1, evidenceRoot: root, now: at(4) }, {
+      assignmentOf,
+      verificationEvidence,
+      installedScope,
+      installedStanding: { candidateReviewStanding, reviewStandingBlockers },
+    })).toMatchObject({ taskId: "t-b4-norev", runId: noRevRun });
+  });
+
+  test("BLOCKER 5 — human closure rejects a sibling candidate in the same family", async () => {
+    const world = makeWorld();
+    const { store, repo, root, fileTask, finishBuild } = world;
+    const git = makeGitRepo({ "src/auth.ts": "v1\n" });
+    const base = git.head();
+    const headParent = git.commit({ "src/auth.ts": "v2\n" }, "parent");
+
+    fileTask("t-b5", "Parent work");
+    const { run: runParent } = finishBuild("t-b5", { base, head: headParent, worktree: git.dir });
+    const rev1 = requestResultChanges(store, root, {
+      run: runParent,
+      source: revisionSourceOf(store.getScope("t-b5")!.digest),
+      actor: "alex",
+      repos: [repo],
+      batch: "",
+      note: "Left sibling revision",
+      path: "",
+      line: "",
+      request: "1".repeat(32),
+      allowMode: true,
+      origin: "person",
+    }, at(1));
+    if (!rev1.ok) throw new Error(rev1.message);
+    const rev2 = requestResultChanges(store, root, {
+      run: runParent,
+      source: revisionSourceOf(store.getScope("t-b5")!.digest),
+      actor: "alex",
+      repos: [repo],
+      batch: "",
+      note: "Right sibling revision",
+      path: "",
+      line: "",
+      request: "2".repeat(32),
+      allowMode: true,
+      origin: "person",
+    }, at(1));
+    if (!rev2.ok) throw new Error(rev2.message);
+    const leftTask = rev1.id;
+    const rightTask = rev2.id;
+
+    const headLeft = git.commit({ "src/auth.ts": "v3-left\n" }, "left");
+    const headRight = git.commit({ "src/auth.ts": "v3-right\n" }, "right");
+    const { run: runLeft, scopeDigest: scopeLeft } = finishBuild(leftTask, { base: headParent, head: headLeft, worktree: git.dir });
+    const { run: runRight, scopeDigest: scopeRight } = finishBuild(rightTask, { base: headParent, head: headRight, worktree: git.dir });
+
+    // Raise a trust-boundary finding on the LEFT sibling (runLeft).
+    recordReviewFindings(store, {
+      run: runLeft,
+      taskId: leftTask,
+      sentBackAs: null,
+      high: [{ severity: "HIGH", file: "src/auth.ts", line: 1, scenario: "Left sibling auth bypass." }],
+      revision: headLeft,
+    }, at(2));
+    const [leftFinding] = findingsOfTask(store, leftTask);
+    expect(leftFinding).toBeDefined();
+
+    // Closing the LEFT sibling's finding using the RIGHT sibling's exact tuple MUST be refused!
+    const crossClose = closeFinding(store, {
+      id: leftFinding!.id,
+      expectedRound: leftFinding!.rounds,
+      runId: runRight,
+      head: headRight,
+      scopeDigest: scopeRight,
+      by: "alex",
+      note: "Attempt cross-sibling closure",
+    }, at(3));
+    expect(crossClose).toMatchObject({ ok: false });
+    expect(getFinding(store, leftFinding!.id)?.state).toBe("open");
+
+    // Closing with the LEFT sibling's own exact tuple succeeds.
+    expect(closeFinding(store, {
+      id: leftFinding!.id,
+      expectedRound: leftFinding!.rounds,
+      runId: runLeft,
+      head: headLeft,
+      scopeDigest: scopeLeft,
+      by: "alex",
+      note: "Verified on left sibling",
+    }, at(3))).toEqual({ ok: true });
+  });
+
+  test("BLOCKER 6 — candidate-specific waiver on A does not strand web flow on descendant candidate B", async () => {
+    const world = makeWorld();
+    const { store, repo, root, fileTask, finishBuild, runReview } = world;
+    const git = makeGitRepo({ "src/auth.ts": "v1\n" });
+    const base = git.head();
+    const headA = git.commit({ "src/auth.ts": "v2\n" }, "a");
+
+    fileTask("t-b6", "Auth work");
+    const { run: runA, scopeDigest: scopeA } = finishBuild("t-b6", { base, head: headA, worktree: git.dir });
+    // Disable auto send-back by filing finding directly on t-b6 / runA.
+    recordReviewFindings(store, {
+      run: runA,
+      taskId: "t-b6",
+      sentBackAs: null,
+      high: [{ severity: "HIGH", file: "src/auth.ts", line: 1, scenario: "Auth guard bypass." }],
+      revision: headA,
+    }, at(1));
+    const [finding] = findingsOfTask(store, "t-b6");
+    expect(finding).toBeDefined();
+
+    // Person closes finding for candidate A.
+    expect(closeFinding(store, {
+      id: finding!.id,
+      expectedRound: finding!.rounds,
+      runId: runA,
+      head: headA,
+      scopeDigest: scopeA,
+      by: "alex",
+      note: "Waived for candidate A",
+    }, at(2))).toEqual({ ok: true });
+
+    // Create descendant candidate B from candidate A.
+    const rev = requestResultChanges(store, root, {
+      run: runA,
+      source: revisionSourceOf(scopeA),
+      actor: "alex",
+      repos: [repo],
+      batch: "",
+      note: "Follow-up change",
+      path: "",
+      line: "",
+      request: "3".repeat(32),
+      allowMode: true,
+      origin: "person",
+    }, at(3));
+    if (!rev.ok) throw new Error(rev.message);
+    const taskB = rev.id;
+    const headB = git.commit({ "src/auth.ts": "v3\n" }, "b");
+    const { run: runB, scopeDigest: scopeB } = finishBuild(taskB, { base: headA, head: headB, worktree: git.dir });
+    maybeRequestAutoReview(store, repo, runB, true, false, at(4), root);
+    await runReview([]);
+
+    // Candidate B cannot inherit A's waiver -> standing blocks B.
+    expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: false });
+
+    // Web projection for B MUST NOT hide the action: shows unresolved state, openFindings >= 1, canClose: true bound to B!
+    const webB = followThroughData(store, root, taskB, `/t/${taskB}`, true, at(5));
+    expect(webB.openFindings).toBeGreaterThanOrEqual(1);
+    const itemB = webB.findings?.items.find(i => i.id === finding!.id);
+    expect(itemB).toMatchObject({
+      id: finding!.id,
+      canClose: true,
+      runId: runB,
+      head: headB,
+      scopeDigest: scopeB,
+    });
+    expect(itemB?.state).not.toBe("closed");
+
+    // Submitting the bound action for B clears B cleanly without breaking A.
+    expect(closeFinding(store, {
+      id: itemB!.id,
+      expectedRound: itemB!.round,
+      runId: itemB!.runId,
+      head: itemB!.head,
+      scopeDigest: itemB!.scopeDigest,
+      by: "alex",
+      note: "Re-verified and closed for candidate B",
+    }, at(6))).toEqual({ ok: true });
+    expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: true, unresolvedBlockers: [] });
+  });
+
+  test("FOLLOW-UP 7 — historical backfill translates legacy HIGH-only index keys without dropping LOW/MEDIUM findings", () => {
+    const world = makeWorld();
+    const { store, repo, fileTask, finishBuild } = world;
+    const git = makeGitRepo({ "src/a.ts": "v1\n", "src/b.ts": "v1\n" });
+    const base = git.head();
+    const head1 = git.commit({ "src/a.ts": "v2\n", "src/b.ts": "v2\n" }, "r1");
+    fileTask("t-f7");
+    const { run } = finishBuild("t-f7", { base, head: head1, worktree: git.dir });
+
+    // Legacy build_review has [LOW A, HIGH B], while pre-v212 finding table has HIGH B at key `:0` (HIGH-only index).
+    const findingsJson = JSON.stringify({
+      version: 1,
+      findings: [
+        { severity: "LOW", file: "src/a.ts", line: 1, scenario: "Legacy low finding A." },
+        { severity: "HIGH", file: "src/b.ts", line: 5, scenario: "Legacy high finding B." },
+      ],
+    });
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at, finished_at) VALUES (?, 't-f7', ?, 'reviewed', ?, ?, ?)")
+      .run(run, repo, findingsJson, at(1).toISOString(), at(1).toISOString());
+    const legacyHigh = store.handle.prepare(`INSERT INTO finding (
+      family_root, task_id, repo, source, source_key, source_run, severity, tier, invariant_class,
+      file, line, summary, action, revision, state, rounds, sent_by, sent_at
+    ) VALUES ('t-f7', 't-f7', ?, 'build-review', ?, ?, 'HIGH', 'blocker', 'trust-boundary', 'src/b.ts', 5, 'Legacy high finding B.', 'Check it', ?, 'open', 1, 'automatic review', ?)`)
+      .run(repo, `build-review:${run}:0`, run, head1, at(1).toISOString());
+    const legacyHighId = Number(legacyHigh.lastInsertRowid);
+    store.handle.prepare("INSERT INTO finding_occurrence (review_key, finding_id, source_run, at) VALUES (?, ?, ?, ?)")
+      .run(`build-review:${run}:0`, legacyHighId, run, at(1).toISOString());
+
+    // Backfill MUST insert LOW A into `finding` (not 0 findings!) rather than mapping `:0` and `:1` both to HIGH B.
+    const inserted = backfillReviewFindings(store, at(2));
+    expect(inserted).toBe(1);
+    const all = findingsOfTask(store, "t-f7");
+    expect(all).toHaveLength(2);
+    expect(all.find(f => f.summary.includes("Legacy low finding A"))).toMatchObject({ tier: "follow-up", severity: "LOW" });
+    expect(all.find(f => f.summary.includes("Legacy high finding B"))).toMatchObject({ id: legacyHighId, tier: "blocker", severity: "HIGH" });
+    // FOLLOW-UP 9: backfill cursor is persisted so a second call is an O(1) no-op.
+    expect(store.serviceCursor("review-findings-backfill")).toBeGreaterThanOrEqual(run);
+    expect(backfillReviewFindings(store, at(3))).toBe(0);
+  });
+
+  test("FOLLOW-UP 8 — primary and final pass finding identities never collide on the same source run", async () => {
+    const world = makeWorld();
+    const { store, repo, root, fileTask, finishBuild, runReview } = world;
+    const git = makeGitRepo({ "src/a.ts": "v1\n", "src/b.ts": "v1\n" });
+    const base = git.head();
+    const head1 = git.commit({ "src/a.ts": "v2\n", "src/b.ts": "v2\n" }, "r1");
+    fileTask("t-f8");
+    const { run, scopeDigest } = finishBuild("t-f8", { base, head: head1, worktree: git.dir });
+    maybeRequestAutoReview(store, repo, run, true, false, at(1), root);
+    await runReview([]);
+
+    // Primary pass raises HIGH A at index 0; person waives HIGH A for (run, head1, scopeDigest).
+    recordReviewFindings(store, {
+      run,
+      taskId: "t-f8",
+      sentBackAs: null,
+      high: [{ severity: "HIGH", file: "src/a.ts", line: 1, scenario: "Primary pass HIGH A." }],
+      revision: head1,
+      passKind: "primary",
+    }, at(2));
+    const [primaryFinding] = findingsOfTask(store, "t-f8");
+    expect(closeFinding(store, {
+      id: primaryFinding!.id,
+      expectedRound: primaryFinding!.rounds,
+      runId: run,
+      head: head1,
+      scopeDigest,
+      by: "alex",
+      note: "Waived primary HIGH A",
+    }, at(3))).toEqual({ ok: true });
+    expect(candidateReviewStanding(store, run, head1, scopeDigest)).toMatchObject({ passed: true });
+
+    // Final pass on the SAME source run raises DIFFERENT HIGH B at index 0 -> MUST NOT collide with primary `:0`!
+    recordReviewFindings(store, {
+      run,
+      taskId: "t-f8",
+      sentBackAs: null,
+      high: [{ severity: "HIGH", file: "src/b.ts", line: 1, scenario: "Final pass HIGH B." }],
+      revision: head1,
+      passKind: "final",
+    }, at(4));
+    const all = findingsOfTask(store, "t-f8");
+    expect(all).toHaveLength(2);
+    const standing = candidateReviewStanding(store, run, head1, scopeDigest);
+    expect(standing.passed).toBe(false);
+    expect(standing.unresolvedBlockers).toHaveLength(1);
+    expect(standing.unresolvedBlockers[0]?.summary).toContain("Final pass HIGH B");
   });
 });

@@ -20,7 +20,7 @@ import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
-import { attachFindings, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
+import { attachFindings, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
@@ -616,7 +616,19 @@ describe("MEDIUM and LOW never block (c3)", () => {
     expect(buildReviewOf(store, second)).toMatchObject({ state: "reviewed", sentBackAs: null, followUps: [race, low], followUpTask: followUp });
     const current = assignment("work");
     expect(current).toMatchObject({ state: "ready-to-check", activeTaskId: revision });
-    expect(current.readiness?.blockers.map(one => one.key) ?? []).not.toContain("high");
+    // Round 1's protected payout HIGH moved to proposed-close and requires person closure; once closed, MEDIUM/LOW never block.
+    const round1High = findingsOfTask(store, revision).find(one => one.tier === "blocker")!;
+    expect(round1High).toMatchObject({ state: "accepted", closureState: "proposed-close", invariantClass: "trust-boundary" });
+    expect(closeFinding(store, {
+      id: round1High.id,
+      expectedRound: round1High.rounds,
+      runId: second,
+      head: current.receipt!.head!,
+      scopeDigest: current.receipt!.scopeDigest!,
+      by: "alex",
+      note: "Verified payout limit fix",
+    }, now())).toEqual({ ok: true });
+    expect(assignment("work").readiness?.blockers.map(one => one.key) ?? []).not.toContain("high");
   });
 
   test("filing is idempotent per reviewed run", async () => {
