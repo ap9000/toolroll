@@ -65,7 +65,25 @@ export const ROADMAP_LIMITS = Object.freeze({
   maxColumnName: 60,
   maxViewName: 80,
   idempotencyTtlMs: 7 * 86_400_000,
+  maxImportBytes: 131_072,
+  maxImportItems: 50,
 });
+
+export const ROADMAP_QUOTAS = Object.freeze({
+  leadPerHour: 20,
+  mcpPersonPerHour: 30,
+  activeNonPersonPerRepo: 50,
+  activeNonPersonPerInstall: 200,
+  activePerCoordinatorCid: 25,
+  windowMs: 3_600_000,
+  pruneQuotaAgeMs: 24 * 3_600_000,
+  pruneEventAgeMs: 90 * 86_400_000,
+  pruneEventMaxRows: 50_000,
+});
+
+export const ROADMAP_AGENT_CREATED_VIA: ReadonlySet<RoadmapCreatedVia> = new Set([
+  "lead", "mcp-person", "mcp-coordinator", "auto-review", "auto-handoff",
+]);
 
 export const ROADMAP_LABEL_SEGMENT_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 export const ROADMAP_ITEM_ID_RE = /^rm-([1-9][0-9]{0,9})$/;
@@ -242,6 +260,8 @@ type RoadmapItemDetail = RoadmapCard & {
   links: RoadmapLink[];
   allLabels: RoadmapLabel[];
   allLinkedTasks: RoadmapLinkedTask[];
+  fields: Record<string, string>;
+  retiredFieldValues?: Record<string, string>;
   sourceRef: string | null;
   archiveReason: string | null;
   archivedBy: string | null;
@@ -267,9 +287,12 @@ export type RoadmapEventsRead = {
   latestSeq: number;
 };
 
-type RoadmapSchemaField = {
+export const ROADMAP_SCHEMA_FIELD_KINDS = ["text", "number", "enum", "date", "person"] as const;
+export type RoadmapSchemaFieldKind = (typeof ROADMAP_SCHEMA_FIELD_KINDS)[number];
+
+export type RoadmapSchemaField = {
   name: string;
-  kind: "text" | "number" | "enum" | "date" | "person";
+  kind: RoadmapSchemaFieldKind;
   required: boolean;
   values?: string[];
 };
@@ -363,3 +386,145 @@ const ROADMAP_PROVENANCE_RANK: Readonly<Record<RoadmapProvenance, number>> = Obj
 export function raiseProvenance(existing: RoadmapProvenance, incoming: RoadmapProvenance): RoadmapProvenance {
   return ROADMAP_PROVENANCE_RANK[incoming] > ROADMAP_PROVENANCE_RANK[existing] ? incoming : existing;
 }
+
+export const ROADMAP_DISPLAY_PROPERTIES = [
+  "id", "status", "actor", "priority", "due", "labels", "links", "source", "created", "updated", "linked_task",
+] as const;
+export type RoadmapDisplayProperty = (typeof ROADMAP_DISPLAY_PROPERTIES)[number];
+
+export const ROADMAP_GROUPING_VALUES = ["column", "priority", "project", "label", "actor"] as const;
+export type RoadmapGrouping = (typeof ROADMAP_GROUPING_VALUES)[number];
+
+export const ROADMAP_SUBGROUPING_VALUES = ["none", "column", "priority", "project", "actor"] as const;
+export type RoadmapSubGrouping = (typeof ROADMAP_SUBGROUPING_VALUES)[number];
+
+export const ROADMAP_ORDERING_VALUES = ["manual", "priority", "updated", "created", "due"] as const;
+export type RoadmapOrdering = (typeof ROADMAP_ORDERING_VALUES)[number];
+
+export type RoadmapDisplayOptions = {
+  layout: "board" | "list";
+  grouping: RoadmapGrouping;
+  groupLabelKey: string;
+  subGrouping: RoadmapSubGrouping;
+  ordering: RoadmapOrdering;
+  orderCompletedByRecency: boolean;
+  showCompleted: "all" | "hide";
+  showSubItems: boolean;
+  showEmptyGroups: boolean;
+  properties: RoadmapDisplayProperty[];
+};
+
+export const ROADMAP_DEFAULT_DISPLAY_OPTIONS: RoadmapDisplayOptions = Object.freeze({
+  layout: "board",
+  grouping: "column",
+  groupLabelKey: "area",
+  subGrouping: "none",
+  ordering: "manual",
+  orderCompletedByRecency: false,
+  showCompleted: "all",
+  showSubItems: true,
+  showEmptyGroups: true,
+  properties: ["id", "status", "actor", "priority", "due", "labels", "created", "linked_task"] as RoadmapDisplayProperty[],
+});
+
+export type RoadmapFilterSpec = {
+  q?: string;
+  columns?: string[];
+  priorities?: RoadmapPriority[];
+  labels?: string[];
+  provenances?: RoadmapProvenance[];
+  actor?: string;
+  createdVia?: RoadmapCreatedVia[];
+  blocked?: "only" | "unblocked";
+  hasSubItems?: boolean;
+  due?: "overdue" | "week" | "has" | "none";
+  repo?: string;
+  hasLinks?: "any" | "needs-you" | "none";
+  schemas?: string[];
+  includeArchived?: boolean;
+};
+
+export type RoadmapSavedViewSpec = {
+  display: RoadmapDisplayOptions;
+  filter: RoadmapFilterSpec;
+};
+
+export type RoadmapSavedViewRead = {
+  id: string;
+  boardId: string;
+  name: string;
+  owner: string | null;
+  shared: boolean;
+  isDefault: boolean;
+  spec: RoadmapSavedViewSpec;
+  updatedAt: string;
+};
+
+export type RoadmapBoardOption = {
+  id: string;
+  repo: string | null;
+  name: string;
+  itemCount: number;
+};
+
+export type RoadmapIngestNotice = {
+  cappedCount: number;
+  failedCount: number;
+  latestNote: string | null;
+};
+
+export type RoadmapViewsRead = {
+  version: 1;
+  boardId: string;
+  views: RoadmapSavedViewRead[];
+  defaultDisplay: RoadmapDisplayOptions | null;
+  boards: RoadmapBoardOption[];
+  schemas: RoadmapSchemaDef[];
+  ingestNotice: RoadmapIngestNotice | null;
+};
+
+export type RoadmapFilterPreviewRead = {
+  version: 1;
+  prompt: string;
+  explanation: string;
+  filter: RoadmapFilterSpec;
+  matchCount: number;
+  unrecognized: string[];
+};
+
+export type RoadmapImportPreviewItem = {
+  index: number;
+  title: string;
+  body: string;
+  columnId: string;
+  columnName: string;
+  priority: RoadmapPriority;
+  labels: RoadmapLabel[];
+  schemaId: string;
+  valid: boolean;
+  problem: string | null;
+};
+
+export type RoadmapImportPreviewRead = {
+  version: 1;
+  boardId: string;
+  repo: string | null;
+  applied: boolean;
+  items: RoadmapImportPreviewItem[];
+  validCount: number;
+  invalidCount: number;
+  createdIds: string[];
+  warnings: string[];
+};
+
+export type RoadmapSplitBoardRead = {
+  version: 1;
+  ok: boolean;
+  error: string | null;
+  message: string | null;
+  boardId: string | null;
+  repo: string | null;
+  name: string | null;
+  movedItems: number;
+  alreadyExisted: boolean;
+};

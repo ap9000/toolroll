@@ -98,6 +98,7 @@ function sampleDetail(over: Partial<RoadmapItemDetailRead> = {}): RoadmapItemDet
       links: [],
       allLabels: card.labels,
       allLinkedTasks: [],
+      fields: {},
       sourceRef: null,
       archiveReason: null,
       archivedBy: null,

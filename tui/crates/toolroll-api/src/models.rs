@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "4a385d13c25d308ca1e5e99770b195db0174b5cf675d3e78c8c0013c3ff71174";
+    "111a491ee74ca613b581f2d71efb9cef954515b1f79a817095bda4d50d2fe11a";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1842,6 +1842,9 @@ pub struct RoadmapItemDetailObject {
     pub links: Vec<RoadmapLink>,
     pub all_labels: Vec<RoadmapLabel>,
     pub all_linked_tasks: Vec<RoadmapLinkedTask>,
+    pub fields: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_field_values: Option<std::collections::BTreeMap<String, String>>,
     pub source_ref: Option<String>,
     pub archive_reason: Option<String>,
     pub archived_by: Option<String>,

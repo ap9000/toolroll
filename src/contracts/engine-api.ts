@@ -1148,6 +1148,8 @@ const roadmapItemDetailObjectSchema = z.strictObject({
   links: z.array(roadmapLinkSchema),
   allLabels: z.array(roadmapLabelSchema),
   allLinkedTasks: z.array(roadmapLinkedTaskSchema),
+  fields: z.record(z.string(), z.string()),
+  retiredFieldValues: z.record(z.string(), z.string()).optional(),
   sourceRef: z.string().nullable(),
   archiveReason: z.string().nullable(),
   archivedBy: z.string().nullable(),

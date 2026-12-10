@@ -41,15 +41,18 @@ export function proposeAsCoordinator(
         : { ok: false as const, reason: "unauthenticated" as const, message: "no live coordinator credential matches this token" };
     }
     const { who } = auth;
-    // Filings and proposals share the hourly window: both are asks of the
-    // operator's attention.
+    // Filings, proposals, and roadmap items share the hourly window bidirectionally (plan §4).
     const windowStart = new Date(now.getTime() - 3_600_000);
+    const windowIso = windowStart.toISOString();
     const filed = Number(
-      store.handle.prepare("SELECT COUNT(*) AS n FROM coordinator_event WHERE cid = ? AND kind = 'filed' AND created_at > ?").get(who.cid, windowStart.toISOString())?.["n"] ?? 0,
+      store.handle.prepare("SELECT COUNT(*) AS n FROM coordinator_event WHERE cid = ? AND kind = 'filed' AND created_at > ?").get(who.cid, windowIso)?.["n"] ?? 0,
+    );
+    const roadmapFiled = Number(
+      store.handle.prepare("SELECT COUNT(*) AS n FROM roadmap_quota_event WHERE cid = ? AND created_at > ?").get(who.cid, windowIso)?.["n"] ?? 0,
     );
     const proposed = store.coordinatorProposalsSince(who.cid, windowStart);
-    if (filed + proposed >= who.perHour) {
-      return { ok: false as const, reason: "rate-limited" as const, message: `rate-limited: ${filed + proposed} filed or proposed in the last hour — try later` };
+    if (filed + proposed + roadmapFiled >= who.perHour) {
+      return { ok: false as const, reason: "rate-limited" as const, message: `rate-limited: ${filed + proposed + roadmapFiled} filed or proposed in the last hour — try later` };
     }
     const pending = store.listCoordinatorProposals({ repos: null, cid: who.cid, states: ["pending"], limit: PER_CID_PENDING_PROPOSALS + 1 }).length;
     if (pending >= PER_CID_PENDING_PROPOSALS) {

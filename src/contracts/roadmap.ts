@@ -10,11 +10,16 @@ import {
   ROADMAP_COLUMN_ID_RE,
   ROADMAP_COLUMN_ROLES,
   ROADMAP_DEP_KINDS,
+  ROADMAP_DISPLAY_PROPERTIES,
+  ROADMAP_GROUPING_VALUES,
   ROADMAP_ITEM_ID_RE,
   ROADMAP_LABEL_SEGMENT_RE,
   ROADMAP_LIMITS,
+  ROADMAP_ORDERING_VALUES,
   ROADMAP_PRIORITIES,
+  ROADMAP_SCHEMA_FIELD_KINDS,
   ROADMAP_SCHEMA_ID_RE,
+  ROADMAP_SUBGROUPING_VALUES,
   ROADMAP_TASK_RELATIONS,
   type RoadmapLabel,
   type RoadmapLink,
@@ -251,6 +256,32 @@ export const roadmapViewSaveRequestSchema = z.strictObject({
   spec: z.record(z.string(), z.unknown()),
 });
 
+export const roadmapDisplayOptionsSchema = z.strictObject({
+  layout: z.enum(["board", "list"]),
+  grouping: z.enum(ROADMAP_GROUPING_VALUES),
+  groupLabelKey: z.string().max(32),
+  subGrouping: z.enum(ROADMAP_SUBGROUPING_VALUES),
+  ordering: z.enum(ROADMAP_ORDERING_VALUES),
+  orderCompletedByRecency: z.boolean(),
+  showCompleted: z.enum(["all", "hide"]),
+  showSubItems: z.boolean(),
+  showEmptyGroups: z.boolean(),
+  properties: z.array(z.enum(ROADMAP_DISPLAY_PROPERTIES)).max(ROADMAP_DISPLAY_PROPERTIES.length),
+});
+
+const roadmapSchemaFieldInputSchema = z.strictObject({
+  name: z.string().min(1).max(32),
+  kind: z.enum(ROADMAP_SCHEMA_FIELD_KINDS),
+  required: z.boolean(),
+  values: z.array(z.string().min(1).max(40)).max(32).optional(),
+});
+
+const roadmapSchemaDefInputSchema = z.strictObject({
+  id: z.string().regex(ROADMAP_SCHEMA_ID_RE),
+  title: z.string().min(1).max(60),
+  fields: z.array(roadmapSchemaFieldInputSchema).max(20),
+});
+
 export const roadmapConfigRequestSchema = z.strictObject({
   boardId: z.string().min(1).max(80).optional(),
   name: z.string().min(1).max(80).optional(),
@@ -265,6 +296,28 @@ export const roadmapConfigRequestSchema = z.strictObject({
     archived: z.boolean().optional(),
   })).min(1).max(20).optional(),
   migrateToColumnId: z.string().regex(ROADMAP_COLUMN_ID_RE).optional(),
+  schemas: z.array(roadmapSchemaDefInputSchema).max(ROADMAP_LIMITS.maxSchemasPerBoard).optional(),
+  defaultDisplay: roadmapDisplayOptionsSchema.nullable().optional(),
+});
+
+export const roadmapSplitRequestSchema = z.strictObject({
+  repo: z.string().min(1).max(4_096),
+  name: z.string().min(1).max(80).optional(),
+});
+
+export const roadmapImportRequestSchema = z.strictObject({
+  markdown: z.string().min(1).max(ROADMAP_LIMITS.maxImportBytes),
+  boardId: z.string().min(1).max(80).optional(),
+  repo: z.string().max(4_096).nullable().optional(),
+  columnId: z.string().regex(ROADMAP_COLUMN_ID_RE).optional(),
+  schemaId: z.string().regex(ROADMAP_SCHEMA_ID_RE).optional(),
+  apply: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(64).optional(),
+});
+
+export const roadmapFilterPreviewRequestSchema = z.strictObject({
+  prompt: z.string().min(1).max(500),
+  boardId: z.string().min(1).max(80).optional(),
 });
 
 export const ROADMAP_BUILTIN_SCHEMAS: readonly RoadmapSchemaDef[] = Object.freeze([

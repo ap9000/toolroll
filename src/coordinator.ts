@@ -274,11 +274,17 @@ export function fileCoordinatorProposal(
     const filedRow = store.handle
       .prepare("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM coordinator_event WHERE cid = ? AND kind = 'filed' AND created_at > ?")
       .get(who.cid, windowStart);
-    // Filings and proposals share the hourly window in BOTH directions
-    // (v3 review, finding 2).
-    const filed = Number(filedRow?.["n"] ?? 0) + store.coordinatorProposalsSince(who.cid, new Date(windowStart));
+    const roadmapQuotaRow = store.handle
+      .prepare("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM roadmap_quota_event WHERE cid = ? AND created_at > ?")
+      .get(who.cid, windowStart);
+    // Filings, proposals, and roadmap items share the hourly window bidirectionally (plan §4).
+    const filed = Number(filedRow?.["n"] ?? 0)
+      + store.coordinatorProposalsSince(who.cid, new Date(windowStart))
+      + Number(roadmapQuotaRow?.["n"] ?? 0);
     if (filed >= who.perHour) {
-      const oldest = String(filedRow?.["oldest"] ?? now.toISOString());
+      const candidates = [filedRow?.["oldest"], roadmapQuotaRow?.["oldest"]]
+        .filter((v): v is string => typeof v === "string" && v !== "");
+      const oldest = candidates.sort()[0] ?? now.toISOString();
       const slotMs = new Date(oldest).getTime() + 3_600_000 - now.getTime();
       const minutes = Math.max(1, Math.ceil(slotMs / 60_000));
       return {

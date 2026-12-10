@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "4a385d13c25d308ca1e5e99770b195db0174b5cf675d3e78c8c0013c3ff71174"
+    public static let engineContractDigest = "111a491ee74ca613b581f2d71efb9cef954515b1f79a817095bda4d50d2fe11a"
     public static let engineAPIVersion = 1
 }
 
@@ -3241,11 +3241,13 @@ public struct RoadmapItem: Codable, Equatable, Sendable, Identifiable {
     public let links: [RoadmapLink]
     public let allLabels: [RoadmapLabel]
     public let allLinkedTasks: [RoadmapLinkedTask]
+    public let fields: [String: String]
+    public let retiredFieldValues: [String: String]?
     public let sourceRef: String?
     public let archiveReason: String?
     public let archivedBy: String?
 
-    public init(id: String, version: Int = 1, boardId: String, columnId: String, parentItemId: String? = nil, parentTitle: String? = nil, repo: String? = nil, projectName: String? = nil, schemaId: String, title: String, priority: Int, assignee: String? = nil, dueAt: String? = nil, labels: [RoadmapLabel] = [], extraLabelsCount: Int, linkedTasks: [RoadmapLinkedTask] = [], extraTasksCount: Int, needsYou: Bool, subItemsTotal: Int, subItemsDone: Int, blockedByCount: Int, commentsCount: Int, createdVia: String, contentProvenance: String, actor: RoadmapActor, position: Double, createdAt: String, updatedAt: String, completedAt: String? = nil, archivedAt: String? = nil, body: String, bodyBlocks: [RoadmapMarkdownBlock] = [], links: [RoadmapLink] = [], allLabels: [RoadmapLabel] = [], allLinkedTasks: [RoadmapLinkedTask] = [], sourceRef: String? = nil, archiveReason: String? = nil, archivedBy: String? = nil) {
+    public init(id: String, version: Int = 1, boardId: String, columnId: String, parentItemId: String? = nil, parentTitle: String? = nil, repo: String? = nil, projectName: String? = nil, schemaId: String, title: String, priority: Int, assignee: String? = nil, dueAt: String? = nil, labels: [RoadmapLabel] = [], extraLabelsCount: Int, linkedTasks: [RoadmapLinkedTask] = [], extraTasksCount: Int, needsYou: Bool, subItemsTotal: Int, subItemsDone: Int, blockedByCount: Int, commentsCount: Int, createdVia: String, contentProvenance: String, actor: RoadmapActor, position: Double, createdAt: String, updatedAt: String, completedAt: String? = nil, archivedAt: String? = nil, body: String, bodyBlocks: [RoadmapMarkdownBlock] = [], links: [RoadmapLink] = [], allLabels: [RoadmapLabel] = [], allLinkedTasks: [RoadmapLinkedTask] = [], fields: [String: String] = [:], retiredFieldValues: [String: String]? = nil, sourceRef: String? = nil, archiveReason: String? = nil, archivedBy: String? = nil) {
         self.id = id
         self.version = version
         self.boardId = boardId
@@ -3281,6 +3283,8 @@ public struct RoadmapItem: Codable, Equatable, Sendable, Identifiable {
         self.links = links
         self.allLabels = allLabels
         self.allLinkedTasks = allLinkedTasks
+        self.fields = fields
+        self.retiredFieldValues = retiredFieldValues
         self.sourceRef = sourceRef
         self.archiveReason = archiveReason
         self.archivedBy = archivedBy

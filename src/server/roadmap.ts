@@ -258,8 +258,18 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
       return;
     }
     publish(boardIdForBus, result.seq);
-    const { ok: _ok, status, ...wire } = result;
-    checked(ctx, status, "roadmapMutated", { ...wire, ok: true } satisfies RoadmapMutatedRead);
+    const payload: RoadmapMutatedRead = {
+      version: result.version,
+      ok: true,
+      error: result.error,
+      message: result.message,
+      itemId: result.itemId,
+      itemVersion: result.itemVersion,
+      seq: result.seq,
+      affected: result.affected,
+      replayed: result.replayed,
+    };
+    checked(ctx, result.status, "roadmapMutated", payload);
   }
 
   // ---- Pages (SSR + workspace JSON) ---------------------------------------------------------------------------------
@@ -573,9 +583,15 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     const parsed = parseJson(ctx, roadmapConfigRequestSchema);
     if (!parsed.ok) return mutatedError(ctx, parsed.status, parsed.error, parsed.message);
     const cleanCols = parsed.data.columns?.map(c => definedOnly(c));
+    const cleanSchemas = parsed.data.schemas?.map(s => ({
+      id: s.id,
+      title: s.title,
+      fields: s.fields.map(f => definedOnly(f)),
+    }));
     const result = updateRoadmapConfig(store, writer.writeCtx, definedOnly({
       ...parsed.data,
       columns: cleanCols,
+      schemas: cleanSchemas,
     }));
     sendMutation(ctx, result, parsed.data.boardId ?? ROADMAP_GLOBAL_BOARD_ID);
   }
