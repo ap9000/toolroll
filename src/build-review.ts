@@ -660,12 +660,15 @@ export async function adoptReviewHost(
   const run = store.getRun(adopt.record.runId);
   if (run === null || run.outcome !== null || run.role !== "reviewer") return null;
   const repo = store.lookupRef(adopt.record.taskId)?.repo ?? "";
+  const passRow = store.handle.prepare("SELECT pass_kind FROM review_request WHERE id = ?").get(rev.requestId);
+  const passKind: "primary" | "final" = passRow?.["pass_kind"] === "final" ? "final" : "primary";
   const request: OpenReviewRequest = {
     id: rev.requestId,
     run: rev.sourceRunId,
     requestedBy: AUTOMATIC_REVIEWER,
     basis: "mode",
     origin: "automatic",
+    passKind,
     modeDigest: null,
     requestedAt: run.startedAt,
     taskRef: run.taskRef,
