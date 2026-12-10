@@ -311,7 +311,7 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(needs.totals["needs-you"]).toBe(1);
     expect(needs.items[0]!.status).toMatchObject({
       label: "Needs you",
-      detail: `Check this requirement yourself, then accept it: ${MANUAL_STATEMENT}`,
+      detail: "This result's review standing did not pass. Review it again before accepting.",
     });
   });
 
@@ -538,7 +538,7 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(pendingItem.status.detail).toBe("Waiting for review — Codex reviews it next.");
     expect(pendingItem.ask).toBeNull();
 
-    // Once build_review settles as not-reviewed, the manual-check ask surfaces in Needs you.
+    // Once build_review settles as not-reviewed, the failed-review blocker surfaces in Needs you.
     const T1 = new Date(T0.getTime() + 60_000);
     store.handle.prepare("UPDATE build_review SET state = 'not-reviewed', reason = 'reviewer timed out', finished_at = ? WHERE run = ?")
       .run(T1.toISOString(), run);
@@ -549,7 +549,7 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(afterNeeds.totals["needs-you"]).toBe(1);
     expect(afterNeeds.items[0]!.status).toMatchObject({
       label: "Needs you",
-      detail: `Check this requirement yourself, then accept it: ${MANUAL_STATEMENT}`,
+      detail: "This result's review standing did not pass. Review it again before accepting.",
     });
     const afterDispatch = diagnoseTaskDispatch(store, "failed-attempt-pending", T1)!;
     expect(afterDispatch.code).toBe("needs-verification");
