@@ -512,6 +512,7 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
               {item.runId !== null && <input type="hidden" name="run" value={String(item.runId)} />}
               {item.head !== null && <input type="hidden" name="head" value={item.head} />}
               {item.scopeDigest !== null && <input type="hidden" name="scope_digest" value={item.scopeDigest} />}
+              <p className="meta finding-close-terms">Round {item.round}{item.head === null ? " · Applies to this task" : <> · Build #{item.runId} · Commit <code>{item.head.slice(0, 8)}</code> · Scope <code className="break-all">{item.scopeDigest}</code></>}</p>
               <KField label="Close note">
                 {({ id, describedBy, invalid }) => <KInput id={id} aria-describedby={describedBy || undefined} aria-invalid={invalid || undefined} type="text" name="note" required />}
               </KField>

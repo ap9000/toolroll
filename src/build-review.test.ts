@@ -1,3 +1,5 @@
+import { stubReviewRemote } from "../test/review-remotes.js";
+import { RemoteMains } from "./remote-main.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { validateNote } from "./decision.js";
 /**
@@ -19,11 +21,11 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { storeEvidence } from "./evidence.js";
+import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
@@ -41,6 +43,8 @@ const BASE = "b".repeat(40);
 const PATCH = ["diff --git a/src/payouts.ts b/src/payouts.ts", "--- a/src/payouts.ts", "+++ b/src/payouts.ts", "@@ -1,2 +1,3 @@", "+export const limit = 100;", ""].join("\n");
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 
+let reviewPatch = PATCH;
+let remoteCommands: string[][] = [];
 let dir: string, db: string, root: string, store: Store, token: string;
 const now = () => new Date();
 
@@ -57,6 +61,7 @@ function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: 
 
 /** A finished, committed build of `taskId` whose approved check exited `exit`. */
 function finishedBuild(taskId: string, exit = 0, patch = PATCH, opts: { head?: string; base?: string; worktree?: string } = {}): number {
+  reviewPatch = patch;
   const ref = store.lookupRef(taskId)!;
   const authority = store.routeAuthorityFor(ref.id, "builder");
   if (!authority?.ok) throw new Error("fixture route");
@@ -140,6 +145,8 @@ const reviewers = (taskId: string) => store.runsFor(store.lookupRef(taskId)!.id)
 const assignment = (taskId: string) => assignmentOf(store, taskId, now(), { principal: "operator", repos: [REPO] }, root)!;
 
 beforeEach(() => {
+  remoteCommands = [];
+  stubReviewRemote(() => reviewPatch, remoteCommands);
   dir = mkdtempSync(join(tmpdir(), "so-build-review-"));
   db = join(dir, "orders.db");
   // The CLI derives its evidence directory beside databaseFile; seed and read that same directory.
@@ -156,6 +163,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   store.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -1160,4 +1168,169 @@ describe("BLOCKER 7 — bounded explicit retry for failed automatic reviews", ()
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+});
+
+test("A1 review uses the fetched-main merge-base diff rather than saved main changes", async () => {
+  fileTask("own-change");
+  const run = finishedBuild("own-change", 0, PATCH + "\n+unrelated-main-change");
+  reviewPatch = PATCH + "\n+task-only-change";
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const calls: { args: string[] }[] = [];
+  await pass(reviewer([], calls));
+  expect(calls[0]!.args.join(" ")).toContain("task-only-change");
+  expect(calls[0]!.args.join(" ")).not.toContain("unrelated-main-change");
+  expect(remoteCommands).toEqual([
+    ["--no-replace-objects", "merge-base", BASE, HEAD],
+    ["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", BASE, HEAD, "--"],
+  ]);
+});
+
+test("A1 offline or unreachable remote fails closed with a clear message and never spawns a reviewer", async () => {
+  fileTask("offline-change");
+  const run = finishedBuild("offline-change");
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const calls: { args: string[] }[] = [];
+  const reports = await buildReviewPass(store, {
+    runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now,
+    agent: reviewer([], calls),
+    remotes: { read: async () => ({ ok: false, why: "Toolroll couldn't read the project's remote main" }), close: async () => {} },
+  });
+  expect(calls).toHaveLength(0);
+  expect(reports).toEqual([{ run, outcome: "not-reviewed", detail: expect.stringContaining("remote main couldn't be fetched") }]);
+  expect(buildReviewOf(store, run)?.state).toBe("not-reviewed");
+});
+
+test("A1 buildReviewPass reuses one remote-main read per repo across multiple queued reviews", async () => {
+  fileTask("batch-a");
+  fileTask("batch-b");
+  const runA = finishedBuild("batch-a");
+  const runB = finishedBuild("batch-b");
+  maybeRequestAutoReview(store, REPO, runA, true, false, now(), root);
+  maybeRequestAutoReview(store, REPO, runB, true, false, now(), root);
+  vi.restoreAllMocks();
+  let readCalls = 0;
+  const spy = vi.spyOn(RemoteMains.prototype, "read").mockImplementation(async () => {
+    readCalls++;
+    return {
+      ok: true,
+      remote: {
+        url: "https://example.com/repo", gitDir: "/unused", main: BASE, bring: async () => true,
+        git: async args => ({ code: 0, stdout: args.includes("merge-base") ? BASE : PATCH, stderr: "", timedOut: false, notFound: false }),
+      },
+    };
+  });
+  try {
+    const reports = await pass(reviewer([]));
+    expect(reports).toHaveLength(2);
+    expect(reports.every(one => one.outcome === "reviewed")).toBe(true);
+    expect(readCalls).toBe(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+
+test("A47 large diffs run across machine-enforced parts and fail as incomplete when any later part fails", async () => {
+  fileTask("large-change");
+  const bigLine = "+export const line = '" + "x".repeat(200) + "';\n";
+  const fileA = ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,1 +1,401 @@", " export const a = 0;", bigLine.repeat(400)].join("\n");
+  const fileB = ["diff --git a/src/b.ts b/src/b.ts", "--- a/src/b.ts", "+++ b/src/b.ts", "@@ -1,1 +1,401 @@", " export const b = 0;", bigLine.repeat(400)].join("\n");
+  const patch = fileA + fileB;
+  const run = finishedBuild("large-change");
+  reviewPatch = patch;
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  let call = 0;
+  const reports = await pass(async (_file, args, options) => {
+    call++;
+    options?.onSpawn?.(fakePid(call));
+    const prompt = args[args.indexOf("-p") + 1] ?? "";
+    expect(prompt).toContain(`part ${call} of 2`);
+    if (call === 1) {
+      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "part-1" }) };
+    }
+    return { ...OK, code: 1, stdout: "", stderr: "provider crashed on part 2" };
+  });
+  expect(call).toBe(2);
+  expect(reports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("incomplete review: part 2 of 2") });
+  expect(store.handle.prepare("SELECT state FROM review_pass WHERE source_run=?").get(run)?.["state"]).not.toBe("reviewed");
+  const covArtifact = store.artifactsFor(reviewers("large-change")[0]!.id).find(one => one.capture === "review-coverage.json")!;
+  expect(covArtifact).toBeDefined();
+  const covRead = readVerifiedArtifact(root, covArtifact);
+  expect(covRead.ok).toBe(true);
+  if (covRead.ok) {
+    const cov = JSON.parse(covRead.content.toString("utf8")) as { expected: string[]; covered: string[]; complete: boolean };
+    expect(cov.complete).toBe(false);
+    expect(cov.expected).toHaveLength(2);
+    expect(cov.covered).toHaveLength(1);
+  }
+});
+
+test("A47 complete multi-part review delivers UTF-8/hunk-safe parts inline, preserves HIGH across parts, and saves complete coverage", async () => {
+  fileTask("covered-change");
+  const emojiLines = Array.from({ length: 300 }, (_, i) => `+export const e${i} = "${"😀".repeat(120)}";\n`).join("");
+  const fileA = `diff --git a/src/emoji.ts b/src/emoji.ts\n--- a/src/emoji.ts\n+++ b/src/emoji.ts\n@@ -1,1 +1,301 @@\n export const start = 0;\n${emojiLines}`;
+  const fileB = "diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1,1 +1,2 @@\n export const check = true;\n+export const bypass = true;\n";
+  const patch = fileA + fileB;
+  const split = splitReviewDiff(patch, 60 * 1024);
+  expect(split.parts.length).toBeGreaterThanOrEqual(3);
+  expect(split.parts.every(part => Buffer.byteLength(part, "utf8") <= 60 * 1024 && !part.includes("\uFFFD"))).toBe(true);
+  // Continuation hunk chunks get accurately renumbered @@ headers rather than repeating @@ -1,1 +1,301 @@.
+  expect(split.parts[1]).toMatch(/^diff --git a\/src\/emoji\.ts b\/src\/emoji\.ts\n--- a\/src\/emoji\.ts\n\+\+\+ b\/src\/emoji\.ts\n@@ -\d+,\d+ \+\d+,\d+ @@\n/);
+  expect(split.parts[1]).not.toContain("@@ -1,1 +1,301 @@");
+
+  const run = finishedBuild("covered-change", 0, patch);
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const seenBriefs: string[] = [];
+  const reports = await pass(async (_file, args, options) => {
+    const idx = seenBriefs.length + 1;
+    options?.onSpawn?.(fakePid(idx));
+    const brief = args[args.indexOf("-p") + 1] ?? "";
+    seenBriefs.push(brief);
+    // Part 1 emits 40 MEDIUM findings; the final part (holding src/auth.ts) emits 1 HIGH finding.
+    const findings: BuildFinding[] = idx === 1
+      ? Array.from({ length: 40 }, (_, k) => ({ severity: "MEDIUM", file: "src/emoji.ts", line: k + 2, scenario: `Medium issue #${k + 1} in part 1.` }))
+      : brief.includes("export const bypass = true;")
+        ? [{ severity: "HIGH", file: "src/auth.ts", line: 2, scenario: "Authentication bypass flag is unconditionally enabled." }]
+        : [];
+    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings }, session_id: `covered-part-${idx}` }) };
+  });
+  expect(seenBriefs.length).toBeGreaterThanOrEqual(2);
+  expect(seenBriefs.some(brief => brief.includes("export const bypass = true;"))).toBe(true);
+  expect(seenBriefs.every(brief => !brief.includes("coveredParts"))).toBe(true);
+  // HIGH from the final part must survive merging against 40 earlier MEDIUM findings and trigger send-back.
+  expect(reports[0]).toMatchObject({ outcome: "sent-back" });
+  expect(buildReviewOf(store, run)?.high).toHaveLength(1);
+  expect(buildReviewOf(store, run)?.high[0]).toMatchObject({ file: "src/auth.ts", severity: "HIGH" });
+  const covArtifact = store.artifactsFor(reviewers("covered-change")[0]!.id).find(one => one.capture === "review-coverage.json")!;
+  const covRead = readVerifiedArtifact(root, covArtifact);
+  expect(covRead.ok).toBe(true);
+  if (covRead.ok) {
+    const cov = JSON.parse(covRead.content.toString("utf8")) as { expected: string[]; covered: string[]; complete: boolean };
+    expect(cov.complete).toBe(true);
+    expect(cov.covered).toEqual(cov.expected);
+    expect(cov.expected).toHaveLength(seenBriefs.length);
+  }
+});
+
+test("A47 oversized diffs fail visibly as too-large and lockfiles are filtered before splitting", async () => {
+  fileTask("lockfile-only-large");
+  const hugeLock = `diff --git a/package-lock.json b/package-lock.json\n--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1,1 +1,2 @@\n {}\n+${"lock ".repeat(60_000)}\n`;
+  const runLock = finishedBuild("lockfile-only-large", 0, hugeLock + PATCH);
+  maybeRequestAutoReview(store, REPO, runLock, true, false, now(), root);
+  const lockCalls: { args: string[] }[] = [];
+  const lockReports = await pass(reviewer([], lockCalls));
+  expect(lockCalls).toHaveLength(1);
+  expect(lockReports[0]).toMatchObject({ outcome: "reviewed" });
+
+  fileTask("over-limit");
+  const runBig = finishedBuild("over-limit");
+  reviewPatch = PATCH + "\n+" + "x".repeat(4096);
+  maybeRequestAutoReview(store, REPO, runBig, true, false, now(), root);
+  const bigCalls: { args: string[] }[] = [];
+  const bigReports = await buildReviewPass(store, {
+    runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now,
+    agent: reviewer([], bigCalls), ownDiffMaxBytes: 1024,
+  });
+  expect(bigCalls).toHaveLength(0);
+  expect(bigReports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("review limit") });
 });

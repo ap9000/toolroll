@@ -544,12 +544,35 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
     const dbFile = join(dir, "orders.db");
     const evidenceRoot = join(dir, "evidence");
     const repo = join(dir, "repo");
+    const origin = join(dir, "origin.git");
+    const trustedUrl = "https://trusted.example/repo.git";
     const binDir = join(dir, "bin");
     const reviewStarted = join(dir, "review-started.flag");
     const reviewGo = join(dir, "review-go.flag");
     initGitRepo(repo);
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    execFileSync("git", ["-C", repo, "push", "-q", origin, "main"]);
+    const baseSha = execFileSync("git", ["-C", repo, "rev-parse", "main"], { encoding: "utf8" }).trim();
+    execFileSync("git", ["-C", repo, "checkout", "-q", "-b", "toolroll/t-rev-1"]);
+    writeFileSync(join(repo, "a.txt"), "new\n");
+    execFileSync("git", ["-C", repo, "add", "a.txt"]);
+    execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "change 1"]);
+    const head1 = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    writeFileSync(join(repo, "a.txt"), "newer\n");
+    execFileSync("git", ["-C", repo, "add", "a.txt"]);
+    execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "change 2"]);
+    const head2 = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
     mkdirSync(binDir, { recursive: true });
     mkdirSync(evidenceRoot, { recursive: true });
+
+    // Stand-in git wrapper maps the recorded trusted remote URL to the test's local bare origin (offline).
+    const gitBin = join(binDir, "git");
+    writeFileSync(
+      gitBin,
+      `#!${process.execPath}\nconst { spawnSync } = require("node:child_process");\nconst args = process.argv.slice(2);\nconst mapped = args.includes(${JSON.stringify(trustedUrl)}) ? args.map(a => a === ${JSON.stringify(trustedUrl)} ? ${JSON.stringify(origin)} : a === "protocol.file.allow=never" ? "protocol.file.allow=always" : a) : args;\nconst r = spawnSync(${JSON.stringify(realGit)}, mapped, { stdio: "inherit" });\nprocess.exit(r.status ?? 1);\n`,
+    );
+    chmodSync(gitBin, 0o755);
 
     // Stand-in claude binary for the review thread: signals start, waits for go, emits valid review stream-json.
     const claudeBin = join(binDir, "claude");
@@ -567,6 +590,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
       let buildRunId = 0;
       try {
         const now = new Date();
+        store.upsertProject(repo, "repo", now, { remoteUrl: trustedUrl });
         const reg = register(store, { name: "r-rev-drain", host: "h", capacity: 1, repos: [repo], agents: ["claude"], now });
         runnerToken = reg.token;
         store.acquireWatchLease("r-rev-drain", repo, "inc-rev-drain", 60_000, now);
@@ -586,8 +610,8 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
         expect(approve(store, "t-rev-1", "alice", now, store.getScope("t-rev-1")!.digest, added.token).ok).toBe(true);
         const authority = store.routeAuthorityFor(ref.id, "builder");
         if (!authority?.ok) throw new Error("expected builder authority");
-        const head = "a".repeat(40);
-        const base = "b".repeat(40);
+        const head = head1;
+        const base = baseSha;
         buildRunId = store.startRun({ taskRef: ref.id, leaseId: "lease-rev-1", runner: "r-rev-drain", branch: "toolroll/t-rev-1", worktree: join(dir, "wt"), route: authority.stamp, now });
         store.stampRun(buildRunId, { scopeDigest: store.getScope("t-rev-1")!.digest, baseRevision: base });
         const patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
@@ -635,9 +659,8 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
           const ref = s2.lookupRef("t-rev-1")!;
           const authority = s2.routeAuthorityFor(ref.id, "builder");
           if (!authority?.ok) throw new Error("expected builder authority");
-          const head2 = "c".repeat(40);
           buildRunId2 = s2.startRun({ taskRef: ref.id, leaseId: "lease-rev-2", runner: "r-rev-drain", branch: "toolroll/t-rev-1", worktree: join(dir, "wt2"), route: authority.stamp, now: now2 });
-          s2.stampRun(buildRunId2, { scopeDigest: s2.getScope("t-rev-1")!.digest, baseRevision: "b".repeat(40) });
+          s2.stampRun(buildRunId2, { scopeDigest: s2.getScope("t-rev-1")!.digest, baseRevision: baseSha });
           storeEvidence(s2, evidenceRoot, buildRunId2, "terminal-diff", "terminal-diff.patch", Buffer.from("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-new\n+newer\n"), "git diff (exit 0)", now2, { captureStatus: "ok" });
           storeEvidence(s2, evidenceRoot, buildRunId2, "check-log", "check.txt", Buffer.from("ok"), "true", now2, { captureStatus: "ok" });
           s2.recordOutcomeFacts(buildRunId2, { headRevision: head2, handoff: "Updated a.txt again." });

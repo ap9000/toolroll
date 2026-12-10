@@ -237,6 +237,8 @@ export type RunAdoptionContext = {
     requestId: number;
     sourceRunId: number;
     evidenceRoot?: string;
+    partIndex?: number;
+    partTotal?: number;
   };
   /** Planner options, when role === "planner". */
   planner?: {

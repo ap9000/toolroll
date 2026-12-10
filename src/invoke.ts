@@ -310,14 +310,17 @@ export async function invokeAgent(
     useRunHost?: boolean },
 ): Promise<InvokeResult> {
   const clock = options.clock ?? (() => new Date());
-  if (options.accumulateUsage && (invocation.phase !== "review" || invocation.resumeSession === null)) {
-    throw new Error("accumulated usage is only for evidence reads in an existing reviewer session");
+  if (options.accumulateUsage && invocation.phase !== "review") {
+    throw new Error("accumulated usage is only for review turns");
   }
   const run = store.getRun(runId);
   if (run === null || run.outcome !== null) {
     throw new Error(
       `run ${runId} is not an open attempt — nothing spends without a run record that will outlive it`,
     );
+  }
+  if (options.accumulateUsage && run.role !== "reviewer") {
+    throw new Error("accumulated usage is only for reviewer runs");
   }
   if (run.provider !== spec.provider) {
     throw new Error(
@@ -355,9 +358,13 @@ export async function invokeAgent(
     throw new Error(`run ${runId} was asked to start under an empty session identity`);
   }
   const startSessionId = requestedResumeSessionId !== null ? undefined : (requestedStartSessionId ?? undefined);
+  // Multi-part automatic reviews run parts 2..N as fresh read-only sessions under the same reviewer run and
+  // accumulate their usage onto it (build-review.ts).
+  const freshReviewPart =
+    invocation.phase === "review" && run.role === "reviewer" && options.accumulateUsage === true && requestedResumeSessionId === null;
   // An adopted host (quick update) is collected, never started again: its recorded session is the one it already runs,
   // whatever start identity the re-issued invocation carries, so this guard applies only to a real start.
-  if (options.adoptHost === undefined && recordedSessionId !== null && requestedResumeSessionId === null && startSessionId !== recordedSessionId) {
+  if (options.adoptHost === undefined && recordedSessionId !== null && requestedResumeSessionId === null && startSessionId !== recordedSessionId && !freshReviewPart) {
     throw new Error(
       `run ${runId} already records session ${recordedSessionId} but this invocation neither resumes nor starts under it`,
     );
@@ -386,12 +393,15 @@ export async function invokeAgent(
     let adoptTransportSessionId: string | null = null;
     let adoptTransportConflict = false;
     const stateDir = store.databaseFile() !== null ? dirname(store.databaseFile()!) : dirname(dirname(adoptRecord.hostDir));
+    const adoptResumeId = adoptInv?.resumeSessionId ?? requestedResumeSessionId;
+    const adoptFreshReviewPart =
+      freshReviewPart || (invocation.phase === "review" && run.role === "reviewer" && adoptInv?.accumulateUsage === true && adoptResumeId === null);
     const onAdoptSessionId = (id: string) => {
       const normalized = transportSessionId(id);
       if (normalized === null) return;
       if (adoptTransportSessionId === null) adoptTransportSessionId = normalized;
       else if (adoptTransportSessionId !== normalized) adoptTransportConflict = true;
-      store.stampRun(runId, { sessionId: normalized });
+      if (!adoptFreshReviewPart) store.stampRun(runId, { sessionId: normalized });
     };
     const onAdoptStreamEvent = (event: Record<string, unknown>) => {
       observeClaudeBilling(adoptBillingSeen, event);
@@ -483,15 +493,14 @@ export async function invokeAgent(
       try { recordRunAcpCapabilities(store, runId, { loadSession: adoptEnvelope.acp.loadSession }, clock()); } catch { /* observational */ }
     }
     store.stampAgentReportedUsage(runId, adoptEnvelope.agentReportedUsage ?? null);
-    if (adoptEnvelope.sessionId !== null) store.stampRun(runId, { sessionId: adoptEnvelope.sessionId });
+    if (!adoptFreshReviewPart && adoptEnvelope.sessionId !== null) store.stampRun(runId, { sessionId: adoptEnvelope.sessionId });
     const adoptDurableSession = store.getRun(runId)?.sessionId ?? null;
-    const adoptResumeId = adoptInv?.resumeSessionId ?? requestedResumeSessionId;
     const adoptStartId = adoptInv?.startSessionId ?? startSessionId;
     const adoptSessionProblem = adoptTransportConflict
       ? "the provider transport announced conflicting session ids"
       : adoptTransportSessionId !== null && adoptTransportSessionId !== adoptEnvelope.sessionId
         ? "the retained provider envelope did not match the session identity announced through the transport callback"
-        : adoptDurableSession !== adoptEnvelope.sessionId
+        : !adoptFreshReviewPart && adoptDurableSession !== adoptEnvelope.sessionId
           ? adoptEnvelope.sessionId === null
             ? "the retained provider envelope did not confirm the durably recorded session id"
             : adoptResumeId !== null
@@ -1121,7 +1130,7 @@ export async function invokeAgent(
       if (normalized === null) return;
       if (transportAnnouncedSessionId === null) transportAnnouncedSessionId = normalized;
       else if (transportAnnouncedSessionId !== normalized) transportSessionConflict = true;
-      store.stampRun(runId, { sessionId: normalized });
+      if (!freshReviewPart) store.stampRun(runId, { sessionId: normalized });
     },
   };
   let result: ExecResult;
@@ -1489,7 +1498,7 @@ export async function invokeAgent(
             if (normalized === null) return;
             if (transportAnnouncedSessionId === null) transportAnnouncedSessionId = normalized;
             else if (transportAnnouncedSessionId !== normalized) transportSessionConflict = true;
-            store.stampRun(runId, { sessionId: normalized });
+            if (!freshReviewPart) store.stampRun(runId, { sessionId: normalized });
           },
           onStreamEvent: event => {
             observeClaudeBilling(billingSeen, event);
@@ -1631,7 +1640,7 @@ export async function invokeAgent(
   // alternate transport. On fresh runs COALESCE makes callback/parser
   // disagreement visible in the durable row; resumed runs need the separate
   // callback latch because their row deliberately carries the input session.
-  if (envelope.sessionId !== null) {
+  if (!freshReviewPart && envelope.sessionId !== null) {
     store.stampRun(runId, { sessionId: envelope.sessionId });
   }
   const durableSessionId = store.getRun(runId)?.sessionId ?? null;
@@ -1639,11 +1648,14 @@ export async function invokeAgent(
   // ONE identity. This deliberately includes resumed turns: a provider that
   // returns a fork has not proved the same-session repair/warm-resume
   // contract, and COALESCE must not disguise row A / process B as success.
+  // Subsequent parts of a chunked automatic review intentionally start fresh
+  // sessions under the same reviewer run, so their own callback and envelope
+  // still must agree without comparing against part 1's durable session id.
   const sessionIdentityProblem = transportSessionConflict
     ? "the provider transport announced conflicting session ids"
     : transportAnnouncedSessionId !== null && transportAnnouncedSessionId !== envelope.sessionId
       ? "the retained provider envelope did not match the session identity announced through the transport callback"
-      : durableSessionId !== envelope.sessionId
+      : !freshReviewPart && durableSessionId !== envelope.sessionId
         ? envelope.sessionId === null
           ? "the retained provider envelope did not confirm the durably recorded session id"
           : requestedResumeSessionId !== null
