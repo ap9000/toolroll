@@ -508,6 +508,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
   const promptLine = (): string => {
     phase = "prompt";
     message = "";
+    keep({ type: "acp.prompt_sent" });
     return request("session/prompt", { sessionId, prompt: [{ type: "text", text: options.prompt }] }, "prompt");
   };
 
@@ -867,6 +868,8 @@ export type AcpEnvelope = {
   loadSession: boolean | null;
   /** Whether this conversation resumed a prior session via `session/load`. */
   sessionLoaded: boolean;
+  /** Whether `session/prompt` was sent to the agent (never withdraw start / fall back in-place once true). */
+  promptSent: boolean;
   /** Typed conversation failure kind, when one occurred. */
   failureKind: string | null;
 };
@@ -876,6 +879,7 @@ export function acpParse(stdout: string): AcpEnvelope {
   let agentSeen = false;
   let sessionId: string | null = null;
   let sessionLoaded = false;
+  let promptSent = false;
   let loadSession: boolean | null = null;
   let conflict = false;
   let finalMessage: string | null = null;
@@ -906,9 +910,11 @@ export function acpParse(stdout: string): AcpEnvelope {
       if (sessionId === null) sessionId = event["sessionId"];
       else if (sessionId !== event["sessionId"]) conflict = true;
       if (event["loaded"] === true) sessionLoaded = true;
-    } else if (type === "acp.message" && typeof event["content"] === "string") finalMessage = event["content"];
+    } else if (type === "acp.prompt_sent") promptSent = true;
+    else if (type === "acp.message" && typeof event["content"] === "string") { finalMessage = event["content"]; promptSent = true; }
     else if (type === "acp.reported" && typeof event["usage"] === "string") reportedUsage = event["usage"];
     else if (type === "acp.terminal") {
+      promptSent = true;
       terminals += 1;
       if (typeof event["stopReason"] === "string") stop = event["stopReason"];
       else if (isRecord(event["error"])) {
@@ -954,6 +960,7 @@ export function acpParse(stdout: string): AcpEnvelope {
     stop: terminals === 1 ? stop : null,
     loadSession,
     sessionLoaded,
+    promptSent,
     failureKind: failure?.kind ?? null,
   };
 }

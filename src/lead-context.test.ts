@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { openStore, type Store } from "./store.js";
 import { fileTaskProposal } from "./proposal.js";
-import { firstNameOf, leadContext, LEAD_CONTEXT_MAX_BYTES } from "./lead-context.js";
+import { firstNameOf, leadContext, leadContextData, leadContextDelta, LEAD_CONTEXT_MAX_BYTES } from "./lead-context.js";
 import { register } from "./runner.js";
 import { acquire, finalize } from "./claim.js";
 import { leadClaim } from "./lead-voice.js";
@@ -194,5 +194,51 @@ describe("the lead's bundle", () => {
     // Lists whose order carries no meaning are id-sorted.
     expect(parsed.needsYou.map((one: { id: string }) => one.id)).toEqual(["task-a", "task-b"]);
     expect(parsed.projects[0].decisions.map((one: { id: number }) => one.id)).toEqual([1, 2]);
+  });
+
+  test("leadContextDelta returns null when unchanged and emits only changed rows/sections in deterministic order", () => {
+    file("task-a", WEB, "First task");
+    file("task-b", WEB, "Second task");
+    decide(WEB, "Decision 1", "First reason.", T0);
+    const snap1 = leadContextData(store, [WEB, API], T0, { owner: "alex.pelletier", channel: "console", timeZone: "Europe/London", projectName: names });
+    // Unchanged state (even 30 min later on same day) produces null delta.
+    const snap1Later = leadContextData(store, [WEB, API], new Date(T0.getTime() + 30 * 60_000), { owner: "alex.pelletier", channel: "console", timeZone: "Europe/London", projectName: names });
+    expect(leadContextDelta(snap1.data, snap1Later.data)).toBeNull();
+
+    // Mutate one task (add task-c) and one decision (Decision 2), leaving task-a, task-b, Decision 1 untouched.
+    file("task-c", API, "Third task");
+    decide(WEB, "Decision 2", "Second reason.", new Date(T0.getTime() + 60_000));
+    const snap2 = leadContextData(store, [WEB, API], new Date(T0.getTime() + 60_000), { owner: "alex.pelletier", channel: "console", timeZone: "Europe/London", projectName: names });
+    const diff = leadContextDelta(snap1.data, snap2.data);
+    expect(diff).not.toBeNull();
+    expect(diff!.delta.deltaVersion).toBe(1);
+    // Only the new task & decision appear — untouched tasks/decisions/sections are absent.
+    expect(diff!.delta.needsYou).toEqual({
+      updated: [expect.objectContaining({ id: "task-c", title: "Third task", repo: "r2" })],
+    });
+    expect(diff!.delta.projects).toEqual({
+      updated: [{ repo: "r1", decisions: { updated: [expect.objectContaining({ id: 2, title: "Decision 2" })] } }],
+    });
+    expect(diff!.delta.me).toBeUndefined();
+    expect(diff!.delta.you).toBeUndefined();
+    expect(diff!.delta.channel).toBeUndefined();
+    expect(diff!.delta.capabilities).toBeUndefined();
+    expect(Buffer.byteLength(diff!.document, "utf8")).toBeLessThan(Buffer.byteLength(snap2.document, "utf8"));
+
+    // Determinism: diffing with shuffled array copies produces byte-identical output.
+    const shuffled = {
+      ...snap2.data,
+      needsYou: [...snap2.data.needsYou].reverse(),
+      projects: [...snap2.data.projects].reverse().map(p => ({ ...p, decisions: [...p.decisions].reverse() })),
+    };
+    expect(leadContextDelta(snap1.data, shuffled)?.document).toBe(diff!.document);
+
+    // Removing a task appears in `removed`, sorted deterministically.
+    const removedSnap = {
+      ...snap2.data,
+      needsYou: snap2.data.needsYou.filter(t => t.id === "task-b"),
+    };
+    const remDiff = leadContextDelta(snap2.data, removedSnap);
+    expect(remDiff?.delta.needsYou).toEqual({ removed: ["task-a", "task-c"] });
   });
 });

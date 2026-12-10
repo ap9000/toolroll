@@ -9121,8 +9121,11 @@ export class Store {
       if (attempt === null || attempt.outcome !== null || attempt.role !== "builder") return { ok: false as const, problem: `run #${runId} is not an open builder attempt` };
       if (attempt.parentRun !== null) return { ok: false as const, problem: `run #${runId} already continues run #${attempt.parentRun}` };
       if (parked === null || parked.taskRef !== attempt.taskRef || parked.role !== "builder" || parked.outcome !== "parked") return { ok: false as const, problem: `run #${parkedRunId} is not this task's parked builder attempt` };
-      if (parked.sessionId === null || parked.sessionId !== sessionId) return { ok: false as const, problem: `run #${parkedRunId} does not carry session ${sessionId}` };
-      const tried = this.getOne("SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1", parkedRunId, runId);
+      if (parked.provider !== attempt.provider) return { ok: false as const, problem: `run #${parkedRunId} ran on ${parked.provider}, not ${attempt.provider}` };
+      if (!BUILDER_SESSION_ID.test(sessionId) || parked.sessionId === null || parked.sessionId !== sessionId) return { ok: false as const, problem: `run #${parkedRunId} does not carry session ${sessionId}` };
+      if (parked.scopeDigest !== null && attempt.scopeDigest !== null && parked.scopeDigest !== attempt.scopeDigest) return { ok: false as const, problem: `run #${runId} scope digest drifted from parked run #${parkedRunId}` };
+      if (parked.profileDigest !== null && attempt.profileDigest !== null && parked.profileDigest !== attempt.profileDigest) return { ok: false as const, problem: `run #${runId} profile digest drifted from parked run #${parkedRunId}` };
+      const tried = this.getOne("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1", attempt.taskRef, parkedRunId, runId);
       if (tried !== undefined) return { ok: false as const, problem: `run #${parkedRunId} was already resumed once — the second attempt goes cold` };
       const bound = this.runSql("UPDATE run SET parent_run = ?, session_id = COALESCE(session_id, ?) WHERE id = ? AND parent_run IS NULL AND outcome IS NULL", parkedRunId, sessionId, runId);
       if (Number(bound.changes) !== 1) return { ok: false as const, problem: `run #${runId} moved under the binding` };
@@ -17745,11 +17748,22 @@ export function bindRepairResume(store: Store, runId: number, sourceRunId: numbe
     if (rev === null || chain === null || rev.sourceRun !== sourceRunId || chain.sourceRun !== sourceRunId) {
       return { ok: false as const, problem: `run #${runId} is not a repair draft for run #${sourceRunId}` };
     }
-    if (source === null || source.role !== "builder" || source.provider !== attempt.provider) {
-      return { ok: false as const, problem: `run #${sourceRunId} is not a matching builder run on ${attempt.provider}` };
+    if (source === null || source.role !== "builder" || source.provider !== attempt.provider || !supportsCrossWorktreeResume(source.provider)) {
+      return { ok: false as const, problem: `run #${sourceRunId} is not a matching resumable builder run on ${attempt.provider}` };
     }
-    if (source.sessionId === null || source.sessionId !== sessionId) {
+    const sourceRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(source.taskRef) as { repo: string | null } | undefined;
+    const attemptRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(attempt.taskRef) as { repo: string | null } | undefined;
+    if (sourceRepo?.repo == null || sourceRepo.repo !== attemptRepo?.repo) {
+      return { ok: false as const, problem: `run #${sourceRunId} belongs to a different repository` };
+    }
+    if (!BUILDER_SESSION_ID.test(sessionId) || source.sessionId === null || source.sessionId !== sessionId) {
       return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
+    }
+    if (profileDrifted(source, attempt)) {
+      return { ok: false as const, problem: `run #${runId} profile digest drifted from run #${sourceRunId}` };
+    }
+    if (!unchangedRevisionScopeIfStamped(store, rev.sourceTask, source, taskId!, attempt)) {
+      return { ok: false as const, problem: `run #${runId} scope terms drifted from run #${sourceRunId}` };
     }
     const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(attempt.taskRef, sourceRunId, runId);
     if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this repair task` };
@@ -17787,7 +17801,7 @@ export function runAcpCapabilities(store: Store, run: number): { loadSession: bo
 
 /** Providers whose CLI sessions resume reliably across a Toolroll service stop/restart. ACP agents and Pi start fresh
  * from the kept worktree and progress notes instead. */
-export const RELIABLE_RESTART_RESUME_PROVIDERS: ReadonlySet<string> = new Set(["claude", "codex"]);
+export const RELIABLE_RESTART_RESUME_PROVIDERS: ReadonlySet<string> = new Set(["claude", "codex", "openrouter"]);
 
 /** How long a claimed-but-unstarted run (no `provider_started_at`, no `run_process`) is given before an update hold
  * treats it as stuck and releases it back to the queue with no strike. */
@@ -18039,12 +18053,18 @@ export function bindHandBackResume(
     if (store.applicableStopFor(sourceRunId) !== null) {
       return { ok: false as const, problem: `run #${sourceRunId} was stopped by an operator` };
     }
-    if (source.sessionId === null || source.sessionId !== sessionId) {
+    if (!BUILDER_SESSION_ID.test(sessionId) || source.sessionId === null || source.sessionId !== sessionId) {
       return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
     }
+    if (source.scopeDigest !== null && attempt.scopeDigest !== null && source.scopeDigest !== attempt.scopeDigest) {
+      return { ok: false as const, problem: `run #${runId} scope digest drifted from run #${sourceRunId}` };
+    }
+    if (source.profileDigest !== null && attempt.profileDigest !== null && source.profileDigest !== attempt.profileDigest) {
+      return { ok: false as const, problem: `run #${runId} profile digest drifted from run #${sourceRunId}` };
+    }
     const tried = store.handle.prepare(
-      "SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1",
-    ).get(sourceRunId, runId);
+      "SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1",
+    ).get(attempt.taskRef, sourceRunId, runId);
     if (tried !== undefined) {
       return { ok: false as const, problem: `run #${sourceRunId} was already resumed once — the next attempt goes cold` };
     }
@@ -18546,10 +18566,17 @@ export function bindSendBackResume(store: Store, runId: number, sourceRunId: num
     const sent = taskId === null ? undefined : store.handle.prepare("SELECT 1 AS hit FROM build_review WHERE run = ? AND sent_back_as = ?").get(sourceRunId, taskId);
     const lineage = store.revisionSourceOf(attempt.taskRef);
     if (sent === undefined || lineage === null || lineage.sourceRun !== sourceRunId) return { ok: false as const, problem: `run #${runId} is not a send-back revision of run #${sourceRunId}` };
-    if (source === null || source.role !== "builder" || source.provider !== attempt.provider || !RELIABLE_RESTART_RESUME_PROVIDERS.has(source.provider)) {
+    if (source === null || source.role !== "builder" || source.provider !== attempt.provider || !supportsCrossWorktreeResume(source.provider)) {
       return { ok: false as const, problem: `run #${sourceRunId} is not a resumable builder run on ${attempt.provider}` };
     }
-    if (source.sessionId === null || source.sessionId.trim() === "" || source.sessionId !== sessionId) return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
+    const sourceRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(source.taskRef) as { repo: string | null } | undefined;
+    const attemptRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(attempt.taskRef) as { repo: string | null } | undefined;
+    if (sourceRepo?.repo == null || sourceRepo.repo !== attemptRepo?.repo) {
+      return { ok: false as const, problem: `run #${sourceRunId} belongs to a different repository` };
+    }
+    if (!BUILDER_SESSION_ID.test(sessionId) || source.sessionId === null || source.sessionId.trim() === "" || source.sessionId !== sessionId) return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
+    if (profileDrifted(source, attempt)) return { ok: false as const, problem: `run #${runId} profile digest drifted from run #${sourceRunId}` };
+    if (!unchangedRevisionScopeIfStamped(store, lineage.sourceTask, source, taskId!, attempt)) return { ok: false as const, problem: `run #${runId} scope terms drifted from run #${sourceRunId}` };
     const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(attempt.taskRef, sourceRunId, runId);
     if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this revision` };
     const bound = store.handle.prepare("UPDATE run SET parent_run = ?, session_id = ? WHERE id = ? AND parent_run IS NULL AND outcome IS NULL AND (session_id IS NULL OR session_id = ?)").run(sourceRunId, sessionId, runId, sessionId);
@@ -18626,4 +18653,108 @@ function writeRunnerDeferredRepos(db: Database, name: string, registeredAt: stri
       registeredAt,
     );
   }
+}
+
+/** A builder session id Toolroll will carry or pass to a provider CLI (UUIDs, Pi/ACP ids; never path-shaped).
+ * Appended at the end of src/store.ts so reviewed functions above keep their ordinals (password-freshness.test.ts). */
+export const BUILDER_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+/** Providers that support per-attempt isolated cross-worktree builder resume (repairs, send-backs, same-scope person
+ * revisions). Gemini stays cold cross-worktree; same-worktree restart resume is deferred behind canarying. */
+export function supportsCrossWorktreeResume(provider: string): boolean {
+  return provider === "claude" || provider === "codex" || provider === "openrouter" || provider === "pi" || isAcpProvider(provider);
+}
+
+function profileDrifted(source: Run, attempt: Run): boolean {
+  return source.profileDigest !== null && source.profileDigest !== ""
+    && attempt.profileDigest !== null && attempt.profileDigest !== ""
+    && source.profileDigest !== attempt.profileDigest;
+}
+
+function sameInheritedScopeTerms(store: Store, sourceTask: string, source: Run, childTask: string, attempt: Run): boolean {
+  if (source.scopeDigest === null || source.scopeDigest === "" || attempt.scopeDigest === null || attempt.scopeDigest === "") return false;
+  if (attempt.scopeDigest === source.scopeDigest) return true;
+  const sourceScope = store.getScope(sourceTask);
+  const childScope = store.getScope(childTask);
+  if (sourceScope === null || childScope === null) return false;
+  if (sourceScope.approvedDigest !== source.scopeDigest || childScope.approvedDigest !== attempt.scopeDigest) return false;
+  if ((childScope.outOfScope?.trim() || null) !== (sourceScope.outOfScope?.trim() || null)) return false;
+  if (JSON.stringify([...childScope.touches].sort()) !== JSON.stringify([...sourceScope.touches].sort())) return false;
+  const normAcc = (items: Scope["acceptance"]) =>
+    JSON.stringify(items.map(one => ({ id: one.id, statement: one.statement.trim(), evidence: [...one.evidence].sort() })));
+  const inheritedAcceptance = sourceScope.acceptance.length > 0 ? sourceScope.acceptance : REVISION_PLACEHOLDER_RUBRIC;
+  if (normAcc(childScope.acceptance) !== normAcc(sourceScope.acceptance) && normAcc(childScope.acceptance) !== normAcc(inheritedAcceptance)) return false;
+  if ((childScope.qualityMode ?? "default") !== (sourceScope.qualityMode ?? "default")) return false;
+  if ((childScope.budgetMicrousd ?? null) !== (sourceScope.budgetMicrousd ?? null)) return false;
+  const srcGoal = sourceScope.goal.trim();
+  const childGoal = childScope.goal.trim();
+  return childGoal === srcGoal || childGoal.startsWith(`${srcGoal} — `);
+}
+
+function unchangedRevisionScopeIfStamped(store: Store, sourceTask: string, source: Run, childTask: string, attempt: Run): boolean {
+  if (source.scopeDigest === null || source.scopeDigest === "" || attempt.scopeDigest === null || attempt.scopeDigest === "") return true;
+  return sameInheritedScopeTerms(store, sourceTask, source, childTask, attempt);
+}
+
+/**
+ * Bind an open builder run on a person-requested revision to its direct parent build run's session, in one transaction
+ * (plan-v2 §2.5): the attempt is open, a builder, and unparented; the task is a direct child revision of `sourceRunId`
+ * in the same repo (not a repair draft or automatic review send-back); the source is a builder run on the exact same
+ * cross-worktree-resumable provider carrying `sessionId`; BOTH `profileDigest` and scope terms are non-null and
+ * unchanged from the source build; and this revision task has not already tried resuming `sourceRunId` (one try per
+ * `(child task_ref, sourceRunId)`). Appended to keep ordinals stable (password-freshness.test.ts).
+ */
+export function bindPersonRevisionResume(store: Store, runId: number, sourceRunId: number, sessionId: string): { ok: true } | { ok: false; problem: string } {
+  return store.transact(() => {
+    const attempt = store.getRun(runId);
+    const source = store.getRun(sourceRunId);
+    if (attempt === null || attempt.outcome !== null || attempt.role !== "builder") {
+      return { ok: false as const, problem: `run #${runId} is not an open builder attempt` };
+    }
+    if (attempt.parentRun !== null) {
+      return { ok: false as const, problem: `run #${runId} already continues run #${attempt.parentRun}` };
+    }
+    if (attempt.sessionId !== null) {
+      return { ok: false as const, problem: `run #${runId} already carries session ${attempt.sessionId}` };
+    }
+    const taskId = store.externalIdFor(attempt.taskRef);
+    if (taskId === null) return { ok: false as const, problem: `run #${runId} has no task id` };
+    const lineage = store.revisionSourceOf(attempt.taskRef);
+    if (lineage === null || lineage.sourceRun !== sourceRunId) {
+      return { ok: false as const, problem: `run #${runId} is not a direct revision of run #${sourceRunId}` };
+    }
+    if (store.repairChainForDraft(taskId) !== null) {
+      return { ok: false as const, problem: `run #${runId} is a repair draft — use bindRepairResume` };
+    }
+    const sentBack = store.handle.prepare("SELECT 1 AS hit FROM build_review WHERE run = ? AND sent_back_as = ?").get(sourceRunId, taskId);
+    if (sentBack !== undefined) {
+      return { ok: false as const, problem: `run #${runId} is an automatic review send-back — use bindSendBackResume` };
+    }
+    if (source === null || source.role !== "builder" || source.provider !== attempt.provider || !supportsCrossWorktreeResume(source.provider)) {
+      return { ok: false as const, problem: `run #${sourceRunId} is not a resumable builder run on ${attempt.provider}` };
+    }
+    const sourceRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(source.taskRef) as { repo: string | null } | undefined;
+    const attemptRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(attempt.taskRef) as { repo: string | null } | undefined;
+    if (sourceRepo?.repo == null || sourceRepo.repo !== attemptRepo?.repo) {
+      return { ok: false as const, problem: `run #${sourceRunId} belongs to a different repository` };
+    }
+    if (!BUILDER_SESSION_ID.test(sessionId) || source.sessionId === null || source.sessionId.trim() === "" || source.sessionId !== sessionId) {
+      return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
+    }
+    if (source.profileDigest === null || source.profileDigest === "" || attempt.profileDigest === null || attempt.profileDigest === "" || source.profileDigest !== attempt.profileDigest) {
+      return { ok: false as const, problem: `run #${runId} profile digest does not match run #${sourceRunId}` };
+    }
+    if (!sameInheritedScopeTerms(store, lineage.sourceTask, source, taskId, attempt)) {
+      return { ok: false as const, problem: `run #${runId} scope terms drifted from run #${sourceRunId}` };
+    }
+    const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(attempt.taskRef, sourceRunId, runId);
+    if (tried !== undefined) {
+      return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this revision` };
+    }
+    const bound = store.handle.prepare("UPDATE run SET parent_run = ?, session_id = ? WHERE id = ? AND parent_run IS NULL AND outcome IS NULL AND session_id IS NULL").run(sourceRunId, sessionId, runId);
+    if (Number(bound.changes) !== 1) {
+      return { ok: false as const, problem: `run #${runId} moved under the binding` };
+    }
+    return { ok: true as const };
+  });
 }

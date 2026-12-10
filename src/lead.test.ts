@@ -21,7 +21,8 @@ import { NOTHING_ATTACHED, deliverableClaim } from "./reply-shape.js";
 import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOLS, LEAD_TOOL_SCHEMAS, executeLeadTool, findLeadTools, redactForLead } from "./lead-tools.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import * as leadProgress from "./lead-progress.js";
-import type { SubscriptionLeadRunner } from "./subscription-chat.js";
+import { leadCacheReport } from "./lead-cache.js";
+import type { SubscriptionLeadRunner, SubscriptionLeadSessionFactory, SubscriptionLeadSessionStep } from "./subscription-chat.js";
 import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-09-02T12:00:00.000Z");
@@ -2023,6 +2024,303 @@ describe("the lead's turn", () => {
     expect(outcome.ok).toBe(false);
     expect(script.bodies).toEqual([]);
     expect(store.raw().prepare("SELECT COUNT(*) AS n FROM chat_turn").get()?.["n"]).toBe(0);
+  });
+
+  describe("DATA as a delta across replies in a session and mid-reply tool steps (Wave 3 #2)", () => {
+    test("same direct-API session freezes Reply 1 full DATA and sends only DATA DELTA (or nothing) on Reply 2 and Reply 3", async () => {
+      const liveSession = session();
+      const liveThread = thread();
+
+      // Reply 1: full DATA attached at messages[0].
+      const r1 = scripted([text("First reply.")]);
+      expect(await turn("status?", r1.fetcher, { session: liveSession, thread: liveThread })).toMatchObject({ ok: true });
+      type Msg = { role: string; content: { type: string; text?: string }[] };
+      const b1 = JSON.parse(r1.bodies[0]!) as { messages: Msg[] };
+      expect(b1.messages).toHaveLength(1);
+      const frozenDataText = b1.messages[0]!.content[1]!.text!;
+      expect(frozenDataText).toContain("DATA:\n");
+      expect(frozenDataText).toContain("tighten the payout guard");
+
+      // Reply 2 (unchanged state): messages[0] keeps exact frozen DATA, NO full DATA re-sent, NO DATA DELTA appended.
+      clockAt += 60_000;
+      const r2 = scripted([text("Nothing changed.")]);
+      expect(await turn("still quiet?", r2.fetcher, { session: liveSession, thread: liveThread })).toMatchObject({ ok: true });
+      const b2 = JSON.parse(r2.bodies[0]!) as { messages: Msg[] };
+      expect(b2.messages[0]!.content[1]!.text).toBe(frozenDataText);
+      expect(b2.messages).toHaveLength(3);
+      expect(r2.bodies[0]).not.toContain("DATA DELTA:");
+
+      // Mutate state between Reply 2 and Reply 3: add task in-new.
+      const filed = fileTaskProposal(store, { id: "in-new", title: "New urgent task", repo: INSIDE, filedVia: "cli" }, clock());
+      expect(filed.ok).toBe(true);
+      clockAt += 60_000;
+
+      // Reply 3: messages[0] STILL keeps Reply 1's frozen DATA byte-identical, and ONLY changed row in-new rides in DATA DELTA.
+      const r3 = scripted([text("Saw in-new.")]);
+      expect(await turn("anything new?", r3.fetcher, { session: liveSession, thread: liveThread })).toMatchObject({ ok: true });
+      const b3 = JSON.parse(r3.bodies[0]!) as { messages: Msg[] };
+      expect(b3.messages[0]!.content[1]!.text).toBe(frozenDataText);
+      const deltaMsg = b3.messages.at(-1)!;
+      expect(deltaMsg.role).toBe("user");
+      expect(deltaMsg.content[0]!.text).toContain("DATA DELTA:\n");
+      expect(deltaMsg.content[0]!.text).toContain("New urgent task");
+      expect(deltaMsg.content[0]!.text).not.toContain("tighten the payout guard");
+    });
+
+    test("mid-reply state mutation appends DATA DELTA on step 2 while keeping step 1 full DATA frozen", async () => {
+      let stepCalls = 0;
+      const bodies: string[] = [];
+      const fetcher = (async (_url: unknown, init?: RequestInit) => {
+        bodies.push(String(init?.body ?? ""));
+        stepCalls++;
+        if (stepCalls === 1) {
+          // Simulate a new task arriving right as Step 1 returns a tool call.
+          const filed = fileTaskProposal(store, { id: "in-mid", title: "Arrived mid-reply", repo: INSIDE, filedVia: "cli" }, clock());
+          expect(filed.ok).toBe(true);
+          return answer([call("list_repos", {})]);
+        }
+        return text("Updated.");
+      }) as unknown as typeof fetch;
+
+      expect(await turn("check repos", fetcher)).toMatchObject({ ok: true, steps: 2 });
+      type Msg = { role: string; content: { type: string; text?: string }[] };
+      const step1 = JSON.parse(bodies[0]!) as { messages: Msg[] };
+      const step2 = JSON.parse(bodies[1]!) as { messages: Msg[] };
+      // Step 1's opening DATA stays byte-identical on Step 2.
+      expect(step2.messages[0]!.content[1]!.text).toBe(step1.messages[0]!.content[1]!.text);
+      expect(step1.messages[0]!.content[1]!.text).not.toContain("Arrived mid-reply");
+      // Step 2 appends ONLY the delta containing in-mid after the tool result.
+      expect(step2.messages.at(-1)!.content[0]!.text).toContain("DATA DELTA:\n");
+      expect(step2.messages.at(-1)!.content[0]!.text).toContain("Arrived mid-reply");
+      expect(step2.messages.at(-1)!.content[0]!.text).not.toContain("tighten the payout guard");
+    });
+
+    test("DATA delta baseline never crosses people or sessions", async () => {
+      store.saveApprover("blake", "b".repeat(64), clock());
+      const whoB = principal("blake", [INSIDE]);
+      const sessA = session();
+      const thrA = thread();
+      const rA = scripted([text("Hi Alex.")]);
+      expect(await turn("hi", rA.fetcher, { session: sessA, thread: thrA })).toMatchObject({ ok: true });
+
+      const sessBId = store.mintLeadSession(
+        { approver: "blake", approverGeneration: whoB.generation, credentialKey: CREDENTIAL, ceilingMicrousd: 20_000_000, ceilingDigest: whoB.ceilingDigest, termsDigest: "t".repeat(64) },
+        clock(),
+      );
+      const sessB = store.getLeadSession(sessBId)!;
+      const thrB = store.openLeadThread("blake", whoB.ceilingDigest, clock()).thread;
+      const rB = scripted([text("Hi Blake.")]);
+      expect(await turn("hi", rB.fetcher, { who: whoB, session: sessB, thread: thrB })).toMatchObject({ ok: true });
+      type Msg = { role: string; content: { type: string; text?: string }[] };
+      const bB = JSON.parse(rB.bodies[0]!) as { messages: Msg[] };
+      const dataTextB = bB.messages[0]!.content[1]!.text!;
+      expect(dataTextB).toContain("DATA:\n");
+      expect(dataTextB).not.toContain("DATA DELTA:");
+      expect(dataTextB).toContain('"firstName":"Blake"');
+      expect(dataTextB).not.toContain('"firstName":"Alex"');
+    });
+  });
+
+  describe("one warm live session per Lead reply on subscription path (Wave 3 #1)", () => {
+    const SUB_CFG: ChatConfig = {
+      ...CONFIG,
+      provider: "claude-subscription",
+      model: "claude-sonnet-5",
+      priceInMicrousd: null,
+      priceOutMicrousd: null,
+    };
+
+    test("reuses one live session across multi-step reply, sends incremental tool/delta/newTools frames, closes on end, and records per-step cache hits in lead_step", async () => {
+      const subSession = session(0, "alex", subscriptionCredentialKey("claude-subscription"));
+      const subThread = thread();
+      const recordedSteps: SubscriptionLeadSessionStep[] = [];
+      let sessionsCreated = 0;
+      let sessionsClosed = 0;
+
+      const subscriptionSessionFactory: SubscriptionLeadSessionFactory = () => {
+        sessionsCreated++;
+        return {
+          mode: "claude-stream-json",
+          async step(stepInput) {
+            recordedSteps.push(stepInput);
+            if (stepInput.stepNumber === 1) {
+              return {
+                ok: true,
+                answer: {
+                  text: "",
+                  calls: [{ id: "c1", name: "find_tools", args: { query: "flows" } }],
+                  tokensIn: 12020,
+                  tokensOut: 30,
+                  cacheReadTokens: 0,
+                  cacheWriteTokens: 12000,
+                  uncachedInputTokens: 20,
+                  cacheTtl: "5m",
+                  usageReported: true,
+                  reportedCostMicrousd: null,
+                },
+              };
+            }
+            if (stepInput.stepNumber === 2) {
+              // Mutate DB state right as step 2 calls list_repos so step 3 receives a DATA DELTA.
+              expect(fileTaskProposal(store, { id: "in-sub-delta", title: "Subscription mid-reply task", repo: INSIDE, filedVia: "cli" }, clock()).ok).toBe(true);
+              return {
+                ok: true,
+                answer: {
+                  text: "",
+                  calls: [{ id: "c2", name: "list_repos", args: {} }],
+                  tokensIn: 12220,
+                  tokensOut: 25,
+                  cacheReadTokens: 12050,
+                  cacheWriteTokens: 150,
+                  uncachedInputTokens: 20,
+                  cacheTtl: "5m",
+                  usageReported: true,
+                  reportedCostMicrousd: null,
+                },
+              };
+            }
+            return {
+              ok: true,
+              answer: {
+                text: "All done in one warm session.",
+                calls: [],
+                tokensIn: 12440,
+                tokensOut: 20,
+                cacheReadTokens: 12245,
+                cacheWriteTokens: 175,
+                uncachedInputTokens: 20,
+                cacheTtl: "5m",
+                usageReported: true,
+                reportedCostMicrousd: null,
+              },
+            };
+          },
+          async close() {
+            sessionsClosed++;
+          },
+        };
+      };
+
+      const outcome = await turn("check flows and repos", scripted([]).fetcher, {
+        config: SUB_CFG,
+        key: null,
+        session: subSession,
+        thread: subThread,
+        subscriptionSessionFactory,
+      });
+      expect(outcome).toMatchObject({ ok: true, steps: 3, reply: "All done in one warm session." });
+      expect(sessionsCreated).toBe(1);
+      expect(sessionsClosed).toBe(1);
+      expect(recordedSteps).toHaveLength(3);
+      // Step 2 receives find_tools result + newly found tools (no spurious DATA DELTA on read-only step).
+      expect(recordedSteps[1]!.followUp?.toolResults).toHaveLength(1);
+      expect(recordedSteps[1]!.followUp?.newTools?.map(t => t.name)).toContain("propose_flow");
+      expect(recordedSteps[1]!.followUp?.dataDelta).toBeUndefined();
+      // Step 3 receives list_repos result + DATA DELTA for in-sub-delta (and does not re-send already-sent newTools).
+      expect(recordedSteps[2]!.followUp?.toolResults).toHaveLength(1);
+      expect(recordedSteps[2]!.followUp?.dataDelta).toContain("Subscription mid-reply task");
+      expect(recordedSteps[2]!.followUp?.newTools).toBeUndefined();
+
+      // Flush deferred setImmediate telemetry and verify per-step cache read/write + hit rate in lead_step!
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const report = leadCacheReport(store, clock());
+      expect(report.totalSteps).toBe(3);
+      expect(report.reportedSteps).toBe(3);
+      expect(report.coldLaterSteps).toBe(0);
+      expect(report.rows).toHaveLength(1);
+      expect(report.rows[0]!.distinctPrefixes).toBe(1);
+      expect(report.rows[0]!.cacheRead).toBe(12050 + 12245);
+      expect(report.rows[0]!.cacheWrite).toBe(12000 + 150 + 175);
+      expect(report.hitRate).toBeGreaterThan(0.65);
+    });
+
+    test("falls back cleanly to per-step path for the rest of the reply when the live session crashes mid-reply", async () => {
+      const subSession = session(0, "alex", subscriptionCredentialKey("claude-subscription"));
+      const subThread = thread();
+      let liveCalls = 0;
+      let liveClosed = 0;
+      let fallbackCalls = 0;
+
+      const subscriptionSessionFactory: SubscriptionLeadSessionFactory = () => ({
+        mode: "claude-stream-json",
+        async step(stepInput) {
+          liveCalls++;
+          if (stepInput.stepNumber === 1) {
+            return {
+              ok: true,
+              answer: { text: "", calls: [{ id: "c1", name: "list_repos", args: {} }], tokensIn: 100, tokensOut: 10, reportedCostMicrousd: null },
+            };
+          }
+          return { ok: false, problem: "session-crashed", fallbackEligible: true };
+        },
+        async close() {
+          liveClosed++;
+        },
+      });
+
+      const fallbackRunner: SubscriptionLeadRunner = async () => {
+        fallbackCalls++;
+        if (fallbackCalls === 1) {
+          return {
+            ok: true,
+            answer: { text: "", calls: [{ id: "c2", name: "list_tasks", args: { repo: "r1" } }], tokensIn: 100, tokensOut: 10, reportedCostMicrousd: null },
+          };
+        }
+        return {
+          ok: true,
+          answer: { text: "Recovered cleanly via per-step fallback.", calls: [], tokensIn: 100, tokensOut: 10, reportedCostMicrousd: null },
+        };
+      };
+
+      const outcome = await turn("recover after crash", scripted([]).fetcher, {
+        config: SUB_CFG,
+        key: null,
+        session: subSession,
+        thread: subThread,
+        subscriptionSessionFactory,
+        subscriptionRunner: fallbackRunner,
+      });
+      expect(outcome).toMatchObject({ ok: true, steps: 3, reply: "Recovered cleanly via per-step fallback." });
+      // Live session ran Step 1, crashed on Step 2, was closed immediately, and NEVER called again on Step 3!
+      expect(liveCalls).toBe(2);
+      expect(liveClosed).toBe(1);
+      expect(fallbackCalls).toBe(2);
+    });
+
+    test("never shares a live subscription session across replies or across people", async () => {
+      store.saveApprover("blake", "b".repeat(64), clock());
+      const whoB = principal("blake", [INSIDE]);
+      const sessA = session(0, "alex", subscriptionCredentialKey("claude-subscription"));
+      const thrA = thread();
+      const sessBId = store.mintLeadSession(
+        { approver: "blake", approverGeneration: whoB.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: whoB.ceilingDigest, termsDigest: "t".repeat(64) },
+        clock(),
+      );
+      const sessB = store.getLeadSession(sessBId)!;
+      const thrB = store.openLeadThread("blake", whoB.ceilingDigest, clock()).thread;
+
+      const created: number[] = [];
+      const closed: number[] = [];
+      let nextId = 0;
+      const subscriptionSessionFactory: SubscriptionLeadSessionFactory = () => {
+        const id = ++nextId;
+        created.push(id);
+        return {
+          mode: "claude-stream-json",
+          async step(stepInput) {
+            return { ok: true, answer: { text: `Session #${id} saw ${stepInput.request.dataDocument.includes('"firstName":"Alex"') ? "Alex" : "Blake"}`, calls: [], tokensIn: 50, tokensOut: 10, reportedCostMicrousd: null } };
+          },
+          async close() { closed.push(id); },
+        };
+      };
+
+      const o1 = await turn("hi", scripted([]).fetcher, { config: SUB_CFG, key: null, session: sessA, thread: thrA, subscriptionSessionFactory });
+      const o2 = await turn("hi", scripted([]).fetcher, { config: SUB_CFG, key: null, who: whoB, session: sessB, thread: thrB, subscriptionSessionFactory });
+      expect(o1).toMatchObject({ ok: true, reply: "Session #1 saw Alex" });
+      expect(o2).toMatchObject({ ok: true, reply: "Session #2 saw Blake" });
+      expect(created).toEqual([1, 2]);
+      expect(closed).toEqual([1, 2]);
+    });
   });
 });
 

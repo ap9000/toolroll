@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -6,9 +7,13 @@ import { deterministicJson } from "./canonical-json.js";
 import { run } from "./exec.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import {
+  composeSubscriptionFollowUpMessage,
   composeSubscriptionLeadParts,
   composeSubscriptionLeadPrompt,
+  createSubscriptionLeadSession,
   parseSubscriptionLeadAnswer,
+  subscriptionLeadSessionOutputSchema,
+  subscriptionSessionCapability,
   GEMINI_LEAD_POLICY,
   LEAD_NATIVE_TOOLS_OFF,
   performSubscriptionLeadRequest,
@@ -353,5 +358,325 @@ describe("lead parity: every harness gets the same host tools and none of its ow
     // No mcpName: the rule covers MCP tools too. The policy file goes with the scratch folder.
     expect(GEMINI_LEAD_POLICY).not.toContain("mcpName");
     expect(existsSync(gemini.cwd)).toBe(false);
+  });
+});
+
+describe("warm per-reply subscription Lead sessions (Wave 3 #1)", () => {
+  test("capability check picks live session per provider and falls back to per-step where unsupported", () => {
+    expect(subscriptionSessionCapability("claude-subscription")).toEqual({ kind: "claude-stream-json" });
+    expect(subscriptionSessionCapability("codex-subscription")).toEqual({ kind: "codex-resume-thread" });
+    expect(subscriptionSessionCapability("grok-subscription")).toEqual({ kind: "per-step" });
+    expect(subscriptionSessionCapability("gemini-subscription", () => null)).toEqual({ kind: "per-step" });
+    expect(subscriptionSessionCapability("gemini-subscription", b => (b === "agy" ? "/opt/agy" : null), () => "Usage: agy --conversation <id>")).toEqual({
+      kind: "agy-conversation",
+      binary: "/opt/agy",
+    });
+    expect(subscriptionSessionCapability("gemini-subscription", b => (b === "agy" ? "/opt/agy" : null), () => "Usage: agy -p <prompt>")).toEqual({
+      kind: "per-step",
+    });
+  });
+
+  test("Claude live session spawns ONE stream-json process for multi-step replies, sends incremental frames, records cache hits, and closes cleanly", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-claude-live-"));
+    try {
+      const mockScript = join(dir, "mock-claude.mjs");
+      const logFile = join(dir, "frames.jsonl");
+      writeFileSync(
+        mockScript,
+        `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "s-live", model: "claude-sonnet-5", apiKeySource: "none" }) + "\\n");
+let step = 0;
+for await (const line of createInterface({ input: process.stdin })) {
+  const frame = JSON.parse(line);
+  if (frame.type !== "user") continue;
+  step++;
+  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ step, text: frame.message.content }) + "\\n");
+  if (step === 1) {
+    process.stdout.write(JSON.stringify({
+      type: "result", subtype: "success", is_error: false, num_turns: 1,
+      structured_output: { text: "", calls: [{ id: "c1", name: "recap", argumentsJson: "{}" }] },
+      usage: { input_tokens: 20, output_tokens: 30, cache_creation_input_tokens: 12000, cache_read_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: 12000, ephemeral_1h_input_tokens: 0 } },
+    }) + "\\n");
+  } else {
+    process.stdout.write(JSON.stringify({
+      type: "stream_event", parent_tool_use_id: null,
+      event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t1", name: "StructuredOutput", input: {} } },
+    }) + "\\n");
+    process.stdout.write(JSON.stringify({
+      type: "stream_event", parent_tool_use_id: null,
+      event: { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"text":"All clear.","calls":[]}' } },
+    }) + "\\n");
+    process.stdout.write(JSON.stringify({
+      type: "result", subtype: "success", is_error: false, num_turns: 1,
+      structured_output: { text: "All clear.", calls: [] },
+      usage: { input_tokens: 15, output_tokens: 25, cache_creation_input_tokens: 180, cache_read_input_tokens: 12050, cache_creation: { ephemeral_5m_input_tokens: 180, ephemeral_1h_input_tokens: 0 } },
+    }) + "\\n");
+  }
+}
+`,
+      );
+
+      let spawns = 0;
+      let spawnedArgs: readonly string[] = [];
+      let spawnedEnv: NodeJS.ProcessEnv | undefined;
+      let childExitCode: number | null = null;
+      let resolveExited!: () => void;
+      const exitedPromise = new Promise<void>(resolve => { resolveExited = resolve; });
+
+      const session = createSubscriptionLeadSession(
+        {
+          provider: "claude-subscription",
+          model: "sonnet",
+          system: "SYSTEM-CANARY",
+          coreTools: TOOLS,
+          allSessionTools: [...TOOLS, { name: "find_tools", description: "find", inputSchema: { type: "object", properties: {} } }],
+          effort: "medium",
+          streamingText: true,
+        },
+        {
+          spawnChild: ((_cmd: string, args: readonly string[], opts: Parameters<typeof spawn>[2]) => {
+            spawns++;
+            spawnedArgs = args;
+            spawnedEnv = opts?.env;
+            const child = spawn(process.execPath, [mockScript], opts);
+            child.once("close", code => { childExitCode = code; resolveExited(); });
+            return child;
+          }) as typeof spawn,
+        },
+      );
+
+      expect(session.mode).toBe("claude-stream-json");
+      const req1 = request("claude-subscription");
+      const r1 = await session.step({ stepNumber: 1, request: req1 });
+      expect(r1).toMatchObject({
+        ok: true,
+        answer: {
+          calls: [{ id: "c1", name: "recap", args: {} }],
+          cacheWriteTokens: 12000,
+          cacheReadTokens: 0,
+          uncachedInputTokens: 20,
+          cacheTtl: "5m",
+          modelReported: "claude-sonnet-5",
+        },
+      });
+
+      const streamed: string[] = [];
+      const r2 = await session.step({
+        stepNumber: 2,
+        request: { ...req1, onText: t => streamed.push(t) },
+        followUp: {
+          toolResults: [{ callId: "c1", name: "recap", result: '{"open":0}' }],
+          dataDelta: '{"deltaVersion":1,"needsYou":{"removed":["t-1"]}}',
+          stepBudget: "[Step 2/8 · 220s left · 09:00 UTC]",
+        },
+      });
+      expect(r2).toMatchObject({
+        ok: true,
+        answer: {
+          text: "All clear.",
+          calls: [],
+          cacheReadTokens: 12050,
+          cacheWriteTokens: 180,
+          uncachedInputTokens: 15,
+          cacheTtl: "5m",
+        },
+      });
+      expect(streamed.at(-1)).toBe("All clear.");
+
+      await session.close();
+      await exitedPromise;
+      expect(spawns).toBe(1);
+      expect(childExitCode).toBe(0);
+      expect(spawnedArgs).toEqual(expect.arrayContaining(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--exclude-dynamic-system-prompt-sections"]));
+      for (const secretKey of ALL_CREDENTIAL_ENV) expect(spawnedEnv?.[secretKey]).toBeUndefined();
+
+      const frames = readFileSync(logFile, "utf8").trim().split("\n").map(line => JSON.parse(line) as { step: number; text: string });
+      expect(frames).toHaveLength(2);
+      expect(frames[0]!.text).toContain("DATA:\nDATA-CANARY");
+      expect(frames[1]!.text).not.toContain("DATA:\nDATA-CANARY");
+      expect(frames[1]!.text).toContain("TOOL RESULTS:\n");
+      expect(frames[1]!.text).toContain('DATA DELTA:\n{"deltaVersion":1,"needsYou":{"removed":["t-1"]}}');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Claude live session returns fallbackEligible:true on mid-reply crash and fallbackEligible:false on abort", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-claude-crash-"));
+    try {
+      const crashScript = join(dir, "crash-step2.mjs");
+      writeFileSync(
+        crashScript,
+        `import { createInterface } from "node:readline";
+let step = 0;
+for await (const line of createInterface({ input: process.stdin })) {
+  const frame = JSON.parse(line);
+  if (frame.type !== "user") continue;
+  step++;
+  if (step === 1) {
+    process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { text: "", calls: [{ id: "c1", name: "recap", argumentsJson: "{}" }] }, usage: { input_tokens: 10, output_tokens: 10 } }) + "\\n");
+  } else {
+    process.exit(1);
+  }
+}
+`,
+      );
+      const session = createSubscriptionLeadSession(
+        { provider: "claude-subscription", model: "default", system: "SYS", coreTools: TOOLS },
+        { spawnChild: ((_c: string, _a: readonly string[], opts: Parameters<typeof spawn>[2]) => spawn(process.execPath, [crashScript], opts)) as typeof spawn },
+      );
+      try {
+        expect(await session.step({ stepNumber: 1, request: request("claude-subscription") })).toMatchObject({ ok: true });
+        expect(await session.step({ stepNumber: 2, request: request("claude-subscription"), followUp: { toolResults: [{ callId: "c1", name: "recap", result: "{}" }] } }))
+          .toEqual({ ok: false, problem: "session-crashed", fallbackEligible: true });
+      } finally {
+        await session.close();
+      }
+
+      // Abort kills child and MUST NOT be fallback-eligible.
+      const hangScript = join(dir, "hang.mjs");
+      writeFileSync(hangScript, `process.stdin.resume(); process.stdout.write('{"type":"system","subtype":"init"}\\n');`);
+      const controller = new AbortController();
+      let ready!: () => void;
+      const gotLine = new Promise<void>(resolve => { ready = resolve; });
+      const hangSession = createSubscriptionLeadSession(
+        { provider: "claude-subscription", model: "default", system: "SYS", coreTools: TOOLS },
+        {
+          spawnChild: ((_c: string, _a: readonly string[], opts: Parameters<typeof spawn>[2]) => {
+            const proc = spawn(process.execPath, [hangScript], opts);
+            proc.stdout?.once("data", () => ready());
+            return proc;
+          }) as typeof spawn,
+        },
+      );
+      try {
+        const pending = hangSession.step({ stepNumber: 1, request: { ...request("claude-subscription"), signal: controller.signal } });
+        await gotLine;
+        controller.abort();
+        expect(await pending).toEqual({ ok: false, problem: "timeout", quiet: false, fallbackEligible: false });
+      } finally {
+        await hangSession.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Codex live session resumes thread in a reply-private CODEX_HOME (not --ephemeral), records cached_input_tokens, and deletes CODEX_HOME on close", async () => {
+    const sourceHome = mkdtempSync(join(tmpdir(), "so-codex-src-"));
+    try {
+      writeFileSync(join(sourceHome, "auth.json"), '{"access_token":"dummy-auth-copy"}', { mode: 0o600 });
+      mkdirSync(join(sourceHome, "sessions"), { recursive: true });
+      writeFileSync(join(sourceHome, "sessions", "other-person.jsonl"), "secret-other-thread\n");
+
+      const calls: { args: readonly string[]; stdin: string; codexHome: string | undefined }[] = [];
+      const session = createSubscriptionLeadSession(
+        { provider: "codex-subscription", model: "gpt-5.2", system: "SYSTEM-CANARY", coreTools: TOOLS },
+        {
+          codexHomeSource: () => sourceHome,
+          runner: async (_file, args, options) => {
+            const ch = options?.env?.["CODEX_HOME"];
+            calls.push({ args, stdin: options?.stdin ?? "", codexHome: ch });
+            // Private CODEX_HOME gets auth.json copy but NEVER another person's sessions!
+            expect(ch).toBeDefined();
+            expect(ch).not.toBe(sourceHome);
+            expect(existsSync(join(ch!, "auth.json"))).toBe(true);
+            expect(readdirSync(join(ch!, "sessions"))).toEqual([]);
+            if (calls.length === 1) {
+              return {
+                code: 0,
+                stdout: [
+                  JSON.stringify({ type: "thread.started", thread_id: "thr_reply_1" }),
+                  JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "", calls: [{ id: "c1", name: "recap", argumentsJson: "{}" }] }) } }),
+                  JSON.stringify({ type: "turn.completed", usage: { input_tokens: 9000, cached_input_tokens: 0, output_tokens: 30 } }),
+                ].join("\n"),
+                stderr: "",
+                timedOut: false,
+                notFound: false,
+              };
+            }
+            return {
+              code: 0,
+              stdout: [
+                JSON.stringify({ type: "thread.started", thread_id: "thr_reply_1" }),
+                JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "Done.", calls: [] }) } }),
+                JSON.stringify({ type: "turn.completed", usage: { input_tokens: 9250, cached_input_tokens: 9000, output_tokens: 25 } }),
+              ].join("\n"),
+              stderr: "",
+              timedOut: false,
+              notFound: false,
+            };
+          },
+        },
+      );
+
+      expect(session.mode).toBe("codex-resume-thread");
+      const r1 = await session.step({ stepNumber: 1, request: request("codex-subscription") });
+      expect(r1).toMatchObject({ ok: true, answer: { tokensIn: 9000, cacheReadTokens: 0, uncachedInputTokens: 9000 } });
+
+      const r2 = await session.step({
+        stepNumber: 2,
+        request: request("codex-subscription"),
+        followUp: { toolResults: [{ callId: "c1", name: "recap", result: '{"ok":true}' }] },
+      });
+      expect(r2).toMatchObject({ ok: true, answer: { text: "Done.", tokensIn: 9250, cacheReadTokens: 9000, uncachedInputTokens: 250 } });
+
+      expect(calls[0]!.args).not.toContain("--ephemeral");
+      expect(calls[1]!.args.slice(0, 3)).toEqual(["exec", "resume", "thr_reply_1"]);
+      expect(calls[1]!.codexHome).toBe(calls[0]!.codexHome);
+      expect(calls[1]!.stdin).toContain("TOOL RESULTS:\n");
+      expect(calls[1]!.stdin).not.toContain("DATA:\nDATA-CANARY");
+
+      const privateHome = calls[0]!.codexHome!;
+      await session.close();
+      expect(existsSync(privateHome)).toBe(false);
+    } finally {
+      rmSync(sourceHome, { recursive: true, force: true });
+    }
+  });
+
+  test("agy live session resumes via --conversation behind capability check and discards id on close; fixed session schema covers found tools", async () => {
+    const calls: { file: string; args: readonly string[] }[] = [];
+    const session = createSubscriptionLeadSession(
+      { provider: "gemini-subscription", model: "default", system: "SYS", coreTools: TOOLS },
+      {
+        locate: bin => (bin === "agy" ? "/opt/agy" : null),
+        probeHelp: () => "agy -p <prompt> --conversation <id>",
+        runner: async (file, args) => {
+          calls.push({ file, args });
+          if (calls.length === 1) {
+            return {
+              code: 0,
+              stdout: JSON.stringify({ event: "result", conversation_id: "conv_abc_1", result: { response: JSON.stringify({ text: "", calls: [{ id: "c1", name: "recap", argumentsJson: "{}" }] }) } }),
+              stderr: "",
+              timedOut: false,
+              notFound: false,
+            };
+          }
+          return {
+            code: 0,
+            stdout: JSON.stringify({ event: "result", conversation_id: "conv_abc_1", result: { response: JSON.stringify({ text: "Finished.", calls: [] }) } }),
+            stderr: "",
+            timedOut: false,
+            notFound: false,
+          };
+        },
+      },
+    );
+    expect(session.mode).toBe("agy-conversation");
+    expect(await session.step({ stepNumber: 1, request: request("gemini-subscription") })).toMatchObject({ ok: true });
+    expect(await session.step({ stepNumber: 2, request: request("gemini-subscription"), followUp: { toolResults: [{ callId: "c1", name: "recap", result: "{}" }] } })).toMatchObject({ ok: true, answer: { text: "Finished." } });
+    expect(calls[1]!.args.slice(0, 2)).toEqual(["--conversation", "conv_abc_1"]);
+    await session.close();
+
+    // Fixed session output schema includes all eligible tools when find_tools is offered.
+    const findTool = { name: "find_tools", description: "find", inputSchema: { type: "object", properties: {} } };
+    const extraTool = { name: "propose_flow", description: "flow", inputSchema: { type: "object", properties: {} } };
+    const schema = subscriptionLeadSessionOutputSchema([...TOOLS, findTool], [...TOOLS, findTool, extraTool]) as {
+      properties: { calls: { items: { properties: { name: { enum: string[] } } } } };
+    };
+    expect(schema.properties.calls.items.properties.name.enum).toEqual(["find_tools", "propose_flow", "recap"]);
+    expect(composeSubscriptionFollowUpMessage({ toolResults: [{ callId: "c1", name: "recap", result: "{}" }], newTools: [extraTool] })).toContain("ADDITIONAL HOST TOOLS:");
   });
 });
