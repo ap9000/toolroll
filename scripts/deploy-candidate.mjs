@@ -3,9 +3,9 @@
 /**
  * @param {unknown} store
  * @param {{ runId: number, head: string, evidenceRoot: string, now: Date, releaseFlow?: boolean, nightlyRefreshed?: boolean }} candidate
- * @param {{ assignmentOf?: unknown, verificationEvidence?: unknown, installedScope?: unknown, installedNightly?: unknown }} installed the installed runtime's readers; one without the nightly hold has no installedNightly
+ * @param {{ assignmentOf?: unknown, verificationEvidence?: unknown, installedScope?: unknown, installedNightly?: unknown, installedStanding?: { candidateReviewStanding?: unknown, reviewStandingBlockers?: unknown } | null }} installed the installed runtime's readers; one without the nightly hold has no installedNightly
  */
-export function deploymentCandidate(store, { runId, head, evidenceRoot, now, releaseFlow = false, nightlyRefreshed = false }, { assignmentOf, verificationEvidence, installedScope, installedNightly }) {
+export function deploymentCandidate(store, { runId, head, evidenceRoot, now, releaseFlow = false, nightlyRefreshed = false }, { assignmentOf, verificationEvidence, installedScope, installedNightly, installedStanding = null }) {
   const requireFact = (value, message) => { if (!value) throw Error(message); };
   const run = store.getRun(runId);
   const ref = run ? store.refById(run.taskRef) : null;
@@ -86,10 +86,18 @@ export function deploymentCandidate(store, { runId, head, evidenceRoot, now, rel
     assignment.completion?.digest === assignment.receipt.digest,
     'The lead or user has not marked this exact result complete.');
   // The same readiness guard as task complete, read now: a failed or missing required check, an unresolved
-  // requirement or an unresolved HIGH finding refuses (a requirement a release check covers counts as passed).
+  // requirement, an unresolved HIGH finding, or any candidate review standing failure refuses.
   const blockers = assignment.readiness?.blockers;
   requireFact(Array.isArray(blockers), 'The result\'s readiness could not be read.');
   requireFact(blockers.length === 0, `This result isn't ready to deploy: ${blockers.map(one => one.message).join(' ')}`);
+  if (typeof installedStanding?.candidateReviewStanding === 'function' && typeof installedStanding?.reviewStandingBlockers === 'function') {
+    const standing = installedStanding.candidateReviewStanding(store, runId, head, scope.digest);
+    const standingBlockers = installedStanding.reviewStandingBlockers(standing, { report: false });
+    requireFact(standingBlockers.length === 0, `This result isn't ready to deploy: ${standingBlockers.map(one => one.message).join(' ')}`);
+  } else {
+    const fallbackStanding = reviewStandingFromRecords(store, runId, ref.externalId);
+    requireFact(fallbackStanding.ok, fallbackStanding.why);
+  }
   // The proofs above only read: every phase proves the candidate on a read-only handle. The reservation against being
   // put away (v145) is its own write, reserveDeployment, which the deployment makes on a writable handle right after.
   return { taskId: ref.externalId, taskRef: run.taskRef, runId, repo: ref.repo, scopeDigest: scope.digest, approvedBy: person.by,
@@ -166,6 +174,71 @@ function nightlyDebtFromRecords(store, repo) {
   if (table === undefined) return null;
   const open = db.prepare("SELECT 1 AS hit FROM nightly_lane_failure WHERE repo = ? AND cleared_at IS NULL LIMIT 1").get(repo);
   return open === undefined ? null : { why: "GitHub's nightly has an open lane failure this Toolroll can't read; update Toolroll first" };
+}
+
+/**
+ * For an installed runtime that predates candidate-scoped review standing (`src/findings.ts candidateReviewStanding`,
+ * schema v212): fail closed on any v212+ database (`review_pass` exists — require updated standing readers), and on
+ * pre-v212 databases fail closed if the candidate or its lineage carries any failed/pending/sent-back/HIGH review
+ * record or `build-review` HIGH finding that an older runtime can't verify. Clean pre-v212 candidates may deploy.
+ */
+function reviewStandingFromRecords(store, runId, taskId) {
+  const db = store.handle;
+  const hasTable = name => db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  if (hasTable('review_pass')) {
+    return { ok: false, why: "This runtime can't read the candidate's review standing; update Toolroll before deploying." };
+  }
+  const lineage = [taskId];
+  const seen = new Set(lineage);
+  const hasRevisionOf = db.prepare("SELECT 1 AS hit FROM pragma_table_info('task_ref') WHERE name = 'revision_of'").get() !== undefined;
+  if (hasRevisionOf) {
+    let at = taskId;
+    for (let depth = 0; depth < 64; depth++) {
+      const row = db.prepare("SELECT revision_of FROM task_ref WHERE external_id = ? AND revision_of IS NOT NULL LIMIT 1").get(at);
+      const parent = row?.revision_of == null ? null : String(row.revision_of);
+      if (parent === null || seen.has(parent)) break;
+      seen.add(parent);
+      lineage.push(parent);
+      at = parent;
+    }
+  }
+  const placeholders = lineage.map(() => '?').join(',');
+  if (hasTable('build_review')) {
+    const reviews = db.prepare(
+      `SELECT run, state, findings_json, sent_back_as FROM build_review WHERE run = ? OR (task_id IN (${placeholders}) AND run <= ?)`,
+    ).all(runId, ...lineage, runId);
+    for (const row of reviews) {
+      const revRun = Number(row.run);
+      const state = String(row.state ?? '');
+      if (revRun === runId && (state !== 'reviewed' || row.sent_back_as != null)) {
+        return { ok: false, why: "This result's automatic review did not pass." };
+      }
+      if (state === 'reviewed' && row.findings_json != null) {
+        let parsed;
+        try { parsed = JSON.parse(String(row.findings_json)); } catch {
+          return { ok: false, why: "This candidate's saved review findings couldn't be read; update Toolroll before deploying." };
+        }
+        const items = Array.isArray(parsed?.findings) ? parsed.findings : null;
+        if (items === null) {
+          return { ok: false, why: "This candidate's saved review findings couldn't be read; update Toolroll before deploying." };
+        }
+        if (items.some(one => one && one.severity === 'HIGH')) {
+          return { ok: false, why: "This candidate has review findings this runtime can't verify; update Toolroll before deploying." };
+        }
+      }
+    }
+  }
+  if (hasTable('finding')) {
+    const hasFamilyRoot = db.prepare("SELECT 1 AS hit FROM pragma_table_info('finding') WHERE name = 'family_root'").get() !== undefined;
+    const sql = hasFamilyRoot
+      ? `SELECT 1 AS hit FROM finding WHERE source = 'build-review' AND severity = 'HIGH' AND (task_id IN (${placeholders}) OR family_root IN (${placeholders})) LIMIT 1`
+      : `SELECT 1 AS hit FROM finding WHERE source = 'build-review' AND severity = 'HIGH' AND task_id IN (${placeholders}) LIMIT 1`;
+    const params = hasFamilyRoot ? [...lineage, ...lineage] : lineage;
+    if (db.prepare(sql).get(...params) !== undefined) {
+      return { ok: false, why: "This candidate has review findings this runtime can't verify; update Toolroll before deploying." };
+    }
+  }
+  return { ok: true };
 }
 
 /** The proofs a person gives (src/person-proof.ts), for a plane whose installed runtime predates personApprovalOf. */

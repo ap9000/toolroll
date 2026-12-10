@@ -61,8 +61,20 @@ import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { repoPathOf, LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult } from "./lead-tools.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
-import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadEffort, type SubscriptionLeadRunner } from "./subscription-chat.js";
-import { LEAD_REPLY_LIMITS, leadContextData, localTimeOf, type LeadChannel } from './lead-context.js';
+import {
+  composeSubscriptionFollowUpMessage,
+  composeSubscriptionLeadPrompt,
+  createSubscriptionLeadSession,
+  performSubscriptionLeadRequest,
+  type SubscriptionFollowUpInput,
+  type SubscriptionLeadEffort,
+  type SubscriptionLeadRequest,
+  type SubscriptionLeadRunner,
+  type SubscriptionLeadSession,
+  type SubscriptionLeadSessionFactory,
+} from "./subscription-chat.js";
+import { LEAD_REPLY_LIMITS, leadContextData, leadContextDelta, localTimeOf, type LeadChannel } from './lead-context.js';
+import type { LeadContextBundle } from './contracts/lead-context.js';
 import { deterministicJson } from "./canonical-json.js";
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
@@ -73,6 +85,50 @@ export const LEAD_MESSAGE_MAX_CHARS = 2_000;
 /** Where a promise made this turn is reported: the chat app it arrived on, or this conversation for the console and terminal. */
 function promiseChannelOfTurn(channel: LeadChannel | undefined): CommitmentChannel | undefined {
   return channel === undefined ? undefined : channel === "console" || channel === "terminal" ? "chat" : channel;
+}
+
+/** Per-session frozen DATA baseline for direct API sessions (keyed strictly by session, thread, person, ceiling,
+ * authorized repos, provider, model, and standing directions so state NEVER crosses sessions or people). */
+type LeadSessionTurnDelta = {
+  operatorIndex: number;
+  operatorText: string;
+  document: string;
+};
+
+type LeadSessionDataState = {
+  anchorIndex: number;
+  anchorText: string;
+  fullDocument: string;
+  lastData: LeadContextBundle;
+  turnDeltas: readonly LeadSessionTurnDelta[];
+};
+
+const SESSION_DATA_CACHE_CAP = 64;
+const sessionDataCache = new WeakMap<Store, Map<string, LeadSessionDataState>>();
+
+function getSessionDataState(store: Store, key: string): LeadSessionDataState | null {
+  const map = sessionDataCache.get(store);
+  const found = map?.get(key);
+  if (found === undefined) return null;
+  // Touch LRU order.
+  map!.delete(key);
+  map!.set(key, found);
+  return found;
+}
+
+function setSessionDataState(store: Store, key: string, state: LeadSessionDataState): void {
+  let map = sessionDataCache.get(store);
+  if (map === undefined) {
+    map = new Map();
+    sessionDataCache.set(store, map);
+  }
+  if (map.has(key)) map.delete(key);
+  map.set(key, state);
+  while (map.size > SESSION_DATA_CACHE_CAP) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
 }
 
 /** The thread's recent history the model sees, most recent first until the cap. */
@@ -109,6 +165,8 @@ export type LeadTurnInput = {
   fetcher?: typeof fetch;
   /** Injected by tests; production invokes the isolated local harness. */
   subscriptionRunner?: SubscriptionLeadRunner;
+  /** Optional per-reply live session factory (tests); production uses `createSubscriptionLeadSession` when `subscriptionRunner` is not overridden. */
+  subscriptionSessionFactory?: SubscriptionLeadSessionFactory;
   /** Live progress for someone watching (chat streaming): the steps, the
    * tools in plain words, and the reply as it is written. Display only;
    * never called with text that looks like a secret. */
@@ -396,6 +454,11 @@ function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
       try {
         if (hasSecretInDecodedValue(JSON.parse(entry.result))) return true;
       } catch { /* non-JSON tool result already scanned raw above */ }
+    } else if (entry.role === "data_delta") {
+      if (scanForSecrets(entry.document).length > 0) return true;
+      try {
+        if (hasSecretInDecodedValue(JSON.parse(entry.document))) return true;
+      } catch { /* non-JSON attachment text already scanned raw above */ }
     } else {
       if (entry.tools.some(name => scanForSecrets(name).length > 0)) return true;
     }
@@ -553,15 +616,96 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   store.sweepStaleLeadTurns(now);
 
   const view = leadViewContextFor(store, who);
-  // Names in the bundle are deliberate (the lead's, the person's first name, project labels); everything else is scrubbed.
-  const { data: contextData, document: contextDocument } = leadContextData(store, who.repos, now, { owner: who.name, thread: thread.id, query: message, redact: text => redactForLead(text, view),
+  const buildContextSnapshot = (at: Date, excludeMemoryMessageId?: number) => leadContextData(store, who.repos, at, {
+    owner: who.name,
+    thread: thread.id,
+    query: message,
+    ...(excludeMemoryMessageId === undefined ? {} : { excludeMemoryMessageId }),
+    redact: text => redactForLead(text, view),
     projectName: (path, index) => projectLabelForLead(path, index, view.names),
     ...(input.integrations === undefined ? {} : { integrations: input.integrations }),
-    ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.leadName === undefined ? {} : { leadName: input.leadName }) });
+    ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }),
+    ...(input.channel === undefined ? {} : { channel: input.channel }),
+    ...(input.leadName === undefined ? {} : { leadName: input.leadName }),
+  });
+  // Names in the bundle are deliberate (the lead's, the person's first name, project labels); everything else is scrubbed.
+  const { data: contextData, document: contextDocument } = buildContextSnapshot(now, handoff?.operatorMessageId ?? input.queuedMessageId);
+  let lastDeliveredContextData: LeadContextBundle = contextData;
   // Attached files' contents are DATA too (the contract: untrusted, embedded commands ignored), after everything else.
   let activeAttachmentFiles: readonly AttachmentDataEntry[] | undefined = input.attachmentFiles;
   const attachmentData = activeAttachmentFiles === undefined ? null : attachmentDataSection(activeAttachmentFiles, text => redactForLead(text, view));
-  let document = attachmentData === null ? contextDocument : `${contextDocument}\n\n${attachmentData}`;
+  // Standing Directions: active global + active project rules, always injected whole (never RAG-filtered or truncated)
+  // right after the static system prefix so P2 prompt caching stays high.
+  const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
+  // A team room names who wrote each message; a person's own queued message is just theirs.
+  const authoredMessage = input.queuedMessageId === undefined || personalQueued ? message : `From ${who.name}:\n${message}`;
+  const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
+  const turnImages = input.images !== undefined && input.images.length > 0 ? input.images : undefined;
+  const rawHistory: LeadHistoryMessage[] = [
+    ...historyFor(store, thread.id, handoff?.operatorMessageId ?? input.queuedMessageId, input.queuedMessageId !== undefined && !personalQueued),
+    { role: "operator", text: historyMessage, ...(turnImages === undefined ? {} : { images: turnImages }) },
+  ];
+  const standingDirectionsSha = createHash("sha256").update(standingDirections).digest("hex");
+  const sessionDataKey = direct && handoff === undefined
+    ? `${session.id}\u0000${thread.id}\u0000${who.name}\u0000${who.ceilingDigest}\u0000${who.repos.join("\u001f")}\u0000${config.provider}\u0000${stepModel}\u0000${standingDirectionsSha}`
+    : null;
+  const savedSessionData = sessionDataKey === null ? null : getSessionDataState(store, sessionDataKey);
+  const canReuseSessionBaseline = savedSessionData !== null
+    && savedSessionData.anchorIndex >= 0
+    && savedSessionData.anchorIndex < rawHistory.length - 1
+    && rawHistory[savedSessionData.anchorIndex]?.role === "operator"
+    && (rawHistory[savedSessionData.anchorIndex] as { role: "operator"; text: string }).text === savedSessionData.anchorText
+    && savedSessionData.turnDeltas.every(td =>
+      td.operatorIndex > savedSessionData.anchorIndex
+      && td.operatorIndex < rawHistory.length - 1
+      && rawHistory[td.operatorIndex]?.role === "operator"
+      && (rawHistory[td.operatorIndex] as { role: "operator"; text: string }).text === td.operatorText);
+
+  let document: string;
+  let dataAnchor: number;
+  let history: LeadHistoryMessage[];
+  let nextSessionDataState: LeadSessionDataState | null = null;
+  if (canReuseSessionBaseline) {
+    document = savedSessionData.fullDocument;
+    dataAnchor = savedSessionData.anchorIndex;
+    const deltaByOperatorIndex = new Map(savedSessionData.turnDeltas.map(td => [td.operatorIndex, td.document]));
+    history = [];
+    for (let idx = 0; idx < rawHistory.length; idx++) {
+      history.push(rawHistory[idx]!);
+      const priorDelta = deltaByOperatorIndex.get(idx);
+      if (priorDelta !== undefined) history.push({ role: "data_delta", document: priorDelta });
+    }
+    const openingDelta = leadContextDelta(savedSessionData.lastData, contextData);
+    const turnDeltaDoc = openingDelta !== null && attachmentData !== null
+      ? `${openingDelta.document}\n\n${attachmentData}`
+      : openingDelta !== null
+        ? openingDelta.document
+        : attachmentData;
+    if (turnDeltaDoc !== null) history.push({ role: "data_delta", document: turnDeltaDoc });
+    const nextTurnDeltas = turnDeltaDoc === null
+      ? savedSessionData.turnDeltas
+      : [...savedSessionData.turnDeltas, { operatorIndex: rawHistory.length - 1, operatorText: historyMessage, document: turnDeltaDoc }];
+    nextSessionDataState = {
+      anchorIndex: savedSessionData.anchorIndex,
+      anchorText: savedSessionData.anchorText,
+      fullDocument: savedSessionData.fullDocument,
+      lastData: contextData,
+      turnDeltas: nextTurnDeltas,
+    };
+  } else {
+    document = attachmentData === null ? contextDocument : `${contextDocument}\n\n${attachmentData}`;
+    history = [...rawHistory];
+    dataAnchor = history.length - 1;
+    if (sessionDataKey !== null) {
+      nextSessionDataState = {
+        anchorIndex: dataAnchor,
+        anchorText: historyMessage,
+        fullDocument: document,
+        lastData: contextData,
+        turnDeltas: [],
+      };
+    }
+  }
   const hasSecretInData = (): boolean =>
     hasSecretInDecodedValue(contextData)
     || (activeAttachmentFiles !== undefined && activeAttachmentFiles.some(one =>
@@ -569,15 +713,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       || scanForSecrets(redactForLead(one.name, view)).length > 0
       || (one.text !== undefined && (scanForSecrets(one.text).length > 0 || scanForSecrets(redactForLead(one.text, view)).length > 0))))
     || scanForSecrets(document).length > 0;
-  // A team room names who wrote each message; a person's own queued message is just theirs.
-  const authoredMessage = input.queuedMessageId === undefined || personalQueued ? message : `From ${who.name}:\n${message}`;
-  const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
-  const turnImages = input.images !== undefined && input.images.length > 0 ? input.images : undefined;
-  const history: LeadHistoryMessage[] = [
-    ...historyFor(store, thread.id, handoff?.operatorMessageId ?? input.queuedMessageId, input.queuedMessageId !== undefined && !personalQueued),
-    { role: "operator", text: historyMessage, ...(turnImages === undefined ? {} : { images: turnImages }) },
-  ];
-  const dataAnchor = history.length - 1;
   const historyTextOnly = (): LeadHistoryMessage[] => history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
   // Tools on demand (docs/plans/lead-deferred-tools.md): a request advertises the core tools, then the ones find_tools
   // found earlier in this reply, in that order (so the core prefix stays the same as tools are found).
@@ -586,9 +721,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     ...LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)),
     ...[...findTools.found].map(name => LEAD_TOOL_SCHEMAS.find(one => one.name === name)).filter((one): one is LeadToolSchema => one !== undefined),
   ];
-  // Standing Directions: active global + active project rules, always injected whole (never RAG-filtered or truncated)
-  // right after the static system prefix so P2 prompt caching stays high.
-  const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
   const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && stepModel.startsWith("anthropic/"));
   // Supported direct Anthropic models declare EVERY tool up front (non-core tools with `defer_loading: true`) and offer
   // tools found by `find_tools` via mid-conversation `tool_addition` system messages so `tools[]` never changes mid-reply.
@@ -760,6 +892,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
     });
   };
+  let liveSubSession: SubscriptionLeadSession | null = null;
+  const closeLiveSubSession = async (): Promise<void> => {
+    const active = liveSubSession;
+    liveSubSession = null;
+    if (active !== null) {
+      try { await active.close(); } catch { /* ignore teardown error */ }
+    }
+  };
   try {
   const progress = (event: LeadProgress): void => { try { input.onProgress?.(event); } catch { /* a watcher never breaks the turn */ } };
   progress({ kind: "started", turn: turnId });
@@ -850,6 +990,13 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     return claim;
   };
   let lastAdvertisedPrefix: string | null = null;
+  let subSessionFallenBack = false;
+  const subSessionToolsSent = new Set<string>(
+    (isQuick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name))).map(one => one.name),
+  );
+  let pendingSubToolResults: { callId: string; name: string; result: string }[] = [];
+  let pendingSubOperatorFollowUp: string | undefined;
+  let pendingSubDataDelta: string | null = null;
   while (steps < maxSteps) {
     const blocked = guard(await revalidated());
     if (blocked !== null) return blocked;
@@ -874,6 +1021,16 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       lastAdvertisedPrefix = advertisedPrefix;
     }
     const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs, localTimeOf(now, contextData.you.timeZone));
+    const newToolsForSession = !direct ? wireTools.filter(one => !subSessionToolsSent.has(one.name)) : [];
+    const stepFollowUp: SubscriptionFollowUpInput | undefined = !direct && steps > 0
+      ? {
+          toolResults: pendingSubToolResults,
+          ...(pendingSubOperatorFollowUp === undefined ? {} : { operatorFollowUp: pendingSubOperatorFollowUp }),
+          ...(pendingSubDataDelta === null ? {} : { dataDelta: pendingSubDataDelta }),
+          ...(newToolsForSession.length === 0 ? {} : { newTools: newToolsForSession }),
+          stepBudget,
+        }
+      : undefined;
     // Scan decoded text (including multiline DATA fields, attachments, thinking blocks, tool args, and decoded tool
     // results) BEFORE JSON serialization so `\n`/`\t` JSON escapes cannot mask word boundaries in `scanForSecrets`,
     // while keeping signed thinking blocks untouched when clean.
@@ -885,6 +1042,9 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, stepBudget).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
     if (scanForSecrets(outboundForScan).length > 0) {
+      return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
+    }
+    if (stepFollowUp !== undefined && scanForSecrets(composeSubscriptionFollowUpMessage(stepFollowUp)).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
     const step = store.openLeadStep(
@@ -904,7 +1064,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const stepStartWallMs = Date.now();
     const prefixSha = leadPrefixSha({
       contract: LEAD_CONTRACT,
-      tools: wireTools,
+      // Subscription static system prefix carries core tools only; found tools ride in userMessage/follow-ups.
+      tools: !direct && coreToolsCount < wireTools.length ? wireTools.slice(0, coreToolsCount) : wireTools,
       directions: standingDirections,
       ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : {}),
     });
@@ -981,25 +1142,63 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       result = await settle(performLeadRequest(request as { url: string; headers: Record<string, string>; body: string; maxOutputTokens?: number }, directProvider, controller.signal, fetcher)
         .catch(() => ({ ok: false as const, problem: "network" })));
     } else {
-      const runner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
-      result = await settle((async () => runner({
+      const subRequest: SubscriptionLeadRequest = {
+        provider: subscriptionProvider as SubscriptionChatProviderId,
+        model: stepModel,
+        system: LEAD_CONTRACT,
+        ...(standingDirections === "" ? {} : { standingDirections }),
+        dataDocument: document,
+        history,
+        tools: wireTools,
+        coreToolsCount,
+        effort: replyEffort ?? "medium",
+        stepBudget,
+        timeoutMs: remainingMs,
+        signal: controller.signal,
+        ...(turnImages === undefined ? {} : { images: turnImages }),
+        // The reply as it is written; text that looks like a secret is
+        // never shown (the finished reply is scanned again before saving).
+        ...(input.onProgress === undefined ? {} : { onText: (text: string) => { if (controller.signal.aborted) return; if (scanForSecrets(text).length === 0) progress({ kind: "text", turn: turnId, step: steps, text }); else blockPreview(); } }),
+      };
+      const useLiveSession = !subSessionFallenBack && (input.subscriptionSessionFactory !== undefined || input.subscriptionRunner === undefined);
+      if (useLiveSession && liveSubSession === null) {
+        const makeSession = input.subscriptionSessionFactory ?? createSubscriptionLeadSession;
+        liveSubSession = makeSession({
           provider: subscriptionProvider as SubscriptionChatProviderId,
           model: stepModel,
           system: LEAD_CONTRACT,
           ...(standingDirections === "" ? {} : { standingDirections }),
-          dataDocument: document,
-          history,
-          tools: wireTools,
-          coreToolsCount,
+          coreTools: wireTools.slice(0, coreToolsCount),
+          ...(isQuick ? {} : { allSessionTools: LEAD_TOOL_SCHEMAS }),
           effort: replyEffort ?? "medium",
-          stepBudget,
-          timeoutMs: remainingMs,
-          signal: controller.signal,
-          ...(turnImages === undefined ? {} : { images: turnImages }),
-          // The reply as it is written; text that looks like a secret is
-          // never shown (the finished reply is scanned again before saving).
-          ...(input.onProgress === undefined ? {} : { onText: (text: string) => { if (controller.signal.aborted) return; if (scanForSecrets(text).length === 0) progress({ kind: "text", turn: turnId, step: steps, text }); else blockPreview(); } }),
-        }))().catch(() => ({ ok: false as const, problem: "provider-error" })));
+          streamingText: input.onProgress !== undefined,
+        });
+      }
+      const runSubStep = async (): Promise<typeof result> => {
+        if (liveSubSession !== null && !subSessionFallenBack) {
+          const liveResult = await liveSubSession
+            .step({ stepNumber: steps, request: subRequest, ...(stepFollowUp === undefined ? {} : { followUp: stepFollowUp }) })
+            .catch(() => ({ ok: false as const, problem: "session-crashed", fallbackEligible: true }));
+          if (!liveResult.ok && "fallbackEligible" in liveResult && liveResult.fallbackEligible === true && !controller.signal.aborted) {
+            // Mid-reply crash: tear down the broken live session and fall back cleanly to today's per-step path
+            // for this step and any remaining steps of this reply.
+            subSessionFallenBack = true;
+            await closeLiveSubSession();
+            const fallbackRunner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
+            return await fallbackRunner(subRequest).catch(() => ({ ok: false as const, problem: "provider-error" }));
+          }
+          return liveResult;
+        }
+        const runner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
+        return await runner(subRequest).catch(() => ({ ok: false as const, problem: "provider-error" }));
+      };
+      result = await settle(runSubStep());
+      if (result.ok) {
+        for (const t of newToolsForSession) subSessionToolsSent.add(t.name);
+        pendingSubToolResults = [];
+        pendingSubOperatorFollowUp = undefined;
+        pendingSubDataDelta = null;
+      }
     }
     now = clock();
     const finishStep = (outcome: Parameters<Store["finalizeChatTurn"]>[2]): boolean => store.finalizeChatTurn(step.id, stepStarted.generation, outcome, now);
@@ -1091,6 +1290,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     // A quick step that asked for more than a read: discard its calls unrun and hand off atomically to the main model.
     // Quick stays `running` until main durably takes over in one SQLite transaction (never "answered" with no answer).
     if (isQuick && quickStepEscalates(answer.calls)) {
+      await closeLiveSubSession();
       return await runLeadTurnOnce(input, {
         fromTurn: turnId,
         fromGeneration: started.generation,
@@ -1117,16 +1317,24 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       if (claim !== null && !repaired && steps < maxSteps) {
         repaired = true;
         nextReason = "repair";
+        const repairPrompt = deliverableRepair(claim);
         history.push(assistantEntry([]));
-        history.push({ role: "operator", text: deliverableRepair(claim) });
+        history.push({ role: "operator", text: repairPrompt });
+        pendingSubToolResults = [];
+        pendingSubOperatorFollowUp = repairPrompt;
+        pendingSubDataDelta = null;
         continue;
       }
       const candidate = claim === null ? answer.text : dropDeliverableClaims(answer.text);
       if (replyLimit !== null && candidate.length > replyLimit && !shortened && steps < maxSteps) {
         shortened = true;
         nextReason = "shorten";
+        const shortenPrompt = shortenAsk([{ field: "Your reply", limit: replyLimit, length: candidate.length }]);
         history.push(assistantEntry([]));
-        history.push({ role: "operator", text: shortenAsk([{ field: "Your reply", limit: replyLimit, length: candidate.length }]) });
+        history.push({ role: "operator", text: shortenPrompt });
+        pendingSubToolResults = [];
+        pendingSubOperatorFollowUp = shortenPrompt;
+        pendingSubDataDelta = null;
         continue;
       }
       reply = candidate;
@@ -1239,7 +1447,21 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         const result = JSON.stringify(outcome.ok ? outcome.body : null, blanked)?.slice(0, 2000) ?? null;
         process.stderr.write(`mate-trace ${JSON.stringify({ turn: turnId, step: steps, tool: call.name, args: args.length < 1500 ? call.args : args, ok: outcome.ok, ...(outcome.ok ? { result } : { message: outcome.message }) }, blanked)}\n`);
       }
-      history.push({ role: "tool", callId: call.id, name: call.name, result: capped(toolPayload) });
+      const resultJson = capped(toolPayload);
+      history.push({ role: "tool", callId: call.id, name: call.name, result: resultJson });
+      pendingSubToolResults.push({ callId: call.id, name: call.name, result: resultJson });
+    }
+    // After tools run, emit a deterministic DATA DELTA only when state actually changed since the last snapshot;
+    // Step 1's full DATA stays byte-identical and unchanged steps append zero bytes.
+    const freshSnapshot = buildContextSnapshot(clock(), admitted.messageId);
+    const stepDelta = leadContextDelta(lastDeliveredContextData, freshSnapshot.data);
+    if (stepDelta !== null) {
+      if (hasSecretInDecodedValue(freshSnapshot.data) || scanForSecrets(stepDelta.document).length > 0) {
+        return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
+      }
+      history.push({ role: "data_delta", document: stepDelta.document });
+      lastDeliveredContextData = freshSnapshot.data;
+      pendingSubDataDelta = stepDelta.document;
     }
     if (foundBeforeStep !== null) {
       const newlyFound = [...findTools.found]
@@ -1264,8 +1486,12 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   // One write (finding 12): settle, debit, promote the drafts, append the assistant text.
   const finalized = store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: { text: reply, activity } }, now);
   if (!finalized) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+  if (sessionDataKey !== null && nextSessionDataState !== null) {
+    setSessionDataState(store, sessionDataKey, nextSessionDataState);
+  }
   return { ok: true, turn: turnId, reply, activity, proposals, steps, stoppedAtCap, settledMicrousd: settled };
   } finally {
+    await closeLiveSubSession();
     flushStepLedger();
   }
   } catch (error) {

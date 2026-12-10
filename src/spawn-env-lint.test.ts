@@ -17,6 +17,7 @@ import { isLeadTokenEnvName } from "./names.js";
 import { spawnLook } from "./protected-storage.js";
 import { forkSweep } from "./storage-sweep-process.js";
 import { openStore } from "./store.js";
+import { subscriptionSessionCapability } from "./subscription-chat.js";
 
 const ts = (tsMod as unknown as { default?: typeof tsMod }).default ?? tsMod;
 const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), ".."));
@@ -449,6 +450,17 @@ describe("real child processes never receive lead-token env variables", () => {
     const up = spawnOwnedUp([], { cwd: root, databaseFile: join(root, "state.db"), entry: upEntry });
     expect(await up.exited).toBe(0);
     expect(JSON.parse(up.tail()[0]!)).toEqual([]);
+
+    // subscription-chat.defaultProbeHelp via subscriptionSessionCapability("gemini-subscription")
+    const agyDump = join(root, "agy-env.json");
+    const fakeAgy = join(root, "fake-agy.sh");
+    writeFileSync(
+      fakeAgy,
+      `#!/bin/sh\nexec ${JSON.stringify(NODE)} -e ${JSON.stringify(`require("node:fs").writeFileSync(${JSON.stringify(agyDump)}, JSON.stringify(Object.keys(process.env).filter(k => /lead_token/i.test(k)))); console.log("--conversation");`)}\n`,
+    );
+    chmodSync(fakeAgy, 0o755);
+    expect(subscriptionSessionCapability("gemini-subscription", () => fakeAgy)).toEqual({ kind: "agy-conversation", binary: fakeAgy });
+    expect(JSON.parse(readFileSync(agyDump, "utf8"))).toEqual([]);
 
     // Sanity check helper itself
     for (const k of POISON_KEYS) expect(isLeadTokenEnvName(k)).toBe(true);

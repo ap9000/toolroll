@@ -59,6 +59,17 @@ describe("each verb is today's post, relabelled", () => {
     expect(form!.textContent).toContain("Retry");
     expect([...form!.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[name]")].map(one => one.getAttribute("name")).sort()).toContain("note");
   });
+
+  test("Retry review: a failed automatic review offers Retry review posting to /t/<task>/retry-review with run and return", () => {
+    render(base({
+      retryReview: { action: "/t/t-1/retry-review", run: 7, label: "Retry review", returnTo: "/t/t-1?tab=result&run=7" },
+      acts: { primary: "retry-review", secondary: "request-changes", line: "This result's review standing did not pass. Review it again before accepting." },
+    }));
+    expect(row()).toEqual([
+      { verb: "Retry review", kind: "retry-review", ink: true, action: "/t/t-1/retry-review", fields: ["csrf", "return", "run"] },
+      { verb: "Send back", kind: "request-changes", ink: false, action: "#request-changes", fields: [] },
+    ]);
+  });
 });
 
 describe("on a task page, the Ready status box holds the one act (pages audit #1)", () => {

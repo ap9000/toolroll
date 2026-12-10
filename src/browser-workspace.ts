@@ -473,7 +473,7 @@ export type BrowserTaskSectionContent =
   | { kind: 'attempts'; heading: boolean; rows: { id: number; noun: string; badgeWord: string; badgeClass: string; reason: string | null; bits: string[]; startedAt: string }[] }
   | { kind: 'spend'; rows: { provider: string; summary: string }[] }
   | { kind: 'steering'; notes: { author: string; createdAt: string; standingWords: string; readAt: string | null; note: string }[]; form: { action: string; run: number | null; key: string | null; destinationWords: string } | null }
-  | { kind: 'findings'; taskHref: string; canAct: boolean; items: { id: number; state: string; line: string; standing: string; from: string; canClose: boolean; canResend: boolean }[] }
+  | { kind: 'findings'; taskHref: string; canAct: boolean; items: { id: number; state: string; line: string; standing: string; from: string; round: number; runId: number | null; head: string | null; scopeDigest: string | null; canClose: boolean; canResend: boolean; closeLabel?: string }[] }
   | { kind: 'repairs'; taskHref: string; canAct: boolean; items: { state: string; words: string; repairTask: string | null; sourceRun: number }[] }
   | {
       kind: 'evidence';
@@ -1286,6 +1286,8 @@ export type BrowserResultView = {
     actFacts?: ResultActFacts;
     /** Run checks on this result's commit: the project's check, when it didn't run. */
     runChecks: BrowserRunChecks | null;
+    /** Explicit retry for a failed automatic review while attempts remain; null for retired reviews or exhausted retries. */
+    retryReview?: { action: string; run: number; label: string; returnTo?: string } | null;
     /** A failed build's result: what it missed and the suggestion Retry's note starts with; Retry itself when the task
      * can be retried from here. Null for every other result. */
     failure?: (BrowserFailure & { retry: { action: string; note: string; pins?: { run: number; digest: string } | null } | null;

@@ -76,8 +76,8 @@ import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
 import { recordWorktreeProcess, saveWorkPatch } from "./worktree.js";
 import type { Decision, RunCheckSuite, SteerNote, Store } from "./store.js";
-import { bindHandBackResume, bindRepairResume, bindSendBackResume, clearUnstartedResume, handBackResumeCandidate, isDatabaseBusy, recordRunAcpCapabilities, RELIABLE_RESTART_RESUME_PROVIDERS, runAcpCapabilities } from "./store.js";
-import { carryClaudeTranscript, carryCodexSession, claudeConfigDir, freshSessionNote, sendBackResumeOf } from "./send-back-resume.js";
+import { clearUnstartedResume, isDatabaseBusy, recordRunAcpCapabilities, runAcpCapabilities } from "./store.js";
+import { freshSessionNote, selectBuilderResume, type BuilderResumeCause } from "./send-back-resume.js";
 import { launchSandboxOf, protectedChanges, protectedLinks } from "./agent-fence.js";
 import { fallbackBriefFor, pinnedEntryOf, ranOutOnChain } from "./fallback.js";
 import { approvalOf, digestOf, idleClock, isAcpProfile, LIVE_CHAIN_VERSION, liveChainFromJson, profileDigestOf, releaseCheckScope, routeParityProblem, watchdogsOf, type ExecutionProfile, type Scope } from "./scope.js";
@@ -1314,99 +1314,31 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // try per park — a dead session must not fail three attempts into a
   // stall, so the second attempt goes cold carrying the same answers.
   // A cold start is honest; a stale resume is a lie about the present.
-  let resumeSession: string | null = null;
-  let repairResumeSourceRun: number | null = null;
-  let repairTranscriptFallbackRun: number | null = null;
-  if (answers.length > 0) {
-    const candidate = store.resumeCandidate(taskRef, provider, branch);
-    if (
-      candidate !== null &&
-      !candidate.tried &&
-      candidate.run.sessionId !== null &&
-      candidate.run.baseRevision === baseRevision &&
-      // v24 (finding 17): a session may only warm-resume into an attempt
-      // proved against the SAME sealed terms — scope digest and profile
-      // digest both. Anything else goes cold, which is honest.
-      candidate.run.scopeDigest === provenScopeDigest &&
-      candidate.run.profileDigest === provenProfileDigest &&
-      (!isAcpProvider(provider) || runAcpCapabilities(store, candidate.run.id)?.loadSession !== false)
-    ) {
-      // Causal parentage, PROVED and bound before the spawn (raw authority
-      // repair): the one warm-resume road binds this open attempt to the
-      // parked run it carries forward — same task, a genuine park, a first
-      // try — and records the warm handoff's session identity in the same
-      // transaction, so the gateway only ever puts --resume on a process
-      // whose run already carries this exact identity. A binding that
-      // cannot be proved goes cold, which is honest.
-      const bound = store.bindWarmResume(request.runId, candidate.run.id, candidate.run.sessionId);
-      if (bound.ok) resumeSession = candidate.run.sessionId;
-    }
-  }
-  // Quick-update / service-stop hand-back resume: when a prior builder attempt
-  // was cleanly handed back by a Toolroll restart, reliable-resume providers
-  // (Claude, Codex) continue that exact session across attempts under the same
-  // sealed-term checks as bindWarmResume (one try only, cold on any mismatch).
-  // ACP agents and Pi intentionally start fresh from the kept worktree and notes.
-  if (resumeSession === null && RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) {
-    const candidate = handBackResumeCandidate(store, taskRef, provider, branch, request.runId);
-    if (
-      candidate !== null &&
-      !candidate.tried &&
-      candidate.run.sessionId !== null &&
-      candidate.run.baseRevision === baseRevision &&
-      candidate.run.scopeDigest === provenScopeDigest &&
-      candidate.run.profileDigest === provenProfileDigest &&
-      (request.recoveredDraftRun === undefined || candidate.run.id === request.recoveredDraftRun)
-    ) {
-      const bound = bindHandBackResume(store, request.runId, candidate.run.id, candidate.run.sessionId);
-      if (bound.ok) resumeSession = candidate.run.sessionId;
-    }
-  }
-  // Repair session continuation (owner decision 5): a repair draft (e.g. after a failed check) stays on the build's
-  // provider and resumes the build's session via ACP `session/load` (when advertised) or Pi `--session`. When an ACP
-  // agent does not advertise `loadSession`, repair starts fresh carrying the full build transcript and handoff.
-  if (resumeSession === null && (isAcpProvider(provider) || provider === "pi")) {
-    const repairChain = store.repairChainForDraft(taskId);
-    const repairSource = repairChain === null ? null : store.revisionSourceOf(taskRef);
-    if (repairChain !== null && repairSource !== null && repairSource.sourceRun === repairChain.sourceRun) {
-      const sourceRun = store.getRun(repairChain.sourceRun);
-      if (sourceRun !== null && sourceRun.role === "builder" && sourceRun.provider === provider && sourceRun.sessionId !== null && sourceRun.sessionId.trim() !== "") {
-        const knownLoad = isAcpProvider(provider) ? (runAcpCapabilities(store, sourceRun.id)?.loadSession ?? null) : true;
-        if (knownLoad === false) {
-          repairTranscriptFallbackRun = sourceRun.id;
-        } else {
-          const bound = bindRepairResume(store, request.runId, sourceRun.id, sourceRun.sessionId);
-          if (bound.ok) {
-            resumeSession = sourceRun.sessionId;
-            repairResumeSourceRun = sourceRun.id;
-          }
-        }
-      }
-    }
-  }
-  // A review send-back resumes the same session (decision 71, carry-session): a revision an automatic review filed,
-  // on its source build's provider, continues that build's session in this new folder, its saved session carried here
-  // first. Anything that stops it builds fresh and says why on the task; other revisions are untouched (null).
-  let sendBackFolderNote = "";
-  if (resumeSession === null) {
-    const sendBack = sendBackResumeOf(store, taskRef, provider, request.runId);
-    if (sendBack !== null) {
-      let refused = "refused" in sendBack ? sendBack.refused : null;
-      if (!("refused" in sendBack)) {
-        const from = sendBack.sourceRun.worktree;
-        refused = provider === "claude"
-          ? (from === null ? "the earlier build's folder isn't recorded" : carryClaudeTranscript(claudeConfigDir(homedir()), from, worktree, sendBack.sessionId))
-          : carryCodexSession(store, sendBack.sourceRun.taskRef, taskRef, sendBack.sessionId);
-        if (refused === null) {
-          const bound = bindSendBackResume(store, request.runId, sendBack.sourceRun.id, sendBack.sessionId);
-          if (bound.ok) {
-            resumeSession = sendBack.sessionId;
-            sendBackFolderNote = `This session now continues in a new checkout, ${worktree}, on branch ${branch}. Work only there; the earlier folder${from === null ? "" : ` (${from})`} is no longer yours to change. The brief below carries the review's findings to fix.\n\n`;
-          } else refused = "the earlier session couldn't be bound to this attempt";
-        }
-      }
-      if (refused !== null) store.addRunNote(request.runId, "Toolroll", freshSessionNote(refused), (request.clock ?? (() => now))());
-    }
+  // Shared builder resume selector (plan-v2 §2.5): deduplicates park, service-stop hand-back, repair draft,
+  // automatic review send-back, and same-scope person revision behind cause-specific transactional proofs and
+  // per-attempt isolated single-file session carry (copied only after transactional proof).
+  const resumeSelection = selectBuilderResume({
+    store,
+    taskId,
+    taskRef,
+    runId: request.runId,
+    provider,
+    branch,
+    worktree,
+    baseRevision,
+    scopeDigest: provenScopeDigest,
+    profileDigest: provenProfileDigest,
+    answersCount: answers.length,
+    recoveredDraftRun: request.recoveredDraftRun,
+  });
+  let resumeSession: string | null = resumeSelection.kind === "resumed" ? resumeSelection.sessionId : null;
+  const resumeCause: BuilderResumeCause | null = resumeSelection.kind === "resumed" ? resumeSelection.cause : null;
+  const resumeSourceRun: number | null = resumeSelection.kind === "resumed" ? resumeSelection.sourceRun.id : null;
+  const repairResumeSourceRun: number | null = resumeSelection.kind === "resumed" && resumeSelection.cause === "repair" ? resumeSelection.sourceRun.id : null;
+  const repairTranscriptFallbackRun: number | null = resumeSelection.kind === "cold" ? resumeSelection.repairTranscriptFallbackRun : null;
+  const sendBackFolderNote = resumeSelection.kind === "resumed" ? resumeSelection.folderNote : "";
+  if (resumeSelection.kind === "cold" && resumeSelection.note !== null) {
+    store.addRunNote(request.runId, "Toolroll", resumeSelection.note, (request.clock ?? (() => now))());
   }
 
   // The protocol files: the park mailbox and the terminal handoff. Both
@@ -2075,14 +2007,36 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       },
     );
     invoked = await invokeBuild(briefText, resumeSession);
-    // If an ACP agent did not advertise `loadSession` (discovered at initialize, before any prompt ran), fall back once
-    // to a fresh session carrying the full build transcript and handoff, and record it on the task.
-    if (invoked.kind === "refused" && invoked.acp?.failureKind === "resume-unsupported" && repairResumeSourceRun !== null && isAcpProvider(provider)) {
-      recordRunAcpCapabilities(store, repairResumeSourceRun, { loadSession: false }, clock());
-      if (clearUnstartedResume(store, request.runId)) {
+    // Pre-prompt ACP resume fallback (plan-v2 §2.5): if the agent refused resume BEFORE `session/prompt` ran
+    // (`resume-unsupported` at `initialize`, or `session-load-failed` at `session/load` with `promptSent !== true`),
+    // `withdrawProviderStart` already cleared `provider_started_at`, so `clearUnstartedResume` succeeds and we fall
+    // back cleanly once to a fresh session on the same run. Once `session/prompt` ran, `clearUnstartedResume` refuses
+    // and the next attempt goes cold via `handoverNoteOf`.
+    if (
+      invoked.kind === "refused"
+      && isAcpProvider(provider)
+      && resumeSession !== null
+      && (invoked.acp?.failureKind === "resume-unsupported" || invoked.acp?.failureKind === "session-load-failed")
+      && invoked.acp?.promptSent !== true
+      && invoked.acp?.sessionLoaded !== true
+    ) {
+      const failureKind = invoked.acp.failureKind;
+      if (failureKind === "resume-unsupported" && resumeSourceRun !== null) {
+        recordRunAcpCapabilities(store, resumeSourceRun, { loadSession: false }, clock());
+      }
+      if (clearUnstartedResume(store, request.runId, { consumedSourceRun: resumeSourceRun, now: clock() })) {
         resumeSession = null;
-        store.addRunNote(request.runId, "Toolroll", NO_SESSION_RESUME_NOTE, clock());
-        invoked = await invokeBuild(briefText + repairFallbackBrief(store, root, repairResumeSourceRun), null);
+        const note = failureKind === "resume-unsupported"
+          ? (resumeCause === "send-back" ? freshSessionNote("this agent does not support resuming sessions") : NO_SESSION_RESUME_NOTE)
+          : (resumeCause === "send-back"
+              ? freshSessionNote("the earlier session could not be loaded")
+              : "This agent could not load the earlier session; continuing in a fresh session.");
+        store.addRunNote(request.runId, "Toolroll", note, clock());
+        const coldBriefBase = sendBackFolderNote !== "" && briefText.startsWith(sendBackFolderNote)
+          ? briefText.slice(sendBackFolderNote.length)
+          : briefText;
+        const fallbackAddon = repairResumeSourceRun !== null ? repairFallbackBrief(store, root, repairResumeSourceRun) : "";
+        invoked = await invokeBuild(coldBriefBase + fallbackAddon, null);
       }
     }
   } catch (error) {
@@ -4249,10 +4203,19 @@ async function ingestPark(args: {
       },
     );
     let spoken = await invokeRepair(resumableRepair);
-    if (resumableRepair && spoken.kind === "refused" && spoken.acp?.failureKind === "resume-unsupported" && isAcpProvider(repairProvider)) {
-      recordRunAcpCapabilities(store, runId, { loadSession: false }, clock());
+    if (
+      resumableRepair
+      && spoken.kind === "refused"
+      && (spoken.acp?.failureKind === "resume-unsupported" || spoken.acp?.failureKind === "session-load-failed")
+      && spoken.acp?.promptSent !== true
+      && spoken.acp?.sessionLoaded !== true
+      && isAcpProvider(repairProvider)
+    ) {
+      if (spoken.acp?.failureKind === "resume-unsupported") {
+        recordRunAcpCapabilities(store, runId, { loadSession: false }, clock());
+      }
       resumableRepair = false;
-      if (clearUnstartedResume(store, repairRun)) {
+      if (clearUnstartedResume(store, repairRun, { consumedSourceRun: runId, now: clock() })) {
         noteNoResume();
         spoken = await invokeRepair(false);
       }

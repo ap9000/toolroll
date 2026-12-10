@@ -33,7 +33,7 @@ import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, p
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
 import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks } from "./batch-policy.js";
-import { buildReviewPass, adoptReviewHost, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
+import { buildReviewPass, adoptReviewHost, canRetryBuildReview, retryBuildReview, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
 import { buildReviewLines, buildReviewOf } from "./review-switch.js";
 import { steerDestinationWords, steerStandingOf, steerStandingWords } from "./steer-status.js";
 import { utcMinute } from "./when.js";
@@ -380,6 +380,7 @@ import { routeWorkerModel } from "./model-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
 import { retryVanishedWhenStopped } from "./vanished-retry.js";
 import { requestMissingRechecks } from "./check-only.js";
+import { BACKFILL_BATCH_SIZE, backfillReviewFindingsAsync } from "./findings.js";
 import { checkRepairOfRun, resumeParkedRepairs, startCheckRepair } from "./check-repair.js";
 import { capturesCommand, evidenceCommand, failingFirstCommand, findingCommand, handoverCommand, type FollowThroughContext } from "./follow-through-cli.js";
 import { recordBuilderWish } from "./builder-restart.js";
@@ -1144,6 +1145,8 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "despite",
   // task add --builder <provider:model> --reviewer <provider:model>: per-task agent choices.
   "builder", "reviewer",
+  // finding close --round <n> --run <id> --head <sha> --scope-digest <digest>: exact candidate binding.
+  "round", "head", "scope-digest",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "plan", "just-code",
@@ -1159,7 +1162,7 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "from-main", "full-check",
   // serve --rehearsal: the deploy check's console on a copy of the database, nothing else started.
   "rehearsal",
-  "json", "yes", "all", "brief", "local", "history", "latest-watch", "dry-run", "file",
+  "json", "yes", "all", "brief", "retry", "local", "history", "latest-watch", "dry-run", "file",
   "clear", "follow", "ready", "all-tasks", "inbound-only", "help", "undo", "anyone", "allow-dispatch", "allow-merge", "merge-delete-branch",
   "no-open", "single-process", "laptop", "web", "remove", "no-verify", "no-follow", "end", "report", "off", "tmux",
   "self-heal", "plan-auto", "chat-approve", "full-access", "repair-auto", "review-retry-auto", "no-local",
@@ -4878,43 +4881,86 @@ async function planTaskCommand(
   ]);
 }
 
-/** Read saved work; neither form requests a new provider review. */
+/** Read saved work, or explicitly retry a failed automatic review with `--retry`. */
 async function reviewTaskCommand(
   positional: readonly string[],
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
   const { store, write, json } = context;
-  if (flags.has("brief")) {
+  const wantsBrief = flags.has("brief");
+  let task: string | undefined;
+  let selected: string | true | undefined;
+  let runId = 0;
+  let viewer: string | null = null;
+
+  if (wantsBrief) {
     const allowed = new Set(["brief", "all", "run", "json", "db", "as", "token"]);
     for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task review", "usage", `--${name} is not a task review --brief option.`, EXIT.usage);
-    const task = positional[0], selected = flags.get("run");
+    task = positional[0];
+    selected = flags.get("run");
     if (positional.length !== 1 || !task || task.length > 64 || /[\x00-\x1f\x7f]/.test(task) ||
         selected !== undefined && (typeof selected !== "string" || !/^[1-9]\d*$/.test(selected) || !Number.isSafeInteger(Number(selected)))) {
       return fail(write, json, "task review", "usage", "Use toolroll task review <task> --brief [--run <id>] [--all] [--json].", EXIT.usage);
     }
-    // The normal CLI entry has already authenticated lead tokens. Local reads
-    // stay available; a signed-in lead sees only its owner's admitted projects.
-    let viewer = currentActor()?.account ?? null;
-    if (viewer === null && (flags.has("as") || flags.has("token"))) {
-      const acting = await askCredentials(flags, context);
-      if (acting === null || !authenticateApprover(store, acting.name, acting.token).ok) return fail(write, json, "task review", "unauthenticated", "That sign-in is not valid.", EXIT.refused);
-      viewer = acting.name;
+    viewer = currentActor()?.account ?? null;
+  } else {
+    if (flags.has("run") || flags.has("all")) return fail(write, json, "task review", "usage", "--run and --all require --brief.", EXIT.usage);
+    const [runText] = positional;
+    runId = Number(runText ?? "");
+    if (runText === undefined || !Number.isInteger(runId) || runId < 1) return fail(write, json, "task review", "usage", "`toolroll task review <run-id> [--retry]`", EXIT.usage);
+    if (flags.has("retry")) {
+      const allowed = new Set(["retry", "json", "db", "as", "token"]);
+      for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task review", "usage", `--${name} is not a task review --retry option.`, EXIT.usage);
+      const passwordFree = passwordFreeRefusal(store, flags, "r", context.principal !== undefined);
+      if (passwordFree !== null) return fail(write, json, "task review", "local-owner", passwordFree, EXIT.refused);
     }
+  }
+
+  const wantsRetry = !wantsBrief && flags.has("retry");
+  if (wantsRetry || (wantsBrief && viewer === null && (flags.has("as") || flags.has("token")))) {
+    const acting = await askCredentials(flags, context);
+    if (acting === null || !authenticateApprover(store, acting.name, acting.token).ok) {
+      return fail(write, json, "task review", "unauthenticated", "That sign-in is not valid.", EXIT.refused);
+    }
+    viewer = acting.name;
+  }
+
+  if (wantsBrief) {
     const repos = viewer === null ? null : store.knownRepos().filter(repo => store.accountCanAccess(viewer!, repo));
-    const result = taskReviewBrief(store, task, context.evidenceRoot, context.now, { principal: "operator", repos, includeUnplaced: viewer === null },
+    const result = taskReviewBrief(store, task!, context.evidenceRoot, context.now, { principal: "operator", repos, includeUnplaced: viewer === null },
       { ...(selected === undefined ? {} : { run: Number(selected) }), all: flags.has("all"), secrets: [context.leadToken ?? "", text(flags, "token") ?? ""] });
     if (!result.ok) return fail(write, json, "task review", result.reason, result.message, EXIT.refused);
     return succeed(write, json, "task review", { brief: result.brief }, () => renderReviewBrief(result.brief));
   }
-  if (flags.has("run") || flags.has("all")) return fail(write, json, "task review", "usage", "--run and --all require --brief.", EXIT.usage);
-  const [runText] = positional;
-  const runId = Number(runText ?? "");
-  if (runText === undefined || !Number.isInteger(runId) || runId < 1) return fail(write, json, "task review", "usage", "`toolroll task review <run-id>`", EXIT.usage);
+
+  if (wantsRetry) {
+    const run = store.getRun(runId);
+    const repo = run === null ? null : (store.refForId(run.taskRef)?.repo ?? null);
+    if (repo !== null && !store.accountCanAccess(viewer!, repo)) {
+      return fail(write, json, "task review", "forbidden", "Your account does not have access to this project.", EXIT.refused);
+    }
+    const retried = retryBuildReview(store, { runId, by: viewer!, now: context.clock() });
+    if (!retried.ok) {
+      return fail(write, json, "task review", retried.reason === "retired" ? "model-review-retired" : retried.reason, retried.message, EXIT.refused);
+    }
+    return succeed(
+      write,
+      json,
+      "task review",
+      { run: runId, requestId: retried.requestId, passKind: retried.passKind, attempt: retried.attempt, cap: retried.cap },
+      () => [`Queued ${retried.passKind} review retry (${retried.attempt}/${retried.cap}) for run ${runId} (request #${retried.requestId}).`],
+    );
+  }
   // Read-only: the run's one automatic review, when it had one.
   const review = buildReviewOf(store, runId);
   if (review !== null) {
-    return succeed(write, json, "task review", { run: runId, review }, () => [`Run ${runId}`, ...buildReviewLines(review)]);
+    const retryable = review.state === "not-reviewed" ? canRetryBuildReview(store, runId) : null;
+    return succeed(write, json, "task review", { run: runId, review, ...(retryable === null ? {} : { retryable }) }, () => [
+      `Run ${runId}`,
+      ...buildReviewLines(review),
+      ...(retryable === null ? [] : ["", `  → toolroll task review ${runId} --retry`]),
+    ]);
   }
   return fail(write, json, "task review", "model-review-retired",
     `Run ${runId} has no automatic review. Manual review requests have been removed; a project's builds are reviewed automatically when its switch is on (\`toolroll review on --repo <path>\`). Inspect the saved work and checks, then give feedback or request a revision.`, EXIT.refused);
@@ -7749,6 +7795,8 @@ async function runWatchLoop(args: {
         requestMissingRechecks(store, context.evidenceRoot, context.clock());
         // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
         resumeParkedRepairs(store, context.evidenceRoot, context.clock());
+        // Durably backfill pre-v212 `build_review.findings_json` rows in small bounded batches with off-loop busy retry and event-loop yields.
+        try { await backfillReviewFindingsAsync(store, context.clock, { batchSize: BACKFILL_BATCH_SIZE, maxBatches: 8, shouldStop: stopping, turn }); } catch { /* next beat retries */ }
         await turn();
         // The release checks that clear the nightly's failures on main (release-once.md, part 3).
         const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());

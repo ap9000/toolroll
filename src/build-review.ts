@@ -26,7 +26,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_ONE_SHOT_CACHE_ENV } from "./claude-print.js";
-import { handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, type Run, type Store } from "./store.js";
+import { handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, REVIEW_ROOT_ATTEMPTS, type Run, type Store } from "./store.js";
 import type { Runner } from "./builder.js";
 import { resolvePhaseAgent } from "./agentconfig.js";
 import { legOf } from "./phase-routing.js";
@@ -37,7 +37,8 @@ import type { ProcessProbe } from "./runner-process.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
-import { recordReviewFindings } from "./findings.js";
+import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type ReviewPassKind } from "./findings.js";
+import { writerRecentlyBusy } from "./loop-yield.js";
 import { requestResultChanges } from "./result-actions.js";
 import { fileTaskProposal } from "./proposal.js";
 import { revisionSourceOf } from "./result-review.js";
@@ -116,7 +117,7 @@ export function regateAttempt(store: Store, run: Run): boolean {
   return store.builderAttemptsAt(run.taskRef, run.headRevision) >= 2;
 }
 
-function queueLocked(store: Store, repo: string, runId: number, root: string, now: Date): void {
+function queueLocked(store: Store, repo: string, runId: number, root: string, now: Date, passKind: ReviewPassKind = "primary"): void {
   const run = store.getRun(runId);
   if (run === null || run.role !== "builder") return;
   const regate = regateAttempt(store, run);
@@ -125,7 +126,8 @@ function queueLocked(store: Store, repo: string, runId: number, root: string, no
   const taskRef = store.refForId(run.taskRef);
   const taskChoseReviewer = taskRef?.reviewerProvider != null && reviewSwitch.source !== "project";
   if (!reviewSwitch.on && !taskChoseReviewer) return;
-  if (store.handle.prepare("SELECT 1 FROM build_review WHERE run = ?").get(runId) !== undefined) return;
+  if (store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = ? AND state IN ('pending', 'reviewed')").get(runId, passKind) !== undefined) return;
+  if (passKind === "primary" && store.handle.prepare("SELECT 1 FROM build_review WHERE run = ?").get(runId) !== undefined) return;
   // A regate counts only for a passing check on the exact prepared candidate (regateAttempt bound its head to it).
   if (regate ? !checkPassedOn(store, root, runId, run.headRevision!) : !checkPassed(store, root, runId)) return;
   const taskId = store.externalIdFor(run.taskRef);
@@ -133,18 +135,238 @@ function queueLocked(store: Store, repo: string, runId: number, root: string, no
   // A release or nightly candidate check only verifies an existing commit: no diff of its own to review. A regate
   // re-checks this task's own earlier attempt and is reviewed as that build would have been.
   if ((store.getScope(taskId)?.candidate ?? null) !== null && !regate) return;
-  const asked = store.requestReview(runId, AUTOMATIC_REVIEWER, now, undefined, "automatic");
-  store.handle.prepare(`INSERT INTO build_review (run, task_id, repo, state, request, reason, queued_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(runId, taskId, repo, asked.ok ? "pending" : "not-reviewed", asked.ok ? asked.id : null,
-      asked.ok ? null : `the review could not start (${asked.detail ?? asked.reason})`, now.toISOString(), asked.ok ? null : now.toISOString());
+  const asked = store.requestReview(runId, AUTOMATIC_REVIEWER, now, undefined, "automatic", passKind);
+  const state = asked.ok ? "pending" : "not-reviewed";
+  const reason = asked.ok ? null : `the review could not start (${asked.detail ?? asked.reason})`;
+  const finishedAt = asked.ok ? null : now.toISOString();
+  const reviewedHead = run.headRevision ?? run.baseRevision ?? null;
+  const scopeDigest = run.scopeDigest ?? store.getScope(taskId)?.digest ?? null;
+  store.handle.prepare(`INSERT INTO review_pass (
+    source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, reason, queued_at, finished_at
+  ) VALUES (?, ?, ?, ?, 'full', ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(runId, taskId, repo, passKind, asked.ok ? asked.id : null, state, run.baseRevision ?? null, reviewedHead, scopeDigest, reason, now.toISOString(), finishedAt);
+  // Conservative rollback-safe legacy `build_review` projection: a pending required `final` pass keeps `state = 'pending'`
+  // so older pre-v212 readers fail closed instead of treating an unfinished final pass as green.
+  if (passKind === "primary") {
+    store.handle.prepare(`INSERT INTO build_review (run, task_id, repo, state, request, reason, queued_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(runId, taskId, repo, state, asked.ok ? asked.id : null, reason, now.toISOString(), finishedAt);
+  } else {
+    store.handle.prepare(`INSERT INTO build_review (run, task_id, repo, state, request, reason, queued_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(run) DO UPDATE SET state = CASE WHEN excluded.state = 'pending' THEN 'pending' ELSE excluded.state END, request = excluded.request, reason = excluded.reason, finished_at = excluded.finished_at`)
+      .run(runId, taskId, repo, state, asked.ok ? asked.id : null, reason, now.toISOString(), finishedAt);
+  }
   store.bumpWake();
 }
 
-function settle(store: Store, runId: number, state: "reviewed" | "not-reviewed", fields: { findings?: BuildFinding[]; reason?: string; sentBackAs?: string | null }, now: Date): void {
-  store.handle.prepare("UPDATE build_review SET state = ?, findings_json = ?, reason = ?, sent_back_as = ?, finished_at = ? WHERE run = ? AND state = 'pending'")
-    .run(state, fields.findings === undefined ? null : JSON.stringify({ version: FINDINGS_VERSION, findings: fields.findings } satisfies BuildFindings), fields.reason ?? null,
-      fields.sentBackAs ?? null, now.toISOString(), runId);
+function settle(
+  store: Store,
+  runId: number,
+  state: "reviewed" | "not-reviewed",
+  fields: { findings?: BuildFinding[]; reason?: string; sentBackAs?: string | null; passKind?: ReviewPassKind; requestId?: number | null },
+  now: Date,
+): void {
+  const passKind = fields.passKind ?? "primary";
+  const finishedAt = now.toISOString();
+  const runRow = store.getRun(runId);
+  const head = runRow?.headRevision ?? runRow?.baseRevision ?? null;
+  const taskId = runRow === null ? null : store.externalIdFor(runRow.taskRef);
+  const scopeDigest = runRow?.scopeDigest ?? (taskId === null ? null : store.getScope(taskId)?.digest ?? null);
+  if (fields.requestId != null) {
+    store.handle.prepare(`UPDATE review_pass
+      SET state = ?, reason = ?, sent_back_as = ?, finished_at = ?,
+          reviewed_head = COALESCE(reviewed_head, ?), scope_digest = COALESCE(scope_digest, ?)
+      WHERE request_id = ? AND state = 'pending'`)
+      .run(state, fields.reason ?? null, fields.sentBackAs ?? null, finishedAt, head, scopeDigest, fields.requestId);
+  } else {
+    store.handle.prepare(`UPDATE review_pass
+      SET state = ?, reason = ?, sent_back_as = ?, finished_at = ?,
+          reviewed_head = COALESCE(reviewed_head, ?), scope_digest = COALESCE(scope_digest, ?)
+      WHERE source_run = ? AND pass_kind = ? AND state = 'pending'`)
+      .run(state, fields.reason ?? null, fields.sentBackAs ?? null, finishedAt, head, scopeDigest, runId, passKind);
+  }
+  // Rollback-safe conservative projection into `build_review`:
+  // - pending required `final` pass keeps `state = 'pending'` so older readers never see green;
+  // - `findings_json` carries unresolved blockers as `HIGH` alongside follow-ups so older readers fail closed,
+  //   and binds each projected blocker's `build-review:<run>:<index>` identity in `finding_occurrence` so closing
+  //   the underlying finding later never leaves a phantom duplicate blocker.
+  const pendingFinal = store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'final' AND state = 'pending' LIMIT 1").get(runId) !== undefined;
+  const projectedState: "pending" | "reviewed" | "not-reviewed" = pendingFinal ? "pending" : state;
+  let projectedFindings = fields.findings;
+  if (projectedState === "reviewed" && fields.findings !== undefined && (fields.sentBackAs ?? null) === null) {
+    const standing = candidateReviewStanding(store, runId, head, scopeDigest);
+    if (standing.unresolvedBlockers.length > 0) {
+      const currentHighs = fields.findings.filter(one => one.severity === "HIGH");
+      const extras = standing.unresolvedBlockers
+        .filter(one => !currentHighs.some(h => sameFinding({ file: one.file, line: one.line, summary: one.summary }, { file: h.file, line: h.line, summary: h.scenario })));
+      if (extras.length > 0) {
+        const nextFindings: BuildFinding[] = [...fields.findings];
+        for (const one of extras) {
+          const projIndex = nextFindings.length;
+          nextFindings.push({ severity: "HIGH", file: one.file ?? "(unresolved)", line: one.line ?? 1, scenario: one.summary });
+          if (one.id !== null) {
+            const projKey = passKind === "final"
+              ? `build-review:${runId}:final:${projIndex}`
+              : `build-review:${runId}:${projIndex}`;
+            recordFindingOccurrence(store, projKey, one.id, runId, finishedAt);
+          }
+        }
+        projectedFindings = nextFindings;
+      }
+    }
+  }
+  store.handle.prepare("UPDATE build_review SET state = ?, findings_json = ?, reason = ?, sent_back_as = ?, finished_at = ? WHERE run = ? AND (state = 'pending' OR ? = 'final')")
+    .run(
+      projectedState,
+      projectedFindings === undefined ? null : JSON.stringify({ version: FINDINGS_VERSION, findings: projectedFindings } satisfies BuildFindings),
+      fields.reason ?? null,
+      fields.sentBackAs ?? null,
+      projectedState === "pending" ? null : finishedAt,
+      runId,
+      passKind,
+    );
   store.bumpWake();
+}
+
+type BuildReviewRetryStatus =
+  | { status: "retired" }
+  | { status: "pending"; passKind: ReviewPassKind }
+  | { status: "reviewed"; passKind: ReviewPassKind }
+  | { status: "exhausted"; passKind: ReviewPassKind; attempts: number; cap: number }
+  | { status: "retryable"; passKind: ReviewPassKind; attempts: number; cap: number };
+
+function spentReviewerAttemptsOf(store: Store, runId: number, passKind: ReviewPassKind): number {
+  const row = store.handle.prepare(
+    "SELECT COUNT(*) AS n FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ? AND NOT (outcome = 'failed' AND reason = 'service-stop')",
+  ).get(runId, passKind) as { n?: number | bigint } | undefined;
+  return Number(row?.n ?? 0);
+}
+
+function buildReviewRetryStatus(store: Store, runId: number): BuildReviewRetryStatus {
+  const passes = store.handle.prepare(
+    "SELECT pass_kind, state FROM review_pass WHERE source_run = ? ORDER BY id DESC",
+  ).all(runId) as { pass_kind: string; state: string }[];
+  const legacy = store.handle.prepare(
+    "SELECT state FROM build_review WHERE run = ?",
+  ).get(runId) as { state: string } | undefined;
+  // A run with neither `review_pass` nor `build_review` never had an automatic review (including retired manual
+  // `review_request` rows): keep returning `retired` so those surfaces never offer or admit another attempt.
+  if (passes.length === 0 && legacy === undefined) return { status: "retired" };
+
+  const finalPasses = passes.filter(one => one.pass_kind === "final");
+  if (finalPasses.length > 0) {
+    if (finalPasses.some(one => one.state === "pending")) return { status: "pending", passKind: "final" };
+    if (finalPasses.some(one => one.state === "reviewed")) return { status: "reviewed", passKind: "final" };
+    const attempts = Math.max(finalPasses.length, spentReviewerAttemptsOf(store, runId, "final"));
+    return attempts >= REVIEW_ROOT_ATTEMPTS
+      ? { status: "exhausted", passKind: "final", attempts, cap: REVIEW_ROOT_ATTEMPTS }
+      : { status: "retryable", passKind: "final", attempts, cap: REVIEW_ROOT_ATTEMPTS };
+  }
+
+  const primaryPasses = passes.filter(one => one.pass_kind === "primary");
+  if (primaryPasses.some(one => one.state === "pending") || (primaryPasses.length === 0 && legacy?.state === "pending")) {
+    return { status: "pending", passKind: "primary" };
+  }
+  if (primaryPasses.some(one => one.state === "reviewed") || (primaryPasses.length === 0 && legacy?.state === "reviewed")) {
+    return { status: "reviewed", passKind: "primary" };
+  }
+  const attempts = Math.max(primaryPasses.length > 0 ? primaryPasses.length : 1, spentReviewerAttemptsOf(store, runId, "primary"));
+  return attempts >= REVIEW_ROOT_ATTEMPTS
+    ? { status: "exhausted", passKind: "primary", attempts, cap: REVIEW_ROOT_ATTEMPTS }
+    : { status: "retryable", passKind: "primary", attempts, cap: REVIEW_ROOT_ATTEMPTS };
+}
+
+/** Whether a failed automatic build review on `runId` can currently be explicitly retried by an approver. Returns null
+ * for unreviewed runs, retired manual reviews, already-reviewed runs, pending reviews, exhausted attempts, or runs
+ * lacking a valid terminal diff. */
+export function canRetryBuildReview(store: Store, runId: number): { passKind: ReviewPassKind; attempts: number; cap: number } | null {
+  const status = buildReviewRetryStatus(store, runId);
+  if (status.status !== "retryable") return null;
+  const run = store.getRun(runId);
+  if (run === null || run.role === "reviewer" || run.outcome === null) return null;
+  const diff = store.artifactsFor(runId).find(one => one.kind === "terminal-diff");
+  if (diff === undefined || diff.captureStatus !== "ok" || diff.truncated) return null;
+  return { passKind: status.passKind, attempts: status.attempts, cap: status.cap };
+}
+
+export type RetryBuildReviewResult =
+  | { ok: true; requestId: number; passKind: ReviewPassKind; attempt: number; cap: number }
+  | { ok: false; reason: string; message: string };
+
+/**
+ * Bounded explicit retry for a failed automatic review (`not-reviewed`) in one transaction: re-checks authority, task
+ * ownership, retry cap (`REVIEW_ROOT_ATTEMPTS = 3`), diff integrity, and sealed review route through `requestReview`,
+ * then opens a new pending `review_pass` and sets `build_review.state = 'pending'` so the worker runs it next.
+ * Runs with no automatic review row fail closed with `reason: "retired"` (HTTP 410).
+ */
+export function retryBuildReview(
+  store: Store,
+  args: { taskId?: string; runId: number; by: string; now: Date },
+): RetryBuildReviewResult {
+  return store.transact(() => {
+    const run = store.getRun(args.runId);
+    if (run === null) return { ok: false as const, reason: "no-run", message: `There is no run #${args.runId}.` };
+    const taskId = store.externalIdFor(run.taskRef);
+    if (taskId === null || (args.taskId !== undefined && taskId !== args.taskId)) {
+      return { ok: false as const, reason: "wrong-task", message: `Run #${args.runId} does not belong to this task.` };
+    }
+    const status = buildReviewRetryStatus(store, args.runId);
+    if (status.status === "retired") {
+      return {
+        ok: false as const,
+        reason: "retired",
+        message: "Separate agent reviews have retired. Open the saved result to mark it complete or request a revision.",
+      };
+    }
+    if (status.status === "pending") {
+      return { ok: false as const, reason: "review-running", message: "An automatic review is already queued or running for this build." };
+    }
+    if (status.status === "reviewed") {
+      return { ok: false as const, reason: "already-reviewed", message: "This build already has a completed automatic review." };
+    }
+    if (status.status === "exhausted") {
+      return {
+        ok: false as const,
+        reason: "retries-exhausted",
+        message: `The automatic review has already spent all ${REVIEW_ROOT_ATTEMPTS} attempts. Send it back to rebuild before accepting.`,
+      };
+    }
+    const asked = store.requestReview(args.runId, args.by, args.now, undefined, "operator", status.passKind);
+    if (!asked.ok) {
+      return {
+        ok: false as const,
+        reason: asked.reason,
+        message: asked.detail ?? `The automatic review could not be retried (${asked.reason}).`,
+      };
+    }
+    const ref = store.refForId(run.taskRef);
+    const repo = ref?.repo ?? "";
+    const reviewedHead = run.headRevision ?? run.baseRevision ?? null;
+    const scopeDigest = run.scopeDigest ?? store.getScope(taskId)?.digest ?? null;
+    const at = args.now.toISOString();
+    store.handle.prepare(`INSERT INTO review_pass (
+      source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at
+    ) VALUES (?, ?, ?, ?, 'full', ?, 'pending', ?, ?, ?, ?)`)
+      .run(args.runId, taskId, repo, status.passKind, asked.id, run.baseRevision ?? null, reviewedHead, scopeDigest, at);
+    store.handle.prepare(`INSERT INTO build_review (
+      run, task_id, repo, state, request, reviewer_run, reason, queued_at, finished_at
+    ) VALUES (?, ?, ?, 'pending', ?, NULL, NULL, ?, NULL)
+      ON CONFLICT(run) DO UPDATE SET state = 'pending', request = excluded.request, reviewer_run = NULL, reason = NULL, finished_at = NULL`)
+      .run(args.runId, taskId, repo, asked.id, at);
+    const attempt = status.attempts + 1;
+    store.recordAction({
+      at,
+      actor: args.by,
+      repo: repo === "" ? null : repo,
+      taskId,
+      runId: args.runId,
+      action: "retry automatic review",
+      outcome: "changed",
+      source: "work",
+      detail: `${status.passKind} attempt ${attempt}/${status.cap}`,
+    });
+    store.bumpWake();
+    return { ok: true as const, requestId: asked.id, passKind: status.passKind, attempt, cap: status.cap };
+  });
 }
 
 /**
@@ -215,6 +437,20 @@ export function fileReviewFollowUp(store: Store, input: { run: number; taskId: s
       if (!made.ok) throw new Error(made.message);
       store.recordAction({ at: now.toISOString(), actor: AUTOMATIC_REVIEWER, repo: input.repo, taskId: input.taskId, runId: input.run,
         action: REVIEW_FOLLOW_UP_ACTION, outcome: made.id, source: "work", detail: `Filed ${made.id} for ${listed.length} review finding${listed.length === 1 ? "" : "s"}` });
+      const followUpRows = store.handle.prepare("SELECT id, rounds FROM finding WHERE source = 'build-review' AND source_run = ? AND tier = 'follow-up' AND follow_up_task IS NULL").all(input.run);
+      for (const row of followUpRows) {
+        const fid = Number(row["id"]);
+        store.handle.prepare("UPDATE finding SET follow_up_task = ? WHERE id = ?").run(made.id, fid);
+        appendFindingEvent(store, {
+          findingId: fid,
+          actorKind: "system",
+          runId: input.run,
+          round: Number(row["rounds"]),
+          kind: "follow_up_filed",
+          detail: `Filed follow-up task ${made.id}.`,
+          at: now.toISOString(),
+        });
+      }
       return made.id;
     }));
   } catch {
@@ -357,8 +593,8 @@ function reviewBrief(
     "Only HIGH sends the work back, and every HIGH costs a full rebuild: when in doubt between HIGH and MEDIUM, choose MEDIUM. Do not report style preferences.",
     "",
     "Reply with ONLY this JSON, nothing else:",
-    '{"version":1,"findings":[{"severity":"HIGH","file":"path/in/repo.ts","line":12,"scenario":"One sentence: the concrete input or state, and the wrong result."}]}',
-    "Every finding names a file, a line (the closest one), and a one-sentence failure scenario. An empty list means nothing worth raising. At most 40.",
+    '{"version":1,"findings":[{"severity":"HIGH","file":"path/in/repo.ts","line":12,"scenario":"One sentence: the concrete input or state, and the wrong result.","invariantClass":"trust-boundary"|"functional"}]}',
+    'Set invariantClass to "trust-boundary" for auth, approval, sandbox/fence, credential, grant, or protected-path defects; use "functional" for ordinary functional bugs. Every finding names a file, a line (the closest one), and a one-sentence failure scenario. An empty list means nothing worth raising. At most 40.',
     ...(limitsBlock === "" ? [] : ["", limitsBlock]),
     "",
     "Task:",
@@ -493,10 +729,18 @@ function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => 
   // A pending review whose reviewer ended without settling it (a crash, a
   // recovered dead worker) is over: not reviewed, never run again.
   store.transact(() => {
-    const stale = store.handle.prepare(`SELECT b.run, b.repo FROM build_review b JOIN review_request rr ON rr.id = b.request
+    const stale = store.handle.prepare(`SELECT b.run, b.repo, b.request, rr.pass_kind FROM build_review b JOIN review_request rr ON rr.id = b.request
       LEFT JOIN run r ON r.id = b.reviewer_run
       WHERE b.state = 'pending' AND rr.consumed_at IS NOT NULL AND (b.reviewer_run IS NULL OR r.outcome IS NOT NULL)`).all();
-    for (const row of stale) if (mine(String(row["repo"]))) settle(store, Number(row["run"]), "not-reviewed", { reason: "the review was interrupted" }, clock());
+    for (const row of stale) {
+      if (mine(String(row["repo"]))) {
+        settle(store, Number(row["run"]), "not-reviewed", {
+          reason: "the review was interrupted",
+          passKind: row["pass_kind"] === "final" ? "final" : "primary",
+          requestId: row["request"] === null ? null : Number(row["request"]),
+        }, clock());
+      }
+    }
   });
 }
 
@@ -507,7 +751,8 @@ type AdmittedReview =
 
 function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, options: BuildReviewOptions): AdmittedReview {
   const { clock } = options;
-  const pending = store.handle.prepare("SELECT run FROM build_review WHERE request = ? AND state = 'pending'").get(request.id);
+  const pending = store.handle.prepare("SELECT source_run AS run FROM review_pass WHERE request_id = ? AND state = 'pending'").get(request.id)
+    ?? store.handle.prepare("SELECT run FROM build_review WHERE request = ? AND state = 'pending'").get(request.id);
   if (pending === undefined) {
     store.consumeReviewRequest(request.id, "model-review-retired", clock());
     return { kind: "done", report: null };
@@ -517,7 +762,7 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
   const notReviewed = (words: string): AdmittedReview => {
     store.transact(() => {
       store.consumeReviewRequest(request.id, "not-reviewed", clock());
-      settle(store, request.run, "not-reviewed", { reason: words }, clock());
+      settle(store, request.run, "not-reviewed", { reason: words, passKind: request.passKind, requestId: request.id }, clock());
     });
     return { kind: "done", report: { run: request.run, outcome: "not-reviewed", detail: words } };
   };
@@ -546,7 +791,10 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
       runner: options.runner, token: options.token, provider: spec.provider, model: spec.model,
       ...(options.watchIncarnation === undefined ? {} : { watchIncarnation: options.watchIncarnation }),
     }, clock());
-    if (outcome.ok) store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(outcome.reviewerRunId, request.run);
+    if (outcome.ok) {
+      store.handle.prepare("UPDATE review_pass SET reviewer_run = ? WHERE request_id = ? AND state = 'pending'").run(outcome.reviewerRunId, request.id);
+      store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(outcome.reviewerRunId, request.run);
+    }
     return outcome;
   });
   if (!admitted.ok) {
@@ -567,7 +815,7 @@ function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: 
     const reviewerRun = row["reviewer_run"] === null ? null : store.getRun(Number(row["reviewer_run"]));
     if (reviewerRun !== null && reviewerRun.outcome === null) store.finishRun(reviewerRun.id, { outcome: "failed", reason: "reviewer-error", now: clock() });
     store.consumeReviewRequest(request.id, "not-reviewed", clock());
-    settle(store, request.run, "not-reviewed", { reason: words }, clock());
+    settle(store, request.run, "not-reviewed", { reason: words, passKind: request.passKind, requestId: request.id }, clock());
   });
   return { run: request.run, outcome: "not-reviewed", detail: words };
 }
@@ -577,20 +825,28 @@ function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: 
  * run, send back on HIGH findings while send-backs remain, settle `build_review`, record HIGH findings, and file one
  * idempotent unapproved plan-first follow-up task for remaining MEDIUM/LOW findings whenever the pass does not send back.
  */
-export function settleReviewPass(
+function settleReviewPass(
   store: Store,
-  input: { reviewerRunId: number; sourceRunId: number; taskId: string; repo: string; root: string; findings: BuildFinding[]; clock: () => Date },
+  input: { reviewerRunId: number; sourceRunId: number; taskId: string; repo: string; root: string; findings: BuildFinding[]; clock: () => Date; passKind?: ReviewPassKind; requestId?: number | null },
 ): BuildReviewReport {
   const { reviewerRunId, sourceRunId, taskId, repo, root, findings, clock } = input;
+  const passKind = input.passKind ?? "primary";
   const high = findings.filter(one => one.severity === "HIGH");
-  // The reviewer's ending, the send-back, the settled row, and any follow-up commit together.
+  const followUps = findings.filter(one => one.severity !== "HIGH");
+  const sourceRunRow = store.getRun(sourceRunId);
+  const reviewedHead = sourceRunRow?.headRevision ?? sourceRunRow?.baseRevision ?? null;
+  const scopeDigest = sourceRunRow?.scopeDigest ?? store.getScope(taskId)?.digest ?? null;
+  // The reviewer's ending, the send-back, unified findings, the settled row, and any follow-up commit together.
   const settled = store.transact(() => {
     store.finishRun(reviewerRunId, { outcome: "no-change", reason: "reviewed", now: clock() });
     const sent = high.length > 0 && mayResend(store, taskId) ? sendBack(store, root, sourceRunId, taskId, repo, high, clock()) : null;
     const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
     const sentBackAs = sent?.ok ? sent.id : null;
-    settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(problem === null ? {} : { reason: problem }) }, clock());
-    recordReviewFindings(store, { run: sourceRunId, taskId, sentBackAs, high }, clock());
+    if (sentBackAs === null) {
+      reconcileVerifiedBlockersOnCleanReview(store, { taskId, sourceRunId, reviewerRunId, reviewedHead, scopeDigest, currentHigh: high }, clock());
+    }
+    recordReviewFindings(store, { run: sourceRunId, taskId, sentBackAs, high, followUps, allFindings: findings, revision: reviewedHead, reviewerRun: reviewerRunId, passKind }, clock());
+    settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(problem === null ? {} : { reason: problem }), passKind, requestId: input.requestId ?? null }, clock());
     const followUp = sentBackAs === null ? fileReviewFollowUp(store, { run: sourceRunId, taskId, repo, findings }, clock()) : null;
     return { sentBackAs, problem, followUp };
   });
@@ -628,7 +884,7 @@ async function runAdmittedReview(
       }
       store.transact(() => {
         store.finishRun(admitted.reviewerRunId, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
-        settle(store, request.run, "not-reviewed", { reason: reviewed.words }, clock());
+        settle(store, request.run, "not-reviewed", { reason: reviewed.words, passKind: request.passKind, requestId: request.id }, clock());
       });
       return { run: request.run, outcome: "not-reviewed", detail: reviewed.words };
     }
@@ -640,6 +896,8 @@ async function runAdmittedReview(
       root: options.root,
       findings: reviewed.findings,
       clock,
+      passKind: request.passKind,
+      requestId: request.id,
     });
   } catch (error) {
     if (error instanceof RunHostHandedOff) {
@@ -660,12 +918,15 @@ export async function adoptReviewHost(
   const run = store.getRun(adopt.record.runId);
   if (run === null || run.outcome !== null || run.role !== "reviewer") return null;
   const repo = store.lookupRef(adopt.record.taskId)?.repo ?? "";
+  const passRow = store.handle.prepare("SELECT pass_kind FROM review_request WHERE id = ?").get(rev.requestId);
+  const passKind: "primary" | "final" = passRow?.["pass_kind"] === "final" ? "final" : "primary";
   const request: OpenReviewRequest = {
     id: rev.requestId,
     run: rev.sourceRunId,
     requestedBy: AUTOMATIC_REVIEWER,
     basis: "mode",
     origin: "automatic",
+    passKind,
     modeDigest: null,
     requestedAt: run.startedAt,
     taskRef: run.taskRef,
@@ -694,7 +955,7 @@ export async function adoptReviewHost(
     if (!reviewed.ok) {
       store.transact(() => {
         store.finishRun(run.id, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
-        settle(store, rev.sourceRunId, "not-reviewed", { reason: reviewed.words }, clock());
+        settle(store, rev.sourceRunId, "not-reviewed", { reason: reviewed.words, passKind, requestId: rev.requestId }, clock());
       });
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: reviewed.words };
     }
@@ -706,6 +967,8 @@ export async function adoptReviewHost(
       root: rev.evidenceRoot ?? options.root,
       findings: reviewed.findings,
       clock,
+      passKind,
+      requestId: rev.requestId,
     });
   } catch (error) {
     if (error instanceof RunHostHandedOff) {
@@ -773,6 +1036,10 @@ export function startReviewSlots(store: Store, args: {
       const mine = (repo: string | null) => repo !== null && options.repos.includes(repo);
       for (const [id, one] of [...owed]) {
         try { reportSafe(settleUnexpectedError(store, one.request, options.clock, one.error)); owed.delete(id); } catch { /* still owed; next beat */ }
+      }
+      // Durably backfill at most one small bounded batch of pre-v212 `build_review.findings_json` rows per beat (O(1) no-op once caught up; skips while writer is busy).
+      if (!writerRecentlyBusy(store)) {
+        try { backfillReviewFindings(store, options.clock(), { batchSize: BACKFILL_BATCH_SIZE, maxBatches: 1, attemptWaitMs: 25 }); } catch { /* next beat retries */ }
       }
       sweepStaleReviews(store, options.repos, options.clock);
       let started = 0;

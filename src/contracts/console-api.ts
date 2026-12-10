@@ -251,7 +251,7 @@ export const CONSOLE_FORMS = {
   codeMapRefresh: formContract("POST /projects/<project>/map/refresh", []),
   tasksFast: formContract("POST /tasks/fast", ["preview", "digest"]),
   keepGrown: formContract("POST /t/<id>/keep-grown", []),
-  followThrough: formContract("POST /t/<id>/follow-through", ["act", "note", "file", "line", "finding", "run", "pointer", "capture", "label"]),
+  followThrough: formContract("POST /t/<id>/follow-through", ["act", "note", "file", "line", "finding", "round", "run", "head", "scope_digest", "pointer", "capture", "label"]),
   releaseGoOn: formContract("POST /t/<id>/release/go-on", ["password"]),
   tasksAdd: formContract("POST /tasks/add", ["projectRevision", "plain", "from", "from-head", "from-read", "id", "title", "repo", "goal", "not", "touches", "scout", "permission-mode", "quality-mode", "after", "acceptance", "planning-policy", "plan-first"]),
   queue: formContract("POST /queue/move, /queue/note", ["runner", "note", "from", "projectRevision", "respond", "task", "column", "before", "queueRevision"]),
@@ -353,6 +353,7 @@ export const CONSOLE_FORMS = {
   // Land on main (everyday-8 #1): the key the page showed (absent: show what lands), another branch, or an undo.
   taskLand: formContract("POST /t/<task>/land", ["key", "into", "undo", "when-clean", "resolve", "intent", "intent-commit", "intent-old"]),
   taskStop: formContract("POST /t/<task>/stop", ["run", "return"]),
+  taskRetryReview: formContract("POST /t/<task>/retry-review", ["run", "return"]),
   // Pause, or Pause and steer when a note rides along, or Resume (mode=resume): the exact run shown, and the page's own
   // request id.
   taskPause: formContract("POST /t/<task>/pause", ["run", "request", "note", "mode", "return", "key"]),
@@ -385,7 +386,6 @@ export const BODILESS_POSTS = [
   "POST /providers/<provider>/resume",
   "POST /logout",
   "POST /t/<task>/stop-carrying",
-  "POST /t/<task>/retry-review",
   // Check now and its kin (docs/plans/get-side-effects.md): the form token only, no fields read.
   "POST /settings/updates/check",
   "POST /settings/storage/check",

@@ -198,9 +198,19 @@ export function evaluateFamily(store: Store, rootTaskId: string, evidenceRoot: s
   return { ...value, state: "mature", acceptedAt, decidedAt: new Date(matureAt).toISOString(), settled: true };
 }
 
-/** Whether the automatic review graded any of these runs' results HIGH. */
+/** Whether the automatic review graded any of these runs' results HIGH (unified `finding` first, `build_review` fallback). */
 function highFinding(store: Store, runs: readonly number[]): boolean {
-  const rows = store.handle.prepare("SELECT findings_json FROM build_review WHERE run IN (SELECT value FROM json_each(?)) AND findings_json IS NOT NULL").all(JSON.stringify(runs));
+  if (runs.length === 0) return false;
+  const runJson = JSON.stringify(runs);
+  try {
+    const unified = store.handle.prepare(`SELECT 1 FROM finding
+      WHERE source = 'build-review' AND (tier = 'blocker' OR severity = 'HIGH')
+        AND source_run IN (SELECT value FROM json_each(?)) LIMIT 1`).get(runJson);
+    if (unified !== undefined) return true;
+  } catch (error) {
+    if (!/no such (table|column)/.test(String(error))) throw error;
+  }
+  const rows = store.handle.prepare("SELECT findings_json FROM build_review WHERE run IN (SELECT value FROM json_each(?)) AND findings_json IS NOT NULL").all(runJson);
   return rows.some(row => {
     try {
       const findings = (JSON.parse(String(row["findings_json"])) as { findings?: { severity?: unknown }[] }).findings;

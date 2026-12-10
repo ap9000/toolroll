@@ -131,7 +131,7 @@ export function checklistFromAssignment(store: Store, taskId: string, assignment
   else row("checks", "no", check === "unreadable" ? "The check result couldn't be read." : check === "stale" ? "The check command changed since they ran on this commit." : "No check ran on this commit.", { kind: "run-checks", run: receipt.runId });
 
   // Requirements: the result's own blockers, as Accept reads them.
-  const criteria = assignment.readiness?.blockers.filter(one => one.key === "criteria" || one.key === "high") ?? [];
+  const criteria = assignment.readiness?.blockers.filter(one => one.key === "criteria" || one.key === "high" || one.key === "review-final" || one.key === "review-standing") ?? [];
   if (receipt === null) row("requirements", "waiting", "Waits for a build.");
   else if (acceptedByPerson) { const by = completedByOf(assignment.completion); row("requirements", "yes", by === null ? "Accepted." : `Accepted by ${by}.`); }
   else if (criteria.length > 0) row("requirements", "no", criteria[0]!.message, { kind: "fix", run: receipt.runId, note: criteria.map(one => one.message).join("\n") });

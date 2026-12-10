@@ -833,16 +833,16 @@ export async function invokeAgent(
       return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "The build's private Codex home could not be created; check access to its sign-in and sessions folders, then retry." };
     }
   }
-  // A Pi build's own agent folder (pi-build.ts isolatedPiHome): a copy of the one sign-in its model uses and this task
-  // family's own sessions (so repairs resume with `--session <id>`), nothing else of the operator's Pi folder.
+  // A Pi build's own agent folder (pi-build.ts isolatedPiHome): a copy of the one sign-in its model uses and this task's
+  // own sessions (never a sibling task's; cross-task resumes copy one authorized file after transactional proof).
   let piHome: PiHome | null = null;
   if (spec.provider === "pi" && invocation.phase !== "review") {
     try {
       const piSessions = keptPiSessions(store, run.taskRef);
       piKeptSessions = piSessions;
       piHome = piSessions === null
-        ? isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: null })
-        : withCodexSessionsLock(dirname(piSessions), () => isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: piSessions }));
+        ? isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: null, seed: false })
+        : withCodexSessionsLock(dirname(piSessions), () => isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: piSessions, seed: requestedResumeSessionId !== null }));
     }
     catch {
       tools?.cleanup();
@@ -1596,17 +1596,26 @@ export async function invokeAgent(
     try { recordRunAcpCapabilities(store, runId, { loadSession: envelope.acp.loadSession }, clock()); } catch { /* observational */ }
   }
   store.stampAgentReportedUsage(runId, envelope.agentReportedUsage ?? null);
-  // An ACP agent that did not advertise `loadSession` failed right at `initialize` before sending any prompt: withdraw
-  // the start stamp and return the typed capability refusal so the caller can fall back to a full-transcript session.
-  if (envelope.acp?.failureKind === "resume-unsupported") {
+  // An ACP agent that refused resume BEFORE any `session/prompt` ran (`resume-unsupported` at `initialize`, or
+  // `session-load-failed` at `session/load` before `session/prompt`): withdraw the start stamp and return the typed
+  // refusal so the caller can fall back cleanly to a fresh session on the same run. Once `session/prompt` ran (or
+  // `session/load` already completed), never withdraw start — the next attempt goes cold via handoverNoteOf.
+  const acpEnvelope = envelope.acp;
+  if (
+    requestedResumeSessionId !== null
+    && acpEnvelope !== undefined
+    && (acpEnvelope.failureKind === "resume-unsupported" || acpEnvelope.failureKind === "session-load-failed")
+    && acpEnvelope.promptSent !== true
+    && acpEnvelope.sessionLoaded !== true
+  ) {
     store.withdrawProviderStart(runId);
     return {
       kind: "refused",
       reason: "provider-protocol",
       providerVersion: acpAttestation?.agent.version ?? attested?.version ?? null,
-      diagnostic: envelope.diagnostic ?? "this agent does not advertise loadSession",
+      diagnostic: envelope.diagnostic ?? (acpEnvelope.failureKind === "session-load-failed" ? "this agent could not load the earlier session" : "this agent does not advertise loadSession"),
       finalMessage: envelope.finalMessage,
-      acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) },
+      acp: { ...acpEnvelope, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) },
     };
   }
   // An installed CLI too old for a build's own setup refuses its flags
@@ -2348,11 +2357,33 @@ export function childAuthEnv(args: { provider: string; phase: string; authMode: 
   };
 }
 
+/** Task refs whose kept Codex/Pi session folder should stay on disk: open tasks, tasks with a live run, and direct
+ * parents of an open child revision (so single-file carry can read the parent's authorized session before it runs). */
+function keptSessionTaskRefs(store: Store): number[] {
+  const rows = store.handle.prepare(`
+    SELECT r.id AS ref FROM task_ref r
+    LEFT JOIN task t ON r.backend = 'built-in' AND t.id = r.external_id
+    WHERE NOT (
+      r.backend = 'built-in'
+      AND (t.id IS NULL OR t.state IN ('done', 'cancelled', 'expired'))
+      AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = r.id AND live.finished_at IS NULL)
+      AND NOT EXISTS (
+        SELECT 1 FROM task_ref child
+        LEFT JOIN task ct ON child.backend = 'built-in' AND ct.id = child.external_id
+        WHERE child.backend = r.backend AND child.revision_of = r.external_id AND child.repo IS r.repo
+          AND (ct.id IS NOT NULL AND ct.state NOT IN ('done', 'cancelled', 'expired')
+            OR EXISTS (SELECT 1 FROM run clive WHERE clive.task_ref = child.id AND clive.finished_at IS NULL))
+      )
+    )
+  `).all();
+  return rows.map(row => Number(row["ref"]));
+}
+
 /**
  * This task's kept Codex sessions folder (agent-fence.ts codexSessionsFolder), after removing every kept folder whose
- * task is closed: a built-in task done, cancelled or expired (or deleted) with no run still going, and anything not
- * named for one of this database's task rows. Null (sessions live only as long as the launch) when the database has no
- * folder or its workspace identity can't be read.
+ * task is closed: a built-in task done, cancelled or expired (or deleted) with no run still going and no open direct
+ * child revision waiting to carry its session, and anything not named for one of this database's task rows. Null
+ * (sessions live only as long as the launch) when the database has no folder or its workspace identity can't be read.
  */
 export function keptCodexSessions(store: Store, taskRef: number): string | null {
   const databaseFile = store.databaseFile();
@@ -2360,53 +2391,31 @@ export function keptCodexSessions(store: Store, taskRef: number): string | null 
   try { identity = store.workspaceIdentity(); } catch { return null; }
   const folder = codexSessionsFolder(databaseFile, identity, taskRef);
   if (folder === null) return null;
-  // Kept: open tasks of this database in its current recovery generation, and only those (the launching task among
-  // them: its run is going). Everything else goes, an earlier generation's folders included.
+  // Kept: open tasks (and parents of open direct revisions) of this database in its current recovery generation, and
+  // only those. Everything else goes, an earlier generation's folders included.
   // The snapshot of open tasks and the removal under the kept folder's lock, which every copy in and out also holds.
   withCodexSessionsLock(dirname(folder), () => {
-    const open = store.handle.prepare(`SELECT r.id AS ref FROM task_ref r LEFT JOIN task t ON r.backend = 'built-in' AND t.id = r.external_id
-      WHERE NOT (r.backend = 'built-in' AND (t.id IS NULL OR t.state IN ('done', 'cancelled', 'expired'))
-        AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = r.id AND live.finished_at IS NULL))`).all();
-    pruneCodexSessions(dirname(folder), new Set(open.map(row => codexSessionsName(identity.id, identity.recoveryGeneration, Number(row["ref"])))));
+    const keep = new Set<string>([codexSessionsName(identity.id, identity.recoveryGeneration, taskRef)]);
+    for (const ref of keptSessionTaskRefs(store)) keep.add(codexSessionsName(identity.id, identity.recoveryGeneration, ref));
+    pruneCodexSessions(dirname(folder), keep);
   });
   return folder;
 }
 
-/** Resolve the family root task_ref for a task (walking revision_of up to the root) so repair drafts share their source
- * build's kept Pi sessions folder. */
-function familyRootRef(store: Store, taskRef: number): number {
-  let current = taskRef;
-  const seen = new Set<number>([current]);
-  for (let depth = 0; depth < 64; depth++) {
-    const row = store.handle.prepare(
-      "SELECT p.id AS parent_id FROM task_ref c JOIN task_ref p ON p.backend = c.backend AND p.external_id = c.revision_of AND p.repo IS c.repo WHERE c.id = ?",
-    ).get(current);
-    const parent = row?.["parent_id"] == null ? null : Number(row["parent_id"]);
-    if (parent === null || !Number.isSafeInteger(parent) || seen.has(parent)) break;
-    seen.add(parent);
-    current = parent;
-  }
-  return current;
-}
-
 /**
- * This task family's kept Pi sessions folder (agent-fence.ts piSessionsFolder), keyed on the family root so a repair
- * draft task inherits its source build's saved Pi sessions, and pruned once every task in the family is closed with no
- * live runs.
+ * This task's kept Pi sessions folder (agent-fence.ts piSessionsFolder), strictly task-scoped (never family-keyed:
+ * siblings never share a kept sessions folder; cross-task resumes copy one authorized file via carryPiSession after
+ * transactional proof), and pruned once a task is closed with no live runs and no open direct child revision.
  */
-function keptPiSessions(store: Store, taskRef: number): string | null {
+export function keptPiSessions(store: Store, taskRef: number): string | null {
   const databaseFile = store.databaseFile();
   let identity: { id: string; recoveryGeneration: string };
   try { identity = store.workspaceIdentity(); } catch { return null; }
-  const rootRef = familyRootRef(store, taskRef);
-  const folder = piSessionsFolder(databaseFile, identity, rootRef);
+  const folder = piSessionsFolder(databaseFile, identity, taskRef);
   if (folder === null) return null;
   withCodexSessionsLock(dirname(folder), () => {
-    const open = store.handle.prepare(`SELECT r.id AS ref FROM task_ref r LEFT JOIN task t ON r.backend = 'built-in' AND t.id = r.external_id
-      WHERE NOT (r.backend = 'built-in' AND (t.id IS NULL OR t.state IN ('done', 'cancelled', 'expired'))
-        AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = r.id AND live.finished_at IS NULL))`).all();
-    const keep = new Set<string>([piSessionsName(identity.id, identity.recoveryGeneration, rootRef)]);
-    for (const row of open) keep.add(piSessionsName(identity.id, identity.recoveryGeneration, familyRootRef(store, Number(row["ref"]))));
+    const keep = new Set<string>([piSessionsName(identity.id, identity.recoveryGeneration, taskRef)]);
+    for (const ref of keptSessionTaskRefs(store)) keep.add(piSessionsName(identity.id, identity.recoveryGeneration, ref));
     pruneCodexSessions(dirname(folder), keep);
   });
   return folder;

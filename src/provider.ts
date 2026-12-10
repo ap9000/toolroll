@@ -223,7 +223,9 @@ export type ParsedEnvelope = {
     loadSession?: boolean | null;
     /** Whether this conversation resumed a prior session via `session/load`. */
     sessionLoaded?: boolean;
-    /** Typed conversation failure kind (e.g. "resume-unsupported"), when one occurred. */
+    /** Whether `session/prompt` was sent to the agent (pre-prompt fallback refuses once true). */
+    promptSent?: boolean;
+    /** Typed conversation failure kind (e.g. "resume-unsupported", "session-load-failed"), when one occurred. */
     failureKind?: string | null;
     /** The plane's isolation probes for a check's first step (invoke.ts), when it ran them. */
     isolation?: { fileDenied: boolean; envClear: boolean; envCode?: number; envStderr?: string } };
@@ -1113,7 +1115,7 @@ function acpEnvelope(stdout: string): ParsedEnvelope {
     diagnostic: read.diagnostic === null ? null : safeDiagnostic(read.diagnostic),
     structuralTerminal: read.terminal === null ? null : { failed: true, text: read.terminal.text === null ? null : safeDiagnostic(read.terminal.text), code: read.terminal.code.slice(0, 128) },
     agentReportedUsage: read.reportedUsage,
-    acp: { offered: read.offered, exit: read.exit, agent: read.agent, stop: read.stop, protocolError: read.protocolError, loadSession: read.loadSession, sessionLoaded: read.sessionLoaded, failureKind: read.failureKind },
+    acp: { offered: read.offered, exit: read.exit, agent: read.agent, stop: read.stop, protocolError: read.protocolError, loadSession: read.loadSession, sessionLoaded: read.sessionLoaded, promptSent: read.promptSent, failureKind: read.failureKind },
   };
 }
 

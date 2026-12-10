@@ -2,14 +2,14 @@
  * Fixed-context budget gate for the Lead agent (Wave 1 #5, tightened from +25% to +5% hard CI ceiling).
  *
  * Measures the REAL composed wire prefixes produced by `composeLeadRequest` (direct Anthropic core, direct Anthropic
- * deferred full-registry, OpenRouter Anthropic) and `composeSubscriptionLeadParts` + `subscriptionLeadOutputSchema`
+ * deferred full-registry, OpenRouter Anthropic) and `composeSubscriptionLeadParts` + `subscriptionLeadSessionOutputSchema`
  * before the first dynamic breakpoint (contract + directions + tool schemas + wire wrappers/envelopes), and pins
  * every ceiling at today's measured size +5% so silent prefix bloat in any composer or schema fails CI immediately.
  */
 import { Buffer } from "node:buffer";
 import { deterministicJson } from "./canonical-json.js";
 import { composeLeadRequest, type LeadToolSchema } from "./converse.js";
-import { composeSubscriptionLeadParts, subscriptionLeadOutputSchema } from "./subscription-chat.js";
+import { composeSubscriptionLeadParts, subscriptionLeadSessionOutputSchema } from "./subscription-chat.js";
 
 export const LEAD_BUDGET_MULTIPLIER = 1.05;
 
@@ -27,8 +27,8 @@ export const LEAD_BUDGET_BASELINES = Object.freeze({
   openRouterCorePrefixBytes: 45_041,
   /** Real `composeSubscriptionLeadParts` static `systemPrompt` + any prefix before `DATA:\n` (directions + protocol + core tools). */
   subscriptionPrefixBytes: 44_432,
-  /** Real `subscriptionLeadOutputSchema` JSON schema envelope sent on every subscription CLI invocation. */
-  subscriptionOutputSchemaBytes: 1_093,
+  /** Real `subscriptionLeadSessionOutputSchema` JSON schema envelope sent on every live subscription Lead session. */
+  subscriptionOutputSchemaBytes: 1_780,
   /** Longest core tool description baseline (`remember` at 778 B). */
   toolDescriptionBytes: 778,
 } as const);
@@ -148,7 +148,10 @@ function measureLeadFixedContext(
   const dataMarker = subParts.userMessage.indexOf("DATA:\n");
   const beforeData = dataMarker >= 0 ? subParts.userMessage.slice(0, dataMarker) : subParts.userMessage;
   const subscriptionPrefixBytes = Buffer.byteLength(`${subParts.systemPrompt}${beforeData}`, "utf8");
-  const subscriptionOutputSchemaBytes = Buffer.byteLength(deterministicJson(subscriptionLeadOutputSchema(coreSchemas)), "utf8");
+  const subscriptionOutputSchemaBytes = Buffer.byteLength(
+    deterministicJson(subscriptionLeadSessionOutputSchema(coreSchemas, schemas)),
+    "utf8",
+  );
 
   return {
     contractBytes,

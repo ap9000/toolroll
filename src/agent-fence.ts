@@ -903,7 +903,7 @@ export function operatorCodexHomes(home: string, worktree: string | null = null,
 /** Where each task's Codex sessions are kept between its launches, beside the database (agentFence denies the
  * folder to every launch). */
 export const CODEX_SESSIONS_DIR = "codex-sessions";
-/** Where each task family's Pi sessions are kept between launches, beside the database (denied to every launch). */
+/** Where each task's Pi sessions are kept between its launches, beside the database (denied to every launch). */
 export const PI_SESSIONS_DIR = "pi-sessions";
 /** The kept-sessions folder's name for one task: its database's own workspace id (random, made with the database, so a
  * database recreated in the same folder never matches), its recovery generation (rotated by every restore, which can
@@ -917,7 +917,9 @@ export function codexSessionsFolder(databaseFile: string | null, identity: { id:
   return join(dirname(real(databaseFile)), CODEX_SESSIONS_DIR, codexSessionsName(identity.id, identity.recoveryGeneration, taskRef));
 }
 export function piSessionsName(workspaceId: string, recoveryGeneration: string, taskRef: number): string {
-  return createHash("sha256").update(`pi-sessions:${workspaceId}:${recoveryGeneration}:${taskRef}`, "utf8").digest("hex").slice(0, 32);
+  // v2 task-scoped namespace: guarantees legacy pre-0.9.159 family-keyed Pi cache folders (`pi-sessions:<id>:<gen>:<rootRef>`)
+  // are never read and are automatically pruned on the first launch.
+  return createHash("sha256").update(`pi-sessions:v2:task:${workspaceId}:${recoveryGeneration}:${taskRef}`, "utf8").digest("hex").slice(0, 32);
 }
 export function piSessionsFolder(databaseFile: string | null, identity: { id: string; recoveryGeneration: string }, taskRef: number): string | null {
   if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:" || identity.id === "" || identity.recoveryGeneration === "") return null;

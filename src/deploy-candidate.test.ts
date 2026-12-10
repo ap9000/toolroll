@@ -11,7 +11,8 @@ import * as installedScope from "./scope.js";
 import { Store } from "./store.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { mixedCheckScreenshot } from "../test/status-evidence-fixture.js";
-import { completionBlockersOf } from "./task-status.js";
+import { candidateReviewStanding } from "./findings.js";
+import { completionBlockersOf, reviewStandingBlockers } from "./task-status.js";
 
 const HEAD = "a".repeat(40);
 const COMMAND = "npm run verify";
@@ -37,6 +38,10 @@ function fixture(runs: Run[], receipts: Record<number, object | null>, readiness
     handle: { prepare: (sql: string) => ({ get: () => (tables && /sqlite_master/.test(sql)) || (archived && /FROM task_archive/.test(sql)) ? { hit: 1 } : undefined, run: (...args: unknown[]) => { written.push([sql, args]); } }) },
   };
   const deps = {
+    installedStanding: {
+      candidateReviewStanding: () => ({ passed: true }),
+      reviewStandingBlockers: () => [],
+    },
     verificationEvidence: (_store: unknown, _root: string, runId: number) => {
       const receipt = receipts[runId];
       return receipt ? { ok: true, bytes: JSON.stringify(receipt), digest: `gate-${runId}` } : { ok: false, bytes: null, problem: "no receipt" };
@@ -121,7 +126,7 @@ describe("the deployment's reservation against being put away", () => {
     return { database, runId, head, now, evidenceRoot: join(root, "evidence") };
   };
   const facts = (p: ReturnType<typeof plane>, db: DatabaseSync) => deploymentCandidate(new Store(db), { runId: p.runId, head: p.head, evidenceRoot: p.evidenceRoot, now: p.now },
-    { assignmentOf, verificationEvidence, installedScope });
+    { assignmentOf, verificationEvidence, installedScope, installedStanding: { candidateReviewStanding, reviewStandingBlockers } });
   const rows = (database: string) => { const db = new DatabaseSync(database, { readOnly: true }); try { return db.prepare("SELECT task_ref, run, at FROM deploy_in_flight").all(); } finally { db.close(); } };
   const putAway = (database: string, taskRef: number) => {
     const db = new DatabaseSync(database);

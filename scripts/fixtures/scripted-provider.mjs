@@ -248,16 +248,19 @@ export function readCall(provider, argv) {
     const format = value("--output-format") ?? "text";
     return {
       provider, prompt: inline, format, input: value("--input-format") ?? "text",
+      systemPromptFile: value("--system-prompt-file"),
       schema: json(value("--json-schema") ?? "null"), resume: value("--resume"), session: value("--session-id"),
       mcp: all("--mcp-config"), tools: value("--tools"), permission: value("--permission-mode"),
       partial: argv.includes("--include-partial-messages"),
     };
   }
-  const resumeAt = argv[0] === "exec" && argv[1] === "resume" ? 2 : -1;
+  const resumeFlagAt = argv[0] === "exec" ? argv.indexOf("resume") : -1;
+  const resumeAt = resumeFlagAt >= 1 && resumeFlagAt + 1 < argv.length ? resumeFlagAt + 1 : -1;
   const last = argv.at(-1);
   const schemaFile = value("--output-schema");
   return {
     provider, prompt: last === "-" || last === undefined || last.startsWith("-") ? null : last, format: "codex", input: "text",
+    systemPromptFile: null,
     schema: schemaFile === null ? null : json(readFileSync(schemaFile, "utf8")), resume: resumeAt === -1 ? null : argv[resumeAt], session: null,
     mcp: [], tools: null, permission: null,
   };
@@ -457,10 +460,25 @@ async function perform(role, answer, { prompt, call, cwd, step, signal }) {
   }
 }
 
+/** Extract incremental TOOL RESULTS block written by warm Lead sessions (`composeSubscriptionFollowUpMessage`). */
+function incrementalToolResults(text) {
+  const at = text.lastIndexOf("TOOL RESULTS:\n");
+  if (at === -1) return [];
+  const rest = text.slice(at + "TOOL RESULTS:\n".length);
+  const end = rest.indexOf("\n\n");
+  try {
+    const rows = JSON.parse(end === -1 ? rest : rest.slice(0, end));
+    if (!Array.isArray(rows)) return [];
+    return rows.map(one => `${String(one?.name ?? "")}: ${String(one?.result ?? "").slice(0, 300)}`);
+  } catch {
+    return [];
+  }
+}
+
 /** One turn: pick its answer, carry it out, and say what happened in the journal. */
-async function turn(dir, call, prompt, cwd, signal) {
+async function turn(dir, call, prompt, cwd, signal, leadOverride = null) {
   const role = roleOf(call, prompt);
-  const lead = role === "lead" ? leadTurn(prompt) : { said: prompt, step: 0, results: [] };
+  const lead = role === "lead" ? (leadOverride ?? leadTurn(prompt)) : { said: prompt, step: 0, results: [] };
   const rules = (() => { try { return JSON.parse(readFileSync(join(dir, RULES), "utf8")).rules; } catch { return []; } })();
   const rule = pickRule(dir, rules, { role, provider: call.provider, text: lead.said, call, step: lead.step });
   // The lead follows crew updates by default (lead-follow.ts): a wake turn carries "Saved crew updates" and no journey
@@ -474,15 +492,15 @@ async function turn(dir, call, prompt, cwd, signal) {
   if (answer === null) {
     const error = `nothing scripted answers this ${role} turn: ${lead.said.replace(/\s+/g, " ").slice(0, 200)}`;
     record(dir, { ...entry, ok: false, error });
-    return { ok: false, error };
+    return { ok: false, error, role, lead };
   }
   try {
     const done = await perform(role, answer, { prompt, call, cwd, step: lead.step, signal });
     record(dir, { ...entry, ok: true, ...(done.mcp.length === 0 ? {} : { mcp: done.mcp }) });
-    return { ok: true, ...done };
+    return { ok: true, role, lead, ...done };
   } catch (error) {
     record(dir, { ...entry, ok: false, error: error.message, ...(answer.fail === undefined && !(answer.steps ?? []).some(one => one?.fail !== undefined) ? {} : { intended: true }) });
-    return { ok: false, error: error.message };
+    return { ok: false, error: error.message, role, lead };
   }
 }
 
@@ -490,10 +508,10 @@ const usage = { input_tokens: 120, output_tokens: 40, cache_creation_input_token
 const say = line => process.stdout.write(`${JSON.stringify(line)}\n`);
 /** The final message: the structured answer as JSON, or the words. */
 const messageOf = done => done.value !== undefined ? JSON.stringify(done.value) : done.text ?? "";
-function claudeResult(done, session, cost) {
+function claudeResult(done, session, cost, stepUsage = usage) {
   return done.ok
-    ? { type: "result", subtype: "success", is_error: false, duration_ms: 5, duration_api_ms: 0, num_turns: 1, result: messageOf(done), session_id: session, total_cost_usd: cost, usage, ...(done.value === undefined ? {} : { structured_output: done.value }) }
-    : { type: "result", subtype: "error_during_execution", is_error: true, duration_ms: 5, num_turns: 1, result: done.error, session_id: session, total_cost_usd: cost, usage };
+    ? { type: "result", subtype: "success", is_error: false, duration_ms: 5, duration_api_ms: 0, num_turns: 1, result: messageOf(done), session_id: session, total_cost_usd: cost, usage: stepUsage, ...(done.value === undefined ? {} : { structured_output: done.value }) }
+    : { type: "result", subtype: "error_during_execution", is_error: true, duration_ms: 5, num_turns: 1, result: done.error, session_id: session, total_cost_usd: cost, usage: stepUsage };
 }
 const init = (session, cwd) => ({ type: "system", subtype: "init", session_id: session, cwd, model: "claude-scripted", tools: [], mcp_servers: [], permissionMode: "default" });
 const assistant = (session, text, id = `msg_${randomUUID()}`) => ({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id, role: "assistant", content: [{ type: "text", text }] } });
@@ -530,20 +548,55 @@ const frameText = frame => {
  */
 async function live(dir, call, cwd, session) {
   let brief = null, running = null, code = 1, turns = 0;
+  let leadSaid = null, cachedTokens = 0;
+  const sysBytes = call.systemPromptFile !== null && existsSync(call.systemPromptFile)
+    ? Buffer.byteLength(readFileSync(call.systemPromptFile, "utf8"), "utf8")
+    : 0;
   say(init(session, cwd));
   const start = text => {
     // The session remembers its brief: a later turn is answered with the brief and what was said since.
     const prompt = brief === null ? text : `${brief}\n\n${text}`;
     if (brief === null) brief = text;
+    const isLead = roleOf(call, prompt) === "lead";
+    if (isLead && leadSaid === null) leadSaid = leadTurn(text).said;
     const controller = new AbortController();
     const one = { controller, interrupted: false, done: null };
-    const resumed = turns === 0 ? call : { ...call, resume: session };
+    const resumed = turns === 0 || isLead ? call : { ...call, resume: session };
+    const stepIndex = turns;
     turns += 1;
-    one.done = turn(dir, resumed, prompt, cwd, controller.signal).then(done => {
+    const leadOverride = isLead && stepIndex > 0
+      ? { said: leadSaid ?? "", step: stepIndex, results: incrementalToolResults(text) }
+      : null;
+    one.done = turn(dir, resumed, prompt, cwd, controller.signal, leadOverride).then(async done => {
       if (one.interrupted) return;
       if (!done.ok) process.stderr.write(`scripted claude: ${done.error}\n`);
+      if (done.ok && call.partial && done.value !== undefined) await streamStructured(session, done.value, done.streamMs ?? 0);
       if (done.ok) say(assistant(session, messageOf(done)));
-      say(claudeResult(done, session, 0.001 * turns));
+      let stepUsage = usage;
+      if (isLead) {
+        const frameTokens = Math.max(1, Math.ceil(Buffer.byteLength(text, "utf8") / 4));
+        if (stepIndex === 0) {
+          const writeTokens = Math.ceil(sysBytes / 4) + frameTokens;
+          cachedTokens = writeTokens;
+          stepUsage = {
+            input_tokens: 20,
+            output_tokens: 40,
+            cache_creation_input_tokens: writeTokens,
+            cache_read_input_tokens: 0,
+            cache_creation: { ephemeral_5m_input_tokens: writeTokens, ephemeral_1h_input_tokens: 0 },
+          };
+        } else {
+          stepUsage = {
+            input_tokens: 20,
+            output_tokens: 40,
+            cache_creation_input_tokens: frameTokens,
+            cache_read_input_tokens: cachedTokens,
+            cache_creation: { ephemeral_5m_input_tokens: frameTokens, ephemeral_1h_input_tokens: 0 },
+          };
+          cachedTokens += frameTokens + 40;
+        }
+      }
+      say(claudeResult(done, session, 0.001 * turns, stepUsage));
       code = done.ok ? 0 : 1;
       running = null;
     });
@@ -626,21 +679,65 @@ async function main([provider, ...argv]) {
   const session = call.resume ?? call.session ?? randomUUID();
   if (provider === "claude" && call.input === "stream-json") return live(dir, call, cwd, session);
   const prompt = call.prompt ?? await readStdin();
-  const done = await turn(dir, call, prompt, cwd);
+  const codexSessionsDir = call.format === "codex" && process.env.CODEX_HOME ? join(process.env.CODEX_HOME, "sessions") : null;
+  const codexStatePath = codexSessionsDir !== null ? join(codexSessionsDir, `${session}.scripted-lead.json`) : null;
+  let codexLeadState = null;
+  let leadOverride = null;
+  if (call.format === "codex" && call.resume !== null && codexStatePath !== null && existsSync(codexStatePath)) {
+    try {
+      codexLeadState = JSON.parse(readFileSync(codexStatePath, "utf8"));
+      if (codexLeadState && typeof codexLeadState.said === "string" && typeof codexLeadState.step === "number") {
+        leadOverride = { said: codexLeadState.said, step: codexLeadState.step, results: incrementalToolResults(prompt) };
+      }
+    } catch { /* ignore malformed state */ }
+  }
+  const done = await turn(dir, call, prompt, cwd, undefined, leadOverride);
   if (!done.ok) process.stderr.write(`scripted ${provider}: ${done.error}\n`);
   if (call.format === "codex") {
     say({ type: "thread.started", thread_id: session });
     say({ type: "turn.started" });
     if (done.ok) {
+      let codexUsage = { input_tokens: usage.input_tokens, cached_input_tokens: 0, output_tokens: usage.output_tokens };
+      if (done.role === "lead") {
+        const promptTokens = Math.max(1, Math.ceil(Buffer.byteLength(prompt, "utf8") / 4));
+        if (codexLeadState !== null && typeof codexLeadState.cachedTokens === "number") {
+          codexUsage = { input_tokens: codexLeadState.cachedTokens + promptTokens, cached_input_tokens: codexLeadState.cachedTokens, output_tokens: usage.output_tokens };
+          if (codexStatePath !== null) {
+            try {
+              writeWhole(codexStatePath, JSON.stringify({ said: codexLeadState.said, step: codexLeadState.step + 1, cachedTokens: codexLeadState.cachedTokens + promptTokens + usage.output_tokens }));
+            } catch { /* ignore */ }
+          }
+        } else {
+          codexUsage = { input_tokens: promptTokens, cached_input_tokens: 0, output_tokens: usage.output_tokens };
+          if (codexStatePath !== null && done.lead) {
+            try {
+              writeWhole(codexStatePath, JSON.stringify({ said: done.lead.said, step: 1, cachedTokens: promptTokens + usage.output_tokens }));
+            } catch { /* ignore */ }
+          }
+        }
+      }
       say({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: messageOf(done) } });
-      say({ type: "turn.completed", usage: { input_tokens: usage.input_tokens, cached_input_tokens: 0, output_tokens: usage.output_tokens } });
+      say({ type: "turn.completed", usage: codexUsage });
     } else say({ type: "turn.failed", error: { message: done.error } });
-  } else if (call.format === "json") say(claudeResult(done, session, 0.001));
-  else if (call.format === "stream-json") {
+  } else if (call.format === "json") {
+    let stepUsage = usage;
+    if (done.role === "lead") {
+      const sysBytes = call.systemPromptFile !== null && existsSync(call.systemPromptFile) ? Buffer.byteLength(readFileSync(call.systemPromptFile, "utf8"), "utf8") : 0;
+      const writeTokens = Math.ceil((sysBytes + Buffer.byteLength(prompt, "utf8")) / 4);
+      stepUsage = { input_tokens: 20, output_tokens: 40, cache_creation_input_tokens: writeTokens, cache_read_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: writeTokens, ephemeral_1h_input_tokens: 0 } };
+    }
+    say(claudeResult(done, session, 0.001, stepUsage));
+  } else if (call.format === "stream-json") {
     say(init(session, cwd));
     if (done.ok && call.partial && done.value !== undefined) await streamStructured(session, done.value, done.streamMs ?? 0);
     if (done.ok) say(assistant(session, messageOf(done)));
-    say(claudeResult(done, session, 0.001));
+    let stepUsage = usage;
+    if (done.role === "lead") {
+      const sysBytes = call.systemPromptFile !== null && existsSync(call.systemPromptFile) ? Buffer.byteLength(readFileSync(call.systemPromptFile, "utf8"), "utf8") : 0;
+      const writeTokens = Math.ceil((sysBytes + Buffer.byteLength(prompt, "utf8")) / 4);
+      stepUsage = { input_tokens: 20, output_tokens: 40, cache_creation_input_tokens: writeTokens, cache_read_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: writeTokens, ephemeral_1h_input_tokens: 0 } };
+    }
+    say(claudeResult(done, session, 0.001, stepUsage));
   }
   else process.stdout.write(done.ok ? `${messageOf(done)}\n` : "");
   process.exitCode = done.ok ? 0 : 1;

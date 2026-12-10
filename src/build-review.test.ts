@@ -12,13 +12,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildChecksSections } from "./server/settings.js";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
+import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
@@ -54,19 +56,21 @@ function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: 
 }
 
 /** A finished, committed build of `taskId` whose approved check exited `exit`. */
-function finishedBuild(taskId: string, exit = 0, patch = PATCH): number {
+function finishedBuild(taskId: string, exit = 0, patch = PATCH, opts: { head?: string; base?: string; worktree?: string } = {}): number {
   const ref = store.lookupRef(taskId)!;
   const authority = store.routeAuthorityFor(ref.id, "builder");
   if (!authority?.ok) throw new Error("fixture route");
   const at = now();
-  const run = store.startRun({ taskRef: ref.id, leaseId: `lease-${taskId}`, runner: "builder-1", branch: `so/${taskId}`, worktree: `/pool/${taskId}`, route: authority.stamp, now: at });
-  store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: BASE });
+  const buildHead = opts.head ?? HEAD;
+  const buildBase = opts.base ?? BASE;
+  const run = store.startRun({ taskRef: ref.id, leaseId: `lease-${taskId}`, runner: "builder-1", branch: `so/${taskId}`, worktree: opts.worktree ?? `/pool/${taskId}`, route: authority.stamp, now: at });
+  store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: buildBase });
   storeEvidence(store, root, run, "terminal-diff", "terminal-diff.patch", Buffer.from(patch), "git diff (exit 0)", at, { captureStatus: "ok" });
   storeEvidence(store, root, run, "check-log", "check.txt", Buffer.from(exit === 0 ? "1 passed" : "1 failed"), "npm test", at, { captureStatus: "ok" });
-  store.recordOutcomeFacts(run, { headRevision: HEAD, handoff: "Added the payout limit." });
+  store.recordOutcomeFacts(run, { headRevision: buildHead, handoff: "Added the payout limit." });
   store.finishRun(run, { outcome: "built", committed: true, now: at });
   store.setTaskState(taskId, "done", at);
-  sealVerificationReceipt(store, root, run, HEAD, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: exit }, at);
+  sealVerificationReceipt(store, root, run, buildHead, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: exit }, at);
   return run;
 }
 
@@ -91,15 +95,35 @@ function signHandsOff(): void {
   store.signMode({ repo: REPO, name: "hands-off", termsJson: modeTermsJson(terms), digest: modeDigestOf(terms), signedBy: "alex", absoluteExpiry: terms.absoluteExpiry, publication: terms.publication }, now());
 }
 
-/** A task the automatic review sent back once under hands-off, and its revision's finished build, queued for review. */
+/** A task the automatic review sent back once under hands-off, and its revision's finished build (with a real git fix + settled reply), queued for review. */
 async function revisionOfSendBack(): Promise<{ first: number; revision: string; second: number }> {
   signHandsOff();
   fileTask("work");
-  const first = finishedBuild("work");
+  const worktree = join(dir, "payouts-wt");
+  mkdirSync(join(worktree, "src"), { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, {
+    cwd: worktree, encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+  }).trim();
+  git("init", "-q");
+  writeFileSync(join(worktree, "src/payouts.ts"), "export const limit = 100;\n");
+  git("add", "."); git("commit", "-qm", "initial");
+  const head1 = git("rev-parse", "HEAD");
+  writeFileSync(join(worktree, "src/payouts.ts"), "export const limit = 100;\nexport const check = (n: number) => n <= limit;\n");
+  git("add", "."); git("commit", "-qm", "enforce payout limit");
+  const head2 = git("rev-parse", "HEAD");
+
+  const first = finishedBuild("work", 0, PATCH, { head: head1, worktree });
   maybeRequestAutoReview(store, REPO, first, true, false, now(), root);
-  await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." }]));
+  await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked.", invariantClass: "functional" }]));
   const revision = buildReviewOf(store, first)!.sentBackAs!;
-  const second = finishedBuild(revision);
+  const second = finishedBuild(revision, 0, PATCH, { head: head2, base: head1, worktree });
+  const revRef = store.lookupRef(revision)!.id;
+  attachFindings(store, revRef, second, now());
+  for (const f of findingsOfTask(store, revision).filter(one => one.state === "open")) {
+    saveFindingAnswer(store, second, { key: "fix", finding: f.id, answer: "fixed", detail: "Added limit check in src/payouts.ts" }, now());
+  }
+  settleFindingAnswers(store, second, worktree, now());
   maybeRequestAutoReview(store, REPO, second, true, false, now(), root);
   return { first, revision, second };
 }
@@ -592,7 +616,19 @@ describe("MEDIUM and LOW never block (c3)", () => {
     expect(buildReviewOf(store, second)).toMatchObject({ state: "reviewed", sentBackAs: null, followUps: [race, low], followUpTask: followUp });
     const current = assignment("work");
     expect(current).toMatchObject({ state: "ready-to-check", activeTaskId: revision });
-    expect(current.readiness?.blockers.map(one => one.key) ?? []).not.toContain("high");
+    // Round 1's protected payout HIGH moved to proposed-close and requires person closure; once closed, MEDIUM/LOW never block.
+    const round1High = findingsOfTask(store, revision).find(one => one.tier === "blocker")!;
+    expect(round1High).toMatchObject({ state: "accepted", closureState: "proposed-close", invariantClass: "trust-boundary" });
+    expect(closeFinding(store, {
+      id: round1High.id,
+      expectedRound: round1High.rounds,
+      runId: second,
+      head: current.receipt!.head!,
+      scopeDigest: current.receipt!.scopeDigest!,
+      by: "alex",
+      note: "Verified payout limit fix",
+    }, now())).toEqual({ ok: true });
+    expect(assignment("work").readiness?.blockers.map(one => one.key) ?? []).not.toContain("high");
   });
 
   test("filing is idempotent per reviewed run", async () => {
@@ -998,5 +1034,130 @@ describe("a deploy reads the candidate's code over the installed file", () => {
     const { DatabaseSync } = await import("node:sqlite");
     const older = new DatabaseSync(":memory:");
     try { expect(buildReviewOf({ handle: older } as unknown as Store, 1)).toBeNull(); } finally { older.close(); }
+  });
+});
+
+describe("BLOCKER 7 — bounded explicit retry for failed automatic reviews", () => {
+  test("a failed automatic review offers Retry review via Result UI, POST /t/<task>/retry-review, and CLI --retry, recovers on retry, and stops advertising retry once exhausted", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("retry-auto");
+    const run = finishedBuild("retry-auto");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+
+    // Attempt 1 fails (transient reviewer timeout): review settles as not-reviewed and blocks completion.
+    const first = await pass(async (_file, _args, options) => {
+      options?.onSpawn?.(fakePid(1));
+      return { ...OK, code: 1, timedOut: true };
+    });
+    expect(first).toEqual([{ run, outcome: "not-reviewed", detail: "the reviewer timed out" }]);
+    expect(candidateReviewStanding(store, run, HEAD, store.getScope("retry-auto")!.digest).passed).toBe(false);
+
+    // Boot console server to verify Result UI + POST /t/<task>/retry-review.
+    const server: Server = createDecisionServer({ store, evidenceRoot: root, repo: REPO });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const login = await fetch(`${base}/login`, { method: "POST", redirect: "manual", body: new URLSearchParams({ name: "alex", token }) });
+      const cookie = login.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
+
+      // 1. Result page advertises Retry review pointing to /t/retry-auto/retry-review while retries remain.
+      const resHtml = await (await fetch(`${base}/review?result=retry-auto`, { headers: { cookie } })).text();
+      expect(resHtml).toContain('action="/t/retry-auto/retry-review"');
+      expect(resHtml).toContain("Retry review");
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(resHtml)?.[1] ?? "";
+      expect(csrf).not.toBe("");
+
+      // 2. Non-cookie bearer is refused (403); approver browser POST queues retry #2 (303 redirect).
+      const bearerRefused = await fetch(`${base}/t/retry-auto/retry-review`, {
+        method: "POST",
+        headers: { authorization: `Bearer alex:${token}` },
+        body: new URLSearchParams({ run: String(run) }),
+        redirect: "manual",
+      });
+      expect(bearerRefused.status).toBe(403);
+
+      const retried2 = await fetch(`${base}/t/retry-auto/retry-review`, {
+        method: "POST",
+        headers: { cookie, origin: base },
+        body: new URLSearchParams({ csrf, run: String(run) }),
+        redirect: "manual",
+      });
+      expect(retried2.status).toBe(303);
+      expect(buildReviewOf(store, run)?.state).toBe("pending");
+
+      // Attempt 2 also fails transiently.
+      const second = await pass(async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(2));
+        return { ...OK, code: 1, stderr: "boom" };
+      });
+      expect(second[0]?.outcome).toBe("not-reviewed");
+
+      // 3. CLI `toolroll task review <run> --retry` queues attempt #3 (authenticated human act).
+      const cliOut: string[] = [];
+      const cliCode = await runOperate(
+        "task",
+        ["review", String(run), "--retry", "--as", "alex", "--token", token, "--json"],
+        line => cliOut.push(line),
+        { databaseFile: db, now: now() },
+      );
+      expect(cliCode, cliOut.join("\n")).toBe(0);
+      expect(JSON.parse(cliOut.join("\n"))).toMatchObject({ ok: true, run, passKind: "primary", attempt: 3, cap: 3 });
+
+      // Attempt 3 fails too -> all 3 attempts exhausted!
+      const third = await pass(async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(3));
+        return { ...OK, code: 1, stderr: "boom again" };
+      });
+      expect(third[0]?.outcome).toBe("not-reviewed");
+
+      // 4. Exhausted review MUST refuse a 4th retry (409 web, non-zero CLI), hide Retry review on Result page, and say to send back instead.
+      const exhaustedHtml = await (await fetch(`${base}/review?result=retry-auto`, { headers: { cookie } })).text();
+      expect(exhaustedHtml).not.toContain('action="/t/retry-auto/retry-review"');
+      expect(exhaustedHtml).not.toContain("Retry review");
+      expect(exhaustedHtml).toContain("Send it back to rebuild before accepting.");
+
+      const refused4th = await fetch(`${base}/t/retry-auto/retry-review`, {
+        method: "POST",
+        headers: { cookie, origin: base },
+        body: new URLSearchParams({ csrf, run: String(run) }),
+        redirect: "manual",
+      });
+      expect(refused4th.status).toBe(409);
+
+      const cliExhausted: string[] = [];
+      const cliExhaustedCode = await runOperate(
+        "task",
+        ["review", String(run), "--retry", "--as", "alex", "--token", token, "--json"],
+        line => cliExhausted.push(line),
+        { databaseFile: db, now: now() },
+      );
+      expect(cliExhaustedCode).not.toBe(0);
+      expect(JSON.parse(cliExhausted.join("\n"))).toMatchObject({ ok: false, reason: "retries-exhausted" });
+
+      // 5. On a second task where attempt 2 succeeds, standing turns green and completion unblocks!
+      fileTask("retry-recovers");
+      const run2 = finishedBuild("retry-recovers");
+      maybeRequestAutoReview(store, REPO, run2, true, false, now(), root);
+      await pass(async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(4));
+        return { ...OK, code: 1, timedOut: true };
+      });
+      expect(candidateReviewStanding(store, run2, HEAD, store.getScope("retry-recovers")!.digest).passed).toBe(false);
+      const okRetry = await fetch(`${base}/t/retry-recovers/retry-review`, {
+        method: "POST",
+        headers: { cookie, origin: base },
+        body: new URLSearchParams({ csrf, run: String(run2) }),
+        redirect: "manual",
+      });
+      expect(okRetry.status).toBe(303);
+      const recovered = await pass(async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(5));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "rev-ok" }) };
+      });
+      expect(recovered).toEqual([{ run: run2, outcome: "reviewed", detail: "0 findings, 0 high" }]);
+      expect(candidateReviewStanding(store, run2, HEAD, store.getScope("retry-recovers")!.digest).passed).toBe(true);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });

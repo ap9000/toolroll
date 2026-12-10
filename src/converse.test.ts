@@ -496,4 +496,76 @@ describe("direct Anthropic deferred tools and mid-conversation tool_addition", (
       content: [{ type: "tool_addition", tool: { type: "tool_reference", name: "get_flows" } }],
     });
   });
+
+  test("composeLeadRequest renders data_delta on Anthropic and OpenRouter while preserving DATA anchor and 4-breakpoint cap", () => {
+    const tools = [{ name: "list_tasks", description: "List tasks.", inputSchema: { type: "object", properties: {} } }];
+    const history = [
+      { role: "operator" as const, text: "turn 1" },
+      { role: "assistant" as const, text: "done", calls: [] },
+      { role: "operator" as const, text: "turn 2" },
+      { role: "data_delta" as const, document: '{"deltaVersion":1,"needsYou":{"removed":["t-1"]}}' },
+    ];
+    const anthReq = composeLeadRequest({
+      provider: "anthropic-api",
+      model: "claude-sonnet-5",
+      key: "sk-ant-test",
+      system: "Lead contract.",
+      dataDocument: '{"snapshotVersion":3}',
+      dataAnchor: 0,
+      history,
+      tools,
+      cache: { coreTools: 1 },
+      stepBudget: "[Step 1/8 · 240s left · 09:30 PST]",
+    });
+    const anthBody = JSON.parse(anthReq.body) as {
+      system: { cache_control?: unknown }[];
+      tools: { cache_control?: unknown }[];
+      messages: { role: string; content: { type: string; text?: string; cache_control?: unknown }[] }[];
+    };
+    // Full DATA stays anchored at message 0; message 3 carries DATA DELTA with the tail breakpoint + stepBudget after it.
+    expect(anthBody.messages[0]!.content[1]!.text).toContain("DATA:\n{\"snapshotVersion\":3}");
+    expect(anthBody.messages[3]!.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining('DATA DELTA:\n{"deltaVersion":1,"needsYou":{"removed":["t-1"]}}'),
+        cache_control: { type: "ephemeral" },
+      },
+      { type: "text", text: "[Step 1/8 · 240s left · 09:30 PST]" },
+    ]);
+    // Count every cache_control across system + tools + messages: must stay <= 4 (Anthropic API limit).
+    const breakpoints = [
+      ...anthBody.system.filter(b => b.cache_control !== undefined),
+      ...anthBody.tools.filter(t => t.cache_control !== undefined),
+      ...anthBody.messages.flatMap(m => m.content.filter(b => b.cache_control !== undefined)),
+    ];
+    expect(breakpoints).toHaveLength(4);
+
+    // OpenRouter Anthropic model renders data_delta with tail cache_control and stepBudget too.
+    const orReq = composeLeadRequest({
+      provider: "openrouter-api",
+      model: "anthropic/claude-sonnet-5",
+      key: "sk-or-test",
+      system: "Lead contract.",
+      dataDocument: '{"snapshotVersion":3}',
+      dataAnchor: 0,
+      history,
+      tools,
+      cache: { coreTools: 1 },
+      stepBudget: "[Step 1/8 · 240s left · 09:30 PST]",
+    });
+    const orBody = JSON.parse(orReq.body) as {
+      messages: { role: string; content: unknown }[];
+    };
+    expect(orBody.messages.at(-1)).toEqual({
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: expect.stringContaining('DATA DELTA:\n{"deltaVersion":1,"needsYou":{"removed":["t-1"]}}'),
+          cache_control: { type: "ephemeral" },
+        },
+        { type: "text", text: "[Step 1/8 · 240s left · 09:30 PST]" },
+      ],
+    });
+  });
 });
