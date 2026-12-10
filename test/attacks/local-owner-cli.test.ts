@@ -90,6 +90,11 @@ describe("CLI commands as the local owner", () => {
       // Alex, 2026-12-03 (plug-ins stage 1): plug-ins are the skill library's act, as Settings → Plug-ins is; refused under agents.
       "plugin list": "read", "plugin validate": "read", "plugin install": "skill-library", "plugin update": "skill-library",
       "plugin rollback": "skill-library", "plugin remove": "skill-library",
+      // Roadmap Slice 1A: mirrors surface.ts LOCAL_ALLOW (reads = "read", mutations = "roadmap-manage", promote = "file-task").
+      "roadmap schema": "read", "roadmap list": "read", "roadmap show": "read", "roadmap events": "read", "roadmap wait": "read",
+      "roadmap add": "roadmap-manage", "roadmap move": "roadmap-manage", "roadmap label": "roadmap-manage", "roadmap dep": "roadmap-manage",
+      "roadmap comment": "roadmap-manage", "roadmap archive": "roadmap-manage", "roadmap restore": "roadmap-manage",
+      "roadmap link": "roadmap-manage", "roadmap config": "roadmap-manage", "roadmap promote": "file-task",
     });
     // Alex, 2026-12-03: Accept's other spelling, `task accept`, is the local owner's too (Complete's act, no password).
     // Not the local owner's: merging and re-running a check.
