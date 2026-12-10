@@ -258,7 +258,7 @@ type RoadmapPromotePreviewResp = {
   repo: string | null;
   title: string;
   goal: string;
-  acceptance: Array<{ id: string; statement: string; how?: string | null; evidence: "command" | "artifact" | "review" }>;
+  acceptance: Array<{ id: string; statement: string; how?: string | null; evidence: string[] }>;
   planning: "auto" | "required" | "skip";
   deliverable: "branch" | "report";
   checks: "full" | "quick" | "off" | null;

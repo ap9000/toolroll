@@ -336,7 +336,7 @@ describe("work routes (New task, send back: companion/work.ts)", () => {
     } } });
     const phone = await on.pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(on.engine, "device", phone.deviceId));
-    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE, "work.v2"] } });
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE, "work.v2", "roadmap.v1"] } });
     expect(await s.call("task.projects", {})).toMatchObject({ ok: true, result: { ok: "task.projects" } });
     expect(await s.call("task.create", {})).toMatchObject({ ok: false, code: "not_approver" });
     for (const method of ["task.replan", "task.decline"]) {

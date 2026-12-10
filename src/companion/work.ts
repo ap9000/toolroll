@@ -41,6 +41,8 @@ import { fileTaskProposal } from "../proposal.js";
 import { createResultRevision } from "../result-actions.js";
 import { approvalOf } from "../scope.js";
 import { commentSourceKey } from "../result-review.js";
+import { moveRoadmapItem, previewRoadmapPromote, promoteRoadmapItem, updateRoadmapItem, type RoadmapWriteContext } from "../roadmap.js";
+import type { RoadmapViewerAccess } from "../roadmap-reads.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
 import { PLAN_AGAIN_ACTIONS, planAgain, verifiedAuthor, type Store, type TaskRef } from "../store.js";
@@ -701,6 +703,154 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   const methods: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown> = {
     "task.projects": projects, "task.link.read": linkRead, "task.create": create, "task.revise": revise, "decision.answer": answerDecision, ...controls,
+    "roadmap.move": (principal, params) => {
+      onlyKeys(params, ["itemId", "columnId", "version", "idempotencyKey"]);
+      const key = keyOf(params);
+      const itemId = stringOf(params, "itemId", true)!;
+      const columnId = stringOf(params, "columnId", true)!;
+      const rawVersion = params["version"];
+      const version = rawVersion === undefined || rawVersion === null ? undefined : idOf(params, "version", "version must be a positive integer");
+      admit(principal);
+      const who = approverOf(principal);
+      if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
+      const hash = sha256(JSON.stringify({ v: 1, method: "roadmap.move", itemId, columnId, version: version ?? null }));
+      const replay = receiptOf(principal, key, "roadmap.move", hash);
+      if (replay !== null) return replay;
+      take(writeLimits, principal);
+      return claimAndFile(principal, key, "roadmap.move", hash, () => {
+        sameApprover(principal, who);
+        const { writeCtx } = roadmapAccessOf(principal, who);
+        const moved = moveRoadmapItem(store, writeCtx, itemId, { columnId, ...(version === undefined ? {} : { version }) });
+        if (!moved.ok) refuse(moved.status === 404 ? "not_found" : moved.status === 409 ? "stale_task" : "refused", moved.message);
+        return { ok: true, itemId: moved.itemId, itemVersion: moved.itemVersion, seq: moved.seq };
+      });
+    },
+    "roadmap.archive": (principal, params) => {
+      onlyKeys(params, ["itemId", "version", "fromSwipe", "idempotencyKey"]);
+      const key = keyOf(params);
+      const itemId = stringOf(params, "itemId", true)!;
+      const rawVersion = params["version"];
+      const version = rawVersion === undefined || rawVersion === null ? undefined : idOf(params, "version", "version must be a positive integer");
+      const fromSwipe = params["fromSwipe"] === true;
+      admit(principal);
+      const who = approverOf(principal);
+      if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
+      const hash = sha256(JSON.stringify({ v: 1, method: "roadmap.archive", itemId, version: version ?? null, fromSwipe }));
+      const replay = receiptOf(principal, key, "roadmap.archive", hash);
+      if (replay !== null) return replay;
+      take(writeLimits, principal);
+      return claimAndFile(principal, key, "roadmap.archive", hash, () => {
+        sameApprover(principal, who);
+        if (fromSwipe) {
+          const idMatch = /^rm-([1-9][0-9]*)$/i.exec(itemId.trim());
+          const row = idMatch ? store.handle.prepare("SELECT schema_id FROM roadmap_item WHERE id = ?").get(Number(idMatch[1])) as { schema_id?: string } | undefined : undefined;
+          if (row?.schema_id === "security-finding@1") {
+            refuse("security_finding", "Security findings can't be closed by swipe. Open the item to review it.");
+          }
+        }
+        const { writeCtx } = roadmapAccessOf(principal, who);
+        const updated = updateRoadmapItem(store, writeCtx, itemId, { archived: true, ...(version === undefined ? {} : { version }) });
+        if (!updated.ok) refuse(updated.status === 404 ? "not_found" : updated.status === 409 ? "stale_task" : "refused", updated.message);
+        return { ok: true, itemId: updated.itemId, itemVersion: updated.itemVersion, seq: updated.seq };
+      });
+    },
+    "roadmap.promote.preview": (principal, params) => {
+      onlyKeys(params, ["itemId", "repo"]);
+      const itemId = stringOf(params, "itemId", true)!;
+      const repo = stringOf(params, "repo", false);
+      admit(principal);
+      const who = approverOf(principal);
+      if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
+      const { access } = roadmapAccessOf(principal, who);
+      const preview = previewRoadmapPromote(store, access, itemId, repo !== null && repo !== "" ? { repo } : {});
+      if (!preview.ok) refuse(preview.status === 404 ? "not_found" : preview.status === 409 ? "stale_task" : "refused", preview.message);
+      return preview.preview;
+    },
+    "roadmap.promote": (principal, params) => {
+      onlyKeys(params, ["itemId", "itemVersion", "proposalDigest", "repo", "title", "goal", "acceptance", "planning", "deliverable", "checks", "allowAdditionalTask", "idempotencyKey"]);
+      const key = keyOf(params);
+      const itemId = stringOf(params, "itemId", true)!;
+      const itemVersion = idOf(params, "itemVersion", "itemVersion must be a positive integer");
+      const proposalDigest = stringOf(params, "proposalDigest", true)!;
+      const repo = stringOf(params, "repo", true)!;
+      const title = stringOf(params, "title", true)!;
+      const goal = stringOf(params, "goal", true)!;
+      const rawAcceptance = params["acceptance"];
+      if (!Array.isArray(rawAcceptance) || rawAcceptance.length === 0) refuse("invalid_params", "acceptance must be a non-empty list");
+      const acceptance = rawAcceptance.map((entry, idx) => {
+        if (entry === null || typeof entry !== "object") refuse("invalid_params", "acceptance item must be an object");
+        const rec = entry as Record<string, unknown>;
+        const id = typeof rec["id"] === "string" && rec["id"].trim() !== "" ? rec["id"].trim() : `c${idx + 1}`;
+        const statement = typeof rec["statement"] === "string" && rec["statement"].trim() !== "" ? rec["statement"].trim() : refuse("invalid_params", "acceptance statement is required");
+        const how = typeof rec["how"] === "string" && rec["how"].trim() !== "" ? rec["how"].trim() : null;
+        const rawEv = rec["evidence"];
+        const evidence: string[] = Array.isArray(rawEv)
+          ? rawEv.filter((v): v is string => typeof v === "string" && v.trim() !== "")
+          : typeof rawEv === "string" && rawEv.trim() !== ""
+            ? [rawEv.trim()]
+            : ["review"];
+        return { id, statement, how, evidence: evidence.length > 0 ? evidence : ["review"] };
+      });
+      const rawPlanning = params["planning"];
+      const planning: "auto" | "required" | "skip" = rawPlanning === "required" || rawPlanning === "skip" || rawPlanning === "auto" ? rawPlanning : "auto";
+      const rawDeliverable = params["deliverable"];
+      const deliverable: "branch" | "report" = rawDeliverable === "report" ? "report" : "branch";
+      const rawChecks = params["checks"];
+      const checks: "full" | "quick" | "off" | null = rawChecks === "full" || rawChecks === "quick" || rawChecks === "off" ? rawChecks : null;
+      const allowAdditionalTask = params["allowAdditionalTask"] === true;
+
+      admit(principal);
+      const who = approverOf(principal);
+      if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
+      if (!canSee(principal, repo)) refuse("not_found", "No such project.");
+      const hash = sha256(JSON.stringify({ v: 1, method: "roadmap.promote", itemId, itemVersion, proposalDigest, repo, title, goal, acceptance, planning, deliverable, checks, allowAdditionalTask }));
+      const replay = receiptOf(principal, key, "roadmap.promote", hash);
+      if (replay !== null) return replay;
+      take(writeLimits, principal);
+      return claimAndFile(principal, key, "roadmap.promote", hash, () => {
+        sameApprover(principal, who);
+        if (!canSee(principal, repo)) refuse("not_found", "No such project.");
+        const { writeCtx } = roadmapAccessOf(principal, who);
+        const promoted = promoteRoadmapItem(store, writeCtx, itemId, {
+          itemVersion,
+          proposalDigest,
+          repo,
+          title,
+          goal,
+          acceptance,
+          planning,
+          deliverable,
+          checks,
+          allowAdditionalTask,
+        });
+        if (!promoted.ok) refuse(promoted.status === 404 ? "not_found" : promoted.status === 409 ? "stale_task" : "refused", promoted.message);
+        return { ok: true, itemId: promoted.itemId, taskId: promoted.taskId, taskHref: promoted.taskHref };
+      });
+    },
   };
+
+  function roadmapAccessOf(principal: PairedDevicePrincipal, who: VerifiedApprover): { access: RoadmapViewerAccess; writeCtx: RoadmapWriteContext } {
+    const account = store.accountOf(who.name);
+    const unrestricted = account !== null && account.projects === null && asAccount(principal, () => runtime.visible(null));
+    const repos = unrestricted ? null : projectsOf(principal).map(one => one.repo);
+    const access: RoadmapViewerAccess = {
+      person: who.name,
+      repos,
+      includeUnscoped: unrestricted,
+      canEdit: true,
+      canPromote: !store.isDemo(),
+    };
+    const writeCtx: RoadmapWriteContext = {
+      actor: { person: who.name, agent: null },
+      createdVia: "companion",
+      provenance: "person",
+      repos,
+      includeUnscoped: unrestricted,
+      role: "approver",
+      now: runtime.clock(),
+    };
+    return { access, writeCtx };
+  }
+
   return { call: async (principal, method, params) => (methods[method] ?? (() => refuse("route_not_allowed", "Not allowed")))(principal, params) };
 }
