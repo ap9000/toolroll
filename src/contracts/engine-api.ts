@@ -53,6 +53,16 @@ import {
   ROADMAP_SUBGROUPING_VALUES,
   ROADMAP_TASK_RELATIONS,
 } from "../roadmap-types.js";
+import {
+  DECIDE_ACT_KINDS,
+  DECIDE_AUTH_KINDS,
+  DECIDE_CARD_KINDS,
+  DECIDE_CARD_SOURCES,
+  DECIDE_CHIP_TONES,
+  DECIDE_CHOICE_TONES,
+  DECIDE_PROMPT_KINDS,
+  DECIDE_SWIPE_BLOCK_CODES,
+} from "../decide-deck-types.js";
 
 /** Bumped on a change a client must know about; the client sends nothing, it checks this. */
 export const ENGINE_API_VERSION = 1 as const;
@@ -1381,6 +1391,82 @@ export const roadmapSplitSchema = z.strictObject({
   alreadyExisted: z.boolean(),
 });
 
+// ---- Swipe to decide deck (`GET /engine/decide/deck`, Companion `decide.deck`) -------------------------------------
+
+const decideChoiceSchema = z.strictObject({
+  id: z.string(),
+  label: z.string(),
+  consequence: z.string().nullable(),
+  tone: z.enum(DECIDE_CHOICE_TONES),
+  destructive: z.boolean(),
+  swipeAllowed: z.boolean(),
+  blockCode: z.enum(DECIDE_SWIPE_BLOCK_CODES).nullable(),
+  reason: z.string().nullable(),
+  requiresAuth: z.enum(DECIDE_AUTH_KINDS),
+  opensPrompt: z.enum(DECIDE_PROMPT_KINDS),
+  actKind: z.enum(DECIDE_ACT_KINDS),
+  endpoint: z.string().nullable(),
+  taskId: z.string().nullable(),
+  runId: z.number().int().positive().nullable(),
+  decisionId: z.number().int().positive().nullable(),
+  optionId: z.string().nullable(),
+  holdId: z.number().int().positive().nullable(),
+  incidentId: z.number().int().positive().nullable(),
+  roadmapItemId: z.string().nullable(),
+  roadmapVersion: z.number().int().positive().nullable(),
+  targetColumnId: z.string().nullable(),
+  digest: z.string().nullable(),
+  batch: z.string().nullable(),
+  source: z.string().nullable(),
+  withAcceptance: z.boolean(),
+});
+
+const decideCardSchema = z.strictObject({
+  id: z.string(),
+  kind: z.enum(DECIDE_CARD_KINDS),
+  source: z.enum(DECIDE_CARD_SOURCES),
+  title: z.string(),
+  summary: z.string().nullable(),
+  project: z.string().nullable(),
+  repo: z.string().nullable(),
+  age: z.string(),
+  at: iso.nullable(),
+  href: z.string(),
+  chip: z.string(),
+  chipTone: z.enum(DECIDE_CHIP_TONES),
+  facts: z.array(z.string()),
+  caveats: z.array(z.string()),
+  swipeAllowed: z.boolean(),
+  blockCode: z.enum(DECIDE_SWIPE_BLOCK_CODES).nullable(),
+  reason: z.string().nullable(),
+  requiresAuth: z.enum(DECIDE_AUTH_KINDS),
+  mainChoice: decideChoiceSchema.nullable(),
+  otherChoices: z.array(decideChoiceSchema),
+  upChoice: decideChoiceSchema.nullable(),
+  taskId: z.string().nullable(),
+  roadmapItemId: z.string().nullable(),
+  roadmapBoardId: z.string().nullable(),
+  roadmapVersion: z.number().int().positive().nullable(),
+  isPaid: z.boolean(),
+  hasSecurityFinding: z.boolean(),
+  alreadyAnswered: z.boolean(),
+  hasUnansweredRequiredQuestion: z.boolean(),
+});
+
+export const decideDeckSchema = z.strictObject({
+  version,
+  generatedAt: iso,
+  project: z.string().nullable(),
+  projectName: z.string(),
+  totalCount: z.number().int().nonnegative(),
+  needsYouCount: z.number().int().nonnegative(),
+  roadmapInboxCount: z.number().int().nonnegative(),
+  canAct: z.boolean(),
+  undoWindowMs: z.number().int().positive(),
+  room: z.string(),
+  cards: z.array(decideCardSchema),
+});
+
 // Roadmap engine request bodies (wire JSON)
 export const roadmapCreateWireRequestSchema = z.strictObject({
   boardId: z.string().optional(),
@@ -1600,6 +1686,7 @@ export const ENGINE_RESPONSES = {
   roadmapFilterPreview: { route: "POST /engine/roadmap/filter-preview", schema: roadmapFilterPreviewSchema },
   roadmapImport: { route: "POST /engine/roadmap/import", schema: roadmapImportSchema },
   roadmapSplit: { route: "POST /engine/roadmap/split", schema: roadmapSplitSchema },
+  decideDeck: { route: "GET /engine/decide/deck", schema: decideDeckSchema },
 } as const;
 export type EngineResponseName = keyof typeof ENGINE_RESPONSES;
 export type LiveSessionWindow = z.infer<typeof liveSessionWindowSchema>;
@@ -1641,6 +1728,7 @@ export type RoadmapViewsWire = z.infer<typeof roadmapViewsSchema>;
 export type RoadmapFilterPreviewWire = z.infer<typeof roadmapFilterPreviewSchema>;
 export type RoadmapImportWire = z.infer<typeof roadmapImportSchema>;
 export type RoadmapSplitWire = z.infer<typeof roadmapSplitSchema>;
+export type DecideDeckWire = z.infer<typeof decideDeckSchema>;
 
 // ---- Toolroll's own update (docs/update-experience.md section A) --------------------------------------------------
 

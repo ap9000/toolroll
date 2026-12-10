@@ -82,6 +82,8 @@ const FIXTURES: &[(&str, &str)] = &[
     ("roadmap-import.json", "roadmapImport"),
     ("roadmap-split.json", "roadmapSplit"),
     ("roadmap-split-refused.json", "roadmapSplit"),
+    ("decide-deck.json", "decideDeck"),
+    ("decide-deck-empty.json", "decideDeck"),
 ];
 
 #[test]
@@ -104,7 +106,7 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
         .collect();
     responses.sort();
     responses.dedup();
-    assert_eq!(responses.len(), 38);
+    assert_eq!(responses.len(), 39);
     let mut modelled: Vec<String> = FIXTURES.iter().map(|(_, r)| r.to_string()).collect();
     modelled.sort();
     modelled.dedup();
@@ -156,6 +158,7 @@ fn every_fixture_round_trips_exactly() {
             "roadmapFilterPreview" => drop(round_trip::<RoadmapFilterPreview>(name)),
             "roadmapImport" => drop(round_trip::<RoadmapImportPreview>(name)),
             "roadmapSplit" => drop(round_trip::<RoadmapSplitBoard>(name)),
+            "decideDeck" => drop(round_trip::<DecideDeck>(name)),
             other => panic!("no model for {other}"),
         }
     }

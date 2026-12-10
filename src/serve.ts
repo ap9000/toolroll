@@ -63,6 +63,7 @@ import { announcePasswordBearer, isPasswordBearer, PASSWORD_BEARER_REFUSED, pass
 import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createRoadmapHandlers } from "./server/roadmap.js";
+import { createDecideHandlers } from "./server/decide.js";
 import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
 import { createTaskOverviewHandlers } from "./server/task-overview.js";
@@ -2656,6 +2657,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
     ...createDirectionHandlers(handlerRuntime).registrations,
     ...createRoadmapHandlers(handlerRuntime, { bus: liveBus }).registrations,
+    ...createDecideHandlers(handlerRuntime).registrations,
     ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createTaskOverviewHandlers(handlerRuntime).registrations,
