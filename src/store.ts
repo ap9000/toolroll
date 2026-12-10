@@ -139,7 +139,7 @@ import { parseCheckProgressSnapshot, type CheckProgressSnapshot } from "./check-
 
 import { authorityStandsSql } from "./approval-authority.js";
 import { clearRetryEpisode, settleVanished } from "./vanished-retry.js";
-import { issueImported } from "./task-source.js";
+import { issueImported, roadmapQuarantineOf } from "./task-source.js";
 import { releasePolicyDigest, serializeReleaseCheckPurpose, storedReleaseCheckPurpose, storedReleaseTerms, readReleaseTerms, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
 import { normalizeProjectAccess, projectAccessAllows, readProjectAccess, type ProjectAccess } from "./project-access.js";
 import { recordActionWhole, type LedgerEntry } from "./action-ledger.js";
@@ -3468,6 +3468,15 @@ export class Store {
           // one, is outside text too. Its provenance is immutable and copied through revisions, so no automatic basis
           // ever seals it, here, whatever road it came by.
           if (basis.kind !== "chat" && issueImported(this, taskId)) return false;
+          // THE ROADMAP QUARANTINE (roadmap plan §4): non-person roadmap provenance persists across edits, promotion,
+          // and revisions (task_source copied by markRevision). No automatic mode/grant seals it, and lead-for-owner
+          // never seals agent or external provenance.
+          const roadmapQuarantine = roadmapQuarantineOf(this, taskId);
+          if (roadmapQuarantine === "agent" || roadmapQuarantine === "external") {
+            if (!personReadTerms) return false;
+          } else if (roadmapQuarantine === "lead") {
+            if (!leadForOwner && !personReadTerms) return false;
+          }
           // CHECK ACCESS (v132, check-access.ts): a scope whose checks reach beyond the fence (sign-ins, or no sandbox at
           // all) seals only on a person's own yes to those terms: the ceremony, or a chat card that showed every word —
           // never a mode, a grant, a plain chat tap or a carry. Operator decision 41 ("match-project — within saved
