@@ -123,7 +123,8 @@ const AREA = ["linux native containment · delegated cgroup v2", "linux fence ·
 const SCOPE = "area lanes · scope";
 /** native-lanes.yml: the root lanes' own run. Never required names; ci.yml's jobs of those purposes wait for them. */
 const NATIVE_SCOPE = "native lanes · scope";
-const NATIVE = Object.values(NATIVE_JOBS) as string[];
+const NATIVE_FENCE_SHARDS = ["native · linux fence shard 1/3", "native · linux fence shard 2/3", "native · linux fence shard 3/3"] as const;
+const NATIVE = [...Object.values(NATIVE_JOBS) as string[], ...NATIVE_FENCE_SHARDS];
 const REPEAT = "Windows Job Object containment · c2 repeat";
 /** The newest Node's SQLite checks (ci.yml node-latest): an ordinary check on every pull request, never a required one. */
 const LATEST = "node 26 · SQLite";
@@ -395,10 +396,12 @@ describe("the CI workflows", () => {
       expect(ci.jobs[id]?.if, id).toBe(LANE_CI);
     }
     // The root lanes skip by the same decision in their own run, so a skipped waiter never hides a lane that ran.
-    for (const id of ["linux-native-containment", "linux-fence", "native-windows"]) {
+    for (const id of ["linux-native-containment", "linux-fence-1", "linux-fence-2", "linux-fence-3", "native-windows"]) {
       expect(workflow("native-lanes.yml").jobs[id]?.needs, id).toBe("scope");
       expect(workflow("native-lanes.yml").jobs[id]?.if, id).toBe(LANE);
     }
+    expect(workflow("native-lanes.yml").jobs["linux-fence"]?.needs).toEqual(["scope", "linux-fence-1", "linux-fence-2", "linux-fence-3"]);
+    expect(workflow("native-lanes.yml").jobs["linux-fence"]?.if).toBe(LANE);
     // The decision is the trusted base revision's classifier over the pull request's own diff, its untrusted inputs
     // passed through the environment (never into the script's text).
     const scope = ci.jobs["scope"]!;
@@ -441,7 +444,7 @@ describe("the CI workflows", () => {
       `ci.yml: git-247 ${LANE_CI}`, `ci.yml: git-floor ${LANE_CI}`, `ci.yml: linux-fence ${LANE_CI}`, `ci.yml: linux-native-containment ${LANE_CI}`,
       "ci.yml: macos ${{ always() }}", `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
       `main-push.yml: full ${UNPROVEN}`, `main-push.yml: native-lanes ${UNPROVEN}`,
-      `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
+      `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-fence-1 ${LANE}`, `native-lanes.yml: linux-fence-2 ${LANE}`, `native-lanes.yml: linux-fence-3 ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
       `release-candidate.yml: engine-linux \${{ ${NOT_PR} }}`, `release-candidate.yml: engine-macos \${{ ${NOT_PR} }}`,
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
@@ -665,7 +668,14 @@ describe("the CI workflows", () => {
       }
       expect(one.jobs["macos-shard"]?.["runs-on"]).toBe("macos-latest");
     }
-    expect((workflow("native-lanes.yml").jobs["linux-fence"]?.steps ?? []).find(step => step.run === "npm run test:attacks")?.env).toEqual({ CI: "true", TOOLROLL_REQUIRE_NATIVE: "linux" });
+    for (const shard of [1, 2, 3] as const) {
+      const job = workflow("native-lanes.yml").jobs[`linux-fence-${shard}`]!;
+      expect(job.env?.["SHARD"], `linux-fence-${shard}`).toBe(String(shard));
+      expect((job.steps ?? []).find(step => step.run === "npm run test:attacks -- --shard=$SHARD/3")?.env, `linux-fence-${shard}`).toEqual({ CI: "true", TOOLROLL_REQUIRE_NATIVE: "linux" });
+    }
+    const fenceJoin = workflow("native-lanes.yml").jobs["linux-fence"]!;
+    expect(fenceJoin.needs).toEqual(["scope", "linux-fence-1", "linux-fence-2", "linux-fence-3"]);
+    expect(runsOf(fenceJoin).join("\n")).toContain('test "$result" = success');
   });
 
   test("every pull-request job tests the candidate's head commit, not GitHub's merge commit, and proves it", () => {
