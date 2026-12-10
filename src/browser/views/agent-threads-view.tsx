@@ -772,9 +772,15 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
             onSelect={next => void applyHarnessSwitch(next)}
           />
           {queuedSwitch !== null && (
-            <p className="k-note" data-direct-chat-queued-switch="">
-              Switching to {queuedSwitch.providerLabel} after this turn…
-            </p>
+            queuedSwitch.held ? (
+              <div data-direct-chat-queued-switch-held="">
+                <KNotice>Switch to {queuedSwitch.providerLabel} held: {queuedSwitch.held}</KNotice>
+              </div>
+            ) : (
+              <p className="k-note" data-direct-chat-queued-switch="">
+                Switching to {queuedSwitch.providerLabel} after this turn…
+              </p>
+            )
           )}
           {switchStatus !== null && queuedSwitch === null && <p className="k-note">{switchStatus}</p>}
           {switchError !== null && <KNotice>{switchError}</KNotice>}

@@ -30,10 +30,15 @@ import {
   buildTargetsOf,
   configuredModelNamed,
   executeTaskHandoff,
+  extractHandoffIntent,
+  handoffIntentDigest,
+  handoffIntentDigestsMatch,
   handoffIntentTerms,
+  parseConfirmedHandoffIntent,
   parseHandoffIntentInput,
   persistTaskHandoffIntent,
-  previewTaskHandoff,
+  prepareTaskHandoffIntent,
+  type ConfirmedHandoffIntent,
   type HandoffMode,
 } from "./agent-handoff.js";
 import { approverStandsNow, familyRepoOf } from "./tidy.js";
@@ -2423,38 +2428,56 @@ function taskHandoffAction(): ActionSpec {
       : null;
     if (parsedIntent !== null && !parsedIntent.ok) throw Error(parsedIntent.message);
     const intent = parsedIntent?.ok ? parsedIntent.intent : null;
-    if (intent !== null) buildHandoffBrief(intent);
-    const preview = previewTaskHandoff(store, taskId, { ...(root !== undefined ? { evidenceRoot: root } : {}), now });
-    if (preview === null) throw Error(`Task ${taskId} was not found.`);
+    const prepared = prepareTaskHandoffIntent(store, taskId, {
+      intent,
+      note,
+      ...(root !== undefined ? { evidenceRoot: root } : {}),
+      now,
+    });
+    if (prepared === null) throw Error(`Task ${taskId} was not found.`);
+    const { preview, confirmedIntent, intentDigest } = prepared;
     return {
-      state: { repo, task: taskId, currentAgent: preview.currentAgent, branch: preview.branch ?? "", headSha: preview.headSha ?? "" },
+      state: {
+        repo,
+        task: taskId,
+        currentAgent: preview.currentAgent,
+        branch: preview.branch ?? "",
+        headSha: preview.headSha ?? "",
+        intentDigest,
+        confirmedIntent,
+      },
       title: `Hand off ${taskId} to ${toAgent}${toModel ? ` (${toModel})` : ""}`,
       terms: [
         `Task: ${preview.title} (${taskId})`,
-        `Relay: ${preview.currentAgent} -> ${toAgent}${toModel ? ` · ${toModel}` : ""}${intent?.mode ? ` · mode ${intent.mode}` : ""}`,
+        `Relay: ${preview.currentAgent} -> ${toAgent}${toModel ? ` · ${toModel}` : ""} · mode ${confirmedIntent.mode}`,
         preview.branch ? `Branch: ${preview.branch} (uncommitted worktree changes preserved)` : "Preserves the task's live branch and worktree without discarding changes.",
         `Changes: ${preview.changedFilesCount} ${preview.changedFilesCount === 1 ? "file" : "files"} (+${preview.insertions}/-${preview.deletions}) · checks: ${preview.checkStatus}`,
-        ...handoffIntentTerms(intent),
-        ...(note !== "" ? [`Note: ${note}`] : []),
+        ...handoffIntentTerms(confirmedIntent),
+        ...(note !== "" && !confirmedIntent.currentState.includes(note) ? [`Note: ${note}`] : []),
       ],
     };
   },
-  run: ({ store, req, actor, options, now }) => {
+  run: ({ store, payload, drafted, req, actor, options, now }) => {
     const taskId = String(req["task"] ?? "");
     const toAgent = String(req["toAgent"] ?? "");
     const toModel = typeof req["toModel"] === "string" && req["toModel"].trim() !== "" ? req["toModel"].trim() : null;
     const note = typeof req["note"] === "string" ? req["note"] : "";
-    const rawIntent = req["handoffIntent"];
-    const parsedIntent = rawIntent !== undefined && rawIntent !== null && typeof rawIntent === "object" && !Array.isArray(rawIntent)
-      ? parseHandoffIntentInput(rawIntent as Record<string, unknown>, null, { allowUserWordsField: true })
-      : null;
-    if (parsedIntent !== null && !parsedIntent.ok) throw Error(parsedIntent.message);
+    const confirmedIntent = parseConfirmedHandoffIntent(drafted.state["confirmedIntent"]);
+    const intentDigest = drafted.state["intentDigest"];
+    if (
+      confirmedIntent === null ||
+      !handoffIntentDigestsMatch(intentDigest, payload.state["intentDigest"]) ||
+      !handoffIntentDigestsMatch(handoffIntentDigest(confirmedIntent), intentDigest)
+    ) {
+      throw Error("Handoff intent no longer matches what was confirmed. Ask for a fresh handoff card.");
+    }
     const done = executeTaskHandoff(store, {
       taskId,
       toAgent,
       toModel,
       note,
-      ...(parsedIntent?.ok ? { intent: parsedIntent.intent } : {}),
+      confirmedIntent,
+      confirmedIntentDigest: String(intentDigest),
       by: actor,
       ...(options.root !== undefined ? { evidenceRoot: options.root } : {}),
       now,
@@ -2486,6 +2509,7 @@ function workflowOrchestrateAction(): ActionSpec {
     const rootIntent = parsedRoot?.ok ? parsedRoot.intent : null;
     if (rootIntent !== null) buildHandoffBrief({ ...rootIntent, objective: goal });
     const stageTerms: string[] = [];
+    const confirmedStages: ConfirmedHandoffIntent[] = [];
     for (let i = 0; i < rawSteps.length; i += 1) {
       const s = rawSteps[i]!;
       const sTitle = text(s, "title", 160);
@@ -2503,7 +2527,31 @@ function workflowOrchestrateAction(): ActionSpec {
       const stepChecked = parseHandoffIntentInput(s, null);
       if (!stepChecked.ok) throw Error(`Step ${i + 1}: ${stepChecked.message}`);
       const stageMode: HandoffMode = stepChecked.intent.mode ?? (sRole === "research" ? "investigate" : sRole === "review" ? "review" : "build");
-      const handoff = mode === "sequential" && i > 0 && s["handoffFromPrevious"] !== false ? " (handoff from previous stage)" : "";
+      const ownsPaths = [...(rootIntent?.boundaries?.ownsPaths ?? []), ...(stepChecked.intent.boundaries?.ownsPaths ?? [])];
+      const doNotTouch = [...(rootIntent?.boundaries?.doNotTouch ?? []), ...(stepChecked.intent.boundaries?.doNotTouch ?? [])];
+      const baseRefs = [...(rootIntent?.refs ?? []), ...(stepChecked.intent.refs ?? [])];
+      const hasPrevHandoff = mode === "sequential" && i > 0 && s["handoffFromPrevious"] !== false;
+      const stageBriefInput = {
+        userWords: rootIntent?.userWords ?? null,
+        objective: sInstr,
+        mode: stageMode,
+        acceptance: [sTitle, ...(rootIntent?.acceptance ?? [])],
+        constraints: [...(rootIntent?.constraints ?? []), ...(stepChecked.intent.constraints ?? [])],
+        decisions: rootIntent?.decisions ?? [],
+        rejected: rootIntent?.rejected ?? [],
+        relevantFiles: rootIntent?.relevantFiles ?? [],
+        currentState: rootIntent?.currentState ?? "",
+        boundaries: { ownsPaths, doNotTouch },
+        ...(rootIntent?.budget ? { budget: rootIntent.budget } : {}),
+        refs: baseRefs,
+      };
+      // Validate stage budget including the sequential previous-stage ref placeholder so overflow fails before confirmation.
+      if (hasPrevHandoff) {
+        buildHandoffBrief({ ...stageBriefInput, refs: [...baseRefs, "task:t-00000000"] });
+      }
+      const stageBuilt = buildHandoffBrief(stageBriefInput);
+      confirmedStages.push(extractHandoffIntent(stageBuilt));
+      const handoff = hasPrevHandoff ? " (handoff from previous stage)" : "";
       stageTerms.push(`Stage ${i + 1}: ${sAgent}${sModel ? ` · ${sModel}` : ""} [${stageMode}]${handoff} — ${sTitle}`);
       stageTerms.push(`Stage ${i + 1} instructions: ${sInstr}`);
       for (const line of handoffIntentTerms({
@@ -2514,8 +2562,9 @@ function workflowOrchestrateAction(): ActionSpec {
         stageTerms.push(`Stage ${i + 1} ${line}`);
       }
     }
+    const intentDigest = hash(confirmedStages.map(one => handoffIntentDigest(one)));
     return {
-      state: { repo, mode, stepCount: rawSteps.length },
+      state: { repo, mode, stepCount: rawSteps.length, intentDigest, confirmedStages },
       title: `Orchestrate ${mode} workflow: ${title.slice(0, 60)}`,
       terms: [
         `Goal: ${goal}`,
@@ -2526,15 +2575,23 @@ function workflowOrchestrateAction(): ActionSpec {
       ],
     };
   },
-  run: ({ store, who, req, repo, actor, now }) => {
+  run: ({ store, who, payload, drafted, req, repo, actor, now }) => {
     const mode = req["mode"] === "parallel" ? "parallel" : "sequential";
     const rawSteps = Array.isArray(req["steps"]) ? req["steps"] as Record<string, unknown>[] : [];
-    const rawRootIntent = req["handoffIntent"];
-    const rootIntentParsed = rawRootIntent !== undefined && rawRootIntent !== null && typeof rawRootIntent === "object" && !Array.isArray(rawRootIntent)
-      ? parseHandoffIntentInput(rawRootIntent as Record<string, unknown>, null, { allowUserWordsField: true })
+    const rawConfirmed = Array.isArray(drafted.state["confirmedStages"]) ? drafted.state["confirmedStages"] as unknown[] : null;
+    const confirmedStages = rawConfirmed !== null && rawConfirmed.length === rawSteps.length
+      ? rawConfirmed.map(one => parseConfirmedHandoffIntent(one))
       : null;
-    if (rootIntentParsed !== null && !rootIntentParsed.ok) throw Error(rootIntentParsed.message);
-    const rootIntent = rootIntentParsed?.ok ? rootIntentParsed.intent : null;
+    const intentDigest = drafted.state["intentDigest"];
+    if (
+      confirmedStages === null ||
+      confirmedStages.some(one => one === null) ||
+      !handoffIntentDigestsMatch(intentDigest, payload.state["intentDigest"]) ||
+      !handoffIntentDigestsMatch(hash((confirmedStages as ConfirmedHandoffIntent[]).map(one => handoffIntentDigest(one))), intentDigest)
+    ) {
+      throw Error("Workflow handoff intent no longer matches what was confirmed. Ask for a fresh workflow card.");
+    }
+    const validStages = confirmedStages as ConfirmedHandoffIntent[];
     const createdIds: string[] = [];
     let prevId: string | null = null;
     for (let i = 0; i < rawSteps.length; i += 1) {
@@ -2542,17 +2599,12 @@ function workflowOrchestrateAction(): ActionSpec {
       const sTitle = String(s["title"] ?? "").trim();
       const sAgent = String(s["agent"] ?? "").trim().toLowerCase();
       const sModel = typeof s["model"] === "string" && s["model"].trim() !== "" ? s["model"].trim() : null;
-      const sRole = typeof s["role"] === "string" ? s["role"] : "build";
       const sInstr = String(s["instructions"] ?? "").trim();
-      const stepIntentParsed = parseHandoffIntentInput(s, null);
-      if (!stepIntentParsed.ok) throw Error(`Stage ${i + 1}: ${stepIntentParsed.message}`);
-      const stepIntent = stepIntentParsed.intent;
-      const stageMode: HandoffMode = stepIntent.mode ?? (sRole === "research" ? "investigate" : sRole === "review" ? "review" : "build");
-      const ownsPaths = [...(rootIntent?.boundaries?.ownsPaths ?? []), ...(stepIntent.boundaries?.ownsPaths ?? [])];
-      const doNotTouch = [...(rootIntent?.boundaries?.doNotTouch ?? []), ...(stepIntent.boundaries?.doNotTouch ?? [])];
+      const stageConfirmed = validStages[i]!;
+      const stageMode = stageConfirmed.mode;
+      const ownsPaths = stageConfirmed.boundaries.ownsPaths;
       const stageRefs = [
-        ...(rootIntent?.refs ?? []),
-        ...(stepIntent.refs ?? []),
+        ...stageConfirmed.refs,
         ...(mode === "sequential" && prevId !== null && s["handoffFromPrevious"] !== false ? [`task:${prevId}`] : []),
       ];
       const handoffNote = mode === "sequential" && prevId !== null && s["handoffFromPrevious"] !== false
@@ -2573,20 +2625,15 @@ function workflowOrchestrateAction(): ActionSpec {
         admittedRepos: [...who.repos],
       }, now);
       if (!filed.ok) throw Error(`Stage ${i + 1} could not be filed: ${filed.message}`);
-      persistTaskHandoffIntent(store, filed.id, {
-        userWords: rootIntent?.userWords ?? null,
-        objective: sInstr,
-        mode: stageMode,
-        acceptance: [sTitle, ...(rootIntent?.acceptance ?? [])],
-        constraints: [...(rootIntent?.constraints ?? []), ...(stepIntent.constraints ?? [])],
-        decisions: rootIntent?.decisions ?? [],
-        rejected: rootIntent?.rejected ?? [],
-        relevantFiles: rootIntent?.relevantFiles ?? [],
-        currentState: rootIntent?.currentState ?? "",
-        boundaries: { ownsPaths, doNotTouch },
-        ...(rootIntent?.budget ? { budget: rootIntent.budget } : {}),
-        refs: stageRefs,
-      });
+      persistTaskHandoffIntent(
+        store,
+        filed.id,
+        {
+          ...stageConfirmed,
+          refs: stageRefs,
+        },
+        { replace: true },
+      );
       const ref = store.lookupRef(filed.id);
       const builder = buildTargetsOf(store, repo).find(one => one.id === sAgent);
       if (ref !== null && builder !== undefined && isProviderId(sAgent)) {

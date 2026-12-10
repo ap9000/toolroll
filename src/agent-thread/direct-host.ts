@@ -47,6 +47,8 @@ export type DirectChatQueuedSwitch = {
   modelId: string;
   effort: DirectChatEffort | null;
   fromProvider: DirectChatProvider;
+  /** Why a queued provider switch was held instead of clearing the session without a handoff brief. */
+  held?: string | null;
 };
 
 export type DirectChatQueuedFollowUp = {
@@ -879,25 +881,31 @@ export class DirectChatHost {
     thread: DirectChatThreadRow,
     target: { provider: DirectChatProvider; modelId: string; effort: DirectChatEffort | null; fromProvider: DirectChatProvider },
     opts?: { diff?: DirectChatDiffSummary | null; skipHandoffPacket?: boolean },
-  ): DirectChatThreadRow {
+  ): { ok: true; thread: DirectChatThreadRow } | { ok: false; status: number; error: string } {
     const changed = thread.provider !== target.provider;
+    let built: ReturnType<DirectChatHost["buildSwitchHandoffBrief"]> | null = null;
+    if (changed && opts?.skipHandoffPacket !== true) {
+      try {
+        built = this.buildSwitchHandoffBrief(thread, target.fromProvider, target.provider, target.modelId, { diff: opts?.diff ?? null });
+      } catch (error) {
+        if (error instanceof HandoffBriefBudgetError) {
+          return { ok: false, status: 400, error: error.message };
+        }
+        throw error;
+      }
+    }
     if (changed) {
       this.pendingSwitchFrom.set(thread.id, target.fromProvider);
-      if (opts?.skipHandoffPacket !== true) {
-        try {
-          const built = this.buildSwitchHandoffBrief(thread, target.fromProvider, target.provider, target.modelId, { diff: opts?.diff ?? null });
-          this.pendingHandoffPrompt.set(thread.id, built.rendered);
-          this.threadRelayChains.set(thread.id, built.relayChain);
-        } catch (error) {
-          if (!(error instanceof HandoffBriefBudgetError)) throw error;
-        }
+      if (built !== null) {
+        this.pendingHandoffPrompt.set(thread.id, built.rendered);
+        this.threadRelayChains.set(thread.id, built.relayChain);
       }
     }
     this.touchAndNotify(thread.id, null, "change", {
       sql: "provider = ?, model_id = ?, effort = ?, provider_session_id = ?",
       vals: [target.provider, target.modelId, target.effort ?? "", changed ? null : thread.providerSessionId],
     });
-    return this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id)!);
+    return { ok: true, thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id)!) };
   }
   switchModel(asked: { owner: string; threadId: string; provider: DirectChatProvider; modelId: string; effort?: string | null }): DirectChatSwitchModelResult {
     const found = this.lookupOwned(asked.owner, asked.threadId); if ("error" in found) return { ok: false, ...found };
@@ -927,14 +935,15 @@ export class DirectChatHost {
       this.touchAndNotify(thread.id);
       return { ok: true, thread, queued: true, queuedSwitch };
     }
-    this.queuedSwitchByThread.delete(thread.id);
-    const updated = this.applyModelSwitchNow(thread, {
+    const applied = this.applyModelSwitchNow(thread, {
       provider: input.provider,
       modelId: nextModelId,
       effort: nextEffort,
       fromProvider: thread.provider,
     });
-    return { ok: true, thread: updated, queued: false, queuedSwitch: null };
+    if (!applied.ok) return applied;
+    this.queuedSwitchByThread.delete(thread.id);
+    return { ok: true, thread: applied.thread, queued: false, queuedSwitch: null };
   }
   handoffThread(asked: { owner: string; threadId: string; toAgent: DirectChatProvider; toModel?: string | null; effort?: string | null; note?: string | null }):
     | { ok: true; thread: DirectChatThreadRow; fromAgent: DirectChatProvider; toAgent: DirectChatProvider; toModel: string; relayChain: string[]; brief: HandoffBrief; briefSummary: HandoffBriefSummary }
@@ -1023,17 +1032,24 @@ export class DirectChatHost {
     this.qRun("UPDATE direct_chat_custody SET settled_at = ? WHERE turn_id = ? AND settled_at IS NULL", this.now().toISOString(), turn.id);
     this.cleanupTurnState(turn.id);
     const queuedSwitch = this.queuedSwitchByThread.get(thread.id);
-    if (queuedSwitch !== undefined) {
+    let heldSwitchReason: string | null = null;
+    if (queuedSwitch !== undefined && !queuedSwitch.held) {
       this.queuedSwitchByThread.delete(thread.id);
       const rawCurrent = this.qGet("SELECT * FROM direct_chat_thread WHERE id = ? AND archived_at IS NULL", thread.id);
       if (rawCurrent) {
         const currentThread = this.mapThread(rawCurrent);
-        this.applyModelSwitchNow(currentThread, queuedSwitch, { diff });
+        const applied = this.applyModelSwitchNow(currentThread, queuedSwitch, { diff });
+        if (!applied.ok) {
+          heldSwitchReason = applied.error;
+          this.queuedSwitchByThread.set(thread.id, { ...queuedSwitch, held: applied.error });
+        }
       }
     }
     const queuedFollowUp = this.queuedFollowUp(thread.id);
     if (queuedFollowUp !== null && (queuedFollowUp.held === null || queuedFollowUp.held === undefined)) {
-      if (settled.status === "completed" && settled.stopRequestedAt === null) {
+      if (heldSwitchReason !== null) {
+        this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held: `Your queued agent switch was held (${heldSwitchReason}). Review before sending.` });
+      } else if (settled.status === "completed" && settled.stopRequestedAt === null) {
         // Sent as the next turn. It stays queued until that turn is written; a refusal holds whatever is queued then
         // (newer messages included), with why: it goes out with the next message.
         this.dispatchingFollowUps.add(thread.id);

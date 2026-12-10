@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,8 +8,10 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   buildHandoffBrief,
   executeTaskHandoff,
+  extractHandoffIntent,
   HANDOFF_BRIEF_MAX_BYTES,
   handoffBriefForTask,
+  handoffIntentDigest,
   parseHandoffIntentInput,
   previewTaskHandoff,
   renderHandoffBrief,
@@ -27,6 +30,18 @@ import { confirmLeadProposal } from "./lead-doors.js";
 import { executeLeadTool, findLeadTools, LEAD_CORE_TOOLS } from "./lead-tools.js";
 import { verifyApproverStanding } from "./principal.js";
 import { register } from "./runner.js";
+import {
+  createRunHostDir,
+  readRunAdoptionContext,
+  RUN_HOST_PROTOCOL_VERSION,
+  runHostExitPath,
+  runHostSpecPath,
+  writeRunAdoptionContext,
+  writeRunHostRecord,
+  type RunAdoptionContext,
+  type RunHostRecord,
+} from "./run-host.js";
+import { realProcessProbe } from "./runner-process.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { leadProposalCardData } from "./server/chat-projection.js";
@@ -1196,6 +1211,464 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
       if (clean.res.ok && "committed" in clean.res) expect(clean.res.committed).toBe(false);
       expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim()).toBe(baseSha);
       expect(readFileSync(join(wtDir, "app.ts"), "utf8")).toBe("export const version = 2;\n");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("B14 (exact confirmation + non-lossy budget): rejects dropping constraints/boundaries, binds full saved+submitted intent digest, and never merges other saved intent after confirmation", () => {
+    // 1. Codex probe: 7,500-byte userWords + 20 constraints + doNotTouch/ownsPaths MUST fail plainly instead of dropping restrictions.
+    const longWords = "Please inspect auth carefully without breaking production. ".repeat(130);
+    expect(Buffer.byteLength(longWords, "utf8")).toBeGreaterThan(7_000);
+    expect(() =>
+      buildHandoffBrief({
+        userWords: longWords,
+        objective: "Audit auth",
+        mode: "investigate",
+        constraints: Array.from({ length: 20 }, (_, i) => `Constraint ${i + 1}: never drop this rule`),
+        boundaries: { ownsPaths: ["src/auth/"], doNotTouch: ["billing/"] },
+      }),
+    ).toThrow(/8 KB/);
+
+    // Oversized constraints or boundaries alone MUST also fail plainly rather than silently capping or dropping.
+    expect(() =>
+      buildHandoffBrief({
+        userWords: "Keep all boundaries intact.",
+        objective: "Audit",
+        mode: "fix",
+        constraints: Array.from({ length: 80 }, (_, i) => `Constraint ${i + 1}: ${"must-keep-rule ".repeat(8)}`),
+      }),
+    ).toThrow(/8 KB/);
+    expect(() =>
+      buildHandoffBrief({
+        userWords: "Keep all boundaries intact.",
+        objective: "Audit",
+        mode: "fix",
+        boundaries: {
+          ownsPaths: Array.from({ length: 120 }, (_, i) => `src/area-${i}/owned-module-${i}.ts`),
+          doNotTouch: Array.from({ length: 120 }, (_, i) => `packages/protected-${i}/billing-ledger-${i}.ts`),
+        },
+      }),
+    ).toThrow(/8 KB/);
+
+    // 2. Saved intent must be reflected in the prepared card, bound in the confirmation digest, and drift refuses execution.
+    const dir = realpathSync(makeTempDir("toolroll-b14-exact-"));
+    const store = openStore(join(dir, "orders.db"));
+    try {
+      const now = new Date("2026-12-09T12:00:00.000Z");
+      const repo = "/repo/b14-exact";
+      const op = addApprover(store, "operator", now);
+      if (!op.ok) throw new Error("approver");
+      store.createTask({ id: "t-b14-exact", title: "Billing guard" }, now);
+      const ref = store.refFor("built-in", "t-b14-exact");
+      store.placeTask(ref.id, repo, {}, now);
+      configureBuilders(store, now);
+      const verified = verifyApproverStanding(store, "operator", 1, [repo]);
+      if (!verified.ok) throw new Error("verified");
+      const who = verified.who;
+
+      const baseBrief = buildHandoffBrief({
+        userWords: "Original saved words A",
+        objective: "Saved objective A",
+        mode: "investigate",
+        constraints: ["Saved constraint A"],
+        decisions: [{ what: "Saved decision A", why: "reason A" }],
+        boundaries: { ownsPaths: ["src/auth.ts"], doNotTouch: ["src/billing.ts"] },
+        budget: { minutes: 15, effort: "low" },
+        refs: ["src/auth.ts"],
+      });
+      saveTaskHandoffBrief(store, "t-b14-exact", baseBrief as unknown as Record<string, unknown>);
+
+      const cardA = prepareSharedAction(store, who, "task_handoff", { task: "t-b14-exact", toAgent: "codex" }, undefined, now);
+      const termsA = cardA.terms.join("\n");
+      for (const expected of [
+        "Original saved words A",
+        "Saved objective A",
+        "investigate",
+        "Saved constraint A",
+        "Saved decision A",
+        "src/auth.ts",
+        "src/billing.ts",
+        "15m",
+        "low effort",
+      ]) {
+        expect(termsA, `prepared card missing saved field: ${expected}`).toContain(expected);
+      }
+      expect(typeof cardA.state["intentDigest"]).toBe("string");
+      expect(String(cardA.state["intentDigest"])).toMatch(/^[0-9a-f]{64}$/);
+
+      // Changing ANY single saved intent field MUST change the prepared card's intentDigest and stamp.
+      const mutations: Array<{ name: string; patch: Parameters<typeof buildHandoffBrief>[0] }> = [
+        { name: "userWords", patch: { ...baseBrief, userWords: "Mutated words B" } },
+        { name: "mode", patch: { ...baseBrief, mode: "build" } },
+        { name: "objective", patch: { ...baseBrief, objective: "Mutated objective B" } },
+        { name: "constraints", patch: { ...baseBrief, constraints: ["Mutated constraint B"] } },
+        { name: "decisions", patch: { ...baseBrief, decisions: [{ what: "Mutated decision B", why: "reason B" }] } },
+        { name: "boundaries", patch: { ...baseBrief, boundaries: { ownsPaths: ["src/auth.ts"], doNotTouch: ["src/payments.ts"] } } },
+        { name: "refs", patch: { ...baseBrief, refs: ["src/other.ts"] } },
+        { name: "budget", patch: { ...baseBrief, budget: { minutes: 45, effort: "high" } } },
+      ];
+      for (const m of mutations) {
+        saveTaskHandoffBrief(store, "t-b14-exact", buildHandoffBrief(m.patch) as unknown as Record<string, unknown>);
+        const drifted = prepareSharedAction(store, who, "task_handoff", { task: "t-b14-exact", toAgent: "codex" }, undefined, now);
+        expect(drifted.state["intentDigest"], `${m.name} change did not change intentDigest`).not.toBe(cardA.state["intentDigest"]);
+        expect(drifted.stamp, `${m.name} change did not change stamp`).not.toBe(cardA.stamp);
+      }
+
+      // Restore S1, draft a real pending proposal, then mutate saved intent on disk before confirmation -> MUST refuse!
+      saveTaskHandoffBrief(store, "t-b14-exact", baseBrief as unknown as Record<string, unknown>);
+      const session = store.mintLeadSession(
+        { approver: who.name, approverGeneration: who.generation, credentialKey: "b14-key", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "b14-key" },
+        now,
+      );
+      const thread = store.openLeadThread(who.name, who.ceilingDigest, now).thread.id;
+      const turn = store.openLeadTurn(
+        { approver: who.name, session, thread, credentialKey: "b14-key", reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 },
+        now,
+      );
+      if (!turn.ok) throw new Error("turn");
+      const started = store.startLeadTurn(turn.id, now);
+      if (!started.ok) throw new Error("startTurn");
+      const preparedForProposal = prepareSharedAction(store, who, "task_handoff", { task: "t-b14-exact", toAgent: "codex" }, undefined, now);
+      const proposalId = store.draftLeadProposal(
+        { thread, turn: turn.id, kind: "action", payload: { ...preparedForProposal }, ceilingDigest: who.ceilingDigest },
+        now,
+      )!;
+      store.finalizeLeadTurn(
+        turn.id,
+        started.generation,
+        { state: "answered", settledMicrousd: 0, tokensIn: 10, tokensOut: 10, message: { text: "Ready.", activity: "" } },
+        now,
+      );
+
+      // Mutate saved brief before confirmation -> confirmation MUST fail as stale!
+      saveTaskHandoffBrief(
+        store,
+        "t-b14-exact",
+        buildHandoffBrief({ ...baseBrief, mode: "build", constraints: ["Silently widened"] }) as unknown as Record<string, unknown>,
+      );
+      const rejected = confirmLeadProposal(store, who, proposalId, now, { authority: "full", via: "web", confirm: true, person: true });
+      expect(rejected.ok).toBe(false);
+      expect(store.lookupRef("t-b14-exact")?.routeOverrides ?? []).toHaveLength(0);
+
+      // Direct executeTaskHandoff with confirmedIntent + digest:
+      // (a) refuses if ANY field differs from the confirmed digest, or if the digest is missing;
+      const confirmed = extractHandoffIntent(baseBrief);
+      const digest = handoffIntentDigest(confirmed);
+      expect(
+        executeTaskHandoff(store, {
+          taskId: "t-b14-exact",
+          toAgent: "codex",
+          by: "operator",
+          confirmedIntent: { ...confirmed, mode: "build" },
+          confirmedIntentDigest: digest,
+          now,
+        }),
+      ).toMatchObject({ ok: false, reason: "intent-mismatch" });
+      expect(
+        executeTaskHandoff(store, {
+          taskId: "t-b14-exact",
+          toAgent: "codex",
+          by: "operator",
+          confirmedIntent: confirmed,
+          now,
+        }),
+      ).toMatchObject({ ok: false, reason: "intent-mismatch" });
+
+      // (b) uses ONLY confirmedIntent with ZERO merging of the different saved brief sitting on disk!
+      const executed = executeTaskHandoff(store, {
+        taskId: "t-b14-exact",
+        toAgent: "codex",
+        by: "operator",
+        confirmedIntent: confirmed,
+        confirmedIntentDigest: digest,
+        now,
+      });
+      expect(executed.ok, JSON.stringify(executed)).toBe(true);
+      if (executed.ok) {
+        expect(executed.brief.mode).toBe("investigate");
+        expect(executed.brief.userWords).toBe("Original saved words A");
+        expect(executed.brief.constraints).toEqual(["Saved constraint A"]);
+        expect(executed.brief.constraints).not.toContain("Silently widened");
+        expect(executed.brief.boundaries).toEqual({ ownsPaths: ["src/auth.ts"], doNotTouch: ["src/billing.ts"] });
+        expect(executed.brief.budget).toEqual({ minutes: 15, effort: "low" });
+      }
+      // Persisted brief on disk matches confirmedIntent exactly, without any leaked saved fields.
+      expect(readTaskHandoffBrief(store, "t-b14-exact")).toMatchObject({
+        mode: "investigate",
+        userWords: "Original saved words A",
+        constraints: ["Saved constraint A"],
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  test("Investigate results survive worker adoption: persists and reuses original output dir and pre-launch snapshot", async () => {
+    const dir = realpathSync(makeTempDir("toolroll-investigate-adopt-"));
+    const repoDir = join(dir, "repo");
+    const wtDir = join(dir, "wt");
+    const evRoot = join(dir, "evidence");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(evRoot, { recursive: true });
+    initGitRepo(repoDir);
+    execFileSync("git", ["worktree", "add", "-b", "toolroll/t-inv-adopt", wtDir], { cwd: repoDir, stdio: "ignore" });
+    const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim();
+    // Pre-existing uncommitted edit from an earlier builder must stay intact across adoption.
+    writeFileSync(join(wtDir, "app.ts"), "export const version = 2;\n", "utf8");
+
+    const computeExpectedSnapshot = () => {
+      const st = lstatSync(join(wtDir, "app.ts"));
+      const fileDigest = `file:${st.mode}:${createHash("sha256").update(readFileSync(join(wtDir, "app.ts"))).digest("hex")}`;
+      const records = [` M\0app.ts\0\0${fileDigest}`];
+      const digest = createHash("sha256").update(JSON.stringify({ records, ignored: [] })).digest("hex");
+      return { branch: "toolroll/t-inv-adopt", head: baseSha, digest };
+    };
+    const originalBefore = computeExpectedSnapshot();
+
+    const dbFile = join(dir, "orders.db");
+    const store = allowWhereUnfenced(openStore(dbFile));
+    try {
+      const now = new Date("2026-12-09T12:20:00.000Z");
+      const op = addApprover(store, "operator", now);
+      if (!op.ok) throw new Error("approver");
+      configureBuilders(store, now);
+      register(store, { name: "local-inv-adopt", host: "localhost", capacity: 2, repos: [repoDir], now, newToken: () => "tok-inv-adopt" });
+      store.createTask({ id: "t-inv-adopt", title: "Investigate across worker restart" }, now);
+      const ref = store.refFor("built-in", "t-inv-adopt");
+      store.placeTask(ref.id, repoDir, {}, now);
+      const proposed = propose(store, {
+        taskId: "t-inv-adopt",
+        goal: "Inspect app.ts without modifying files",
+        touches: ["app.ts"],
+        outOfScope: null,
+        acceptance: [{ id: "c1", statement: "Report findings", evidence: ["manual-review"], how: null }],
+        profile: {
+          provider: "claude",
+          model: "claude-opus-5-5",
+          permissionArgv: "bypassPermissions",
+          maxTurns: 10,
+          repairMaxTurns: 3,
+          timeoutSeconds: 300,
+          repairTimeoutSeconds: 60,
+          repairModel: "inherit",
+          writes: "anywhere",
+        },
+        now,
+      });
+      const approved = approve(store, "t-inv-adopt", "operator", now, proposed.digest, op.token);
+      if (!approved.ok) throw new Error(`approve failed: ${JSON.stringify(approved)}`);
+      saveTaskHandoffBrief(
+        store,
+        "t-inv-adopt",
+        buildHandoffBrief({ userWords: "Read only investigation across restart.", objective: "Investigate app.ts", mode: "investigate" }) as unknown as Record<string, unknown>,
+      );
+      store.saveWorktree({
+        path: wtDir,
+        repo: repoDir,
+        branch: "toolroll/t-inv-adopt",
+        runner: "local-inv-adopt",
+        taskRef: ref.id,
+        createdAt: now.toISOString(),
+        leasedAt: now.toISOString(),
+        releasedAt: null,
+        verified: true,
+      });
+
+      const runAdopted = async (opts: {
+        idx: number;
+        mutateWorktreeBeforeAdopt?: boolean;
+        omitInvestigateContext?: boolean;
+      }) => {
+        const leaseId = `lease-inv-adopt-${opts.idx}`;
+        const lease = acquire(store, ref.id, "local-inv-adopt", { token: "tok-inv-adopt", ttlMs: 60_000, now, newLeaseId: () => leaseId });
+        if (!lease.ok) throw new Error(`acquire failed: ${JSON.stringify(lease)}`);
+        const auth = store.routeAuthorityFor(ref.id, "builder", { provider: "claude", model: "claude-opus-5-5" });
+        const runId = store.startRun({
+          taskRef: ref.id,
+          leaseId: lease.claim.leaseId,
+          runner: "local-inv-adopt",
+          role: "builder",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          branch: "toolroll/t-inv-adopt",
+          worktree: wtDir,
+          now,
+          ...(auth !== null && auth.ok ? { route: auth.stamp } : {}),
+        });
+
+        const hostDir = createRunHostDir(dir, runId);
+        const specPath = runHostSpecPath(hostDir);
+        const specRaw = JSON.stringify({
+          v: RUN_HOST_PROTOCOL_VERSION,
+          runId,
+          runtimeDist: dir,
+          hostDir,
+          transport: "plain",
+          file: process.execPath,
+          args: ["-e", "process.exit(0)"],
+          env: {},
+          secretEnv: [],
+          owner: `inv-${runId}`,
+        });
+        writeFileSync(specPath, specRaw, { mode: 0o600 });
+        const specDigest = createHash("sha256").update(specRaw).digest("hex");
+        const started = realProcessProbe.start(process.pid) ?? "2026-12-09T12:20:00.000Z";
+        const record: RunHostRecord = {
+          v: RUN_HOST_PROTOCOL_VERSION,
+          runId,
+          hostDir,
+          specPath,
+          specDigest,
+          runtimeDist: dir,
+          pid: process.pid,
+          started,
+          role: "builder",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          taskRef: ref.id,
+          taskId: "t-inv-adopt",
+          leaseId: lease.claim.leaseId,
+          branch: "toolroll/t-inv-adopt",
+          worktree: wtDir,
+          phase: "build",
+          lastSeq: 1,
+          createdAt: now.toISOString(),
+        };
+        writeRunHostRecord(dir, record);
+
+        const doneNonce = `STANDING-ORDERS-DONE-${String(opts.idx).padStart(16, "0")}.json`;
+        const originalInvestigateDir = realpathSync(mkdtempSync(join(tmpdir(), "so-cmd-investigate-")));
+        tempDirs.push(originalInvestigateDir);
+        // The surviving agent writes its terminal handoff ONLY into the original investigate output dir (NOT worktree).
+        writeFileSync(
+          join(originalInvestigateDir, doneNonce),
+          JSON.stringify({
+            version: 2,
+            status: "no-change",
+            conclusion: "Surviving agent completed read-only investigation across worker restart.",
+            changes: [],
+            verification: [],
+            followUps: [],
+          }),
+          { mode: 0o600 },
+        );
+        if (opts.mutateWorktreeBeforeAdopt) {
+          writeFileSync(join(wtDir, "sneaky-before-adopt.txt"), "mutated before worker adoption\n", "utf8");
+        }
+
+        const adoptCtx: RunAdoptionContext = {
+          v: RUN_HOST_PROTOCOL_VERSION,
+          runId,
+          role: "builder",
+          taskId: "t-inv-adopt",
+          taskRef: ref.id,
+          leaseId: lease.claim.leaseId,
+          runner: "local-inv-adopt",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          branch: "toolroll/t-inv-adopt",
+          worktree: wtDir,
+          baseRevision: baseSha,
+          builder: {
+            doneNonce,
+            parkNonce: `STANDING-ORDERS-PARK-${String(opts.idx).padStart(16, "0")}.json`,
+            proofNonce: `STANDING-ORDERS-PROOF-${String(opts.idx).padStart(16, "0")}.json`,
+            proposalNonce: `STANDING-ORDERS-PROPOSAL-${String(opts.idx).padStart(16, "0")}.json`,
+            rubricNonce: `STANDING-ORDERS-RUBRIC-${String(opts.idx).padStart(16, "0")}.json`,
+            steerNonce: `STANDING-ORDERS-STEER-${String(opts.idx).padStart(16, "0")}`,
+            progressNonce: `STANDING-ORDERS-PROGRESS-${String(opts.idx).padStart(16, "0")}.json`,
+            statusNonce: "",
+            evidenceRoot: evRoot,
+            ...(opts.omitInvestigateContext
+              ? {}
+              : {
+                  investigateMode: true,
+                  investigateDir: originalInvestigateDir,
+                  investigateBefore: originalBefore,
+                }),
+          },
+          invoke: {
+            phase: "build",
+            authMode: "subscription",
+            managedKeyPresent: false,
+            codexLogin: null,
+            piBilling: null,
+            providerVersion: "2.1.0",
+            spawnedAt: now.getTime(),
+            startSessionId: null,
+            resumeSessionId: null,
+            networkMode: null,
+            networkHostsCount: null,
+            networkLoopback: null,
+            networkVia: false,
+            accumulateUsage: false,
+          },
+        };
+        writeRunAdoptionContext(hostDir, adoptCtx);
+        writeFileSync(
+          runHostExitPath(hostDir),
+          JSON.stringify({
+            v: RUN_HOST_PROTOCOL_VERSION,
+            runId,
+            specDigest,
+            hostPid: process.pid,
+            hostStarted: started,
+            code: 0,
+            timedOut: false,
+            notFound: false,
+            stopped: false,
+            stoppedByPlane: false,
+            stdout: JSON.stringify({ type: "result", subtype: "success", result: "Done" }),
+            stderr: "",
+            sessionId: null,
+            lastSeq: 1,
+            finishedAt: now.toISOString(),
+            error: null,
+          }),
+          { mode: 0o600 },
+        );
+
+        const persistedCtx = readRunAdoptionContext(hostDir);
+        const res = await build(store, {
+          taskId: "t-inv-adopt",
+          taskRef: ref.id,
+          runner: "local-inv-adopt",
+          leaseId: lease.claim.leaseId,
+          runId,
+          worktree: wtDir,
+          branch: "toolroll/t-inv-adopt",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          evidenceRoot: evRoot,
+          now,
+          adoptRunHost: { record, context: persistedCtx },
+        });
+        store.handle.prepare("DELETE FROM claim WHERE lease_id = ?").run(lease.claim.leaseId);
+        return { res, originalInvestigateDir };
+      };
+
+      // 1. Clean adopted investigation: successor reads surviving agent's handoff from persisted investigateDir and succeeds!
+      const clean = await runAdopted({ idx: 1 });
+      expect(clean.res.ok, JSON.stringify(clean.res)).toBe(true);
+      if (clean.res.ok && "committed" in clean.res) {
+        expect(clean.res.committed).toBe(false);
+        expect(clean.res.noChange).toBe(true);
+        expect(clean.res.summary).toContain("Surviving agent completed read-only investigation");
+      }
+      expect(existsSync(clean.originalInvestigateDir)).toBe(false);
+      expect(readFileSync(join(wtDir, "app.ts"), "utf8")).toBe("export const version = 2;\n");
+
+      // 2. Surviving agent modified workspace BEFORE worker adoption: successor uses persisted originalBefore snapshot and REJECTS!
+      const dirty = await runAdopted({ idx: 2, mutateWorktreeBeforeAdopt: true });
+      expect(dirty.res.ok).toBe(false);
+      if (!dirty.res.ok) expect(dirty.res.message).toContain("Investigate mode is read-only");
+      rmSync(join(wtDir, "sneaky-before-adopt.txt"), { force: true });
+
+      // 3. Missing persisted investigateDir/investigateBefore fails closed instead of creating a fresh empty dir.
+      const missing = await runAdopted({ idx: 3, omitInvestigateContext: true });
+      expect(missing.res.ok).toBe(false);
+      if (!missing.res.ok) expect(missing.res.message).toContain("adoption record");
     } finally {
       store.close();
     }

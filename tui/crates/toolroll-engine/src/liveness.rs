@@ -59,6 +59,19 @@ pub struct ProcessInfo {
     pub start_ticks: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessCommandLine {
+    pub exec_path: Option<String>,
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunHostCommandExpectation<'a> {
+    pub host_dir: &'a str,
+    pub spec_path: &'a str,
+    pub runtime_dist: &'a str,
+}
+
 pub trait ProcessProbe: Send + Sync {
     fn exists(&self, pid: u32) -> ProcessExistence;
     fn pgid_exists(&self, pgid: u32) -> ProcessExistence;
@@ -67,6 +80,9 @@ pub trait ProcessProbe: Send + Sync {
     fn boot_id(&self) -> Option<String>;
     fn is_zombie(&self, _pid: u32) -> bool {
         false
+    }
+    fn command_line(&self, _pid: u32) -> Option<ProcessCommandLine> {
+        None
     }
 }
 
@@ -303,10 +319,162 @@ pub fn parse_proc_stat(stat: &str) -> Option<ProcStatFields> {
     })
 }
 
-/// Single fail-closed process identity comparison path.
-pub fn verify_process_liveness(
+/// Parse a macOS `sysctl(CTL_KERN, KERN_PROCARGS2, pid)` buffer into executable path + argv.
+/// Layout: `i32 argc`, NUL-terminated `exec_path`, zero or more NUL padding bytes,
+/// followed by `argc` NUL-terminated argv strings (stopping before envp).
+pub fn parse_darwin_procargs2(buf: &[u8]) -> Option<ProcessCommandLine> {
+    if buf.len() < 4 {
+        return None;
+    }
+    let argc = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if argc <= 0 || argc > 65_536 {
+        return None;
+    }
+    let mut idx = 4usize;
+    let exec_end = buf[idx..].iter().position(|&b| b == 0)? + idx;
+    let exec_raw = std::str::from_utf8(&buf[idx..exec_end]).ok()?;
+    let exec_path = (!exec_raw.is_empty()).then(|| exec_raw.to_string());
+    idx = exec_end;
+    while idx < buf.len() && buf[idx] == 0 {
+        idx += 1;
+    }
+    let mut argv = Vec::with_capacity(argc as usize);
+    for _ in 0..(argc as usize) {
+        if idx >= buf.len() {
+            return None;
+        }
+        let end = buf[idx..].iter().position(|&b| b == 0)? + idx;
+        argv.push(String::from_utf8_lossy(&buf[idx..end]).into_owned());
+        idx = end + 1;
+    }
+    Some(ProcessCommandLine { exec_path, argv })
+}
+
+/// Parse a Linux `/proc/<pid>/cmdline` buffer (NUL-separated argv strings).
+pub fn parse_linux_proc_cmdline(buf: &[u8]) -> Vec<String> {
+    let trimmed = buf.strip_suffix(&[0]).unwrap_or(buf);
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    trimmed
+        .split(|&b| b == 0)
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect()
+}
+
+fn paths_equal_or_canonical(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn is_run_host_executable(path: &str) -> bool {
+    let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if matches!(lower.as_str(), "node" | "nodejs" | "electron" | "toolroll") {
+        return true;
+    }
+    lower.strip_prefix("node").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_'))
+    })
+}
+
+/// Verify that a process's observed executable + argv is the Toolroll `internal run-host`
+/// program launched for this exact run (`host_dir`, `spec_path`, and `runtime_dist`).
+pub fn matches_run_host_command(
+    cmd: &ProcessCommandLine,
+    expected: &RunHostCommandExpectation<'_>,
+) -> bool {
+    if cmd.argv.len() < 5 {
+        return false;
+    }
+    if !is_run_host_executable(&cmd.argv[0]) {
+        return false;
+    }
+    if let Some(ref exec) = cmd.exec_path {
+        if !is_run_host_executable(exec) {
+            return false;
+        }
+    }
+    let tail_len = if cmd.argv.last().map(String::as_str) == Some("--gate") {
+        5
+    } else {
+        4
+    };
+    if cmd.argv.len() <= tail_len {
+        return false;
+    }
+    let subcmd_idx = cmd.argv.len() - tail_len;
+    if cmd.argv[subcmd_idx] != "internal"
+        || cmd.argv[subcmd_idx + 1] != "run-host"
+        || cmd.argv[subcmd_idx + 2] != "--spec"
+    {
+        return false;
+    }
+    let observed_spec = &cmd.argv[subcmd_idx + 3];
+    if Path::new(observed_spec)
+        .file_name()
+        .and_then(|n| n.to_str())
+        != Some("spec.json")
+    {
+        return false;
+    }
+    if !paths_equal_or_canonical(observed_spec, expected.spec_path) {
+        return false;
+    }
+    let Some(observed_parent) = Path::new(observed_spec).parent().and_then(|p| p.to_str()) else {
+        return false;
+    };
+    if !paths_equal_or_canonical(observed_parent, expected.host_dir) {
+        return false;
+    }
+    if subcmd_idx == 1 {
+        let exec_name = cmd.exec_path.as_deref().unwrap_or(&cmd.argv[0]);
+        return Path::new(exec_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("toolroll"));
+    }
+    let entry = &cmd.argv[subcmd_idx - 1];
+    let Some(entry_name) = Path::new(entry).file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if !matches!(
+        entry_name,
+        "cli.js" | "cli.ts" | "cli.mjs" | "cli.cjs" | "bin.js"
+    ) {
+        return false;
+    }
+    if entry_name != "cli.ts" && !expected.runtime_dist.is_empty() {
+        let Some(entry_parent) = Path::new(entry).parent().and_then(|p| p.to_str()) else {
+            return false;
+        };
+        if !paths_equal_or_canonical(entry_parent, expected.runtime_dist) {
+            return false;
+        }
+    }
+    let flags = &cmd.argv[1..subcmd_idx - 1];
+    match flags {
+        [] => true,
+        [flag, value] if flag == "--import" && value.contains("tsx") => true,
+        [single] if single.starts_with("--import=") && single.contains("tsx") => true,
+        _ => false,
+    }
+}
+
+fn verify_process_liveness_inner(
     pid: u32,
     recorded_started: &str,
+    expected_host: Option<&RunHostCommandExpectation<'_>>,
     probe: &dyn ProcessProbe,
 ) -> ProcessLiveness {
     if pid <= 1 || pid > i32::MAX as u32 {
@@ -358,16 +526,55 @@ pub fn verify_process_liveness(
             reason: "incompatible birth identity".into(),
         };
     }
-    if observed == expected {
-        ProcessLiveness::Alive
-    } else {
-        ProcessLiveness::ProvenGone {
+    if observed != expected {
+        return ProcessLiveness::ProvenGone {
             reason: GoneReason::IdentityMismatch {
                 recorded: expected,
                 observed,
             },
-        }
+        };
     }
+    if provider == IdentityProvider::PsIso {
+        let Some(host_expectation) = expected_host else {
+            return ProcessLiveness::Unknown {
+                reason: "second-resolution identity is ambiguous".into(),
+            };
+        };
+        return match probe.command_line(pid) {
+            Some(cmd) if matches_run_host_command(&cmd, host_expectation) => ProcessLiveness::Alive,
+            Some(_) => ProcessLiveness::Unknown {
+                reason: "second-resolution identity matched a process that is not this run's host"
+                    .into(),
+            },
+            None => ProcessLiveness::Unknown {
+                reason: "second-resolution identity could not verify run-host command line".into(),
+            },
+        };
+    }
+    ProcessLiveness::Alive
+}
+
+/// Single fail-closed process identity comparison path.
+/// Without run-host command corroboration, a second-resolution `PsIso` match is always `Unknown`
+/// (never `Alive`) so same-second PID reuse cannot misidentify an unrelated process.
+pub fn verify_process_liveness(
+    pid: u32,
+    recorded_started: &str,
+    probe: &dyn ProcessProbe,
+) -> ProcessLiveness {
+    verify_process_liveness_inner(pid, recorded_started, None, probe)
+}
+
+/// Run-host-aware liveness verification: accepts a legacy second-resolution `PsIso` match as
+/// `Alive` ONLY when the matched process's executable and argv also match this exact run's
+/// `internal run-host --spec <hostDir>/spec.json` launch; otherwise fails closed as `Unknown`.
+pub fn verify_run_host_liveness(
+    pid: u32,
+    recorded_started: &str,
+    expected_host: &RunHostCommandExpectation<'_>,
+    probe: &dyn ProcessProbe,
+) -> ProcessLiveness {
+    verify_process_liveness_inner(pid, recorded_started, Some(expected_host), probe)
 }
 
 // ---- Native OS ProcessProbe (macOS libproc + Linux /proc) ------------------
@@ -513,6 +720,48 @@ mod native_os {
         Some("darwin-bootsessionuuid")
     }
 
+    pub fn command_line(pid: u32) -> Option<ProcessCommandLine> {
+        if pid <= 1 || pid > i32::MAX as u32 {
+            return None;
+        }
+        let mut argmax: libc::c_int = 0;
+        let mut argmax_len = std::mem::size_of::<libc::c_int>();
+        let mut argmax_mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        let cap = if unsafe {
+            libc::sysctl(
+                argmax_mib.as_mut_ptr(),
+                argmax_mib.len() as libc::c_uint,
+                (&mut argmax as *mut libc::c_int).cast(),
+                &mut argmax_len,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0
+            && argmax > 0
+        {
+            (argmax as usize).clamp(65_536, 1_048_576)
+        } else {
+            262_144
+        };
+        let mut buf = vec![0u8; cap];
+        let mut size = buf.len();
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || size < 4 {
+            return None;
+        }
+        parse_darwin_procargs2(&buf[..size.min(buf.len())])
+    }
+
     pub fn group_pids(pgid: u32) -> Option<Vec<u32>> {
         if pgid == 0 || pgid > i32::MAX as u32 {
             return None;
@@ -600,7 +849,9 @@ mod native_os {
         // Fast path: standard macOS preferences.plist is UTF-8 XML; parse directly to avoid two
         // extra `/usr/bin/plutil` subprocess spawns on every engine boot. Fall back to `plutil`
         // only when the file is binary or unreadable as XML.
-        let xml_prefs = std::fs::read_to_string(PREFS).ok().filter(|s| s.contains("<plist"));
+        let xml_prefs = std::fs::read_to_string(PREFS)
+            .ok()
+            .filter(|s| s.contains("<plist"));
         let host_name = xml_prefs
             .as_deref()
             .and_then(|xml| extract_xml_string(xml, "HostName"))
@@ -610,7 +861,14 @@ mod native_os {
                 }
                 run_tool(
                     "/usr/bin/plutil",
-                    &["-extract", "System.System.HostName", "raw", "-o", "-", PREFS],
+                    &[
+                        "-extract",
+                        "System.System.HostName",
+                        "raw",
+                        "-o",
+                        "-",
+                        PREFS,
+                    ],
                 )
             });
         if let Some(h) = host_name {
@@ -729,6 +987,21 @@ mod native_os {
         Some("linux-boot-id")
     }
 
+    pub fn command_line(pid: u32) -> Option<ProcessCommandLine> {
+        if pid <= 1 || pid > i32::MAX as u32 {
+            return None;
+        }
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let argv = parse_linux_proc_cmdline(&raw);
+        if argv.is_empty() {
+            return None;
+        }
+        let exec_path = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .and_then(|p| p.to_str().map(String::from));
+        Some(ProcessCommandLine { exec_path, argv })
+    }
+
     pub fn group_pids(pgid: u32) -> Option<Vec<u32>> {
         if pgid == 0 || pgid > i32::MAX as u32 {
             return None;
@@ -807,6 +1080,9 @@ mod native_os {
     pub fn boot_source() -> Option<&'static str> {
         None
     }
+    pub fn command_line(_pid: u32) -> Option<ProcessCommandLine> {
+        None
+    }
     pub fn group_pids(_pgid: u32) -> Option<Vec<u32>> {
         None
     }
@@ -844,6 +1120,9 @@ impl ProcessProbe for NativeProcessProbe {
     }
     fn is_zombie(&self, pid: u32) -> bool {
         native_os::is_zombie(pid)
+    }
+    fn command_line(&self, pid: u32) -> Option<ProcessCommandLine> {
+        native_os::command_line(pid)
     }
 }
 
@@ -1711,6 +1990,7 @@ pub(crate) mod test_support {
         pub existence: ProcessExistence,
         pub identities: HashMap<IdentityProvider, String>,
         pub info: Option<ProcessInfo>,
+        pub command_line: Option<ProcessCommandLine>,
     }
 
     #[derive(Default)]
@@ -1742,6 +2022,7 @@ pub(crate) mod test_support {
                     start_usec: Some(0),
                     start_ticks: None,
                 }),
+                command_line: None,
             });
             entry.existence = ProcessExistence::Present;
             entry.identities.insert(provider, started.to_string());
@@ -1759,8 +2040,20 @@ pub(crate) mod test_support {
                 existence,
                 identities: HashMap::new(),
                 info: None,
+                command_line: None,
             });
             entry.existence = existence;
+        }
+
+        pub fn set_command_line(&self, pid: u32, cmd: Option<ProcessCommandLine>) {
+            let mut map = self.procs.lock().unwrap();
+            let entry = map.entry(pid).or_insert_with(|| FakeProc {
+                existence: ProcessExistence::Present,
+                identities: HashMap::new(),
+                info: None,
+                command_line: None,
+            });
+            entry.command_line = cmd;
         }
 
         pub fn remove(&self, pid: u32) {
@@ -1817,6 +2110,15 @@ pub(crate) mod test_support {
 
         fn boot_id(&self) -> Option<String> {
             self.boot.lock().unwrap().clone()
+        }
+
+        fn command_line(&self, pid: u32) -> Option<ProcessCommandLine> {
+            let map = self.procs.lock().unwrap();
+            let entry = map.get(&pid)?;
+            if entry.existence != ProcessExistence::Present {
+                return None;
+            }
+            entry.command_line.clone()
         }
     }
 }
@@ -2557,5 +2859,80 @@ mod tests {
             }
         ));
         let _ = child.wait();
+    }
+
+    #[test]
+    fn command_line_parsers_and_run_host_matcher() {
+        // macOS KERN_PROCARGS2 parser: argc + exec_path + NUL padding + argv + ignored envp.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&6i32.to_ne_bytes());
+        raw.extend_from_slice(b"/opt/homebrew/bin/node\0\0\0");
+        for arg in [
+            "/opt/homebrew/bin/node",
+            "/tmp/dist/cli.js",
+            "internal",
+            "run-host",
+            "--spec",
+            "/tmp/state/run-hosts/run-7-abc/spec.json",
+            "IGNORED_ENV=1",
+        ] {
+            raw.extend_from_slice(arg.as_bytes());
+            raw.push(0);
+        }
+        let parsed = parse_darwin_procargs2(&raw).expect("valid procargs2");
+        assert_eq!(parsed.exec_path.as_deref(), Some("/opt/homebrew/bin/node"));
+        assert_eq!(parsed.argv.len(), 6);
+        assert_eq!(parsed.argv[5], "/tmp/state/run-hosts/run-7-abc/spec.json");
+
+        // Linux /proc/<pid>/cmdline parser.
+        let linux_argv = parse_linux_proc_cmdline(
+            b"/usr/bin/node\0/tmp/dist/cli.js\0internal\0run-host\0--spec\0/tmp/state/run-hosts/run-7-abc/spec.json\0--gate\0",
+        );
+        assert_eq!(linux_argv.len(), 7);
+        assert_eq!(linux_argv[6], "--gate");
+
+        let expected = RunHostCommandExpectation {
+            host_dir: "/tmp/state/run-hosts/run-7-abc",
+            spec_path: "/tmp/state/run-hosts/run-7-abc/spec.json",
+            runtime_dist: "/tmp/dist",
+        };
+        assert!(matches_run_host_command(&parsed, &expected));
+
+        // Dev/tsx launch form also matches.
+        let tsx_cmd = ProcessCommandLine {
+            exec_path: Some("/opt/homebrew/bin/node".to_string()),
+            argv: vec![
+                "/opt/homebrew/bin/node".to_string(),
+                "--import".to_string(),
+                "file:///repo/node_modules/tsx/dist/loader.mjs".to_string(),
+                "/repo/src/cli.ts".to_string(),
+                "internal".to_string(),
+                "run-host".to_string(),
+                "--spec".to_string(),
+                "/tmp/state/run-hosts/run-7-abc/spec.json".to_string(),
+                "--gate".to_string(),
+            ],
+        };
+        assert!(matches_run_host_command(&tsx_cmd, &expected));
+
+        // Wrong runtime_dist fails for compiled cli.js.
+        let wrong_dist = ProcessCommandLine {
+            exec_path: Some("/opt/homebrew/bin/node".to_string()),
+            argv: vec![
+                "/opt/homebrew/bin/node".to_string(),
+                "/evil/dist/cli.js".to_string(),
+                "internal".to_string(),
+                "run-host".to_string(),
+                "--spec".to_string(),
+                "/tmp/state/run-hosts/run-7-abc/spec.json".to_string(),
+            ],
+        };
+        assert!(!matches_run_host_command(&wrong_dist, &expected));
+
+        // Native OS probe reads our own process command line cleanly.
+        let own = NativeProcessProbe
+            .command_line(std::process::id())
+            .expect("own process command_line");
+        assert!(!own.argv.is_empty());
     }
 }

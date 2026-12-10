@@ -3,8 +3,8 @@
 
 use crate::liveness::{
     hex_encode, now_iso_utc, parse_identity_provider, parse_iso_timestamp_ms,
-    verify_hmac_sha256_hex, verify_process_liveness, GoneReason, IdentityProvider, MachineContext,
-    ProcessLiveness, ProcessProbe,
+    verify_hmac_sha256_hex, verify_process_liveness, verify_run_host_liveness, GoneReason,
+    IdentityProvider, MachineContext, ProcessLiveness, ProcessProbe, RunHostCommandExpectation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -826,6 +826,14 @@ fn read_bound_exit(
     Ok(Some(exit))
 }
 
+fn host_cmd_expectation(record: &RunHostRecord) -> RunHostCommandExpectation<'_> {
+    RunHostCommandExpectation {
+        host_dir: &record.host_dir,
+        spec_path: &record.spec_path,
+        runtime_dist: &record.runtime_dist,
+    }
+}
+
 fn inspect_run_host_with_dir(
     root_dir: &PrivateDir,
     run_id: i64,
@@ -840,7 +848,8 @@ fn inspect_run_host_with_dir(
     };
     // Probe PID liveness BEFORE inspecting spec.json so an unsupported protocol version or
     // damaged spec never reports without probing the host process first.
-    let liveness = verify_process_liveness(record.pid, &record.started, probe);
+    let expected_cmd = host_cmd_expectation(&record);
+    let liveness = verify_run_host_liveness(record.pid, &record.started, &expected_cmd, probe);
     let host_dir = match root_dir.open_subdir(&host_dir_name) {
         Ok(d) => d,
         Err(e) => return storage_err(format!("host dir: {e}"), None),
@@ -1011,7 +1020,8 @@ fn inspect_private_run_host_in_json(
     });
     // Check PID identity FIRST before reading spec.json so missing/unreadable/malformed
     // spec.json can never retire a live run (always fails closed as storage-error).
-    let liveness = verify_process_liveness(record.pid, &record.started, probe);
+    let expected_cmd = host_cmd_expectation(&record);
+    let liveness = verify_run_host_liveness(record.pid, &record.started, &expected_cmd, probe);
     let pid_note = match &liveness {
         ProcessLiveness::Alive => format!(" (host pid {} is still alive)", record.pid),
         ProcessLiveness::Unknown { reason } => {
@@ -1073,7 +1083,7 @@ fn inspect_private_run_host_in_json(
             let post_liveness = if matches!(liveness, ProcessLiveness::ProvenGone { .. }) {
                 liveness
             } else {
-                verify_process_liveness(record.pid, &record.started, probe)
+                verify_run_host_liveness(record.pid, &record.started, &expected_cmd, probe)
             };
             return serde_json::json!({
                 "status": "exited",
@@ -1245,7 +1255,12 @@ where
             }
             Some("unsupported-version") => {
                 if !matches!(
-                    verify_process_liveness(parsed.pid, &parsed.started, probe),
+                    verify_run_host_liveness(
+                        parsed.pid,
+                        &parsed.started,
+                        &host_cmd_expectation(&parsed),
+                        probe,
+                    ),
                     ProcessLiveness::ProvenGone { .. }
                 ) {
                     let msg = inspected
@@ -3397,6 +3412,9 @@ mod tests {
             fn boot_id(&self) -> Option<String> {
                 self.inner.boot_id()
             }
+            fn command_line(&self, pid: u32) -> Option<crate::liveness::ProcessCommandLine> {
+                self.inner.command_line(pid)
+            }
         }
 
         let state_dir = scratch_private_dir("s2wire-r3-b2-probe");
@@ -3488,31 +3506,180 @@ mod tests {
 
     #[test]
     fn legacy_macos_ps_iso_live_host_is_adoptable_and_census_stays_ok() {
+        use crate::liveness::ProcessCommandLine;
+
         let state_dir = scratch_private_dir("s2wire-b10-ps-iso");
         let started = "2026-10-29T13:00:00.000Z";
         let probe = FakeProbe::new(Some(BOOT_A));
-        let (_host, binding) = setup_valid_host(&state_dir, 92, 4922, started, 1);
+        let (host, binding) = setup_valid_host(&state_dir, 92, 4922, started, 1);
+        let spec_path = host.path().join("spec.json").display().to_string();
         probe.set_alive(4922, IdentityProvider::PsIso, started);
 
-        // Matching ISO-second identity must read as alive (never storage-error), so legacy macOS hosts stay adoptable.
-        assert_eq!(
+        // Without command-line corroboration, second-resolution PsIso MUST NOT read as Alive.
+        assert!(matches!(
             crate::liveness::verify_process_liveness(4922, started, &probe),
-            crate::liveness::ProcessLiveness::Alive
+            ProcessLiveness::Unknown { .. }
+        ));
+        assert_eq!(
+            inspect_private_run_host_json(&state_dir, 92, Some(&binding), &probe)["status"],
+            "storage-error"
+        );
+
+        // With matching run-host executable + argv for THIS run, legacy macOS PsIso host stays adoptable and census is ok.
+        probe.set_command_line(
+            4922,
+            Some(ProcessCommandLine {
+                exec_path: Some("/opt/homebrew/bin/node".to_string()),
+                argv: vec![
+                    "/opt/homebrew/bin/node".to_string(),
+                    "/tmp/dist/cli.js".to_string(),
+                    "internal".to_string(),
+                    "run-host".to_string(),
+                    "--spec".to_string(),
+                    spec_path.clone(),
+                    "--gate".to_string(),
+                ],
+            }),
         );
         let inspected = inspect_private_run_host_json(&state_dir, 92, Some(&binding), &probe);
         assert_eq!(inspected["status"], "alive", "got {inspected}");
 
         let mut bindings = HashMap::new();
-        bindings.insert(92, Ok(binding));
+        bindings.insert(92, Ok(binding.clone()));
         let census = list_private_run_hosts_json(&state_dir, &bindings, &probe);
         assert_eq!(census["status"], "ok", "got {census}");
         assert_eq!(census["liveCount"], 1);
         assert_eq!(census["livePids"], serde_json::json!([4922]));
+
+        // Same-second PID reuse by unrelated processes or another run's host MUST NOT read as Alive.
+        let strangers = vec![
+            // Unrelated binary
+            ProcessCommandLine {
+                exec_path: Some("/bin/sleep".to_string()),
+                argv: vec!["/bin/sleep".to_string(), "60".to_string()],
+            },
+            // Spoofed argv[0] with non-node executable
+            ProcessCommandLine {
+                exec_path: Some("/bin/sleep".to_string()),
+                argv: vec![
+                    "node".to_string(),
+                    "/tmp/dist/cli.js".to_string(),
+                    "internal".to_string(),
+                    "run-host".to_string(),
+                    "--spec".to_string(),
+                    spec_path.clone(),
+                ],
+            },
+            // Unrelated node script
+            ProcessCommandLine {
+                exec_path: Some("/opt/homebrew/bin/node".to_string()),
+                argv: vec![
+                    "/opt/homebrew/bin/node".to_string(),
+                    "-e".to_string(),
+                    format!("internal run-host --spec {spec_path}"),
+                ],
+            },
+            // Another run's host (different hostDir / specPath)
+            ProcessCommandLine {
+                exec_path: Some("/opt/homebrew/bin/node".to_string()),
+                argv: vec![
+                    "/opt/homebrew/bin/node".to_string(),
+                    "/tmp/dist/cli.js".to_string(),
+                    "internal".to_string(),
+                    "run-host".to_string(),
+                    "--spec".to_string(),
+                    state_dir
+                        .join(RUN_HOSTS_DIR)
+                        .join("run-999-99999999")
+                        .join("spec.json")
+                        .display()
+                        .to_string(),
+                    "--gate".to_string(),
+                ],
+            },
+        ];
+        for stranger in strangers {
+            probe.set_command_line(4922, Some(stranger.clone()));
+            let reused_insp = inspect_private_run_host_json(&state_dir, 92, Some(&binding), &probe);
+            assert_eq!(
+                reused_insp["status"], "storage-error",
+                "stranger {stranger:?} must not be Alive: {reused_insp}"
+            );
+            let reused_census = list_private_run_hosts_json(&state_dir, &bindings, &probe);
+            assert_eq!(
+                reused_census["status"], "unknown",
+                "stranger {stranger:?} must not pass census as live: {reused_census}"
+            );
+        }
 
         // Mismatched ISO-second identity still proves PID reuse (crashed / gone).
         probe.set_alive(4922, IdentityProvider::PsIso, "2026-10-29T13:00:01.000Z");
         assert!(crate::liveness::verify_process_liveness(4922, started, &probe).is_proven_gone());
 
         let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn ps_iso_same_second_pid_reuse_by_unrelated_process_is_not_alive() {
+        let state_dir = scratch_private_dir("s2wire-b10-ps-iso-reuse");
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn unrelated sleep");
+        let child_pid = child.id();
+        let res = std::panic::catch_unwind(|| {
+            let started =
+                crate::liveness::compat_process_identity(child_pid, Some(IdentityProvider::PsIso))
+                    .expect("ps-iso start identity for sleep");
+            let (_host, binding) = setup_valid_host(&state_dir, 93, child_pid, &started, 1);
+
+            // General verify_process_liveness MUST NOT return Alive on ambiguous second-resolution PsIso.
+            let general = crate::liveness::verify_process_liveness(
+                child_pid,
+                &started,
+                &crate::liveness::NativeProcessProbe,
+            );
+            assert!(
+                matches!(general, ProcessLiveness::Unknown { .. }),
+                "expected Unknown for PsIso without run-host verification, got {general:?}"
+            );
+
+            // Same-second PID reuse by unrelated /bin/sleep MUST NOT be Alive in host inspection or census.
+            let inspected = inspect_run_host(
+                &state_dir,
+                93,
+                &binding,
+                &crate::liveness::NativeProcessProbe,
+            );
+            assert!(
+                !matches!(inspected, InspectedRunHost::Alive { .. }),
+                "same-second PID reuse by /bin/sleep must not be Alive, got {inspected:?}"
+            );
+            let priv_json = inspect_private_run_host_json(
+                &state_dir,
+                93,
+                Some(&binding),
+                &crate::liveness::NativeProcessProbe,
+            );
+            assert_ne!(priv_json["status"], "alive", "got {priv_json}");
+
+            let mut bindings = HashMap::new();
+            bindings.insert(93, Ok(binding));
+            let census = list_private_run_hosts_json(
+                &state_dir,
+                &bindings,
+                &crate::liveness::NativeProcessProbe,
+            );
+            assert_ne!(
+                census["status"], "ok",
+                "unrelated process must not pass census as live: {census}"
+            );
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&state_dir);
+        if let Err(payload) = res {
+            std::panic::resume_unwind(payload);
+        }
     }
 }

@@ -941,9 +941,14 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   }
 
   // INVESTIGATE MODE (HandoffBrief v2 Blocker 9): if this task's saved brief sets mode = "investigate"
-  // (including handoffs onto existing branch tasks) or deliverable = "report", narrow the approved execution
-  // profile to read-only BEFORE launch. Unreadable/corrupt brief storage fails closed.
-  let investigateMode = store.refForId(taskRef)?.deliverable === "report";
+  // (including handoffs onto existing branch tasks) or deliverable = "report" (or the adoption record
+  // recorded investigate mode), narrow the approved execution profile to read-only BEFORE launch.
+  // Unreadable/corrupt brief storage fails closed.
+  const adoptBuilderEarly = request.adoptRunHost?.context?.builder;
+  let investigateMode =
+    store.refForId(taskRef)?.deliverable === "report" ||
+    adoptBuilderEarly?.investigateMode === true ||
+    adoptBuilderEarly?.investigateDir !== undefined;
   try {
     if (readTaskHandoffMode(store, taskId) === "investigate") investigateMode = true;
   } catch (error) {
@@ -1403,7 +1408,43 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // ignored by the dirty-tree checks.
   const steerFolder = adoptBuilder?.steerNonce ?? steerFolderName();
   const rubric = adoptBuilder?.rubricNonce ?? rubricFileName();
-  const investigateDir = investigateMode ? realpathSync(mkdtempSync(join(tmpdir(), "so-cmd-investigate-"))) : null;
+  let investigateDir: string | null = null;
+  if (investigateMode) {
+    if (adopting) {
+      const savedDir = adoptBuilder?.investigateDir;
+      if (typeof savedDir !== "string" || savedDir.trim() === "") {
+        return {
+          ok: false,
+          reason: "no-op",
+          message: "Cannot adopt read-only investigation: original investigation output directory is missing from the adoption record.",
+        };
+      }
+      try {
+        const st = lstatSync(savedDir);
+        if (
+          !st.isDirectory() ||
+          st.isSymbolicLink() ||
+          realpathSync(savedDir) !== resolve(savedDir) ||
+          (process.platform !== "win32" && typeof process.getuid === "function" && st.uid !== process.getuid())
+        ) {
+          return {
+            ok: false,
+            reason: "no-op",
+            message: "Cannot adopt read-only investigation: persisted investigation output directory is missing or untrusted.",
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          reason: "no-op",
+          message: "Cannot adopt read-only investigation: persisted investigation output directory is missing or unreadable.",
+        };
+      }
+      investigateDir = savedDir;
+    } else {
+      investigateDir = realpathSync(mkdtempSync(join(tmpdir(), "so-cmd-investigate-")));
+    }
+  }
   const rubricDir = investigateDir ?? worktree;
   if (!adopting) {
     quarantineMailboxes(worktree, root, request.runId);
@@ -1907,12 +1948,34 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
 
   let investigateBefore: InvestigateWorkspaceSnapshot | null = null;
   if (investigateMode) {
-    investigateBefore = await captureInvestigateSnapshot(git, worktree);
-    if (investigateBefore === null) {
-      if (investigateDir !== null) rmSync(investigateDir, { recursive: true, force: true });
-      if (pulseTimer !== undefined) clearInterval(pulseTimer);
-      liveLog?.close();
-      return { ok: false, reason: "git", message: `Could not capture pre-launch workspace snapshot for read-only investigation in ${worktree}.` };
+    if (adopting) {
+      const savedBefore = adoptBuilder?.investigateBefore;
+      if (
+        savedBefore === undefined ||
+        typeof savedBefore.branch !== "string" ||
+        typeof savedBefore.head !== "string" ||
+        typeof savedBefore.digest !== "string" ||
+        savedBefore.branch === "" ||
+        savedBefore.head === "" ||
+        savedBefore.digest === ""
+      ) {
+        if (pulseTimer !== undefined) clearInterval(pulseTimer);
+        liveLog?.close();
+        return {
+          ok: false,
+          reason: "no-op",
+          message: "Cannot adopt read-only investigation: original pre-launch workspace snapshot is missing from the adoption record.",
+        };
+      }
+      investigateBefore = savedBefore;
+    } else {
+      investigateBefore = await captureInvestigateSnapshot(git, worktree);
+      if (investigateBefore === null) {
+        if (investigateDir !== null) rmSync(investigateDir, { recursive: true, force: true });
+        if (pulseTimer !== undefined) clearInterval(pulseTimer);
+        liveLog?.close();
+        return { ok: false, reason: "git", message: `Could not capture pre-launch workspace snapshot for read-only investigation in ${worktree}.` };
+      }
     }
   }
 
@@ -1997,6 +2060,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
             ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
             ...(request.recoveredDraftRun === undefined ? {} : { recoveredDraftRun: request.recoveredDraftRun }),
             ...(request.recoveredDraftKind === undefined ? {} : { recoveredDraftKind: request.recoveredDraftKind }),
+            ...(investigateMode && investigateDir !== null && investigateBefore !== null ? {
+              investigateMode: true,
+              investigateDir,
+              investigateBefore,
+            } : {}),
           },
         },
         onSpawn: (pid: number) => { spawned = true; request.onProviderSpawn?.(pid); },
@@ -2034,7 +2102,10 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     closeSteering();
     closeAgentPulse();
     liveLog?.close();
-    try { unlinkSync(join(worktree, rubric)); } catch { /* already consumed */ }
+    try { unlinkSync(join(rubricDir, rubric)); } catch { /* already consumed */ }
+    if (!adopting && investigateDir !== null) {
+      try { rmSync(investigateDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
     throw error;
   }
   // The agent has exited: one last read of what it moved to handled/, and
@@ -2403,7 +2474,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     const said = agentSaidTail(result.stderr.trim() !== "" ? result.stderr : result.finalMessage);
     return { ok: false, reason: ceiling ? "agent" : "agent-error", message: agentExitWords(result), ...(said.length === 0 ? {} : { agentSaid: said }) };
   }
-  if (captured.live?.close === "turn-budget" && ![done, mailbox, captured.plan?.proposal].some(name => name !== undefined && existsSync(join(worktree, name)))) {
+  if (captured.live?.close === "turn-budget" && ![done, mailbox, captured.plan?.proposal].some(name => name !== undefined && (existsSync(join(worktree, name)) || (captured.investigate !== undefined && existsSync(join(captured.investigate.dir, name)))))) {
     return { ok: false, reason: "agent", message: agentExitWords({ ...result, ending: { subtype: "error_max_turns", turns: captured.live.maxTurns } }) };
   }
 
@@ -2478,6 +2549,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     agent,
     git,
     worktree,
+    ...(captured.investigate !== undefined ? { mailboxDir: captured.investigate.dir } : {}),
     mailbox,
     baseRevision,
     root,
@@ -3970,6 +4042,7 @@ async function ingestPark(args: {
   agent: Runner | undefined;
   git: Runner;
   worktree: string;
+  mailboxDir?: string;
   mailbox: string;
   baseRevision: string | null;
   root: string;
@@ -3988,8 +4061,8 @@ async function ingestPark(args: {
   | { exhausted: true }
   | null
 > {
-  const { store, request, agent, git, worktree, mailbox, baseRevision, root } = args;
-  const path = join(worktree, mailbox);
+  const { store, request, agent, git, worktree, mailboxDir, mailbox, baseRevision, root } = args;
+  const path = join(mailboxDir ?? worktree, mailbox);
   const read = readMailbox(path);
   if (!read.ok && read.missing) return null;
 

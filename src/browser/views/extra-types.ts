@@ -993,7 +993,7 @@ export type BrowserDirectChatDetailView = {
   effort?: string | null;
   models?: BrowserDirectChatModelItem[];
   agents?: BrowserDirectChatAgent[];
-  queuedSwitch?: { provider: string; pickerProvider?: string; providerLabel: string; modelId: string; effort: string | null } | null;
+  queuedSwitch?: { provider: string; pickerProvider?: string; providerLabel: string; modelId: string; effort: string | null; held?: string | null } | null;
   queuedFollowUp?: { prompt: string; queuedAt: string; held?: string | null } | null;
   running: boolean;
   isLegacy: boolean;

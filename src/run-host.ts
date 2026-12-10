@@ -223,6 +223,14 @@ export type RunAdoptionContext = {
     timeoutMs?: number;
     recoveredDraftRun?: number;
     recoveredDraftKind?: "completed" | "partial";
+    /** Read-only investigate mode context persisted across worker adoption so the successor reads the surviving agent's output dir and checks against the original pre-launch snapshot. */
+    investigateMode?: boolean;
+    investigateDir?: string;
+    investigateBefore?: {
+      branch: string;
+      head: string;
+      digest: string;
+    };
   };
   /** Reviewer request linkage, when role === "reviewer". */
   reviewer?: {

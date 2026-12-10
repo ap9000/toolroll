@@ -1113,13 +1113,11 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
         .unwrap_or_else(|| PathBuf::from(&config.state_dir));
     let scheduler = Scheduler::new(db.clone(), PathBuf::from(&config.state_dir), home_dir);
 
-    let mut machine = machine_task
-        .await
-        .unwrap_or_else(|_| MachineContext {
-            machine_id: None,
-            hosts: Vec::new(),
-            current_pid: std::process::id(),
-        });
+    let mut machine = machine_task.await.unwrap_or_else(|_| MachineContext {
+        machine_id: None,
+        hosts: Vec::new(),
+        current_pid: std::process::id(),
+    });
     if let Some(mid) = machine.machine_id.clone() {
         if let Ok(aliases) = db
             .read(Duration::from_secs(2), false, move |conn| {

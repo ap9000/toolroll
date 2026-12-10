@@ -6,6 +6,7 @@
  *
  * Replaces both the legacy free-form `HandoffPacket` and `src/handover-note.ts` with one path.
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 import { viewedGitSync } from "./teardown-git.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -110,6 +111,22 @@ export type HandoffBriefInput = HandoffIntentInput & {
   base?: { branch?: string | null | undefined; sha?: string | null | undefined } | undefined;
 };
 
+/** Exact resolved handoff intent bound to a confirmation card's digest (no post-confirmation merging). */
+export type ConfirmedHandoffIntent = {
+  userWords: string | null;
+  objective: string;
+  mode: HandoffMode;
+  acceptance: string[];
+  constraints: string[];
+  decisions: HandoffDecision[];
+  rejected: HandoffRejected[];
+  relevantFiles: HandoffRelevantFile[];
+  currentState: string;
+  boundaries: HandoffBoundaries;
+  budget: HandoffBudget;
+  refs: string[];
+};
+
 type HandoffCheckStatus = "passed" | "failed" | "running" | "none";
 
 type HandoffCheckSummary = {
@@ -194,6 +211,10 @@ export type ExecuteTaskHandoffInput = {
   toModel?: string | null;
   note?: string | null;
   intent?: HandoffIntentInput | undefined;
+  /** Exact intent confirmed by the person; when provided, execution uses ONLY this intent without merging other saved intent. */
+  confirmedIntent?: ConfirmedHandoffIntent | undefined;
+  /** SHA-256 digest of `confirmedIntent` (`handoffIntentDigest`); required alongside `confirmedIntent` and verified before running. */
+  confirmedIntentDigest?: string | undefined;
   by: string;
   evidenceRoot?: string;
   now?: Date;
@@ -223,7 +244,7 @@ export type ExecuteTaskHandoffResult =
   | {
       ok: false;
       status: number;
-      reason: "unknown-task" | "invalid-agent" | "invalid-model" | "invalid-note" | "brief-too-large" | "task-finished" | "not-configured" | "running" | "refused" | "pinned";
+      reason: "unknown-task" | "invalid-agent" | "invalid-model" | "invalid-note" | "brief-too-large" | "intent-mismatch" | "task-finished" | "not-configured" | "running" | "refused" | "pinned";
       error: string;
     };
 
@@ -350,7 +371,8 @@ function dedupeStrings(items: readonly unknown[] | undefined, maxItems: number, 
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of items ?? []) {
-    const clean = truncateUtf8(sanitizePlainLine(raw), maxBytes);
+    const plain = sanitizePlainLine(raw);
+    const clean = Number.isFinite(maxBytes) ? truncateUtf8(plain, maxBytes) : plain;
     if (clean === "" || seen.has(clean)) continue;
     seen.add(clean);
     out.push(clean);
@@ -604,6 +626,147 @@ function requiredBriefHeaderLines(brief: Pick<HandoffBrief, "version" | "mode" |
   return lines;
 }
 
+function requiredBriefConstraintLines(brief: Pick<HandoffBrief, "constraints">): string[] {
+  return brief.constraints.length > 0 ? ["Constraints:", ...brief.constraints.map(one => `  - ${one}`)] : [];
+}
+
+function requiredBriefBoundaryLines(brief: Pick<HandoffBrief, "boundaries">): string[] {
+  if (brief.boundaries.ownsPaths.length === 0 && brief.boundaries.doNotTouch.length === 0) return [];
+  const lines = ["Boundaries:"];
+  if (brief.boundaries.ownsPaths.length > 0) lines.push(`  owns: ${brief.boundaries.ownsPaths.join(", ")}`);
+  if (brief.boundaries.doNotTouch.length > 0) lines.push(`  do not touch: ${brief.boundaries.doNotTouch.join(", ")}`);
+  return lines;
+}
+
+function requiredBriefLines(brief: Pick<HandoffBrief, "version" | "mode" | "userWords" | "constraints" | "boundaries">): string[] {
+  return [
+    ...requiredBriefHeaderLines(brief),
+    ...requiredBriefConstraintLines(brief),
+    ...requiredBriefBoundaryLines(brief),
+  ];
+}
+
+/** Extract the exact intent fields from a built `HandoffBrief` for confirmation binding. */
+export function extractHandoffIntent(brief: HandoffBrief): ConfirmedHandoffIntent {
+  return {
+    userWords: brief.userWords,
+    objective: brief.objective,
+    mode: brief.mode,
+    acceptance: [...brief.acceptance],
+    constraints: [...brief.constraints],
+    decisions: brief.decisions.map(d => ({ what: d.what, why: d.why })),
+    rejected: brief.rejected.map(r => ({ approach: r.approach, why: r.why })),
+    relevantFiles: brief.relevantFiles.map(f => ({ path: f.path, why: f.why })),
+    currentState: brief.currentState,
+    boundaries: {
+      ownsPaths: [...brief.boundaries.ownsPaths],
+      doNotTouch: [...brief.boundaries.doNotTouch],
+    },
+    budget: {
+      minutes: brief.budget.minutes,
+      effort: brief.budget.effort,
+    },
+    refs: [...brief.refs],
+  };
+}
+
+/** Deterministic SHA-256 hex digest over EVERY intent field (user words, mode, objective, acceptance, constraints, decisions, rejected, relevant files, current state, boundaries, refs, budget). */
+export function handoffIntentDigest(intent: ConfirmedHandoffIntent): string {
+  const canonical = {
+    userWords: intent.userWords,
+    mode: intent.mode,
+    objective: intent.objective,
+    acceptance: intent.acceptance,
+    constraints: intent.constraints,
+    decisions: intent.decisions.map(d => ({ what: d.what, why: d.why })),
+    rejected: intent.rejected.map(r => ({ approach: r.approach, why: r.why })),
+    relevantFiles: intent.relevantFiles.map(f => ({ path: f.path, why: f.why })),
+    currentState: intent.currentState,
+    boundaries: {
+      ownsPaths: intent.boundaries.ownsPaths,
+      doNotTouch: intent.boundaries.doNotTouch,
+    },
+    budget: {
+      minutes: intent.budget.minutes,
+      effort: intent.budget.effort,
+    },
+    refs: intent.refs,
+  };
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+}
+
+/** Constant-time equality check for two 64-hex SHA-256 digests. */
+export function handoffIntentDigestsMatch(a: unknown, b: unknown): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  if (!/^[0-9a-f]{64}$/.test(a) || !/^[0-9a-f]{64}$/.test(b)) return false;
+  return timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+}
+
+/** Strict parser for a persisted `ConfirmedHandoffIntent` from confirmation card state or proposal payloads. */
+export function parseConfirmedHandoffIntent(raw: unknown): ConfirmedHandoffIntent | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const userWords = r["userWords"];
+  if (userWords !== null && typeof userWords !== "string") return null;
+  if (typeof r["objective"] !== "string") return null;
+  const mode = r["mode"];
+  if (mode !== "investigate" && mode !== "fix" && mode !== "build" && mode !== "refactor" && mode !== "review") return null;
+  const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(one => typeof one === "string");
+  if (!isStrArr(r["acceptance"]) || !isStrArr(r["constraints"]) || !isStrArr(r["refs"])) return null;
+  if (typeof r["currentState"] !== "string") return null;
+  if (!Array.isArray(r["decisions"]) || !Array.isArray(r["rejected"]) || !Array.isArray(r["relevantFiles"])) return null;
+  const decisions: HandoffDecision[] = [];
+  for (const one of r["decisions"] as unknown[]) {
+    if (one === null || typeof one !== "object" || Array.isArray(one)) return null;
+    const d = one as Record<string, unknown>;
+    if (typeof d["what"] !== "string" || typeof d["why"] !== "string") return null;
+    decisions.push({ what: d["what"], why: d["why"] });
+  }
+  const rejected: HandoffRejected[] = [];
+  for (const one of r["rejected"] as unknown[]) {
+    if (one === null || typeof one !== "object" || Array.isArray(one)) return null;
+    const j = one as Record<string, unknown>;
+    if (typeof j["approach"] !== "string" || typeof j["why"] !== "string") return null;
+    rejected.push({ approach: j["approach"], why: j["why"] });
+  }
+  const relevantFiles: HandoffRelevantFile[] = [];
+  for (const one of r["relevantFiles"] as unknown[]) {
+    if (one === null || typeof one !== "object" || Array.isArray(one)) return null;
+    const f = one as Record<string, unknown>;
+    if (typeof f["path"] !== "string" || typeof f["why"] !== "string") return null;
+    relevantFiles.push({ path: f["path"], why: f["why"] });
+  }
+  const bRaw = r["boundaries"];
+  if (bRaw === null || typeof bRaw !== "object" || Array.isArray(bRaw)) return null;
+  const bRec = bRaw as Record<string, unknown>;
+  if (!isStrArr(bRec["ownsPaths"]) || !isStrArr(bRec["doNotTouch"])) return null;
+  const budRaw = r["budget"];
+  if (budRaw === null || typeof budRaw !== "object" || Array.isArray(budRaw)) return null;
+  const budRec = budRaw as Record<string, unknown>;
+  if (typeof budRec["minutes"] !== "number" || !Number.isInteger(budRec["minutes"]) || budRec["minutes"] < 1 || budRec["minutes"] > 240) return null;
+  if (budRec["effort"] !== "low" && budRec["effort"] !== "medium" && budRec["effort"] !== "high") return null;
+  return {
+    userWords,
+    objective: r["objective"],
+    mode,
+    acceptance: [...r["acceptance"]],
+    constraints: [...r["constraints"]],
+    decisions,
+    rejected,
+    relevantFiles,
+    currentState: r["currentState"],
+    boundaries: {
+      ownsPaths: [...bRec["ownsPaths"]],
+      doNotTouch: [...bRec["doNotTouch"]],
+    },
+    budget: {
+      minutes: budRec["minutes"],
+      effort: budRec["effort"],
+    },
+    refs: [...r["refs"]],
+  };
+}
+
 /**
  * Build a deterministic, secret-scrubbed, strictly bounded (<= 8 KB JSON and <= 8 KB fenced agent text)
  * typed `HandoffBrief` v2.
@@ -617,7 +780,8 @@ export function buildHandoffBrief(input: HandoffBriefInput): HandoffBrief {
   const mode = normalizeMode(input.mode);
 
   const acceptance = dedupeStrings(input.acceptance, 20, 300);
-  const constraints = dedupeStrings(input.constraints, 20, 300);
+  // Constraints are decision-relevant restrictions: never cap or truncate them silently; budget check rejects overflow plainly.
+  const constraints = dedupeStrings(input.constraints, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
 
   const decisions: HandoffDecision[] = [];
   const seenDec = new Set<string>();
@@ -657,9 +821,10 @@ export function buildHandoffBrief(input: HandoffBriefInput): HandoffBrief {
   }
 
   const currentState = truncateUtf8(sanitizeMultiline(input.currentState ?? ""), 1_600);
+  // Boundaries (ownsPaths / doNotTouch) are decision-relevant restrictions: never cap or drop them silently.
   const boundaries: HandoffBoundaries = {
-    ownsPaths: dedupePaths(input.boundaries?.ownsPaths, 40),
-    doNotTouch: dedupePaths(input.boundaries?.doNotTouch, 40),
+    ownsPaths: dedupePaths(input.boundaries?.ownsPaths, Number.POSITIVE_INFINITY),
+    doNotTouch: dedupePaths(input.boundaries?.doNotTouch, Number.POSITIVE_INFINITY),
   };
 
   const minutesRaw = input.budget?.minutes;
@@ -701,7 +866,8 @@ export function buildHandoffBrief(input: HandoffBriefInput): HandoffBrief {
     refs,
   };
 
-  // Deterministically enforce <= HANDOFF_BRIEF_MAX_BYTES UTF-8 JSON bytes while keeping userWords 100% verbatim.
+  // Deterministically enforce <= HANDOFF_BRIEF_MAX_BYTES UTF-8 JSON bytes while keeping userWords, constraints,
+  // and boundaries (ownsPaths / doNotTouch) 100% intact: never drop restrictions to make an oversized brief fit.
   const byteSize = () => Buffer.byteLength(JSON.stringify(brief), "utf8");
   const shrinkText = (key: "currentState" | "objective", floorBytes: number) => {
     const over = byteSize() - HANDOFF_BRIEF_MAX_BYTES;
@@ -716,23 +882,22 @@ export function buildHandoffBrief(input: HandoffBriefInput): HandoffBrief {
   while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.rejected.length > 4) brief.rejected.pop();
   while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.decisions.length > 4) brief.decisions.pop();
   while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.refs.length > 6) brief.refs.pop();
-  while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.constraints.length > 4) brief.constraints.pop();
   while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.acceptance.length > 4) brief.acceptance.pop();
   shrinkText("currentState", 0);
   while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.relevantFiles.length > 0) brief.relevantFiles.pop();
   while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.rejected.length > 0) brief.rejected.pop();
   while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.decisions.length > 0) brief.decisions.pop();
   while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.refs.length > 0) brief.refs.pop();
-  while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.boundaries.doNotTouch.length > 0) brief.boundaries.doNotTouch.pop();
-  while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.boundaries.ownsPaths.length > 0) brief.boundaries.ownsPaths.pop();
-  while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.constraints.length > 0) brief.constraints.pop();
   while (byteSize() > HANDOFF_BRIEF_MAX_BYTES && brief.acceptance.length > 0) brief.acceptance.pop();
   shrinkText("objective", 0);
-  const fencedMinBytes = Buffer.byteLength(wrapAgentBriefLines(requiredBriefHeaderLines(brief)).join("\n"), "utf8");
+  const fencedMinBytes = Buffer.byteLength(wrapAgentBriefLines(requiredBriefLines(brief)).join("\n"), "utf8");
   if (byteSize() > HANDOFF_BRIEF_MAX_BYTES || fencedMinBytes > HANDOFF_BRIEF_MAX_BYTES) {
     const overBytes = Math.max(byteSize(), fencedMinBytes) - HANDOFF_BRIEF_MAX_BYTES;
+    const hasRestrictions = brief.constraints.length > 0 || brief.boundaries.ownsPaths.length > 0 || brief.boundaries.doNotTouch.length > 0;
     throw new HandoffBriefBudgetError(
-      `The handoff brief is too long to include your exact words without cutting them (${overBytes.toLocaleString("en-US")} bytes over the 8 KB limit). Shorten the message and try again.`,
+      hasRestrictions
+        ? `The handoff brief is too long to include your exact words, constraints, and boundaries without cutting them (${overBytes.toLocaleString("en-US")} bytes over the 8 KB limit). Shorten them and try again.`
+        : `The handoff brief is too long to include your exact words without cutting them (${overBytes.toLocaleString("en-US")} bytes over the 8 KB limit). Shorten the message and try again.`,
     );
   }
   return brief;
@@ -771,21 +936,22 @@ function coerceSavedBrief(raw: Record<string, unknown> | null): HandoffBrief | n
 }
 
 /**
- * Build the optional body sections of a HandoffBrief v2 in priority order.
- * Required header lines (`[Handoff Brief...]`, `User words: ...`, and investigate mode rule) are NEVER shed or truncated.
+ * Build the optional body sections of a HandoffBrief v2 in priority order, split around the required
+ * Constraints and Boundaries sections. Required lines (`[Handoff Brief...]`, `User words: ...`, investigate
+ * mode rule, `Constraints:`, and `Boundaries:`) are NEVER shed or truncated.
  */
-function optionalBriefSections(brief: HandoffBrief, meta: HandoffRenderMeta): string[][] {
-  const sections: string[][] = [];
+function optionalBriefSectionsSplit(brief: HandoffBrief, meta: HandoffRenderMeta): { pre: string[][]; post: string[][] } {
+  const pre: string[][] = [];
   if (brief.objective !== "") {
-    sections.push([`Objective: ${brief.objective}`]);
+    pre.push([`Objective: ${brief.objective}`]);
   }
   if (meta.relayChain && meta.relayChain.length > 0) {
     const target = meta.toAgent ? (meta.toModel ? `${meta.toAgent} (${meta.toModel})` : meta.toAgent) : null;
     const tail = meta.fromAgent && target ? ` (from ${meta.fromAgent} to ${target})` : "";
-    sections.push([`Relay: ${meta.relayChain.join(" -> ")}${tail}`]);
+    pre.push([`Relay: ${meta.relayChain.join(" -> ")}${tail}`]);
   }
   if (meta.revision !== undefined) {
-    sections.push([
+    pre.push([
       meta.revision === null
         ? "Current revision: none yet"
         : `Current revision: ${meta.revision.head.slice(0, 7)}${meta.revision.branch === null ? "" : ` on ${meta.revision.branch}`} (build #${meta.revision.run})`,
@@ -795,109 +961,130 @@ function optionalBriefSections(brief: HandoffBrief, meta: HandoffRenderMeta): st
       ...(brief.base.branch !== "" ? [`branch ${brief.base.branch}`] : []),
       ...(brief.base.sha !== "" ? [`commit ${brief.base.sha.slice(0, 7)}`] : []),
     ];
-    sections.push([`Base: ${parts.join(" · ")} — continue from existing changes; do not reset or discard uncommitted work.`]);
+    pre.push([`Base: ${parts.join(" · ")} — continue from existing changes; do not reset or discard uncommitted work.`]);
   }
-  sections.push([`Budget: ${brief.budget.minutes}m · effort ${brief.budget.effort} · output: ${brief.outputFormat}`]);
+  pre.push([`Budget: ${brief.budget.minutes}m · effort ${brief.budget.effort} · output: ${brief.outputFormat}`]);
 
   if (brief.acceptance.length > 0) {
-    sections.push(["Acceptance:", ...brief.acceptance.map(one => `  - ${one}`)]);
+    pre.push(["Acceptance:", ...brief.acceptance.map(one => `  - ${one}`)]);
   }
-  if (brief.constraints.length > 0) {
-    sections.push(["Constraints:", ...brief.constraints.map(one => `  - ${one}`)]);
-  }
-  if (brief.boundaries.ownsPaths.length > 0 || brief.boundaries.doNotTouch.length > 0) {
-    const b: string[] = ["Boundaries:"];
-    if (brief.boundaries.ownsPaths.length > 0) b.push(`  owns: ${brief.boundaries.ownsPaths.join(", ")}`);
-    if (brief.boundaries.doNotTouch.length > 0) b.push(`  do not touch: ${brief.boundaries.doNotTouch.join(", ")}`);
-    sections.push(b);
-  }
+
+  const post: string[][] = [];
   if (brief.decisions.length > 0) {
-    sections.push(["Accepted decisions:", ...brief.decisions.map(d => `  - ${d.what}${d.why !== "" ? ` (why: ${d.why})` : ""}`)]);
+    post.push(["Accepted decisions:", ...brief.decisions.map(d => `  - ${d.what}${d.why !== "" ? ` (why: ${d.why})` : ""}`)]);
   }
   if (brief.rejected.length > 0) {
-    sections.push(["Rejected approaches:", ...brief.rejected.map(r => `  - ${r.approach}${r.why !== "" ? ` (why: ${r.why})` : ""}`)]);
+    post.push(["Rejected approaches:", ...brief.rejected.map(r => `  - ${r.approach}${r.why !== "" ? ` (why: ${r.why})` : ""}`)]);
   }
   if (brief.relevantFiles.length > 0) {
-    sections.push(["Relevant files:", ...brief.relevantFiles.map(f => `  - ${f.path}${f.why !== "" ? ` — ${f.why}` : ""}`)]);
+    post.push(["Relevant files:", ...brief.relevantFiles.map(f => `  - ${f.path}${f.why !== "" ? ` — ${f.why}` : ""}`)]);
   }
   if (meta.openFindings && meta.openFindings.length > 0) {
-    sections.push(["Open findings:", ...meta.openFindings.map(one => `  ${one}`)]);
+    post.push(["Open findings:", ...meta.openFindings.map(one => `  ${one}`)]);
   }
   if (meta.verification && meta.verification.length > 0) {
-    sections.push(["Verification:", ...meta.verification.map(one => `  ${one.revision?.slice(0, 7) ?? "no commit"}: ${one.words} (${one.href})`)]);
+    post.push(["Verification:", ...meta.verification.map(one => `  ${one.revision?.slice(0, 7) ?? "no commit"}: ${one.words} (${one.href})`)]);
   }
   if (meta.beforeAfter && meta.beforeAfter.length > 0) {
-    sections.push(["Before and after:", ...meta.beforeAfter.map(one => `  ${one}`)]);
+    post.push(["Before and after:", ...meta.beforeAfter.map(one => `  ${one}`)]);
   }
   if (brief.currentState !== "") {
-    sections.push([`Current state: ${brief.currentState}`]);
+    post.push([`Current state: ${brief.currentState}`]);
   }
   if (brief.refs.length > 0) {
-    sections.push(["Refs:", ...brief.refs.map(ref => `  - ${ref}`)]);
+    post.push(["Refs:", ...brief.refs.map(ref => `  - ${ref}`)]);
   }
   if (meta.nextAction) {
-    sections.push([`Next action: ${meta.nextAction}`]);
+    post.push([`Next action: ${meta.nextAction}`]);
   }
   if (meta.more && meta.more > 0) {
-    sections.push([`${meta.more} more on the task page.`]);
+    post.push([`${meta.more} more on the task page.`]);
   }
-  return sections;
+  return { pre, post };
 }
 
 /**
  * Render a HandoffBrief v2 strictly within `maxBytes` UTF-8 bytes (accounting for `wrapAgentBriefLines` + `fence`
- * overhead when `fenced` is true). NEVER truncates `userWords`; throws `HandoffBriefBudgetError` if the required
- * header lines alone exceed `maxBytes`.
+ * overhead when `fenced` is true). NEVER truncates `userWords`, `constraints`, or `boundaries`; throws
+ * `HandoffBriefBudgetError` if those required sections alone exceed `maxBytes`.
  */
 function renderBriefLinesBounded(brief: HandoffBrief, meta: HandoffRenderMeta, maxBytes: number, fenced: boolean): string[] {
   const format = (body: readonly string[]): string[] => (fenced ? wrapAgentBriefLines(body) : [...body]);
   const fits = (body: readonly string[]): boolean => Buffer.byteLength(format(body).join("\n"), "utf8") <= maxBytes;
 
-  const body = requiredBriefHeaderLines(brief);
-  if (!fits(body)) {
-    const actual = Buffer.byteLength(format(body).join("\n"), "utf8");
+  const header = requiredBriefHeaderLines(brief);
+  const mustRestrictions = [
+    ...requiredBriefConstraintLines(brief),
+    ...requiredBriefBoundaryLines(brief),
+  ];
+  const minimum = [...header, ...mustRestrictions];
+  if (!fits(minimum)) {
+    const actual = Buffer.byteLength(format(minimum).join("\n"), "utf8");
     throw new HandoffBriefBudgetError(
-      `The handoff brief is too long to include your exact words without cutting them (${(actual - maxBytes).toLocaleString("en-US")} bytes over the limit). Shorten the message and try again.`,
+      mustRestrictions.length > 0
+        ? `The handoff brief is too long to include your exact words, constraints, and boundaries without cutting them (${(actual - maxBytes).toLocaleString("en-US")} bytes over the limit). Shorten them and try again.`
+        : `The handoff brief is too long to include your exact words without cutting them (${(actual - maxBytes).toLocaleString("en-US")} bytes over the limit). Shorten the message and try again.`,
     );
   }
 
-  for (const section of optionalBriefSections(brief, meta)) {
-    if (fits([...body, ...section])) {
-      body.push(...section);
-      continue;
-    }
-    // Partial fit for multi-line list sections (keep header + as many items as fit).
-    if (section.length > 1) {
-      const candidate = [...body, section[0]!];
-      let added = 0;
-      for (let i = 1; i < section.length; i += 1) {
-        if (!fits([...candidate, section[i]!])) break;
-        candidate.push(section[i]!);
-        added += 1;
+  const preKept: string[] = [];
+  const postKept: string[] = [];
+  const assembled = (extraPre: readonly string[] = [], extraPost: readonly string[] = []): string[] => [
+    ...header,
+    ...preKept,
+    ...extraPre,
+    ...mustRestrictions,
+    ...postKept,
+    ...extraPost,
+  ];
+
+  const appendOptional = (sections: readonly string[][], target: "pre" | "post") => {
+    const dest = target === "pre" ? preKept : postKept;
+    const fitsWith = (extra: readonly string[]) =>
+      fits(target === "pre" ? assembled(extra, []) : assembled([], extra));
+    for (const section of sections) {
+      if (fitsWith(section)) {
+        dest.push(...section);
+        continue;
       }
-      if (added > 0) {
-        body.splice(0, body.length, ...candidate);
+      // Partial fit for multi-line list sections (keep header + as many items as fit).
+      if (section.length > 1) {
+        const candidate: string[] = [section[0]!];
+        let added = 0;
+        for (let i = 1; i < section.length; i += 1) {
+          if (!fitsWith([...candidate, section[i]!])) break;
+          candidate.push(section[i]!);
+          added += 1;
+        }
+        if (added > 0) {
+          dest.push(...candidate);
+        }
+        continue;
       }
-      continue;
-    }
-    // Single-line optional text section (e.g. Objective or Current state): trim only if enough room remains.
-    const line = section[0]!;
-    const colon = line.indexOf(": ");
-    if (colon > 0) {
-      const prefix = line.slice(0, colon + 2);
-      const val = line.slice(colon + 2);
-      const baseBytes = Buffer.byteLength(format([...body, `${prefix}…`]).join("\n"), "utf8");
-      const avail = maxBytes - baseBytes;
-      if (avail >= 48) {
-        const trimmed = truncateUtf8(val, avail, "…");
-        if (trimmed !== "" && fits([...body, `${prefix}${trimmed}`])) {
-          body.push(`${prefix}${trimmed}`);
+      // Single-line optional text section (e.g. Objective or Current state): trim only if enough room remains.
+      const line = section[0]!;
+      const colon = line.indexOf(": ");
+      if (colon > 0) {
+        const prefix = line.slice(0, colon + 2);
+        const val = line.slice(colon + 2);
+        const baseLines = target === "pre" ? assembled([`${prefix}…`], []) : assembled([], [`${prefix}…`]);
+        const baseBytes = Buffer.byteLength(format(baseLines).join("\n"), "utf8");
+        const avail = maxBytes - baseBytes;
+        if (avail >= 48) {
+          const trimmed = truncateUtf8(val, avail, "…");
+          if (trimmed !== "" && fitsWith([`${prefix}${trimmed}`])) {
+            dest.push(`${prefix}${trimmed}`);
+          }
         }
       }
     }
-  }
+  };
 
-  return format(body);
+  const { pre, post } = optionalBriefSectionsSplit(brief, meta);
+  appendOptional(pre, "pre");
+  appendOptional(post, "post");
+
+  return format(assembled());
 }
 
 /**
@@ -1026,8 +1213,9 @@ export function persistTaskHandoffIntent(
   store: Store,
   taskId: string,
   intent: HandoffBriefInput,
+  options: { replace?: boolean } = {},
 ): HandoffBrief {
-  const existing = coerceSavedBrief(readTaskHandoffBrief(store, taskId));
+  const existing = options.replace === true ? null : coerceSavedBrief(readTaskHandoffBrief(store, taskId));
   const merged = buildHandoffBrief({
     userWords: intent.userWords !== undefined ? intent.userWords : (existing?.userWords ?? null),
     objective: intent.objective ?? existing?.objective ?? "",
@@ -1586,13 +1774,115 @@ export function previewTaskHandoff(
   };
 }
 
+function buildResolvedTaskHandoffBrief(
+  store: Store,
+  taskId: string,
+  ref: TaskRef,
+  ctx: ReturnType<typeof readTaskContextForHandoff>,
+  intent: HandoffIntentInput | null | undefined,
+  rawNote: string,
+  evidenceRoot: string | undefined,
+  now: Date,
+): HandoffBrief {
+  const existingView = handoffBriefForTask(store, evidenceRoot ?? "", taskId, now, intent ?? undefined);
+
+  const stateParts: string[] = [];
+  if (intent?.currentState) stateParts.push(intent.currentState);
+  else if (existingView?.brief.currentState) stateParts.push(existingView.brief.currentState);
+  if (rawNote !== "") stateParts.push(`Handoff note: ${rawNote}`);
+  if (ctx.checkSummary.status !== "none" || ctx.checkSummary.summary) {
+    const cmd = ctx.checkSummary.command ? ` (${ctx.checkSummary.command})` : "";
+    const detail = ctx.checkSummary.summary ? ` — ${ctx.checkSummary.summary}` : "";
+    stateParts.push(`Checks: ${ctx.checkSummary.status}${cmd}${detail}`);
+  }
+  if (ctx.diffStat !== "") stateParts.push(`Diff stat: ${ctx.diffStat}`);
+  if (ctx.priorSummary !== "") stateParts.push(`Prior summary: ${ctx.priorSummary}`);
+
+  return buildHandoffBrief({
+    userWords: intent?.userWords !== undefined ? intent.userWords : (existingView?.brief.userWords ?? null),
+    objective: intent?.objective ?? existingView?.brief.objective ?? ctx.goal,
+    mode: intent?.mode ?? existingView?.brief.mode ?? (ref.deliverable === "report" ? "investigate" : "build"),
+    acceptance: intent?.acceptance !== undefined && intent.acceptance.length > 0
+      ? intent.acceptance
+      : (existingView?.brief.acceptance ?? []),
+    constraints: [...(existingView?.brief.constraints ?? []), ...(intent?.constraints ?? []), ...ctx.standingDirections],
+    decisions: [...(existingView?.brief.decisions ?? []), ...(intent?.decisions ?? [])],
+    rejected: [...(existingView?.brief.rejected ?? []), ...(intent?.rejected ?? [])],
+    relevantFiles: [
+      ...(intent?.relevantFiles ?? []),
+      ...(existingView?.brief.relevantFiles ?? []),
+      ...ctx.changedFiles.map(path => ({ path, why: "changed in worktree" })),
+    ],
+    currentState: stateParts.join(" · "),
+    boundaries: {
+      ownsPaths: [...(existingView?.brief.boundaries.ownsPaths ?? []), ...(intent?.boundaries?.ownsPaths ?? [])],
+      doNotTouch: [...(existingView?.brief.boundaries.doNotTouch ?? []), ...(intent?.boundaries?.doNotTouch ?? [])],
+    },
+    budget: {
+      minutes: intent?.budget?.minutes ?? existingView?.brief.budget.minutes ?? 30,
+      effort: intent?.budget?.effort ?? existingView?.brief.budget.effort ?? "medium",
+    },
+    base: {
+      branch: ctx.branch ?? existingView?.brief.base.branch ?? "",
+      sha: ctx.headSha ?? existingView?.brief.base.sha ?? "",
+    },
+    refs: [...(existingView?.brief.refs ?? []), ...(intent?.refs ?? []), ...ctx.artifactRefs],
+  });
+}
+
+/**
+ * Prepare the exact, fully resolved `ConfirmedHandoffIntent` and its confirmation digest for a task handoff card
+ * before human confirmation. Merges any saved brief + submitted intent + live task context here so the confirmation
+ * card displays and binds EVERY field execution will consume, and execution never merges additional saved intent later.
+ */
+export function prepareTaskHandoffIntent(
+  store: Store,
+  taskId: string,
+  opts: { intent?: HandoffIntentInput | null; note?: string | null; evidenceRoot?: string; now?: Date } = {},
+): { preview: TaskHandoffPreview; brief: HandoffBrief; confirmedIntent: ConfirmedHandoffIntent; intentDigest: string } | null {
+  const task = store.getTask(taskId);
+  const ref = store.lookupRef(taskId);
+  if (task === null || ref === null) return null;
+  const now = opts.now ?? new Date();
+  const ctx = readTaskContextForHandoff(store, taskId, ref, opts.evidenceRoot, now);
+  const { insertions, deletions } = parseDiffCounts(ctx.diffStat, ctx.diffExcerpt);
+  const preview: TaskHandoffPreview = {
+    taskId,
+    title: task.title,
+    repo: ref.repo,
+    currentAgent: ctx.currentAgent,
+    fromAgent: ctx.currentAgent,
+    currentModel: ctx.currentModel,
+    coordinator: taskCoordinatorOf(store, taskId),
+    branch: ctx.branch,
+    headSha: ctx.headSha,
+    worktreeActive: ctx.worktreeActive,
+    changedFiles: ctx.changedFiles,
+    changedFilesCount: ctx.changedFiles.length,
+    insertions,
+    deletions,
+    diffStat: ctx.diffStat,
+    checkStatus: ctx.checkSummary.status,
+    checkSummary: ctx.checkSummary,
+    standingDirectionsCount: ctx.standingDirections.length,
+    relayChain: ctx.relayChain.length > 0 ? ctx.relayChain : [ctx.currentAgent],
+    readyAgents: handoffTargetsOf(store, taskId, ref, now),
+  };
+  const rawNote = (opts.note ?? "").trim();
+  const brief = buildResolvedTaskHandoffBrief(store, taskId, ref, ctx, opts.intent ?? null, rawNote, opts.evidenceRoot, now);
+  const confirmedIntent = extractHandoffIntent(brief);
+  const intentDigest = handoffIntentDigest(confirmedIntent);
+  return { preview, brief, confirmedIntent, intentDigest };
+}
+
 type HandoffRefusal = Extract<ExecuteTaskHandoffResult, { ok: false }>;
 const refuse = (status: number, reason: HandoffRefusal["reason"], error: string): HandoffRefusal => ({ ok: false, status, reason, error });
 
 /**
  * Hand a task from its current builder to `toAgent`, keeping its branch and worktree, and make it real:
- * builds a typed `HandoffBrief` v2 (merging typed intent + saved brief + live Toolroll records), persists it,
- * renders it via the single host template (user words first), and files it as the steering note for the new agent.
+ * builds a typed `HandoffBrief` v2 (using ONLY `confirmedIntent` when bound by a confirmation digest, with zero
+ * post-confirmation merging of saved intent; otherwise merging typed intent + saved brief + live Toolroll records),
+ * persists it, renders it via the single host template (user words first), and files it as the steering note for the new agent.
  */
 export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput): ExecuteTaskHandoffResult {
   const now = input.now ?? new Date();
@@ -1602,6 +1892,16 @@ export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput)
   if (askedModel !== null && !validModelId(askedModel)) return refuse(400, "invalid-model", "That model name isn't valid.");
   const rawNote = (input.note ?? "").trim();
   if (rawNote !== "" && scanForSecrets(rawNote).length > 0) return refuse(400, "invalid-note", "Take the password or key out of the note, then hand off again.");
+
+  const hasConfirmed = input.confirmedIntent !== undefined || input.confirmedIntentDigest !== undefined;
+  let verifiedConfirmed: ConfirmedHandoffIntent | null = null;
+  if (hasConfirmed) {
+    const parsedConfirmed = parseConfirmedHandoffIntent(input.confirmedIntent);
+    if (parsedConfirmed === null || !handoffIntentDigestsMatch(handoffIntentDigest(parsedConfirmed), input.confirmedIntentDigest)) {
+      return refuse(409, "intent-mismatch", "Handoff intent does not match the confirmed digest. Ask for a fresh handoff card.");
+    }
+    verifiedConfirmed = parsedConfirmed;
+  }
 
   const task = store.getTask(input.taskId);
   const ref = store.lookupRef(input.taskId);
@@ -1633,55 +1933,42 @@ export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput)
   const ctx = readTaskContextForHandoff(store, input.taskId, ref, input.evidenceRoot, now);
   const relayChain = normalizeRelayChain(ctx.relayChain, ctx.currentAgent, toAgent);
   let prevBrief: Record<string, unknown> | null = null;
-  let existingView: TaskHandoffBriefView | null = null;
   let brief: HandoffBrief;
   let renderedBrief: string;
   try {
+    // Read previous brief ONLY for rollback if route update fails; never merged when verifiedConfirmed is present.
     prevBrief = readTaskHandoffBrief(store, input.taskId);
-    existingView = handoffBriefForTask(store, input.evidenceRoot ?? "", input.taskId, now, input.intent);
-
-    const stateParts: string[] = [];
-    if (input.intent?.currentState) stateParts.push(input.intent.currentState);
-    else if (existingView?.brief.currentState) stateParts.push(existingView.brief.currentState);
-    if (rawNote !== "") stateParts.push(`Handoff note: ${rawNote}`);
-    if (ctx.checkSummary.status !== "none" || ctx.checkSummary.summary) {
-      const cmd = ctx.checkSummary.command ? ` (${ctx.checkSummary.command})` : "";
-      const detail = ctx.checkSummary.summary ? ` — ${ctx.checkSummary.summary}` : "";
-      stateParts.push(`Checks: ${ctx.checkSummary.status}${cmd}${detail}`);
+    if (verifiedConfirmed !== null) {
+      brief = buildHandoffBrief({
+        userWords: verifiedConfirmed.userWords,
+        objective: verifiedConfirmed.objective,
+        mode: verifiedConfirmed.mode,
+        acceptance: verifiedConfirmed.acceptance,
+        constraints: verifiedConfirmed.constraints,
+        decisions: verifiedConfirmed.decisions,
+        rejected: verifiedConfirmed.rejected,
+        relevantFiles: verifiedConfirmed.relevantFiles,
+        currentState: verifiedConfirmed.currentState,
+        boundaries: {
+          ownsPaths: verifiedConfirmed.boundaries.ownsPaths,
+          doNotTouch: verifiedConfirmed.boundaries.doNotTouch,
+        },
+        budget: {
+          minutes: verifiedConfirmed.budget.minutes,
+          effort: verifiedConfirmed.budget.effort,
+        },
+        base: {
+          branch: ctx.branch ?? "",
+          sha: ctx.headSha ?? "",
+        },
+        refs: verifiedConfirmed.refs,
+      });
+      if (!handoffIntentDigestsMatch(handoffIntentDigest(extractHandoffIntent(brief)), input.confirmedIntentDigest)) {
+        return refuse(409, "intent-mismatch", "Handoff brief changed while finalizing and no longer matches what was confirmed. Ask for a fresh handoff card.");
+      }
+    } else {
+      brief = buildResolvedTaskHandoffBrief(store, input.taskId, ref, ctx, input.intent ?? null, rawNote, input.evidenceRoot, now);
     }
-    if (ctx.diffStat !== "") stateParts.push(`Diff stat: ${ctx.diffStat}`);
-    if (ctx.priorSummary !== "") stateParts.push(`Prior summary: ${ctx.priorSummary}`);
-
-    brief = buildHandoffBrief({
-      userWords: input.intent?.userWords !== undefined ? input.intent.userWords : (existingView?.brief.userWords ?? null),
-      objective: input.intent?.objective ?? existingView?.brief.objective ?? ctx.goal,
-      mode: input.intent?.mode ?? existingView?.brief.mode ?? (ref.deliverable === "report" ? "investigate" : "build"),
-      acceptance: input.intent?.acceptance !== undefined && input.intent.acceptance.length > 0
-        ? input.intent.acceptance
-        : (existingView?.brief.acceptance ?? []),
-      constraints: [...(existingView?.brief.constraints ?? []), ...(input.intent?.constraints ?? []), ...ctx.standingDirections],
-      decisions: [...(existingView?.brief.decisions ?? []), ...(input.intent?.decisions ?? [])],
-      rejected: [...(existingView?.brief.rejected ?? []), ...(input.intent?.rejected ?? [])],
-      relevantFiles: [
-        ...(input.intent?.relevantFiles ?? []),
-        ...(existingView?.brief.relevantFiles ?? []),
-        ...ctx.changedFiles.map(path => ({ path, why: "changed in worktree" })),
-      ],
-      currentState: stateParts.join(" · "),
-      boundaries: {
-        ownsPaths: [...(existingView?.brief.boundaries.ownsPaths ?? []), ...(input.intent?.boundaries?.ownsPaths ?? [])],
-        doNotTouch: [...(existingView?.brief.boundaries.doNotTouch ?? []), ...(input.intent?.boundaries?.doNotTouch ?? [])],
-      },
-      budget: {
-        minutes: input.intent?.budget?.minutes ?? existingView?.brief.budget.minutes ?? 30,
-        effort: input.intent?.budget?.effort ?? existingView?.brief.budget.effort ?? "medium",
-      },
-      base: {
-        branch: ctx.branch ?? existingView?.brief.base.branch ?? "",
-        sha: ctx.headSha ?? existingView?.brief.base.sha ?? "",
-      },
-      refs: [...(existingView?.brief.refs ?? []), ...(input.intent?.refs ?? []), ...ctx.artifactRefs],
-    });
 
     renderedBrief = renderHandoffBrief(brief, {
       fromAgent: ctx.currentAgent,

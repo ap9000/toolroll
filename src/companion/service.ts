@@ -222,6 +222,7 @@ export class CompanionService {
   private admission: Promise<void> = Promise.resolve();
   /** A change the relay didn't hear yet: a fresh full-set PUT is owed (retried while connected, and on reconnect). */
   private reconcileOwed = false;
+  private reconcileEpoch = 0;
   private reconcileTimer: ReturnType<typeof setTimeout> | null = null;
   private reconcileAttempt = 0;
   private tailnet: { ip: string | null; found: boolean; at: number } = { ip: null, found: false, at: -Infinity };
@@ -441,13 +442,23 @@ export class CompanionService {
 
   /** A change didn't reach the relay: a fresh full-set PUT, retried with backoff while connected (and on reconnect). */
   private oweReconcile(): void {
+    this.reconcileEpoch += 1;
     this.reconcileOwed = true;
     if (this.reconcileTimer !== null || this.stopped || this.socket === null) return;
     const wait = Math.min(30_000, 1_000 * 2 ** Math.min(this.reconcileAttempt, 5));
     this.reconcileTimer = setTimeout(() => {
       this.reconcileTimer = null;
       if (this.stopped || this.socket === null || !this.reconcileOwed) return;
-      this.reconcile().then(() => { this.reconcileAttempt = 0; }, () => { this.reconcileAttempt += 1; this.oweReconcile(); });
+      this.reconcile().then(
+        () => {
+          this.reconcileAttempt = 0;
+          if (this.reconcileOwed) this.oweReconcile();
+        },
+        () => {
+          this.reconcileAttempt += 1;
+          this.oweReconcile();
+        },
+      );
     }, wait);
     this.reconcileTimer.unref?.();
   }
@@ -608,7 +619,7 @@ export class CompanionService {
    * runs); registers first only when the relay doesn't know this machine. */
   private reconcile(): Promise<void> {
     return this.admit(async () => {
-      this.reconcileOwed = false;
+      const epoch = this.reconcileEpoch;
       const put = () => this.relayRequest("PUT", `/v1/machines/${this.engine.hostKeys.machineId}/devices`, { devices: this.engine.admittedDevices() });
       try {
         try {
@@ -618,6 +629,7 @@ export class CompanionService {
           await this.register();
           await put();
         }
+        if (this.reconcileEpoch === epoch) this.reconcileOwed = false;
       } catch (error) {
         this.reconcileOwed = true;
         throw error;
@@ -633,7 +645,7 @@ export class CompanionService {
         const headers = { get: (name: string) => { const value = res.headers[name.toLowerCase()]; return typeof value === "string" ? value : null; } };
         const refusal = refusalOf(res.statusCode ?? 0, headers, "", this.nowMs());
         res.resume();
-        if (machineUnknown(refusal)) this.reconcileOwed = true; // the next connect's PUT registers first
+        if (machineUnknown(refusal)) { this.reconcileEpoch += 1; this.reconcileOwed = true; } // the next connect's PUT registers first
         reject(refusal);
       });
       socket.once("error", error => reject(error));

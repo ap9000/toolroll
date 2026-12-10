@@ -82,7 +82,7 @@ import { activeUnattendedGrant } from "./flow-unattended.js";
 import { planInChat } from "./chat-decide.js";
 import { flowDecisionAt } from "./chat-flow.js";
 import { flowPersonOf } from "./flow-send.js";
-import { buildHandoffBrief, HandoffBriefBudgetError, parseHandoffIntentInput } from "./agent-handoff.js";
+import { buildHandoffBrief, extractHandoffIntent, HandoffBriefBudgetError, handoffIntentDigest, parseHandoffIntentInput, type ConfirmedHandoffIntent } from "./agent-handoff.js";
 import { findingsInReach, findingSourceWords, findingStandingWords } from "./findings.js";
 import { flowInsights } from "./flow-insights.js";
 import { CARD_SOURCES, cardCatalogWords, readCardSpec } from "./card-catalog.js";
@@ -1979,12 +1979,23 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       // A level, or the person's own words ("skip the tests", "run the full checks").
       const checks = args["checks"] === undefined ? null : isCheckLevel(args["checks"]) ? args["checks"] : typeof args["checks"] === "string" ? checkLevelFromWords(args["checks"]) : null;
       if (args["checks"] !== undefined && checks === null) return { ok: false, message: "checks is quick, full or off" };
-      const handoffIntent = parsedIntent.hasExplicitFields || parsedIntent.intent.userWords !== undefined
+      const rawHandoffIntent = parsedIntent.hasExplicitFields || parsedIntent.intent.userWords !== undefined
         ? { ...parsedIntent.intent, ...(report && intentMode === undefined ? { mode: "investigate" as const } : {}) }
         : undefined;
-      if (handoffIntent !== undefined) {
-        try { buildHandoffBrief({ ...handoffIntent, objective: handoffIntent.objective ?? String(args["goal"] ?? "") }); }
-        catch (error) {
+      let handoffIntent: ConfirmedHandoffIntent | undefined;
+      let handoffIntentDigestValue: string | undefined;
+      if (rawHandoffIntent !== undefined) {
+        try {
+          const built = buildHandoffBrief({
+            ...rawHandoffIntent,
+            objective: rawHandoffIntent.objective ?? String(args["goal"] ?? ""),
+            mode: rawHandoffIntent.mode ?? (report ? "investigate" : "build"),
+            acceptance: rawHandoffIntent.acceptance ?? acceptance.map(a => a.statement),
+            constraints: [...(rawHandoffIntent.constraints ?? []), ...(not !== null && not.trim() !== "" ? [not.trim()] : [])],
+          });
+          handoffIntent = extractHandoffIntent(built);
+          handoffIntentDigestValue = handoffIntentDigest(handoffIntent);
+        } catch (error) {
           if (error instanceof HandoffBriefBudgetError) return { ok: false, message: error.message };
           throw error;
         }
@@ -1995,7 +2006,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         {
           repo, repoId: args["repo"], title: args["title"], goal: args["goal"], not, touches: mergedTouches, acceptance, planning, report,
           ...(checks === null || report ? {} : { checks }),
-          ...(handoffIntent === undefined ? {} : { handoffIntent }),
+          ...(handoffIntent === undefined ? {} : { handoffIntent, handoffIntentDigest: handoffIntentDigestValue }),
         },
         { repo: args["repo"], deliverable: report ? "report" : "branch", planning: report ? "not needed for a scout" : planning, awaiting: "the operator's confirmation" },
       );

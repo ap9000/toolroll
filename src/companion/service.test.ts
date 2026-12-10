@@ -492,13 +492,24 @@ describe("the direct path: a phone on this Mac's network, no relay", () => {
     const phone = await pairPhone(service, "owner:A");
     const realFetch = globalThis.fetch;
     let failed = 0;
+    let putStarted = false;
+    let releasePut!: () => void;
+    const putGate = new Promise<void>(resolve => { releasePut = resolve; });
     globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       if (init?.method === "DELETE" && failed === 0) { failed += 1; throw new TypeError("fetch failed"); }
+      if (init?.method === "PUT" && failed === 1 && !putStarted) {
+        putStarted = true;
+        await putGate;
+      }
       return realFetch(input, init);
     }) as typeof fetch;
-    cleanups.push(() => { globalThis.fetch = realFetch; });
+    cleanups.push(() => { releasePut(); globalThis.fetch = realFetch; });
     expect(service.removePhone(phone.deviceId, "owner")).toBe(true);
     await until(() => failed === 1 && service.owesReconcile);
+    await until(() => putStarted, 8_000);
+    // While the reconcile PUT is still in flight, the relay does not have the removal yet: owesReconcile must stay true.
+    expect(service.owesReconcile).toBe(true);
+    releasePut();
     await until(() => !service.owesReconcile, 8_000);
     expect(service.status().hosted.state).toBe("connected");
     await expect(connectPhone(phone)).rejects.toThrow(/refused 40[134]/);
