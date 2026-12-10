@@ -41,8 +41,11 @@ import { classifyGateFailure, describeGateFailure, gateFailureSummary, type Gate
 import { propose, approve, liveReleaseOf, releaseCheckScope } from "./scope.js";
 import { headWithin } from "./names.js";
 import { recordExecClass } from "./route-store.js";
-import { changedFilesOf } from "./result-completion.js";
-import { recordWorkerDoneReceipt, type WorkerDoneCheckStatus } from "./worker-receipt.js";
+import {
+  buildAndRecordWorkerDoneReceipt,
+  markWorkerDonePending,
+  recordWorkerDoneReceiptFailure,
+} from "./worker-receipt.js";
 
 /**
  * Which road is disposing. 'tick' = the unattended loop: full task
@@ -158,55 +161,62 @@ export function maybeRequestAutoReview(store: Store, repo: string, runId: number
   queueBuildReview(store, repo, runId, root, now);
 }
 
-/** Emit a typed worker done receipt (`outcome`, verified `files`, real `checks`, `head`) to wake Lead via WakeHub. */
+type PendingDoneReceipt = {
+  taskId: string;
+  runId: number;
+  repo: string;
+  evRoot: string;
+  outcome: "succeeded" | "failed";
+};
+
+/**
+ * Build and store the typed worker done receipt after settlement has already durably committed
+ * `WORKER_DONE_PENDING_ACTION`. If building or storing fails, record a diagnosable error row and
+ * leave the pending intent intact so the assignment sweep reconstructs it (never silently lost).
+ */
 function emitWorkerDoneReceipt(
   store: Store,
-  repo: string,
-  evRoot: string,
-  taskId: string,
-  runId: number,
-  outcome: "succeeded" | "failed",
+  pending: PendingDoneReceipt,
   now: Date,
 ): void {
   try {
-    const files = outcome === "succeeded" ? (changedFilesOf(store, runId, evRoot) ?? []) : [];
-    const check = store.runCheckFor(runId);
-    const status: WorkerDoneCheckStatus = check === null
-      ? "not-run"
-      : check.status === "passed"
-        ? "passed"
-        : check.status === "failed"
-          ? "failed"
-          : "pending";
-    const command = store.liveVerifyCommand(repo)?.command ?? null;
-    const head = store.getRun(runId)?.headRevision ?? null;
-    recordWorkerDoneReceipt(
-      store,
-      {
-        taskId,
-        runId,
-        repo,
-        outcome,
-        files,
-        checks: { status, exitCode: check?.exitCode ?? null, command },
-        head,
-      },
-      now,
-    );
-  } catch {
-    /* receipt emission never compromises a settled build outcome */
+    buildAndRecordWorkerDoneReceipt(store, pending, now);
+  } catch (error) {
+    try {
+      recordWorkerDoneReceiptFailure(store, pending, error, now);
+    } catch {
+      /* WORKER_DONE_PENDING_ACTION is already durably committed for sweep reconstruction */
+    }
   }
 }
 
 export function disposeBuildOutcome(context: DisposeContext, result: BuildResult): Disposition {
   // Stop and every terminal side effect compete under the same SQLite
   // write lock. A separate preliminary transaction leaves a completion gap.
-  return context.store.transact(() => disposeBuildOutcomeLocked(context, result));
+  // Pending receipt intents commit atomically inside this transaction; the receipt itself
+  // is built and stored right after commit so disk reads never hold the write lock and
+  // any failure leaves a durable, diagnosable pending intent for sweep reconstruction.
+  let pendingReceipt: PendingDoneReceipt | null = null;
+  const disposition = context.store.transact(() =>
+    disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; }),
+  );
+  if (pendingReceipt !== null) {
+    emitWorkerDoneReceipt(context.store, pendingReceipt, context.clock());
+  }
+  return disposition;
 }
 
-function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult): Disposition {
+function disposeBuildOutcomeLocked(
+  context: DisposeContext,
+  result: BuildResult,
+  scheduleReceipt: (pending: PendingDoneReceipt) => void,
+): Disposition {
   const { store, policy, leaseId, runId, taskId, taskRef, runner, repo, branch, origin, provider, model, worktreePath, clock } =
     context;
+  const queueReceipt = (outcome: "succeeded" | "failed", evRoot = context.evidenceRoot ?? evidenceRoot(homedir())): void => {
+    markWorkerDonePending(store, { taskId, runId, repo, outcome }, clock());
+    scheduleReceipt({ taskId, runId, repo, evRoot, outcome });
+  };
 
   // THE STOP FENCE at settlement (v52), before any arm below and inside
   // its own transaction: a stop recorded against this attempt (or the
@@ -258,6 +268,7 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
         committed: result.committed,
         now: clock(),
       });
+      queueReceipt("succeeded");
       return { kind: "built", committed: result.committed, noChange: result.noChange === true };
     }
     if (leaseId === undefined) return { kind: "built-fenced" };
@@ -339,7 +350,7 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
       maybeRequestAutoReview(store, repo, runId, result.committed, result.noChange === true, clock(), context.evidenceRoot);
       const evRoot = context.evidenceRoot ?? evidenceRoot(homedir());
       followBuiltRun(store, repo, evRoot, runId, worktreePath, clock());
-      emitWorkerDoneReceipt(store, repo, evRoot, taskId, runId, "succeeded", clock());
+      queueReceipt("succeeded", evRoot);
       return { kind: "built", committed: result.committed, noChange: result.noChange === true };
     }
     store.transact(() => {
@@ -398,7 +409,7 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
     const outcome = STANDALONE_BROKE_REASONS.has(result.reason) ? "failed" : "refused";
     if (outcome === "failed") recordExecClass(store, runId, result.reason);
     store.finishRun(runId, { outcome, reason: result.reason, now: clock() });
-    if (outcome === "failed") emitWorkerDoneReceipt(store, repo, context.evidenceRoot ?? evidenceRoot(homedir()), taskId, runId, "failed", clock());
+    if (outcome === "failed") queueReceipt("failed");
     return { kind: "recorded", outcome };
   }
 
@@ -469,7 +480,7 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
     if (result.agentSaid !== undefined && result.agentSaid.length > 0) recordAgentSaid(store, runId, result.agentSaid);
     if (leaseId === undefined) {
       store.finishRun(runId, { outcome: "failed", reason: result.reason, now: clock() });
-      emitWorkerDoneReceipt(store, repo, context.evidenceRoot ?? evidenceRoot(homedir()), taskId, runId, "failed", clock());
+      queueReceipt("failed");
       return { kind: "failed", failureClass, disposition: null, strikes: null, sealed: false, closedState: null };
     }
     const sealed = finalize(store, leaseId, {
@@ -482,7 +493,7 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
       now: clock(),
     });
     if (sealed.ok && sealed.disposition === "closed") {
-      emitWorkerDoneReceipt(store, repo, context.evidenceRoot ?? evidenceRoot(homedir()), taskId, runId, "failed", clock());
+      queueReceipt("failed");
     }
     return {
       kind: "failed",

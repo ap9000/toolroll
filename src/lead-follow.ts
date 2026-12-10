@@ -20,7 +20,14 @@ import { moveSweepCursor, OBSERVE_ROUNDS, OwnWrites, sweepIfMovedAsync, writeObs
 import { WORKSPACE_REVISION_KEY } from './workspace-revision.js';
 import { loopSlicer } from './loop-yield.js';
 import { WakePoker, wakeHubFor } from './wake-hub.js';
-import { latestWorkerDoneReceiptForRun, readWorkerDoneReceiptsAfter, type WorkerDoneCheckSummary, type WorkerDoneReceipt } from './worker-receipt.js';
+import {
+  hasFreshPendingWorkerDoneReceipts,
+  latestWorkerDoneReceiptForRun,
+  readWorkerDoneReceiptsAfter,
+  reconstructPendingWorkerDoneReceipts,
+  type WorkerDoneCheckSummary,
+  type WorkerDoneReceipt,
+} from './worker-receipt.js';
 
 const CONFIG = 'lead follow configured';
 /** What follow status reads while nothing is waiting on the lead. */
@@ -134,6 +141,8 @@ function dispatchStallOverride(store: Store, a: AssignmentSnapshot, grant: Grant
  * becomes an immutable status event in the grant's own inbox. */
 async function observe(input: LeadFollowInput, grant: Grant, now: Date): Promise<void> {
   const { store } = input, root = input.evidenceRoot;
+  // Reconstruct any done receipts whose initial emission failed so the assignment sweep never loses a finished run.
+  reconstructPendingWorkerDoneReceipts(store, root, grant.repos, now);
   const cursor = `lead:${grant.id}:scan`;
   const roots = store.handle.prepare(`SELECT id,external_id FROM task_ref WHERE backend='built-in' AND revision_of IS NULL
     AND repo IN (SELECT value FROM json_each(?)) AND id>? ORDER BY id LIMIT 50`).all(JSON.stringify(grant.repos), store.serviceCursor(cursor));
@@ -239,6 +248,8 @@ async function consumeWorkerDoneReceipts(
   now: Date,
 ): Promise<{ count: number; receiptsByRoot: Map<string, WorkerDoneReceipt> }> {
   const { store } = input, root = input.evidenceRoot;
+  // Recover any pending receipts that failed initial build/store before reading the receipt stream.
+  reconstructPendingWorkerDoneReceipts(store, root, grant.repos, now);
   const cursor = `lead:${grant.id}:receipts`;
   const floor = Math.max(store.serviceCursor(cursor), grant.id);
   const { maxId, receipts } = readWorkerDoneReceiptsAfter(store, floor, grant.repos);
@@ -267,11 +278,12 @@ async function consumeWorkerDoneReceipts(
   return { count: receipts.length, receiptsByRoot };
 }
 
-/** Whether any enabled lead follow grant has unread worker done receipts waiting (O(grants) indexed check). */
+/** Whether any enabled lead follow grant has unread worker done receipts or fresh pending intents waiting (O(grants) indexed check). */
 export function hasUnreadWorkerDoneReceipts(store: Store): boolean {
   for (const grant of enabledGrants(store)) {
     const floor = Math.max(store.serviceCursor(`lead:${grant.id}:receipts`), grant.id);
     if (readWorkerDoneReceiptsAfter(store, floor, grant.repos, 1).receipts.length > 0) return true;
+    if (hasFreshPendingWorkerDoneReceipts(store, grant.repos)) return true;
   }
   return false;
 }

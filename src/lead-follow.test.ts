@@ -11,7 +11,10 @@ import { acquire } from "./claim.js";
 import { mintCoordinator } from "./coordinator.js";
 import { ReadExecutor } from "./read-executor.js";
 import { carryLeadFollow, configureLeadFollow, hasUnreadWorkerDoneReceipts, leadObservations, leadFollowStatus, recordLeadFollowFailure, runLeadFollowPass, startLeadFollowWake } from "./lead-follow.js";
-import { parseWorkerDoneReceipt, recordWorkerDoneReceipt, WORKER_DONE_ACTION } from "./worker-receipt.js";
+import { disposeBuildOutcome } from "./dispose.js";
+import { storeEvidence } from "./evidence.js";
+import { latestWorkerDoneReceiptForRun, parseWorkerDoneReceipt, recordWorkerDoneReceipt, WORKER_DONE_ACTION } from "./worker-receipt.js";
+import { sealVerificationReceipt } from "./verification-evidence.js";
 import { ASSIGNMENT_STATUS_ACTION, LEAD_STALL_STATES, parseAssignmentStatusEvent, syncAssignmentStatuses } from "./assignment-status.js";
 import { assignmentInbox } from "./assignment-delivery.js";
 import { recordCommitment } from "./lead-commitments.js";
@@ -749,5 +752,156 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.recordAction({ at: at(1).toISOString(), actor: "worker", repo, taskId: "corrupt", runId: 99, action: WORKER_DONE_ACTION, outcome: "{not-json", source: "work" });
     await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(2), trigger: "receipt", provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
     expect(asked).toEqual([]);
+  });
+
+  test("C12: failed done receipt leaves diagnosable pending state and is reconstructed by sweep; standalone success also emits receipt", async () => {
+    follow(t0);
+    // 1. Standalone success MUST emit a typed worker done receipt.
+    file("standalone-1", at(1));
+    const sRef = store.lookupRef("standalone-1")!;
+    const sAuth = store.routeAuthorityFor(sRef.id, "builder");
+    if (!sAuth?.ok) throw Error("route");
+    const sRun = store.startRun({ taskRef: sRef.id, leaseId: "lease-standalone-1", runner: "builder-1", branch: "so/standalone-1", worktree: "/pool/s1", route: sAuth.stamp, now: at(2) });
+    store.stampRun(sRun, { scopeDigest: store.getScope("standalone-1")!.digest, baseRevision: "a".repeat(40) });
+    store.recordOutcomeFacts(sRun, { headRevision: "b".repeat(40), handoff: "Done." });
+    const disp1 = disposeBuildOutcome({
+      store,
+      policy: "standalone",
+      leaseId: undefined,
+      runId: sRun,
+      taskId: "standalone-1",
+      taskRef: sRef.id,
+      runner: "builder-1",
+      repo,
+      branch: "so/standalone-1",
+      origin: "ours",
+      provider: "claude",
+      model: "sonnet",
+      worktreePath: "/pool/s1",
+      evidenceRoot: root,
+      clock: () => at(3),
+    }, { ok: true, committed: true, summary: "Done", branch: "so/standalone-1" });
+    expect(disp1.kind).toBe("built");
+    expect(latestWorkerDoneReceiptForRun(store, sRun)).toMatchObject({
+      taskId: "standalone-1",
+      runId: sRun,
+      outcome: "succeeded",
+      head: "b".repeat(40),
+    });
+
+    // 2. If receipt emission fails during tick disposition, pending + diagnostic error rows remain and sweep reconstructs it!
+    file("recover-1", at(1));
+    const rRef = store.lookupRef("recover-1")!;
+    const lease = acquire(store, rRef.id, "builder-1", { token: "tok-builder-1", now: at(2), ttlMs: 60_000, newLeaseId: () => "lease-recover-1" });
+    if (!lease.ok) throw Error("acquire");
+    const rAuth = store.routeAuthorityFor(rRef.id, "builder");
+    if (!rAuth?.ok) throw Error("route");
+    const rRun = store.startRun({ taskRef: rRef.id, leaseId: lease.claim.leaseId, runner: "builder-1", branch: "so/recover-1", worktree: "/pool/r1", route: rAuth.stamp, now: at(2) });
+    store.stampRun(rRun, { scopeDigest: store.getScope("recover-1")!.digest, baseRevision: "a".repeat(40) });
+    store.recordOutcomeFacts(rRun, { headRevision: "d".repeat(40), handoff: "Built." });
+    storeEvidence(store, root, rRun, "diff-stat", "diff-stat.json", Buffer.from(JSON.stringify({ filesTruncated: false, files: [{ path: "src/fix.ts" }] })), "terminal diff-stat", at(3), { captureStatus: "ok" });
+
+    // Inject a transient failure ONLY on the final WORKER_DONE_ACTION write during disposeBuildOutcome.
+    const origRecordAction = store.recordAction.bind(store);
+    let failOnce = true;
+    store.recordAction = (entry) => {
+      if (failOnce && entry.action === WORKER_DONE_ACTION && entry.runId === rRun) {
+        failOnce = false;
+        throw new Error("simulated transient receipt write failure");
+      }
+      return origRecordAction(entry);
+    };
+    try {
+      const disp2 = disposeBuildOutcome({
+        store,
+        policy: "tick",
+        leaseId: lease.claim.leaseId,
+        runId: rRun,
+        taskId: "recover-1",
+        taskRef: rRef.id,
+        runner: "builder-1",
+        repo,
+        branch: "so/recover-1",
+        origin: "ours",
+        provider: "claude",
+        model: "sonnet",
+        worktreePath: "/pool/r1",
+        evidenceRoot: root,
+        clock: () => at(4),
+      }, { ok: true, committed: true, summary: "Built", branch: "so/recover-1" });
+      expect(disp2.kind).toBe("built");
+    } finally {
+      store.recordAction = origRecordAction;
+    }
+
+    // Receipt wasn't written yet, BUT pending + diagnostic failure are recorded (never silently lost!).
+    expect(latestWorkerDoneReceiptForRun(store, rRun)).toBeNull();
+    const diagRows = store.handle.prepare("SELECT action, detail FROM action_ledger WHERE run_id = ? AND source = 'work'").all(rRun) as Array<{ action: string; detail: string | null }>;
+    expect(diagRows.some(r => r.action === "worker done receipt pending")).toBe(true);
+    expect(diagRows.some(r => r.action === "worker done receipt error" && (r.detail ?? "").includes("simulated transient receipt write failure"))).toBe(true);
+
+    // Assignment sweep reconstructs the missing receipt and wakes Lead with it!
+    store.touchRunner("builder-1", at(5));
+    await runLeadFollowPass({
+      store,
+      repos: () => [repo],
+      evidenceRoot: root,
+      clock: () => at(5),
+      trigger: "sweep",
+      provider: () => ({ config: {} as ChatConfig, key: null }),
+      runTurn,
+    });
+    const rebuilt = latestWorkerDoneReceiptForRun(store, rRun);
+    expect(rebuilt).toMatchObject({
+      taskId: "recover-1",
+      runId: rRun,
+      outcome: "succeeded",
+      files: ["src/fix.ts"],
+      head: "d".repeat(40),
+    });
+    expect(asked.length).toBeGreaterThanOrEqual(1);
+    expect(asked.some(turn => turn.context.includes("recover-1") && turn.context.includes("src/fix.ts"))).toBe(true);
+  });
+
+  test("C16: worker done receipt uses the run's sealed verification receipt command, never mutable liveVerifyCommand", () => {
+    file("sealed-cmd-1", at(1));
+    const ref = store.lookupRef("sealed-cmd-1")!;
+    const lease = acquire(store, ref.id, "builder-1", { token: "tok-builder-1", now: at(2), ttlMs: 60_000, newLeaseId: () => "lease-sealed-1" });
+    if (!lease.ok) throw Error("acquire");
+    const auth = store.routeAuthorityFor(ref.id, "builder");
+    if (!auth?.ok) throw Error("route");
+    const runId = store.startRun({ taskRef: ref.id, leaseId: lease.claim.leaseId, runner: "builder-1", branch: "so/sealed-1", worktree: "/pool/c16", route: auth.stamp, now: at(2) });
+    const baseSha = "a".repeat(40);
+    const headSha = "e".repeat(40);
+    store.stampRun(runId, { scopeDigest: store.getScope("sealed-cmd-1")!.digest, baseRevision: baseSha });
+    store.recordOutcomeFacts(runId, { headRevision: headSha, handoff: "Done." });
+    const origCmd = store.setVerifyCommand({ repo, command: "npm run test:original", timeoutMs: 60_000, approvedBy: "operator" }, at(1));
+    storeEvidence(store, root, runId, "check-log", "check.log", Buffer.from("PASS\n"), "machine check log", at(3));
+    sealVerificationReceipt(store, root, runId, headSha, origCmd, { configured: true, ran: true, exitCode: 0 }, at(3));
+    store.recordRunCheck(runId, { status: "passed", exitCode: 0, suites: [] }, at(3));
+
+    // Mutate the project's live verify command AFTER the run was verified!
+    store.setVerifyCommand({ repo, command: "npm run test:mutated-later", timeoutMs: 60_000, approvedBy: "operator" }, at(4));
+
+    const disp = disposeBuildOutcome({
+      store,
+      policy: "tick",
+      leaseId: lease.claim.leaseId,
+      runId,
+      taskId: "sealed-cmd-1",
+      taskRef: ref.id,
+      runner: "builder-1",
+      repo,
+      branch: "so/sealed-1",
+      origin: "ours",
+      provider: "claude",
+      model: "sonnet",
+      worktreePath: "/pool/c16",
+      evidenceRoot: root,
+      clock: () => at(5),
+    }, { ok: true, committed: true, summary: "Done", branch: "so/sealed-1" });
+    expect(disp.kind).toBe("built");
+    const receipt = latestWorkerDoneReceiptForRun(store, runId);
+    expect(receipt?.checks.command).toBe("npm run test:original");
   });
 });
