@@ -270,6 +270,72 @@ describe("self-healing: the watch survives a busy storm", () => {
     }
   });
 
+  test("zero-loop startup retries an adoption marker write that failed once, and update health passes after retry", async () => {
+    const registryPath = join(base, "repos.json");
+    expect(await updateRepos(registryPath, () => [])).toMatchObject({ ok: true });
+    const dist = join(base, "dist");
+    await mkdir(dist, { recursive: true });
+    await writeFile(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true }));
+    // Block the initial atomic rename onto worker-adoption.json with a non-empty directory so the first
+    // durableJson write fails while the authenticated runner heartbeat succeeds.
+    const markerPath = join(base, "worker-adoption.json");
+    await mkdir(markerPath, { recursive: true });
+    await writeFile(join(markerPath, "blocker"), "transient failure");
+
+    const before = new Date(Date.now() - 1_000);
+    const store = openStore(db);
+    const reg = registerRunnerIfIdle(store, { name: "builder-1", host: "here", repos: [], now: before });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) { store.close(); return; }
+    const journal = {
+      version: 1 as const,
+      id: "upd-zero-loop-retry",
+      stateDir: base,
+      stageDir: join(base, "stage"),
+      kind: "update" as const,
+      databaseFile: db,
+      from: { version: "0.9.154", dist },
+      to: { version: PACKAGE_VERSION, dist },
+      when: "now" as const,
+      at: null,
+      actor: "alex",
+      phase: "health" as const,
+      detail: "",
+      steps: [],
+      startedAt: before.toISOString(),
+      updatedAt: before.toISOString(),
+      timing: { stoppedAt: before.toISOString() },
+    };
+    const channel = memoryChannel("worker");
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+    const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
+    const running = runOperate("up", [], line => lines.push(line), { databaseFile: db, agentRunner: agent,
+      upRole: { port: channel.port, start: { type: "start", role: "worker", build, containment: null, databaseFile: db,
+        config: { runner: "builder-1", token: reg.token, repos: [], deferredRepos: [], deferredGenerations: {}, pinnedRepos: [], projectRoots: [],
+          registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0 } } },
+    });
+    try {
+      await Promise.race([ready, running.then(code => { throw new Error(`Worker exited with ${code}: ${lines.join("\n")}`); })]);
+      // Initial write failed while heartbeat succeeded; health does not pass yet.
+      expect(readWorkerAdoptionMarker(base)).toBeNull();
+      expect(workerAdoptedIfApplicable(journal)).toBe(false);
+      // Clear the transient failure: the zero-loop retry must write the marker on a later heartbeat.
+      await rm(markerPath, { recursive: true, force: true });
+      await vi.waitFor(() => {
+        expect(workerAdoptedIfApplicable(journal)).toBe(true);
+      }, { timeout: 4_000, interval: 50 });
+      expect(readWorkerAdoptionMarker(base)).toMatchObject({
+        version: PACKAGE_VERSION,
+        runner: "builder-1",
+        carried: { adopted: 0, closedOut: 0, retired: 0 },
+      });
+    } finally {
+      channel.parent.stop(false);
+      await running;
+      store.close();
+    }
+  });
+
   test("a startup watch draining a project removal does not prevent the empty-adoption marker for update health", async () => {
     const registryPath = join(base, "repos.json");
     expect(await updateRepos(registryPath, () => [])).toMatchObject({ ok: true });

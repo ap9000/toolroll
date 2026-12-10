@@ -160,7 +160,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { updateStatus, updateSummaryLine } from "./update-status.js";
-import { readActiveUpdateJournal, WORKER_ADOPTION_BOOT, recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
+import { AdoptionMarkerRetry, readActiveUpdateJournal, WORKER_ADOPTION_BOOT, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { RunHostHandedOff } from "./invoke.js";
 import { confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
@@ -7333,6 +7333,7 @@ async function runWatchLoop(args: {
   const shutdownLeaseTtlMs = Math.min(WATCH_LEASE_MS, Math.max(drainBeatMs * 4, 2_000));
   const stateDir = dirname(context.databaseFile);
   let pendingAdoptionMarker: { version: string; runner: string; repo: string; carried: { adopted: number; closedOut: number; retired: number } } | null = null;
+  const adoptionRetry = new AdoptionMarkerRetry();
   let draining = false;
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatStopped = false;
@@ -7416,12 +7417,13 @@ async function runWatchLoop(args: {
           if (busyBeats > 0) progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
           wakes.poke();
         }
-        if (pendingAdoptionMarker !== null && !heartbeatStopped && !leaseLost && !stopping() && !writerRecentlyBusy(store)) {
+        if (pendingAdoptionMarker !== null && !heartbeatStopped && !leaseLost && !stopping() && !writerRecentlyBusy(store) && adoptionRetry.due(context.clock().getTime())) {
           try {
             const runnerBeat = briefly(store, () => heartbeatRunner(store, runner, token, context.clock()), 25);
             if (runnerBeat.ok) {
-              if (!stopping()) recordWorkerAdoptionDone(stateDir, pendingAdoptionMarker, context.clock());
-              pendingAdoptionMarker = null;
+              if (!stopping() && adoptionRetry.tryRecord(stateDir, pendingAdoptionMarker, context.clock())) {
+                pendingAdoptionMarker = null;
+              }
             } else {
               leaseLostReason = runnerBeat.reason;
               leaseLost = true;
@@ -7603,7 +7605,9 @@ async function runWatchLoop(args: {
         });
         if (beatRes.ok) {
           // One aggregated record for the whole worker: this repo adds its entry; the update checks every managed repo did.
-          if (!stopping()) recordWorkerAdoptionDone(stateDir, marker, context.clock());
+          if (!stopping() && !adoptionRetry.tryRecord(stateDir, marker, context.clock())) {
+            pendingAdoptionMarker = marker;
+          }
         } else if (beatRes.kind === "auth") {
           leaseLostReason = beatRes.reason;
           leaseLost = true;
@@ -15402,15 +15406,20 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
 
     // For startups with zero non-draining watch loops, write the empty-adoption health marker only after worker
     // initialization completes AND an authenticated runner heartbeat actually succeeds (never on a thrown error or auth refusal).
+    // If the marker write itself fails transiently, keep retrying on subsequent heartbeats with bounded backoff.
     if (needsEmptyAdoptionMarker && fatal === null && !stopping && context.databaseFile !== ":memory:") {
       const stateDir = dirname(context.databaseFile);
       const marker = { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } };
+      const adoptionRetry = new AdoptionMarkerRetry();
+      let needRetry = false;
       const beatRes = await heartbeatRunnerWithRetry(store, runnerName, runnerToken, clock, {
         budgetMs: WRITER_WAIT_MS,
         shouldStop: () => stopping,
       });
       if (beatRes.ok) {
-        if (!stopping && fatal === null) recordWorkerAdoptionDone(stateDir, marker, clock());
+        if (!stopping && fatal === null && !adoptionRetry.tryRecord(stateDir, marker, clock())) {
+          needRetry = true;
+        }
       } else if (beatRes.kind === "auth") {
         fatal = `the builder identity changed during startup (${beatRes.reason})`;
         stop();
@@ -15418,19 +15427,23 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         fatal = `the builder heartbeat failed during startup (${describe(beatRes.error)})`;
         stop();
       } else if (!stopping) {
+        needRetry = true;
+      }
+      if (needRetry && !stopping && fatal === null) {
         let retryingBeat = false;
         zeroLoopMarkerTimer = setInterval(() => {
           if (stopping || fatal !== null) {
             if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
             return;
           }
-          if (retryingBeat || writerRecentlyBusy(store)) return;
+          if (retryingBeat || writerRecentlyBusy(store) || !adoptionRetry.due(clock().getTime())) return;
           retryingBeat = true;
           try {
             const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()), 25);
             if (beat.ok) {
-              if (!stopping && fatal === null) recordWorkerAdoptionDone(stateDir, marker, clock());
-              if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
+              if (!stopping && fatal === null && adoptionRetry.tryRecord(stateDir, marker, clock())) {
+                if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
+              }
             } else {
               fatal = `the builder identity changed during startup (${beat.reason})`;
               stop();

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, chmodSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, chmodSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
@@ -24,7 +24,12 @@ export function durableJson(file: string, value: unknown): void {
   const fd = openSync(temp, "wx", 0o600);
   try { writeFileSync(fd, JSON.stringify(value, null, 2)); fsyncSync(fd); }
   finally { closeSync(fd); }
-  renameSync(temp, file);
+  try {
+    renameSync(temp, file);
+  } catch (error) {
+    try { unlinkSync(temp); } catch { /* best-effort temp cleanup */ }
+    throw error;
+  }
   if (process.platform !== "win32") {
     const directory = openSync(dirname(file), "r");
     try { fsyncSync(directory); } finally { closeSync(directory); }
@@ -254,14 +259,17 @@ const isCarried = (c: unknown): c is Carried => {
   return o !== null && typeof o === "object" && ["adopted", "closedOut", "retired"].every(key => typeof o[key] === "number" && Number.isSafeInteger(o[key]) && (o[key] as number) >= 0);
 };
 
+export type WorkerAdoptionInfo = { version: string; runner: string; repo?: string; carried: Carried; boot?: string };
+
 /** Record that `repo`'s startup run-host adoption is done (before slow scans), merged into this worker's one record and
  * written atomically (temp file, fsync, rename). Synchronous read-modify-write, so the repo loops of one worker never
- * lose each other's entries. */
+ * lose each other's entries. Returns true when durably written, false if the write failed (caller should retry). */
 export function recordWorkerAdoptionDone(
   stateDir: string,
-  info: { version: string; runner: string; repo?: string; carried: Carried; boot?: string },
+  info: WorkerAdoptionInfo,
   now: Date,
-): void {
+  writer: (file: string, value: unknown) => void = durableJson,
+): boolean {
   const boot = info.boot ?? WORKER_ADOPTION_BOOT;
   const at = now.toISOString();
   const existing = readWorkerAdoptionMarker(stateDir);
@@ -269,7 +277,56 @@ export function recordWorkerAdoptionDone(
   repos[info.repo ?? ""] = { at, carried: info.carried };
   const carried = Object.values(repos).reduce<Carried>((sum, one) => ({ adopted: sum.adopted + one.carried.adopted, closedOut: sum.closedOut + one.carried.closedOut, retired: sum.retired + one.carried.retired }), { adopted: 0, closedOut: 0, retired: 0 });
   const marker: WorkerAdoptionMarker = { v: 1, version: info.version, runner: info.runner, boot, at, carried, repos };
-  try { durableJson(adoptionMarkerPath(stateDir), marker); } catch { /* best effort: the health check then waits */ }
+  try {
+    writer(adoptionMarkerPath(stateDir), marker);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const ADOPTION_MARKER_RETRY_BASE_MS = 500;
+export const ADOPTION_MARKER_RETRY_MAX_MS = 10_000;
+
+/**
+ * Bounded-backoff retry state for writing `worker-adoption.json`: a failed `durableJson` write is retried on later
+ * heartbeats (500 ms -> 1 s -> 2 s -> ... capped at 10 s) instead of swallowed forever.
+ */
+export class AdoptionMarkerRetry {
+  private failures = 0;
+  private nextAttemptAtMs = 0;
+  private written = false;
+
+  constructor(
+    private readonly baseMs = ADOPTION_MARKER_RETRY_BASE_MS,
+    private readonly maxMs = ADOPTION_MARKER_RETRY_MAX_MS,
+    private readonly writer: (file: string, value: unknown) => void = durableJson,
+  ) {}
+
+  get done(): boolean { return this.written; }
+  get attemptsFailed(): number { return this.failures; }
+  get nextDelayMs(): number {
+    return this.failures === 0 ? 0 : Math.min(this.maxMs, this.baseMs * 2 ** Math.min(this.failures - 1, 10));
+  }
+
+  due(nowMs: number): boolean {
+    return !this.written && nowMs >= this.nextAttemptAtMs;
+  }
+
+  tryRecord(stateDir: string, info: WorkerAdoptionInfo, now: Date): boolean {
+    if (this.written) return true;
+    const nowMs = now.getTime();
+    if (nowMs < this.nextAttemptAtMs) return false;
+    if (recordWorkerAdoptionDone(stateDir, info, now, this.writer)) {
+      this.written = true;
+      this.failures = 0;
+      this.nextAttemptAtMs = 0;
+      return true;
+    }
+    this.failures++;
+    this.nextAttemptAtMs = nowMs + this.nextDelayMs;
+    return false;
+  }
 }
 
 /** Read the worker adoption record from `stateDir`, or null if absent or invalid. */
