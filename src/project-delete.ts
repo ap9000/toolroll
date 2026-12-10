@@ -28,13 +28,17 @@ const OWN_BRANCHES = BRANCH_PREFIXES;
 export type ProjectHoldings = {
   tasks: number; versions: number; runs: number; evidence: number; checkouts: number;
   chats: number; flows: number; cards: number; subagents: number; budgets: number; settings: number;
+  roadmapItems: number; roadmapEvents: number; roadmapViews: number; roadmapBoards: number; roadmapSchemas: number;
 };
 
 export type ProjectDeleteResult =
   | { ok: true; repo: string; removed: ProjectHoldings & { branches: number; rows: number }; left: string[]; ledgerId: number }
   | { ok: false; reason: "running" | "failed" | "recovery-held"; said: string; running?: string[] };
 
-type Doomed = { refs: number[]; tasks: string[]; runs: number[]; artifacts: number[]; threads: number[]; turns: number[]; flows: number[]; cards: number[]; subagents: number[] };
+type Doomed = {
+  refs: number[]; tasks: string[]; runs: number[]; artifacts: number[]; threads: number[]; turns: number[]; flows: number[]; cards: number[]; subagents: number[];
+  roadmapBoards: string[]; roadmapItems: number[]; roadmapEvents: number[]; roadmapViews: string[]; roadmapSchemas: number;
+};
 
 const list = (db: Database, sql: string, ...params: unknown[]): unknown[] => db.prepare(sql).all(...params).map(row => Object.values(row)[0]);
 const ids = (db: Database, sql: string, ...params: unknown[]): number[] => list(db, sql, ...params).map(Number);
@@ -57,7 +61,28 @@ function doomed(db: Database, repo: string): Doomed {
   const flows = ids(db, "SELECT id FROM flow WHERE repo = ?", repo);
   const cards = ids(db, "SELECT id FROM flow_card WHERE flow IN (SELECT value FROM json_each(?))", json(flows));
   const subagents = ids(db, "SELECT id FROM subagent WHERE repo = ?", repo);
-  return { refs, tasks, runs, artifacts, threads, turns, flows, cards, subagents };
+  const roadmapBoards = tableExists(db, "roadmap_board")
+    ? list(db, "SELECT id FROM roadmap_board WHERE repo = ?", repo).map(String)
+    : [];
+  const roadmapItems = tableExists(db, "roadmap_item")
+    ? ids(db, "SELECT id FROM roadmap_item WHERE repo = ? OR board_id IN (SELECT value FROM json_each(?))", repo, json(roadmapBoards))
+    : [];
+  const roadmapEvents = tableExists(db, "roadmap_event")
+    ? ids(db, "SELECT seq FROM roadmap_event WHERE repo = ? OR board_id IN (SELECT value FROM json_each(?)) OR item_id IN (SELECT value FROM json_each(?))", repo, json(roadmapBoards), json(roadmapItems))
+    : [];
+  const roadmapViews = tableExists(db, "roadmap_view")
+    ? list(db, "SELECT id FROM roadmap_view WHERE board_id IN (SELECT value FROM json_each(?)) OR json_extract(spec_json, '$.filter.repo') = ?", json(roadmapBoards), repo).map(String)
+    : [];
+  let roadmapSchemas = 0;
+  if (tableExists(db, "roadmap_board") && roadmapBoards.length > 0) {
+    for (const row of db.prepare("SELECT config_json FROM roadmap_board WHERE id IN (SELECT value FROM json_each(?))").all(json(roadmapBoards))) {
+      try {
+        const cfg = JSON.parse(String(row["config_json"] ?? "{}")) as { schemas?: unknown };
+        if (Array.isArray(cfg?.schemas)) roadmapSchemas += cfg.schemas.length;
+      } catch { /* malformed board config counts as 0 schemas */ }
+    }
+  }
+  return { refs, tasks, runs, artifacts, threads, turns, flows, cards, subagents, roadmapBoards, roadmapItems, roadmapEvents, roadmapViews, roadmapSchemas };
 }
 
 /** A project's settings: one row per thing someone set for it. Its Models rows (phase_config, phase_tier_config,
@@ -92,6 +117,11 @@ export function projectHoldings(store: Store, repo: string): ProjectHoldings {
     chats: d.threads.length, flows: d.flows.length, cards: d.cards.length, subagents: d.subagents.length,
     budgets: count(`SELECT COUNT(*) AS n FROM budget WHERE removed_at IS NULL AND ((scope_kind = 'project' AND scope_key = ?) OR (scope_kind = 'subagent' AND scope_key IN (SELECT CAST(value AS TEXT) FROM json_each(?))))`, repo, json(d.subagents)),
     settings: [...SETTINGS, ...MODEL_SETTINGS].filter(([table]) => tableExists(db, table)).reduce((sum, [table, column]) => sum + count(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`, repo), 0),
+    roadmapItems: d.roadmapItems.length,
+    roadmapEvents: d.roadmapEvents.length,
+    roadmapViews: d.roadmapViews.length,
+    roadmapBoards: d.roadmapBoards.length,
+    roadmapSchemas: d.roadmapSchemas,
   };
 }
 
@@ -103,6 +133,11 @@ export function holdingsWords(held: ProjectHoldings & { branches?: number }): st
     ...(held.branches ? [plural(held.branches, "branch", "branches")] : []), ...(held.chats > 0 ? [plural(held.chats, "chat")] : []),
     ...(held.flows > 0 ? [`${plural(held.flows, "flow")} with ${plural(held.cards, "card")}`] : []), ...(held.subagents > 0 ? [plural(held.subagents, "subagent")] : []),
     ...(held.budgets > 0 ? [plural(held.budgets, "budget")] : []), ...(held.settings > 0 ? [plural(held.settings, "setting")] : []),
+    ...(held.roadmapItems > 0 ? [plural(held.roadmapItems, "Roadmap item")] : []),
+    ...(held.roadmapEvents > 0 ? [plural(held.roadmapEvents, "Roadmap event")] : []),
+    ...(held.roadmapViews > 0 ? [plural(held.roadmapViews, "Roadmap view")] : []),
+    ...(held.roadmapBoards > 0 ? [plural(held.roadmapBoards, "Roadmap board")] : []),
+    ...(held.roadmapSchemas > 0 ? [plural(held.roadmapSchemas, "Roadmap schema")] : []),
   ];
   return parts.join(", ");
 }
@@ -335,6 +370,28 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   del("task_scope", IN("task_id"), K);
   del("task_edge", `${IN("blocked")} OR ${IN("blocker")}`, K, K);
   del("task", IN("id"), K);
+
+  // Roadmap data scoped to this project (boards, columns, items, labels, deps, comments, task links, events, views, idempotency, quotas, ingest receipts).
+  const RB = json(d.roadmapBoards), RI = json(d.roadmapItems), RE = json(d.roadmapEvents), RV = json(d.roadmapViews);
+  const reviewRunIds = tableExists(db, "build_review")
+    ? list(db, "SELECT CAST(run AS TEXT) FROM build_review WHERE repo = ?", repo).map(String)
+    : [];
+  const ingestRunIds = json([...new Set([...d.runs.map(String), ...reviewRunIds])]);
+  del("roadmap_item_label", IN("item_id"), RI);
+  del("roadmap_item_dep", `${IN("src_item_id")} OR ${IN("dst_item_id")}`, RI, RI);
+  del("roadmap_item_comment", IN("item_id"), RI);
+  del("roadmap_item_task", `${IN("item_id")} OR ${IN("task_id")}`, RI, K);
+  del("roadmap_idempotency", `${IN("item_id")} OR ${IN("task_id")}`, RI, K);
+  del("roadmap_event", IN("seq"), RE);
+  if (tableExists(db, "roadmap_item") && d.roadmapItems.length > 0) {
+    db.prepare(`UPDATE roadmap_item SET parent_item_id = NULL WHERE ${IN("parent_item_id")}`).run(RI);
+  }
+  del("roadmap_item", IN("id"), RI);
+  del("roadmap_view", IN("id"), RV);
+  del("roadmap_column", IN("board_id"), RB);
+  del("roadmap_board", IN("id"), RB);
+  del("roadmap_quota_event", "repo = ?", repo);
+  del("roadmap_ingest_receipt", IN("source_run_id"), ingestRunIds);
 
   // Flows, cards and subagents.
   del("flow_trigger_event", `${IN("card")} OR trigger IN (SELECT id FROM flow_trigger WHERE ${IN("flow")})`, C, F);
