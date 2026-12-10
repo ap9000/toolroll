@@ -481,9 +481,16 @@ describe("the late renewal: late is not taken", () => {
     expect(store.liveWatchLeaseOf("w-1", later(101_000))).toBeNull();
   });
 
-  test("a removed project: an unbound or deleted lease is not revived", () => {
+  test("a removed project: an unbound or deleted lease is not revived or renewed on time", () => {
     const reg = held();
+    const before = watchLeaseRow(store, "w-1", REPO);
     expect(removeRunnerRepoAuthed(store, { name: "w-1", token: reg.token, repo: REPO }, later(1_000))).toMatchObject({ ok: true });
+    // On-time renewal (lease still live) must refuse once the repo binding is revoked.
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(10_000))).toEqual({ ok: false, reason: "unbound" });
+    expect(heartbeatWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(10_000))).toBe(false);
+    expect(watchLeaseRow(store, "w-1", REPO)?.expiresAt).toBe(before?.expiresAt);
+    expect(store.getRunner("w-1")?.runner.heartbeatAt).toBe(T0.toISOString());
+    // Lapsed renewal is also refused as unbound, and a deleted row as missing.
     expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(90_000))).toEqual({ ok: false, reason: "unbound" });
     store.handle.prepare("DELETE FROM watch_lease WHERE runner = ? AND repo = ?").run("w-1", REPO);
     expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(91_000))).toEqual({ ok: false, reason: "missing" });

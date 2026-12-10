@@ -427,6 +427,7 @@ export function heartbeatWatchLeaseAuthed(
   return store.transact(() => {
     const auth = authenticate(store, args.runner, args.token);
     if (!auth.ok) return false;
+    if (!boundTo(auth.runner, args.repo)) return false;
     const renewed = store.heartbeatWatchLease(args.runner, args.repo, args.owner, args.ttlMs, now);
     if (renewed) store.touchRunner(args.runner, now);
     return renewed;
@@ -754,14 +755,14 @@ export function renewWatchLeaseAuthed(
   return store.transact(() => {
     const auth = authenticate(store, args.runner, args.token);
     if (!auth.ok) return { ok: false as const, reason: auth.reason };
-    if (store.heartbeatWatchLease(args.runner, args.repo, args.owner, args.ttlMs, now)) {
-      store.touchRunner(args.runner, now);
-      return { ok: true as const, lateMs: 0 };
-    }
     const row = watchLeaseRow(store, args.runner, args.repo);
     if (row === null) return { ok: false as const, reason: "missing" as const };
     if (row.owner !== args.owner) return { ok: false as const, reason: "taken" as const };
     if (!boundTo(auth.runner, args.repo)) return { ok: false as const, reason: "unbound" as const };
+    if (store.heartbeatWatchLease(args.runner, args.repo, args.owner, args.ttlMs, now)) {
+      store.touchRunner(args.runner, now);
+      return { ok: true as const, lateMs: 0 };
+    }
     if (updateAdmissionPaused(store.raw()) || drainOf(store, auth.runner, now) !== null) return { ok: false as const, reason: "paused" as const };
     if (!reviveWatchLease(store, args.runner, args.repo, args.owner, row.generation, args.ttlMs, now)) return { ok: false as const, reason: "taken" as const };
     store.touchRunner(args.runner, now);
