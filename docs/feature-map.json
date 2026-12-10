@@ -1110,6 +1110,66 @@
       "keys": [],
       "feature": "Standing directions (view / add rules)",
       "reason": "Palette-only Standing Directions modal; covered by Rust tests/wave2a_ergonomics.rs and src/standing-directions.test.ts."
+    },
+    {
+      "action": "roadmap-down",
+      "keys": ["j", "down"],
+      "feature": "Next roadmap item",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "roadmap-up",
+      "keys": ["k", "up"],
+      "feature": "Previous roadmap item",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "roadmap-open",
+      "keys": ["enter"],
+      "feature": "Open roadmap item",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "roadmap-select",
+      "keys": ["x"],
+      "feature": "Select roadmap item",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "roadmap-status",
+      "keys": ["s"],
+      "feature": "Change roadmap status",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "roadmap-priority",
+      "keys": ["p"],
+      "feature": "Change roadmap priority",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "roadmap-label",
+      "keys": ["l"],
+      "feature": "Edit roadmap labels",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "roadmap-create",
+      "keys": ["c"],
+      "feature": "New roadmap item",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "roadmap-promote",
+      "keys": ["t"],
+      "feature": "Turn roadmap item into task",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "roadmap-filter",
+      "keys": ["f"],
+      "feature": "Filter roadmap items",
+      "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
     }
   ]
 }
