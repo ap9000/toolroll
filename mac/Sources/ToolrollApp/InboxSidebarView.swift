@@ -120,6 +120,10 @@ public struct InboxSidebarView: View {
 
             VStack(spacing: 1) {
                 workNavRow
+                roadmapNavRow
+                if store.decideController.isEnabled {
+                    decideNavRow
+                }
                 fleetNavRow
                 canvasNavRow
                 automationsNavRow
@@ -405,6 +409,93 @@ public struct InboxSidebarView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Canvas")
         .help("Canvas (⌘3)")
+    }
+
+    private var roadmapNavRow: some View {
+        let isRoadmapActive = store.workspaceMode == .roadmap
+        let count = store.roadmapController.board?.totalCount ?? 0
+        return Button {
+            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                if isRoadmapActive {
+                    store.workspaceMode = .workbench
+                } else {
+                    store.openRoadmap()
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "rectangle.split.3x1")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(isRoadmapActive ? ToolrollPalette.ink : ToolrollPalette.muted)
+                    .frame(width: 16)
+                Text("Roadmap")
+                    .font(.system(size: 12.5, weight: isRoadmapActive ? .semibold : .medium))
+                    .tracking(-0.15)
+                    .foregroundStyle(isRoadmapActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
+                Spacer()
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(ToolrollPalette.muted)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                isRoadmapActive ? Color.white.opacity(0.08) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Roadmap")
+    }
+
+    private var decideNavRow: some View {
+        let isDecideActive = store.workspaceMode == .decide
+        let waiting = store.decideController.cards.count
+        return Button {
+            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                if isDecideActive {
+                    store.workspaceMode = .workbench
+                } else {
+                    store.openDecideDeck()
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "rectangle.stack")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(isDecideActive ? ToolrollPalette.ink : ToolrollPalette.muted)
+                    .frame(width: 16)
+                Text("Swipe to decide")
+                    .font(.system(size: 12.5, weight: isDecideActive ? .semibold : .medium))
+                    .tracking(-0.15)
+                    .foregroundStyle(isDecideActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
+                Spacer()
+                if waiting > 0 {
+                    Text("\(waiting)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(ToolrollPalette.inverseInk)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1)
+                        .background(ToolrollPalette.ink, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                isDecideActive ? Color.white.opacity(0.08) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Swipe to decide")
     }
 
     private var automationsNavRow: some View {

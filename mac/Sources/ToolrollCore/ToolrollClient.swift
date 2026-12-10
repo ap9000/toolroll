@@ -102,7 +102,7 @@ public actor ToolrollClient {
         return url
     }
 
-    private func makeRequest(
+    func makeRequest(
         path: String,
         method: String = "GET",
         body: Data? = nil,
@@ -125,7 +125,7 @@ public actor ToolrollClient {
             req.setValue(s.cookieHeader, forHTTPHeaderField: "Cookie")
             req.setValue(s.origin, forHTTPHeaderField: "Origin")
             req.setValue(s.csrf, forHTTPHeaderField: "x-csrf-token")
-            if includeMutationKey || method == "POST" || method == "PATCH" || method == "DELETE" {
+            if includeMutationKey || method == "POST" || method == "PATCH" || method == "PUT" || method == "DELETE" {
                 req.setValue(s.key, forHTTPHeaderField: "x-toolroll-key")
                 req.setValue("in-place", forHTTPHeaderField: "x-toolroll-act")
             }
@@ -150,7 +150,7 @@ public actor ToolrollClient {
         return req
     }
 
-    private func send<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+    func send<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: request)
@@ -317,7 +317,7 @@ public actor ToolrollClient {
         }
     }
 
-    private func sendFormAct(path: String, fields: [(String, String)], defaultDone: String) async throws -> String {
+    func sendFormAct(path: String, fields: [(String, String)], defaultDone: String) async throws -> String {
         try await renewingStaleSession { try await sendFormActOnce(path: path, fields: fields, defaultDone: defaultDone) }
     }
 
