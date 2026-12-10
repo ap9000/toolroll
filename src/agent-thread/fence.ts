@@ -28,8 +28,11 @@ import { FLEXIBLE_UNAVAILABLE, flexibleAvailable, type FlexibleClock } from "./g
 
 const msgOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const poolRootsOf = (store: Pick<Store, "listWorktrees">, extra: string[]) => [...extra, ...store.listWorktrees().map(r => poolRootOf(r.path, r.repo))];
-async function resolveProtectedStorage(homeDir?: string): Promise<{ ok: true; storage: ProtectedStorage } | { ok: false; message: string | null }> {
-  try { return { ok: true, storage: homeDir === undefined ? await prepareProtectedStorage() : await prepareProtectedStorage(homeDir) }; }
+async function resolveProtectedStorage(store: Store, databaseFile: string, homeDir?: string): Promise<{ ok: true; storage: ProtectedStorage } | { ok: false; message: string | null }> {
+  try {
+    const opts = { sandboxEnforced: true, databaseFile, store };
+    return { ok: true, storage: homeDir === undefined ? await prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, opts) : await prepareProtectedStorage(homeDir, process.env, process.platform, undefined, undefined, opts) };
+  }
   catch (error) { return { ok: false, message: storageRefusalOf(error)?.message ?? null }; }
 }
 function makeRetryableCloser(proxy: EgressProxy, onClosed?: () => void): () => Promise<void> {
@@ -71,7 +74,7 @@ async function planDirectChatFence(store: Store, evidenceRoot: string | null, in
   let clone: string, gitDir: string, repo: string, home: string | null;
   try { clone = realpathSync(input.clone); gitDir = realpathSync(input.gitDir); repo = realpathSync(input.repo); home = input.home == null ? null : realpathSync(input.home); }
   catch { return { problem: "The chat's workspace couldn't be found, so nothing was started." }; }
-  const storageRes = await resolveProtectedStorage();
+  const storageRes = await resolveProtectedStorage(store, databaseFile);
   if (!storageRes.ok) return { problem: storageRes.message ?? "Toolroll couldn't finish checking other apps' data, so nothing was started." };
   const storage = storageRes.storage, chats = real(join(input.stateRoot, "direct-chat")), policy = resolveNetwork(provider, store.projectNetwork(input.repo), repositoryEcosystems(input.repo), input.model ?? null);
   // An agent that needs this Mac's local services runs only where the project's network admits them, never widened.
@@ -170,7 +173,9 @@ export const flexibleNetworkDigest = (network: NetworkProfile): string =>
 
 export function createFlexibleLauncher(store: Pick<Store, "projectNetwork">, seams: FlexibleLauncherSeams = {}): FlexibleLauncher | FlexibleLauncherRefusal {
   const startProxy = seams.startProxy ?? ((o: { hosts: readonly string[]; open?: true }) => startEgressProxy(o));
-  const storageNow = seams.storage ?? (() => prepareProtectedStorage(homedir()));
+  const storageNow = seams.storage ?? (() => prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, {
+    sandboxEnforced: macosFenceAvailable() || linuxFenceAvailable(),
+  }));
   const live = new Map<EgressProxy, () => Promise<void>>();
   let closed = false;
   return {
@@ -396,7 +401,10 @@ export const codingSessionPermissions = (store: Pick<Store, "databaseFile" | "li
     if (!databaseFile || databaseFile === ":memory:") return { problem: "The coding session has no state folder to fence, so it was not started." };
     try {
       const poolRoots = poolRootsOf(store, [join(dirname(databaseFile), "worktrees"), worktreeRoot]);
-      const binding = trustedWorktreeBinding(input.repo, input.worktree, poolRoots), storage = await prepareProtectedStorage();
+      const binding = trustedWorktreeBinding(input.repo, input.worktree, poolRoots), storage = await prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, {
+        sandboxEnforced: macosFenceAvailable() || linuxFenceAvailable(),
+        databaseFile,
+      });
       const boundary = taskBoundary({ worktree: input.worktree, provider: "codex", binding, policy: FENCE_POLICY_CURRENT, storage });
       const readDeny = store.projectSandbox(input.repo).readDeny.map(one => readDenyPath(one, homedir()));
       const skills = skillsGrant({ root: join(dirname(databaseFile), "coding-context"), manifest: input.skills ?? null });

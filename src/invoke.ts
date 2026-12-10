@@ -1876,7 +1876,15 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
     const poolRoots = [join(dirname(databaseFile), "worktrees"), ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo))];
     const binding = worktree === null || row === null ? null : trustedWorktreeBinding(row.repo, worktree, poolRoots);
     // The storage check, awaited off this thread (protected-storage.ts): a privacy prompt holds up only its child.
-    const storage = await prepareProtectedStorage(keyHome ?? homedir());
+    // Whole-root deny is allowed only when an OS sandbox enforces the read-deny list; without one, fail closed.
+    const storageMethod = provider === "command"
+      ? (macosFenceAvailable() ? "macos-sandbox" : linuxFenceAvailable() ? "linux-bubblewrap" : "none")
+      : fenceMethod(provider, true);
+    const storage = await prepareProtectedStorage(keyHome ?? homedir(), process.env, process.platform, undefined, undefined, {
+      sandboxEnforced: storageMethod === "macos-sandbox" || storageMethod === "linux-bubblewrap",
+      databaseFile,
+      store,
+    });
     const boundary = worktree === null ? null : taskBoundary({ worktree, provider, ...home, binding, policy: sandbox.policy, storage });
     const folders = runFolders(ownTools);
     // The skills this launch was told about, rechecked after the storage check, right before the fence is made: their
@@ -2037,7 +2045,13 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       }
       const poolRoots = [join(dirname(databaseFile), "worktrees"), ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo))];
       let storage: ProtectedStorage;
-      try { storage = await prepareProtectedStorage(homedir()); } catch (error) {
+      try {
+        storage = await prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, {
+          sandboxEnforced: true,
+          databaseFile,
+          store,
+        });
+      } catch (error) {
         return { code: 1, stdout: "", stderr: `${storageRefusalOf(error)?.message ?? "The check's fence could not be prepared, so nothing ran."}\n`, timedOut: false, notFound: false };
       }
       const boundary = taskBoundary({ worktree: checkout, provider: "command", binding, policy: sandbox.policy, storage });

@@ -126,11 +126,12 @@ export const ADVISORY_PR_CHECKS: Readonly<Record<string, string>> = {
   "rust · macos-latest": ".github/workflows/rust.yml",
   // A packed install opens the terminal workbench it carries (scripts/tui-bundle-smoke.mjs): advisory, like the install
   // smoke; publish.yml's own check of the bundled binaries is what refuses a release.
+  "workbench bundle · scope": ".github/workflows/tui-bundle.yml",
   "workbench bundle · ubuntu-24.04": ".github/workflows/tui-bundle.yml",
   "workbench bundle · macos-latest": ".github/workflows/tui-bundle.yml",
   // The same package build publish.yml runs (package-build.yml: four binaries, then assembled and checked), on the pull
-  // request, so a release is never its first run. A release-* pull request skips that build (its tag's publish.yml runs
-  // it before anything is published), and GitHub reports the skipped call once, under the caller's own name.
+  // request, so a release is never its first run and publish.yml can reuse binaries when a release-* PR touches Rust.
+  // A non-Rust release-* pull request skips that build, reporting the skipped call once under the caller's own name.
   "workbench bundle": ".github/workflows/tui-bundle.yml",
   "workbench bundle / binary · darwin-arm64": ".github/workflows/tui-bundle.yml",
   "workbench bundle / binary · darwin-x64": ".github/workflows/tui-bundle.yml",
@@ -154,8 +155,9 @@ export type MainProtection = { effective: boolean; missing: string[]; notYetRequ
  * the release proof (the tagged tree passed every REQUIRED_PR_CHECKS check on its pull request, read from GitHub), the
  * package build with no publishing right (package-build.yml: the terminal workbench's binary built on each platform the
  * package carries, then the package assembled, checked and packed), and the publish job that publishes exactly that
- * tarball. The tag runs no tests again. Nothing else reported on the merge commit (main-push.yml) holds publication. */
-export const RELEASE_TAG_CHECKS = ["release proof", "package / binary · darwin-arm64", "package / binary · darwin-x64", "package / binary · linux-x64", "package / binary · linux-arm64", "package / assemble", "publish", "verify install"] as const;
+ * tarball. Post-publish CDN readiness and fresh install smoke run in the separate follow-on verify-install.yml workflow
+ * triggered on Publish success so CDN wait time does not hold Publish's critical path. The tag runs no tests again. */
+export const RELEASE_TAG_CHECKS = ["release proof", "package / binary · darwin-arm64", "package / binary · darwin-x64", "package / binary · linux-x64", "package / binary · linux-arm64", "package / assemble", "publish"] as const;
 const RELEASE_TAG_WORKFLOW = ".github/workflows/publish.yml";
 
 export const RELEASE_STEPS = ["gate", "approval", "check", "complete", "quiet", "deploy", "link", "ci", "merge", "tree", "tag", "publish", "homebrew", "done"] as const;

@@ -13,19 +13,23 @@ name: Workbench bundle
 #     install, the unavailable notice and browser fallback. On Linux x64 and macOS arm64.
 #
 # Which runs: pull requests that touch the workbench, its launcher or contract, what gets packed, or this proof, every
-# night on main, and by hand. A release-* pull request runs the Linux smoke only: the package build and the macOS smoke
-# report skipped (GitHub runs at most 5 macOS jobs at once, and the release's 5 required macOS test shards waited behind
-# the two Darwin builds and the macOS smoke); its tag's publish.yml runs the same package build before anything is
-# published, and every other run here builds it. Advisory, like the install smoke: none is one of REQUIRED_PR_CHECKS,
-# and the release verdict leaves them out by name and workflow (release.ts ADVISORY_PR_CHECKS). publish.yml's own run of the same jobs is what refuses a release.
+# night on main, and by hand. On a release-* pull request, the macOS smoke still skips (macOS shard slots) while the
+# package build runs whenever any Rust/binary input changed (so publish.yml reuses all four binaries on tag push rather
+# than cold-compiling darwin-x64 for ~10 min) and skips when only non-Rust files changed (publish.yml reuses from the
+# prior main publish). Advisory, like the install smoke: none is one of REQUIRED_PR_CHECKS, and the release verdict
+# leaves them out by name and workflow (release.ts ADVISORY_PR_CHECKS). publish.yml's own run of the same jobs is what
+# refuses a release.
 # No secrets: it reads only, and needs the public npm registry for the package's dependencies.
 
 on:
   pull_request:
     paths:
       - "tui/**"
+      - "tui/.cargo/**"
+      - ".cargo/**"
       - "test/fixtures/engine-api/**"
       - "src/contracts/engine-api.ts"
+      - "src/lfs-allowlist.json"
       - "src/tui-launch.ts"
       - "src/engine-launch.ts"
       - "src/engine-sqlite-floor.ts"
@@ -47,6 +51,9 @@ on:
       - ".github/workflows/publish.yml"
       - ".github/workflows/package-build.yml"
       - "tui/rust-toolchain.toml"
+      - "tui/rust-toolchain"
+      - "rust-toolchain.toml"
+      - "rust-toolchain"
       - ".github/workflows/tui-bundle.yml"
   workflow_dispatch:
   # Every night on main: the package build and both smokes.
@@ -62,17 +69,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Decide whether the package build runs: always on regular PRs, schedule and workflow_dispatch; on a release-* PR,
+  # run whenever any bundled Rust binary input (KIND_SPECS) changed so publish.yml reuses every binary on tag push,
+  # and skip when only non-Rust files changed (publish.yml reuses from the prior main publish). Fails closed to true.
+  scope:
+    name: workbench bundle · scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      build_binaries: ${{ steps.decide.outputs.build_binaries }}
+    steps:
+      - name: Checkout base to inspect binary input diff on release-* PRs
+        if: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') }}
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Decide whether to build release binaries on this run
+        id: decide
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ] || [[ ! "${HEAD_REF,,}" == release-* ]]; then
+            echo "build_binaries=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git fetch --quiet --depth=1 origin "$TESTED_SHA"; then
+            echo "::warning::workbench bundle scope: could not fetch PR head; building binaries"
+            echo "build_binaries=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if node scripts/package-reuse.mjs changed --base "$BASE_SHA" --head FETCH_HEAD --github-output "$GITHUB_OUTPUT"; then
+            exit 0
+          fi
+          echo "::warning::workbench bundle scope: diff check failed; building binaries"
+          echo "build_binaries=true" >> "$GITHUB_OUTPUT"
+
   # The package exactly as a release builds it, by the one definition publish.yml calls: the four binaries, then
   # assembled, checked and packed (package-build.yml), with no publishing right.
   binaries:
     name: workbench bundle
+    needs: scope
     permissions:
       contents: read
       actions: read
       pull-requests: read
-    # Not on a release-* pull request (it reports one skipped "workbench bundle" check, advisory): the tag's publish.yml
-    # runs this same build before anything is published.
-    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
+    # Runs whenever scope did not prove a release-* PR has zero binary input changes (fails closed to building).
+    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.build_binaries == 'false') }}
     uses: ./.github/workflows/package-build.yml
     with:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}

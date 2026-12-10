@@ -466,4 +466,106 @@ describe("macOS process environment boundaries", () => {
     expect((JSON.parse(okJson[0]!) as { nodeSqlite?: { warning: string | null } }).nodeSqlite?.warning).toBeNull();
   });
 
+  test("doctor reports protected-storage state: last walk result per root, holder program, and whether builds deny whole roots", async () => {
+    const dbFile = join(home, "state", "orders.db");
+    mkdirSync(join(home, "state"), { recursive: true });
+    const { clearProtectedStorageMemory, prepareProtectedStorage, protectedStorageHere } = await import("./protected-storage.js");
+    clearProtectedStorageMemory();
+    const fakeHome = join(home, "user-home");
+    const safariDir = join(fakeHome, "Library", "Safari");
+    const chromeDir = join(fakeHome, "Library", "Application Support", "Google", "Chrome");
+    mkdirSync(safariDir, { recursive: true });
+    mkdirSync(chromeDir, { recursive: true });
+    const holder = "the program that keeps Toolroll running (/opt/node)";
+    try {
+      await prepareProtectedStorage(
+        fakeHome,
+        {},
+        "darwin",
+        async request => {
+          const roots: import("./protected-storage.js").ProtectedRootWalk[] = [];
+          const here = protectedStorageHere(
+            request.home,
+            request.env,
+            request.platform,
+            () => {},
+            path => {
+              if (path === realpathSync(safariDir)) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+              return readdirSync(path, { withFileTypes: true });
+            },
+            () => {},
+            { onRoot: entry => roots.push(entry) },
+          );
+          return { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished, roots };
+        },
+        holder,
+        { sandboxEnforced: true, databaseFile: dbFile, now: () => new Date("2026-12-10T12:00:00.000Z") },
+      );
+    } finally {
+      clearProtectedStorageMemory();
+    }
+
+    const { run } = supervisor((_file, args) => args[0] === "getenv" ? { code: 0, stdout: "" } : undefined);
+    const common = {
+      platform: "darwin" as const,
+      home,
+      run,
+      env: {},
+      databaseFile: dbFile,
+      agentProblems: async () => [],
+      gitFloorProblem: null,
+      processIdentityProblem: null,
+      nodeSqlite: "3.53.4",
+      nodeCandidates: () => [],
+      detectFirstRun: async () => ({ agents: [], readyAgents: [], recommendedDefault: null, readinessSummary: "Agents: none ready.", enrichedPath: "", checkedAt: "2026-12-08T00:00:00.000Z", tookMs: 0 }),
+    };
+
+    const before = snapshot(home);
+    const lines: string[] = [];
+    const code = await runDoctorCommand([], line => lines.push(line), common);
+    expect(code).toBe(0);
+    // Doctor stays strictly read-only.
+    expect(snapshot(home)).toEqual(before);
+    const text = lines.join("\n");
+    expect(text).toContain("Protected storage: denying whole roots for Safari");
+    expect(text).toContain(holder);
+    expect(text).toContain(`Safari (${realpathSync(safariDir)}): unreadable (EPERM) — whole root denied`);
+    expect(text).toContain(`Chrome (${realpathSync(chromeDir)}): walked`);
+    expect(text).toContain("Full Disk Access");
+    expect(text).not.toMatch(/macOS is asking/i);
+
+    const jsonLines: string[] = [];
+    expect(await runDoctorCommand(["--json"], line => jsonLines.push(line), common)).toBe(0);
+    const parsed = JSON.parse(jsonLines[0]!) as {
+      protectedStorage?: {
+        holder: string;
+        checkedAt: string | null;
+        denyingWholeRoots: boolean;
+        wholeRootApps: string[];
+        roots: { app: string; root: string; status: string; wholeRootDenied: boolean }[];
+      };
+    };
+    expect(parsed.protectedStorage).toMatchObject({
+      holder,
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      denyingWholeRoots: true,
+      wholeRootApps: ["Safari"],
+    });
+    expect(parsed.protectedStorage?.roots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ app: "Safari", root: realpathSync(safariDir), status: "unreadable", wholeRootDenied: true }),
+        expect.objectContaining({ app: "Chrome", root: realpathSync(chromeDir), status: "walked", wholeRootDenied: false }),
+      ]),
+    );
+
+    // When no walk has been recorded yet, doctor still reports the current holder and whole-root deny: no.
+    const emptyLines: string[] = [];
+    await runDoctorCommand([], line => emptyLines.push(line), {
+      ...common,
+      databaseFile: join(home, "no-state", "orders.db"),
+      env: { TERM_PROGRAM: "iTerm.app" },
+    });
+    expect(emptyLines.join("\n")).toContain("Protected storage: no walk recorded yet (holder: the terminal app Toolroll was started from (iTerm); whole-root deny: no).");
+  });
+
 });

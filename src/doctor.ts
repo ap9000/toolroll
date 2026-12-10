@@ -27,6 +27,7 @@ import { GIT_FLOOR_WORDS, installedGitFloorProblem } from "./git-floor.js";
 import { run as runCommand } from "./exec.js";
 import { OWN_KEY_ENV } from "./keys.js";
 import { processIdentityProblem } from "./process-identity.js";
+import { readProtectedStorageState, storageAccessHolder, storageWholeRootWords, type ProtectedStorageState } from "./protected-storage.js";
 import { ALL_CREDENTIAL_ENV, PROVIDER_IDS } from "./provider.js";
 import { SANDBOX_RUNTIME, sandboxAdviceLines, sandboxRuntimeDiagnosis, sandboxRuntimeWords, UNCONFINED_OPT_IN } from "./sandbox-runtime.js";
 
@@ -51,7 +52,18 @@ export type DoctorReport = { ok: boolean; checked: string[]; findings: DoctorFin
    * queued tasks waiting on it. Absent when the database couldn't be read; Toolroll restarts these by itself. */
   builders?: { project: string; repo: string; ready: number }[];
   /** Fast parallel Tier-1 coding CLI detection (first-run-detect.ts): ready, needs-sign-in, and not-installed agents. */
-  firstRunAgents?: FirstRunDetection };
+  firstRunAgents?: FirstRunDetection;
+  /** Protected-storage walk state (protected-storage.ts): the holder program, whether builds are denying whole roots
+   * instead of walking outward links, and the last walk result per root. Informational only; never fails `ok`. */
+  protectedStorage?: {
+    holder: string;
+    checkedAt: string | null;
+    denyingWholeRoots: boolean;
+    wholeRootApps: string[];
+    roots: ProtectedStorageState["roots"];
+    note: string | null;
+  };
+};
 
 export type DoctorDeps = {
   platform?: NodeJS.Platform;
@@ -78,6 +90,8 @@ export type DoctorDeps = {
   nodeSqlite?: string | null;
   /** Installed Node paths listed in a warning without executing them (a test's stand-in). */
   nodeCandidates?: () => string[];
+  /** A test's stand-in for protected-storage.ts readProtectedStorageState. */
+  protectedStorage?: ProtectedStorageState | null;
 };
 
 /** Claude Code's and Codex's installs on `env`'s PATH that Toolroll won't run for their sign-in check, with the repair. */
@@ -441,6 +455,23 @@ export function doctorLines(report: DoctorReport): string[] {
   const optIn = report.sandbox?.repair?.includes(UNCONFINED_OPT_IN) === true;
   if (report.sandbox !== undefined) lines.push("", `Sandbox: ${sandboxRuntimeWords()}${report.sandbox.problem === null ? ", working here." : `, not available here: ${report.sandbox.problem}. Builds don't start ${optIn ? "here." : "unless an instance operator allows unconfined agents."}`}`);
   if (report.sandbox?.repair !== undefined && report.sandbox.repair.length > 0) lines.push(...report.sandbox.repair, ...report.sandbox.kind === "trust" ? ["Then run `toolroll doctor` again."] : []);
+  if (report.protectedStorage !== undefined) {
+    const ps = report.protectedStorage;
+    if (ps.checkedAt === null) {
+      lines.push("", `Protected storage: no walk recorded yet (holder: ${ps.holder}; whole-root deny: no).`);
+    } else {
+      const header = ps.denyingWholeRoots
+        ? `Protected storage: denying whole roots for ${ps.wholeRootApps.length === 0 ? "some apps" : ps.wholeRootApps.join(", ")} (holder: ${ps.holder}; last walk: ${ps.checkedAt}).`
+        : `Protected storage: all checked roots walked; not denying whole roots (holder: ${ps.holder}; last walk: ${ps.checkedAt}).`;
+      lines.push("", header);
+      for (const one of ps.roots) {
+        const detail = one.detail === undefined || one.detail === "" ? "" : ` (${one.detail})`;
+        const denied = one.wholeRootDenied ? " — whole root denied" : "";
+        lines.push(`  - ${one.app} (${one.root}): ${one.status}${detail}${denied}`);
+      }
+      if (ps.note !== null) lines.push(`  ${ps.note}`);
+    }
+  }
   for (const agent of report.agents ?? []) lines.push("", `${agent.name}: ${agent.problem}`);
   for (const one of report.builders ?? []) {
     lines.push("", `Builder: ${one.project}'s builder stopped; Toolroll is restarting it.${one.ready === 0 ? "" : ` ${one.ready === 1 ? "1 ready task waits" : `${one.ready} ready tasks wait`} for it.`}`);
@@ -481,6 +512,19 @@ export async function runDoctorCommand(argv: readonly string[], write: (line: st
   // read says nothing here (the other checks stand on their own); a stalled builder is reported, not failed on.
   const builders = await stalledBuilders(deps.databaseFile, deps.env ?? process.env, deps.home ?? homedir());
   if (builders !== null) report.builders = builders;
+  const dbFile = deps.databaseFile ?? (await import("./store.js")).databasePath(deps.env ?? process.env, deps.home ?? homedir());
+  const savedStorage = deps.protectedStorage !== undefined ? deps.protectedStorage : readProtectedStorageState(dbFile);
+  const holder = savedStorage?.holder ?? storageAccessHolder(deps.env ?? process.env);
+  report.protectedStorage = savedStorage === null
+    ? { holder, checkedAt: null, denyingWholeRoots: false, wholeRootApps: [], roots: [], note: null }
+    : {
+        holder: savedStorage.holder,
+        checkedAt: savedStorage.checkedAt,
+        denyingWholeRoots: savedStorage.denyingWholeRoots,
+        wholeRootApps: savedStorage.wholeRootApps,
+        roots: savedStorage.roots,
+        note: savedStorage.denyingWholeRoots ? storageWholeRootWords(savedStorage.wholeRootApps, savedStorage.holder) : null,
+      };
   report.firstRunAgents = await (deps.detectFirstRun ?? (() => detectFirstRunAgents({
     env: deps.env ?? process.env,
     home: deps.home ?? homedir(),

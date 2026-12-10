@@ -319,7 +319,13 @@ export function fencedBuildRunner(store: Store): BuildRunner {
     }
     // The storage check, awaited off this thread (protected-storage.ts); its words are the build's when it can't finish.
     let storage: ProtectedStorage;
-    try { storage = await prepareProtectedStorage(); } catch (error) {
+    try {
+      storage = await prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, {
+        sandboxEnforced: true,
+        databaseFile: store.databaseFile(),
+        store,
+      });
+    } catch (error) {
       return { code: 1, stdout: "", stderr: `${storageRefusalOf(error)?.message ?? "The build's fence could not be prepared, so it didn't run."}\n`, timedOut: false, notFound: false };
     }
     const egress = await startEgressProxy({ hosts: [] });

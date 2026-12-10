@@ -199,7 +199,11 @@ export async function flowLaunch(store: Store, options: { repo: string; folder: 
     // The policy its flow sealed; nothing sealed is v1 (the home configuration denied), never a wider one implicitly.
     const home = options.home ?? homedir();
     // The storage check, awaited off this thread (protected-storage.ts).
-    const storage = await prepareProtectedStorage(home);
+    const storage = await prepareProtectedStorage(home, process.env, process.platform, undefined, undefined, {
+      sandboxEnforced: true,
+      databaseFile,
+      store,
+    });
     const boundary = taskBoundary({ worktree: options.folder, provider: "command", home, binding, policy: options.policy ?? 1, storage });
     const cache = buildCacheFolder(options.repo, home);
     const allowed = store.projectWrites(options.repo) !== "workspace" ? null : writeAllowlist({ provider: "command", home, worktree: options.folder, binding, launchFolder: own, cache });
