@@ -72,9 +72,12 @@ function eventSummary(ev: RoadmapEventView): string {
   switch (ev.kind) {
     case "created": return `${who} created this item`;
     case "updated": return `${who} edited ${d["fields"] ?? "details"}`;
-    case "moved": return `${who} moved to ${d["to"] ?? "another column"}`;
-    case "labeled": return `${who} updated labels`;
-    case "dep_changed": return `${who} ${d["action"] === "remove" ? "removed" : "added"} ${d["kind"] ?? "dependency"} ${d["target"] ?? ""}`.trim();
+    case "moved": return `${who} moved to ${d["toColumnId"] ?? d["to"] ?? "another column"}`;
+    case "labeled": {
+      const parts = [d["added"] ? `+${d["added"]}` : "", d["removed"] ? `-${d["removed"]}` : ""].filter(Boolean);
+      return parts.length > 0 ? `${who} updated labels (${parts.join(" ")})` : `${who} updated labels`;
+    }
+    case "dep_changed": return `${who} ${d["action"] === "remove" ? "removed" : "added"} ${d["kind"] ?? "dependency"} ${d["targetItemId"] ?? d["target"] ?? ""}`.trim();
     case "commented": return `${who} commented`;
     case "linked": return `${who} ${d["action"] === "unlink" ? "unlinked" : "linked"} task ${d["taskId"] ?? ""}`.trim();
     case "promoted": return `${who} turned this into task ${d["taskId"] ?? ""}`.trim();
@@ -214,7 +217,7 @@ function CreateItemSheet({
   };
 
   return (
-    <KOverlay kind="sheet" title="New roadmap item" trigger={trigger} onClose={() => onClose()}>
+    <KOverlay kind="drawer" title="New roadmap item" trigger={trigger} onClose={() => onClose()}>
       <form
         className="rm-form-stack"
         onSubmit={(e: FormEvent) => { e.preventDefault(); if (!busy) void submit(); }}
@@ -376,12 +379,22 @@ function PromoteItemSheet({
       .split("\n")
       .map(s => s.trim())
       .filter(Boolean);
-    return lines.map((statement, idx) => ({
-      id: `a${idx + 1}`,
-      statement,
-      how: null,
-      evidence: [] as string[],
-    }));
+    if (
+      preview &&
+      lines.length === preview.acceptance.length &&
+      lines.every((statement, idx) => statement === preview.acceptance[idx]!.statement)
+    ) {
+      return preview.acceptance;
+    }
+    return lines.map((statement, idx) => {
+      const existing = preview?.acceptance[idx];
+      return {
+        id: existing?.id ?? `a${idx + 1}`,
+        statement,
+        how: existing?.how ?? null,
+        evidence: existing && existing.evidence.length > 0 ? existing.evidence : ["check"],
+      };
+    });
   };
 
   const commit = async () => {
@@ -472,7 +485,7 @@ function PromoteItemSheet({
   };
 
   return (
-    <KOverlay kind="sheet" title="Turn into task" sub={`Creates a task linked to ${itemId}`} trigger={trigger} onClose={() => onClose()}>
+    <KOverlay kind="drawer" title="Turn into task" sub={`Creates a task linked to ${itemId}`} trigger={trigger} onClose={() => onClose()}>
       <div className="rm-form-stack" data-roadmap-promote-sheet="">
         {loading && <KNote>Preparing task preview…</KNote>}
         {problem && (
@@ -824,7 +837,7 @@ function ItemDetailBody({
 
       {problem && <KNotice>{problem}</KNotice>}
 
-      <div className={showProps ? "rm-detail-grid" : "rm-detail-grid rm-no-props"}>
+      <div className={inSheet ? "rm-detail-grid rm-in-sheet" : showProps ? "rm-detail-grid" : "rm-detail-grid rm-no-props"}>
         <div className="rm-detail-main">
           {item.parentItemId && (
             <KNote>
@@ -1537,30 +1550,15 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         title={board.board.name}
         ctx={`${board.totalCount} ${board.totalCount === 1 ? "item" : "items"}`}
         right={
-          <>
-            <KSeg
-              label="Layout"
-              current={layout}
-              items={[
-                { key: "board", label: "Board" },
-                { key: "list", label: "List" },
-              ]}
-              onChange={key => {
-                const next = key === "list" ? "list" : "board";
-                setLayout(next);
-                syncUrl(next, queryText, repoFilter);
-              }}
+          board.canEdit ? (
+            <KButton
+              variant={modalPrimaryActive ? "outline" : "primary"}
+              lead="plus"
+              label="New item"
+              docked
+              onClick={e => setCreateOpen({ columnId: board.columns[0]?.id ?? "inbox", trigger: e.currentTarget })}
             />
-            {board.canEdit && (
-              <KButton
-                variant={modalPrimaryActive ? "outline" : "primary"}
-                lead="plus"
-                label="New item"
-                docked
-                onClick={e => setCreateOpen({ columnId: board.columns[0]?.id ?? "inbox", trigger: e.currentTarget })}
-              />
-            )}
-          </>
+          ) : undefined
         }
       />
 
@@ -1609,6 +1607,20 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
             }}
           />
         )}
+        <span className="rm-toolbar-spacer" />
+        <KSeg
+          label="Layout"
+          current={layout}
+          items={[
+            { key: "board", label: "Board" },
+            { key: "list", label: "List" },
+          ]}
+          onChange={key => {
+            const next = key === "list" ? "list" : "board";
+            setLayout(next);
+            syncUrl(next, queryText, repoFilter);
+          }}
+        />
       </div>
 
       {bannerError && <KNotice>{bannerError}</KNotice>}
@@ -2134,7 +2146,7 @@ export function RoadmapItemView({ view, csrf }: { view: BrowserRoadmapItemView; 
   return (
     <div className="rm-detail-page" data-roadmap-item={detail.item.id}>
       <KPageHeader
-        title="Roadmap"
+        title={detail.item.id}
         back="/roadmap"
         phoneTitle={detail.item.id}
         right={<KLinkButton variant="ghost" sm href="/roadmap" lead="back" label="All items" />}

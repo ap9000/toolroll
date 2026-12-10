@@ -487,8 +487,22 @@
   align-items: start;
 }
 
-.rm-detail-grid.rm-no-props {
+.rm-detail-grid.rm-no-props,
+.rm-detail-grid.rm-in-sheet {
   grid-template-columns: minmax(0, 1fr);
+  gap: var(--so-space-md);
+}
+
+.k-drawer:has([data-roadmap-detail]),
+.k-drawer:has([data-roadmap-create-form]),
+.k-drawer:has([data-roadmap-promote-sheet]) {
+  width: min(640px, 92vw);
+}
+
+.k-drawer:has([data-roadmap-detail]) .k-drawer-h,
+.k-drawer:has([data-roadmap-create-form]) .k-drawer-h,
+.k-drawer:has([data-roadmap-promote-sheet]) .k-drawer-h {
+  z-index: 2;
 }
 
 .rm-detail-main {
@@ -635,6 +649,10 @@
   font: var(--so-typography-body);
 }
 
+.rm-subitem .rm-pill {
+  flex-shrink: 0;
+}
+
 .rm-subitem:hover {
   background: var(--so-raised);
 }
@@ -739,6 +757,10 @@
     width: 100%;
     padding-left: var(--so-space-2xl);
     flex-wrap: wrap;
+  }
+
+  .rm-detail-header .k-btn-primary.k-docked {
+    display: none;
   }
 
   .rm-detail-grid {
