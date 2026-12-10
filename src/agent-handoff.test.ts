@@ -1272,6 +1272,94 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
     }
   });
 
+  test.each(["setup", "verification-pass", "verification-fail", "verification-throw", "candidate"] as const)(
+    "investigate refuses workspace changes from %s before accepting a no-change result",
+    async source => {
+      const dir = realpathSync(makeTempDir("toolroll-investigate-commands-"));
+      const repo = join(dir, "repo");
+      const worktree = join(dir, "wt");
+      mkdirSync(repo);
+      const { sha: base } = initGitRepo(repo);
+      writeFileSync(join(repo, "app.ts"), "export const version = 2;\n");
+      execFileSync("git", ["commit", "-am", "candidate"], { cwd: repo, stdio: "ignore" });
+      const candidate = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      execFileSync("git", ["worktree", "add", "-b", "toolroll/investigate", worktree, base], { cwd: repo, stdio: "ignore" });
+      const store = allowWhereUnfenced(openStore(join(dir, "orders.db")));
+      try {
+        const now = new Date("2026-12-02T12:20:00.000Z");
+        const op = addApprover(store, "operator", now);
+        if (!op.ok) throw Error("approver");
+        configureBuilders(store, now);
+        store.createTask({ id: "investigate", title: "Investigate version" }, now);
+        const ref = store.refFor("built-in", "investigate");
+        store.placeTask(ref.id, repo, {}, now);
+        register(store, { name: "local", host: "h", capacity: 1, repos: [repo], now, newToken: () => "token" });
+        const scope = propose(store, {
+          taskId: "investigate", goal: "Investigate version",
+          acceptance: [{ id: "c1", statement: "Explain version", evidence: ["manual-review"], how: null }],
+          ...(source === "candidate" ? { candidate } : {}), now,
+        });
+        const approved = approve(store, "investigate", "operator", now, scope.digest, op.token);
+        if (!approved.ok) throw Error(JSON.stringify(approved));
+        saveTaskHandoffBrief(store, "investigate", buildHandoffBrief({
+          userWords: "Investigate without edits", objective: "Explain version", mode: "investigate",
+        }) as unknown as Record<string, unknown>);
+        store.saveWorktree({ path: worktree, repo, branch: "toolroll/investigate", runner: "local", taskRef: ref.id,
+          createdAt: now.toISOString(), leasedAt: now.toISOString(), releasedAt: null, verified: true });
+        // Candidate refusal must precede setup as well as candidate checkout and verification.
+        if (source === "setup" || source === "candidate") store.setWorktreeSetup({ repo, command: "approved-setup", timeoutMs: 5_000, approvedBy: "operator" }, now);
+        store.setVerifyCommand({ repo, command: "approved-check", timeoutMs: 5_000, approvedBy: "operator" }, now);
+        const lease = acquire(store, ref.id, "local", { token: "token", ttlMs: 60_000, now, newLeaseId: () => "lease" });
+        if (!lease.ok) throw Error(JSON.stringify(lease));
+        const auth = store.routeAuthorityFor(ref.id, "builder");
+        const runId = store.startRun({ taskRef: ref.id, leaseId: lease.claim.leaseId, runner: "local", role: "builder",
+          branch: "toolroll/investigate", worktree, now, ...(auth?.ok ? { route: auth.stamp } : {}) });
+        const ok = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
+        let setupCalls = 0;
+        let verifyCalls = 0;
+        let agentCalls = 0;
+        const result = await build(store, {
+          taskId: "investigate", taskRef: ref.id, runner: "local", leaseId: lease.claim.leaseId, runId,
+          worktree, branch: "toolroll/investigate", evidenceRoot: join(dir, "evidence"), now, git: run,
+          setup: async () => {
+            setupCalls++;
+            if (source === "setup") writeFileSync(join(worktree, "setup-edit.txt"), "setup changed the workspace\n");
+            return ok;
+          },
+          verify: async () => {
+            verifyCalls++;
+            if (source !== "candidate") writeFileSync(join(worktree, "verify-edit.txt"), "verification changed the workspace\n");
+            if (source === "verification-throw") throw Error("verification crashed after writing");
+            return { ...ok, code: source === "verification-fail" ? 1 : 0 };
+          },
+          agent: async (_file, args) => {
+            agentCalls++;
+            const prompt = args[args.indexOf("-p") + 1] ?? "";
+            const output = /(\/[^\s"']+STANDING-ORDERS-DONE-[0-9a-f]{16}\.json)/.exec(prompt)?.[1];
+            if (!output) throw Error("Missing investigation handoff path");
+            writeFileSync(output, JSON.stringify({ version: 2, status: "no-change", conclusion: "Version explained.", changes: [], verification: [], followUps: [] }));
+            return { ...ok, stdout: JSON.stringify({ type: "result", subtype: "success", result: "Done" }) };
+          },
+        });
+        expect(result).toMatchObject({ ok: false, reason: "no-op", message: expect.stringContaining(
+          source === "candidate" ? "Investigate mode cannot use a prepared candidate" : "workspace was modified",
+        ) });
+        expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8" }).trim()).toBe(base);
+        if (source === "candidate") {
+          expect([setupCalls, verifyCalls, agentCalls]).toEqual([0, 0, 0]);
+          expect(execFileSync("git", ["status", "--porcelain"], { cwd: worktree, encoding: "utf8" }).trim()).toBe("");
+        } else if (source === "setup") {
+          expect(setupCalls).toBe(1);
+          expect(verifyCalls).toBe(0);
+        } else {
+          expect(verifyCalls).toBe(1);
+        }
+      } finally {
+        store.close();
+      }
+    },
+  );
+
   test("B14 (exact confirmation + non-lossy budget): rejects dropping constraints/boundaries, binds full saved+submitted intent digest, and never merges other saved intent after confirmation", () => {
     // 1. Codex probe: 7,500-byte userWords + 20 constraints + doNotTouch/ownsPaths MUST fail plainly instead of dropping restrictions.
     const longWords = "Please inspect auth carefully without breaking production. ".repeat(130);

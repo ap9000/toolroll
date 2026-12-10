@@ -1100,6 +1100,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       store.recordAction({ at: (request.clock ?? (() => now))().toISOString(), actor: "toolroll", repo: leased.repo, taskId, runId: request.runId, action: NOTHING_STARTED_ACTION, outcome: "refused", source: "work", detail: message.slice(0, 300) });
       return { ok: false, reason: "no-op", message };
     };
+    if (investigateMode) return refusedUnrun("Investigate mode cannot use a prepared candidate; start a read-only investigation without one.");
     const refusal = await proveCandidate(git, worktree, preparedCandidate, store.firstBuilderBase(taskRef, branch));
     if (refusal !== null) return refusedUnrun(refusal);
     // Check the exact candidate before setup or the full gate spends anything.
@@ -1112,6 +1113,37 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     try { if (required || listed.stdout.length > 0) preparedEvidence = readPreparedEvidence(worktree, preparedCandidate, required); }
     catch (error) { return refusedUnrun(error instanceof Error ? error.message : "The committed screenshots could not be verified."); }
   }
+  const adopting = request.adoptRunHost !== undefined;
+  const adoptBuilder = request.adoptRunHost?.context?.builder;
+  // Capture before setup: approved commands must preserve an investigation workspace too.
+  let investigateBefore: InvestigateWorkspaceSnapshot | null = null;
+  if (investigateMode) {
+    if (adopting) {
+      const savedBefore = adoptBuilder?.investigateBefore;
+      if (
+        savedBefore === undefined ||
+        typeof savedBefore.branch !== "string" ||
+        typeof savedBefore.head !== "string" ||
+        typeof savedBefore.digest !== "string" ||
+        savedBefore.branch === "" ||
+        savedBefore.head === "" ||
+        savedBefore.digest === ""
+      ) {
+        return {
+          ok: false,
+          reason: "no-op",
+          message: "Cannot adopt read-only investigation: original pre-launch workspace snapshot is missing from the adoption record.",
+        };
+      }
+      investigateBefore = savedBefore;
+    } else {
+      investigateBefore = await captureInvestigateSnapshot(git, worktree);
+      if (investigateBefore === null) {
+        return { ok: false, reason: "git", message: `Could not capture pre-launch workspace snapshot for read-only investigation in ${worktree}.` };
+      }
+    }
+  }
+
   const observeSpawn = request.onProviderSpawn;
   request = { ...request, onProviderSpawn: pid => {
     recordWorktreeProcess(store, worktree, runner, pid, leased.leaseEpoch);
@@ -1181,8 +1213,6 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
     return null;
   };
-  const adopting = request.adoptRunHost !== undefined;
-  const adoptBuilder = request.adoptRunHost?.context?.builder;
   if (preparedCandidate === null && !adopting) {
     const setupFailure = await runApprovedSetup();
     if (setupFailure !== null) return setupFailure;
@@ -1946,39 +1976,6 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
   }
 
-  let investigateBefore: InvestigateWorkspaceSnapshot | null = null;
-  if (investigateMode) {
-    if (adopting) {
-      const savedBefore = adoptBuilder?.investigateBefore;
-      if (
-        savedBefore === undefined ||
-        typeof savedBefore.branch !== "string" ||
-        typeof savedBefore.head !== "string" ||
-        typeof savedBefore.digest !== "string" ||
-        savedBefore.branch === "" ||
-        savedBefore.head === "" ||
-        savedBefore.digest === ""
-      ) {
-        if (pulseTimer !== undefined) clearInterval(pulseTimer);
-        liveLog?.close();
-        return {
-          ok: false,
-          reason: "no-op",
-          message: "Cannot adopt read-only investigation: original pre-launch workspace snapshot is missing from the adoption record.",
-        };
-      }
-      investigateBefore = savedBefore;
-    } else {
-      investigateBefore = await captureInvestigateSnapshot(git, worktree);
-      if (investigateBefore === null) {
-        if (investigateDir !== null) rmSync(investigateDir, { recursive: true, force: true });
-        if (pulseTimer !== undefined) clearInterval(pulseTimer);
-        liveLog?.close();
-        return { ok: false, reason: "git", message: `Could not capture pre-launch workspace snapshot for read-only investigation in ${worktree}.` };
-      }
-    }
-  }
-
   let invoked: InvokeResult;
   let spawned = false;
   if (attemptKey !== null && statusPath !== null) agentPulse = { run: request.runId, attemptKey, root, worktree, status: statusPath, base: undefined, looking: false };
@@ -2144,7 +2141,10 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     ...(investigateMode && investigateDir !== null && investigateBefore !== null ? { investigate: { dir: investigateDir, before: investigateBefore } } : {}),
     skills: projectSkills,
   };
-  return await settleProviderOutcome(captured, result);
+  const settled = await settleProviderOutcome(captured, result);
+  // Settlement can run verification, including for no-change handoffs. Recheck on every exit.
+  const modified = await proveInvestigateWorkspace(captured);
+  return modified ?? settled;
   } finally {
     try { unlinkSync(join(rubricDir, rubric)); } catch { /* already consumed */ }
     if (investigateDir !== null) {
