@@ -1,0 +1,438 @@
+/* Swipe to decide: lazy-loaded deck stylesheet (scripts/browser-build.mjs LAZY_STYLES).
+ * Strictly monochrome/semantic tokens from src/design/tokens.css: zero raw colours, zero warning tokens.
+ * Scoped under :is([data-view], body) so rules beat tailwind.css's (0,2,1) scoped preflight both inside
+ * [data-view] and in standalone previews or KOverlay sheets. */
+
+:is([data-view], body) .dd-shell {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-md);
+  width: 100%;
+  max-width: 640px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: var(--so-space-sm) var(--so-space-lg) var(--so-space-3xl);
+}
+
+:is([data-view], body) .dd-shell .dd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--so-space-sm);
+  flex-wrap: wrap;
+}
+
+:is([data-view], body) .dd-shell .dd-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--so-space-xs);
+  flex-wrap: wrap;
+}
+
+:is([data-view], body) .dd-shell .dd-truncated {
+  font: var(--so-typography-caption);
+  color: var(--so-muted);
+  font-variant-numeric: tabular-nums;
+  padding: 0 var(--so-space-xs);
+}
+
+:is([data-view], body) .dd-shell .dd-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--so-space-xs);
+  margin-left: auto;
+}
+
+:is([data-view], body) .dd-shell .dd-reason {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--so-space-sm);
+  margin: 0;
+  padding: var(--so-space-sm) var(--so-space-md);
+  border: 1px solid var(--so-line);
+  border-radius: var(--so-radius-card);
+  background: var(--so-raised);
+  color: var(--so-ink);
+  font: var(--so-typography-body);
+}
+
+:is([data-view], body) .dd-shell .dd-reason.is-danger {
+  border-color: var(--so-danger);
+  background: var(--so-danger-soft);
+  color: var(--so-danger);
+}
+
+:is([data-view], body) .dd-shell .dd-reason.is-flash {
+  border-color: var(--so-ink);
+}
+
+:is([data-view], body) .dd-shell .dd-reason.is-danger.is-flash {
+  border-color: var(--so-danger);
+}
+
+:is([data-view], body) .dd-shell .dd-undo-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-xs);
+}
+
+:is([data-view], body) .dd-shell .dd-undo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-xs);
+  padding: var(--so-space-sm) var(--so-space-md);
+  border: 1px solid var(--so-ink);
+  border-radius: var(--so-radius-card);
+  background: var(--so-paper);
+  box-shadow: var(--so-pill-shadow);
+}
+
+:is([data-view], body) .dd-shell .dd-undo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--so-space-sm);
+  flex-wrap: wrap;
+}
+
+:is([data-view], body) .dd-shell .dd-undo-text {
+  margin: 0;
+  font: var(--so-typography-body);
+  color: var(--so-ink);
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+:is([data-view], body) .dd-shell .dd-undo-label {
+  font-weight: 600;
+}
+
+:is([data-view], body) .dd-shell .dd-undo-meta {
+  color: var(--so-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+:is([data-view], body) .dd-shell .dd-undo-track {
+  width: 100%;
+  height: 2px;
+  border-radius: var(--so-radius-full);
+  background: var(--so-line);
+  overflow: hidden;
+}
+
+:is([data-view], body) .dd-shell .dd-undo-fill {
+  height: 100%;
+  background: var(--so-signal);
+  transform-origin: left center;
+  transition: width 100ms linear;
+}
+
+:is([data-view], body) .dd-shell .dd-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 320px;
+  padding: var(--so-space-2xl) var(--so-space-sm) var(--so-space-xl);
+  touch-action: pan-y;
+}
+
+:is([data-view], body) .dd-shell .dd-stage.is-reduced {
+  padding-top: var(--so-space-sm);
+  padding-bottom: var(--so-space-sm);
+  touch-action: auto;
+}
+
+:is([data-view], body) .dd-shell .dd-stack-back {
+  position: absolute;
+  inset: calc(var(--so-space-2xl) + 10px) calc(var(--so-space-sm) + 12px) calc(var(--so-space-xl) - 10px);
+  border: 1px solid var(--so-line);
+  border-radius: var(--so-radius-sheet);
+  background: var(--so-raised);
+  z-index: 0;
+  pointer-events: none;
+}
+
+:is([data-view], body) .dd-shell .dd-bookmark {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--so-space-xs);
+  padding: var(--so-space-sm) var(--so-space-md);
+  border-radius: var(--so-radius-md);
+  border: 1.5px solid var(--so-signal);
+  background: var(--so-paper);
+  color: var(--so-ink);
+  font: var(--so-typography-label);
+  white-space: nowrap;
+  opacity: 0;
+  box-shadow: var(--so-pill-shadow);
+  transition: background-color 120ms var(--so-ease-out), color 120ms var(--so-ease-out), border-color 120ms var(--so-ease-out), opacity 120ms var(--so-ease-out);
+}
+
+:is([data-view], body) .dd-shell .dd-bookmark-right {
+  left: var(--so-space-md);
+  top: 50%;
+}
+
+:is([data-view], body) .dd-shell .dd-bookmark-left {
+  right: var(--so-space-md);
+  top: 50%;
+}
+
+:is([data-view], body) .dd-shell .dd-bookmark-up {
+  left: 50%;
+  bottom: var(--so-space-xs);
+}
+
+:is([data-view], body) .dd-shell .dd-bookmark[data-visible="true"] {
+  opacity: 1;
+}
+
+:is([data-view], body) .dd-shell .dd-bookmark[data-solid="true"] {
+  background: var(--so-signal);
+  color: var(--so-on-signal);
+  border-color: var(--so-signal);
+}
+
+:is([data-view], body) .dd-shell .dd-bookmark[data-blocked="true"] {
+  background: var(--so-danger-soft);
+  color: var(--so-danger);
+  border-color: var(--so-danger);
+}
+
+:is([data-view], body) .dd-shell .dd-card {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-md);
+  padding: var(--so-space-xl);
+  border: 1px solid var(--so-line);
+  border-radius: var(--so-radius-sheet);
+  background: var(--so-paper);
+  box-shadow: var(--so-sheet-shadow);
+  cursor: grab;
+  user-select: none;
+  will-change: transform;
+  transition: transform 180ms var(--so-ease-out), opacity 180ms var(--so-ease-out), border-color 140ms var(--so-ease-out);
+}
+
+:is([data-view], body) .dd-shell .dd-card.is-dragging {
+  cursor: grabbing;
+  transition: none;
+  border-color: var(--so-field-line);
+}
+
+:is([data-view], body) .dd-shell .dd-card.is-reduced {
+  cursor: default;
+  user-select: auto;
+  will-change: auto;
+  transition: none;
+}
+
+:is([data-view], body) .dd-shell .dd-card:focus-visible {
+  outline: 2px solid var(--so-ring);
+  outline-offset: 2px;
+}
+
+:is([data-view], body) .dd-shell .dd-kicker {
+  display: flex;
+  align-items: center;
+  gap: var(--so-space-sm);
+  flex-wrap: wrap;
+}
+
+:is([data-view], body) .dd-shell .dd-meta {
+  font: var(--so-typography-caption);
+  color: var(--so-muted);
+}
+
+:is([data-view], body) .dd-shell .dd-title {
+  margin: 0;
+  font: var(--so-typography-headline);
+  color: var(--so-ink);
+  overflow-wrap: anywhere;
+}
+
+:is([data-view], body) .dd-shell .dd-summary {
+  margin: 0;
+  font: var(--so-typography-body-reading);
+  color: var(--so-muted);
+  overflow-wrap: anywhere;
+}
+
+:is([data-view], body) .dd-shell .dd-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--so-space-xs);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+:is([data-view], body) .dd-shell .dd-fact {
+  font: var(--so-typography-caption);
+  color: var(--so-neutral-ink);
+  background: var(--so-neutral-soft);
+  border-radius: var(--so-radius-badge);
+  padding: 2px var(--so-space-sm);
+}
+
+:is([data-view], body) .dd-shell .dd-caveats {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-xs);
+}
+
+:is([data-view], body) .dd-shell .dd-caveat {
+  margin: 0;
+  padding: var(--so-space-xs) var(--so-space-sm);
+  border-left: 2px solid var(--so-ink);
+  border-radius: 0 var(--so-radius-sm) var(--so-radius-sm) 0;
+  background: var(--so-raised);
+  color: var(--so-ink);
+  font: var(--so-typography-body);
+}
+
+:is([data-view], body) .dd-shell .dd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--so-space-sm);
+  padding-top: var(--so-space-md);
+  border-top: 1px solid var(--so-line);
+}
+
+:is([data-view], body) .dd-shell .dd-actions-end {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--so-space-sm);
+  flex-wrap: wrap;
+}
+
+:is([data-view], body) .dd-shell .dd-cues {
+  margin: 0;
+  text-align: center;
+  font: var(--so-typography-caption);
+  color: var(--so-muted);
+}
+
+:is([data-view], body) .k-sheet-b .dd-sheet-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-md);
+  margin: 0;
+  padding: var(--so-space-md) var(--so-space-lg) var(--so-space-sm);
+}
+
+:is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--so-space-md);
+  padding: var(--so-space-sm) var(--so-space-md);
+  border: 1px solid var(--so-line);
+  border-radius: var(--so-radius-card);
+  background: var(--so-paper);
+}
+
+:is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+:is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-label {
+  font: var(--so-typography-label);
+  color: var(--so-ink);
+}
+
+:is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-desc {
+  margin: 0;
+  font: var(--so-typography-caption);
+  color: var(--so-muted);
+}
+
+:is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-blocked {
+  margin: 0;
+  font: var(--so-typography-caption);
+  color: var(--so-danger);
+}
+
+:is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-sheet-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--so-space-sm);
+  flex-wrap: wrap;
+}
+
+:is([data-view], body) .dd-shell .dd-status {
+  margin: 0;
+  font: var(--so-typography-body);
+  color: var(--so-muted);
+}
+
+@media (max-width: 900px) {
+  :is([data-view], body) .dd-shell {
+    padding: var(--so-space-xs) var(--so-phone-gutter) var(--so-space-2xl);
+  }
+
+  :is([data-view], body) .dd-shell .dd-stage {
+    min-height: 280px;
+    padding: var(--so-space-xl) 0 var(--so-space-lg);
+  }
+
+  :is([data-view], body) .dd-shell .dd-stack-back {
+    inset: calc(var(--so-space-xl) + 8px) 10px calc(var(--so-space-lg) - 8px);
+  }
+
+  :is([data-view], body) .dd-shell .dd-card {
+    padding: var(--so-space-lg);
+  }
+
+  :is([data-view], body) .dd-shell .dd-bar .k-btn,
+  :is([data-view], body) .dd-shell .dd-actions .k-btn {
+    min-height: 44px;
+  }
+
+  :is([data-view], body) .dd-shell .dd-cues {
+    display: none;
+  }
+
+  :is([data-view], body) .k-sheet-b .dd-sheet-stack textarea {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is([data-view], body) .dd-shell .dd-stage {
+    padding-top: var(--so-space-sm);
+    padding-bottom: var(--so-space-sm);
+    touch-action: auto;
+  }
+
+  :is([data-view], body) .dd-shell .dd-card {
+    cursor: default;
+    user-select: auto;
+    transition: none;
+    transform: none !important;
+  }
+
+  :is([data-view], body) .dd-shell .dd-bookmark,
+  :is([data-view], body) .dd-shell .dd-cues {
+    display: none;
+  }
+
+  :is([data-view], body) .dd-shell .dd-undo-fill {
+    transition: none;
+  }
+}

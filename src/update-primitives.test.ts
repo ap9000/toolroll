@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { adoptionCoversRepos, readWorkerAdoptionMarker, recordWorkerAdoptionDone, sqliteLock } from "./update-primitives.js";
+import { AdoptionMarkerRetry, adoptionCoversRepos, durableJson, readWorkerAdoptionMarker, recordWorkerAdoptionDone, sqliteLock } from "./update-primitives.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -38,6 +38,46 @@ describe("worker adoption record (c4-adopt)", () => {
     const marker = readWorkerAdoptionMarker(dir)!;
     expect(Object.keys(marker.repos)).toEqual(["/code/b"]);
     expect(marker.carried.adopted).toBe(1);
+  });
+
+  test("a failed durableJson write returns false and AdoptionMarkerRetry retries with bounded backoff until health passes", () => {
+    const dir = scratch();
+    const stopped = Date.parse("2026-12-06T10:00:00.000Z");
+    let attempts = 0;
+    const flakyWriter = (file: string, value: unknown): void => {
+      attempts++;
+      if (attempts <= 2) throw new Error("ENOSPC: transient write failure");
+      durableJson(file, value);
+    };
+    const retry = new AdoptionMarkerRetry(500, 1_500, flakyWriter);
+    const info = { version: "0.9.161", runner: "laptop", repo: "/code/a", carried: { adopted: 1, closedOut: 0, retired: 0 }, boot: "b1" };
+
+    // First write fails: marker absent, backoff is 500ms.
+    expect(retry.tryRecord(dir, info, new Date(stopped + 1_000))).toBe(false);
+    expect(retry.done).toBe(false);
+    expect(retry.attemptsFailed).toBe(1);
+    expect(retry.nextDelayMs).toBe(500);
+    expect(readWorkerAdoptionMarker(dir)).toBeNull();
+    // Before backoff elapses, due() is false and writer is not invoked again.
+    expect(retry.due(stopped + 1_400)).toBe(false);
+    expect(retry.tryRecord(dir, info, new Date(stopped + 1_400))).toBe(false);
+    expect(attempts).toBe(1);
+
+    // Second write fails: backoff doubles to 1000ms (bounded by maxMs 1500ms).
+    expect(retry.due(stopped + 1_500)).toBe(true);
+    expect(retry.tryRecord(dir, info, new Date(stopped + 1_500))).toBe(false);
+    expect(retry.attemptsFailed).toBe(2);
+    expect(retry.nextDelayMs).toBe(1_000);
+    expect(readWorkerAdoptionMarker(dir)).toBeNull();
+
+    // Third write succeeds once backoff elapses: marker written and health passes.
+    expect(retry.due(stopped + 2_500)).toBe(true);
+    expect(retry.tryRecord(dir, info, new Date(stopped + 2_500))).toBe(true);
+    expect(retry.done).toBe(true);
+    expect(attempts).toBe(3);
+    const marker = readWorkerAdoptionMarker(dir);
+    expect(marker).not.toBeNull();
+    expect(adoptionCoversRepos(marker!, ["/code/a"], stopped)).toBe(true);
   });
 
   test("sqliteLock creates new lock files atomically as 0600 and still refuses group-readable or linked files", () => {

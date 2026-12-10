@@ -130,6 +130,7 @@ export interface PairedDevicePrincipal {
 const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "device.hello",
   "work.rows",
+  "decide.deck",
   "task.steps",
   "task.diff",
   "task.result",
@@ -217,6 +218,8 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
  * console wires work handlers; device.hello then lists WORK_FEATURE. Nothing here approves, accepts, lands or ships. */
 export const WORK_FEATURE = "work.v1";
 const WORK_V2_FEATURE = "work.v2";
+const DECIDE_FEATURE = "decide.v1";
+const ROADMAP_FEATURE = "roadmap.v1";
 export const BROWSER_FEATURE = "browser.v1";
 export const PUSH_REGISTER_FEATURE = "push.register.v1";
 /** The phone shows a result's screenshots and check output (task.result, task.result.image). */
@@ -248,6 +251,10 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "task.stop",
   "task.pause",
   "task.resume",
+  "roadmap.move",
+  "roadmap.archive",
+  "roadmap.promote.preview",
+  "roadmap.promote",
 ]);
 
 export interface CompanionReadHandlers {
@@ -255,6 +262,8 @@ export interface CompanionReadHandlers {
   canvas?: CompanionCanvasHandlers;
   deviceHello: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
   workRows: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  /** "Swipe to decide" deck (`decide.deck`): read-only projection of Needs-you + Roadmap Inbox with fail-closed swipe rules. */
+  decideDeck?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   taskSteps: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskDiff: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** Pure read helper (`mintNonce: false`) — NEVER calls GET /t/<task>/approval. */
@@ -1478,7 +1487,9 @@ export class CompanionDaemonEngine {
         default: {
           const r = this.handlers, a = this.actions!, c = this.chat!, p = principal;
           const calls: Record<string, () => unknown> = {
-            "work.rows": () => r.workRows(p, params), "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
+            "work.rows": () => r.workRows(p, params),
+            "decide.deck": () => r.decideDeck !== undefined ? r.decideDeck(p, params) : Promise.reject(Object.assign(new Error("Swipe to decide is not available on this Mac."), { code: "unsupported" })),
+            "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
             "release.card": () => r.releaseCard !== undefined ? r.releaseCard(p, params) : Promise.reject(Object.assign(new Error("Approve this release on your Mac."), { code: "unsupported" })),
             "agents.live": () => r.agentsLive !== undefined ? r.agentsLive(p, params) : Promise.reject(Object.assign(new Error("Fleet live view is not configured."), { code: "unsupported" })),
@@ -1540,6 +1551,8 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
+    if (this.handlers.decideDeck !== undefined && !features.includes(DECIDE_FEATURE)) features.push(DECIDE_FEATURE);
+    if (this.work !== null && !features.includes(ROADMAP_FEATURE)) features.push(ROADMAP_FEATURE);
     if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
     if (this.push !== null && !features.includes(PUSH_REGISTER_FEATURE)) features.push(PUSH_REGISTER_FEATURE);
     if (this.handlers.releaseCard !== undefined && this.actions !== null && !features.includes(RELEASE_FEATURE)) features.push(RELEASE_FEATURE);

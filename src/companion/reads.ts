@@ -39,6 +39,10 @@ import type { ServerRuntime } from "../server/runtime.js";
 import { recentGitReads } from "../task-base.js";
 import { phoneFinishOf } from "./finish.js";
 import { releaseApprovalCard, releaseCardView } from "../release-approval.js";
+import { buildDecideDeck } from "../decide-deck.js";
+import { projectName } from "../project.js";
+import { NO_HOME_ASKS, releaseAsks } from "../server/home-asks.js";
+import { activePasskeyLease } from "./passkey-gate.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import type { LiveDevice, LiveDeviceRecord } from "../live-device.js";
 
@@ -274,6 +278,48 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       // The web's `next` is a link to the next page; the phone gets that page's cursor itself.
       const nextCursor = rows.next === null ? null : new URL(rows.next, "http://companion.invalid").searchParams.get("cursor");
       return { ...rows, next: nextCursor, spend: null, limits: null };
+    }),
+
+    decideDeck: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["project", "cursor"]);
+      const rawProject = stringParam(params, "project");
+      const project = rawProject !== null && rawProject !== "" && rawProject !== "__all" ? rawProject : null;
+      if (project !== null && !runtime.visible(project)) refuse("not_found", "No such project.");
+      const rawCursor = stringParam(params, "cursor");
+      const cursor = rawCursor !== null && rawCursor !== "" ? rawCursor : null;
+      const account = store.accountOf(principal.accountName);
+      if (account === null || account.revokedAt !== null) refuse("standing_revoked", "This iPhone is no longer paired.");
+      const now = runtime.clock();
+      const access = runtime.workAccess();
+      const approver = account.role === "approver";
+      const passkeyUnlocked = approver && activePasskeyLease(store, principal.deviceId, principal.accountName, now) !== null;
+      const managed = runtime.managedRepos().filter(repo => runtime.visible(repo));
+      const projects = managed.map(path => ({ path, name: projectName(path) }));
+      const asks = approver
+        ? { ...NO_HOME_ASKS, ...releaseAsks(store, now, access, project, true) }
+        : NO_HOME_ASKS;
+      const deck = buildDecideDeck({
+        store,
+        now,
+        evidenceRoot: runtime.evidenceRoot,
+        project,
+        projects,
+        viewer: {
+          name: principal.accountName,
+          role: approver ? "approver" : "viewer",
+          via: "companion",
+          localOwner: false,
+          freshAt: null,
+          passwordless: false,
+          repos: access.repos,
+          includeUnscoped: access.repos === null && runtime.visible(null),
+          passkeyUnlocked,
+        },
+        surface: "companion",
+        asks,
+        ...(cursor !== null ? { cursor } : {}),
+      });
+      return checkEngineResponse("decideDeck", deck);
     }),
 
     taskSteps: (principal, params) => asDevice(principal, () => {

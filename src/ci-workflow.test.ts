@@ -118,8 +118,8 @@ const reported = (event: Event) => workflows.filter(one => triggered(one, event)
 const names = (event: Event) => reported(event).map(one => one.name).sort();
 const executed = (event: Event) => reported(event).filter(one => one.runs).map(one => one.name).sort();
 const pr = (paths: string[], branch = "toolroll/some-change"): Event => ({ kind: "pull_request", paths, branch });
-const ENGINE_24 = ["engine · linux-x64", "engine · darwin-arm64"] as const;
-const ENGINE_22 = ["node 22 · engine · linux-x64", "node 22 · engine · darwin-arm64"] as const;
+const ENGINE_24 = ["engine · linux-x64", "engine · darwin-arm64", "build · dist"] as const;
+const ENGINE_22 = ["node 22 · engine · linux-x64", "node 22 · engine · darwin-arm64", "node 22 · build · dist"] as const;
 const AREA = ["linux native containment · delegated cgroup v2", "linux fence · sandbox-runtime", "Windows Job Object containment", "git 2.41 · debian trixie", "git 2.47 · debian trixie"];
 const SCOPE = "area lanes · scope";
 /** native-lanes.yml: the root lanes' own run. Never required names; ci.yml's jobs of those purposes wait for them. */
@@ -446,6 +446,7 @@ describe("the CI workflows", () => {
       "ci.yml: macos ${{ always() }}", `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
       `main-push.yml: full ${UNPROVEN}`, `main-push.yml: native-lanes ${UNPROVEN}`,
       `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-fence-1 ${LANE}`, `native-lanes.yml: linux-fence-2 ${LANE}`, `native-lanes.yml: linux-fence-3 ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
+      `release-candidate.yml: build-dist \${{ ${NOT_PR} }}`,
       `release-candidate.yml: engine-linux \${{ ${NOT_PR} }}`, `release-candidate.yml: engine-macos \${{ ${NOT_PR} }}`,
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
@@ -498,15 +499,17 @@ describe("the CI workflows", () => {
     const publish = workflow("publish.yml");
     expect(triggered(publish, { kind: "push", tag: "v0.9.80" })).toBe(true);
     expect(names({ kind: "push", tag: "v0.9.80" })).toEqual([...RELEASE_TAG_CHECKS].sort());
-    const proof = publish.jobs["proof"]!, publisher = publish.jobs["publish"]!, pkg = publish.jobs["package"]!;
+    const proof = publish.jobs["proof"]!, publisher = publish.jobs["publish"]!, pkg = publish.jobs["package"]!, verify = publish.jobs["verify"]!;
     const build = workflow("package-build.yml"), binary = build.jobs["binary"]!, assemble = build.jobs["assemble"]!;
     expect(publisher.needs).toEqual(["proof", "package"]);
-    // Read-only token for the proof and the whole package build; only the publisher may write (the GitHub release) and
+    expect(verify.needs).toEqual(["package", "publish"]);
+    // Read-only token for the proof, package build, and post-publish verification; only the publisher may write (the GitHub release) and
     // mint npm's OIDC token and dispatch the macOS release.
     const readMeta = { contents: "read", actions: "read", "pull-requests": "read" };
     expect(publish.permissions).toEqual({ contents: "read" });
     expect(proof.permissions).toEqual(readMeta);
     expect(publisher.permissions).toEqual({ contents: "write", "id-token": "write", actions: "write" });
+    expect(verify.permissions).toEqual({ contents: "read" });
     expect(pkg.permissions).toEqual(readMeta);
     expect(build.permissions).toEqual(readMeta);
     expect(binary.permissions).toEqual(readMeta);
@@ -520,12 +523,12 @@ describe("the CI workflows", () => {
     // Neither job nor any step may override failure, and the proof installs and runs nothing of the candidate's.
     // Only binary's tag-push-only reuse step and the compile steps it skips may be conditional; upload-artifact and
     // every step in proof, publisher and assemble remain unconditional.
-    for (const job of [proof, publisher, pkg, binary, assemble]) {
+    for (const job of [proof, publisher, pkg, verify, binary, assemble]) {
       expect(job.if).toBeUndefined();
       expect(job["continue-on-error"] ?? false).toBe(false);
       for (const step of job.steps ?? []) expect(step["continue-on-error"] ?? false).toBe(false);
     }
-    for (const job of [proof, publisher, pkg, assemble]) {
+    for (const job of [proof, publisher, pkg, verify, assemble]) {
       for (const step of job.steps ?? []) expect(step.if).toBeUndefined();
     }
     const reuseStep = binary.steps?.find(step => step.id === "reuse");
@@ -542,7 +545,7 @@ describe("the CI workflows", () => {
     expect(workflows.flatMap(one => Object.values(one.jobs).flatMap(job => job.steps ?? [])).filter(step => step.run === "npm test")).toEqual([]);
     const publishers = workflows.flatMap(one => Object.entries(one.jobs).filter(([, job]) => job.steps?.some(step => /\bnpm publish\b/.test(step.run ?? ""))).map(([id]) => `${one.file}:${id}`));
     expect(publishers).toEqual(["publish.yml:publish"]);
-    for (const job of [proof, publisher]) expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toMatchObject({ ref: "${{ github.sha }}", "persist-credentials": false });
+    for (const job of [proof, publisher, verify]) expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toMatchObject({ ref: "${{ github.sha }}", "persist-credentials": false });
     // The package build checks out exactly the tagged commit too: the caller hands it over as its only input.
     expect((pkg as { with?: unknown }).with).toEqual({ ref: "${{ github.sha }}" });
     for (const job of [binary, assemble]) expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toEqual({ ref: "${{ inputs.ref }}", "persist-credentials": false });
@@ -560,6 +563,15 @@ describe("the CI workflows", () => {
     expect(publisher.steps![dispatch]?.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     // Signed and never unsigned; a failed dispatch warns and never fails a publish that is already out.
     expect(publisher.steps![dispatch]?.run).toContain('gh workflow run mac-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \\\n  -f tag="$GITHUB_REF_NAME" -f publish_release=true -f allow_unsigned=false \\\n  || echo "::warning::');
+    // Post-publish readiness and install smoke live in the separate read-only `verify` job so re-running failed jobs
+    // resumes verification without republishing, and `publish` never executes package code.
+    const cdnWait = verify.steps!.findIndex(step => step.name === "Wait for npm CDN installability");
+    const smoke = verify.steps!.findIndex(step => step.name === "Install smoke of the published version");
+    expect(cdnWait).toBeGreaterThanOrEqual(0);
+    expect(smoke).toBeGreaterThan(cdnWait);
+    expect(verify.steps![cdnWait]?.env).toBeUndefined();
+    expect(verify.steps![cdnWait]?.run).toContain('node scripts/npm-cdn-wait.mjs --package toolroll --version "$version" --sha256 "$TARBALL_SHA256"');
+    expect(verify.steps![smoke]?.run).toContain('node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$version"');
     expect(Object.entries(publish.jobs).filter(([, job]) => job.permissions?.["actions"] === "write").map(([id]) => id)).toEqual(["publish"]);
     // The tag runs no tests: its only macOS runners build the workbench's macOS binaries (signing needs a Mac).
     expect(reported({ kind: "push", tag: "v0.9.80" }).filter(one => /macos/.test(one.runner)).map(one => one.name).sort()).toEqual(["package / binary · darwin-arm64", "package / binary · darwin-x64"]);
@@ -778,7 +790,11 @@ describe("the CI workflows", () => {
         // checkout: no candidate script summarizes it (Codex review round 1, finding 1).
         const suiteRun = runsOf(shard).find(run => run.includes("npm run test:all"));
         expect(suiteRun).toContain(`--report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=\${{ matrix.shard }}/${count}`);
-        expect(runsOf(shard)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- npm run build']));
+        expect(runsOf(shard)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- node scripts/dist-ready.mjs']));
+        expect(shard.needs, `${file} ${shardId}`).toContain("build-dist");
+        const buildDist = one.jobs["build-dist"]!;
+        expect(runsOf(buildDist)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- npm run build:dist']));
+        expect(buildDist.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: `dist-${node}-a\${{ github.run_attempt }}`, path: "${{ runner.temp }}/dist-out", "if-no-files-found": "error" });
         // Types are checked once per run, on Linux shard 1 (the step above is gated to it); the macOS shards don't repeat it.
         expect(runsOf(shard).filter(run => run.endsWith("npm run typecheck")).length, `${file} ${shardId}`).toBe(os === "macos" ? 0 : 1);
         expect(runsOf(shard).filter(run => run.includes("ci-shards"))).toEqual([]);
@@ -873,7 +889,7 @@ describe("H1: the root lanes run in a workflow run of their own", () => {
 });
 
 describe("H1: every phase that loads a candidate's code runs as its own user", () => {
-  const HARDENED = [["ci.yml", "test-shard"], ["ci.yml", "macos-shard"], ["ci.yml", "node-latest"], ["ci.yml", "git-floor"], ["ci.yml", "git-247"], ["release-candidate.yml", "test-shard"], ["release-candidate.yml", "macos-shard"]] as const;
+  const HARDENED = [["ci.yml", "build-dist"], ["ci.yml", "test-shard"], ["ci.yml", "macos-shard"], ["ci.yml", "node-latest"], ["ci.yml", "git-floor"], ["ci.yml", "git-247"], ["release-candidate.yml", "build-dist"], ["release-candidate.yml", "test-shard"], ["release-candidate.yml", "macos-shard"]] as const;
   const LOADS_CANDIDATE = /\bnpm (ci|run|test|install)\b|\bnpx\b|\bvitest\b|\btsc\b|\bnode scripts\/|^scripts\//;
   test.each(HARDENED)("%s %s: nothing of the candidate's runs outside the harness, the canary runs inside the job, and no token is left to find", (file, id) => {
     const job = workflow(file).jobs[id]!;

@@ -34,12 +34,12 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FORBIDDEN_PORT = 4180;
 
 function usage(message) {
-  process.stderr.write(`${message}\nusage: node scripts/install-smoke.mjs [--port <n>] [--skip-build] [--tarball <file.tgz>] [--work <empty dir>] [--keep]\n`);
+  process.stderr.write(`${message}\nusage: node scripts/install-smoke.mjs [--port <n>] [--skip-build] [--tarball <file.tgz>] [--published <pkg@ver>] [--work <empty dir>] [--keep]\n`);
   process.exit(2);
 }
 
 function parseArgs(argv) {
-  const options = { port: null, skipBuild: false, tarball: null, work: null, keep: false };
+  const options = { port: null, skipBuild: false, tarball: null, published: null, work: null, keep: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = () => { const next = argv[++i]; if (next === undefined || next.startsWith("--")) usage(`${arg} needs a value`); return next; };
@@ -50,10 +50,12 @@ function parseArgs(argv) {
       options.port = port;
     } else if (arg === "--skip-build") options.skipBuild = true;
     else if (arg === "--tarball") options.tarball = resolve(value());
+    else if (arg === "--published") options.published = value();
     else if (arg === "--work") options.work = resolve(value());
     else if (arg === "--keep") options.keep = true;
     else usage(`unknown argument: ${arg}`);
   }
+  if (options.published !== null && options.tarball === null) usage("--published requires --tarball to verify installed bytes against the assembled package");
   return options;
 }
 
@@ -191,11 +193,15 @@ async function main() {
   const missing = needed.filter(one => !entries.includes(one));
   check("tarball holds the bin", listed.code === 0 && missing.length === 0, missing.length === 0 ? `${entries.filter(Boolean).length} files` : `missing ${missing.join(", ")}`);
 
-  // 2. npm i -g, as the README's npm road.
+  // 2. npm i -g, as the README's npm road (from the public registry when --published is set, else the local tarball).
+  const installSpec = options.published ?? tarball;
+  if (options.published !== null) {
+    check("--published names this package's exact version", options.published === `toolroll@${version}`, `got ${JSON.stringify(options.published)}, package.json says toolroll@${version}`);
+  }
   const npmEnv = envFor(dirs.prefixNpm);
   let at = Date.now();
-  const installed = run("npm", ["install", "--global", tarball, "--no-audit", "--no-fund"], { env: npmEnv, timeout: 300_000 });
-  check("npm i -g <tarball>", installed.code === 0, installed.code === 0 ? "" : tail(installed.stderr || installed.stdout), at);
+  const installed = run("npm", ["install", "--global", installSpec, "--no-audit", "--no-fund"], { env: npmEnv, timeout: 300_000 });
+  check(`npm i -g ${options.published ? options.published : "<tarball>"}`, installed.code === 0, installed.code === 0 ? "" : tail(installed.stderr || installed.stdout), at);
   const bin = join(dirs.prefixNpm, "bin", "toolroll");
   const packedCli = sha256(spawnSync("tar", ["-xzOf", tarball, "package/dist/cli.js"], { maxBuffer: 256 * 1024 * 1024 }).stdout ?? "");
   check("installed files are the tarball's", installedCli(dirs.prefixNpm) === packedCli, `dist/cli.js sha256 ${packedCli.slice(0, 12)}`);
@@ -260,14 +266,14 @@ async function main() {
   const leftover = readdirSync(dirs.tmp).filter(name => name.startsWith("toolroll-demo-"));
   check("no demo folder left in temp", leftover.length === 0, leftover.join(", "));
 
-  // 4. install.sh, as `curl -fsSL …/install.sh | sh` runs it, installing this tarball.
-  const shEnv = envFor(dirs.prefixSh, { SO_PACKAGE: tarball, SO_NO_START: "1", SO_PROJECTS: projects });
+  // 4. install.sh, as `curl -fsSL …/install.sh | sh` runs it, installing this exact spec.
+  const shEnv = envFor(dirs.prefixSh, { SO_PACKAGE: installSpec, SO_NO_START: "1", SO_PROJECTS: projects });
   at = Date.now();
   const script = readFileSync(join(repo, "install.sh"), "utf8");
   const viaSh = run("/bin/sh", ["-s"], { env: shEnv, input: script, timeout: 300_000 });
   const said = `${viaSh.stdout}${viaSh.stderr}`;
   check("install.sh (piped to sh, SO_NO_START=1)", viaSh.code === 0, viaSh.code === 0 ? "" : `exit ${viaSh.code}: ${tail(said)}`, at);
-  check("install.sh installs the tarball, not the registry's latest", said.includes(`Installing ${tarball} …`) && installedCli(dirs.prefixSh) === packedCli, tail(viaSh.stdout));
+  check("install.sh installs the exact verified package", said.includes(`Installing ${installSpec} …`) && installedCli(dirs.prefixSh) === packedCli, tail(viaSh.stdout));
   check("install.sh says what it installed", said.includes(`Installed ${version}.`), "");
   check("install.sh says how to start", /Start it with: toolroll --project-root '/.test(said), "");
   const shBin = join(dirs.prefixSh, "bin", "toolroll");

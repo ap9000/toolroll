@@ -40,7 +40,7 @@ import { utcMinute } from "./when.js";
 import { parseProtectedPaths, rulesSummary } from "./approval-policy.js";
 import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, type LedgerExport } from "./evidence-pack.js";
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
-import { CLEANUP_CHOICES, StorageSizes, bytesWords, cleanupWords, diskBytes, diskBytesAsync, diskBytesCached, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReportCached, storageSizes, storageSizesFile } from "./storage.js";
+import { CLEANUP_CHOICES, GIB, StorageSizes, bytesWords, cleanupWords, diskBytes, diskBytesAsync, diskBytesCached, idleCleanupWords, idleWords, lowDiskWords, parseCleanup, parseIdle, parseLowDiskGb, storageReportCached, storageSizes, storageSizesFile, volumeFreeBytes } from "./storage.js";
 import { acquireDeploymentLock } from "./deploy-lock.js";
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
 import { storageSweepSupervisor } from "./storage-sweep-process.js";
@@ -160,7 +160,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { updateStatus, updateSummaryLine } from "./update-status.js";
-import { readActiveUpdateJournal, WORKER_ADOPTION_BOOT, recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
+import { AdoptionMarkerRetry, readActiveUpdateJournal, WORKER_ADOPTION_BOOT, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { RunHostHandedOff } from "./invoke.js";
 import { confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
@@ -168,7 +168,7 @@ import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecord
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -669,7 +669,9 @@ export const OPERATE_HELP = `toolroll — operating the queue
   toolroll storage clean --landed [--yes]   preview work that landed in main over a week ago: marks its results complete, removes their clean checkouts and local branches; --yes does it (instance operator)
   toolroll storage cleanup <when>    remove a finished task's clean folder: finished|2d|7d|never (instance operator)
   toolroll storage cleanup idle <days>
-                                     remove an idle task's clean folder: 7|14|30|never (instance operator)
+                                     remove an idle task's clean folder: 2|7|14|30|never (instance operator)
+  toolroll storage cleanup low-disk <gb|off>
+                                     clean up eligible folders when free space drops below <gb> GB (default 10; instance operator)
   toolroll storage discard <path> --yes   throw away a checkout kept for its changes; its branch stays
   toolroll integrations [--json]     which integrations work: Connected, Not set up or Broken, and what to do (--saved: no new checks)
   toolroll monitoring                where the audit stream and traces go, and how each destination is doing
@@ -4048,6 +4050,7 @@ async function tickCommand(
       root: context.evidenceRoot,
       ...(text(flags, "incarnation") === undefined ? {} : { watchIncarnation: text(flags, "incarnation") as string }),
       ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
+      ...(context.gitRunner === undefined ? {} : { gitRunner: context.gitRunner }),
       shouldStop: () => context.shouldStop?.() === true || context.shouldPauseAdmission?.() === true,
       ...(context.shouldHandoff === undefined ? {} : { shouldHandoff: context.shouldHandoff }),
       ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
@@ -7331,6 +7334,7 @@ async function runWatchLoop(args: {
   const shutdownLeaseTtlMs = Math.min(WATCH_LEASE_MS, Math.max(drainBeatMs * 4, 2_000));
   const stateDir = dirname(context.databaseFile);
   let pendingAdoptionMarker: { version: string; runner: string; repo: string; carried: { adopted: number; closedOut: number; retired: number } } | null = null;
+  const adoptionRetry = new AdoptionMarkerRetry();
   let draining = false;
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatStopped = false;
@@ -7414,12 +7418,13 @@ async function runWatchLoop(args: {
           if (busyBeats > 0) progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
           wakes.poke();
         }
-        if (pendingAdoptionMarker !== null && !heartbeatStopped && !leaseLost && !stopping() && !writerRecentlyBusy(store)) {
+        if (pendingAdoptionMarker !== null && !heartbeatStopped && !leaseLost && !stopping() && !writerRecentlyBusy(store) && adoptionRetry.due(context.clock().getTime())) {
           try {
             const runnerBeat = briefly(store, () => heartbeatRunner(store, runner, token, context.clock()), 25);
             if (runnerBeat.ok) {
-              if (!stopping()) recordWorkerAdoptionDone(stateDir, pendingAdoptionMarker, context.clock());
-              pendingAdoptionMarker = null;
+              if (!stopping() && adoptionRetry.tryRecord(stateDir, pendingAdoptionMarker, context.clock())) {
+                pendingAdoptionMarker = null;
+              }
             } else {
               leaseLostReason = runnerBeat.reason;
               leaseLost = true;
@@ -7601,7 +7606,9 @@ async function runWatchLoop(args: {
         });
         if (beatRes.ok) {
           // One aggregated record for the whole worker: this repo adds its entry; the update checks every managed repo did.
-          if (!stopping()) recordWorkerAdoptionDone(stateDir, marker, context.clock());
+          if (!stopping() && !adoptionRetry.tryRecord(stateDir, marker, context.clock())) {
+            pendingAdoptionMarker = marker;
+          }
         } else if (beatRes.kind === "auth") {
           leaseLostReason = beatRes.reason;
           leaseLost = true;
@@ -7885,6 +7892,7 @@ async function runWatchLoop(args: {
           clock: context.clock,
           watchIncarnation: incarnation,
           ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
+          ...(context.gitRunner === undefined ? {} : { gitRunner: context.gitRunner }),
           shouldStop: admissionStopped,
           shouldHandoff: handoff,
           ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
@@ -13709,9 +13717,14 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
     if (rest.length === 0) {
       const cleanup = store.checkoutCleanup();
       const idle = checkoutIdle(store);
-      return succeed(context.write, context.json, command, { cleanup, idle }, () => [`A finished task's clean folder is removed ${cleanupWords(cleanup)}; its branch stays.`, `A task's clean folder is removed ${idleWords(idle)}; its branch stays.`]);
+      const lowDiskGb = checkoutLowDiskGb(store);
+      return succeed(context.write, context.json, command, { cleanup, idle, lowDiskGb }, () => [
+        `A finished task's clean folder is removed ${cleanupWords(cleanup)}; its branch stays.`,
+        `A task's clean folder is removed ${idleWords(idle)}; its branch stays.`,
+        `Low-disk cleanup: ${lowDiskWords(lowDiskGb)}.`,
+      ]);
     }
-    const usage = `Use storage cleanup <${CLEANUP_CHOICES.map(one => one.value).join("|")}> or storage cleanup idle <7|14|30|never>.`;
+    const usage = `Use storage cleanup <${CLEANUP_CHOICES.map(one => one.value).join("|")}>, storage cleanup idle <2|7|14|30|never> or storage cleanup low-disk <gb|off>.`;
     if (rest[0] === "idle") {
       const idle = rest.length === 2 ? parseIdle(rest[1]!) : undefined;
       if (idle === undefined) return fail(context.write, context.json, command, "usage", usage, EXIT.usage);
@@ -13719,6 +13732,14 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
       if (actor === null) return refused("sets idle cleanup");
       const saved = setCheckoutIdle(store, idle, actor, context.clock());
       return succeed(context.write, context.json, command, { idle: saved }, () => [`Saved. A task's clean folder is removed ${idleWords(saved)}; its branch stays.`]);
+    }
+    if (rest[0] === "low-disk") {
+      const lowDiskGb = rest.length === 2 ? parseLowDiskGb(rest[1]!) : undefined;
+      if (lowDiskGb === undefined) return fail(context.write, context.json, command, "usage", usage, EXIT.usage);
+      const actor = await operator();
+      if (actor === null) return refused("sets low-disk cleanup");
+      const saved = setCheckoutLowDiskGb(store, lowDiskGb, actor, context.clock());
+      return succeed(context.write, context.json, command, { lowDiskGb: saved }, () => [`Saved. Low-disk cleanup: ${lowDiskWords(saved)}.`]);
     }
     const cleanup = rest.length === 1 ? parseCleanup(rest[0]!) : undefined;
     if (cleanup === undefined) return fail(context.write, context.json, command, "usage", usage, EXIT.usage);
@@ -15387,15 +15408,20 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
 
     // For startups with zero non-draining watch loops, write the empty-adoption health marker only after worker
     // initialization completes AND an authenticated runner heartbeat actually succeeds (never on a thrown error or auth refusal).
+    // If the marker write itself fails transiently, keep retrying on subsequent heartbeats with bounded backoff.
     if (needsEmptyAdoptionMarker && fatal === null && !stopping && context.databaseFile !== ":memory:") {
       const stateDir = dirname(context.databaseFile);
       const marker = { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } };
+      const adoptionRetry = new AdoptionMarkerRetry();
+      let needRetry = false;
       const beatRes = await heartbeatRunnerWithRetry(store, runnerName, runnerToken, clock, {
         budgetMs: WRITER_WAIT_MS,
         shouldStop: () => stopping,
       });
       if (beatRes.ok) {
-        if (!stopping && fatal === null) recordWorkerAdoptionDone(stateDir, marker, clock());
+        if (!stopping && fatal === null && !adoptionRetry.tryRecord(stateDir, marker, clock())) {
+          needRetry = true;
+        }
       } else if (beatRes.kind === "auth") {
         fatal = `the builder identity changed during startup (${beatRes.reason})`;
         stop();
@@ -15403,19 +15429,23 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         fatal = `the builder heartbeat failed during startup (${describe(beatRes.error)})`;
         stop();
       } else if (!stopping) {
+        needRetry = true;
+      }
+      if (needRetry && !stopping && fatal === null) {
         let retryingBeat = false;
         zeroLoopMarkerTimer = setInterval(() => {
           if (stopping || fatal !== null) {
             if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
             return;
           }
-          if (retryingBeat || writerRecentlyBusy(store)) return;
+          if (retryingBeat || writerRecentlyBusy(store) || !adoptionRetry.due(clock().getTime())) return;
           retryingBeat = true;
           try {
             const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()), 25);
             if (beat.ok) {
-              if (!stopping && fatal === null) recordWorkerAdoptionDone(stateDir, marker, clock());
-              if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
+              if (!stopping && fatal === null && adoptionRetry.tryRecord(stateDir, marker, clock())) {
+                if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
+              }
             } else {
               fatal = `the builder identity changed during startup (${beat.reason})`;
               stop();
@@ -19607,7 +19637,10 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   let storageSwept: SweepRecord | null = null;
   if (context.sweepOwner !== undefined) {
     try {
-      storageSwept = step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
+      const lowDiskGb = store.checkoutCleanup() === "never" ? 0 : checkoutLowDiskGb(store);
+      const freeBytes = lowDiskGb > 0 ? await volumeFreeBytes(worktrees.root) : null;
+      const lowDisk = freeBytes !== null && freeBytes < lowDiskGb * GIB;
+      storageSwept = step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner!, ...(lowDisk ? { lowDisk: true } : {}) }, clock));
     } catch { storageSwept = null; /* the next pass tries again */ }
   }
   const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);

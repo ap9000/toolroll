@@ -1,12 +1,13 @@
 {
   "name": "toolroll",
-  "version": "0.9.160",
+  "version": "0.9.161",
   "description": "Your agents build. You decide. A control plane for coding agents — Claude Code, Codex, Gemini: approve the exact scope once, get results back Ready with the diff, the passing check and screenshots. Runs on your machine.",
   "directories": {
     "doc": "docs"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/browser-build.mjs && node scripts/postbuild.mjs && node scripts/engine-build.mjs --ensure --profile ci",
+    "build:dist": "node scripts/build-dist.mjs && node scripts/postbuild.mjs",
+    "build": "node scripts/build-dist.mjs && node scripts/postbuild.mjs && node scripts/engine-build.mjs --ensure --profile ci",
     "test": "vitest run --exclude '**/*.slow.test.ts'",
     "test:slow": "vitest run .slow.test",
     "measure:send-backs": "node scripts/send-back-measures.mjs",
@@ -37,6 +38,7 @@
     "build:engine": "node scripts/engine-build.mjs --bundle dist/engine",
     "e2e:flows": "npm run build && node scripts/flows-e2e.mjs",
     "e2e:roadmap": "npm run build && node scripts/roadmap-e2e.mjs",
+    "e2e:decide-deck": "npm run build && node scripts/decide-deck-e2e.mjs",
     "e2e:app": "npm run build && node scripts/app-e2e.mjs",
     "e2e:app:parallel": "npm run build && node scripts/e2e-parallel.mjs scripts/app-e2e.mjs",
     "e2e": "npm run build && node scripts/flows-e2e.mjs && node scripts/app-e2e.mjs",

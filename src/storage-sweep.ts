@@ -27,14 +27,14 @@ import { realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { pruneCheckResults } from "./check-facts.js";
 import { cleanCheckouts, cleanFinishedOnce, finishedOnceDone, onceFileFor, SWEEP_CHECKOUT_BUDGET_MS } from "./checkout-cleanup.js";
-import { bytesWords, diskBytes, diskBytesCached, storageSizes, storageSizesFile } from "./storage.js";
+import { bytesWords, diskBytes, diskBytesCached, GIB, storageSizes, storageSizesFile, volumeFreeBytes } from "./storage.js";
 import { pruneCiObservations } from "./flaky-ci.js";
 import { pruneObservations } from "./flaky.js";
 import { durationWords, locateProcesses, sweepOrphans, ownerRunning, type Located } from "./orphan-sweep.js";
 import { processCensus, type ProcessRow } from "./run-closeout.js";
 import { linkedKey, pruneUnusedShared, sharedDepsRoot, sharedUse, SHARED_UNUSED_MS } from "./shared-deps.js";
 import { pruneStagedRuntimes, runtimesInUse, runtimeScriptPaths, stagePlan } from "./staged-runtimes.js";
-import { localWitnessSql, type Store } from "./store.js";
+import { checkoutLowDiskGb, localWitnessSql, type Store } from "./store.js";
 import { processesInStrict } from "./stop-proof.js";
 import { removeStaleTestTemp } from "./test-temp.js";
 import { worktreeProcessOccupancy, type WorktreePool } from "./worktree.js";
@@ -69,6 +69,10 @@ export type SweepDeps = {
   graceMs?: number;
   /** Which processes run from inside each path. */
   cwds?: (paths: readonly string[]) => Map<string, number[]>;
+  /** Free bytes on the checkouts volume (async fs.statfs by default; test seam). */
+  freeBytes?: () => Promise<number | null>;
+  /** True when the housekeeping thread measured free disk space below threshold via async fs.statfs. */
+  lowDisk?: boolean;
 };
 
 export function storageSweepOff(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -239,8 +243,10 @@ export async function executeSweep(store: Store, deps: SweepDeps, now: () => Dat
       } catch (error) { parts.push({ kind: "finished checkouts", count: 0, bytes: 0, failed: 0, problem: failure(error), items: [] }); }
     }
     await part("checkouts", async () => {
-      // Idle, recorded/cancelled plan, and superseded folders go here only: nothing records a person's shell or editor in one, so the OS is asked. Unreadable keeps it.
-      const done = await cleanCheckouts(store, pool, now, { manual: false, actor, spare, idle: { occupied }, budgetMs: SWEEP_CHECKOUT_BUDGET_MS });
+      // Idle, recorded/cancelled plan, superseded, and low-disk folders go here only: nothing records a person's shell or editor in one, so the OS is asked. Unreadable keeps it.
+      const lowDiskGb = checkoutLowDiskGb(store);
+      const lowDisk = lowDiskGb > 0 ? { thresholdBytes: lowDiskGb * GIB, freeBytes: deps.freeBytes ?? (() => volumeFreeBytes(pool.root)) } : undefined;
+      const done = await cleanCheckouts(store, pool, now, { manual: false, actor, spare, idle: { occupied }, ...(lowDisk === undefined ? {} : { lowDisk }), budgetMs: SWEEP_CHECKOUT_BUDGET_MS });
       return { count: done.removed.length, bytes: done.freed, failed: done.kept.filter(one => one.why === "git refused").length, ...(done.more ? { more: true } : {}), items: capped(done.removed.map(one => one.path)) };
     });
   }

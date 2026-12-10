@@ -2,7 +2,7 @@
  * (browser-shell.ts), and the app waits for them before it draws it (browser/lazy-views.tsx). One list for both. */
 import type { BrowserWorkspace } from "./browser-workspace.js";
 
-export const LAZY_PARTS = ["views", "more-views", "task", "settings", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item"] as const;
+export const LAZY_PARTS = ["views", "more-views", "task", "settings", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item", "decide-deck"] as const;
 export type LazyPart = (typeof LAZY_PARTS)[number];
 
 /** The views each split part draws (views/bundle.ts, more-views.ts, task-view.tsx, settings-view.tsx, flows-extra-view.tsx, pages-bundle.ts); the Flows
@@ -41,6 +41,7 @@ export function lazyPartsOf(page: Pick<BrowserWorkspace, "view" | "team"> & Part
     if (view.kind === "run" && view.selectedResult != null) parts.push("result");
     if (view.kind === "task-history-problem" && view.result != null) parts.push("result");
     if (view.kind === "agents" && view.live === true) parts.push("agents-live");
+    if (view.kind === "work" && view.deck === true && view.swipeDecide === true) parts.push("decide-deck");
   }
   if (page.result != null && !parts.includes("result")) parts.push("result");
   if (page.team) parts.push("team-chat");

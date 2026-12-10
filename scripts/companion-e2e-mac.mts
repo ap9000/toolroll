@@ -50,6 +50,7 @@ const { sealVerificationReceipt } = await import("../src/verification-evidence.j
 const { addApprover, approve, propose } = await import("../src/scope.js");
 const { createDecisionServer } = await import("../src/serve.js");
 const { openStore } = await import("../src/store.js");
+const { createRoadmapItem } = await import("../src/roadmap.js");
 type Store = import("../src/store.js").Store;
 type LeadProposal = import("../src/store.js").LeadProposal;
 const { requestTaskStop } = await import("../src/task-control.js");
@@ -68,6 +69,8 @@ const password = `e2e-${randomBytes(9).toString("base64url")}`;
 const added = addApprover(store, name, ago(600), undefined, undefined, {}, password);
 if (!added.ok) throw new Error(`approver: ${added.reason}`);
 for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "e2e", ago(600));
+store.recordProviderBilling("claude", "subscription", ago(600));
+store.setApprovalRules(repo, { protectedPaths: ["security/**"], protectProject: false, notRequester: false }, name, ago(600));
 store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 200, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, name, ago(600));
 
 /** A task with an approved plan and a live build attempt (its lease lasts a day, so nothing sweeps it mid-journey). */
@@ -165,6 +168,16 @@ const reviewed = building("payout-totals", "Show totals in the payouts list", 25
   const patch = "diff --git a/src/payouts/totals.ts b/src/payouts/totals.ts\n--- a/src/payouts/totals.ts\n+++ b/src/payouts/totals.ts\n@@ -1,3 +1,4 @@\n export function total(payouts) {\n-  return payouts.reduce((sum, one) => sum + one.amount, 0);\n+  const cents = payouts.reduce((sum, one) => sum + Math.round(one.amount * 100), 0);\n+  return cents / 100;\n }\n";
   storeEvidence(store, evidenceRoot, reviewed.run, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", ago(10), { captureStatus: "ok" });
 }
+// 10. Swipe to decide journey items: routine plan (approve), send-back plan (note), protected plan (passkey gate),
+// and Roadmap Inbox items (normal + security finding).
+fileTaskProposal(store, { id: "swipe-approve-plan", title: "Add compact badge to status bar", repo, filedVia: "cli", planning: "skip" }, ago(5));
+propose(store, { taskId: "swipe-approve-plan", goal: "Show a compact waiting count beside Work.", touches: ["src/ui/badge.ts"], acceptance: [{ id: "c1", statement: "Badge renders cleanly", how: null, evidence: ["manual-review"] }], now: ago(4) });
+fileTaskProposal(store, { id: "swipe-sendback-plan", title: "Refine mobile filter chips", repo, filedVia: "cli", planning: "skip" }, ago(6));
+propose(store, { taskId: "swipe-sendback-plan", goal: "Keep filter chips on one horizontal row.", touches: ["src/ui/filters.ts"], acceptance: [{ id: "c1", statement: "Chips align on phone", how: null, evidence: ["manual-review"] }], now: ago(5) });
+fileTaskProposal(store, { id: "swipe-gated-plan", title: "Rotate auth signing keys", repo, filedVia: "cli", planning: "skip" }, ago(7));
+propose(store, { taskId: "swipe-gated-plan", goal: "Update signing key rotation schedule.", touches: ["security/signing-keys.ts"], acceptance: [{ id: "c1", statement: "Keys rotate cleanly", how: null, evidence: ["manual-review"] }], now: ago(6) });
+createRoadmapItem(store, { actor: { person: name, agent: null }, createdVia: "console", provenance: "person", repos: null, includeUnscoped: true, role: "approver", now: ago(8) }, { title: "Show elapsed timer in Deck undo bar", body: "Display remaining seconds clearly.", repo });
+createRoadmapItem(store, { actor: { person: name, agent: null }, createdVia: "console", provenance: "person", repos: null, includeUnscoped: true, role: "approver", now: ago(9) }, { title: "Audit token storage boundary", body: "Verify no token leaks in logs.", repo, schemaId: "security-finding@1", fields: { severity: "high", surface: "companion" } });
 
 // The lead's cards, in the account's central thread, as a finished lead turn leaves them.
 const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo]);

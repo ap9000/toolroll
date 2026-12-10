@@ -351,6 +351,13 @@ const PATH_TYPE_NAMES = {
 
   "responses.roadmapSplit": { rust: "RoadmapSplitBoard", swift: "RoadmapSplitBoardResponse" },
 
+  // Swipe to decide deck
+  "responses.decideDeck": { rust: "DecideDeck", swift: "DecideDeckResponse" },
+  "responses.decideDeck.cards[]": { rust: "DecideCard", swift: "DecideCard" },
+  "responses.decideDeck.cards[].mainChoice": { rust: "DecideChoice", swift: "DecideChoice" },
+  "responses.decideDeck.cards[].otherChoices[]": { rust: "DecideChoice", swift: "DecideChoice" },
+  "responses.decideDeck.cards[].upChoice": { rust: "DecideChoice", swift: "DecideChoice" },
+
   "requests.roadmapCreateItem": { rust: "RoadmapCreateItemRequest", swift: "RoadmapCreateItemRequest" },
   "requests.roadmapCreateItem.links[]": { rust: "RoadmapLink", swift: "RoadmapLink" },
   "requests.roadmapUpdateItem": { rust: "RoadmapUpdateItemRequest", swift: "RoadmapUpdateItemRequest" },

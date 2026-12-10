@@ -204,6 +204,65 @@ async function reserveCheckout(path: string, cannotWrite?: (why: string) => void
 /** What a kept checkout drops once its run ends (only where .gitignore hides it): dependencies and build output. */
 export const SLIM_NAMES: readonly string[] = ["node_modules", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", "coverage", "target"];
 
+/**
+ * Explicit allowlist of regenerable ignored directories, files, and suffixes.
+ * Defined in one place and shared by finished, idle, and low-disk checkout cleanup: any ignored file outside
+ * this allowlist (for example local notes, `.env.local`, or scratch drafts) keeps the checkout from automatic removal.
+ */
+export const REGENERABLE_IGNORED_DIRS: ReadonlySet<string> = new Set([
+  ...SLIM_NAMES,
+  ".cache",
+  ".vite",
+  ".vitest",
+  ".eslintcache",
+  ".stylelintcache",
+  ".rollup.cache",
+  ".webpack",
+  ".angular",
+  ".astro",
+  ".docusaurus",
+  ".expo",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  "__pycache__",
+  ".tox",
+  ".nox",
+  ".venv",
+  "venv",
+  "Pods",
+  "DerivedData",
+  ".gradle",
+  ".cargo",
+  ".swiftpm",
+  ".build",
+  ".dart_tool",
+]);
+
+export const REGENERABLE_IGNORED_FILES: ReadonlySet<string> = new Set([
+  ".DS_Store",
+  "Thumbs.db",
+  ".eslintcache",
+  ".stylelintcache",
+]);
+
+export const REGENERABLE_IGNORED_SUFFIXES: readonly string[] = [
+  ".tsbuildinfo",
+  ".pyc",
+  ".pyo",
+];
+
+/** True when an ignored relative path from `git ls-files` is strictly regenerable build/dependency/cache output. */
+export function isRegenerableIgnoredPath(rawPath: string): boolean {
+  const trimmed = rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+  if (trimmed === "" || trimmed === MARKER || looksLikeProtocolFile(trimmed)) return true;
+  const segments = trimmed.split("/");
+  if (segments.some(seg => REGENERABLE_IGNORED_DIRS.has(seg))) return true;
+  const name = segments[segments.length - 1]!;
+  if (REGENERABLE_IGNORED_FILES.has(name)) return true;
+  return REGENERABLE_IGNORED_SUFFIXES.some(suffix => name.endsWith(suffix));
+}
+
 /** Creating a worktree copies a tree; it is local work but not instant. */
 export const WORKTREE_TIMEOUT_MS = 60_000;
 const GIT = "git";
@@ -936,19 +995,35 @@ export class WorktreePool {
   }
 
   /**
-   * Whether a let-go checkout could go without losing anything: clean (build output that .gitignore hides is not
-   * work, and neither are the files Toolroll itself wrote in there), and everything its HEAD reaches on a branch, tag
-   * or remote. Reads only, through `git` when given (teardown's hardened git).
+   * Whether a let-go checkout could go without losing anything: clean (no tracked/untracked changes and no ignored
+   * files outside the explicit regenerable allowlist `REGENERABLE_IGNORED_*`, Toolroll's own files aside), and
+   * everything its HEAD reaches on a branch, tag or remote. Reads only, through `git` when given (teardown's hardened git).
    */
   async inspect(path: string, git: Git = this.teardown): Promise<"clean" | KeptWhy> {
     // A checkout that had a git incident lately is left alone (git-incident.ts): nothing re-runs git there each pass.
     if (quietAfterIncident(path)) return "unreadable";
     const dirty = await this.isDirty(path, true, git);
     if (dirty !== false) return dirty === null ? "unreadable" : "has changes";
+    const keptIgnored = await this.hasNonRegenerableIgnored(path, git);
+    if (keptIgnored !== false) return keptIgnored === null ? "unreadable" : "has changes";
     // Commits only this checkout's HEAD reaches (a detached HEAD moved on) exist nowhere else.
     const own = await git(path, [...READ_ONLY, "rev-list", "-1", "HEAD", "--not", "--branches", "--tags", "--remotes"]);
     if (own.code !== 0) return "unreadable";
     return own.stdout.trim() === "" ? "clean" : "has commits";
+  }
+
+  /**
+   * Whether the checkout holds any ignored file outside `REGENERABLE_IGNORED_*`.
+   * Returns `null` when git could not list ignored paths (fail closed: never assume clean).
+   */
+  private async hasNonRegenerableIgnored(path: string, git: Git = this.teardown): Promise<boolean | null> {
+    const listed = await git(path, [...READ_ONLY, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
+    if (listed.code !== 0) return null;
+    for (const entry of listed.stdout.split("\0")) {
+      if (entry === "") continue;
+      if (!isRegenerableIgnoredPath(entry)) return true;
+    }
+    return false;
   }
 
   /**

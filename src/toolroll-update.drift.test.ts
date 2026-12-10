@@ -239,6 +239,79 @@ test("a unit is pointed at the new runtime in one pass: every runtime its comman
   expect(ensureLaunchdInteractive(systemd)).toBe(systemd);
 });
 
+test("ensureLaunchdInteractive parses the root plist dict: ignores nested ProcessType keys and comments, inserts into the root dict", () => {
+  // 1. Nested <key>ProcessType</key> inside EnvironmentVariables must NOT suppress top-level ProcessType.
+  const nestedKeyPlist = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<plist version="1.0">`,
+    `<dict>`,
+    `  <key>Label</key>`,
+    `  <string>com.standing-orders.browser</string>`,
+    `  <key>EnvironmentVariables</key>`,
+    `  <dict>`,
+    `    <key>ProcessType</key>`,
+    `    <string>NestedValue</string>`,
+    `  </dict>`,
+    `</dict>`,
+    `</plist>`,
+    ``,
+  ].join("\n");
+  const fromNested = ensureLaunchdInteractive(nestedKeyPlist);
+  expect(fromNested).toContain(`  </dict>\n  <key>ProcessType</key>\n  <string>Interactive</string>\n</dict>\n</plist>`);
+  expect(fromNested).toContain(`<string>NestedValue</string>`);
+  // Idempotent once root ProcessType is present.
+  expect(ensureLaunchdInteractive(fromNested)).toBe(fromNested);
+
+  // 2. Commented-out <key>ProcessType</key> and trailing comment with fake </dict></plist> must be ignored;
+  //    insertion lands inside the real ROOT dict before its closing </dict>.
+  const commentedPlist = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<plist version="1.0">`,
+    `<dict>`,
+    `  <!-- <key>ProcessType</key><string>Background</string> -->`,
+    `  <key>Label</key>`,
+    `  <string>com.standing-orders.browser</string>`,
+    `</dict>`,
+    `<!-- trailing comment </dict></plist> -->`,
+    `</plist>`,
+    ``,
+  ].join("\n");
+  const fromComment = ensureLaunchdInteractive(commentedPlist);
+  expect(fromComment).toContain(`  <string>com.standing-orders.browser</string>\n  <key>ProcessType</key>\n  <string>Interactive</string>\n</dict>\n<!-- trailing comment </dict></plist> -->\n</plist>`);
+  expect(ensureLaunchdInteractive(fromComment)).toBe(fromComment);
+
+  // 3. Missing ProcessType in an empty self-closing root <dict/> expands and inserts into root dict.
+  const emptyDictPlist = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict/>\n</plist>\n`;
+  const fromEmpty = ensureLaunchdInteractive(emptyDictPlist);
+  expect(fromEmpty).toContain(`<dict>\n  <key>ProcessType</key>\n  <string>Interactive</string>\n</dict>\n</plist>`);
+  expect(ensureLaunchdInteractive(fromEmpty)).toBe(fromEmpty);
+
+  // 4. Real top-level ProcessType after a nested dict is preserved untouched.
+  const explicitTopLevel = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<plist version="1.0">`,
+    `<dict>`,
+    `  <key>EnvironmentVariables</key>`,
+    `  <dict>`,
+    `    <key>FOO</key>`,
+    `    <string>bar</string>`,
+    `  </dict>`,
+    `  <key>ProcessType</key>`,
+    `  <string>Background</string>`,
+    `</dict>`,
+    `</plist>`,
+    ``,
+  ].join("\n");
+  expect(ensureLaunchdInteractive(explicitTopLevel)).toBe(explicitTopLevel);
+
+  if (process.platform === "darwin") {
+    for (const plist of [fromNested, fromComment, fromEmpty]) {
+      const lint = spawnSync("/usr/bin/plutil", ["-lint", "-"], { input: plist, encoding: "utf8" });
+      expect(lint.status, `${lint.stdout}\n${lint.stderr}\n${plist}`).toBe(0);
+    }
+  }
+});
+
 test("the release preflight's mixed-runtime stop names the command that fixes it, and says when the command is newer", () => {
   const OLD = "/state/staged-upgrades/browser-old/runtime/node_modules/toolroll/dist", NEW = "/opt/homebrew/lib/node_modules/toolroll/dist";
   const words = mixedRuntimeWords({ services: [OLD], clis: [{ name: "toolroll", runtime: NEW }, { name: "standing-orders", runtime: NEW }], versions: { [OLD]: "0.9.116", [NEW]: "0.9.127" } });

@@ -600,6 +600,8 @@ post("tasks", "engine.roadmap.promote", `^\\/engine\\/roadmap\\/items\\/${RM_ID}
 put("tasks", "engine.roadmap.views", "/engine/roadmap/views", ROADMAP_ACT);
 del("tasks", "engine.roadmap.views-delete", `^\\/engine\\/roadmap\\/views\\/${RM_COL}$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/views/view_1" });
 patch("tasks", "engine.roadmap.config", "/engine/roadmap/config", ROADMAP_ACT);
+// Swipe to decide deck: read-only projection over Needs-you + Roadmap Inbox, admitted as Work is (project-scoped).
+get("tasks", "engine.decide.deck", "/engine/decide/deck", { limited: "collection", ...free });
 // Agent-to-agent task handoff API (Web + CLI/bearer + TUI engine mirror).
 get("tasks", "api.tasks.handoff-preview", `^\\/api\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/api/tasks/one/handoff-preview", ...free });
 get("tasks", "engine.tasks.handoff-preview", `^\\/engine\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/engine/tasks/one/handoff-preview", ...free });

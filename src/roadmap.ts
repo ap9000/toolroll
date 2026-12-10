@@ -285,11 +285,21 @@ function recordQuotaEvent(store: Store, ctx: RoadmapWriteContext, repo: string |
   ).run(quota.principalKey, quota.cid, repo, kind, ctx.now.toISOString());
 }
 
+function isPersonImport(ctx: Pick<RoadmapWriteContext, "createdVia" | "actor">): boolean {
+  return ctx.createdVia === "import" && ctx.actor.agent === null;
+}
+
+// Person-run Markdown imports stamp content_provenance='external' for monotonic quarantine,
+// but they are initiated by an approver (actor_agent IS NULL) and belong to the person cap bucket
+// rather than the agent/non-person active caps.
+const ACTIVE_NON_PERSON_SQL =
+  "archived_at IS NULL AND content_provenance <> 'person' AND NOT (created_via = 'import' AND actor_agent IS NULL)";
+
 function checkActiveNonPersonCaps(store: Store, ctx: RoadmapWriteContext, itemRepo: string | null): RoadmapWriteError | null {
-  if (ctx.provenance === "person") return null;
+  if (ctx.provenance === "person" || isPersonImport(ctx)) return null;
 
   const installRow = store.handle.prepare(
-    "SELECT COUNT(*) AS n FROM roadmap_item WHERE archived_at IS NULL AND content_provenance <> 'person'",
+    `SELECT COUNT(*) AS n FROM roadmap_item WHERE ${ACTIVE_NON_PERSON_SQL}`,
   ).get() as { n?: number } | undefined;
   const installCurrent = Number(installRow?.n ?? 0);
   if (installCurrent >= ROADMAP_QUOTAS.activeNonPersonPerInstall) {
@@ -301,7 +311,7 @@ function checkActiveNonPersonCaps(store: Store, ctx: RoadmapWriteContext, itemRe
   }
 
   const repoRow = store.handle.prepare(
-    "SELECT COUNT(*) AS n FROM roadmap_item WHERE archived_at IS NULL AND content_provenance <> 'person' AND COALESCE(repo, '') = ?",
+    `SELECT COUNT(*) AS n FROM roadmap_item WHERE ${ACTIVE_NON_PERSON_SQL} AND COALESCE(repo, '') = ?`,
   ).get(itemRepo ?? "") as { n?: number } | undefined;
   const repoCurrent = Number(repoRow?.n ?? 0);
   if (repoCurrent >= ROADMAP_QUOTAS.activeNonPersonPerRepo) {
@@ -316,7 +326,7 @@ function checkActiveNonPersonCaps(store: Store, ctx: RoadmapWriteContext, itemRe
     const cid = ctx.coordinatorCid ?? (ctx.actor.agent?.startsWith("coordinator:") ? ctx.actor.agent.slice("coordinator:".length) : null);
     if (cid) {
       const cidRow = store.handle.prepare(
-        "SELECT COUNT(*) AS n FROM roadmap_item WHERE archived_at IS NULL AND content_provenance <> 'person' AND actor_agent = ?",
+        `SELECT COUNT(*) AS n FROM roadmap_item WHERE ${ACTIVE_NON_PERSON_SQL} AND actor_agent = ?`,
       ).get(`coordinator:${cid}`) as { n?: number } | undefined;
       const cidCurrent = Number(cidRow?.n ?? 0);
       if (cidCurrent >= ROADMAP_QUOTAS.activePerCoordinatorCid) {

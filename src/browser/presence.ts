@@ -64,6 +64,12 @@ export function matchesTeamFilter(
   return true;
 }
 
+/** Same state as what is shown (the seed with several accounts always refreshes), so a no-op poll skips a render. */
+function samePresence(prev: WorkspacePresence | null, next: WorkspacePresence): boolean {
+  const key = (one: WorkspacePresence) => JSON.stringify([one.me, one.accounts, one.tasks, one.owners]);
+  return prev !== null && !(prev.seeded === true && next.accounts.length > 1) && key(prev) === key(next);
+}
+
 export function useWorkspacePresence(): WorkspacePresence | null {
   const seed = useContext(PresenceSeed);
   const [presence, setPresence] = useState<WorkspacePresence | null>(() => seed === null ? null : { ...seed, tasks: {}, seeded: true });
@@ -83,12 +89,13 @@ export function useWorkspacePresence(): WorkspacePresence | null {
           if (!alive || data === null || typeof data !== "object") return;
           const obj = data as Partial<WorkspacePresence> & { ok?: boolean };
           if (obj.ok !== true || typeof obj.me !== "string") return;
-          setPresence({
+          const next: WorkspacePresence = {
             me: obj.me,
             tasks: obj.tasks && typeof obj.tasks === "object" ? obj.tasks : {},
             owners: obj.owners && typeof obj.owners === "object" ? obj.owners : {},
             accounts: Array.isArray(obj.accounts) ? obj.accounts.filter((one): one is string => typeof one === "string") : [],
-          });
+          };
+          setPresence(prev => (samePresence(prev, next) ? prev : next));
         })
         .catch(() => { /* presence is observational only */ });
     };

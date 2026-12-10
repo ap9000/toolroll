@@ -24,9 +24,10 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TIMINGS_FILE = join(ROOT, "test", "timings.json");
-/** Workers a shard runs at once when planning (dedicated CI runners use all cores: 4 on ubuntu-24.04, 3 on macos-latest):
- * fixed, so every shard job of a run plans the same split whatever its machine says. */
-const PLAN_WORKERS = { linux: 4, darwin: 3 };
+/** Workers a shard runs at once when planning (vitest.config.ts leaves one core free on both local machines and CI
+ * runners: 3 on 4-core ubuntu-24.04, 2 on 3-core macos-latest): fixed, so every shard job of a run plans the same split
+ * whatever its machine says. */
+const PLAN_WORKERS = { linux: 3, darwin: 2 };
 /** What a file nobody has timed yet weighs: a typical file, never zero (a new file still costs its shard something). */
 const UNKNOWN_SECONDS = 2;
 /**
@@ -53,29 +54,42 @@ export function weightOf(file, timings, platform) {
 }
 
 /**
- * The shard (0-based) each file goes to: longest first, each to the shard whose estimated finish — its longest file,
- * or its total over `workers` — stays lowest (ties: the lower total, then the lower index). A file costs its time plus
+ * The shard (0-based) each file goes to: longest first, each to the shard whose earliest-free worker slot is earliest
+ * (ties: the lower total weight, then the lower index). Modelling each shard's `workers` parallel slots directly gives
+ * a global LPT schedule across all `count * workers` workers, so a shard holding one very slow file still fills its
+ * other workers instead of starving them while piling extra files onto sibling shards. A file costs its time plus
  * FILE_OVERHEAD_SECONDS. Files of equal weight are ordered by path, so the plan is the same for the same inputs
  * everywhere.
  */
 export function planShards(files, timings, count, { platform = "linux", workers = PLAN_WORKERS[platform === "darwin" ? "darwin" : "linux"] } = {}) {
   if (!Number.isSafeInteger(count) || count < 1) throw new Error("no shard count");
-  const shards = Array.from({ length: count }, () => ({ total: 0, longest: 0 }));
-  const finish = (one, extra) => Math.max(one.longest, extra, (one.total + extra) / workers);
+  const slots = Math.max(1, Number.isSafeInteger(workers) ? workers : 1);
+  const shards = Array.from({ length: count }, () => ({ total: 0, longest: 0, load: Array(slots).fill(0) }));
+  const earliestSlot = one => {
+    let minAt = 0;
+    for (let i = 1; i < one.load.length; i++) if (one.load[i] < one.load[minAt]) minAt = i;
+    return minAt;
+  };
   const order = [...new Set(files)].map(file => ({ file, weight: weightOf(file, timings, platform) + FILE_OVERHEAD_SECONDS }))
     .sort((a, b) => b.weight - a.weight || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
   const plan = new Map();
   for (const { file, weight } of order) {
     let best = 0;
+    let bestSlot = earliestSlot(shards[0]);
     for (let at = 1; at < count; at++) {
-      const here = finish(shards[at], weight), there = finish(shards[best], weight);
-      if (here < there || (here === there && shards[at].total < shards[best].total)) best = at;
+      const slot = earliestSlot(shards[at]);
+      const here = shards[at].load[slot], there = shards[best].load[bestSlot];
+      if (here < there || (here === there && shards[at].total < shards[best].total)) {
+        best = at;
+        bestSlot = slot;
+      }
     }
+    shards[best].load[bestSlot] += weight;
     shards[best].total += weight;
     shards[best].longest = Math.max(shards[best].longest, weight);
     plan.set(file, best);
   }
-  return { plan, shards: shards.map(one => ({ ...one, estimate: Math.max(one.longest, one.total / workers) })) };
+  return { plan, shards: shards.map(({ total, longest, load }) => ({ total, longest, estimate: Math.max(longest, ...load) })) };
 }
 
 /** Each file's own time in seconds, from Vitest JSON reports (a file's end minus its start), by checkout-relative path. */

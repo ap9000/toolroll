@@ -12,14 +12,15 @@
  * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
  * asks for a password or SSO is a link that loads the task page as its own document.
  */
-import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView, WorkNeedsGroup } from "../../browser-workspace.js";
 import { KButton, KChip, KComposer, KCount, KDisclose, KDock, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KRadios, KRow, pressedByPerson } from "../ui/kit/index.js";
 import { FormToken, PostForm } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
 import { keyed } from "../mutation-key.js";
-import { ACT_TIMEOUT_MS, REDRAW_HOLD_MS, selectionRead, sentence, taskViewOf } from "../act.js";
+import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
+import type { DecideDeckActApi } from "./decide-deck.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay } from "../shell.js";
@@ -168,7 +169,11 @@ function keepSelection(id: string | null): void {
 /** What happened to an act whose selection had moved on: said once above the list, against its own task. */
 type Said = { title: string; words: string } | null;
 
-export function WorkView({ view }: { view: BrowserWorkView }) {
+const DECIDE_ACT: DecideDeckActApi = { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf };
+
+export type DecideDeckSlot = ComponentType<{ project: string | null; projectName: string; listHref: string; act?: DecideDeckActApi }>;
+
+export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot }) {
   const oneColumn = useMedia(WORK_ONE_COLUMN);
   const drawer = useMedia(WORK_DRAWER) && !oneColumn;
   // Rows acted on here leave at once; Work's own re-read then agrees (or puts one back if it still waits).
@@ -219,24 +224,30 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
     list.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(next.id)}"] .k-row-t`)?.focus();
   };
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
-  // Needs you · All · Running · Queued · Done (Ready stays an address: Needs you's Review group holds it).
-  const segments = SEGMENTS.flatMap(([key, label]) => {
+  const deckOn = view.deck === true;
+  const deckHref = view.project ? `/?project=${encodeURIComponent(view.project)}&view=deck` : "/?view=deck";
+  const needsHref = view.list.tabs.find(one => one.key === "needs-you")?.href ?? "/";
+  // Needs you · (Deck when opted in) · All · Running · Queued · Done (Ready stays an address: Needs you's Review group holds it).
+  const baseSegments = SEGMENTS.flatMap(([key, label]) => {
     const tab = view.list.tabs.find(one => one.key === key);
     // Needs you counts tasks, the same number the rail's Work wears; a group's own count also counts the other asks.
     return tab === undefined ? [] : [{ key, label, href: tab.href, count: <KCount n={tab.count} ink={key === "needs-you"} /> }];
   });
+  const segments = view.swipeDecide === true
+    ? [...baseSegments.slice(0, 1), { key: "deck", label: "Deck", href: deckHref }, ...baseSegments.slice(1)]
+    : baseSegments;
   const panel = shown === null ? null
     : <WorkPanel key={shown.id} item={shown} onDone={done} onSettled={settled} onClose={drawer ? () => setOpen(false) : null} />;
-  const board = view.list.layout === "board";
+  const board = !deckOn && view.list.layout === "board";
   // Newest / Oldest first, beside the views, wherever two or more decisions are listed (never a line of its own).
   const order = view.list.order ?? "newest";
-  const sortable = !board && view.needsCount > 1 && (current === "needs-you" || current === "all");
+  const sortable = !deckOn && !board && view.needsCount > 1 && (current === "needs-you" || current === "all");
   // The plan's windows and budgets in one line, for whoever runs the installation (the server sends them to no one else).
   const usageTiles = view.list.limits !== null && view.list.limits.tiles.length > 0 ? usageSummary(view.list.limits) : null;
-  return <div className="so-home so-work" data-kit-page data-work data-work-view={current}>
+  return <div className="so-home so-work" data-kit-page data-work data-work-view={deckOn ? "deck" : current}>
     <header className="so-work-h">
       <div className="so-work-hl"><h1 className="so-work-t">Work</h1><span className="so-work-p">{view.projectName}</span></div>
-      <div className="so-work-tools"><KLinkSeg label="Show" current={board ? "" : current} items={segments} />
+      <div className="so-work-tools"><KLinkSeg label="Show" current={board ? "" : deckOn ? "deck" : current} items={segments} />
         {sortable && <span data-needs-order={order}><NeedsOrderSelect compact order={order} onChange={next => {
           // The server sorts and pages it: read the list again in that order, from its first page.
           keepNeedsOrder(next); window.location.assign(withNeedsOrder(window.location.href, next));
@@ -244,6 +255,17 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
         <ToolsMenu view={view.list} more={[board ? { label: "List", href: view.list.layouts.list } : { label: "Board", href: view.list.layouts.board }]} /></div>
     </header>
     {view.setup && <p className="so-work-setup" data-work-setup><a className="k-link" href={view.setup}>Finish setup</a></p>}
+    {deckOn ? (
+      view.swipeDecide === true && DecideDeck !== undefined ? (
+        <DecideDeck project={view.project} projectName={view.projectName} listHref={needsHref} act={DECIDE_ACT} />
+      ) : (
+        <KEmpty
+          title="Swipe to decide is off on this device."
+          text="Turn it on in Settings → Appearance to review decisions as a deck."
+          action={<KLinkButton sm variant="outline" label="Open Appearance settings" href="/settings/general" />}
+        />
+      )
+    ) : <>
     {presence !== null && presence.accounts.length > 1 && !board && (
       <div className="so-work-team-filter" role="group" aria-label="Team filter" data-team-filter={teamFilter}
         style={{ display: "flex", gap: "6px", alignItems: "center", padding: "0 0 8px", flexWrap: "wrap" }}>
@@ -290,6 +312,7 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
     </div>
     {drawer && open && panel !== null && <WorkDrawer onClose={() => setOpen(false)}>{panel}</WorkDrawer>}
     <KDock><KLinkButton variant="primary" lead="plus" label="New task" href={view.list.newTask.href} /></KDock>
+    </>}
   </div>;
 }
 

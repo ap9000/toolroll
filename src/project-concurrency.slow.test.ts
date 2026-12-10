@@ -56,7 +56,7 @@ describe("parallel builds from the service's builder", () => {
   let lines: string[] = [];
 
   const git = (args: string[], cwd = repo) => exec("git", args, { cwd });
-  const run = (argv: string[], agent: Runner, shouldStop?: () => boolean, extra: { reviewEveryMs?: number } = {}) => {
+  const run = (argv: string[], agent: Runner, shouldStop?: () => boolean, extra: { reviewEveryMs?: number; gitRunner?: typeof exec } = {}) => {
     const [command = "", ...rest] = argv;
     lines = [];
     return runOperate(command, rest, line => lines.push(line), { databaseFile: db, agentRunner: agent, ...(shouldStop === undefined ? {} : { shouldStop }), ...extra });
@@ -167,8 +167,20 @@ describe("parallel builds from the service's builder", () => {
 
   test("a review starts on its own beat while another lane is still blocked in a long build", async () => {
     const { runnerToken } = await setup(2, ["t-long", "t-short"]);
+    const origin = join(base, "origin.git");
+    const trustedUrl = "https://trusted.example/repo.git";
+    await exec("git", ["init", "-q", "--bare", "-b", "main", origin], { cwd: base });
+    await git(["push", "-q", origin, "main"]);
+    const gitRunner: typeof exec = (file, args, options) => exec(
+      file,
+      args.includes(trustedUrl)
+        ? args.map(arg => arg === trustedUrl ? origin : arg === "protocol.file.allow=never" ? "protocol.file.allow=always" : arg)
+        : args,
+      options,
+    );
     const s = openStore(db);
     try {
+      s.upsertProject(repo, "repo", new Date(), { remoteUrl: trustedUrl });
       setProjectCheckLevel(s, repo, "off", "alex", new Date());
       s.setReviewSwitch(repo, true, "alex", new Date());
     } finally {
@@ -242,7 +254,7 @@ describe("parallel builds from the service's builder", () => {
           "--for", "60000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000", "--json"],
         agent,
         stopWhenBothReviewed,
-        { reviewEveryMs: 200 },
+        { reviewEveryMs: 200, gitRunner },
       );
       expect(code, lines.join("\n")).toBe(EXIT.ok);
     } finally {

@@ -378,3 +378,86 @@ test("deleting a project removes its fallback agents and its paid fallback grant
   expect(store.handle.prepare("SELECT repo, paid_granted_by FROM fallback_setting ORDER BY repo").all()).toEqual([{ repo: OTHER, paid_granted_by: "alex" }]);
   expect(PROJECT_SETTINGS.map(([table]) => table)).toContain("fallback_setting");
 });
+
+test("deleting a project inventories and deletes its Roadmap items, events, views, board and schemas while keeping global and other projects' Roadmap data", async () => {
+  const shop = task(repo);
+  const other = task(OTHER);
+  const at = NOW.toISOString();
+  const db = store.handle;
+
+  // Global board + project boards for repo (with 1 custom schema) and OTHER.
+  db.prepare("INSERT OR IGNORE INTO roadmap_board (id, repo, name, config_json, created_at, updated_at) VALUES ('global', NULL, 'Roadmap', '{}', ?, ?)").run(at, at);
+  db.prepare("INSERT OR IGNORE INTO roadmap_column (id, board_id, name, role, position) VALUES ('global-inbox', 'global', 'Inbox', 'inbox', 1000)").run();
+
+  const repoSchemaJson = JSON.stringify({ schemas: [{ id: "bug@1", name: "Bug", fields: [{ key: "severity", label: "Severity", type: "enum", options: ["low", "high"] }] }] });
+  db.prepare("INSERT INTO roadmap_board (id, repo, name, config_json, created_at, updated_at) VALUES ('proj:shop', ?, 'Shop', ?, ?, ?)").run(repo, repoSchemaJson, at, at);
+  db.prepare("INSERT INTO roadmap_column (id, board_id, name, role, position) VALUES ('shop-inbox', 'proj:shop', 'Inbox', 'inbox', 1000)").run();
+
+  db.prepare("INSERT INTO roadmap_board (id, repo, name, config_json, created_at, updated_at) VALUES ('proj:other', ?, 'Other', ?, ?, ?)").run(OTHER, repoSchemaJson, at, at);
+  db.prepare("INSERT INTO roadmap_column (id, board_id, name, role, position) VALUES ('other-inbox', 'proj:other', 'Inbox', 'inbox', 1000)").run();
+
+  const insertItem = db.prepare(`INSERT INTO roadmap_item (board_id, column_id, repo, title, created_via, content_provenance, actor_person, position, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 'console', 'person', 'alex', 1000, ?, ?) RETURNING id`);
+  const shopBoardItem = Number(insertItem.get("proj:shop", "shop-inbox", repo, "Shop board item", at, at)!["id"]);
+  const shopGlobalItem = Number(insertItem.get("global", "global-inbox", repo, "Shop item on global", at, at)!["id"]);
+  const globalUnscopedItem = Number(insertItem.get("global", "global-inbox", null, "Unscoped global item", at, at)!["id"]);
+  const otherItem = Number(insertItem.get("proj:other", "other-inbox", OTHER, "Other item", at, at)!["id"]);
+
+  db.prepare("INSERT INTO roadmap_item_label (item_id, k, v) VALUES (?, 'area', 'billing')").run(shopBoardItem);
+  db.prepare("INSERT INTO roadmap_item_comment (item_id, body, actor_person, content_provenance, created_at) VALUES (?, 'note', 'alex', 'person', ?)").run(shopBoardItem, at);
+  db.prepare("INSERT INTO roadmap_item_dep (src_item_id, dst_item_id, kind, actor_person, created_at) VALUES (?, ?, 'relates', 'alex', ?)").run(shopBoardItem, otherItem, at);
+  db.prepare("INSERT INTO roadmap_item_task (item_id, task_id, relation, actor_person, created_at) VALUES (?, ?, 'promoted', 'alex', ?)").run(shopBoardItem, shop.id, at);
+  db.prepare("INSERT INTO roadmap_item_task (item_id, task_id, relation, actor_person, created_at) VALUES (?, ?, 'promoted', 'alex', ?)").run(otherItem, other.id, at);
+  db.prepare("INSERT INTO roadmap_event (board_id, item_id, repo, kind, actor_person, detail_json, created_at) VALUES ('proj:shop', ?, ?, 'created', 'alex', '{}', ?)").run(shopBoardItem, repo, at);
+  db.prepare("INSERT INTO roadmap_event (board_id, item_id, repo, kind, actor_person, detail_json, created_at) VALUES ('global', ?, ?, 'created', 'alex', '{}', ?)").run(shopGlobalItem, repo, at);
+  db.prepare("INSERT INTO roadmap_event (board_id, item_id, repo, kind, actor_person, detail_json, created_at) VALUES ('proj:other', ?, ?, 'created', 'alex', '{}', ?)").run(otherItem, OTHER, at);
+  db.prepare("INSERT INTO roadmap_view (id, board_id, name, owner, spec_json, is_default, position, created_at, updated_at) VALUES ('v-shop-board', 'proj:shop', 'Shop default', NULL, '{\"filter\":{}}', 1, 1000, ?, ?)").run(at, at);
+  db.prepare("INSERT INTO roadmap_view (id, board_id, name, owner, spec_json, is_default, position, created_at, updated_at) VALUES ('v-shop-global', 'global', 'Shop on global', 'alex', ?, 0, 2000, ?, ?)").run(JSON.stringify({ filter: { repo } }), at, at);
+  db.prepare("INSERT INTO roadmap_view (id, board_id, name, owner, spec_json, is_default, position, created_at, updated_at) VALUES ('v-other', 'proj:other', 'Other view', NULL, '{\"filter\":{}}', 1, 1000, ?, ?)").run(at, at);
+  db.prepare("INSERT INTO roadmap_quota_event (principal_key, cid, repo, kind, created_at) VALUES ('lead:alex', NULL, ?, 'created', ?)").run(repo, at);
+  db.prepare("INSERT INTO roadmap_quota_event (principal_key, cid, repo, kind, created_at) VALUES ('lead:alex', NULL, ?, 'created', ?)").run(OTHER, at);
+  db.prepare("INSERT INTO roadmap_ingest_receipt (source_kind, source_run_id, status, counts_json, created_at) VALUES ('handoff', ?, 'ingested', '{}', ?)").run(String(shop.run), at);
+  db.prepare("INSERT INTO roadmap_ingest_receipt (source_kind, source_run_id, status, counts_json, created_at) VALUES ('handoff', ?, 'ingested', '{}', ?)").run(String(other.run), at);
+
+  // Inventory before deletion must report the project's Roadmap data and list it in preview words.
+  const holdings = projectHoldings(store, repo);
+  expect(holdings).toMatchObject({
+    roadmapItems: 2,
+    roadmapEvents: 2,
+    roadmapViews: 2,
+    roadmapBoards: 1,
+    roadmapSchemas: 1,
+  });
+  const words = holdingsWords(holdings);
+  expect(words).toContain("2 Roadmap items");
+  expect(words).toContain("2 Roadmap events");
+  expect(words).toContain("2 Roadmap views");
+  expect(words).toContain("1 Roadmap board");
+  expect(words).toContain("1 Roadmap schema");
+
+  const done = await deleteProject(store, repo, { actor: "alex", via: "command line", now: NOW, evidenceRoot: evidence, poolRoot: pool });
+  expect(done.ok).toBe(true);
+  expect(mentions(repo)).toEqual([]);
+
+  // Every Roadmap table scoped to repo is empty; global & OTHER remain untouched.
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_board WHERE id = 'proj:shop'")).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_column WHERE board_id = 'proj:shop'")).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_item WHERE id IN (?, ?)", shopBoardItem, shopGlobalItem)).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_item_label WHERE item_id = ?", shopBoardItem)).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_item_comment WHERE item_id = ?", shopBoardItem)).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_item_dep WHERE src_item_id = ? OR dst_item_id = ?", shopBoardItem, shopBoardItem)).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_item_task WHERE item_id = ?", shopBoardItem)).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_event WHERE repo = ? OR board_id = 'proj:shop'", repo)).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_view WHERE id IN ('v-shop-board', 'v-shop-global')")).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_quota_event WHERE repo = ?", repo)).toBe(0);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_ingest_receipt WHERE source_run_id = ?", String(shop.run))).toBe(0);
+
+  // Global board, unscoped global item, and OTHER project's Roadmap data are preserved.
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_board WHERE id IN ('global', 'proj:other')")).toBe(2);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_item WHERE id IN (?, ?)", globalUnscopedItem, otherItem)).toBe(2);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_view WHERE id = 'v-other'")).toBe(1);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_event WHERE repo = ?", OTHER)).toBe(1);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_quota_event WHERE repo = ?", OTHER)).toBe(1);
+  expect(count("SELECT COUNT(*) AS n FROM roadmap_ingest_receipt WHERE source_run_id = ?", String(other.run))).toBe(1);
+  expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+});

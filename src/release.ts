@@ -154,7 +154,7 @@ export type MainProtection = { effective: boolean; missing: string[]; notYetRequ
  * package build with no publishing right (package-build.yml: the terminal workbench's binary built on each platform the
  * package carries, then the package assembled, checked and packed), and the publish job that publishes exactly that
  * tarball. The tag runs no tests again. Nothing else reported on the merge commit (main-push.yml) holds publication. */
-export const RELEASE_TAG_CHECKS = ["release proof", "package / binary · darwin-arm64", "package / binary · darwin-x64", "package / binary · linux-x64", "package / binary · linux-arm64", "package / assemble", "publish"] as const;
+export const RELEASE_TAG_CHECKS = ["release proof", "package / binary · darwin-arm64", "package / binary · darwin-x64", "package / binary · linux-x64", "package / binary · linux-arm64", "package / assemble", "publish", "verify install"] as const;
 const RELEASE_TAG_WORKFLOW = ".github/workflows/publish.yml";
 
 export const RELEASE_STEPS = ["gate", "approval", "check", "complete", "quiet", "deploy", "link", "ci", "merge", "tree", "tag", "publish", "homebrew", "done"] as const;

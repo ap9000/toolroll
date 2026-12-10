@@ -169,6 +169,18 @@ public protocol CompanionDataSource: Sendable {
     func releaseChallenge(task: String, cardDigest: String) async throws -> ApprovalChallengeResponse
     /// `release.approve`: the card digest and the live passkey bound to that release.
     func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse
+
+    // MARK: Swipe to decide (`decide.v1`, `roadmap.v1`, CompanionDecideDeck.swift)
+    /// `decide.deck`: ordered Needs-you + Roadmap Inbox cards with fail-closed swipe policy.
+    func decideDeck() async throws -> DecideDeckResponse
+    /// `roadmap.move`: move a Roadmap Inbox item to another column (idempotent).
+    func roadmapMove(_ request: CompanionRoadmapMoveRequest) async throws -> CompanionRoadmapMutationResult
+    /// `roadmap.archive`: archive a Roadmap item (idempotent; refuses `fromSwipe: true` on security findings).
+    func roadmapArchive(_ request: CompanionRoadmapArchiveRequest) async throws -> CompanionRoadmapMutationResult
+    /// `roadmap.promote.preview`: read-only task proposal preview for turning a Roadmap item into a task.
+    func roadmapPromotePreview(itemId: String, repo: String?) async throws -> RoadmapPromotePreviewResponse
+    /// `roadmap.promote`: create an unapproved task proposal from a Roadmap item (idempotent).
+    func roadmapPromote(_ request: CompanionRoadmapPromoteRequest) async throws -> CompanionRoadmapPromoteResult
 }
 
 /// A source that predates them (a test double, an older Mac's shape) says so.

@@ -4,6 +4,27 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.161 — 2026-12-10
+
+Swipe to decide, reviews that read only your change, and a leaner disk.
+
+### New
+- **Swipe to decide** (Settings → Appearance, per device): approvals, decisions and Roadmap Inbox as a card deck on
+  web, iPhone and iPad; swipe or ←/→, 4-second Undo, and gated cards open their page instead of deciding.
+- **Checkouts** can be removed after **2 days idle**, and finished checkouts are cleaned up oldest-first when the disk
+  runs low (Settings → Storage; saved, clean work only).
+
+### Changed
+- Reviews read only the task's own change (against current main), and large changes are reviewed part by part;
+  a review that misses a part reads "incomplete", never approved.
+- Closing a finding shows the exact round, commit and scope it applies to; sent-back results leave Needs you.
+- A failed or expired agent check tells you, with a way to recover, and names the real reason the agent stopped.
+
+### Fixed
+- Deleting a project also deletes its Roadmap items; your own Roadmap import no longer counts toward the agent cap.
+- A revoked project binding is honoured on every watch renewal; a failed update marker write is retried.
+- Investigate mode notices in-place edits to ignored files; the launchd ProcessType fix reads only the top level.
+
 ## 0.9.160 — 2026-12-10
 
 The Roadmap: plan, triage, and turn items into tasks across a Linear-style board, list, CLI, Lead chat, and MCP.

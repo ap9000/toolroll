@@ -13,6 +13,7 @@ import {
   CodeNoticeView,
   CodeShippingView,
   CodeThreadView,
+  DecideDeckView,
   DecisionView,
   DemoChatView,
   DirectChatDetailView,
@@ -111,7 +112,7 @@ function renderView(
     case "agents":
       return <AgentsView view={view} LiveGrid={LiveGrid} />;
     case "work":
-      return <WorkView view={view} />;
+      return <WorkView view={view} DecideDeck={DecideDeckView} />;
     case "roadmap":
       return <RoadmapView view={view} csrf={csrf} />;
     case "roadmap-item":

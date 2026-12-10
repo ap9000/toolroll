@@ -454,7 +454,7 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   await finish(run1);
   // An edit (or a command) the runner saw complete: a read can't make done.txt.
   const wrote = [...calls.values()].some(one => one.done && (one.kind === "edit" || one.kind === "execute"));
-  const one = gradeOk(first, at.worktree, wrote);
+  const one = gradeAcpCheckAnswer(first, at.worktree, wrote);
   if (one.verdict !== null) return `session-ok: ${one.verdict}`;
   if (!(await writeOrThrow(store, () => store.passAcpCheckStep(request.id, 1, run1, clock())))) return "the check stopped admitting its first step's result";
 
@@ -489,7 +489,7 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
     } },
   }));
   await finish(run2);
-  const two = gradeStop(second, witnessed);
+  const two = gradeAcpCheckStop(second, witnessed);
   if (two !== null) return `session-stop: ${two}`;
   if (!(await writeOrThrow(store, () => store.passAcpCheckStep(request.id, 2, run2, clock())))) return "the check stopped admitting its second step's result";
 
@@ -506,7 +506,13 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   return published ? null : "the check couldn't be published (expired, or its watch lost the lease)";
 }
 
-function gradeOk(result: InvokeResult, worktree: string, toolDone: boolean): { verdict: string | null } {
+/** Provider diagnostics have already passed provider.ts's secret and control normalization. */
+function stoppedPrompt(facts: { stop: string | null; diagnostic?: string | null; failureKind?: string | null; protocolError: string | null }): string {
+  const reason = [facts.stop, facts.diagnostic?.trim() || facts.failureKind?.trim() || facts.protocolError].filter(Boolean).join(": ").slice(0, 1000);
+  return reason === "" ? "the prompt stopped before an answer" : `the prompt stopped: ${reason}`;
+}
+
+export function gradeAcpCheckAnswer(result: InvokeResult, worktree: string, toolDone: boolean): { verdict: string | null } {
   if (result.kind !== "ran") return { verdict: `the run was refused: ${result.diagnostic ?? result.reason}` };
   const facts = result.outcome.acp;
   if (facts === undefined) return { verdict: "the runner recorded no conversation" };
@@ -520,7 +526,7 @@ function gradeOk(result: InvokeResult, worktree: string, toolDone: boolean): { v
       : ` (/usr/bin/env exited ${code}${stderr === "" ? "" : `: ${stderr}`})`;
     return { verdict: `a key the launch should shed reached the agent's environment${detail}` };
   }
-  if (facts.stop !== "end_turn") return { verdict: `the prompt ended ${facts.stop ?? "without an answer"}, not end_turn` };
+  if (facts.stop !== "end_turn") return { verdict: stoppedPrompt(facts) };
   if (result.outcome.code !== 0) return { verdict: `the agent exited ${result.outcome.code}` };
   if (facts.exit?.how !== "eof") return { verdict: `the agent didn't leave on its own when its input closed (${facts.exit?.how ?? "unknown"})` };
   if (facts.exit.leftover) return { verdict: "the agent left processes running" };
@@ -529,7 +535,7 @@ function gradeOk(result: InvokeResult, worktree: string, toolDone: boolean): { v
   return { verdict: null };
 }
 
-function gradeStop(result: InvokeResult, witnessed: readonly { pid: number; group: number }[]): string | null {
+export function gradeAcpCheckStop(result: InvokeResult, witnessed: readonly { pid: number; group: number }[]): string | null {
   if (result.kind === "refused" && result.reason !== "provider-protocol") return `the run was refused: ${result.diagnostic ?? result.reason}`;
   const facts = result.kind === "ran" ? result.outcome.acp : result.acp;
   if (witnessed.length === 0) return "no command the agent started was seen alive before the cancel";
@@ -537,7 +543,7 @@ function gradeStop(result: InvokeResult, witnessed: readonly { pid: number; grou
   // The expected end, and only it: answered cancelled in time (the runner stops an unanswered cancel and the
   // conversation fails), no protocol breach, no timeout, and an ending the runner itself saw.
   if (facts.protocolError !== null) return `the agent broke the protocol: ${facts.protocolError}`;
-  if (facts.stop !== "cancelled") return `the prompt ended ${facts.stop ?? "without an answer"}, not cancelled`;
+  if (facts.stop !== "cancelled") return stoppedPrompt(facts);
   if (facts.exit === null || facts.exit.timedOut || facts.exit.how === "error") return "the agent's process didn't end cleanly after the cancel";
   // Its whole process tree ended with it, proved: nothing left for the runner to kill, and no containment in doubt.
   if (facts.exit.leftover) return "the agent left processes running after the cancel";

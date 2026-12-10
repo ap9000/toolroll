@@ -63,6 +63,7 @@ import { announcePasswordBearer, isPasswordBearer, PASSWORD_BEARER_REFUSED, pass
 import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createRoadmapHandlers } from "./server/roadmap.js";
+import { createDecideHandlers } from "./server/decide.js";
 import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
 import { createTaskOverviewHandlers } from "./server/task-overview.js";
@@ -231,7 +232,7 @@ import { FAST_OWNER_ACTS, fastOwnerMay, fastOwnerTransportAllowed, fastPrincipal
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
 import { viewScreen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
 import type { BrowserRefusalView } from "./browser/views/extra-types.js";
-import { bareDocument,focusDocument,pinnedTheme } from "./server/bare-document.js";
+import { bareDocument,focusDocument,pinnedSwipeDecide,pinnedTheme } from "./server/bare-document.js";
 import { DEMO_BANNER,DEMO_BANNER_SHORT } from "./server/chrome-helpers.js";
 import { refuse } from "./server/refuse.js";
 import { authoredSensitive,ONE_TIME_SECRET,SENSITIVE_INPUT } from "./server/sensitivity.js";
@@ -1071,6 +1072,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const requestFacts = {
       theme: pinnedTheme(request.headers.cookie),
       accent: pinnedAccent(request.headers.cookie),
+      ...(pinnedSwipeDecide(request.headers.cookie) ? { swipeDecide: true } : {}),
       updateSeen: /(?:^|;\s*)so-update-seen=([0-9A-Za-z.-]{1,60})(?:;|$)/.exec(request.headers.cookie ?? "")?.[1] ?? null,
       actor: who.name,
       csrf: who.via === "cookie" ? who.session.csrf : "",
@@ -1335,7 +1337,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // Tasks (P1.4) says every project as scope=all; an old link's all=1 still reads so.
     if (route.id === 'tasks' && !url.searchParams.has('project') && ((url.searchParams.get('scope') === 'all' && url.searchParams.getAll('scope').length === 1)
       || (url.searchParams.get('all') === '1' && url.searchParams.getAll('all').length === 1))) project = null;
-    if (route.id === 'work.rows' && who.via === 'bearer' && isRemoteTerminalRequest(request) && !url.searchParams.has('project') && request.headers['x-standing-orders-project'] === undefined) {
+    if ((route.id === 'work.rows' || route.id === 'engine.decide.deck') && who.via === 'bearer' && isRemoteTerminalRequest(request) && !url.searchParams.has('project') && request.headers['x-standing-orders-project'] === undefined) {
       project = null;
     }
     // Every page's Tasks count covers this one project view, whatever project the page itself shows.
@@ -2656,6 +2658,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
     ...createDirectionHandlers(handlerRuntime).registrations,
     ...createRoadmapHandlers(handlerRuntime, { bus: liveBus }).registrations,
+    ...createDecideHandlers(handlerRuntime).registrations,
     ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createTaskOverviewHandlers(handlerRuntime).registrations,

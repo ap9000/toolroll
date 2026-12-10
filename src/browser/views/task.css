@@ -766,7 +766,8 @@ details.result-request-open.result-request-form>summary::-webkit-details-marker 
 .finding-line { margin: 0; overflow-wrap: anywhere; }
 .finding-row .meta { margin: 0; overflow-wrap: anywhere; }
 .finding-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--so-space-sm); margin-top: var(--so-space-xs); }
-.finding-close-form { display: flex; flex: 1 1 18rem; align-items: flex-end; gap: var(--so-space-sm); margin: 0; min-width: 0; }
+.finding-close-form { display: flex; flex-wrap: wrap; flex: 1 1 18rem; align-items: flex-end; gap: var(--so-space-sm); margin: 0; min-width: 0; }
+.finding-close-terms { width: 100%; flex: none; }
 .finding-close-form .k-field { flex: 1 1 auto; min-width: 0; }
 .finding-resend-form { margin: 0; flex: none; }
 .finding-actions .k-btn { flex: none; white-space: nowrap; }

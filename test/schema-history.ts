@@ -13,6 +13,7 @@ import { V209_TASK_AGENT_COLUMNS } from "../src/task-agents-schema.js";
 import { V210_ALL_ADDED_DDL } from "../src/lead-step-schema.js";
 import { V210_REVIEW_INDEXES, V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PASS_KIND_COLUMN, V212_REVIEW_INDEXES } from "../src/review-loop-schema.js";
 import { V213_ALL_ADDED_DDL } from "../src/roadmap-schema.js";
+import { V214_LOW_DISK_COLUMN, V214_WIDENED } from "../src/storage-policy-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -41,9 +42,16 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+/** The v213 baseline, before v214 widened checkout_cleanup_setting.idle and added low_disk_gb. */
+export const v213Schema = (): string => {
+  const lowDisk = `, ${V214_LOW_DISK_COLUMN});`;
+  if (BASELINE_SCHEMA.split(lowDisk).length !== 2) throw new Error("the schema does not hold v214's low_disk_gb column once");
+  return narrowSchema(BASELINE_SCHEMA.replace(lowDisk, ");"), V214_WIDENED);
+};
+
 /** The v212 baseline, before v213 added the Roadmap tables. */
 export const v212Schema = (): string => {
-  let out = BASELINE_SCHEMA;
+  let out = v213Schema();
   for (const added of V213_ALL_ADDED_DDL) out = withoutAdded(out, added);
   return out;
 };
@@ -112,7 +120,8 @@ export const v197Schema = (): string => v198Schema().replace(V198_ACP_CHECK_REQU
 export const v196Schema = (): string => v197Schema().replace(V197_SKILL_BUNDLE_DDL, V196_SKILL_BUNDLE_DDL);
 export const v195Schema = (): string => narrowSchema(withoutAdded(withoutAdded(withoutAdded(withoutAdded(v196Schema(), V196_DIRECT_CHAT_SPEND_DDL), V196_DIRECT_CHAT_TOOLS_DDL), V196_PI_IMPORT_DDL), V196_DIRECT_CHAT_CUSTODY_DDL), V196_WIDENED);
 export const v194Schema = (): string => narrowSchema(v195Schema(), V195_WIDENED);
-/** schemaShape of each, as 0.9.132 (v194) through v212 shipped it. */
+/** schemaShape of each, as 0.9.132 (v194) through v213 shipped it. */
+export const V213_SHAPE_SHA256 = "1649334b96d0470c6a53226b9e337e3d55871f0e84e0cc032e4397f127cf1f5f";
 export const V212_SHAPE_SHA256 = "8d9facf351b540f20cbc94d89d3fe91721672a7bd9b2f89bb74d7bdf3c185ef0";
 export const V210_SHAPE_SHA256 = "f85d32c0b5392d4d07af43176b2e417f65f8deac5f65bb9c0dcfc147b7a903db";
 export const V209_SHAPE_SHA256 = "7f29539b606f1b2c9612de5230729121d2b913924dc69ce1dbece7fab789b99e";
