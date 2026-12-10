@@ -5,7 +5,7 @@
  */
 import { checkRepairsOfTask, checkRepairWords } from "./check-repair.js";
 import { askFailingFirst, dropFailingFirst, evidencePairsOf, evidenceWords, failingFirstOf, failingFirstWords, rerunEvidence, saveEvidencePair } from "./evidence-pair.js";
-import { closeFinding, findingFromWords, findingLine, findingsOfTask, findingStandingWords, getFinding, resendFinding, sendCheckFinding, sendFinding, sendReviewFinding, waitingFindings, type Finding, type SendAnswer } from "./findings.js";
+import { candidateReviewStanding, closeFinding, findingAppliesToCandidate, findingFromWords, findingLine, findingsOfTask, findingStandingWords, getFinding, resendFinding, sendCheckFinding, sendFinding, sendReviewFinding, waitingFindings, type Finding, type SendAnswer } from "./findings.js";
 import { handoffBriefForTask, taskHandoffLines } from "./agent-handoff.js";
 import { captureFixture, labelProviderCapture, providerCapture, providerCaptures } from "./provider-capture.js";
 import type { Store } from "./store.js";
@@ -48,11 +48,14 @@ export async function findingCommand(positional: readonly string[], flags: Flags
     let candRunId: number | null = null;
     let candHead: string | null = null;
     let candScopeDigest: string | null = null;
+    let unresolvedOnCandidate = false;
     if (requiresCandidate) {
       const family = store.taskFamilyOf(found.taskId, null, true);
-      const currentRef = family === null ? store.lookupRef(found.taskId) : store.lookupRef(family.current.id);
+      const currentTaskId = family === null ? found.taskId : family.current.id;
+      const currentRef = store.lookupRef(currentTaskId);
       const latestBuilder = currentRef === null ? null : store.lastBuilderRun(currentRef.id);
-      const chosen = latestBuilder !== null && (found.sourceRun === null || latestBuilder.id >= found.sourceRun)
+      const latestValid = latestBuilder !== null && findingAppliesToCandidate(store, found, latestBuilder.id, currentTaskId);
+      const chosen = latestValid
         ? latestBuilder
         : (found.sourceRun === null ? null : store.getRun(found.sourceRun));
       if (chosen !== null) {
@@ -60,6 +63,10 @@ export async function findingCommand(positional: readonly string[], flags: Flags
         candRunId = chosen.id;
         candHead = chosen.headRevision ?? chosen.baseRevision ?? null;
         candScopeDigest = chosen.scopeDigest ?? (ownerTask === null ? null : store.getScope(ownerTask)?.digest ?? null);
+        if (found.state === "closed" && candHead !== null && candScopeDigest !== null) {
+          const standing = candidateReviewStanding(store, candRunId, candHead, candScopeDigest);
+          unresolvedOnCandidate = standing.unresolvedBlockers.some(b => b.id === found.id);
+        }
       }
     }
     const binding = { round: found.rounds, run: candRunId, head: candHead, scopeDigest: candScopeDigest };
@@ -69,12 +76,13 @@ export async function findingCommand(positional: readonly string[], flags: Flags
       ...(candHead === null ? [] : [`--head ${candHead}`]),
       ...(candScopeDigest === null ? [] : [`--scope-digest ${candScopeDigest}`]),
     ].join(" ");
-    return ok(command, { finding: found, binding }, () => [
+    return ok(command, { finding: found, binding, ...(unresolvedOnCandidate ? { unresolvedOnCandidate: true } : {}) }, () => [
       ...findingLines(found),
       `  requested: ${found.action}`,
       ...(found.excerpt === null ? [] : [`  evidence: ${found.excerpt}`]),
       ...(found.sourceRun === null ? [] : [`  result: /r/${found.sourceRun}`]),
-      ...(found.state === "closed" ? [] : [`  close binding: ${bindingWords}`]),
+      ...(unresolvedOnCandidate && candRunId !== null ? [`  still open for build #${candRunId}: close again for this candidate or resend.`] : []),
+      ...(found.state === "closed" && !unresolvedOnCandidate ? [] : [`  close binding: ${bindingWords}`]),
     ]);
   }
   if (action === "send") {

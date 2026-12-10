@@ -473,7 +473,7 @@ export type BrowserTaskSectionContent =
   | { kind: 'attempts'; heading: boolean; rows: { id: number; noun: string; badgeWord: string; badgeClass: string; reason: string | null; bits: string[]; startedAt: string }[] }
   | { kind: 'spend'; rows: { provider: string; summary: string }[] }
   | { kind: 'steering'; notes: { author: string; createdAt: string; standingWords: string; readAt: string | null; note: string }[]; form: { action: string; run: number | null; key: string | null; destinationWords: string } | null }
-  | { kind: 'findings'; taskHref: string; canAct: boolean; items: { id: number; state: string; line: string; standing: string; from: string; round: number; runId: number | null; head: string | null; scopeDigest: string | null; canClose: boolean; canResend: boolean }[] }
+  | { kind: 'findings'; taskHref: string; canAct: boolean; items: { id: number; state: string; line: string; standing: string; from: string; round: number; runId: number | null; head: string | null; scopeDigest: string | null; canClose: boolean; canResend: boolean; closeLabel?: string }[] }
   | { kind: 'repairs'; taskHref: string; canAct: boolean; items: { state: string; words: string; repairTask: string | null; sourceRun: number }[] }
   | {
       kind: 'evidence';

@@ -515,7 +515,7 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
               <KField label="Close note">
                 {({ id, describedBy, invalid }) => <KInput id={id} aria-describedby={describedBy || undefined} aria-invalid={invalid || undefined} type="text" name="note" required />}
               </KField>
-              <KButton type="submit" label="Close" variant="outline" />
+              <KButton type="submit" label={item.closeLabel ?? "Close"} variant="outline" />
             </PostForm>}
             {item.canResend && <PostForm action={`${c.taskHref}/follow-through`} className="finding-resend-form">
               <input type="hidden" name="act" value="resend" />
