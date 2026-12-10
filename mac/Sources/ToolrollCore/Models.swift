@@ -2018,6 +2018,8 @@ public enum LiveRoomRoute: Sendable, Equatable, Hashable {
     case fleet
     /// One direct chat thread.
     case directChat(String)
+    /// Roadmap board updates (global or project-split board id).
+    case roadmap(String)
     /// Everything (the stream fell behind).
     case everything
 
@@ -2035,6 +2037,8 @@ public enum LiveRoomRoute: Sendable, Equatable, Hashable {
         if room == "chat" || room.hasPrefix("chat?") { return .leadChat }
         if room.hasPrefix("agent:") { return Int(room.dropFirst("agent:".count)).map { .run($0) } }
         if room.hasPrefix("direct-chat:") { return .directChat(String(room.dropFirst("direct-chat:".count))) }
+        if room == "roadmap" { return .roadmap("global") }
+        if room.hasPrefix("roadmap:") { return .roadmap(String(room.dropFirst("roadmap:".count))) }
         if room.hasPrefix("task:") { return .task(String(room.dropFirst("task:".count))) }
         return nil
     }

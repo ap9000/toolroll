@@ -14,6 +14,13 @@ public enum PaletteAction: Sendable, Equatable {
     case switchProfile(name: String)
     case openPairWorkspace
     case refreshAll
+    case openRoadmap
+    case newRoadmapItem
+    case turnRoadmapItemIntoTask(itemId: String)
+    case filterRoadmap
+    case toggleRoadmapLayout
+    case selectRoadmapItem(itemId: String)
+    case openDecideDeck
 }
 
 public struct PaletteItem: Sendable, Equatable, Identifiable {
@@ -52,7 +59,12 @@ public enum CommandPaletteEngine {
         candidates: [HandoffCandidate],
         profiles: [ConnectionProfile],
         activeProfileName: String?,
-        terminalControlling: Bool
+        terminalControlling: Bool,
+        roadmapCards: [RoadmapCard] = [],
+        selectedRoadmapItemId: String? = nil,
+        roadmapCanEdit: Bool = true,
+        decideDeckEnabled: Bool = false,
+        decideDeckCount: Int = 0
     ) -> [PaletteItem] {
         var items: [PaletteItem] = []
 
@@ -176,6 +188,65 @@ public enum CommandPaletteEngine {
             priority: 58
         ))
         items.append(PaletteItem(
+            id: "open-roadmap",
+            title: "Open Roadmap",
+            subtitle: "Board & grouped list across projects",
+            category: "Roadmap",
+            action: .openRoadmap,
+            priority: 66
+        ))
+        if roadmapCanEdit {
+            items.append(PaletteItem(
+                id: "new-roadmap-item",
+                title: "New roadmap item",
+                subtitle: "Create a Roadmap card with priority, project, and labels",
+                category: "Roadmap",
+                shortcutHint: "c",
+                action: .newRoadmapItem,
+                priority: 84
+            ))
+        }
+        if let itemId = selectedRoadmapItemId, roadmapCanEdit {
+            items.append(PaletteItem(
+                id: "promote-roadmap-\(itemId)",
+                title: "Turn into task (\(itemId))",
+                subtitle: "Preview and file a linked Toolroll task from \(itemId)",
+                category: "Roadmap",
+                shortcutHint: "t",
+                action: .turnRoadmapItemIntoTask(itemId: itemId),
+                priority: 94
+            ))
+        }
+        items.append(PaletteItem(
+            id: "filter-roadmap",
+            title: "Filter roadmap…",
+            subtitle: "Filter items by column, priority, project, or label",
+            category: "Roadmap",
+            shortcutHint: "f",
+            action: .filterRoadmap,
+            priority: 64
+        ))
+        items.append(PaletteItem(
+            id: "toggle-roadmap-layout",
+            title: "Switch Roadmap Board / List",
+            subtitle: "Toggle between kanban board and grouped list",
+            category: "Roadmap",
+            shortcutHint: "⌘B",
+            action: .toggleRoadmapLayout,
+            priority: 63
+        ))
+        if decideDeckEnabled {
+            items.append(PaletteItem(
+                id: "open-decide-deck",
+                title: "Swipe to decide",
+                subtitle: decideDeckCount == 0 ? "Deck clear" : "\(decideDeckCount) waiting on you",
+                category: "Decide",
+                action: .openDecideDeck,
+                priority: decideDeckCount > 0 ? 92 : 62
+            ))
+        }
+
+        items.append(PaletteItem(
             id: "refresh-all",
             title: "Refresh Workspace",
             subtitle: "Reload tasks, presence, candidates, and diff",
@@ -215,6 +286,18 @@ public enum CommandPaletteEngine {
                 category: "Task",
                 action: .selectTask(taskId: row.id),
                 priority: row.status == .needs ? 88 : (row.status == .running ? 78 : 40)
+            ))
+        }
+
+        for card in roadmapCards {
+            let proj = card.projectName ?? "All projects"
+            items.append(PaletteItem(
+                id: "roadmap-\(card.id)",
+                title: card.title,
+                subtitle: "\(card.id) · \(proj)",
+                category: "Roadmap",
+                action: .selectRoadmapItem(itemId: card.id),
+                priority: card.needsYou ? 89 : 52
             ))
         }
 

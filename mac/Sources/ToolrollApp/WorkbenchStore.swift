@@ -28,6 +28,8 @@ public enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
 
 public enum WorkspaceMode: String, CaseIterable, Identifiable, Sendable {
     case workbench = "Workbench"
+    case roadmap = "Roadmap"
+    case decide = "Decide"
     case fleet = "Fleet"
     case canvas = "Canvas"
     case automations = "Automations"
@@ -157,7 +159,10 @@ public final class WorkbenchStore {
         didSet { UserDefaults.standard.set(isSidebarVisible, forKey: "toolroll.sidebarVisible") }
     }
     public var isInspectorVisible: Bool = false {
-        didSet { UserDefaults.standard.set(isInspectorVisible, forKey: "toolroll.inspectorVisible") }
+        didSet {
+            UserDefaults.standard.set(isInspectorVisible, forKey: "toolroll.inspectorVisible")
+            roadmapController.isInspectorVisible = isInspectorVisible
+        }
     }
     public var inspectorTab: InspectorTab = .diff
     public var isCommandPaletteOpen: Bool = false
@@ -359,6 +364,8 @@ public final class WorkbenchStore {
     public var activeArtifactId: String? = nil
 
     public let terminalSession = LiveTerminalSession()
+    public let roadmapController = RoadmapController()
+    public let decideController = DecideDeckController()
 
     private let profileStore: ProfileStore
     private(set) var client: ToolrollClient?
@@ -397,6 +404,82 @@ public final class WorkbenchStore {
             self.activeProfile = local
             self.client = nil
         }
+        wireRoadmapAndDecideControllers()
+    }
+
+    private func wireRoadmapAndDecideControllers() {
+        roadmapController.copyHandler = { text in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+        roadmapController.onPromotedTask = { [weak self] taskId in
+            guard let self else { return }
+            Task {
+                self.workspaceMode = .workbench
+                await self.refreshWorkList()
+                await self.selectTask(taskId)
+            }
+        }
+        decideController.onOpenCard = { [weak self] card in
+            guard let self else { return }
+            if let itemId = card.roadmapItemId {
+                self.openRoadmap(itemId: itemId)
+            } else if let taskId = card.taskId {
+                self.workspaceMode = .workbench
+                Task { await self.selectTask(taskId) }
+            }
+        }
+        decideController.onMutated = { [weak self] in
+            guard let self else { return }
+            await self.refreshWorkList()
+            await self.roadmapController.reloadBoard()
+        }
+        roadmapController.isInspectorVisible = isInspectorVisible
+        syncRoadmapAndDecideClient()
+    }
+
+    public func syncRoadmapAndDecideClient() {
+        let workspaceId = isLocalSession ? localDatabasePath : activeProfile.workspaceId
+        roadmapController.configure(
+            client: client,
+            isDemo: activeProfile.isDemo,
+            viewerName: activeProfile.account,
+            originURL: activeProfile.origin,
+            workspaceId: workspaceId
+        )
+        decideController.configure(
+            client: client,
+            isDemo: activeProfile.isDemo,
+            viewerName: activeProfile.account,
+            originURL: activeProfile.origin,
+            workspaceId: workspaceId
+        )
+    }
+
+    public func openRoadmap(itemId: String? = nil) {
+        isComposingNewWork = false
+        selectedCliThreadId = nil
+        selectedChatThreadId = nil
+        workspaceMode = .roadmap
+        syncRoadmapAndDecideClient()
+        restartSSE()
+        Task {
+            await roadmapController.reloadBoard(alsoLoadViews: true)
+            if let itemId {
+                await roadmapController.openItem(itemId)
+                isInspectorVisible = true
+            }
+        }
+    }
+
+    public func openDecideDeck() {
+        isComposingNewWork = false
+        selectedCliThreadId = nil
+        selectedChatThreadId = nil
+        workspaceMode = .decide
+        syncRoadmapAndDecideClient()
+        restartSSE()
+        Task { await decideController.reload() }
     }
 
     public func toggleZenFocus() {
@@ -2799,7 +2882,12 @@ public final class WorkbenchStore {
             candidates: candidatesResponse?.candidates ?? [],
             profiles: profiles,
             activeProfileName: activeProfile.name,
-            terminalControlling: terminalSession.isControlling
+            terminalControlling: terminalSession.isControlling,
+            roadmapCards: roadmapController.flatCards,
+            selectedRoadmapItemId: roadmapController.activeTargetItemId,
+            roadmapCanEdit: roadmapController.board?.canEdit ?? true,
+            decideDeckEnabled: decideController.isEnabled,
+            decideDeckCount: decideController.remainingCount
         )
     }
 
@@ -2993,6 +3081,7 @@ public final class WorkbenchStore {
             Task { @MainActor in self?.adoptRenewedSession(renewed) }
         }
         self.passwordSet = creds.passwordSet
+        syncRoadmapAndDecideClient()
         refreshTouchIDState()
         refreshAgentRequests(notifyNew: false)
         startAgentRequestPolling()
@@ -3049,13 +3138,16 @@ public final class WorkbenchStore {
             profiles = loaded.profiles
             activeProfile = target
             isLocalSession = false
+            localDatabasePath = nil
             client = ToolrollClient(profile: target)
         } else if name == "demo" {
             let demo = ProfileStore.demoProfile()
             activeProfile = demo
             isLocalSession = false
+            localDatabasePath = nil
             client = nil
         }
+        syncRoadmapAndDecideClient()
         terminalSession.disconnect(clearOutput: true)
         selectedTaskId = nil
         approvalCard = nil
@@ -3071,7 +3163,9 @@ public final class WorkbenchStore {
             profiles = loaded.profiles
             activeProfile = profile
             isLocalSession = false
+            localDatabasePath = nil
             client = ToolrollClient(profile: profile)
+            syncRoadmapAndDecideClient()
             isPairSheetOpen = false
             terminalSession.disconnect(clearOutput: true)
             selectedTaskId = nil
@@ -3087,6 +3181,7 @@ public final class WorkbenchStore {
     public func refreshAll() async {
         isLoading = true
         defer { isLoading = false }
+        syncRoadmapAndDecideClient()
         refreshLocalDiscovery()
         refreshAgentRequests(notifyNew: true)
         refreshTouchIDState()
@@ -5432,6 +5527,25 @@ public final class WorkbenchStore {
             isPairSheetOpen = true
         case .refreshAll:
             await refreshAll()
+        case .openRoadmap:
+            openRoadmap()
+        case .newRoadmapItem:
+            openRoadmap()
+            roadmapController.createDefaultColumnId = roadmapController.board?.columns.first?.id ?? "inbox"
+            roadmapController.showCreateSheet = true
+        case .turnRoadmapItemIntoTask(let itemId):
+            openRoadmap(itemId: itemId)
+            await roadmapController.beginPromote(itemId: itemId)
+        case .filterRoadmap:
+            openRoadmap()
+            roadmapController.showFilterPopover = true
+        case .toggleRoadmapLayout:
+            openRoadmap()
+            roadmapController.layout = (roadmapController.layout == .board) ? .list : .board
+        case .selectRoadmapItem(let itemId):
+            openRoadmap(itemId: itemId)
+        case .openDecideDeck:
+            openDecideDeck()
         }
     }
 
@@ -5445,6 +5559,9 @@ public final class WorkbenchStore {
         }
         if workspaceMode == .fleet || !runningRows.isEmpty {
             rooms.append("agents-live")
+        }
+        if workspaceMode == .roadmap || workspaceMode == .decide {
+            rooms.append(roadmapController.currentRoom)
         }
         if let chatId = selectedChatThreadId, !chatId.hasPrefix("pending-") {
             rooms.append("direct-chat:\(chatId)")
@@ -5467,23 +5584,24 @@ public final class WorkbenchStore {
                 guard let self else { return }
                 let stream = await client.streamLive(rooms: rooms)
                 self.lastLiveFrameAt = Date()
-                // Read the stream until it ends, or until it has been silent past the tick timeout (a dead socket after
-                // sleep or a network change): then it is opened again.
+                let watchTick: @Sendable () async -> Void = { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(15))
+                        guard let self else { return }
+                        let stale = await MainActor.run {
+                            Date().timeIntervalSince(self.lastLiveFrameAt) > LiveStreamPolicy.tickTimeout
+                        }
+                        if stale { return }
+                    }
+                }
                 await withTaskGroup(of: Void.self) { group in
-                    group.addTask { @MainActor [weak self] in
+                    group.addTask { [weak self] in
                         for await signal in stream {
                             guard let self, !Task.isCancelled else { return }
-                            self.lastLiveFrameAt = Date()
-                            await self.handleLiveStreamSignal(signal)
+                            await self.receiveLiveStreamSignal(signal)
                         }
                     }
-                    group.addTask { @MainActor [weak self] in
-                        while !Task.isCancelled {
-                            try? await Task.sleep(for: .seconds(15))
-                            guard let self else { return }
-                            if Date().timeIntervalSince(self.lastLiveFrameAt) > LiveStreamPolicy.tickTimeout { return }
-                        }
-                    }
+                    group.addTask(operation: watchTick)
                     await group.next()
                     group.cancelAll()
                 }
@@ -5494,6 +5612,11 @@ public final class WorkbenchStore {
                 backoffSeconds = min(backoffSeconds * 2, 16)
             }
         }
+    }
+
+    private func receiveLiveStreamSignal(_ signal: LiveSignal) async {
+        lastLiveFrameAt = Date()
+        await handleLiveStreamSignal(signal)
     }
 
     private func handleLiveStreamSignal(_ signal: LiveSignal) async {
@@ -5555,6 +5678,14 @@ public final class WorkbenchStore {
             }
         case .directChat(let chatId):
             await refreshDirectChatDetail(threadId: chatId)
+        case .roadmap:
+            if workspaceMode == .roadmap {
+                await roadmapController.reloadBoard()
+                await roadmapController.refreshSelectedDetail()
+            }
+            if workspaceMode == .decide || decideController.isEnabled {
+                await decideController.reload()
+            }
         case .task(let taskId):
             if taskId == selectedTaskId {
                 await loadSelectedTaskDetails(taskId: taskId)

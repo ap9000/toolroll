@@ -34,7 +34,7 @@ function modifiedRoadmapKey(event: KeyboardEvent): string | null {
     if (lower === "i") return "Cmd+I";
     if (lower === "d") return "Cmd+D";
     if (lower === "m") return "Cmd+M";
-    if (event.key === ".") return "Cmd+.";
+    if (event.key === "." || event.code === "Period") return "Cmd+.";
     if (event.key === "Enter") return "Cmd+Enter";
     return null;
   }
@@ -79,39 +79,57 @@ function createRoadmapShortcutDelegate(): ShortcutDelegate {
     }),
     handleKey(event, ctx) {
       const run = (act: Act): boolean => act.kind === "roadmap" ? dispatchRoadmap(act.action) : ctx.runGlobal(act);
+      const target = event.target instanceof Element ? event.target : null;
+      const dialog = target?.closest("[role=dialog]:not(.kbd-help)") ?? null;
+      // Allow item-scoped shortcuts while inspecting an item in the detail drawer (unless another overlay is on top).
+      const inDetailDrawer = dialog !== null
+        && dialog.querySelector("[data-roadmap-detail]") !== null
+        && document.querySelector("[data-roadmap-quick-action], [data-roadmap-promote-sheet]") === null;
+      const blockedByDialog = ctx.inDialog && !inDetailDrawer;
+      const DETAIL_DRAWER_ACTIONS = new Set<RoadmapShortcutAction>([
+        "toggle-inspector", "status", "priority", "label-add", "label-remove", "assign", "assign-me",
+        "edit", "rename", "due", "project", "comment", "copy-id", "copy-url",
+        "dep-relates", "dep-blocks", "dep-blocked-by", "promote",
+      ]);
+      const allowedInContext = (act: Act): boolean => {
+        if (!inDetailDrawer) return true;
+        if (act.kind === "help") return true;
+        return act.kind === "roadmap" && DETAIL_DRAWER_ACTIONS.has(act.action);
+      };
       if (event.metaKey || event.ctrlKey || event.altKey) {
-        if (ctx.helpOpen() || ctx.inEditable || ctx.inDialog) return true;
+        if (ctx.helpOpen() || ctx.inEditable || blockedByDialog) return true;
         const modKey = modifiedRoadmapKey(event);
         if (modKey === null) return true;
         const act = roadmapMap.single.get(modKey);
-        if (act !== undefined && run(act)) event.preventDefault();
+        if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
         return true;
       }
-      if (ctx.inEditable || ctx.inDialog) return true;
+      if (ctx.inEditable || blockedByDialog) return true;
       if (event.key === "Escape") {
         clearPending();
         if (ctx.helpOpen()) { ctx.toggleHelp(); event.preventDefault(); return true; }
+        if (inDetailDrawer) return true;
         dispatchRoadmap("escape");
         event.preventDefault();
         return true;
       }
       if (ctx.helpOpen()) return true;
       if (event.repeat && event.key !== "j" && event.key !== "k" && event.key !== "ArrowDown" && event.key !== "ArrowUp") return true;
-      if (event.key === "ArrowDown" || event.key === "j") { dispatchRoadmap("move-down"); event.preventDefault(); return true; }
-      if (event.key === "ArrowUp" || event.key === "k") { dispatchRoadmap("move-up"); event.preventDefault(); return true; }
+      if (!inDetailDrawer && (event.key === "ArrowDown" || event.key === "j")) { dispatchRoadmap("move-down"); event.preventDefault(); return true; }
+      if (!inDetailDrawer && (event.key === "ArrowUp" || event.key === "k")) { dispatchRoadmap("move-up"); event.preventDefault(); return true; }
       if (pending === "g") {
         clearPending();
         const act = roadmapMap.afterG.get(event.key) ?? globalAfterG.get(event.key);
-        if (act !== undefined && run(act)) event.preventDefault();
+        if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
         return true;
       }
       if (pending === "m") {
         clearPending();
         const act = roadmapMap.afterM.get(event.key);
-        if (act !== undefined && run(act)) event.preventDefault();
+        if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
         return true;
       }
-      if (event.key === "g") { setPending("g"); return true; }
+      if (event.key === "g" && !inDetailDrawer) { setPending("g"); return true; }
       if (event.key === "m") { setPending("m"); return true; }
       const lookupKey = event.key === " " ? "Space"
         : event.key === "Enter" ? "Enter"
@@ -120,7 +138,7 @@ function createRoadmapShortcutDelegate(): ShortcutDelegate {
         : event.shiftKey && event.key === "F" ? "Shift+F"
         : event.key;
       const act = roadmapMap.single.get(lookupKey);
-      if (act !== undefined && run(act)) event.preventDefault();
+      if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
       return true;
     },
   };

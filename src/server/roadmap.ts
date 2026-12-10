@@ -81,10 +81,14 @@ import {
   parseRoadmapItemId,
   ROADMAP_CREATED_VIA,
   ROADMAP_GLOBAL_BOARD_ID,
+  ROADMAP_GROUPING_VALUES,
+  ROADMAP_ORDERING_VALUES,
   ROADMAP_PROVENANCE,
   type RoadmapCreatedVia,
+  type RoadmapGrouping,
   type RoadmapLabel,
   type RoadmapMutatedRead,
+  type RoadmapOrdering,
   type RoadmapPriority,
   type RoadmapPromotedRead,
   type RoadmapProvenance,
@@ -162,7 +166,23 @@ function parseTypedBoardFilterParams(params: URLSearchParams): Omit<ReadRoadmapB
   const dueRaw = params.get("due")?.trim();
   const due = dueRaw === "overdue" || dueRaw === "week" || dueRaw === "has" || dueRaw === "none" ? dueRaw : undefined;
   const linksRaw = params.get("hasLinks")?.trim();
-  const hasLinks = linksRaw === "any" || linksRaw === "none" ? linksRaw : undefined;
+  const hasLinks = linksRaw === "any" || linksRaw === "needs-you" || linksRaw === "none" ? linksRaw : undefined;
+  const groupByRaw = params.get("groupBy")?.trim();
+  const groupBy = groupByRaw && (ROADMAP_GROUPING_VALUES as readonly string[]).includes(groupByRaw)
+    ? (groupByRaw as RoadmapGrouping)
+    : undefined;
+  const groupLabelKey = params.get("groupLabelKey")?.trim() || undefined;
+  const sortRaw = params.get("sort")?.trim();
+  const ordering = sortRaw && (ROADMAP_ORDERING_VALUES as readonly string[]).includes(sortRaw)
+    ? (sortRaw as RoadmapOrdering)
+    : undefined;
+  const orderCompletedByRecency = parseBoolParam(params.get("orderCompletedByRecency")) ? true : undefined;
+  const showCompletedRaw = params.get("showCompleted")?.trim();
+  const showCompleted = showCompletedRaw === "hide" || showCompletedRaw === "all" ? showCompletedRaw : undefined;
+  const showSubItemsRaw = params.get("showSubItems")?.trim().toLowerCase();
+  const showSubItems = showSubItemsRaw === "0" || showSubItemsRaw === "false" ? false : undefined;
+  const showEmptyGroupsRaw = params.get("showEmptyGroups")?.trim().toLowerCase();
+  const showEmptyGroups = showEmptyGroupsRaw === "0" || showEmptyGroupsRaw === "false" ? false : undefined;
   return {
     ...(columns.length > 0 ? { columns } : {}),
     ...(priorities.length > 0 ? { priorities } : {}),
@@ -174,6 +194,13 @@ function parseTypedBoardFilterParams(params: URLSearchParams): Omit<ReadRoadmapB
     ...(hasSubItems !== undefined ? { hasSubItems } : {}),
     ...(due !== undefined ? { due } : {}),
     ...(hasLinks !== undefined ? { hasLinks } : {}),
+    ...(groupBy !== undefined ? { groupBy } : {}),
+    ...(groupLabelKey !== undefined ? { groupLabelKey } : {}),
+    ...(ordering !== undefined ? { ordering } : {}),
+    ...(orderCompletedByRecency !== undefined ? { orderCompletedByRecency } : {}),
+    ...(showCompleted !== undefined ? { showCompleted } : {}),
+    ...(showSubItems !== undefined ? { showSubItems } : {}),
+    ...(showEmptyGroups !== undefined ? { showEmptyGroups } : {}),
   };
 }
 
@@ -389,6 +416,7 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
           board,
           selectedItem,
           room,
+          viewer: viewer.access.person,
           query: { q: q ?? "", repo, archived },
         },
       },
@@ -435,6 +463,7 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
           kind: "roadmap-item",
           detail,
           room,
+          viewer: viewer.access.person,
         },
       },
     });
@@ -470,6 +499,7 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     if (!viewer.ok) return checked(ctx, viewer.status, "refusal", { error: viewer.error });
     const columnId = ENGINE_COLUMN_PATH.exec(ctx.url.pathname)?.[1] ?? "";
     const boardId = ctx.url.searchParams.get("board")?.trim() || ROADMAP_GLOBAL_BOARD_ID;
+    const groupKey = ctx.url.searchParams.get("groupKey")?.trim() || null;
     const cursor = ctx.url.searchParams.get("cursor")?.trim() || null;
     const limit = parsePositiveInt(ctx.url.searchParams.get("limit"));
     const repo = ctx.url.searchParams.get("project")?.trim() || ctx.url.searchParams.get("repo")?.trim() || null;
@@ -480,6 +510,7 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     const page = readRoadmapColumnPage(store, viewer.access, ctx.now, {
       boardId,
       columnId,
+      ...(groupKey !== null ? { groupKey } : {}),
       cursor,
       ...(limit !== undefined ? { limit } : {}),
       repo,

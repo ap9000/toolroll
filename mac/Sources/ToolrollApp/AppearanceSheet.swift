@@ -149,6 +149,26 @@ struct AppearanceSheet: View {
                     VoiceDictationSettingsSection(controller: VoiceDictationController.shared)
 
                     VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader("SWIPE TO DECIDE")
+                        Toggle("Swipe to decide", isOn: Binding(
+                            get: { store.decideController.isEnabled },
+                            set: { enabled in
+                                store.decideController.isEnabled = enabled
+                                if !enabled && store.workspaceMode == .decide {
+                                    store.workspaceMode = .workbench
+                                } else if enabled {
+                                    Task { await store.decideController.reload() }
+                                }
+                            }
+                        ))
+                        .font(.system(size: 12.5, weight: .medium))
+                        Text("Off by default. Saved only on this Mac. Adds a card deck in the sidebar for two-finger trackpad swipes and ←/→ decisions with a 4-second ⌘Z undo hold.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
                         sectionHeader("APPROVAL SECURITY")
                         Toggle("Require Touch ID or password for approvals", isOn: Binding(
                             get: { store.requireApprovalConfirmation },

@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .library(name: "ToolrollCore", targets: ["ToolrollCore"]),
+        .library(name: "ToolrollRoadmapUI", targets: ["ToolrollRoadmapUI"]),
         .executable(name: "ToolrollApp", targets: ["ToolrollApp"]),
     ],
     dependencies: [
@@ -21,10 +22,20 @@ let package = Package(
             ],
             path: "Sources/ToolrollCore"
         ),
+        .target(
+            name: "ToolrollRoadmapUI",
+            dependencies: [
+                "ToolrollCore",
+                .product(name: "ToolrollShared", package: "ToolrollShared"),
+                .product(name: "ToolrollSharedUI", package: "ToolrollShared"),
+            ],
+            path: "Sources/ToolrollRoadmapUI"
+        ),
         .executableTarget(
             name: "ToolrollApp",
             dependencies: [
                 "ToolrollCore",
+                "ToolrollRoadmapUI",
                 .product(name: "ToolrollShared", package: "ToolrollShared"),
                 .product(name: "ToolrollSharedUI", package: "ToolrollShared"),
             ],
@@ -37,6 +48,15 @@ let package = Package(
                 .product(name: "ToolrollShared", package: "ToolrollShared"),
             ],
             path: "Tests/ToolrollCoreTests"
+        ),
+        .testTarget(
+            name: "ToolrollMacUITests",
+            dependencies: [
+                "ToolrollRoadmapUI",
+                "ToolrollCore",
+                .product(name: "ToolrollShared", package: "ToolrollShared"),
+            ],
+            path: "Tests/ToolrollMacUITests"
         ),
     ]
 )
