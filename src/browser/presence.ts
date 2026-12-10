@@ -64,40 +64,10 @@ export function matchesTeamFilter(
   return true;
 }
 
-function sameOwners(a: Record<string, string | null>, b: Record<string, string | null>): boolean {
-  const keys = Object.keys(a);
-  if (keys.length !== Object.keys(b).length) return false;
-  for (const key of keys) if (a[key] !== b[key]) return false;
-  return true;
-}
-
-function sameTasks(a: Record<string, TaskPresence>, b: Record<string, TaskPresence>): boolean {
-  const keys = Object.keys(a);
-  if (keys.length !== Object.keys(b).length) return false;
-  for (const key of keys) {
-    const left = a[key];
-    const right = b[key];
-    if (left === undefined || right === undefined) return false;
-    if (
-      left.terminalController !== right.terminalController
-      || left.terminalProgram !== right.terminalProgram
-      || left.terminalViewers !== right.terminalViewers
-      || left.viewers.length !== right.viewers.length
-      || !left.viewers.every((viewer, i) => viewer === right.viewers[i])
-    ) return false;
-  }
-  return true;
-}
-
+/** Same state as what is shown (the seed with several accounts always refreshes), so a no-op poll skips a render. */
 function samePresence(prev: WorkspacePresence | null, next: WorkspacePresence): boolean {
-  if (prev === null) return false;
-  if (prev.seeded === true && next.accounts.length > 1) return false;
-  if (prev.me !== next.me) return false;
-  if (prev.accounts.length !== next.accounts.length) return false;
-  if (!prev.accounts.every((account, i) => account === next.accounts[i])) return false;
-  if (!sameTasks(prev.tasks, next.tasks)) return false;
-  if (!sameOwners(prev.owners, next.owners)) return false;
-  return true;
+  const key = (one: WorkspacePresence) => JSON.stringify([one.me, one.accounts, one.tasks, one.owners]);
+  return prev !== null && !(prev.seeded === true && next.accounts.length > 1) && key(prev) === key(next);
 }
 
 export function useWorkspacePresence(): WorkspacePresence | null {

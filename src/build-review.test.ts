@@ -1351,6 +1351,20 @@ test("A1 local-only project without a recorded remote reviews its verified termi
   expect(localReports).toEqual([{ run: localRun, outcome: "reviewed", detail: "0 findings, 0 high" }]);
   expect(candidateReviewStanding(store, localRun, HEAD, store.getScope("local-only-task")!.digest).passed).toBe(true);
 
+  // A saved diff cut at capture is only a prefix: it is never reviewed as if it were the whole change.
+  fileTask("local-only-truncated");
+  const cutRun = finishedBuild("local-only-truncated", 0, PATCH + "\n+seen-line");
+  store.handle.prepare("UPDATE artifact SET truncated = 1 WHERE run = ? AND kind = 'terminal-diff'").run(cutRun);
+  maybeRequestAutoReview(store, REPO, cutRun, true, false, now(), root);
+  const cutCalls: { args: string[] }[] = [];
+  const cutReports = await buildReviewPass(store, {
+    runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now,
+    agent: reviewer([], cutCalls),
+  });
+  expect(cutCalls.some(call => call.args.join(" ").includes("seen-line"))).toBe(false);
+  expect(cutReports.find(report => report.run === cutRun)?.outcome).not.toBe("reviewed");
+  expect(candidateReviewStanding(store, cutRun, HEAD, store.getScope("local-only-truncated")!.digest).passed).toBe(false);
+
   // Once a remote IS recorded for the project, even a NO_RECORDED_REMOTE-shaped response fails closed.
   store.upsertProject(REPO, "repo", now(), { remoteUrl: "https://example.com/repo.git" });
   fileTask("remote-recorded-fail-closed");

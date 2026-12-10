@@ -957,6 +957,10 @@ async function ownReviewDiff(
           ? readVerifiedArtifact(options.root, diffArtifact)
           : null;
         if (saved === null || !saved.ok) return { ok: false, problem: "the saved diff could not be read" };
+        // A capture cut at its size limit is only a prefix: reviewing it would pass unseen changes.
+        if (diffArtifact?.truncated === true) {
+          return { ok: false, tooLarge: true, problem: "the saved diff was cut at capture; record the project's remote to review the whole change" };
+        }
         if (saved.content.length > maxBytes) {
           const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.floor(maxBytes / (1024 * 1024))} MiB` : `${maxBytes}-byte`;
           return { ok: false, tooLarge: true, problem: `candidate diff exceeds the ${limitLabel} review limit` };
