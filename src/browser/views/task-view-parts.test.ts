@@ -5,7 +5,7 @@ import { Window } from "happy-dom";
 import { expect, test } from "vitest";
 import { TaskSectionBody } from "./task-view-parts.js";
 
-test("B159-11 shows the exact closure candidate, round and scope beside Close", () => {
+test("B159-11 shows the exact closure candidate, round and scope beside Close", async () => {
   const head = "abc12345" + "f".repeat(32);
   const scope = "d".repeat(64);
   const html = renderToStaticMarkup(createElement(TaskSectionBody, { section: {
@@ -21,5 +21,5 @@ test("B159-11 shows the exact closure candidate, round and scope beside Close", 
   expect(form.textContent).toContain(scope);
   expect(form.querySelector('input[name="head"]')?.getAttribute("value")).toBe(head);
   expect(form.querySelector('input[name="scope_digest"]')?.getAttribute("value")).toBe(scope);
-  window.happyDOM.abort();
+  await window.happyDOM.abort();
 });

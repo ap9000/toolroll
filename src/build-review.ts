@@ -820,7 +820,7 @@ export function prepareReviewDiff(rawDiff: string, maxBytes = INLINE_DIFF_BYTES)
 
 /** Break every run of 3+ backticks so diff content cannot close the markdown fence or grow on a second pass. */
 function escapeDiffFences(text: string): string {
-  return text.replace(/`{3,}/g, match => [...match].join(" "));
+  return text.replace(/`{3,}/g, match => match.split("").join(" "));
 }
 
 function formatFileList(files: readonly string[], limit = 10): string {
