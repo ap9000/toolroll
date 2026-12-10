@@ -13,7 +13,7 @@ import { acquire } from "./claim.js";
 import { intersectNetworks, type NetworkProfile } from "./egress.js";
 import type { InvokeResult, LaunchNetwork } from "./invoke.js";
 import { register, renewWatchLeaseAuthed } from "./runner.js";
-import { MAX_WATCH_LEASE_MS, openStore, shortWriterWait, type Store } from "./store.js";
+import { failAbandonedAcpCheck, MAX_WATCH_LEASE_MS, openStore, shortWriterWait, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
 
 const T0 = new Date("2026-10-19T12:00:00.000Z");
@@ -671,4 +671,36 @@ test.each(["failed", "expired"] as const)("A41 %s state rolls back when its noti
     expect(store.acpCheck(id)?.state).toBe("pending");
     expect(store.wakeSeq()).toBe(wake);
   } finally { notification.mockRestore(); }
+});
+
+test("A41 abandoned running checks notify once atomically, bump wake, and roll back on notification failure", () => {
+  const id = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "m", by: "alex", repo: REPO }, T0);
+  const claimed = store.claimAcpCheck(RUNNER, WATCH, T0)!;
+  expect(claimed.id).toBe(id);
+
+  // Notification write failure rolls back the abandoned-check transition and wake bump.
+  const wakeBefore = store.wakeSeq();
+  const spy = vi.spyOn(store, "enqueueNotification").mockImplementation(() => { throw new Error("notification write failed"); });
+  try {
+    expect(() => failAbandonedAcpCheck(store, { id, runner: RUNNER, watch: WATCH, words: "interrupted", now: at(31) })).toThrow("notification write failed");
+    expect(store.acpCheck(id)?.state).toBe("running");
+    expect(store.wakeSeq()).toBe(wakeBefore);
+  } finally { spy.mockRestore(); }
+
+  // Normal settlement transitions once, notifies once with recovery link, bumps wake once, and stays quiet on repeat.
+  expect(failAbandonedAcpCheck(store, { id, runner: RUNNER, watch: WATCH, words: "interrupted", now: at(31) })).toBe(true);
+  const wakeAfter = store.wakeSeq();
+  expect(wakeAfter).toBeGreaterThan(wakeBefore);
+  expect(failAbandonedAcpCheck(store, { id, runner: RUNNER, watch: WATCH, words: "interrupted", now: at(32) })).toBe(false);
+  expect(store.wakeSeq()).toBe(wakeAfter);
+  const rows = store.handle.prepare("SELECT dedupe_key, push_class, link, body, provenance_scope, project FROM notification WHERE kind='agent-check-failed'").all();
+  expect(rows).toEqual([
+    expect.objectContaining({
+      dedupe_key: `acp-check:${id}`,
+      push_class: "attention",
+      link: "/settings/agents#check-agent",
+      provenance_scope: "project",
+      project: REPO,
+    }),
+  ]);
 });

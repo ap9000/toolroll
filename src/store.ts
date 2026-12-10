@@ -18675,7 +18675,7 @@ export function failAbandonedAcpCheck(
 ): boolean {
   return store.transact(() => {
     const at = args.now.toISOString();
-    return Number(dbRun(
+    const changed = Number(dbRun(
       store.handle,
       `UPDATE acp_check_request SET state = 'failed', result = ?, finished_at = ?
        WHERE id = ? AND runner = ? AND state = 'running' AND watch_repo IS ? AND watch_owner IS ?
@@ -18695,6 +18695,11 @@ export function failAbandonedAcpCheck(
       at,
       at,
     ).changes) === 1;
+    if (changed) {
+      notifyAcpCheckFailure(store, store.acpCheck(args.id)!, args.words, args.now);
+      store.bumpWake();
+    }
+    return changed;
   });
 }
 
@@ -18843,11 +18848,12 @@ export function bindPersonRevisionResume(store: Store, runId: number, sourceRunI
 
 /** The terminal transition and its one recovery notice commit together; repeated settlement is quiet. */
 function notifyAcpCheckFailure(store: Store, request: AcpCheckRequest, words: string, now: Date): void {
+  const detail = lifecycleWords(words, 400);
   store.enqueueNotification({
     dedupeKey: `acp-check:${request.id}`, kind: "agent-check-failed", pushClass: "attention",
     subject: lifecycleWords(`${request.provider} check ${request.state} on ${request.runner}`, 120),
-    body: `${lifecycleWords(words, 400)} Open Check agent in Settings → Agents to try again.`,
+    body: detail === "" ? "Open Check agent in Settings → Agents to try again." : `${detail} Open Check agent in Settings → Agents to try again.`,
     link: "/settings/agents#check-agent",
-    source: request.repo === null ? { installation: true } : { project: request.repo },
+    source: request.repo !== null && request.repo !== "" ? { project: request.repo } : { installation: true },
   }, now);
 }
