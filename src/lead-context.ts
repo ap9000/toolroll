@@ -95,6 +95,8 @@ export type LeadContextOptions = {
   projectName?: (path: string, index: number) => string;
   /** The operator's current message, used to pre-fetch relevant memory hits into DATA up front. */
   query?: string;
+  /** Exclude the current turn's own saved operator message id from pre-fetched conversation memory hits so the turn never echoes itself as a delta. */
+  excludeMemoryMessageId?: number;
   /** Surface-supplied integration status; absent: read synchronously from files beside the database. */
   integrations?: () => readonly Integration[];
   /** How each provider signs in; absent: read from the keys folder. */
@@ -242,13 +244,16 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
       ? { kind: 'project-only' as const }
       : { kind: 'personal' as const };
   const memoryHits = options.owner !== undefined && options.query !== undefined
-    ? relevantMemoryHits(store, { actor: options.owner, repos, query: options.query, limit: LEAD_CONTEXT_COUNTS.memoryHits, conversationScope: memoryScope }).map(hit => ({
-        kind: hit.kind,
-        ref: hit.ref,
-        repo: hit.repo === '' ? null : repoId(hit.repo),
-        title: hit.title.slice(0, 100),
-        snippet: hit.snippet.slice(0, 180),
-      }))
+    ? relevantMemoryHits(store, { actor: options.owner, repos, query: options.query, limit: LEAD_CONTEXT_COUNTS.memoryHits + (options.excludeMemoryMessageId === undefined ? 0 : 1), conversationScope: memoryScope })
+        .filter(hit => options.excludeMemoryMessageId === undefined || !(hit.kind === 'conversation' && hit.ref === `message:${options.excludeMemoryMessageId}`))
+        .slice(0, LEAD_CONTEXT_COUNTS.memoryHits)
+        .map(hit => ({
+          kind: hit.kind,
+          ref: hit.ref,
+          repo: hit.repo === '' ? null : repoId(hit.repo),
+          title: hit.title.slice(0, 100),
+          snippet: hit.snippet.slice(0, 180),
+        }))
     : [];
   // The bundle is checked against its schema as built; then the whole of it is scrubbed (titles, notes, next labels,
   // the lead's name and persona), and the names it carries on purpose are put back: the lead's own name, the person's
@@ -308,6 +313,257 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
 
 export function leadContext(store: Store, repos: readonly string[], now: Date, options: LeadContextOptions = {}): string {
   return leadContextData(store, repos, now, options).document;
+}
+
+export type LeadContextListDelta<T, K extends string | number> = {
+  updated?: T[];
+  removed?: K[];
+};
+
+export type LeadContextStringSetDelta = {
+  added?: string[];
+  removed?: string[];
+};
+
+export type LeadContextProjectDelta = {
+  repo: string;
+  name?: string;
+  decisions?: LeadContextListDelta<LeadContextBundle['projects'][number]['decisions'][number], number>;
+};
+
+export type LeadContextDelta = {
+  deltaVersion: 1;
+  replace?: LeadContextBundle;
+  me?: LeadContextBundle['me'];
+  you?: LeadContextBundle['you'];
+  aboutYou?: LeadContextStringSetDelta;
+  people?: {
+    people?: LeadContextStringSetDelta;
+    subagents?: LeadContextStringSetDelta;
+    teams?: LeadContextStringSetDelta;
+  };
+  channel?: LeadContextBundle['channel'];
+  needsYou?: LeadContextListDelta<LeadContextBundle['needsYou'][number], string>;
+  commitments?: LeadContextListDelta<NonNullable<LeadContextBundle['commitments']>[number], number> | null;
+  corrections?: LeadContextListDelta<NonNullable<LeadContextBundle['corrections']>[number], number> | null;
+  openProposals?: LeadContextListDelta<NonNullable<LeadContextBundle['openProposals']>[number], number> | null;
+  followThrough?: string | null;
+  projects?: {
+    updated?: LeadContextProjectDelta[];
+    removed?: string[];
+  };
+  rest?: {
+    tasks?: LeadContextListDelta<LeadContextBundle['rest']['tasks'][number], string>;
+    knowledge?: LeadContextListDelta<LeadContextBundle['rest']['knowledge'][number], string>;
+  };
+  capabilities?: {
+    workers?: LeadContextStringSetDelta;
+    projects?: LeadContextListDelta<NonNullable<LeadContextBundle['capabilities']>['projects'][number], string>;
+    integrations?: {
+      connected?: LeadContextStringSetDelta;
+      broken?: LeadContextStringSetDelta;
+    };
+  } | null;
+  memoryHits?: LeadContextListDelta<NonNullable<LeadContextBundle['memoryHits']>[number], string> | null;
+  omissions?: LeadContextBundle['omissions'];
+  notice?: string;
+};
+
+function diffStringSet(prev: readonly string[], cur: readonly string[]): LeadContextStringSetDelta | null {
+  const prevSet = new Set(prev);
+  const curSet = new Set(cur);
+  const added = [...curSet].filter(item => !prevSet.has(item)).sort(lex);
+  const removed = [...prevSet].filter(item => !curSet.has(item)).sort(lex);
+  if (added.length === 0 && removed.length === 0) return null;
+  return {
+    ...(added.length > 0 ? { added } : {}),
+    ...(removed.length > 0 ? { removed } : {}),
+  };
+}
+
+function diffByKey<T, K extends string | number>(
+  prev: readonly T[],
+  cur: readonly T[],
+  keyOf: (item: T) => K,
+  compareKey: (a: K, b: K) => number,
+): LeadContextListDelta<T, K> | null {
+  const prevByKey = new Map<K, string>();
+  for (const item of prev) prevByKey.set(keyOf(item), deterministicJson(item));
+  const curKeys = new Set<K>();
+  const updated: T[] = [];
+  for (const item of cur) {
+    const key = keyOf(item);
+    curKeys.add(key);
+    const prevJson = prevByKey.get(key);
+    if (prevJson === undefined || prevJson !== deterministicJson(item)) updated.push(item);
+  }
+  const removed: K[] = [];
+  for (const key of prevByKey.keys()) {
+    if (!curKeys.has(key)) removed.push(key);
+  }
+  if (updated.length === 0 && removed.length === 0) return null;
+  updated.sort((a, b) => compareKey(keyOf(a), keyOf(b)));
+  removed.sort(compareKey);
+  return {
+    ...(updated.length > 0 ? { updated } : {}),
+    ...(removed.length > 0 ? { removed } : {}),
+  };
+}
+
+function diffOptionalList<T, K extends string | number>(
+  prev: readonly T[] | undefined,
+  cur: readonly T[] | undefined,
+  keyOf: (item: T) => K,
+  compareKey: (a: K, b: K) => number,
+): LeadContextListDelta<T, K> | null | undefined {
+  if (prev === undefined && cur === undefined) return undefined;
+  if (cur === undefined) return null;
+  if (prev === undefined) {
+    const sorted = [...cur].sort((a, b) => compareKey(keyOf(a), keyOf(b)));
+    return { updated: sorted };
+  }
+  return diffByKey(prev, cur, keyOf, compareKey) ?? undefined;
+}
+
+/**
+ * Deterministic incremental delta between two Lead catch-up bundles: emits only changed sections and row-level
+ * updates/removals sorted by stable IDs, or `null` when nothing changed. Falls back to `{ deltaVersion: 1, replace }`
+ * if a full replacement is strictly smaller on the wire or if the snapshot format/source changed.
+ */
+export function leadContextDelta(
+  previous: LeadContextBundle,
+  current: LeadContextBundle,
+): { delta: LeadContextDelta; document: string } | null {
+  const prev = canonicalizeLeadBundle(previous);
+  const cur = canonicalizeLeadBundle(current);
+  if (prev.snapshotVersion !== cur.snapshotVersion || prev.source !== cur.source) {
+    const delta: LeadContextDelta = { deltaVersion: 1, replace: cur };
+    return { delta, document: deterministicJson(delta) };
+  }
+  const delta: LeadContextDelta = { deltaVersion: 1 };
+  let changed = false;
+
+  if (deterministicJson(prev.me) !== deterministicJson(cur.me)) { delta.me = cur.me; changed = true; }
+  if (deterministicJson(prev.you) !== deterministicJson(cur.you)) { delta.you = cur.you; changed = true; }
+  const aboutYou = diffStringSet(prev.aboutYou, cur.aboutYou);
+  if (aboutYou !== null) { delta.aboutYou = aboutYou; changed = true; }
+
+  const peoplePeople = diffStringSet(prev.people.people, cur.people.people);
+  const peopleSubagents = diffStringSet(prev.people.subagents, cur.people.subagents);
+  const peopleTeams = diffStringSet(prev.people.teams, cur.people.teams);
+  if (peoplePeople !== null || peopleSubagents !== null || peopleTeams !== null) {
+    delta.people = {
+      ...(peoplePeople === null ? {} : { people: peoplePeople }),
+      ...(peopleSubagents === null ? {} : { subagents: peopleSubagents }),
+      ...(peopleTeams === null ? {} : { teams: peopleTeams }),
+    };
+    changed = true;
+  }
+
+  if (deterministicJson(prev.channel) !== deterministicJson(cur.channel)) { delta.channel = cur.channel; changed = true; }
+
+  const needsYou = diffByKey(prev.needsYou, cur.needsYou, item => item.id, lex);
+  if (needsYou !== null) { delta.needsYou = needsYou; changed = true; }
+
+  const commitments = diffOptionalList(prev.commitments, cur.commitments, item => item.id, byNum);
+  if (commitments !== undefined) { delta.commitments = commitments; changed = true; }
+
+  const corrections = diffOptionalList(prev.corrections, cur.corrections, item => item.proposal, byNum);
+  if (corrections !== undefined) { delta.corrections = corrections; changed = true; }
+
+  const openProposals = diffOptionalList(prev.openProposals, cur.openProposals, item => item.proposal, byNum);
+  if (openProposals !== undefined) { delta.openProposals = openProposals; changed = true; }
+
+  if (prev.followThrough !== cur.followThrough) {
+    delta.followThrough = cur.followThrough ?? null;
+    changed = true;
+  }
+
+  const prevProjects = new Map(prev.projects.map(one => [one.repo, one]));
+  const curProjectRepos = new Set<string>();
+  const projectUpdated: LeadContextProjectDelta[] = [];
+  for (const proj of cur.projects) {
+    curProjectRepos.add(proj.repo);
+    const oldProj = prevProjects.get(proj.repo);
+    if (oldProj === undefined) {
+      projectUpdated.push({
+        repo: proj.repo,
+        name: proj.name,
+        ...(proj.decisions.length > 0 ? { decisions: { updated: proj.decisions } } : {}),
+      });
+    } else {
+      const nameChanged = oldProj.name !== proj.name;
+      const decDelta = diffByKey(oldProj.decisions, proj.decisions, d => d.id, byNum);
+      if (nameChanged || decDelta !== null) {
+        projectUpdated.push({
+          repo: proj.repo,
+          ...(nameChanged ? { name: proj.name } : {}),
+          ...(decDelta === null ? {} : { decisions: decDelta }),
+        });
+      }
+    }
+  }
+  const projectRemoved = [...prevProjects.keys()].filter(repo => !curProjectRepos.has(repo)).sort(lex);
+  if (projectUpdated.length > 0 || projectRemoved.length > 0) {
+    projectUpdated.sort((a, b) => lex(a.repo, b.repo));
+    delta.projects = {
+      ...(projectUpdated.length > 0 ? { updated: projectUpdated } : {}),
+      ...(projectRemoved.length > 0 ? { removed: projectRemoved } : {}),
+    };
+    changed = true;
+  }
+
+  const restTasks = diffByKey(prev.rest.tasks, cur.rest.tasks, item => item.id, lex);
+  const restKnowledge = diffByKey(prev.rest.knowledge, cur.rest.knowledge, item => item.repo, lex);
+  if (restTasks !== null || restKnowledge !== null) {
+    delta.rest = {
+      ...(restTasks === null ? {} : { tasks: restTasks }),
+      ...(restKnowledge === null ? {} : { knowledge: restKnowledge }),
+    };
+    changed = true;
+  }
+
+  if (prev.capabilities !== undefined || cur.capabilities !== undefined) {
+    if (cur.capabilities === undefined) {
+      delta.capabilities = null;
+      changed = true;
+    } else {
+      const baseCaps = prev.capabilities ?? { workers: [], projects: [], integrations: { connected: [], broken: [] } };
+      const workers = diffStringSet(baseCaps.workers, cur.capabilities.workers);
+      const capProjects = diffByKey(baseCaps.projects, cur.capabilities.projects, item => item.repo, lex);
+      const connected = diffStringSet(baseCaps.integrations.connected, cur.capabilities.integrations.connected);
+      const broken = diffStringSet(baseCaps.integrations.broken, cur.capabilities.integrations.broken);
+      if (prev.capabilities === undefined || workers !== null || capProjects !== null || connected !== null || broken !== null) {
+        delta.capabilities = {
+          ...(workers === null ? {} : { workers }),
+          ...(capProjects === null ? {} : { projects: capProjects }),
+          ...(connected === null && broken === null ? {} : {
+            integrations: {
+              ...(connected === null ? {} : { connected }),
+              ...(broken === null ? {} : { broken }),
+            },
+          }),
+        };
+        changed = true;
+      }
+    }
+  }
+
+  const memoryHits = diffOptionalList(prev.memoryHits, cur.memoryHits, item => `${item.kind}:${item.ref}:${item.repo ?? ''}`, lex);
+  if (memoryHits !== undefined) { delta.memoryHits = memoryHits; changed = true; }
+
+  if (deterministicJson(prev.omissions) !== deterministicJson(cur.omissions)) { delta.omissions = cur.omissions; changed = true; }
+  if (prev.notice !== cur.notice) { delta.notice = cur.notice; changed = true; }
+
+  if (!changed) return null;
+
+  const deltaDoc = deterministicJson(delta);
+  const replaceDelta: LeadContextDelta = { deltaVersion: 1, replace: cur };
+  const replaceDoc = deterministicJson(replaceDelta);
+  if (Buffer.byteLength(replaceDoc, 'utf8') < Buffer.byteLength(deltaDoc, 'utf8')) {
+    return { delta: replaceDelta, document: replaceDoc };
+  }
+  return { delta, document: deltaDoc };
 }
 
 const STATE_WORDS: Record<string, string> = { 'needs-decision': 'Needs you', 'ready-to-check': 'Ready', working: 'Working', checking: 'Checking', complete: 'Complete', cancelled: 'Cancelled' };

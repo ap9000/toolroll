@@ -2024,6 +2024,101 @@ describe("the lead's turn", () => {
     expect(script.bodies).toEqual([]);
     expect(store.raw().prepare("SELECT COUNT(*) AS n FROM chat_turn").get()?.["n"]).toBe(0);
   });
+
+  describe("DATA as a delta across replies in a session and mid-reply tool steps (Wave 3 #2)", () => {
+    test("same direct-API session freezes Reply 1 full DATA and sends only DATA DELTA (or nothing) on Reply 2 and Reply 3", async () => {
+      const liveSession = session();
+      const liveThread = thread();
+
+      // Reply 1: full DATA attached at messages[0].
+      const r1 = scripted([text("First reply.")]);
+      expect(await turn("status?", r1.fetcher, { session: liveSession, thread: liveThread })).toMatchObject({ ok: true });
+      type Msg = { role: string; content: { type: string; text?: string }[] };
+      const b1 = JSON.parse(r1.bodies[0]!) as { messages: Msg[] };
+      expect(b1.messages).toHaveLength(1);
+      const frozenDataText = b1.messages[0]!.content[1]!.text!;
+      expect(frozenDataText).toContain("DATA:\n");
+      expect(frozenDataText).toContain("tighten the payout guard");
+
+      // Reply 2 (unchanged state): messages[0] keeps exact frozen DATA, NO full DATA re-sent, NO DATA DELTA appended.
+      clockAt += 60_000;
+      const r2 = scripted([text("Nothing changed.")]);
+      expect(await turn("still quiet?", r2.fetcher, { session: liveSession, thread: liveThread })).toMatchObject({ ok: true });
+      const b2 = JSON.parse(r2.bodies[0]!) as { messages: Msg[] };
+      expect(b2.messages[0]!.content[1]!.text).toBe(frozenDataText);
+      expect(b2.messages).toHaveLength(3);
+      expect(r2.bodies[0]).not.toContain("DATA DELTA:");
+
+      // Mutate state between Reply 2 and Reply 3: add task in-new.
+      const filed = fileTaskProposal(store, { id: "in-new", title: "New urgent task", repo: INSIDE, filedVia: "cli" }, clock());
+      expect(filed.ok).toBe(true);
+      clockAt += 60_000;
+
+      // Reply 3: messages[0] STILL keeps Reply 1's frozen DATA byte-identical, and ONLY changed row in-new rides in DATA DELTA.
+      const r3 = scripted([text("Saw in-new.")]);
+      expect(await turn("anything new?", r3.fetcher, { session: liveSession, thread: liveThread })).toMatchObject({ ok: true });
+      const b3 = JSON.parse(r3.bodies[0]!) as { messages: Msg[] };
+      expect(b3.messages[0]!.content[1]!.text).toBe(frozenDataText);
+      const deltaMsg = b3.messages.at(-1)!;
+      expect(deltaMsg.role).toBe("user");
+      expect(deltaMsg.content[0]!.text).toContain("DATA DELTA:\n");
+      expect(deltaMsg.content[0]!.text).toContain("New urgent task");
+      expect(deltaMsg.content[0]!.text).not.toContain("tighten the payout guard");
+    });
+
+    test("mid-reply state mutation appends DATA DELTA on step 2 while keeping step 1 full DATA frozen", async () => {
+      let stepCalls = 0;
+      const bodies: string[] = [];
+      const fetcher = (async (_url: unknown, init?: RequestInit) => {
+        bodies.push(String(init?.body ?? ""));
+        stepCalls++;
+        if (stepCalls === 1) {
+          // Simulate a new task arriving right as Step 1 returns a tool call.
+          const filed = fileTaskProposal(store, { id: "in-mid", title: "Arrived mid-reply", repo: INSIDE, filedVia: "cli" }, clock());
+          expect(filed.ok).toBe(true);
+          return answer([call("list_repos", {})]);
+        }
+        return text("Updated.");
+      }) as unknown as typeof fetch;
+
+      expect(await turn("check repos", fetcher)).toMatchObject({ ok: true, steps: 2 });
+      type Msg = { role: string; content: { type: string; text?: string }[] };
+      const step1 = JSON.parse(bodies[0]!) as { messages: Msg[] };
+      const step2 = JSON.parse(bodies[1]!) as { messages: Msg[] };
+      // Step 1's opening DATA stays byte-identical on Step 2.
+      expect(step2.messages[0]!.content[1]!.text).toBe(step1.messages[0]!.content[1]!.text);
+      expect(step1.messages[0]!.content[1]!.text).not.toContain("Arrived mid-reply");
+      // Step 2 appends ONLY the delta containing in-mid after the tool result.
+      expect(step2.messages.at(-1)!.content[0]!.text).toContain("DATA DELTA:\n");
+      expect(step2.messages.at(-1)!.content[0]!.text).toContain("Arrived mid-reply");
+      expect(step2.messages.at(-1)!.content[0]!.text).not.toContain("tighten the payout guard");
+    });
+
+    test("DATA delta baseline never crosses people or sessions", async () => {
+      store.saveApprover("blake", "b".repeat(64), clock());
+      const whoB = principal("blake", [INSIDE]);
+      const sessA = session();
+      const thrA = thread();
+      const rA = scripted([text("Hi Alex.")]);
+      expect(await turn("hi", rA.fetcher, { session: sessA, thread: thrA })).toMatchObject({ ok: true });
+
+      const sessBId = store.mintLeadSession(
+        { approver: "blake", approverGeneration: whoB.generation, credentialKey: CREDENTIAL, ceilingMicrousd: 20_000_000, ceilingDigest: whoB.ceilingDigest, termsDigest: "t".repeat(64) },
+        clock(),
+      );
+      const sessB = store.getLeadSession(sessBId)!;
+      const thrB = store.openLeadThread("blake", whoB.ceilingDigest, clock()).thread;
+      const rB = scripted([text("Hi Blake.")]);
+      expect(await turn("hi", rB.fetcher, { who: whoB, session: sessB, thread: thrB })).toMatchObject({ ok: true });
+      type Msg = { role: string; content: { type: string; text?: string }[] };
+      const bB = JSON.parse(rB.bodies[0]!) as { messages: Msg[] };
+      const dataTextB = bB.messages[0]!.content[1]!.text!;
+      expect(dataTextB).toContain("DATA:\n");
+      expect(dataTextB).not.toContain("DATA DELTA:");
+      expect(dataTextB).toContain('"firstName":"Blake"');
+      expect(dataTextB).not.toContain('"firstName":"Alex"');
+    });
+  });
 });
 
 test("a lead reply's activity line says how much it read from the cache, only when every request reported it", () => {

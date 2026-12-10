@@ -125,4 +125,38 @@ describe("lead fixed-context budget (+5% hard CI line)", () => {
     expect(deferredCheck.ok).toBe(false);
     expect(deferredCheck.violations.some(v => v.includes("Direct Anthropic composed deferred prefix"))).toBe(true);
   });
+
+  test("appending data_delta messages keeps the real composed fixed prefix unchanged", async () => {
+    const { composeLeadRequest } = await import("./converse.js");
+    const coreSchemas = LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name));
+    const baseReq = JSON.parse(composeLeadRequest({
+      provider: "anthropic-api",
+      model: "claude-sonnet-5",
+      key: "",
+      system: LEAD_CONTRACT,
+      dataDocument: "",
+      history: [{ role: "operator", text: "hi" }],
+      tools: coreSchemas,
+      cache: { coreTools: coreSchemas.length },
+    }).body) as { system: unknown; tools: unknown };
+    const deltaReq = JSON.parse(composeLeadRequest({
+      provider: "anthropic-api",
+      model: "claude-sonnet-5",
+      key: "",
+      system: LEAD_CONTRACT,
+      dataDocument: "",
+      dataAnchor: 0,
+      history: [
+        { role: "operator", text: "hi" },
+        { role: "assistant", text: "ok", calls: [] },
+        { role: "operator", text: "update?" },
+        { role: "data_delta", document: '{"deltaVersion":1,"needsYou":{"removed":["t-1"]}}' },
+      ],
+      tools: coreSchemas,
+      cache: { coreTools: coreSchemas.length },
+    }).body) as { system: unknown; tools: unknown };
+    expect(JSON.stringify({ system: deltaReq.system, tools: deltaReq.tools })).toBe(
+      JSON.stringify({ system: baseReq.system, tools: baseReq.tools }),
+    );
+  });
 });
