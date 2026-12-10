@@ -89,10 +89,13 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           if [ -f "$(git rev-parse --git-dir)/shallow" ]; then
-            if ! git fetch --quiet --unshallow origin +refs/heads/main:refs/remotes/origin/main; then
-              echo "::warning::package-reuse: could not fetch main history; building from source"
-              printf 'tui_reused=false\nengine_reused=false\n' >> "$GITHUB_OUTPUT"
-              exit 0
+            if ! git fetch --quiet --depth=100 origin +refs/heads/main:refs/remotes/origin/main \
+              || ! git merge-base --is-ancestor "$REF" refs/remotes/origin/main 2>/dev/null; then
+              if ! git fetch --quiet --unshallow origin +refs/heads/main:refs/remotes/origin/main; then
+                echo "::warning::package-reuse: could not fetch main history; building from source"
+                printf 'tui_reused=false\nengine_reused=false\n' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
             fi
           else
             if ! git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main; then

@@ -127,6 +127,12 @@ export function isKindInput(path, kind) {
   return spec.files.includes(path) || spec.prefixes.some(prefix => path.startsWith(prefix));
 }
 
+/** Whether any changed path affects either bundled Rust binary (`tui` or `engine`). */
+export function binaryInputsChanged(paths) {
+  if (!Array.isArray(paths)) return true;
+  return paths.some(path => isKindInput(path, "tui") || isKindInput(path, "engine"));
+}
+
 /**
  * Deterministic SHA-256 fingerprint over all verified tree entries (`mode`, `type`, `id`, `path`) that affect `kind`.
  * Returns null if `kind` is invalid or no inputs exist in the tree.
@@ -292,7 +298,7 @@ export function classifyMainRun(run, { repo, ancestors, platform }) {
     return { ok: true, workflow: WORKFLOW_META.publish.file, jobName: `${WORKFLOW_META.publish.jobPrefix}${platform}` };
   }
   if (workflowIs(run.path, WORKFLOW_META.bundle.file)
-    && (run.event === "schedule" || run.event === "workflow_dispatch")
+    && (run.event === "push" || run.event === "schedule" || run.event === "workflow_dispatch")
     && run.head_branch === "main") {
     return { ok: true, workflow: WORKFLOW_META.bundle.file, jobName: `${WORKFLOW_META.bundle.jobPrefix}${platform}` };
   }
@@ -642,6 +648,22 @@ const flag = (args, name) => { const i = args.indexOf(`--${name}`); return i ===
 
 async function runCli(args) {
   const command = args[0];
+  if (command === "changed") {
+    const base = flag(args, "base") ?? "";
+    const head = flag(args, "head") ?? "";
+    const githubOutput = flag(args, "github-output");
+    if (base === "" || head === "") {
+      console.error("usage: package-reuse.mjs changed --base <ref> --head <ref> [--github-output <file>]");
+      return 2;
+    }
+    const raw = readGit(["-C", root], ["diff", "--name-only", "--end-of-options", base, head], process.env);
+    const files = raw.split("\n").map(line => line.trim()).filter(Boolean);
+    const needed = binaryInputsChanged(files);
+    const line = `build_binaries=${needed ? "true" : "false"}\n`;
+    if (githubOutput !== undefined && githubOutput !== "") writeFileSync(githubOutput, line, { flag: "a" });
+    process.stdout.write(line);
+    return 0;
+  }
   if (command !== "try") {
     console.error("usage: package-reuse.mjs try --repo <owner/name> --ref <sha> --event <name> --platform <p> --tui-bin <dir> --tui-reports <dir> --engine-bin <dir> --engine-reports <dir> [--github-output <file>]");
     return 2;

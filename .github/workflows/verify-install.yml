@@ -1,0 +1,111 @@
+name: Verify install
+
+# Post-publish npm CDN readiness and fresh install smoke (fail-closed, zero write permissions, never mints OIDC or
+# publishes). Triggered automatically when Publish completes successfully, so npm CDN propagation waits (up to 30 min)
+# never hold Publish's critical path. Downloads the exact `package` artifact from the triggering Publish run, verifies
+# the tag sits on origin/main and matches package.json's version, polls npm's CDN up to 30 minutes for the exact
+# published tarball SHA-256, and runs a fresh global install smoke of `toolroll@<version>`. Any mismatch, timeout, or
+# smoke failure fails this workflow loudly (non-zero exit, ::error:: annotation, step summary). Re-running resumes
+# verification without republishing.
+
+on:
+  workflow_run:
+    workflows: ["Publish"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to verify (e.g. v0.9.162)
+        type: string
+        required: true
+      publish_run_id:
+        description: GitHub Actions run ID of the Publish run holding the package artifact
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    name: verify install
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
+      PUBLISH_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_run_id || github.event.workflow_run.id }}
+      REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ env.REF }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24.22"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          run-id: ${{ env.PUBLISH_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/package
+
+      - name: Verify tag and packed tarball digest
+        id: tarball
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match package.json version $version"; exit 1
+          fi
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG ($(git rev-parse HEAD)) is not on origin/main"; exit 1
+          fi
+          expected="toolroll-$version.tgz"
+          found="$(find "$RUNNER_TEMP/package" -mindepth 1 -maxdepth 1 -printf '%f\n')"
+          if [ "$found" != "$expected" ]; then
+            echo "::error::expected only $expected from Publish run $PUBLISH_RUN_ID, found: $found"; exit 1
+          fi
+          packed="$(tar -xzOf "$RUNNER_TEMP/package/$expected" package/package.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          if [ "$packed" != "$version" ]; then
+            echo "::error::$expected says version $packed, the tag says $version"; exit 1
+          fi
+          sha256="$(sha256sum "$RUNNER_TEMP/package/$expected" | cut -d ' ' -f 1)"
+          {
+            echo "version=$version"
+            echo "tarball=$expected"
+            echo "sha256=$sha256"
+          } >> "$GITHUB_OUTPUT"
+          echo "Verifying $expected (sha256 $sha256) from Publish run $PUBLISH_RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for npm CDN installability (up to 30 min)
+        env:
+          VERSION: ${{ steps.tarball.outputs.version }}
+          TARBALL_SHA256: ${{ steps.tarball.outputs.sha256 }}
+        run: |
+          node scripts/npm-cdn-wait.mjs --package toolroll --version "$VERSION" --sha256 "$TARBALL_SHA256" --timeout-seconds 1800 --interval-seconds 15 --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Install smoke of the published version
+        env:
+          VERSION: ${{ steps.tarball.outputs.version }}
+          TARBALL: ${{ steps.tarball.outputs.tarball }}
+        run: |
+          node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$VERSION"
+
+      - name: Flag install verification failure loudly
+        if: ${{ failure() }}
+        env:
+          VERSION: ${{ steps.tarball.outputs.version }}
+          TARBALL_SHA256: ${{ steps.tarball.outputs.sha256 }}
+        run: |
+          msg="POST-PUBLISH VERIFY FAILED for toolroll@${VERSION:-unknown} (tag $TAG, Publish run $PUBLISH_RUN_ID, sha256 ${TARBALL_SHA256:-unknown}). npm accepted the tarball, but CDN propagation or fresh install smoke did not verify within 30 minutes. Inspect logs and re-run Verify install without republishing."
+          echo "::error::$msg"
+          printf '\n## Verify install failed\n\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
