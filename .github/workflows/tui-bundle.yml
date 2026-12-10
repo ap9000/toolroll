@@ -68,6 +68,8 @@ jobs:
     name: workbench bundle
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     # Not on a release-* pull request (it reports one skipped "workbench bundle" check, advisory): the tag's publish.yml
     # runs this same build before anything is published.
     if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}

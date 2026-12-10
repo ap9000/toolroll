@@ -502,12 +502,14 @@ describe("the CI workflows", () => {
     expect(publisher.needs).toEqual(["proof", "package"]);
     // Read-only token for the proof and the whole package build; only the publisher may write (the GitHub release) and
     // mint npm's OIDC token and dispatch the macOS release.
+    const readMeta = { contents: "read", actions: "read", "pull-requests": "read" };
     expect(publish.permissions).toEqual({ contents: "read" });
-    expect(proof.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+    expect(proof.permissions).toEqual(readMeta);
     expect(publisher.permissions).toEqual({ contents: "write", "id-token": "write", actions: "write" });
-    expect(pkg.permissions).toEqual({ contents: "read" });
-    expect(build.permissions).toEqual({ contents: "read" });
-    for (const job of [binary, assemble]) expect(job.permissions).toEqual({ contents: "read" });
+    expect(pkg.permissions).toEqual(readMeta);
+    expect(build.permissions).toEqual(readMeta);
+    expect(binary.permissions).toEqual(readMeta);
+    expect(assemble.permissions).toEqual({ contents: "read" });
     // The list the proof reads is exactly the release gate's, each name from the same workflow.
     expect(parseRequired(String(proof.env?.["REQUIRED_CHECKS"]))).toEqual({ ...REQUIRED_PR_CHECKS_WORKFLOW });
     expect(Object.keys(PROOF_EVENTS).sort()).toEqual([...new Set(Object.values(REQUIRED_PR_CHECKS_WORKFLOW))].sort());
@@ -515,10 +517,24 @@ describe("the CI workflows", () => {
     expect(proof.steps?.at(-1)?.env).toEqual({ GITHUB_TOKEN: "${{ github.token }}" });
     expect(runsOf(proof).some(run => run.includes(`git merge-base --is-ancestor "$GITHUB_SHA" origin/main`))).toBe(true);
     // Neither job nor any step may override failure, and the proof installs and runs nothing of the candidate's.
+    // Only binary's tag-push-only reuse step and the compile steps it skips may be conditional; upload-artifact and
+    // every step in proof, publisher and assemble remain unconditional.
     for (const job of [proof, publisher, pkg, binary, assemble]) {
       expect(job.if).toBeUndefined();
       expect(job["continue-on-error"] ?? false).toBe(false);
-      for (const step of job.steps ?? []) { expect(step.if).toBeUndefined(); expect(step["continue-on-error"] ?? false).toBe(false); }
+      for (const step of job.steps ?? []) expect(step["continue-on-error"] ?? false).toBe(false);
+    }
+    for (const job of [proof, publisher, pkg, assemble]) {
+      for (const step of job.steps ?? []) expect(step.if).toBeUndefined();
+    }
+    const reuseStep = binary.steps?.find(step => step.id === "reuse");
+    expect(reuseStep?.if).toBe("${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}");
+    expect(reuseStep?.env?.["GITHUB_TOKEN"]).toBe("${{ github.token }}");
+    for (const step of binary.steps ?? []) {
+      if (step.id === "reuse") continue;
+      if (step.if !== undefined) expect(step.if, step.name).toMatch(/^\$\{\{ steps\.reuse\.outputs\.(tui|engine)_reused != 'true'/);
+      if (step.uses?.startsWith("actions/upload-artifact@")) expect(step.if, step.name).toBeUndefined();
+      expect(JSON.stringify(step.env ?? {})).not.toContain("github.token");
     }
     expect(runsOf(proof).filter(run => /\bnpm\b|\bnpx\b|vitest/.test(run))).toEqual([]);
     // Every workflow runs both unit tiers (docs/TESTING.md); bare `npm test` skips the slow one.
@@ -576,7 +592,10 @@ describe("the CI workflows", () => {
     expect(runsOf(binary)).toContain(`node scripts/engine-build.mjs --bundle "$RUNNER_TEMP/engine/bin" --reports "$RUNNER_TEMP/engine/reports" --targets "$PLATFORM"`);
     expect(binary.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: "workbench-${{ matrix.platform }}", path: "${{ runner.temp }}/workbench", "if-no-files-found": "error" });
     expect(binary.steps?.some(step => step.uses?.startsWith("actions/upload-artifact@") && step.with?.["name"] === "engine-${{ matrix.platform }}" && step.with?.["path"] === "${{ runner.temp }}/engine" && step.with?.["if-no-files-found"] === "error")).toBe(true);
-    expect(readFileSync(join(folder, "package-build.yml"), "utf8")).not.toMatch(/secrets\.|github\.token|id-token/);
+    const buildText = readFileSync(join(folder, "package-build.yml"), "utf8");
+    expect(buildText).not.toMatch(/secrets\.|id-token/);
+    // github.token appears only once, inside the tag-push-only reuse step (never on pull_request and never in assemble).
+    expect(buildText.match(/github\.token/g)).toEqual(["github.token"]);
     // Rust is the exact toolchain tui/rust-toolchain.toml pins, installed by name.
     expect(readFileSync(join(import.meta.dirname, "..", "tui", "rust-toolchain.toml"), "utf8")).toMatch(/^channel = "\d+\.\d+\.\d+"$/m);
     for (const job of [binary, workflow("rust.yml").jobs["rust"]!]) expect(runsOf(job).find(run => run.includes("rustup toolchain install"))).toContain(`toolchain="$(sed -n 's/^channel = "\\(.*\\)"$/\\1/p' tui/rust-toolchain.toml)"`);
@@ -1534,7 +1553,7 @@ describe("the release's package build, proved on the pull request (package-build
     expect(ADVISORY_PR_CHECKS[SKIPPED_BUILD]).toBe(".github/workflows/tui-bundle.yml");
     expect(executed({ kind: "schedule" }).filter(name => TUI_BUNDLE_BUILD.includes(name))).toEqual([...TUI_BUNDLE_BUILD].sort());
     expect(caller.needs).toBeUndefined();
-    expect(caller.permissions).toEqual({ contents: "read" });
+    expect(caller.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     const pull = reported(pr(["src/tui-launch.ts"])).filter(one => one.name.startsWith("workbench bundle / "));
     expect(Object.fromEntries(pull.map(one => [one.name, one.runner]))).toEqual({
       ...Object.fromEntries(TUI_PLATFORMS.map(platform => [`workbench bundle / binary · ${platform}`, TUI_RUNNERS[platform]])),

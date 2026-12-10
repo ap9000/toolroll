@@ -35,6 +35,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 jobs:
   binary:
@@ -43,6 +45,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix:
@@ -71,7 +75,44 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "24.22"
+      # On release tag pushes only (never pull_request or nightly schedule): reuse a binary already built by
+      # package-build.yml from a verified ancestor on main (or proven squash-merged PR tree) when every build input
+      # matches blob-for-blob, then re-sign (macOS) and natively self-check it here before accepting. Fails closed to
+      # compiling from source on any mismatch or error.
+      - name: Reuse verified binaries from trusted main build (tag push only)
+        id: reuse
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -f "$(git rev-parse --git-dir)/shallow" ]; then
+            if ! git fetch --quiet --unshallow origin +refs/heads/main:refs/remotes/origin/main; then
+              echo "::warning::package-reuse: could not fetch main history; building from source"
+              printf 'tui_reused=false\nengine_reused=false\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            if ! git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main; then
+              echo "::warning::package-reuse: could not fetch origin/main; building from source"
+              printf 'tui_reused=false\nengine_reused=false\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          node scripts/package-reuse.mjs try \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$REF" \
+            --event "$EVENT" \
+            --platform "$PLATFORM" \
+            --tui-bin "$RUNNER_TEMP/workbench/bin" \
+            --tui-reports "$RUNNER_TEMP/workbench/reports" \
+            --engine-bin "$RUNNER_TEMP/engine/bin" \
+            --engine-reports "$RUNNER_TEMP/engine/reports" \
+            --github-output "$GITHUB_OUTPUT"
       - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
+        if: ${{ steps.reuse.outputs.tui_reused != 'true' || steps.reuse.outputs.engine_reused != 'true' }}
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' tui/rust-toolchain.toml)"
           test -n "$toolchain"
@@ -80,6 +121,7 @@ jobs:
       # Cargo's downloads only: every .crate is checked against tui/Cargo.lock's checksum when used, so a restored
       # copy can't change what is built.
       - name: Cargo downloads (checked against tui/Cargo.lock)
+        if: ${{ steps.reuse.outputs.tui_reused != 'true' || steps.reuse.outputs.engine_reused != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -89,6 +131,7 @@ jobs:
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
       - name: Musl C toolchain on Linux (for static SQLite engine build)
+        if: ${{ steps.reuse.outputs.engine_reused != 'true' }}
         shell: bash
         run: |
           if [ "$(uname -s)" = "Linux" ]; then
@@ -102,21 +145,23 @@ jobs:
             fi
           fi
       - name: Build, sign and self-check on its own platform
+        if: ${{ steps.reuse.outputs.tui_reused != 'true' }}
         run: node scripts/tui-build.mjs --bundle "$RUNNER_TEMP/workbench/bin" --reports "$RUNNER_TEMP/workbench/reports" --targets "$PLATFORM"
       - name: Build, sign and self-check toolroll-engine on its own platform
+        if: ${{ steps.reuse.outputs.engine_reused != 'true' }}
         run: node scripts/engine-build.mjs --bundle "$RUNNER_TEMP/engine/bin" --reports "$RUNNER_TEMP/engine/reports" --targets "$PLATFORM"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: workbench-${{ matrix.platform }}
           path: ${{ runner.temp }}/workbench
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: engine-${{ matrix.platform }}
           path: ${{ runner.temp }}/engine
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
   assemble:
     name: assemble
