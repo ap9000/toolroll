@@ -75,9 +75,10 @@ describe("update-safe migrations", () => {
     // v210 adds lead_step, the per-step Lead prompt-cache ledger, strictly additive.
     // v211 is claimed by another open branch; this build has no step for it.
     // v212 adds review-loop Slice 1 (review_pass, finding_event, finding_occurrence, review_check_receipt, finding columns, pass_kind), strictly additive.
+    // v213 adds the Roadmap tables (boards, columns, items, labels, deps, comments, task links, events, views, idempotency, quotas, ingest receipts), strictly additive.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(212);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212]);
+    expect(SCHEMA_VERSION).toBe(213);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {

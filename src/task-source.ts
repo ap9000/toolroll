@@ -11,6 +11,8 @@ import { SENDER_WORDS, type WebhookSender } from "./webhook-signing.js";
  * provenance is outside text however it reaches a seal, and a revision keeps it (markRevision copies the snapshot). */
 export const ISSUE_IMPORT_FILED_VIA = "issue-import";
 export const ISSUE_IMPORT_VERIFIED = "github-import";
+export const ROADMAP_FILED_VIA_PREFIX = "roadmap:";
+export const ROADMAP_VERIFIED_PREFIX = "roadmap:";
 
 /** What a task keeps of the card it was filed from. */
 export type TaskSourceSnapshot = { label: string; verified: string; external: { id: string | null; url: string | null }; receipt: string | null };
@@ -55,6 +57,10 @@ export function linkWords(url: string, max = 72): string {
 /** How a snapshot's delivery was proved, in words: "signed by Sentry", or "unsigned". */
 export function provedWords(snapshot: TaskSourceSnapshot): string {
   if (snapshot.verified === ISSUE_IMPORT_VERIFIED) return "read from GitHub";
+  if (snapshot.verified === "roadmap:lead") return "drafted by the lead on Roadmap";
+  if (snapshot.verified === "roadmap:agent") return "filed by an agent on Roadmap";
+  if (snapshot.verified === "roadmap:external") return "imported onto Roadmap";
+  if (snapshot.verified === "roadmap:person") return "from Roadmap";
   const by = snapshot.verified === "github" ? "GitHub" : snapshot.verified === "linear" ? "Linear" : SENDER_WORDS[snapshot.verified as WebhookSender] ?? snapshot.verified;
   return snapshot.verified === "none" ? "unsigned" : `signed by ${by}`;
 }
@@ -133,4 +139,37 @@ export function issueImported(store: Pick<Store, "filedViaOf" | "taskSourceOf">,
   if (store.filedViaOf(taskId) === ISSUE_IMPORT_FILED_VIA) return true;
   const kept = store.taskSourceOf(taskId);
   return kept !== null && (kept.sourceJson.includes(`"verified":"${ISSUE_IMPORT_VERIFIED}"`) || readSnapshot(kept.sourceJson) === null);
+}
+
+export type RoadmapQuarantineLevel = "lead" | "agent" | "external";
+const QUARANTINE_RANK: Readonly<Record<RoadmapQuarantineLevel, number>> = { lead: 1, agent: 2, external: 3 };
+
+function parseRoadmapProvenanceToken(raw: string | null | undefined): RoadmapQuarantineLevel | null {
+  if (typeof raw !== "string" || !raw.startsWith(ROADMAP_FILED_VIA_PREFIX)) return null;
+  const kind = raw.slice(ROADMAP_FILED_VIA_PREFIX.length);
+  if (kind === "person") return null;
+  if (kind === "lead") return "lead";
+  if (kind === "agent" || kind === "auto-review" || kind === "auto-handoff") return "agent";
+  // Any unknown roadmap provenance token fails closed as external taint.
+  return "external";
+}
+
+/**
+ * Whether this task, or any ancestor it revises, carries non-person Roadmap provenance.
+ * Reads both immutable `task_ref.filed_via` and revision-copied `task_source`, failing closed on unreadable roadmap
+ * snapshots so edits and revisions never clear quarantine.
+ */
+export function roadmapQuarantineOf(store: Pick<Store, "filedViaOf" | "taskSourceOf">, taskId: string): RoadmapQuarantineLevel | null {
+  let best = parseRoadmapProvenanceToken(store.filedViaOf(taskId));
+  const kept = store.taskSourceOf(taskId);
+  if (kept !== null) {
+    const snap = readSnapshot(kept.sourceJson);
+    const fromSource: RoadmapQuarantineLevel | null = snap === null
+      ? (kept.sourceJson.includes(ROADMAP_VERIFIED_PREFIX) ? "external" : null)
+      : parseRoadmapProvenanceToken(snap.verified);
+    if (fromSource !== null && (best === null || QUARANTINE_RANK[fromSource] > QUARANTINE_RANK[best])) {
+      best = fromSource;
+    }
+  }
+  return best;
 }

@@ -86,7 +86,7 @@ const BUMP = `INSERT INTO service_cursor(key,value,updated_at) VALUES ('${KEY}',
  * snapshot one workspace revision behind only while this one stands still (work-snapshots.ts): a task moved out of
  * their projects must never still be shown to them. Cache metadata only. */
 export const WORKSPACE_PLACEMENT_KEY = 'workspace-placement:v1';
-const PLACEMENT = new Set(['task_ref', 'project']);
+const PLACEMENT = new Set(['task_ref', 'project', 'roadmap_item', 'roadmap_board']);
 const PLACEMENT_BUMP = `INSERT INTO service_cursor(key,value,updated_at) VALUES ('${WORKSPACE_PLACEMENT_KEY}',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   ON CONFLICT(key) DO UPDATE SET value=service_cursor.value+1,updated_at=excluded.updated_at`;
 

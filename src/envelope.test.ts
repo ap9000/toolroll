@@ -92,6 +92,7 @@ describe("the machine envelope", () => {
       integrations: ["--saved", "--json"],
       plugin: ["list", "--json"],
       flows: ["list", "--json"],
+      roadmap: ["list", "--json"],
       "check-progress": ["999", "--json"],
       spend: ["--json"],
       budget: ["list", "--json"],

@@ -489,6 +489,17 @@ export const chatPanelResultHref = (taskId: string, runId: number, tab: ResultTa
 
 // ---- request plumbing ------------------------------------------------------
 
+const JSON_BODIES = new WeakMap<URLSearchParams, { ok: true; data: Record<string, unknown> } | { ok: false }>();
+
+/**
+ * The raw parsed JSON object attached to `params` when `form(..., allowJson = true)` parsed an `application/json` body.
+ * Returns `null` when the request was not JSON (e.g. `application/x-www-form-urlencoded`), `{ ok: false }` on malformed
+ * JSON or non-object JSON, and `{ ok: true, data }` (with `csrf` omitted) otherwise.
+ */
+export function jsonBodyOf(params: URLSearchParams): { ok: true; data: Record<string, unknown> } | { ok: false } | null {
+  return JSON_BODIES.get(params) ?? null;
+}
+
 export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false): Promise<URLSearchParams> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -510,13 +521,21 @@ export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson =
     try {
       const parsed: unknown = JSON.parse(raw);
       if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const clean: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (key !== "csrf") clean[key] = value;
           if (typeof value === "string") params.set(key, value);
           else if (typeof value === "number" || typeof value === "boolean") params.set(key, String(value));
           else if (Array.isArray(value)) params.set(key, JSON.stringify(value));
         }
+        JSON_BODIES.set(params, { ok: true, data: clean });
+      } else {
+        JSON_BODIES.set(params, { ok: false });
       }
-    } catch { /* malformed JSON: leaves params empty so route handler returns 400 */ }
+    } catch {
+      /* malformed JSON: leaves params empty so route handler returns 400 */
+      JSON_BODIES.set(params, { ok: false });
+    }
     const headerCsrf = request.headers["x-csrf-token"];
     if (typeof headerCsrf === "string" && !params.has("csrf")) params.set("csrf", headerCsrf);
     return params;

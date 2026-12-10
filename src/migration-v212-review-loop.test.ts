@@ -44,8 +44,8 @@ function seededV210File(): string {
   return file;
 }
 
-test("v212 is update-safe, and a fresh file opens at v212 with zero migration steps", () => {
-  expect(SCHEMA_VERSION).toBe(212);
+test("v212 is update-safe, and a fresh file opens at SCHEMA_VERSION with zero migration steps", () => {
+  expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(212);
   expect(UPDATE_SAFE_MIGRATIONS).toContain(212);
   expect(updateSafeSchema(210)).toBe(true);
   expect(updateSafeSchema(206)).toBe(true);
@@ -53,7 +53,7 @@ test("v212 is update-safe, and a fresh file opens at v212 with zero migration st
   const store = openStore(join(scratch(), "fresh.db"), { migrationStep: step => steps.push(step) });
   try {
     expect(steps).toEqual([]);
-    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 212 });
+    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
     expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
     expect(store.handle.prepare("SELECT COUNT(*) AS n FROM review_pass").get()?.["n"]).toBe(0);
     expect(store.handle.prepare("SELECT COUNT(*) AS n FROM finding_event").get()?.["n"]).toBe(0);
@@ -72,7 +72,7 @@ test("v210 migrates to v212 preserving history, severity IS NULL rows, review_pa
   const store = openStore(file, { migrationStep: step => steps.push(step) });
   try {
     expect(steps).toContain("review-loop-v1");
-    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 212 });
+    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
     expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
     expect(changedHistory(store.handle as unknown as DatabaseSync, beforeHistory)).toEqual([]);
     expect(store.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
@@ -109,7 +109,7 @@ test("v206 migrates cleanly to v212 matching BASELINE_SHAPE_SHA256", () => {
 
   const store = openStore(file);
   try {
-    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 212 });
+    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
     expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
     expect(store.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
     expect(store.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -126,7 +126,7 @@ test("a crash in review-loop-v1 rolls back atomically; reopening resumes cleanly
 
   const store = openStore(file);
   try {
-    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 212 });
+    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
     expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
   } finally { store.close(); }
 });

@@ -10,8 +10,9 @@ import { KButton, KChip, KIcon, KInput } from "./ui/kit/index.js";
 import { isPhone } from "./ui/kit/behavior.js";
 import type { ChipTone } from "../design/kit.js";
 import { OPEN_SEARCH_EVENT, ShellOverlay } from "./shell.js";
+import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../keymap.js";
 
-export type SearchEntry = { kind: "task" | "project" | "chat" | "setting" | "page" | "action"; title: string; sub: string; href: string; chip?: { word: string; tone: ChipTone } | null; also?: string; legacy?: boolean; needs?: boolean };
+export type SearchEntry = { kind: "task" | "roadmap" | "project" | "chat" | "setting" | "page" | "action"; title: string; sub: string; href: string; chip?: { word: string; tone: ChipTone } | null; also?: string; legacy?: boolean; needs?: boolean; roadmapAction?: RoadmapShortcutAction };
 
 /** Every place a person might look for, by the name they'd type; `also` holds the other words that should find it. */
 export const DESTINATIONS: readonly (readonly [title: string, href: string, where: string, also?: string])[] = [
@@ -44,6 +45,7 @@ export const DESTINATIONS: readonly (readonly [title: string, href: string, wher
   ["Spend", "/spend", "Settings → Spend", "monthly limits budget cap cost usage"],
   ["Terminals", "/term", "Agents", "shell console"],
   ["Direct Chats", "/direct-chats", "Agents", "direct chat claude codex gemini pi conversation review ship"],
+  ["Roadmap", "/roadmap", "Roadmap", "backlog board inbox next up kanban issues"],
 ];
 /** Old names people still type, and where each thing lives now. */
 export const LEGACY: readonly (readonly [title: string, href: string, now: string, also?: string])[] = [
@@ -71,12 +73,34 @@ const TONE: Record<string, ChipTone> = { attention: "needs", ready: "needs", liv
 /** Everything this page knows that Search can find. */
 export function searchIndex(workspace: BrowserWorkspace): SearchEntry[] {
   const project = (path: string | null) => path === null ? "" : workspace.projects.find(one => one.path === path)?.name ?? path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+  const roadmapItems: SearchEntry[] = workspace.view?.kind === "roadmap"
+    ? workspace.view.board.columns.flatMap(col => col.items.map((item): SearchEntry => ({
+        kind: "roadmap",
+        title: item.title,
+        sub: [item.id, col.name, item.projectName].filter(Boolean).join(" · "),
+        href: `/roadmap/${item.id}`,
+        chip: item.needsYou ? { word: "Needs you", tone: "needs" } : null,
+        also: `${item.id} ${item.labels.map(l => `${l.k}=${l.v}`).join(" ")}`,
+        needs: item.needsYou,
+      })))
+    : workspace.view?.kind === "roadmap-item"
+      ? [{
+          kind: "roadmap",
+          title: workspace.view.detail.item.title,
+          sub: [workspace.view.detail.item.id, workspace.view.detail.item.projectName].filter(Boolean).join(" · "),
+          href: `/roadmap/${workspace.view.detail.item.id}`,
+          chip: workspace.view.detail.item.needsYou ? { word: "Needs you", tone: "needs" } : null,
+          also: workspace.view.detail.item.id,
+          needs: workspace.view.detail.item.needsYou,
+        }]
+      : [];
   return [
     ...workspace.crew.map((item): SearchEntry => {
       const needs = TONE[item.tone] === "needs";
       return { kind: "task", title: item.title, sub: [project(item.project), item.label].filter(Boolean).join(" · "), href: item.resultHref ?? item.href,
         chip: { word: item.label, tone: needs ? "ask" : TONE[item.tone] ?? "" }, also: item.id, needs };
     }),
+    ...roadmapItems,
     ...workspace.projects.map((one): SearchEntry => ({ kind: "project", title: one.name, sub: "Project", href: one.href })),
     ...(workspace.chats ?? []).map((one): SearchEntry => ({ kind: "chat", title: one.title, sub: one.kind === "task" ? "Task chat" : "Project chat", href: one.href })),
     ...workspace.navigation.map((one): SearchEntry => ({ kind: "page", title: one.label, sub: "", href: one.href })),
@@ -98,23 +122,38 @@ const matches = (entry: SearchEntry, words: readonly string[]): boolean => {
 };
 /** A destination whose own name starts with the words beats one that merely mentions them. */
 const rank = (entry: SearchEntry, query: string): number => { const title = entry.title.toLowerCase(); return title.startsWith(query) ? 0 : title.includes(query) ? 1 : 2; };
-export const GROUP_NAMES: Record<SearchEntry["kind"], string> = { task: "Tasks", project: "Projects", chat: "Chats", setting: "Settings", page: "Go to", action: "Actions" };
+export const GROUP_NAMES: Record<SearchEntry["kind"], string> = { task: "Tasks", roadmap: "Roadmap", project: "Projects", chat: "Chats", setting: "Settings", page: "Go to", action: "Actions" };
 
 /** The panel's results, in its groups: with no words, what needs you and the main pages; with words, the best of each. */
 export function searchResults(workspace: BrowserWorkspace, raw: string): SearchEntry[] {
   const query = raw.trim().toLowerCase();
   const all = searchIndex(workspace);
+  const onRoadmap = workspace.view?.kind === "roadmap" || workspace.view?.kind === "roadmap-item";
+  const roadmapActions: SearchEntry[] = onRoadmap
+    ? [
+        { kind: "action", title: "New roadmap item", sub: "Add an item to the Roadmap", href: "/roadmap?new=1", roadmapAction: "create", also: "roadmap create item" },
+        { kind: "action", title: "Turn into task", sub: "Promote the selected item to a task", href: "/roadmap", roadmapAction: "promote", also: "roadmap promote task" },
+        { kind: "action", title: "Filter roadmap…", sub: "Filter items by text or project", href: "/roadmap", roadmapAction: "search", also: "roadmap filter search" },
+        ...(workspace.view?.kind === "roadmap"
+          ? [{ kind: "action" as const, title: "Switch Board / List", sub: "Toggle between Board and Grouped List", href: workspace.view.layout === "board" ? "/roadmap?view=list" : "/roadmap?view=board", roadmapAction: "toggle-layout" as const, also: "board list layout view" }]
+          : []),
+      ]
+    : [
+        { kind: "action", title: "New roadmap item", sub: "Add an item on the Roadmap", href: "/roadmap?new=1", also: "roadmap backlog" },
+      ];
   const actions: SearchEntry[] = [
+    ...roadmapActions,
     { kind: "action", title: "New task", sub: query ? "Describe the change on the next page" : "Describe a change in a sentence", href: "/tasks/new" },
     { kind: "action", title: "Ask in Chat", sub: query ? `“${raw.trim()}”` : "A question about your projects", href: query ? `/chat?draft=${encodeURIComponent(raw.trim())}` : "/chat" },
   ];
   if (query === "") return [...all.filter(one => one.kind === "task" && one.needs).slice(0, 4), ...actions, ...all.filter(one => one.kind === "page" && !one.legacy)];
   const words = query.split(/\s+/);
   const hits = all.filter(one => matches(one, words));
+  const matchedActions = actions.filter(one => matches(one, words));
   const places = hits.filter(one => one.kind === "setting" || one.kind === "page").map((one, at) => [one, at] as const)
     .sort((a, b) => rank(a[0], query) - rank(b[0], query) || a[1] - b[1]).map(([one]) => one).slice(0, 5);
-  return [...hits.filter(one => one.kind === "task").slice(0, 5), ...hits.filter(one => one.kind === "project").slice(0, 3),
-    ...hits.filter(one => one.kind === "chat").slice(0, 3), ...places, ...actions];
+  return [...hits.filter(one => one.kind === "roadmap").slice(0, 5), ...hits.filter(one => one.kind === "task").slice(0, 5), ...hits.filter(one => one.kind === "project").slice(0, 3),
+    ...hits.filter(one => one.kind === "chat").slice(0, 3), ...places, ...(matchedActions.length > 0 ? matchedActions : actions.slice(-2))];
 }
 
 /** The ⌘K panel. Opens on ⌘K / Ctrl+K and on the rail's or the phone header's Search. */
@@ -151,7 +190,15 @@ function SearchPanel({ workspace, trigger, onClose }: { workspace: BrowserWorksp
   const total = query.trim() === "" ? 0 : searchIndex(workspace).filter(one => matches(one, query.trim().toLowerCase().split(/\s+/))).length;
   useEffect(() => { setSelected(0); }, [query]);
   useEffect(() => { list.current?.querySelector<HTMLElement>(`[data-index="${selected}"]`)?.scrollIntoView({ block: "nearest" }); }, [selected]);
-  const go = (entry: SearchEntry | undefined) => { if (entry) window.location.assign(entry.href); };
+  const go = (entry: SearchEntry | undefined) => {
+    if (!entry) return;
+    if (entry.roadmapAction !== undefined) {
+      onClose();
+      window.dispatchEvent(new CustomEvent(ROADMAP_KEY_EVENT, { detail: { action: entry.roadmapAction } }));
+      return;
+    }
+    window.location.assign(entry.href);
+  };
   const all = `/search${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ""}`;
   let last: string | null = null;
   return <ShellOverlay className="so-cmdk" label="Search" trigger={trigger} onClose={onClose}>
@@ -173,8 +220,9 @@ function SearchPanel({ workspace, trigger, onClose }: { workspace: BrowserWorksp
         last = group;
         return <div key={`${entry.kind}:${entry.href}:${entry.title}`}>{head}
           <a id={`${listId}-${at}`} className="so-cmdk-i" role="option" aria-selected={at === selected} data-index={at} href={entry.href}
+            onClick={event => { if (entry.roadmapAction !== undefined) { event.preventDefault(); go(entry); } }}
             onMouseMove={() => { if (at !== selected) setSelected(at); }}>
-            <span className="so-cmdk-t">{entry.kind === "action" && <KIcon name={entry.title === "New task" ? "plus" : "arrow"} small />}<span>{entry.title}</span></span>
+            <span className="so-cmdk-t">{entry.kind === "action" && <KIcon name={entry.title.startsWith("New ") ? "plus" : "arrow"} small />}<span>{entry.title}</span></span>
             {entry.chip && <KChip word={entry.chip.word} tone={entry.chip.tone} />}
             {entry.sub && <span className="so-cmdk-s">{entry.sub}</span>}
           </a></div>;

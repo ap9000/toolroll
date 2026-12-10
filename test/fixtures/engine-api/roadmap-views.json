@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "boardId": "global",
+  "views": [
+    {
+      "id": "v-shared-1",
+      "boardId": "global",
+      "name": "High priority bugs",
+      "owner": null,
+      "shared": true,
+      "isDefault": false,
+      "spec": {
+        "display": {
+          "layout": "list",
+          "grouping": "priority",
+          "groupLabelKey": "area",
+          "subGrouping": "none",
+          "ordering": "priority",
+          "orderCompletedByRecency": false,
+          "showCompleted": "all",
+          "showSubItems": true,
+          "showEmptyGroups": false,
+          "properties": ["id", "status", "actor", "priority", "labels", "linked_task"]
+        },
+        "filter": {
+          "priorities": [3],
+          "schemas": ["bug@1"]
+        }
+      },
+      "updatedAt": "2026-12-10T10:00:00.000Z"
+    }
+  ],
+  "defaultDisplay": null,
+  "boards": [
+    {
+      "id": "global",
+      "repo": null,
+      "name": "Roadmap",
+      "itemCount": 4
+    }
+  ],
+  "schemas": [
+    {
+      "id": "item@1",
+      "title": "Item",
+      "fields": []
+    },
+    {
+      "id": "bug@1",
+      "title": "Bug",
+      "fields": [
+        {
+          "name": "severity",
+          "kind": "enum",
+          "required": false,
+          "values": ["low", "medium", "high", "critical"]
+        }
+      ]
+    }
+  ],
+  "ingestNotice": null
+}

@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "board": {
+    "id": "global",
+    "repo": null,
+    "name": "Roadmap",
+    "agentInboxColumnId": "inbox",
+    "statusSync": false
+  },
+  "columns": [
+    {
+      "id": "inbox",
+      "name": "Inbox",
+      "role": "inbox",
+      "wipLimit": null,
+      "position": 1000,
+      "totalCount": 1,
+      "shownCount": 1,
+      "hasMore": false,
+      "nextCursor": null,
+      "items": [
+        {
+          "id": "rm-2",
+          "version": 1,
+          "boardId": "global",
+          "columnId": "inbox",
+          "parentItemId": null,
+          "parentTitle": null,
+          "repo": "/projects/demo",
+          "projectName": "demo",
+          "schemaId": "bug@1",
+          "title": "Retry button flickers after network drop",
+          "priority": 2,
+          "assignee": null,
+          "dueAt": null,
+          "labels": [
+            { "k": "kind", "v": "bug" },
+            { "k": "area", "v": "ui" }
+          ],
+          "extraLabelsCount": 0,
+          "linkedTasks": [],
+          "extraTasksCount": 0,
+          "needsYou": false,
+          "subItemsTotal": 0,
+          "subItemsDone": 0,
+          "blockedByCount": 0,
+          "commentsCount": 0,
+          "createdVia": "auto-review",
+          "contentProvenance": "agent",
+          "actor": { "person": "alex", "agent": "claude" },
+          "position": 1000,
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-01T10:00:00.000Z",
+          "completedAt": null,
+          "archivedAt": null
+        }
+      ]
+    },
+    {
+      "id": "next",
+      "name": "Next up",
+      "role": "next_up",
+      "wipLimit": null,
+      "position": 2000,
+      "totalCount": 0,
+      "shownCount": 0,
+      "hasMore": false,
+      "nextCursor": null,
+      "items": []
+    },
+    {
+      "id": "in_progress",
+      "name": "In progress",
+      "role": "in_progress",
+      "wipLimit": 5,
+      "position": 3000,
+      "totalCount": 1,
+      "shownCount": 1,
+      "hasMore": false,
+      "nextCursor": null,
+      "items": [
+        {
+          "id": "rm-1",
+          "version": 3,
+          "boardId": "global",
+          "columnId": "in_progress",
+          "parentItemId": null,
+          "parentTitle": null,
+          "repo": "/projects/demo",
+          "projectName": "demo",
+          "schemaId": "feature@1",
+          "title": "Keyboard navigation for the roadmap board",
+          "priority": 3,
+          "assignee": "alex",
+          "dueAt": "2026-12-15T00:00:00.000Z",
+          "labels": [
+            { "k": "area", "v": "web" },
+            { "k": "kind", "v": "feature" }
+          ],
+          "extraLabelsCount": 1,
+          "linkedTasks": [
+            {
+              "taskId": "t-12",
+              "title": "Add roadmap keymap",
+              "relation": "promoted",
+              "state": "waiting",
+              "statusWord": "Needs you",
+              "statusTone": "needs",
+              "needsYou": true,
+              "href": "/t/t-12"
+            }
+          ],
+          "extraTasksCount": 0,
+          "needsYou": true,
+          "subItemsTotal": 3,
+          "subItemsDone": 1,
+          "blockedByCount": 0,
+          "commentsCount": 2,
+          "createdVia": "console",
+          "contentProvenance": "person",
+          "actor": { "person": "alex", "agent": null },
+          "position": 1000.5,
+          "createdAt": "2026-11-30T09:00:00.000Z",
+          "updatedAt": "2026-12-01T11:30:00.000Z",
+          "completedAt": null,
+          "archivedAt": null
+        }
+      ]
+    },
+    {
+      "id": "done",
+      "name": "Done",
+      "role": "done",
+      "wipLimit": null,
+      "position": 4000,
+      "totalCount": 0,
+      "shownCount": 0,
+      "hasMore": false,
+      "nextCursor": null,
+      "items": []
+    }
+  ],
+  "projects": [
+    { "path": "/projects/demo", "name": "demo" }
+  ],
+  "latestSeq": 4,
+  "canEdit": true,
+  "totalCount": 2,
+  "shownCount": 2
+}

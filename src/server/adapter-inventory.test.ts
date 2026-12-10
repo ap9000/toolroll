@@ -26,7 +26,7 @@ test("every route row is marked for the local owner; an allow names one of its a
   const ids = new Set(ROUTES.map(row => row.id));
   expect(LOCAL_MARKED_IDS.filter(id => !ids.has(id))).toEqual([]);
   // The console write routes a local owner may make, pinned: adding one is a decision this test makes someone write down.
-  const isWrite = (method: string): boolean => method === "POST" || method === "PATCH" || method === "DELETE";
+  const isWrite = (method: string): boolean => method === "POST" || method === "PATCH" || method === "PUT" || method === "DELETE";
   expect(ROUTES.filter(row => row.stage === "console" && isWrite(row.method) && row.local === "allow").map(row => `${row.id}=${row.localAct}`).sort()).toEqual([
     // A Flexible thread's owner answers its agent's request, as a task's question is answered (F3; refused while Flexible is off).
     "agents.live.thread.answer=answer-question",
@@ -67,6 +67,13 @@ test("every route row is marked for the local owner; an allow names one of its a
     "engine.direct-chats.handoff=direct-chat-manage",
     "engine.directions.add=manage-directions", "engine.directions.remove=manage-directions", "engine.directions.update=manage-directions",
     "engine.lead.provider=choose-default-agent",
+    // Roadmap: managing items/views/import/split/config uses `roadmap-manage`; filter-preview & promote-preview are `read`; promote uses `file-task`.
+    "engine.roadmap.bulk=roadmap-manage", "engine.roadmap.comments=roadmap-manage", "engine.roadmap.config=roadmap-manage",
+    "engine.roadmap.create=roadmap-manage", "engine.roadmap.deps=roadmap-manage", "engine.roadmap.filter-preview=read",
+    "engine.roadmap.import=roadmap-manage", "engine.roadmap.labels=roadmap-manage",
+    "engine.roadmap.link=roadmap-manage", "engine.roadmap.move=roadmap-manage", "engine.roadmap.promote-preview=read",
+    "engine.roadmap.promote=file-task", "engine.roadmap.split=roadmap-manage", "engine.roadmap.update=roadmap-manage",
+    "engine.roadmap.views-delete=roadmap-manage", "engine.roadmap.views=roadmap-manage",
     "engine.tasks.handoff=change-task-agents",
     // The Mac app's Automations screen: pause, resume and run now (check or press) of an existing trigger, each its own act
     // (flows.ts triggerAct re-checks it); share, renew, secret, setup, sender, scope, remove, unshare and dropped stay denied.
@@ -164,7 +171,7 @@ test("every lead proposal kind and chat operation is decided, and the decisions 
   expect(Object.keys(CHAT_TASK_ACTION_LOCAL_ACTS).sort()).toEqual(Object.keys(CHAT_TASK_ACTIONS).sort());
   expect(Object.entries(CHAT_ACTION_LOCAL_ACTS).filter(([, act]) => act !== null).sort()).toEqual([
     ["code_map_switch", "code-map-switch"], ["direct_chat_promote", "file-task"], ["direct_chat_reply", "direct-chat-send"], ["direct_chat_ship", "direct-chat-ship"], ["direct_chat_start", "direct-chat-start"],
-    ["plugin_install", "skill-library"], ["release_start", "start-release"], ["result_accept", "complete-task"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_handoff", "change-task-agents"], ["task_resume", "resume-run"],
+    ["plugin_install", "skill-library"], ["release_start", "start-release"], ["result_accept", "complete-task"], ["roadmap_promote", "file-task"], ["roadmap_update", "roadmap-manage"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_handoff", "change-task-agents"], ["task_resume", "resume-run"],
     // A Start card is the fast start's own act: the console's tasks.fast route, said in chat.
     ["task_start", "build-now"], ["trial_stop", "trial-stop"], ["workflow_orchestrate", "file-task"]]);
 });

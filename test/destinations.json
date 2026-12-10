@@ -6,7 +6,7 @@
     "destinations = page rows + mixed rows. It must stay at or under ceiling.destinations: a slice that removes a page lowers the ceiling in the same change. Ceremonies are counted apart and are never in-place pages.",
     "src/server/destinations.test.ts fails when a route row has no entry here (declare new pages), when an entry names no row, and when a demo or an operator console answers a row differently from its kind."
   ],
-  "ceiling": {"destinations":80,"ceremonies":13},
+  "ceiling": {"destinations":82,"ceremonies":13},
   "routes": {
     "code.page": {"kind":"page","path":"/code"},
     "code.session": {"kind":"page","path":"/code/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
@@ -192,6 +192,14 @@
     "api.tasks.handoff-preview": {"kind":"data","path":"/api/tasks/one/handoff-preview","what":"what handing a task to another agent would carry: branch, changes and packet size (JSON)"},
     "engine.tasks.handoff-preview": {"kind":"data","path":"/engine/tasks/one/handoff-preview","what":"what handing a task to another agent would carry (JSON, the engine API)"},
     "api.tasks.overview": {"kind":"data","path":"/api/tasks/one/overview","what":"one task's overview: its runs, agents and hand-offs (JSON)"},
-    "engine.tasks.overview": {"kind":"data","path":"/engine/tasks/one/overview","what":"one task's overview (JSON, the engine API)"}
+    "engine.tasks.overview": {"kind":"data","path":"/engine/tasks/one/overview","what":"one task's overview (JSON, the engine API)"},
+    "roadmap.page": {"kind":"page","path":"/roadmap"},
+    "roadmap.item": {"kind":"page","path":"/roadmap/rm-1"},
+    "engine.roadmap.board": {"kind":"data","path":"/engine/roadmap","what":"the Roadmap board's columns, items, and projects (JSON, the engine API)"},
+    "engine.roadmap.column": {"kind":"data","path":"/engine/roadmap/column/inbox","what":"one Roadmap column's cursor-paginated items (JSON, the engine API)"},
+    "engine.roadmap.item": {"kind":"data","path":"/engine/roadmap/items/rm-1","what":"one Roadmap item's full detail, comments, dependencies, and activity (JSON, the engine API)"},
+    "engine.roadmap.events": {"kind":"data","path":"/engine/roadmap/events","what":"ordered Roadmap board events after a sequence number (JSON, the engine API)"},
+    "engine.roadmap.schema": {"kind":"data","path":"/engine/roadmap/schema","what":"the Roadmap board's columns, schemas, allowed projects, and limits (JSON, the engine API)"},
+    "engine.roadmap.views-list": {"kind":"data","path":"/engine/roadmap/views","what":"saved Roadmap views, default display options, visible boards, schemas, and ingest notices (JSON, the engine API)"}
   }
 }

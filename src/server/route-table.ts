@@ -54,8 +54,8 @@ export type LimitedAccess = "deny" | "collection" | "unscoped" | "resource" | "s
 export type Domain = "tasks" | "flows" | "chat" | "settings" | "people" | "remote" | "pages" | "live";
 /** `edge`: answered before the console's sign-in (its own protocol proves the caller). `console`: after identify(). */
 export type Stage = "edge" | "console";
-type RouteMethod = "GET" | "POST" | "PATCH" | "DELETE" | "GET,HEAD";
-const isWriteMethod = (method: RouteMethod): boolean => method === "POST" || method === "PATCH" || method === "DELETE";
+type RouteMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE" | "GET,HEAD";
+const isWriteMethod = (method: RouteMethod): boolean => method === "POST" || method === "PATCH" || method === "PUT" || method === "DELETE";
 /** Who among the admitted callers may use the route: anyone, an approver, or an instance operator (an approver with instance-wide access). */
 export type RouteRole = "any" | "approver" | "operator";
 /** What a caller without the role hears: the console's refusal page (plain text for a token), or a protocol answer. */
@@ -263,6 +263,23 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "engine.directions.add": "manage-directions",
   "engine.directions.update": "manage-directions",
   "engine.directions.remove": "manage-directions",
+  // Roadmap: managing items, comments, labels, dependencies, links, views, import, split, and board config; promote uses `file-task`.
+  "engine.roadmap.create": "roadmap-manage",
+  "engine.roadmap.update": "roadmap-manage",
+  "engine.roadmap.move": "roadmap-manage",
+  "engine.roadmap.labels": "roadmap-manage",
+  "engine.roadmap.deps": "roadmap-manage",
+  "engine.roadmap.comments": "roadmap-manage",
+  "engine.roadmap.link": "roadmap-manage",
+  "engine.roadmap.bulk": "roadmap-manage",
+  "engine.roadmap.views": "roadmap-manage",
+  "engine.roadmap.views-delete": "roadmap-manage",
+  "engine.roadmap.config": "roadmap-manage",
+  "engine.roadmap.import": "roadmap-manage",
+  "engine.roadmap.split": "roadmap-manage",
+  "engine.roadmap.filter-preview": "read",
+  "engine.roadmap.promote-preview": "read",
+  "engine.roadmap.promote": "file-task",
   // Shared Browser (`browser.v1`): open, human takeover/input and close. The 1Password fill is a credential act, so it is
   // not here: a password-free local owner is refused it, as every other credential act refuses one.
   "api.browser.open": "shared-browser",
@@ -403,6 +420,7 @@ const edge = (domain: Domain, id: string, method: RouteMethod, path: string, opt
 const get = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "GET", path.startsWith("^") ? path : exact(path), options);
 const post = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "POST", path.startsWith("^") ? path : exact(path), options);
 const patch = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "PATCH", path.startsWith("^") ? path : exact(path), options);
+const put = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "PUT", path.startsWith("^") ? path : exact(path), options);
 const del = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "DELETE", path.startsWith("^") ? path : exact(path), options);
 
 const ID = "[0-9]{1,15}";
@@ -553,6 +571,35 @@ get("settings", "engine.directions.list", "/engine/directions", { callers: ["coo
 post("settings", "engine.directions.add", "/engine/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 patch("settings", "engine.directions.update", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+// Roadmap: pages and one Engine API across Web, Mac, iOS/iPadOS, TUI, and CLI (dual-caller cookie + bearer).
+const RM_ID = "rm-[1-9][0-9]{0,9}";
+const RM_COL = "[A-Za-z0-9_-]{1,64}";
+const ROADMAP_READ = { callers: ["cookie", "bearer"] as Caller[], project: "none" as const, limited: "unscoped" as const, ...free };
+const ROADMAP_ACT = { callers: ["cookie", "bearer"] as Caller[], project: "none" as const, limited: "unscoped" as const, jsonBody: true as const, ...anyApprover("Sign in as an approver to change roadmap items.", "/roadmap") };
+get("tasks", "roadmap.page", "/roadmap", ROADMAP_READ);
+get("tasks", "roadmap.item", `^\\/roadmap\\/${RM_ID}$`, { ...ROADMAP_READ, sample: "/roadmap/rm-1" });
+get("tasks", "engine.roadmap.board", "/engine/roadmap", ROADMAP_READ);
+get("tasks", "engine.roadmap.column", `^\\/engine\\/roadmap\\/column\\/${RM_COL}$`, { ...ROADMAP_READ, sample: "/engine/roadmap/column/inbox" });
+get("tasks", "engine.roadmap.item", `^\\/engine\\/roadmap\\/items\\/${RM_ID}$`, { ...ROADMAP_READ, sample: "/engine/roadmap/items/rm-1" });
+get("tasks", "engine.roadmap.events", "/engine/roadmap/events", ROADMAP_READ);
+get("tasks", "engine.roadmap.schema", "/engine/roadmap/schema", ROADMAP_READ);
+get("tasks", "engine.roadmap.views-list", "/engine/roadmap/views", ROADMAP_READ);
+post("tasks", "engine.roadmap.filter-preview", "/engine/roadmap/filter-preview", { ...ROADMAP_READ, jsonBody: true, viewer: true });
+post("tasks", "engine.roadmap.import", "/engine/roadmap/import", ROADMAP_ACT);
+post("tasks", "engine.roadmap.split", "/engine/roadmap/split", ROADMAP_ACT);
+post("tasks", "engine.roadmap.create", "/engine/roadmap/items", ROADMAP_ACT);
+post("tasks", "engine.roadmap.bulk", "/engine/roadmap/items/bulk", ROADMAP_ACT);
+patch("tasks", "engine.roadmap.update", `^\\/engine\\/roadmap\\/items\\/${RM_ID}$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1" });
+post("tasks", "engine.roadmap.move", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/move$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1/move" });
+post("tasks", "engine.roadmap.labels", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/labels$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1/labels" });
+post("tasks", "engine.roadmap.deps", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/deps$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1/deps" });
+post("tasks", "engine.roadmap.comments", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/comments$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1/comments" });
+post("tasks", "engine.roadmap.link", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/link$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1/link" });
+post("tasks", "engine.roadmap.promote-preview", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/promote-preview$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1/promote-preview" });
+post("tasks", "engine.roadmap.promote", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/promote$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1/promote" });
+put("tasks", "engine.roadmap.views", "/engine/roadmap/views", ROADMAP_ACT);
+del("tasks", "engine.roadmap.views-delete", `^\\/engine\\/roadmap\\/views\\/${RM_COL}$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/views/view_1" });
+patch("tasks", "engine.roadmap.config", "/engine/roadmap/config", ROADMAP_ACT);
 // Agent-to-agent task handoff API (Web + CLI/bearer + TUI engine mirror).
 get("tasks", "api.tasks.handoff-preview", `^\\/api\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/api/tasks/one/handoff-preview", ...free });
 get("tasks", "engine.tasks.handoff-preview", `^\\/engine\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/engine/tasks/one/handoff-preview", ...free });

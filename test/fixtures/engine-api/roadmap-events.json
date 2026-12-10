@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "boardId": "global",
+  "events": [
+    {
+      "seq": 1,
+      "boardId": "global",
+      "itemId": "rm-1",
+      "repo": "/projects/demo",
+      "kind": "created",
+      "actor": { "person": "alex", "agent": null },
+      "detail": { "columnId": "inbox" },
+      "createdAt": "2026-11-30T09:00:00.000Z"
+    }
+  ],
+  "latestSeq": 1
+}

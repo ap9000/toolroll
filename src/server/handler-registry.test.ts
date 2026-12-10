@@ -63,7 +63,7 @@ describe('the server', () => {
 
   function send(path: string, method: string, headers: Record<string, string> = {}, body = ''): Promise<{ status: number; body: string; headers: Record<string, unknown> }> {
     return new Promise((resolve, reject) => {
-      const sendsBody = method === 'POST' || method === 'PATCH' || method === 'DELETE';
+      const sendsBody = method === 'POST' || method === 'PATCH' || method === 'PUT' || method === 'DELETE';
       // Node frames a DELETE body only when told its length.
       const length = sendsBody ? { 'content-length': String(Buffer.byteLength(body)) } : {};
       const request = httpRequest({ host: '127.0.0.1', port, path, method, headers: { host: `127.0.0.1:${port}`, connection: 'close', 'content-type': 'application/x-www-form-urlencoded', ...length, ...headers } }, response => {

@@ -21,6 +21,7 @@ import type { FirstRunStep, FirstTaskSuggestion, JourneyStep } from './first-run
 import type { BrowserFirstRunAgentsSummary } from './first-run-detect.js';
 import type { SettingsBrowserView } from './browser/views/settings-types.js';
 import type { ExtraBrowserView } from './browser/views/extra-types.js';
+import type { RoadmapBoardRead, RoadmapItemDetailRead } from './roadmap-types.js';
 
 export type BrowserProject = { name: string; path: string; href: string; knowledgeHref: string };
 /** A project's state for one person (agent-state.ts): the strongest of its counts, the counts, and its tasks with
@@ -1633,6 +1634,21 @@ export type BrowserAgentsSystem = {
 };
 
 export type { SettingsBrowserView } from './browser/views/settings-types.js';
+export type BrowserRoadmapView = {
+  kind: 'roadmap';
+  layout: 'board' | 'list';
+  board: RoadmapBoardRead;
+  selectedItem: RoadmapItemDetailRead | null;
+  room: string;
+  query: { q: string; repo: string | null; archived: boolean };
+};
+
+export type BrowserRoadmapItemView = {
+  kind: 'roadmap-item';
+  detail: RoadmapItemDetailRead;
+  room: string;
+};
+
 export type BrowserView =
   | BrowserTasksView
   | BrowserTaskView
@@ -1643,6 +1659,8 @@ export type BrowserView =
   | BrowserHomeView
   | BrowserSearchView
   | BrowserWorkView
+  | BrowserRoadmapView
+  | BrowserRoadmapItemView
   | SettingsBrowserView
   | ExtraBrowserView;
 
@@ -1940,6 +1958,7 @@ export function browserNavigationOf(path: string, needsYou = 0, needsYouLabel?: 
   return [
     { label: 'Work', href: '/', active: pathname === '/' || under('/tasks', '/t', '/r', '/review', '/d', '/activity', '/morning'),
       ...(needsYou > 0 ? { count: needsYou, ...(needsYouLabel === undefined ? {} : { countLabel: needsYouLabel }) } : {}) },
+    { label: 'Roadmap', href: '/roadmap', active: under('/roadmap') },
     { label: 'Chat', href: '/chat', active: under('/chat') },
     { label: 'Settings', href: '/settings', active: under('/settings', '/spend', '/mode', '/people', '/ledger', '/menu',
       '/flows', '/recipes', '/kits', '/routines', '/agents', '/peek', '/term', '/fleet', '/system', '/runs') },

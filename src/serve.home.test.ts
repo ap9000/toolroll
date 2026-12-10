@@ -57,7 +57,7 @@ test("Work's segments are the Tasks list's own counts, scoped the same way, and 
   // Needs you counts the tasks and every other ask (a setup step here: no builder yet).
   expect(work.needsCount).toBe(tab("needs-you").count + work.needs.flatMap(one => one.rows).filter(row => row.id.includes(":")).length);
   // The rail's Work carries the one Needs-you count the server sends; its list is Work's Needs you view.
-  expect(workspace.navigation.map(one => one.label)).toEqual(["Work", "Chat", "Settings"]);
+  expect(workspace.navigation.map(one => one.label)).toEqual(["Work", "Roadmap", "Chat", "Settings"]);
   expect(workspace.navigation[0]).toMatchObject({ label: "Work", href: "/", active: true });
   expect(workspace.needsYou).toMatchObject({ scope: null, count: tab("needs-you").count, href: "/?view=needs-you" });
   // One scope for the page and its chrome: /?project=B scopes Work's list and the rail's count alike.

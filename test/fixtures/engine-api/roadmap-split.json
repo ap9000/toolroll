@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "ok": true,
+  "error": null,
+  "message": null,
+  "boardId": "proj:0123456789abcdef",
+  "repo": "/repo/demo",
+  "name": "Demo Roadmap",
+  "movedItems": 3,
+  "alreadyExisted": false
+}

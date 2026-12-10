@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "ok": true,
+  "error": null,
+  "message": null,
+  "itemId": "rm-1",
+  "itemVersion": 2,
+  "seq": 5,
+  "affected": 1,
+  "replayed": false
+}

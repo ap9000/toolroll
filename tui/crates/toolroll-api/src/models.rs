@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "65572e2844547728a1e95ab236f034a98a0aaa966efbd2d4c808d934bf56398d";
+    "197d2248a1164fe884211632d47efd94c7b050c7af73d2e781e7cc8068430556";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -28,6 +28,18 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "resultDiff",
     "resultDiffContext",
     "resultDiffFile",
+    "roadmapBoard",
+    "roadmapColumnPage",
+    "roadmapEvents",
+    "roadmapFilterPreview",
+    "roadmapImport",
+    "roadmapItemDetail",
+    "roadmapMutated",
+    "roadmapPromotePreview",
+    "roadmapPromoted",
+    "roadmapSchema",
+    "roadmapSplit",
+    "roadmapViews",
     "stepCards",
     "taskResult",
     "termStarted",
@@ -1638,7 +1650,798 @@ pub enum DirectChatAttached {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapBoardSummary {
+    pub id: String,
+    pub repo: Option<String>,
+    pub name: String,
+    pub agent_inbox_column_id: String,
+    pub status_sync: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapLabel {
+    pub k: String,
+    pub v: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapLinkedTask {
+    pub task_id: String,
+    pub title: String,
+    pub relation: String,
+    pub state: String,
+    pub status_word: String,
+    pub status_tone: String,
+    pub needs_you: bool,
+    pub href: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapActor {
+    pub person: String,
+    pub agent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapCard {
+    pub id: String,
+    pub version: u32,
+    pub board_id: String,
+    pub column_id: String,
+    pub parent_item_id: Option<String>,
+    pub parent_title: Option<String>,
+    pub repo: Option<String>,
+    pub project_name: Option<String>,
+    pub schema_id: String,
+    pub title: String,
+    pub priority: i64,
+    pub assignee: Option<String>,
+    pub due_at: Option<String>,
+    pub labels: Vec<RoadmapLabel>,
+    pub extra_labels_count: i64,
+    pub linked_tasks: Vec<RoadmapLinkedTask>,
+    pub extra_tasks_count: i64,
+    pub needs_you: bool,
+    pub sub_items_total: i64,
+    pub sub_items_done: i64,
+    pub blocked_by_count: i64,
+    pub comments_count: i64,
+    pub created_via: String,
+    pub content_provenance: String,
+    pub actor: RoadmapActor,
+    pub position: serde_json::Number,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+    pub archived_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapColumnView {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub wip_limit: Option<i64>,
+    pub position: serde_json::Number,
+    pub total_count: i64,
+    pub shown_count: i64,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+    pub items: Vec<RoadmapCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapProjectOption {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapBoard {
+    pub version: u32,
+    pub board: RoadmapBoardSummary,
+    pub columns: Vec<RoadmapColumnView>,
+    pub projects: Vec<RoadmapProjectOption>,
+    pub latest_seq: i64,
+    pub can_edit: bool,
+    pub total_count: i64,
+    pub shown_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapColumnPage {
+    pub version: u32,
+    pub board_id: String,
+    pub column_id: String,
+    pub items: Vec<RoadmapCard>,
+    pub total_count: i64,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum RoadmapMarkdownInline {
+    Text { text: String },
+    Bold { text: String },
+    Code { text: String },
+    Link { label: String, url: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapMarkdownListItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<i64>,
+    pub pieces: Vec<RoadmapMarkdownInline>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum RoadmapMarkdownBlock {
+    Paragraph {
+        lines: Vec<Vec<RoadmapMarkdownInline>>,
+    },
+    List {
+        ordered: bool,
+        items: Vec<RoadmapMarkdownListItem>,
+    },
+    Code {
+        lang: String,
+        code: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapLink {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapItemDetailObject {
+    pub id: String,
+    pub version: u32,
+    pub board_id: String,
+    pub column_id: String,
+    pub parent_item_id: Option<String>,
+    pub parent_title: Option<String>,
+    pub repo: Option<String>,
+    pub project_name: Option<String>,
+    pub schema_id: String,
+    pub title: String,
+    pub priority: i64,
+    pub assignee: Option<String>,
+    pub due_at: Option<String>,
+    pub labels: Vec<RoadmapLabel>,
+    pub extra_labels_count: i64,
+    pub linked_tasks: Vec<RoadmapLinkedTask>,
+    pub extra_tasks_count: i64,
+    pub needs_you: bool,
+    pub sub_items_total: i64,
+    pub sub_items_done: i64,
+    pub blocked_by_count: i64,
+    pub comments_count: i64,
+    pub created_via: String,
+    pub content_provenance: String,
+    pub actor: RoadmapActor,
+    pub position: serde_json::Number,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+    pub archived_at: Option<String>,
+    pub body: String,
+    pub body_blocks: Vec<RoadmapMarkdownBlock>,
+    pub links: Vec<RoadmapLink>,
+    pub all_labels: Vec<RoadmapLabel>,
+    pub all_linked_tasks: Vec<RoadmapLinkedTask>,
+    pub fields: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_field_values: Option<std::collections::BTreeMap<String, String>>,
+    pub source_ref: Option<String>,
+    pub archive_reason: Option<String>,
+    pub archived_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapColumnSummary {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub wip_limit: Option<i64>,
+    pub position: serde_json::Number,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapDep {
+    pub item_id: String,
+    pub title: String,
+    pub column_id: String,
+    pub kind: String,
+    pub direction: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapComment {
+    pub id: i64,
+    pub body: String,
+    pub blocks: Vec<RoadmapMarkdownBlock>,
+    pub actor: RoadmapActor,
+    pub content_provenance: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapEvent {
+    pub seq: i64,
+    pub board_id: String,
+    pub item_id: Option<String>,
+    pub repo: Option<String>,
+    pub kind: String,
+    pub actor: RoadmapActor,
+    pub detail: std::collections::BTreeMap<String, String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapItemDetail {
+    pub version: u32,
+    pub item: RoadmapItemDetailObject,
+    pub columns: Vec<RoadmapColumnSummary>,
+    pub sub_items: Vec<RoadmapCard>,
+    pub deps: Vec<RoadmapDep>,
+    pub comments: Vec<RoadmapComment>,
+    pub activity: Vec<RoadmapEvent>,
+    pub projects: Vec<RoadmapProjectOption>,
+    pub can_edit: bool,
+    pub can_promote: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapEvents {
+    pub version: u32,
+    pub board_id: String,
+    pub events: Vec<RoadmapEvent>,
+    pub latest_seq: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapSchemaField {
+    pub name: String,
+    pub kind: String,
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapSchemaDef {
+    pub id: String,
+    pub title: String,
+    pub fields: Vec<RoadmapSchemaField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapLimits {
+    pub title: i64,
+    pub body: i64,
+    pub comment: i64,
+    pub max_labels_per_item: i64,
+    pub max_deps_per_item: i64,
+    pub max_links_per_item: i64,
+    pub max_bulk_items: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapSchemaRead {
+    pub version: u32,
+    pub board: RoadmapBoardSummary,
+    pub columns: Vec<RoadmapColumnSummary>,
+    pub allowed_repos: Vec<RoadmapProjectOption>,
+    pub schemas: Vec<RoadmapSchemaDef>,
+    pub label_convention: String,
+    pub limits: RoadmapLimits,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapMutated {
+    pub version: u32,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub message: Option<String>,
+    pub item_id: Option<String>,
+    pub item_version: Option<i64>,
+    pub seq: Option<i64>,
+    pub affected: i64,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapPromoteAcceptance {
+    pub id: String,
+    pub statement: String,
+    pub how: Option<String>,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapPromotePreview {
+    pub version: u32,
+    pub item_id: String,
+    pub item_version: i64,
+    pub board_id: String,
+    pub proposal_digest: String,
+    pub repo: Option<String>,
+    pub title: String,
+    pub goal: String,
+    pub out_of_scope: Option<String>,
+    pub touches: Vec<String>,
+    pub acceptance: Vec<RoadmapPromoteAcceptance>,
+    pub content_provenance: String,
+    pub created_via: String,
+    pub quarantined: bool,
+    pub planning: String,
+    pub deliverable: String,
+    pub checks: Option<String>,
+    pub existing_task_ids: Vec<String>,
+    pub requires_additional_ack: bool,
+    pub allow_additional_task: bool,
+    pub projects: Vec<RoadmapProjectOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapPromoted {
+    pub version: u32,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub message: Option<String>,
+    pub item_id: String,
+    pub task_id: Option<String>,
+    pub task_href: Option<String>,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapDisplayOptions {
+    pub layout: String,
+    pub grouping: String,
+    pub group_label_key: String,
+    pub sub_grouping: String,
+    pub ordering: String,
+    pub order_completed_by_recency: bool,
+    pub show_completed: String,
+    pub show_sub_items: bool,
+    pub show_empty_groups: bool,
+    pub properties: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapFilterSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priorities: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenances: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_via: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_sub_items: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_links: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schemas: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapSavedViewSpec {
+    pub display: RoadmapDisplayOptions,
+    pub filter: RoadmapFilterSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapSavedView {
+    pub id: String,
+    pub board_id: String,
+    pub name: String,
+    pub owner: Option<String>,
+    pub shared: bool,
+    pub is_default: bool,
+    pub spec: RoadmapSavedViewSpec,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapBoardOption {
+    pub id: String,
+    pub repo: Option<String>,
+    pub name: String,
+    pub item_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapIngestNotice {
+    pub capped_count: i64,
+    pub failed_count: i64,
+    pub latest_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapViews {
+    pub version: u32,
+    pub board_id: String,
+    pub views: Vec<RoadmapSavedView>,
+    pub default_display: Option<RoadmapDisplayOptions>,
+    pub boards: Vec<RoadmapBoardOption>,
+    pub schemas: Vec<RoadmapSchemaDef>,
+    pub ingest_notice: Option<RoadmapIngestNotice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapFilterPreview {
+    pub version: u32,
+    pub prompt: String,
+    pub explanation: String,
+    pub filter: RoadmapFilterSpec,
+    pub match_count: i64,
+    pub unrecognized: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapImportPreviewItem {
+    pub index: i64,
+    pub title: String,
+    pub body: String,
+    pub column_id: String,
+    pub column_name: String,
+    pub priority: i64,
+    pub labels: Vec<RoadmapLabel>,
+    pub schema_id: String,
+    pub valid: bool,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapImportPreview {
+    pub version: u32,
+    pub board_id: String,
+    pub repo: Option<String>,
+    pub applied: bool,
+    pub items: Vec<RoadmapImportPreviewItem>,
+    pub valid_count: i64,
+    pub invalid_count: i64,
+    pub created_ids: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapSplitBoard {
+    pub version: u32,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub message: Option<String>,
+    pub board_id: Option<String>,
+    pub repo: Option<String>,
+    pub name: Option<String>,
+    pub moved_items: i64,
+    pub already_existed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkRedemptionRequest {
     pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapCreateItemRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_id: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<RoadmapLink>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedupe_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapUpdateItemRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<RoadmapLink>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapMoveItemRequest {
+    pub column_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapLabelsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapDepsRequest {
+    pub action: String,
+    pub kind: String,
+    pub target_item_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapCommentRequest {
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapLinkRequest {
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlink: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapBulkRequest {
+    pub item_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapPromotePreviewRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touches: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Vec<RoadmapPromoteAcceptance>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_additional_task: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapPromoteRequest {
+    pub item_version: i64,
+    pub proposal_digest: String,
+    pub repo: String,
+    pub title: String,
+    pub goal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touches: Option<Vec<String>>,
+    pub acceptance: Vec<RoadmapPromoteAcceptance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_additional_task: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapViewSaveRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_default: Option<bool>,
+    pub spec: RoadmapSavedViewSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapConfigColumn {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wip_limit: Option<i64>,
+    pub position: serde_json::Number,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapConfigRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_sync: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_inbox_column_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<RoadmapConfigColumn>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schemas: Option<Vec<RoadmapSchemaDef>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_display: Option<RoadmapDisplayOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrate_to_column_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapFilterPreviewRequest {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapImportRequest {
+    pub markdown: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadmapSplitRequest {
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }

@@ -91,8 +91,8 @@ const viewColors = z.strictObject({
 /** Task states a list filters by. */
 export const LISTED_TASK_STATES = ["queued", "running", "done", "failed", "cancelled"] as const;
 
-/** The shared actions the lead proposes with propose_action; flows, subagents, handoff and workflow orchestration have their own tools. */
-const ACTION_OPERATIONS = Object.keys(CHAT_ACTIONS).filter(one => !one.startsWith("flow_") && !one.startsWith("subagent_") && !one.startsWith("direct_chat_") && one !== "task_start" && one !== "task_handoff" && one !== "workflow_orchestrate");
+/** The shared actions the lead proposes with propose_action; flows, subagents, handoff, roadmap and workflow orchestration have their own tools. */
+const ACTION_OPERATIONS = Object.keys(CHAT_ACTIONS).filter(one => !one.startsWith("flow_") && !one.startsWith("subagent_") && !one.startsWith("direct_chat_") && !one.startsWith("roadmap_") && one !== "task_start" && one !== "task_handoff" && one !== "workflow_orchestrate");
 
 /** A card's spec as the lead sees it: one flat props object. Each element's own props are read strictly by card-catalog.ts. */
 const cardProps = z.strictObject({
@@ -196,6 +196,7 @@ export const LEAD_TOOL_INPUTS = {
     // Exclusions left as null read as none, as they always have.
     not: scopeText.nullable().optional(), touches: touches.optional(), acceptance,
     planning: planning.optional(), report: z.boolean().optional(), checks: text("checksWords").optional(),
+    builder: z.string().max(120).optional(), reviewer: z.string().max(120).optional(),
     mode: handoffMode.optional(),
     ...handoffIntentCommon,
   }),
@@ -332,6 +333,32 @@ export const LEAD_TOOL_INPUTS = {
     })).min(2).max(8),
     acceptance: acceptance.optional(),
     ...handoffIntentCommon,
+  }),
+  get_roadmap_schema: z.strictObject({ board: z.string().max(80).optional() }),
+  list_roadmap: z.strictObject({
+    board: z.string().max(80).optional(), repo: repoId.optional(), column: z.string().max(64).optional(),
+    priority: z.int().min(0).max(3).optional(), where: z.array(z.string().max(65)).max(8).optional(),
+    q: z.string().max(120).optional(), schema: z.string().max(40).optional(), limit: z.int().min(1).max(20).optional(),
+  }),
+  roadmap_add: z.strictObject({
+    repo: repoId.optional(), board: z.string().max(80).optional(), schema: z.string().max(40).optional(),
+    title: z.string().min(1).max(200), body: z.string().max(8_000).optional(),
+    priority: z.int().min(0).max(3).optional(), labels: z.array(z.string().max(65)).max(16).optional(),
+    fields: z.object({}).catchall(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+    due: z.string().max(40).optional(), dedupe_key: z.string().max(120).optional(),
+  }),
+  roadmap_update: z.strictObject({
+    item: z.string().regex(/^rm-[1-9][0-9]{0,9}$/), title: z.string().min(1).max(200).optional(),
+    body: z.string().max(8_000).optional(), priority: z.int().min(0).max(3).optional(),
+    labels_add: z.array(z.string().max(65)).max(16).optional(), labels_remove: z.array(z.string().max(65)).max(16).optional(),
+    fields: z.object({}).catchall(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+    due: z.string().max(40).nullable().optional(),
+  }),
+  propose_roadmap_promote: z.strictObject({
+    item: z.string().regex(/^rm-[1-9][0-9]{0,9}$/), repo: repoId.optional(), title: z.string().max(200).optional(),
+    goal: z.string().max(8_000).optional(), planning: planning.optional(), deliverable: z.enum(["branch", "report"]).optional(),
+    checks: z.enum(["full", "quick", "off"]).optional(), builder: z.string().max(120).optional(),
+    reviewer: z.string().max(120).optional(), allow_additional: z.boolean().optional(),
   }),
 } as const;
 
@@ -490,6 +517,14 @@ export const LEAD_TOOL_OUTPUTS = {
   shared_browser: z.looseObject({ action: z.enum(["status", "open", "screenshot", "request_human_takeover", "close"]) }),
   handoff_task: cardDrafted,
   orchestrate_workflow: cardDrafted,
+  get_roadmap_schema: z.looseObject({ board: z.looseObject({ id: str, name: str, agentInboxColumnId: str }), columns: list, schemas: list }),
+  list_roadmap: z.looseObject({ boardId: str, columns: list, totalCount: int, notice: str }),
+  roadmap_add: z.looseObject({ itemId: str, itemVersion: int, columnId: str, replayed: z.boolean() }),
+  roadmap_update: z.union([
+    z.looseObject({ executed: z.literal(true), itemId: str, itemVersion: int }),
+    cardDrafted,
+  ]),
+  propose_roadmap_promote: cardDrafted,
 } as const satisfies Record<LeadToolName, z.ZodType>;
 
 /**

@@ -1190,6 +1190,13 @@ impl App {
                 return self.run_action(action);
             }
         }
+        // Roadmap scope keys (checked before Scope::Global once the Slice 4 terminal Roadmap screen is active).
+        let roadmap_screen_active = false;
+        if roadmap_screen_active {
+            if let Some(action) = self.prefs.settings.keymap.lookup(Scope::Roadmap, &key) {
+                return self.run_action(action);
+            }
+        }
         if let Some(action) = self.prefs.settings.keymap.lookup(Scope::Global, &key) {
             return self.run_action(action);
         }

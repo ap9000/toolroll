@@ -159,6 +159,9 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   "direct-chat-ship",
   // Standing Directions: plain-English global or project rules managed from Web Settings, Mac Settings, or Lead chat.
   "manage-directions",
+  // Roadmap: creating, editing, moving, labeling, linking, commenting, saving views, and configuring boards/columns.
+  // Promoting a Roadmap item into a task still uses `file-task` and obeys every existing approval, fence, and paid rule.
+  "roadmap-manage",
   // Shared Browser (`browser.v1`): open, take over, forward human input, trigger host-side 1Password fill, and close.
   "shared-browser",
   // Fast mode (plan-v2 §Slice B #2): mode sign, ACP Check agent, PR merge, check-access and sandbox settings.
@@ -367,6 +370,8 @@ export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct |
   task_handoff: "change-task-agents",
   workflow_orchestrate: "file-task",
   release_start: "start-release",
+  roadmap_update: "roadmap-manage",
+  roadmap_promote: "file-task",
 });
 
 /** Every task card operation (chat-task-actions.ts), decided for the local owner. */

@@ -152,7 +152,12 @@
         { "title": "Build the footer", "agent": "claude", "model": "claude-opus-4-1", "role": "build", "instructions": "Rebuild the footer to match the new layout.", "handoffFromPrevious": false },
         { "title": "Review the footer", "agent": "codex", "role": "review", "instructions": "Review the footer change and add missing tests.", "handoffFromPrevious": true }
       ], "acceptance": [{ "id": "c1", "statement": "The footer tests pass", "evidence": ["check"] }] }
-    ]
+    ],
+    "get_roadmap_schema": [{}, { "board": "global" }],
+    "list_roadmap": [{}, { "repo": "r1", "column": "inbox", "priority": 3, "limit": 10 }],
+    "roadmap_add": [{ "title": "Tighten webhook TTL", "repo": "r1", "schema": "security-finding@1", "fields": { "severity": "high", "surface": "webhooks" }, "labels": ["area=security"] }],
+    "roadmap_update": [{ "item": "rm-1", "title": "Tighten webhook TTL to 5m", "priority": 3 }],
+    "propose_roadmap_promote": [{ "item": "rm-1", "repo": "r1", "planning": "auto" }]
   },
   "gateway": {
     "get_project_context": [{ "repo": "/repo/demo", "query": "footer" }, { "repo": "/repo/demo", "query": "src/serve.ts", "mode": "impact" }],
@@ -180,6 +185,10 @@
     "propose_cancel": [{ "ref": "t-42", "reason": "Superseded." }],
     "propose_answer": [{ "decision": 1, "option": "a", "rationale": "fine" }],
     "get_contract": [{}],
-    "file_proposal": [{ "repo": "/repo/demo", "title": "Fix the footer", "idempotency_key": "key-0001" }, { "repo": "/repo/demo", "title": "Audit the docs", "intent": "Find stale pages.", "idempotency_key": "key-0002", "deliverable": "report" }]
+    "file_proposal": [{ "repo": "/repo/demo", "title": "Fix the footer", "idempotency_key": "key-0001" }, { "repo": "/repo/demo", "title": "Audit the docs", "intent": "Find stale pages.", "idempotency_key": "key-0002", "deliverable": "report" }],
+    "get_roadmap_schema": [{}, { "board": "global" }],
+    "list_roadmap": [{}, { "repo": "/repo/demo", "column": "inbox", "limit": 10 }],
+    "get_roadmap_item": [{ "id": "rm-1" }],
+    "file_roadmap_item": [{ "repo": "/repo/demo", "title": "Verify retry jitter", "schema": "bug@1", "fields": { "severity": "medium" }, "labels": ["area=worker"], "idempotency_key": "rm-coord-1" }]
   }
 }

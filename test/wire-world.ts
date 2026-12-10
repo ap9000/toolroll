@@ -28,6 +28,7 @@ import { subscriptionCredentialKey } from "../src/converse.js";
 import { setLimitOverride } from "../src/request-budget.js";
 import type { Store } from "../src/store.js";
 import { workIndexPage } from "../src/work-index.js";
+import { ensureGlobalBoard } from "../src/roadmap.js";
 import { LAND_HANDOFF, LAND_HANDOFF_SETTLED, LAND_INTENT, LAND_SETTLED } from "../src/local-landing.js";
 
 /** The world's clock: every row, every page and every relative age reads this instant. */
@@ -339,6 +340,50 @@ export function seedWireWorld(store: Store, root: string, options: { tasks?: num
       landing(at(30), row, LAND_HANDOFF_SETTLED, `${handoff}:kept`, { v: 1 });
     }
   }
+
+  // Roadmap Slice 1A: deterministic backlog (120 items across 4 columns, 8 projects + unscoped) so /roadmap and
+  // /engine/roadmap exercise the 20/col ROW_NUMBER() cap, batched task status badges, and project-limited filtering
+  // without adding a single row to Work, Result, or Chat.
+  ensureGlobalBoard(store, WIRE_NOW);
+  store.transact(() => {
+    const cols = ["inbox", "next_up", "in_progress", "done"] as const;
+    const insItem = store.handle.prepare(
+      `INSERT INTO roadmap_item (
+        board_id, column_id, repo, schema_id, title, body, priority, assignee, due_at,
+        links_json, fields_json, created_via, content_provenance, actor_person, actor_agent,
+        origin_auto_review, position, created_at, updated_at, completed_at
+      ) VALUES ('global', ?, ?, 'item@1', ?, ?, ?, ?, ?, '[]', '{}', 'console', 'person', 'alex', NULL, 0, ?, ?, ?, ?)`,
+    );
+    const insLabel = store.handle.prepare("INSERT OR IGNORE INTO roadmap_item_label (item_id, k, v) VALUES (?, ?, ?)");
+    const insLink = store.handle.prepare("INSERT OR IGNORE INTO roadmap_item_task (item_id, task_id, relation, actor_person, actor_agent, created_at) VALUES (?, ?, 'promoted', 'alex', NULL, ?)");
+    const areas = ["api", "web", "mobile", "billing", "search", "infra", "docs", "data"] as const;
+    for (let i = 0; i < 120; i++) {
+      const col = cols[i % cols.length]!;
+      const repoIdx = i % (repos.length + 1);
+      const itemRepo = repoIdx < repos.length ? repos[repoIdx]! : null;
+      const prio = i % 4;
+      const ts = at(1_440 - i * 8);
+      const completed = col === "done" ? ts : null;
+      const due = i % 3 === 0 ? new Date(WIRE_NOW.getTime() + (i % 14 + 1) * 86_400_000).toISOString() : null;
+      const info = insItem.run(
+        col,
+        itemRepo,
+        `Backlog item ${i + 1}: tighten ${areas[i % areas.length]} workflow`,
+        `Detailed notes for roadmap item ${i + 1}.`,
+        prio,
+        i % 2 === 0 ? "alex" : null,
+        due,
+        (Math.floor(i / cols.length) + 1) * 1000,
+        ts,
+        ts,
+        completed,
+      );
+      const itemId = Number(info.lastInsertRowid);
+      insLabel.run(itemId, "area", areas[i % areas.length]!);
+      if (i % 5 === 0) insLabel.run(itemId, "kind", "reliability");
+      if (i === 0) insLink.run(itemId, resultTask, ts);
+    }
+  });
 
   return { repos, evidenceRoot, people: { alex: alex.token, robin: robin.token, sam: sam.token }, samProject, probeTask, resultTask, counts };
 }

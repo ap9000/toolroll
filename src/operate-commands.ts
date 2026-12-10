@@ -18,7 +18,7 @@ const OPERATE_COMMAND_NAMES = [
   "finding", "captures",
   "models", "claim", "heartbeat", "worker", "reap", "enroll", "grants", "revoke", "runner", "approver", "coordinator", "mcp", "build", "tick",
   "cap", "gaps", "outbox", "peek", "brief", "decide", "incident", "serve", "watch", "daemon", "background", "stop", "open", "welcome",
-  "password", "bridge", "publish", "reconcile", "run", "flows", "config", "chat", "proposals", "request", "mode", "chat-approval", "people",
+  "password", "bridge", "publish", "reconcile", "run", "flows", "roadmap", "config", "chat", "proposals", "request", "mode", "chat-approval", "people",
   "tokens", "keys", "agents", "setup", "verify", "intake", "providers", "template", "webhook", "sync",
 ] as const;
 

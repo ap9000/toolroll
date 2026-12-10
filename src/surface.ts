@@ -5,6 +5,7 @@ import { FLAKY_DESCRIPTORS } from "./flaky-cli.js";
 import { MODELS_DESCRIPTORS } from "./models-cli.js";
 import { MAP_DESCRIPTORS } from "./code-map-cli.js";
 import { FLOWS_DESCRIPTORS } from "./flows-cli.js";
+import { ROADMAP_DESCRIPTORS } from "./roadmap-cli.js";
 /**
  * The declared command guide (arc 5): the agent-facing surface as data,
  * dumped by `contract --commands`. This is DOCUMENTATION with a stable
@@ -148,6 +149,27 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   // Letting a flow run on its own raises authority: the owner's own password ceremony, never an agent's act.
   ...FLOWS_DESCRIPTORS.map(spec => ({ invocation: `flows ${spec.action}`, synopsis: spec.synopsis, audience: "audience" in spec ? spec.audience : "agent" as const, agentMayInvoke: !("audience" in spec), mutation: spec.mutation, flags: spec.flags,
     ...("positionals" in spec ? { positionals: spec.positionals.map(name => ({ name, required: true, meaning: name === "flow" ? "a flow id from flows list" : name === "card" ? "a card id from flows show" : name === "on|off" ? "on signs the grant, off revokes it" : "a trigger id from flows show, or for trigger add its settings as JSON, a JSON file, or -" })) } : {}) })),
+  ...ROADMAP_DESCRIPTORS.map(spec => ({
+    invocation: `roadmap ${spec.action}`,
+    synopsis: spec.synopsis,
+    audience: "audience" in spec ? spec.audience : "agent" as const,
+    agentMayInvoke: !("audience" in spec),
+    mutation: spec.mutation,
+    flags: spec.flags,
+    ...("positionals" in spec
+      ? {
+          positionals: spec.positionals.map(name => ({
+            name,
+            required: true,
+            meaning: name === "id" ? "roadmap item id (rm-<n>)"
+              : name === "task" ? "Toolroll task id"
+              : name === "title" ? "short item title"
+              : name === "file" ? "path to a Markdown file to import"
+              : "comment body text",
+          })),
+        }
+      : {}),
+  })),
   ...MAP_DESCRIPTORS.map(spec => ({ invocation: spec.action === "" ? "map" : `map ${spec.action}`, synopsis: spec.synopsis, audience: "audience" in spec ? spec.audience as "operator" : "agent" as const, agentMayInvoke: !("audience" in spec), mutation: spec.mutation, flags: spec.flags, ...(spec.positional === null ? {} : { positionals: [{ name: "target", required: true, meaning: spec.positional }] }) })),
   ...MODELS_DESCRIPTORS.map(spec => ({ invocation: `models ${spec.action}`, synopsis: spec.synopsis, audience: "agent" as const, agentMayInvoke: true, mutation: spec.mutation, flags: spec.flags, ...(spec.takesQuery ? { positionals: [{ name: "target", required: true, meaning: "positional" in spec ? spec.positional : "the CLI to update, or on/off" }] } : {}) })),
 
@@ -601,6 +623,8 @@ const REMOTE_NO: readonly string[] = [
   "memory propose",
   // Declarative TUI panels live in this machine's ~/.toolroll/panels.toml.
   "card list", "card remove",
+  // Markdown import reads a local file on this machine.
+  "roadmap import",
 ];
 const REMOTE_FOLLOW_THROUGH: readonly string[] = [
   // On the server's machine or in the console: each writes through a verified person, and they read saved model text.
@@ -614,6 +638,7 @@ const REMOTE_STEP_UP: readonly string[] = [
   // Changing project memory: a person's own password, never a token (the lead only proposes it in chat).
   "memory decide", "memory retire", "memory apply", "memory tidy", "memory restore", "memory unmerge",
   "flows card approve", "flows card send-back", "flows script approve", "flows unattended",
+  "roadmap config", "roadmap split",
   "approver list", "approver add", "people list", "people invite", "people projects", "people revoke",
   // A person's own API tokens: a password step-up on the server's machine, or the console. Never with a token.
   "tokens create", "tokens list", "tokens revoke", "tokens rotate",
@@ -635,6 +660,9 @@ const REMOTE_YES: readonly string[] = [
   "flaky list", "flaky show", "card",
   "flows list", "flows show", "flows export", "flows create", "flows edit", "flows trigger add", "flows trigger pause", "flows trigger resume",
   "flows trigger remove", "flows card add", "flows archive",
+  "roadmap schema", "roadmap list", "roadmap show", "roadmap events", "roadmap wait",
+  "roadmap add", "roadmap move", "roadmap label", "roadmap dep", "roadmap comment",
+  "roadmap archive", "roadmap restore", "roadmap link", "roadmap promote",
   "models status", "models list",
 ];
 
@@ -704,6 +732,24 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "config clear": "change-models",
   // A project's fallback agents follow the same rule in Fast mode (paid fallback on still takes the password).
   "project fallback": "project-fallback",
+  // Roadmap Slice 1A: reads are "read", item/board mutations are "roadmap-manage", and promotion is "file-task".
+  "roadmap schema": "read",
+  "roadmap list": "read",
+  "roadmap show": "read",
+  "roadmap events": "read",
+  "roadmap wait": "read",
+  "roadmap add": "roadmap-manage",
+  "roadmap move": "roadmap-manage",
+  "roadmap label": "roadmap-manage",
+  "roadmap dep": "roadmap-manage",
+  "roadmap comment": "roadmap-manage",
+  "roadmap archive": "roadmap-manage",
+  "roadmap restore": "roadmap-manage",
+  "roadmap link": "roadmap-manage",
+  "roadmap config": "roadmap-manage",
+  "roadmap import": "roadmap-manage",
+  "roadmap split": "roadmap-manage",
+  "roadmap promote": "file-task",
 };
 /** Every guide row's local-owner mark, by invocation: `allow` with its act, else `deny`. Exported for the inventory test. */
 export const LOCAL_POLICY: ReadonlyMap<string, { local: "allow"; act: LocalOwnerAct } | { local: "deny" }> = new Map(GUIDE_ROWS.map(row => [row.invocation,
