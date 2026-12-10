@@ -713,13 +713,162 @@ function validateCompletedUnit(path: string, content: string): void {
 
 /** Ensure a macOS launchd plist sets ProcessType=Interactive when unspecified: omitting ProcessType lets macOS
  * throttle CPU, disk I/O, and timer wakeups (stretching startup by 10-30x under host load). Existing explicit
- * ProcessType values and non-plist units (systemd) are left untouched. */
+ * top-level ProcessType values and non-plist units (systemd) are left untouched. Parses the XML plist's root
+ * `<dict>` directly so nested `<dict>` keys and comments are ignored and insertion always lands in the root dict. */
 export function ensureLaunchdInteractive(text: string): string {
-  if (!text.includes("<plist") || /<key>\s*ProcessType\s*<\/key>/.test(text)) return text;
-  const closeMatch = /([ \t]*<\/dict>\s*<\/plist>)/.exec(text);
-  if (closeMatch === null) return text;
-  const indent = text.includes("\t<key>") ? "\t" : "  ";
-  return `${text.slice(0, closeMatch.index)}${indent}<key>ProcessType</key>\n${indent}<string>Interactive</string>\n${text.slice(closeMatch.index)}`;
+  let pos = 0;
+  const len = text.length;
+  let inPlist = false;
+  let rootDictFound = false;
+  let depth = 0;
+  let hasRootProcessType = false;
+  let rootKeyIndent: string | null = null;
+  let rootCloseStart = -1;
+  let selfClosingRootDict: { start: number; end: number } | null = null;
+
+  const lineIndentBefore = (index: number): string => {
+    const lineStart = text.lastIndexOf("\n", index - 1) + 1;
+    const prefix = text.slice(lineStart, index);
+    return /^[ \t]*$/.test(prefix) ? prefix : "";
+  };
+
+  while (pos < len) {
+    const lt = text.indexOf("<", pos);
+    if (lt < 0) break;
+    if (text.startsWith("<!--", lt)) {
+      const end = text.indexOf("-->", lt + 4);
+      if (end < 0) return text;
+      pos = end + 3;
+      continue;
+    }
+    if (text.startsWith("<![CDATA[", lt)) {
+      const end = text.indexOf("]]>", lt + 9);
+      if (end < 0) return text;
+      pos = end + 3;
+      continue;
+    }
+    if (text.startsWith("<?", lt)) {
+      const end = text.indexOf("?>", lt + 2);
+      if (end < 0) return text;
+      pos = end + 2;
+      continue;
+    }
+    if (text.startsWith("<!", lt)) {
+      let i = lt + 2;
+      let inBracket = false;
+      while (i < len) {
+        const ch = text[i]!;
+        if (ch === "[") inBracket = true;
+        else if (ch === "]") inBracket = false;
+        else if (ch === ">" && !inBracket) { i++; break; }
+        i++;
+      }
+      pos = i;
+      continue;
+    }
+    let gt = -1;
+    for (let i = lt + 1, quote = ""; i < len; i++) {
+      const ch = text[i]!;
+      if (quote !== "") {
+        if (ch === quote) quote = "";
+      } else if (ch === "\"" || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        gt = i;
+        break;
+      }
+    }
+    if (gt < 0) return text;
+    const rawTag = text.slice(lt + 1, gt);
+    const closing = rawTag.startsWith("/");
+    const selfClosing = !closing && rawTag.trimEnd().endsWith("/");
+    const nameMatch = /^\/?\s*([A-Za-z_][A-Za-z0-9_.:-]*)/.exec(rawTag);
+    if (nameMatch === null) { pos = gt + 1; continue; }
+    const tag = nameMatch[1]!;
+
+    if (!inPlist) {
+      if (!closing && !selfClosing && tag === "plist") inPlist = true;
+      pos = gt + 1;
+      continue;
+    }
+
+    if (!rootDictFound) {
+      if (closing && tag === "plist") return text;
+      if (!closing && tag === "dict") {
+        rootDictFound = true;
+        if (selfClosing) {
+          selfClosingRootDict = { start: lt, end: gt + 1 };
+          break;
+        }
+        depth = 1;
+      }
+      pos = gt + 1;
+      continue;
+    }
+
+    if (!closing && !selfClosing && (tag === "dict" || tag === "array")) {
+      depth++;
+      pos = gt + 1;
+      continue;
+    }
+    if (closing && (tag === "dict" || tag === "array")) {
+      if (tag === "dict" && depth === 1) {
+        const lineStart = text.lastIndexOf("\n", lt - 1) + 1;
+        const prefix = text.slice(lineStart, lt);
+        rootCloseStart = /^[ \t]*$/.test(prefix) ? lineStart : lt;
+        depth = 0;
+        break;
+      }
+      depth--;
+      if (depth < 1) return text;
+      pos = gt + 1;
+      continue;
+    }
+    if (!closing && !selfClosing && tag === "key" && depth === 1) {
+      if (rootKeyIndent === null) {
+        const ind = lineIndentBefore(lt);
+        if (ind !== "") rootKeyIndent = ind;
+      }
+      let kPos = gt + 1;
+      let keyText = "";
+      let closedKey = false;
+      while (kPos < len) {
+        const nextLt = text.indexOf("<", kPos);
+        if (nextLt < 0) return text;
+        keyText += text.slice(kPos, nextLt);
+        if (text.startsWith("<!--", nextLt)) {
+          const cEnd = text.indexOf("-->", nextLt + 4);
+          if (cEnd < 0) return text;
+          kPos = cEnd + 3;
+          continue;
+        }
+        const closeEnd = text.indexOf(">", nextLt + 1);
+        if (closeEnd < 0) return text;
+        if (/^\/\s*key\s*$/.test(text.slice(nextLt + 1, closeEnd))) {
+          pos = closeEnd + 1;
+          closedKey = true;
+          break;
+        }
+        return text;
+      }
+      if (!closedKey) return text;
+      if (keyText.trim() === "ProcessType") hasRootProcessType = true;
+      continue;
+    }
+
+    pos = gt + 1;
+  }
+
+  if (!inPlist || !rootDictFound || hasRootProcessType) return text;
+  if (selfClosingRootDict !== null) {
+    const closeIndent = lineIndentBefore(selfClosingRootDict.start);
+    const keyIndent = `${closeIndent}  `;
+    return `${text.slice(0, selfClosingRootDict.start)}<dict>\n${keyIndent}<key>ProcessType</key>\n${keyIndent}<string>Interactive</string>\n${closeIndent}</dict>${text.slice(selfClosingRootDict.end)}`;
+  }
+  if (rootCloseStart < 0 || depth !== 0) return text;
+  const indent = rootKeyIndent ?? (text.includes("\t<key>") ? "\t" : "  ");
+  const needsNewline = rootCloseStart > 0 && text[rootCloseStart - 1] !== "\n";
+  return `${text.slice(0, rootCloseStart)}${needsNewline ? "\n" : ""}${indent}<key>ProcessType</key>\n${indent}<string>Interactive</string>\n${text.slice(rootCloseStart)}`;
 }
 
 /** The Node a service definition runs (the first argument of its command, which runs the script after it), or null
