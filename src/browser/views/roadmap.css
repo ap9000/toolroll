@@ -495,14 +495,26 @@
 
 .k-drawer:has([data-roadmap-detail]),
 .k-drawer:has([data-roadmap-create-form]),
-.k-drawer:has([data-roadmap-promote-sheet]) {
+.k-drawer:has([data-roadmap-promote-sheet]),
+.k-drawer:has([data-roadmap-import-sheet]),
+.k-drawer:has([data-roadmap-board-settings]) {
   width: min(640px, 92vw);
 }
 
 .k-drawer:has([data-roadmap-detail]) .k-drawer-h,
 .k-drawer:has([data-roadmap-create-form]) .k-drawer-h,
-.k-drawer:has([data-roadmap-promote-sheet]) .k-drawer-h {
+.k-drawer:has([data-roadmap-promote-sheet]) .k-drawer-h,
+.k-drawer:has([data-roadmap-import-sheet]) .k-drawer-h,
+.k-drawer:has([data-roadmap-board-settings]) .k-drawer-h {
   z-index: 2;
+}
+
+.k-pop:has([data-roadmap-display-popover]),
+.k-pop:has([data-roadmap-filter-popover]),
+.k-pop:has([data-roadmap-save-view]) {
+  width: min(360px, calc(100vw - 24px));
+  max-height: min(76vh, 620px);
+  overflow-y: auto;
 }
 
 .rm-detail-main {
@@ -711,6 +723,132 @@
   color: var(--so-muted);
 }
 
+/* ---- Saved Views, Unsaved Banner, Filter Bar, Popovers & Swimlanes (Slice 1B) ------------------------------------ */
+
+.rm-views-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--so-space-xs);
+  padding: 0 var(--so-space-xs);
+}
+
+.rm-dirty-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--so-space-sm);
+  padding: var(--so-space-sm) var(--so-space-md);
+  border: 1px solid var(--so-input-line);
+  border-radius: var(--so-radius-card);
+  background: var(--so-raised);
+}
+
+.rm-dirty-text {
+  font: var(--so-typography-label);
+  color: var(--so-ink);
+}
+
+.rm-dirty-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--so-space-xs);
+}
+
+.rm-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--so-space-xs);
+  padding: 0 var(--so-space-xs);
+}
+
+.rm-pop-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-md);
+  padding: var(--so-space-sm) var(--so-space-md) var(--so-space-md);
+}
+
+.rm-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--so-space-sm);
+}
+
+.rm-pop-grid {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--so-space-xs) var(--so-space-sm);
+}
+
+.rm-pop-switches {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-xs);
+  padding-top: var(--so-space-xs);
+  border-top: 1px solid var(--so-line);
+}
+
+.rm-pop-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-xs);
+  padding-top: var(--so-space-xs);
+  border-top: 1px solid var(--so-line);
+}
+
+.rm-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--so-space-sm);
+  padding-top: var(--so-space-sm);
+  border-top: 1px solid var(--so-line);
+}
+
+.rm-ai-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-xs);
+  padding: var(--so-space-sm);
+  border: 1px solid var(--so-line);
+  border-radius: var(--so-radius-md);
+  background: var(--so-ground);
+}
+
+.rm-swimlanes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-lg);
+}
+
+.rm-swimlane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-sm);
+}
+
+.rm-swimlane-h {
+  display: flex;
+  align-items: center;
+  gap: var(--so-space-sm);
+  padding: var(--so-space-xs) var(--so-space-sm);
+  border-bottom: 1px solid var(--so-line);
+}
+
+.rm-field-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--so-space-sm);
+  font: var(--so-typography-body);
+  color: var(--so-ink);
+}
+
 /* ---- Phone viewport (<=900px): KSeg column pager, 44px targets, 16px inputs, KDock clearance --------------------- */
 
 @media (max-width: 900px) {
@@ -786,6 +924,19 @@
     bottom: 76px;
     width: calc(100vw - 24px);
     justify-content: space-between;
+  }
+
+  .rm-pop-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rm-dirty-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .rm-dirty-actions {
+    justify-content: flex-end;
   }
 }
 

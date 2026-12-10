@@ -17,7 +17,9 @@ import type { BrowserRoadmapItemView, BrowserRoadmapView } from "../browser-work
 import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../keymap.js";
 import { parseRoadmapMarkdown } from "../roadmap-markdown.js";
 import type { RoadmapBoardRead, RoadmapCard, RoadmapItemDetailRead } from "../roadmap-types.js";
-import { RoadmapItemView, RoadmapView } from "./views/roadmap-view.js";
+import { RoadmapView } from "./views/roadmap-view.js";
+import { RoadmapItemView } from "./views/roadmap-detail.js";
+import { installKitBehavior } from "./ui/kit/behavior.js";
 
 function sampleCard(over: Partial<RoadmapCard> = {}): RoadmapCard {
   return {
@@ -126,12 +128,14 @@ let root: Root | null = null;
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  installKitBehavior();
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: false,
     media: query,
     addEventListener() {},
     removeEventListener() {},
   }));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404, headers: { "content-type": "application/json" } })));
 });
 
 afterEach(() => {
@@ -175,11 +179,15 @@ function fireKey(action: RoadmapShortcutAction) {
   window.dispatchEvent(new CustomEvent(ROADMAP_KEY_EVENT, { detail: { action } }));
 }
 
-test("roadmap stylesheet uses tokens only and view uses zero dangerouslySetInnerHTML", () => {
+test("roadmap stylesheet uses tokens only and views use zero dangerouslySetInnerHTML", () => {
   const css = readFileSync(join(process.cwd(), "src/browser/views/roadmap.css"), "utf8");
   expect(css).not.toMatch(/--so-warning|--so-attention|#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
   const tsx = readFileSync(join(process.cwd(), "src/browser/views/roadmap-view.tsx"), "utf8");
   expect(tsx).not.toMatch(/dangerouslySetInnerHTML\s*=/);
+  const overlays = readFileSync(join(process.cwd(), "src/browser/views/roadmap-overlays.tsx"), "utf8");
+  expect(overlays).not.toMatch(/dangerouslySetInnerHTML\s*=/);
+  const detailTsx = readFileSync(join(process.cwd(), "src/browser/views/roadmap-detail.tsx"), "utf8");
+  expect(detailTsx).not.toMatch(/dangerouslySetInnerHTML\s*=/);
 });
 
 test("needs-you accent applies only when needsYou is true and read-only viewers see no edit buttons", async () => {
@@ -290,4 +298,221 @@ test("stale 409 promote response surfaces Reload preview and refreshes proposal 
     expect(previewCount).toBe(2);
   });
   expect(calls.some(c => c.url.endsWith("/promote") && c.body?.["proposalDigest"] === "digest-v1")).toBe(true);
+});
+
+test("Activity shows plain column names (moved to Next up, never raw next_up) and renders typed schema fields", async () => {
+  const detail = sampleDetail({
+    item: {
+      ...sampleDetail().item,
+      schemaId: "bug@1",
+      fields: { severity: "high", repro: "Click save twice" },
+      retiredFieldValues: { severity: "urgent" },
+    },
+    activity: [
+      {
+        seq: 2,
+        boardId: "global",
+        itemId: "rm-1",
+        repo: "/repos/shop",
+        kind: "moved",
+        actor: { person: "alex", agent: null },
+        detail: { fromColumnId: "inbox", fromColumnName: "Inbox", toColumnId: "next_up", toColumnName: "Next up" },
+        createdAt: "2026-12-10T10:00:00.000Z",
+      },
+      {
+        seq: 1,
+        boardId: "global",
+        itemId: "rm-1",
+        repo: "/repos/shop",
+        kind: "moved",
+        actor: { person: "alex", agent: null },
+        detail: { toColumnId: "in_progress" },
+        createdAt: "2026-12-09T10:00:00.000Z",
+      },
+    ],
+  });
+  await mountItem(detail);
+  const text = document.body.textContent ?? "";
+  expect(text).toContain("moved to Next up");
+  expect(text).toContain("moved to In progress");
+  expect(text).not.toContain("moved to next_up");
+  expect(text).not.toContain("moved to in_progress");
+  expect(text).toContain("bug@1");
+  expect(text).toContain("Click save twice");
+});
+
+test("Display options popover, + Filter + AI filter preview, Saved views Revert/Save banner, and Markdown import preview flow", async () => {
+  const fetchCalls: { url: string; method: string; body: Record<string, unknown> | undefined }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    fetchCalls.push({ url, method, body });
+    if (url.startsWith("/engine/roadmap/views")) {
+      return new Response(JSON.stringify({
+        version: 1,
+        boardId: "global",
+        views: [
+          {
+            id: "v-1",
+            boardId: "global",
+            name: "High bugs",
+            owner: null,
+            shared: true,
+            isDefault: false,
+            spec: {
+              display: {
+                layout: "list",
+                grouping: "priority",
+                groupLabelKey: "area",
+                subGrouping: "none",
+                ordering: "priority",
+                orderCompletedByRecency: false,
+                showCompleted: "all",
+                showSubItems: true,
+                showEmptyGroups: false,
+                properties: ["id", "status", "actor", "priority", "labels", "linked_task"],
+              },
+              filter: { priorities: [3], schemas: ["bug@1"] },
+            },
+            updatedAt: "2026-12-10T10:00:00.000Z",
+          },
+        ],
+        defaultDisplay: null,
+        boards: [{ id: "global", repo: null, name: "Roadmap", itemCount: 2 }],
+        schemas: [
+          { id: "item@1", title: "Item", fields: [] },
+          { id: "bug@1", title: "Bug", fields: [{ name: "severity", kind: "enum", required: false, values: ["low", "high"] }] },
+        ],
+        ingestNotice: { cappedCount: 1, failedCount: 0, latestNote: "Project cap reached." },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/engine/roadmap/filter-preview") {
+      return new Response(JSON.stringify({
+        version: 1,
+        prompt: "high priority bugs",
+        explanation: "Show items priority High · type bug@1 (1 matching).",
+        filter: { priorities: [3], schemas: ["bug@1"] },
+        matchCount: 1,
+        unrecognized: [],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/engine/roadmap/import") {
+      const applied = body?.["apply"] === true;
+      return new Response(JSON.stringify({
+        version: 1,
+        boardId: "global",
+        repo: "/repos/shop",
+        applied,
+        items: [{
+          index: 1, title: "Imported audit", body: "", columnId: "next_up", columnName: "Next up",
+          priority: 2, labels: [], schemaId: "item@1", valid: true, problem: null,
+        }],
+        validCount: 1,
+        invalidCount: 0,
+        createdIds: applied ? ["rm-9"] : [],
+        warnings: [],
+      }), { status: applied ? 201 : 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.startsWith("/engine/roadmap?")) {
+      return new Response(JSON.stringify(sampleBoard()), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ version: 1, ok: true, error: null, message: null, itemId: null, itemVersion: null, seq: 13, affected: 1, replayed: false }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }));
+
+  await mountBoard();
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain("High bugs");
+  });
+  // Ingest notice surfaces visibly
+  expect(document.body.textContent).toContain("Project cap reached.");
+
+  // 1. Open Display options popover and toggle ID property off
+  const displayBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Display")!;
+  expect(displayBtn).toBeDefined();
+  await act(async () => { displayBtn.click(); });
+  await vi.waitFor(() => {
+    expect(document.querySelector("[data-roadmap-display-popover]")).not.toBeNull();
+  });
+  const idPropBtn = [...document.querySelectorAll<HTMLButtonElement>("[data-roadmap-display-popover] button")].find(b => b.textContent?.trim() === "ID")!;
+  await act(async () => { idPropBtn.click(); });
+  expect(document.querySelector('[data-roadmap-card="rm-1"] .rm-id')).toBeNull();
+  const resetBtn = [...document.querySelectorAll<HTMLButtonElement>("[data-roadmap-display-popover] button")].find(b => b.textContent?.trim() === "Reset")!;
+  await act(async () => { resetBtn.click(); });
+  expect(document.querySelector('[data-roadmap-card="rm-1"] .rm-id')).not.toBeNull();
+  const closeDisplay = document.querySelector(".k-pop [data-k-close]") as HTMLButtonElement | null;
+  if (closeDisplay) await act(async () => { closeDisplay.click(); });
+
+  // 2. Open + Filter menu and run Lead AI filter preview
+  const filterBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Filter"))!;
+  expect(filterBtn).toBeDefined();
+  await act(async () => { filterBtn.click(); });
+  await vi.waitFor(() => {
+    expect(document.querySelector("[data-roadmap-filter-popover]")).not.toBeNull();
+  });
+  const aiInput = document.querySelector("[data-roadmap-ai-filter-input]") as HTMLInputElement;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(aiInput, "high priority bugs");
+    aiInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const previewBtn = [...document.querySelectorAll<HTMLButtonElement>("[data-roadmap-filter-popover] button")].find(b => b.textContent?.trim() === "Preview")!;
+  await act(async () => { previewBtn.click(); });
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain("1 matching");
+  });
+  const applyPreviewBtn = [...document.querySelectorAll<HTMLButtonElement>("[data-roadmap-filter-popover] button")].find(b => b.textContent?.trim() === "Apply preview")!;
+  await act(async () => { applyPreviewBtn.click(); });
+  await vi.waitFor(() => {
+    expect(fetchCalls.some(c => c.url.includes("priority=3") && c.url.includes("schema=bug%401"))).toBe(true);
+  });
+
+  // 3. Select saved view "High bugs" -> change filter -> Unsaved changes banner shows Revert / Save as / Save
+  const viewBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "High bugs")!;
+  await act(async () => { viewBtn.click(); });
+  await vi.waitFor(() => {
+    expect(document.querySelector("[data-roadmap-list]")).not.toBeNull();
+  });
+  // Toggle layout to trigger unsaved changes banner
+  await act(async () => { fireKey("toggle-layout"); });
+  await vi.waitFor(() => {
+    const banner = document.querySelector("[data-roadmap-view-dirty]");
+    expect(banner).not.toBeNull();
+    expect(banner!.textContent).toContain("Revert");
+    expect(banner!.textContent).toContain("Save as");
+    expect(banner!.textContent).toContain("Save");
+  });
+  const revertBtn = [...document.querySelectorAll<HTMLButtonElement>("[data-roadmap-view-dirty] button")].find(b => b.textContent?.trim() === "Revert")!;
+  await act(async () => { revertBtn.click(); });
+  await vi.waitFor(() => {
+    expect(document.querySelector("[data-roadmap-view-dirty]")).toBeNull();
+    expect(document.querySelector("[data-roadmap-list]")).not.toBeNull();
+  });
+
+  // 4. Open Board actions -> Import Markdown -> Preview -> Import
+  const moreBtn = [...document.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === "Board actions")!;
+  await act(async () => { moreBtn.click(); });
+  const importMenuItem = [...document.querySelectorAll<HTMLButtonElement>(".k-menu button")].find(b => b.textContent?.includes("Import Markdown"))!;
+  await act(async () => { importMenuItem.click(); });
+  await vi.waitFor(() => {
+    expect(document.querySelector("[data-roadmap-import-sheet]")).not.toBeNull();
+  });
+  const mdArea = document.querySelector("[data-roadmap-import-sheet] textarea") as HTMLTextAreaElement;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    setter?.call(mdArea, "## Next up\n- Imported audit");
+    mdArea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const previewImportBtn = [...document.querySelectorAll<HTMLButtonElement>("[data-roadmap-import-sheet] button")].find(b => b.textContent?.includes("Preview import"))!;
+  await act(async () => { previewImportBtn.click(); });
+  await vi.waitFor(() => {
+    expect(document.querySelector("[data-roadmap-import-preview]")?.textContent).toContain("Imported audit");
+  });
+  const applyImportBtn = [...document.querySelectorAll<HTMLButtonElement>("[data-roadmap-import-sheet] button")].find(b => b.textContent?.includes("Import 1 item"))!;
+  await act(async () => { applyImportBtn.click(); });
+  await vi.waitFor(() => {
+    expect(fetchCalls.some(c => c.url === "/engine/roadmap/import" && c.body?.["apply"] === true)).toBe(true);
+  });
 });
