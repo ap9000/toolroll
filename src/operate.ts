@@ -115,6 +115,9 @@ import { CI_READ_EVERY_MS, ciCursorKey, ciRepositoriesOf, observeCiAttempts } fr
 import { runKnowledgeApply, runKnowledgeCommand } from "./knowledge-cli.js";
 import { FLOWS_VALUE_FLAGS, runFlowsCommand } from "./flows-cli.js";
 import { ROADMAP_LABEL_VALUE_FLAGS, runRoadmapCommand } from "./roadmap-cli.js";
+import { pruneRoadmapTables } from "./roadmap.js";
+import { captureRoadmapFollowUps } from "./roadmap-ingest.js";
+import { reconcileRoadmapSync } from "./roadmap-sync.js";
 import { approvalSummaryFor, approvalSummaryOf, describeScope, summaryContextOf, summaryLines } from "./approval-summary.js";
 import type { FetchLike } from "./flow-share.js";
 import { runAssignmentCommand } from "./assignment-adapters.js";
@@ -19669,12 +19672,19 @@ export function hostHousekeeping(port: import("node:worker_threads").MessagePort
   });
 }
 
+let lastRoadmapPruneMs = 0;
+const ROADMAP_PRUNE_INTERVAL_MS = 15 * 60_000;
+
 /**
- * One review beat (the watch's reviewBeat): overdue decisions expire, reviews start in their slots, handoffs sync, and
- * green results finish on their own (auto-finish.ts). Its writes are synchronous: begun once no other process holds the
- * write lock, or the beat goes as busy. Returns the tasks it finished.
+ * One review beat (the watch's reviewBeat): overdue decisions expire, reviews start in their slots, handoffs sync,
+ * green results finish on their own (auto-finish.ts), and bounded Roadmap follow-up capture + opt-in status sync run.
+ * Returns the tasks it finished.
  */
-async function reviewBeatPass(store: Store, args: { runner: string; token: string; repos: readonly string[]; clock: () => Date; evidenceRoot: string }, startReviews: (repos: string[]) => void): Promise<string[]> {
+async function reviewBeatPass(
+  store: Store,
+  args: { runner: string; token: string; repos: readonly string[]; clock: () => Date; evidenceRoot: string; shouldStop?: () => boolean },
+  startReviews: (repos: string[]) => void,
+): Promise<string[]> {
   await awaitWriter(store);
   if (writerRecentlyBusy(store)) throw new WriterBusy();
   try {
@@ -19684,7 +19694,35 @@ async function reviewBeatPass(store: Store, args: { runner: string; token: strin
     const reviewRepos = args.repos.filter(one => auth.runner.repos.includes(one));
     startReviews(reviewRepos);
     syncAssignmentHandoffs(store, args.clock(), auth.runner.repos, args.evidenceRoot);
-    return finishGreenResults(store, args.clock(), reviewRepos, args.evidenceRoot).finished;
+    const finished = finishGreenResults(store, args.clock(), reviewRepos, args.evidenceRoot).finished;
+    // Bounded, yielding Roadmap follow-up ingest, opt-in status sync, and periodic table pruning (never blocks or breaks the beat).
+    if (!args.shouldStop?.()) {
+      try {
+        const beatNow = args.clock();
+        await captureRoadmapFollowUps(store, {
+          repos: reviewRepos,
+          evidenceRoot: args.evidenceRoot,
+          now: beatNow,
+          maxBatch: 25,
+          ...(args.shouldStop === undefined ? {} : { shouldStop: args.shouldStop }),
+        });
+        if (!args.shouldStop?.()) {
+          await reconcileRoadmapSync(store, {
+            now: beatNow,
+            repos: reviewRepos,
+            maxBatch: 50,
+            ...(args.shouldStop === undefined ? {} : { shouldStop: args.shouldStop }),
+          });
+        }
+        if (!args.shouldStop?.() && beatNow.getTime() - lastRoadmapPruneMs >= ROADMAP_PRUNE_INTERVAL_MS) {
+          lastRoadmapPruneMs = beatNow.getTime();
+          pruneRoadmapTables(store, beatNow);
+        }
+      } catch (err) {
+        if (isDatabaseBusy(err)) markWriterBusy(store);
+      }
+    }
+    return finished;
   } catch (error) {
     if (isDatabaseBusy(error)) markWriterBusy(store);
     throw error;
@@ -19771,7 +19809,14 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
       const beatPromise = (async () => {
         const logs: string[] = [];
         try {
-          const finished = await reviewBeatPass(store, { runner: message.runner, token: message.token, repos: message.repos, clock: () => new Date(), evidenceRoot: setup.evidenceRoot }, reviewRepos => reviewSlots.start({
+          const finished = await reviewBeatPass(store, {
+            runner: message.runner,
+            token: message.token,
+            repos: message.repos,
+            clock: () => new Date(),
+            evidenceRoot: setup.evidenceRoot,
+            shouldStop: () => isGloballyStopped() || message.repos.some(r => stoppingReviewRepos.has(r)),
+          }, reviewRepos => reviewSlots.start({
             runner: message.runner,
             token: message.token,
             repos: reviewRepos,

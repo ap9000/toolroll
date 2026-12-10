@@ -174,7 +174,7 @@ export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, acces
  * follow-up check's own log and receipt aside: a check run later is a separate fact) and after its latest verdict and
  * acceptance. Questions, held findings and a stop under way keep their precedence in workStatusOf. Grants nothing.
  */
-function completionStands(store: Store, taskId: string, now: Date, resultRunId?: number): boolean {
+export function completionStands(store: Store, taskId: string, now: Date, resultRunId?: number): boolean {
   try {
     // Most reads end here, in one statement: no completer ever recorded a completion of this version's result (an earlier
     // version's own result, or work never completed). Everything below reads only for a result that was completed.

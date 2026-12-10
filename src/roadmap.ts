@@ -35,6 +35,7 @@ import { canonicalProject, projectName } from "./project.js";
 import { fileTaskProposal } from "./proposal.js";
 import { parseBoardConfig, readRoadmapEvents, repoVisibleTo, type RoadmapViewerAccess } from "./roadmap-reads.js";
 import { validateBoardSchemasUpdate, validateItemFieldsAgainstSchema } from "./roadmap-schemas.js";
+import { reconcileRoadmapItemSyncSync } from "./roadmap-sync.js";
 import {
   formatRoadmapItemId,
   parseRoadmapItemId,
@@ -839,7 +840,9 @@ export function moveRoadmapItem(
     const iso = ctx.now.toISOString();
     const nextVersion = currentVersion + 1;
     const completedAt = targetCol.role === "done" ? (row["completed_at"] == null ? iso : String(row["completed_at"])) : null;
-    const syncOverrideAt = fromColumnId !== targetCol.id && row["last_synced_state"] != null ? iso : (row["sync_override_at"] == null ? null : String(row["sync_override_at"]));
+    const syncOverrideAt = fromColumnId !== targetCol.id && ctx.actor.agent === null
+      ? iso
+      : (row["sync_override_at"] == null ? null : String(row["sync_override_at"]));
 
     store.handle.prepare(
       "UPDATE roadmap_item SET version = ?, column_id = ?, position = ?, completed_at = ?, sync_override_at = ?, updated_at = ? WHERE id = ?",
@@ -1203,10 +1206,12 @@ export function linkRoadmapTask(
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(taskId)) return fail(400, "bad-task-id", "Invalid task id.");
   const relation: RoadmapTaskRelation = input.relation ?? "related";
 
-  return store.transact(() => {
+  let syncedIdNum: number | null = null;
+  const result = store.transact(() => {
     const found = readItemForWrite(store, ctx, itemIdRaw);
     if (!found.ok) return found;
     const { row, idNum } = found;
+    syncedIdNum = idNum;
     const task = store.getTask(taskId);
     if (task === null) return fail(404, "unknown-task", `Task ${taskId} was not found.`);
 
@@ -1256,10 +1261,14 @@ export function linkRoadmapTask(
       taskId,
     });
     return {
-      ok: true, status: 200, version: 1, error: null, message: null,
+      ok: true as const, status: 200, version: 1 as const, error: null, message: null,
       itemId: formatRoadmapItemId(idNum), itemVersion: nextVersion, seq, affected: 1, replayed: false,
     };
   });
+  if (result.ok && syncedIdNum !== null && (input.action === "unlink" || relation === "promoted" || relation === "related")) {
+    reconcileRoadmapItemSyncSync(store, syncedIdNum, ctx.now);
+  }
+  return result;
 }
 
 // ---- Stale-safe digest-bound Promotion ("Turn into task") -----------------------------------------------------------

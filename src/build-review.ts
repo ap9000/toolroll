@@ -181,17 +181,33 @@ function followUpGoalOf(taskId: string, runId: number, findings: readonly BuildF
   return head;
 }
 
-/** A follow-up filed by automatic review (or any revision in its family) never auto-spawns grandchild follow-ups. */
-function isReviewFollowUpFamily(store: Store, taskId: string): boolean {
+/** A follow-up filed by automatic review (or any revision in its family, including promoted Roadmap auto-review cards) never auto-spawns grandchild follow-ups. */
+export function isReviewFollowUpFamily(store: Store, taskId: string): boolean {
+  const isAutoReviewTask = (id: string): boolean => {
+    const via = store.filedViaOf(id);
+    if (via === "automatic-review" || via === "roadmap:auto-review") return true;
+    const src = store.taskSourceOf(id);
+    if (src !== null) {
+      try {
+        const parsed = JSON.parse(src.sourceJson) as { verified?: unknown };
+        if (parsed.verified === "roadmap:auto-review") return true;
+      } catch { /* ignore malformed source json */ }
+    }
+    const promoted = store.handle.prepare(
+      `SELECT 1 AS hit FROM roadmap_item_task lt JOIN roadmap_item i ON i.id = lt.item_id
+       WHERE lt.task_id = ? AND lt.relation = 'promoted' AND i.origin_auto_review = 1 LIMIT 1`,
+    ).get(id);
+    return promoted !== undefined;
+  };
   const seen = new Set<string>();
   let cursor: string | null = taskId;
   while (cursor !== null && seen.size < 64 && !seen.has(cursor)) {
     seen.add(cursor);
-    if (store.filedViaOf(cursor) === "automatic-review") return true;
+    if (isAutoReviewTask(cursor)) return true;
     cursor = store.lookupRef(cursor)?.revisionOf ?? null;
   }
   const family = store.taskFamilyOf(taskId, null, true);
-  return family !== null && family.problem === null && store.filedViaOf(family.root.id) === "automatic-review";
+  return family !== null && family.problem === null && isAutoReviewTask(family.root.id);
 }
 
 /**
