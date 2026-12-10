@@ -155,7 +155,9 @@ const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'read
   'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'storage-blocked', 'launch-blocked'];
 /** A family's findings held for a person (findings.ts). A database not yet at v155 has no such table: see registerValidators. */
 const HELD_FINDINGS = `(SELECT COUNT(*) FROM finding fd WHERE fd.family_root=root.id AND fd.state='with-person')`;
-/** A finished build whose automatic review is still pending (build-review.ts). A database before build_review has no such table: see registerValidators. */
+/** A recorded send-back supersedes every result of this version, even if its successor is later cancelled. */
+const SENT_BACK_REVIEW = `(SELECT br.sent_back_as FROM run sr JOIN build_review br ON br.run=sr.id WHERE sr.task_ref=c.ref_id AND br.sent_back_as IS NOT NULL AND br.sent_back_as<>c.id ORDER BY br.run DESC LIMIT 1)`;
+/** A finished build whose automatic review is still pending. See registerValidators for older schemas. */
 const REVIEW_PENDING = `CASE WHEN c.result_id IS NULL THEN 0 ELSE EXISTS(SELECT 1 FROM build_review br WHERE br.run=c.result_id AND br.state='pending') END`;
 /** LAZY: a settled version (done, cancelled or failed) is classified before the first branch that reads a dispatch fact
  * (classified: `cancelled` at once; `done` by `result-needs-attention` at the latest; `failed` by `failed`), and itemOf
@@ -440,16 +442,17 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     ELSE 'queued' END code
   FROM checked f
 ), claimed AS MATERIALIZED (
-  SELECT c.*,CASE WHEN code IN ('cancelled','complete') THEN 0 ELSE ${LEAD_CLAIM_SQL} END lead_claim FROM classified c
+  SELECT c.*,CASE WHEN code IN ('cancelled','complete') THEN 0 ELSE ${LEAD_CLAIM_SQL} END lead_claim,
+    CASE WHEN state='done' AND broken=0 AND earlier_active=0 AND custody_unresolved=0 AND live_lease IS NULL AND unfinished IS NULL THEN ${SENT_BACK_REVIEW} END sent_back_to FROM classified c
 ), ranked AS MATERIALIZED (
   -- A task the person's lead is on (lead-voice.ts) waits on nobody: it leaves Needs you until the claim ends or lapses.
-  SELECT c.*,code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND lead_claim<>1 AND NOT ${ARCHIVED} needs,
-    code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND NOT ${ARCHIVED} person_need,
+  SELECT c.*,code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND lead_claim<>1 AND NOT ${ARCHIVED} AND sent_back_to IS NULL needs,
+    code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND NOT ${ARCHIVED} AND sent_back_to IS NULL person_need,
     ${ARCHIVED} archived,
-    CASE WHEN code='complete' THEN 3 WHEN code='cancelled' THEN 4 WHEN code='running' THEN 1
+    CASE WHEN sent_back_to IS NOT NULL THEN 4 WHEN code='complete' THEN 3 WHEN code='cancelled' THEN 4 WHEN code='running' THEN 1
       WHEN ${CUSTODY_WAITS} OR code IN (${WAITING_SQL.replace(/'(?:cancelled|complete|running)',/g, '')}) THEN 2 ELSE 0 END rank,
     ${ASK_RANK} ask_rank,${ASK_GROUP_SQL} ask_group,
-    CASE WHEN code='complete' THEN completed.at ELSE family_updated END sort_at,
+    CASE WHEN code='complete' AND sent_back_to IS NULL THEN completed.at ELSE family_updated END sort_at,
     completed.actor checked_actor,completed.at checked_at,completed.outcome checked_digest,completed.detail checked_detail
   FROM claimed c LEFT JOIN action_ledger completed ON completed.id=c.checked_id WHERE ($state IS NULL OR c.state=$state) AND ($leadId IS NULL OR EXISTS(SELECT 1 FROM team_task_owner own WHERE own.task_ref=c.root_ref AND own.lead=$leadId))
 )`;
@@ -519,7 +522,7 @@ function registerValidators(store: Store): string {
   const withFindings = findings ? projection : projection.replace(HELD_FINDINGS, '0');
   // Nor, on an older database without build_review, any pending automatic review.
   const reviews = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type='table' AND name='build_review'").get() !== undefined;
-  const read = reviews ? withFindings : withFindings.replace(REVIEW_PENDING, '0');
+  const read = reviews ? withFindings : withFindings.replace(REVIEW_PENDING, '0').replace(SENT_BACK_REVIEW, 'NULL');
   registered.set(db, read);
   return read;
 }
@@ -615,12 +618,12 @@ const QUEUED = `rank=2 AND family_running=0 AND archived=0`;
 // Ready (P1.4): what waits on a person to accept or send back, the Needs you rows under Review.
 const READY = `needs AND rank=0 AND ask_rank=1 AND archived=0`;
 const TOTALS = `COALESCE(SUM(archived=0),0) all_count,COALESCE(SUM(needs),0) needs_count,COALESCE(SUM(${READY}),0) ready_count,COALESCE(SUM(family_running AND archived=0),0) running_count,`
-  + `COALESCE(SUM(${QUEUED}),0) queued_count,COALESCE(SUM(code='complete' AND archived=0),0) completed_count,COALESCE(SUM(archived),0) archived_count`;
+  + `COALESCE(SUM(${QUEUED}),0) queued_count,COALESCE(SUM(code='complete' AND archived=0 AND sent_back_to IS NULL),0) completed_count,COALESCE(SUM(archived),0) archived_count`;
 const GROUP_TOTALS = `COALESCE(SUM(rank=0 AND ask_rank=0 AND archived=0),0) decide_count,COALESCE(SUM(rank=0 AND ask_rank=1 AND archived=0),0) review_count,COALESCE(SUM(rank=0 AND ask_rank=2 AND archived=0),0) unblock_count,`
   + `COALESCE(SUM(rank=1 AND archived=0),0) building_count,COALESCE(SUM(rank>1 AND archived=0),0) rest_count`;
 /** The exact Needs you totals per ask group, and what was completed since the page's `completedSince`: page reads only. */
 const ASK_TOTALS = WORK_ASK_GROUPS.map(group => `COALESCE(SUM(needs AND ask_group='${group}'),0) ask_${group}_count`).join(',')
-  + `,COALESCE(SUM(code='complete' AND archived=0 AND $completedSince IS NOT NULL AND sort_at>=$completedSince),0) completed_since_count`
+  + `,COALESCE(SUM(code='complete' AND archived=0 AND sent_back_to IS NULL AND $completedSince IS NOT NULL AND sort_at>=$completedSince),0) completed_since_count`
   + `,COALESCE(SUM(needs AND code IN ('no-worker-registered','no-worker-online')),0) builder_wait_count`;
 /** Sums as window functions (`window`: '' over every row, or a PARTITION BY), each column named `prefix` + its own name. */
 function over(sums: string, window: string, prefix = ''): string {
@@ -701,7 +704,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   const view = VIEWS.includes(options.view ?? 'all') ? options.view ?? 'all' : 'all';
   const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(WORK_INDEX_MAX_LIMIT, Math.floor(options.limit!))) : WORK_INDEX_PAGE_LIMIT;
   const scope = cursorScope(access, options, view), cursor = readCursor(options.cursor, scope);
-  const filter = view === 'archived' ? 'archived=1' : view === 'needs-you' ? 'needs=1' : view === 'ready' ? READY : view === 'running' ? 'family_running=1 AND archived=0' : view === 'queued' ? QUEUED : view === 'completed' ? "code='complete' AND archived=0 AND ($completedSince IS NULL OR sort_at>=$completedSince)" : 'archived=0';
+  const filter = view === 'archived' ? 'archived=1' : view === 'needs-you' ? 'needs=1' : view === 'ready' ? READY : view === 'running' ? 'family_running=1 AND archived=0' : view === 'queued' ? QUEUED : view === 'completed' ? "code='complete' AND archived=0 AND sent_back_to IS NULL AND ($completedSince IS NULL OR sort_at>=$completedSince)" : 'archived=0';
   // One statement gives the page's rows (`is_row`, in list order), the page's totals (on every row) and each project's
   // totals (on rows marked `is_project`), all from one read snapshot.
   // Whether a row is in view: the view's filter (or the one task asked for), the sidebar's roots, and past the cursor.
@@ -732,7 +735,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     'dependency_id',dependency_id,'dependency_state',dependency_state,'hold_until',hold_until,'attempt_run',(SELECT id FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer') ORDER BY id DESC LIMIT 1),'attempt_no',CASE WHEN code='retry-scheduled' THEN (SELECT count(*) FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer')) END,'custody_unresolved',custody_unresolved,'hold_kind',hold_kind,'hold_reason',substr(hold_reason,1,600),'hold_id',hold_id,'live_lease',live_lease IS NOT NULL,'approved',COALESCE(approved,0),
     'plan_changed',scope_digest IS NOT NULL AND digest IS NOT scope_digest,'head_ok',length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*','stop_run',stop_run,'unfinished',unfinished,'signed_out',signed_out,'no_agent',no_agent,'missing_agent',missing_agent,'models_cleared',models_cleared,
     'question_run',(SELECT run FROM decision WHERE id=page.question_id),'agent_ask',page.agent_ask,
-    'agent_ask_run',(SELECT run FROM agent_question WHERE id=page.agent_ask),'agent_ask_text',(SELECT substr(question,1,300) FROM agent_question WHERE id=page.agent_ask),'replaced_by',(SELECT successor FROM task_replacement WHERE task_ref=page.ref_id),
+    'agent_ask_run',(SELECT run FROM agent_question WHERE id=page.agent_ask),'agent_ask_text',(SELECT substr(question,1,300) FROM agent_question WHERE id=page.agent_ask),'sent_back_to',sent_back_to,'replaced_by',(SELECT successor FROM task_replacement WHERE task_ref=page.ref_id),
     'completed_by_lead',(SELECT lead FROM task_act WHERE task_ref=page.root_ref AND act='completed' ORDER BY id DESC LIMIT 1),'machine_check',COALESCE(machine_check,0),
     'question_task',(SELECT r.external_id FROM decision d JOIN run ON run.id=d.run JOIN task_ref r ON r.id=run.task_ref WHERE d.id=page.question_id))`;
   // Over the projection itself, ranked is read once (ONE_READ): window functions carry the totals.
@@ -1371,7 +1374,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   if (archived === null && !need && !running && n(row, 'rank') === 2) views.push('queued');
   if (archived === null && code === 'complete') views.push('completed');
   const after = code === 'complete' && (shared.check === 'failed' || shared.check === 'stale' || shared.check === 'unreadable') ? shared.check : null;
-  return { rootId: String(row['root_id']), activeTaskId: id, title: String(row['root_title']), repo: s(row, 'repo'),
+  const item: WorkIndexItem = { rootId: String(row['root_id']), activeTaskId: id, title: String(row['root_title']), repo: s(row, 'repo'),
     ...(after === null ? {} : { check: after }),
     state: String(row['state']) as TaskState, assignmentState, createdAt: String(row['created_at']), updatedAt: String(row['sort_at']), listedAt: String(row['list_at'] ?? row['sort_at']),
     versionCount: n(row, 'version_count'), earlierActiveCount: n(row, 'earlier_active'), familyProblem: n(row, 'broken') ? FAMILY_PROBLEM : null,
@@ -1384,6 +1387,15 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     chip: need ? askChipOf({ headline: shared.headline, need: shared.need?.key ?? meaning?.need ?? null, planChanged, mismatch: verdict === 'refuted' && n(row, 'proof_failed_check') !== 1, ask: ASKS[n(row, 'ask_rank')] ?? 'unblock' }) : null,
     primaryAction, completion: code === 'complete' ? { actor: String(row['checked_actor']), at: String(row['checked_at']), digest: String(row['checked_digest']), ...(landed === null ? {} : { landed }), ...(automatic ? { automatic: true as const } : {}) } : null,
     evidence: 'recorded', ...(lead === 'on-it' ? { lead: leadOnIt(leadName) } : {}), ...(archived === null ? {} : { archived }) };
+  const sentBackTo = s(row, 'sent_back_to');
+  if (sentBackTo !== null) {
+    item.assignmentState = 'cancelled';
+    item.completion = null;
+    item.status = { token: 'assignment-cancelled', label: 'Sent back', detail: `Continued in ${sentBackTo}.`, tone: 'muted',
+      action: { label: 'Open revision', kind: 'open-task' }, views: archived === null ? ['all'] : ['archived'], rank: 4 };
+    item.primaryAction = { code: 'inspect-task', label: 'Open revision', target: { taskId: sentBackTo, runId: null, decisionId: null }, access: 'read', retry: 'read-again' };
+  }
+  return item;
 }
 
 /** One row per task family for tidy (docs/plans/task-tidy.md): the Tasks list's own projection, so tidy's "unfinished",

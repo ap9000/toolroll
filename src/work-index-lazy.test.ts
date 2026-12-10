@@ -135,3 +135,32 @@ test("scope validity is remembered per connection by the terms' exact text: chan
     expect(rowOf(id)).toEqual(valid);
   }
 });
+
+test("A40 a recorded send-back never puts the superseded result back in Needs you", () => {
+  const id = setup();
+  const ref = store.lookupRef(id)!.id;
+  const route = store.routeAuthorityFor(ref, "builder");
+  if (!route?.ok) throw new Error("route");
+  const start = () => store.startRun({ taskRef: ref, leaseId: "fixture", runner: "worker", branch: "so/old", worktree: "/unused", route: route.stamp, now: T0 });
+  const run = start();
+  store.stampRun(run, { scopeDigest: store.getScope(id)!.digest });
+  store.recordOutcomeFacts(run, { headRevision: "a".repeat(40) });
+  store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+  setState(id, "done");
+  expect(workIndexPage(store, T0, operator, { view: "needs-you" }).items.some(one => one.activeTaskId === id)).toBe(true);
+  store.handle.prepare("INSERT INTO build_review(run,task_id,repo,state,sent_back_as,queued_at,finished_at) VALUES(?,?,?,'reviewed',?,?,?)").run(run, id, REPO, "successor", T0.toISOString(), T0.toISOString());
+  store.createTask({ id: "successor", title: "Revision" }, T0);
+  store.placeTask(store.lookupRef("successor")!.id, REPO);
+  setState("successor", "cancelled");
+  // Cancelling a successor must not revive its superseded result.
+  // A later run without review must not hide the earlier durable supersession.
+  const later = start();
+  store.finishRun(later, { outcome: "no-change", now: T0 });
+  expect(workIndexPage(store, T0, operator, { view: "needs-you" }).items.some(one => one.activeTaskId === id)).toBe(false);
+});
+
+ test("A40 a database without automatic review history still projects Work", () => {
+  setup();
+  store.handle.exec("DROP TABLE build_review");
+  expect(() => workIndexPage(store, T0, operator)).not.toThrow();
+});
