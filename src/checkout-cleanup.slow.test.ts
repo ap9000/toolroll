@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { archiveTaskFamily, checkoutIdle, openStore, type Store } from "./store.js";
+import { archiveTaskFamily, checkoutIdle, checkoutLowDiskGb, openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
@@ -498,6 +498,11 @@ test("Settings → Storage shows checkout space and what a clean-up frees; Clean
     expect(checkoutIdle(store)).toBe("14d");
     expect((await post("/settings/storage", { cleanup: "finished", idle: "30d", password: alex.token })).headers.get("location")).toContain("said=");
     expect(checkoutIdle(store)).toBe("30d");
+    expect((await post("/settings/storage", { cleanup: "finished", idle: "2d", low_disk_gb: "20", password: alex.token })).headers.get("location")).toContain("said=");
+    expect(checkoutIdle(store)).toBe("2d");
+    expect(checkoutLowDiskGb(store)).toBe(20);
+    expect((await post("/settings/storage", { cleanup: "finished", idle: "2d", low_disk_gb: "-5", password: alex.token })).headers.get("location")).toContain("problem=");
+    expect(checkoutLowDiskGb(store)).toBe(20);
     expect((await post("/settings/storage/discard", { path: stays, password: alex.token })).headers.get("location")).toContain("said=Discarded");
     expect(existsSync(stays)).toBe(false);
   } finally {

@@ -9,12 +9,12 @@
  */
 import { execFile, spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
+import { lstat, readdir, statfs } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { DEPS_FOLDER, sharedCopies } from "./shared-deps.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import type { Store } from "./store.js";
-import { checkoutCleanupSchema, checkoutIdleSchema, type CheckoutCleanup, type CheckoutIdle } from "./contracts/storage.js";
+import { checkoutCleanupSchema, checkoutIdleSchema, checkoutLowDiskGbSchema, type CheckoutCleanup, type CheckoutIdle } from "./contracts/storage.js";
 
 
 
@@ -52,13 +52,14 @@ export function cleanupWords(cleanup: CheckoutCleanup): string {
 
 export const DEFAULT_IDLE: CheckoutIdle = "14d";
 export const IDLE_CHOICES: readonly { value: CheckoutIdle; label: string; days: number | null }[] = [
+  { value: "2d", label: "After 2 days idle", days: 2 },
   { value: "7d", label: "After 7 days idle", days: 7 },
   { value: "14d", label: "After 14 days idle", days: 14 },
   { value: "30d", label: "After 30 days idle", days: 30 },
   { value: "never", label: "Never", days: null },
 ];
 
-/** `7`, `14d`, `30 days`, `never` (or off); undefined when it's none of those. */
+/** `2`, `2d`, `7`, `14d`, `30 days`, `never` (or off); undefined when it's none of those. */
 export function parseIdle(text: string): CheckoutIdle | undefined {
   const value = text.trim().toLowerCase().replace(/\s+/g, " ");
   if (value === "off") return "never";
@@ -71,6 +72,53 @@ export function parseIdle(text: string): CheckoutIdle | undefined {
 export function idleWords(idle: CheckoutIdle): string {
   const days = IDLE_CHOICES.find(one => one.value === idle)!.days;
   return days === null ? "never for being idle" : `after ${days} days idle`;
+}
+
+export const GIB = 1024 ** 3;
+export const DEFAULT_LOW_DISK_GB = 10;
+export const LOW_DISK_CHOICES: readonly { value: number; label: string }[] = [
+  { value: 5, label: "5 GB" },
+  { value: 10, label: "10 GB" },
+  { value: 20, label: "20 GB" },
+  { value: 50, label: "50 GB" },
+  { value: 0, label: "Off" },
+];
+
+/** `10`, `10gb`, `10 GB`, `off`, `never`, `0`; undefined when invalid or out of range (0..1000 GB). */
+export function parseLowDiskGb(text: string): number | undefined {
+  const value = text.trim().toLowerCase().replace(/\s+/g, " ");
+  if (value === "off" || value === "never") return 0;
+  const match = /^(\d+)( ?gb?)?$/.exec(value);
+  if (match === null) return undefined;
+  const parsed = checkoutLowDiskGbSchema.safeParse(Number(match[1]));
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** In words, for the ledger, CLI and Settings → Storage. */
+export function lowDiskWords(gb: number): string {
+  return gb === 0 ? "off" : `below ${gb} GB free`;
+}
+
+/**
+ * Available free bytes on the volume holding `target`, read asynchronously via `fs.statfs` so it never blocks the
+ * control loop. Walks up missing subdirectories (e.g. before the first checkout creates `worktrees/`). Returns null
+ * when unreadable (fail closed: never triggers low-disk cleanup on error).
+ */
+export async function volumeFreeBytes(target: string): Promise<number | null> {
+  let at = target;
+  for (let hops = 0; hops < 16; hops++) {
+    try {
+      const info = await statfs(at);
+      const bytes = Number(info.bavail) * Number(info.bsize);
+      return Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+      const parent = dirname(at);
+      if (parent === at) return null;
+      at = parent;
+    }
+  }
+  return null;
 }
 
 /** What the next sweep's idle cleanup takes, for `toolroll storage` and Settings → Storage. The sweep's own line says when. */

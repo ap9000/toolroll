@@ -66,7 +66,7 @@ import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches,
  * repair remains narrowly time-bounded because its job is narrowly scoped.
  */
 
-import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readlinkSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { purposeCheckMode } from "./contracts/release-terms.js";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
@@ -1137,10 +1137,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       }
       investigateBefore = savedBefore;
     } else {
-      investigateBefore = await captureInvestigateSnapshot(git, worktree);
-      if (investigateBefore === null) {
-        return { ok: false, reason: "git", message: `Could not capture pre-launch workspace snapshot for read-only investigation in ${worktree}.` };
+      const snap = await captureInvestigateSnapshot(git, worktree);
+      if (!snap.ok) {
+        return { ok: false, reason: snap.reason === "too-large" ? "no-op" : "git", message: snap.message };
       }
+      investigateBefore = snap.snapshot;
     }
   }
 
@@ -2196,14 +2197,53 @@ type InvestigateWorkspaceSnapshot = {
   digest: string;
 };
 
-async function captureInvestigateSnapshot(git: Runner, worktree: string): Promise<InvestigateWorkspaceSnapshot | null> {
+/** Total byte ceiling for hashing non-skipped ignored files in read-only investigate mode (fail closed past this). */
+export const INVESTIGATE_IGNORED_MAX_BYTES = 64 * 1024 * 1024;
+
+/** Large dependency/build-artifact directory names skipped when digesting ignored files (node_modules-scale). */
+const INVESTIGATE_IGNORED_SKIP_DIRS: ReadonlySet<string> = new Set([
+  "node_modules", "target", ".venv", "venv", "Pods", "DerivedData",
+  ".gradle", ".cargo", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache",
+]);
+
+const INVESTIGATE_IGNORED_EXCLUDES: readonly string[] = [
+  ...[...INVESTIGATE_IGNORED_SKIP_DIRS].flatMap(dir => [`:(glob,exclude)${dir}/**`, `:(glob,exclude)**/${dir}/**`]),
+];
+
+export type InvestigateSnapshotResult =
+  | { ok: true; snapshot: InvestigateWorkspaceSnapshot }
+  | { ok: false; reason: "git" | "too-large" | "unreadable"; message: string };
+
+function formatInvestigateByteCap(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(bytes % (1024 * 1024) === 0 ? 0 : 1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(bytes % 1024 === 0 ? 0 : 1)} KiB`;
+  return `${bytes} B`;
+}
+
+function inSkippedIgnoredDir(relPath: string): boolean {
+  const parts = relPath.split("/");
+  // Check directory segments (and final segment if git emitted a dir path).
+  for (let i = 0; i < parts.length; i++) {
+    if (INVESTIGATE_IGNORED_SKIP_DIRS.has(parts[i]!)) return true;
+  }
+  return false;
+}
+
+export async function captureInvestigateSnapshot(
+  git: Runner,
+  worktree: string,
+  options: { maxIgnoredBytes?: number } = {},
+): Promise<InvestigateSnapshotResult> {
+  const maxIgnoredBytes = options.maxIgnoredBytes ?? INVESTIGATE_IGNORED_MAX_BYTES;
   const [br, hd, st, ig] = await Promise.all([
     git(GIT, ["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], { cwd: worktree }),
     git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree }),
     git(GIT, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall"], { cwd: worktree }),
-    git(GIT, ["--no-optional-locks", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { cwd: worktree }),
+    git(GIT, ["--no-optional-locks", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ".", ...INVESTIGATE_IGNORED_EXCLUDES], { cwd: worktree }),
   ]);
-  if (br.code !== 0 || hd.code !== 0 || st.code !== 0 || ig.code !== 0) return null;
+  if (br.code !== 0 || hd.code !== 0 || st.code !== 0 || ig.code !== 0) {
+    return { ok: false, reason: "git", message: `Could not capture workspace snapshot for read-only investigation in ${worktree}.` };
+  }
   const tokens = st.stdout.split("\0");
   const records: string[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
@@ -2224,9 +2264,103 @@ async function captureInvestigateSnapshot(git: Runner, worktree: string): Promis
     records.push(`${xy}\0${path}\0${extra}\0${fileDigest}`);
   }
   records.sort();
-  const ignored = ig.stdout.split("\0").filter(p => p !== "" && p !== LEASE_MARKER && !looksLikeProtocolFile(p)).sort();
+
+  const ignoredPaths = ig.stdout
+    .split("\0")
+    .filter(p => p !== "" && p !== LEASE_MARKER && !p.endsWith(`/${LEASE_MARKER}`) && !looksLikeProtocolFile(p) && !inSkippedIgnoredDir(p))
+    .sort();
+
+  // Pass 1 (size+mtime prefilter): stat every non-skipped ignored entry and enforce the byte cap BEFORE reading bytes.
+  type IgnoredEntry =
+    | { path: string; kind: "link"; target: string }
+    | { path: string; kind: "dir"; mode: number }
+    | { path: string; kind: "file"; mode: number; size: bigint; mtimeNs: bigint };
+  const prefiltered: IgnoredEntry[] = [];
+  const capBigInt = BigInt(maxIgnoredBytes);
+  let prefilterBytes = 0n;
+  for (const relPath of ignoredPaths) {
+    const full = join(worktree, relPath);
+    let info;
+    try {
+      info = lstatSync(full, { bigint: true });
+    } catch {
+      return { ok: false, reason: "unreadable", message: `Could not verify ignored file "${relPath}" during read-only investigation.` };
+    }
+    if (info.isSymbolicLink()) {
+      try {
+        prefiltered.push({ path: relPath, kind: "link", target: readlinkSync(full) });
+      } catch {
+        return { ok: false, reason: "unreadable", message: `Could not read ignored symlink "${relPath}" during read-only investigation.` };
+      }
+    } else if (info.isDirectory()) {
+      prefiltered.push({ path: relPath, kind: "dir", mode: Number(info.mode) });
+    } else if (info.isFile()) {
+      prefilterBytes += info.size;
+      if (prefilterBytes > capBigInt) {
+        return {
+          ok: false,
+          reason: "too-large",
+          message: `Investigate mode cannot verify ignored files: total ignored file size exceeds the ${formatInvestigateByteCap(maxIgnoredBytes)} limit (too large to verify).`,
+        };
+      }
+      prefiltered.push({ path: relPath, kind: "file", mode: Number(info.mode), size: info.size, mtimeNs: info.mtimeNs });
+    } else {
+      return { ok: false, reason: "unreadable", message: `Investigate mode cannot verify special ignored file "${relPath}".` };
+    }
+  }
+
+  // Pass 2 (bounded content hash): stream-hash regular ignored files with O_NOFOLLOW while enforcing the byte cap.
+  const ignored: string[] = [];
+  const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let hashedBytes = 0;
+  for (const entry of prefiltered) {
+    if (entry.kind === "link") {
+      ignored.push(`${entry.path}\0link:${entry.target}`);
+      continue;
+    }
+    if (entry.kind === "dir") {
+      ignored.push(`${entry.path}\0dir:${entry.mode}`);
+      continue;
+    }
+    const full = join(worktree, entry.path);
+    let fd: number;
+    try {
+      fd = openSync(full, openFlags);
+    } catch {
+      return { ok: false, reason: "unreadable", message: `Could not read ignored file "${entry.path}" during read-only investigation.` };
+    }
+    try {
+      const fdStat = fstatSync(fd, { bigint: true });
+      if (!fdStat.isFile()) {
+        return { ok: false, reason: "unreadable", message: `Ignored path "${entry.path}" changed file type during read-only investigation verification.` };
+      }
+      const hasher = createHash("sha256");
+      let fileBytes = 0;
+      for (;;) {
+        const read = readSync(fd, chunkBuf, 0, chunkBuf.length, null);
+        if (read === 0) break;
+        fileBytes += read;
+        hashedBytes += read;
+        if (hashedBytes > maxIgnoredBytes) {
+          return {
+            ok: false,
+            reason: "too-large",
+            message: `Investigate mode cannot verify ignored files: total ignored file size exceeds the ${formatInvestigateByteCap(maxIgnoredBytes)} limit (too large to verify).`,
+          };
+        }
+        hasher.update(chunkBuf.subarray(0, read));
+      }
+      ignored.push(`${entry.path}\0file:${entry.mode}:${fileBytes}:${hasher.digest("hex")}`);
+    } catch {
+      return { ok: false, reason: "unreadable", message: `Could not read ignored file "${entry.path}" during read-only investigation.` };
+    } finally {
+      closeSync(fd);
+    }
+  }
+
   const digest = createHash("sha256").update(JSON.stringify({ records, ignored })).digest("hex");
-  return { branch: br.stdout.trim(), head: hd.stdout.trim(), digest };
+  return { ok: true, snapshot: { branch: br.stdout.trim(), head: hd.stdout.trim(), digest } };
 }
 
 /** What settlement needs to know about the plan this attempt built against. */
@@ -2372,13 +2506,17 @@ function typedHandoffResultOf(
 async function proveInvestigateWorkspace(captured: CapturedBuild): Promise<BuildResult | null> {
   if (captured.investigate !== undefined) {
     const afterSnap = await captureInvestigateSnapshot(captured.git, captured.worktree);
-    if (afterSnap === null) {
-      return { ok: false, reason: "git", message: `Could not verify workspace state after read-only investigation in ${captured.worktree}.` };
+    if (!afterSnap.ok) {
+      return {
+        ok: false,
+        reason: afterSnap.reason === "too-large" ? "no-op" : "git",
+        message: afterSnap.message,
+      };
     }
     if (
-      afterSnap.branch !== captured.investigate.before.branch ||
-      afterSnap.head !== captured.investigate.before.head ||
-      afterSnap.digest !== captured.investigate.before.digest
+      afterSnap.snapshot.branch !== captured.investigate.before.branch ||
+      afterSnap.snapshot.head !== captured.investigate.before.head ||
+      afterSnap.snapshot.digest !== captured.investigate.before.digest
     ) {
       return {
         ok: false,

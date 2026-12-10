@@ -198,7 +198,7 @@ test("Build access says plainly when a project's tools can't be read", async () 
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { FormToken } = await import("./browser/ui/index.js");
   const { ProjectSettingsPageView } = await import("./browser/views/settings-pages-view.js");
-  const view = { repo: BENTO, name: "bentoportfolio", holdings: { tasks: 0, versions: 0, runs: 0, evidence: 0, checkouts: 0, chats: 0, flows: 0, cards: 0, subagents: 0, budgets: 0, settings: 0 }, running: [], canDelete: false };
+  const view = { repo: BENTO, name: "bentoportfolio", holdings: { tasks: 0, versions: 0, runs: 0, evidence: 0, checkouts: 0, chats: 0, flows: 0, cards: 0, subagents: 0, budgets: 0, settings: 0, roadmapItems: 0, roadmapEvents: 0, roadmapViews: 0, roadmapBoards: 0, roadmapSchemas: 0 }, running: [], canDelete: false };
   const failed = renderToStaticMarkup(createElement(FormToken.Provider, { value: "t0k" }, createElement(ProjectSettingsPageView, {
     view: { ...view, access: { problem: "Couldn't read this project's tools right now." } } as never,
     projects: [],

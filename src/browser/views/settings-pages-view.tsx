@@ -1619,6 +1619,11 @@ function holdingsWordsView(held: ProjectHoldings & { branches?: number }): strin
     ...(held.subagents > 0 ? [pl(held.subagents, "subagent")] : []),
     ...(held.budgets > 0 ? [pl(held.budgets, "budget")] : []),
     ...(held.settings > 0 ? [pl(held.settings, "setting")] : []),
+    ...(held.roadmapItems > 0 ? [pl(held.roadmapItems, "Roadmap item")] : []),
+    ...(held.roadmapEvents > 0 ? [pl(held.roadmapEvents, "Roadmap event")] : []),
+    ...(held.roadmapViews > 0 ? [pl(held.roadmapViews, "Roadmap view")] : []),
+    ...(held.roadmapBoards > 0 ? [pl(held.roadmapBoards, "Roadmap board")] : []),
+    ...(held.roadmapSchemas > 0 ? [pl(held.roadmapSchemas, "Roadmap schema")] : []),
   ];
   return parts.join(", ");
 }
@@ -1656,12 +1661,20 @@ export function ProjectSettingsPageView({
   if (mode === "delete-confirm") {
     const h = view.holdings;
     const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+    const roadmapParts = [
+      ...(h.roadmapItems > 0 ? [count(h.roadmapItems, "item")] : []),
+      ...(h.roadmapEvents > 0 ? [count(h.roadmapEvents, "event")] : []),
+      ...(h.roadmapViews > 0 ? [count(h.roadmapViews, "view")] : []),
+      ...(h.roadmapBoards > 0 ? [count(h.roadmapBoards, "board")] : []),
+      ...(h.roadmapSchemas > 0 ? [count(h.roadmapSchemas, "schema")] : []),
+    ];
     const items = [
       `${count(h.tasks, "task")}${h.versions > 0 ? ` and ${count(h.versions, "version")}` : ""}, with ${count(h.runs, "run")} and their evidence`,
       "The checkouts and branches Toolroll made",
       ...(h.chats > 0 ? [count(h.chats, "chat")] : []),
       ...(h.flows > 0 ? [`${count(h.flows, "flow")} and ${count(h.cards, "card")}`] : []),
       ...(h.subagents > 0 ? [count(h.subagents, "subagent")] : []),
+      ...(roadmapParts.length > 0 ? [`Roadmap data: ${roadmapParts.join(", ")}`] : []),
       "Its budgets, settings and knowledge",
     ];
     return (

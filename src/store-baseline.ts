@@ -8,6 +8,7 @@ import { V209_TASK_AGENT_COLUMNS } from "./task-agents-schema.js";
 import { V210_ALL_ADDED_DDL } from "./lead-step-schema.js";
 import { V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PASS_KIND_COLUMN, V212_REVIEW_INDEXES } from "./review-loop-schema.js";
 import { V213_ALL_ADDED_DDL } from "./roadmap-schema.js";
+import { V214_IDLE_CHECK, V214_LOW_DISK_COLUMN } from "./storage-policy-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -21,10 +22,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 213;
+export const BASELINE_SCHEMA_VERSION = 214;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "1649334b96d0470c6a53226b9e337e3d55871f0e84e0cc032e4397f127cf1f5f";
+export const BASELINE_SHAPE_SHA256 = "dea5242a64b07796cb5754210d2ffefe8f52e1238a9ec9674b93b27a2943552c";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -2423,7 +2424,7 @@ CREATE TABLE checkout_cleanup_setting (
   cleanup    TEXT NOT NULL CHECK (cleanup IN ('finished', '2d', '7d', 'never')),
   updated_by TEXT NOT NULL,
   updated_at TEXT NOT NULL
-, idle TEXT CHECK (idle IN ('7d', '14d', '30d', 'never')));
+, idle TEXT CHECK (${V214_IDLE_CHECK}), ${V214_LOW_DISK_COLUMN});
 CREATE TABLE storage_sweep (
   id     INTEGER PRIMARY KEY,
   at     TEXT NOT NULL,

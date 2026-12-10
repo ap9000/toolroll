@@ -201,10 +201,10 @@ import type { OidcSettings } from "../oidc.js";
 import { lastSweep,saveSweep,storageSweepOff, sweepDetails, sweepWords as storageSweepWords, type SweepRecord } from "../storage-sweep.js";
 import { sweepSchedule, sweepScheduleWords, type SweepSchedule } from "../storage-sweep-schedule.js";
 import { landedSummary, type LandedSummary } from "../landed-cleanup.js";
-import { bytesWords, CLEANUP_CHOICES, IDLE_CHOICES, idleCleanupWords, parseCleanup,parseIdle } from "../storage.js";
+import { bytesWords, CLEANUP_CHOICES, DEFAULT_LOW_DISK_GB, IDLE_CHOICES, idleCleanupWords, LOW_DISK_CHOICES, parseCleanup, parseIdle, parseLowDiskGb } from "../storage.js";
 import { setTaskSizing, taskSizingSetting } from "../task-sizing.js";
 import { localActNow } from "../local-owner.js";
-import { carriedChatDailyTurns,checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
+import { carriedChatDailyTurns,checkoutIdle,checkoutLowDiskGb,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,setCheckoutLowDiskGb,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
 import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../live-backup.js";
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
 import { TEAMS_MESSAGES_PATH } from "../teams.js";
@@ -722,7 +722,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           items: [{ type: "form", form: { action: "/settings/storage/check", save: { label: "Check now", sm: true }, fields: [] } }],
         }] }, "settings", false);
     }
-    const plan = { ...measured.value, cleanup: store.checkoutCleanup(), idle: checkoutIdle(store) };
+    const plan = { ...measured.value, cleanup: store.checkoutCleanup(), idle: checkoutIdle(store), lowDiskGb: checkoutLowDiskGb(store) };
     const sweep = { last: lastSweep(store), off: storageSweepOff(), schedule: sweepSchedule(store, now) };
     const measuredTime = new Date(measured.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
     return areaScreen(ctx, "Storage", { group: "system", lead: "Task folders on this computer, and cleaning them up.", sections: buildStorageSections(plan, sweep, landedSummary(store), measuredTime) });
@@ -1477,9 +1477,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (cleanup === undefined) return back("problem", "Choose when a finished task's folder is removed.");
       const idle = body.get("idle") === null ? checkoutIdle(store) : parseIdle(body.get("idle") ?? "");
       if (idle === undefined) return back("problem", "Choose when an idle task's folder is removed.");
-      const same = cleanup === store.checkoutCleanup() && idle === checkoutIdle(store);
+      const lowDiskGb = body.get("low_disk_gb") === null ? checkoutLowDiskGb(store) : parseLowDiskGb(body.get("low_disk_gb") ?? "");
+      if (lowDiskGb === undefined) return back("problem", "Choose a valid free-space floor for low-disk cleanup.");
+      const same = cleanup === store.checkoutCleanup() && idle === checkoutIdle(store) && lowDiskGb === checkoutLowDiskGb(store);
       store.setCheckoutCleanup(cleanup, who.name, now);
       setCheckoutIdle(store, idle, who.name, now);
+      setCheckoutLowDiskGb(store, lowDiskGb, who.name, now);
       return back("said", same ? "Nothing changed." : "Saved.");
     }
     const pool = storagePool(databaseFile);
@@ -4584,7 +4587,7 @@ function buildRetentionSections(periods: RetentionPeriods, chosen: readonly Rete
 }
 
 export function buildStorageSections(
-  plan: CheckoutPlan & { cleanup: string; idle: string },
+  plan: CheckoutPlan & { cleanup: string; idle: string; lowDiskGb?: number },
   sweep: { last: SweepRecord | null; off: boolean; schedule?: SweepSchedule },
   landed: LandedSummary,
   measuredTime: string,
@@ -4673,6 +4676,10 @@ export function buildStorageSections(
       ...(others.length > 0 ? [{ type: "disclose", label: `Stays (${others.length})`, items: [{ type: "records", records: others.map(toRecord) }] } satisfies SettingsBlockItem] : []),
     ],
   });
+  const lowDiskGb = plan.lowDiskGb ?? DEFAULT_LOW_DISK_GB;
+  const lowDiskItems: readonly (readonly [string, string])[] = LOW_DISK_CHOICES.some(one => one.value === lowDiskGb)
+    ? LOW_DISK_CHOICES.map(one => [String(one.value), one.label] as const)
+    : [...LOW_DISK_CHOICES.map(one => [String(one.value), one.label] as const), [String(lowDiskGb), `${lowDiskGb} GB`] as const];
   sections.push({
     id: "automatic-cleanup",
     title: "Automatic cleanup",
@@ -4687,6 +4694,7 @@ export function buildStorageSections(
         fields: [
           { kind: "select", id: "storage-cleanup", name: "cleanup", label: "Remove a finished task's clean folder", current: plan.cleanup, items: CLEANUP_CHOICES.map(one => [one.value, one.label] as const), layout: "inline" },
           { kind: "select", id: "storage-idle", name: "idle", label: "Remove an idle task's clean folder", hint: "Even with its result waiting for review or the task unfinished. Idle means no run, no one acting on it and no open lease.", current: plan.idle, items: IDLE_CHOICES.map(one => [one.value, one.label] as const), layout: "inline" },
+          { kind: "select", id: "storage-low-disk", name: "low_disk_gb", label: "Clean up when free disk space drops below", hint: "Removes eligible clean, saved folders oldest first until free space is back above this floor.", current: String(lowDiskGb), items: lowDiskItems, layout: "inline" },
         ],
       },
     }],
