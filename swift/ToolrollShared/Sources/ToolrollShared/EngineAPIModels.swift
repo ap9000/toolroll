@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "65572e2844547728a1e95ab236f034a98a0aaa966efbd2d4c808d934bf56398d"
+    public static let engineContractDigest = "4a385d13c25d308ca1e5e99770b195db0174b5cf675d3e78c8c0013c3ff71174"
     public static let engineAPIVersion = 1
 }
 
@@ -2894,11 +2894,944 @@ public struct DirectChatAttachedResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct RoadmapBoardSummary: Codable, Equatable, Sendable {
+    public let id: String
+    public let repo: String?
+    public let name: String
+    public let agentInboxColumnId: String
+    public let statusSync: Bool
+
+    public init(id: String, repo: String? = nil, name: String, agentInboxColumnId: String, statusSync: Bool) {
+        self.id = id
+        self.repo = repo
+        self.name = name
+        self.agentInboxColumnId = agentInboxColumnId
+        self.statusSync = statusSync
+    }
+}
+
+public struct RoadmapLabel: Codable, Equatable, Sendable {
+    public let k: String
+    public let v: String
+
+    public init(k: String, v: String) {
+        self.k = k
+        self.v = v
+    }
+}
+
+public struct RoadmapLinkedTask: Codable, Equatable, Sendable {
+    public let taskId: String
+    public let title: String
+    public let relation: String
+    public let state: String
+    public let statusWord: String
+    public let statusTone: String
+    public let needsYou: Bool
+    public let href: String
+
+    public init(taskId: String, title: String, relation: String, state: String, statusWord: String, statusTone: String, needsYou: Bool, href: String) {
+        self.taskId = taskId
+        self.title = title
+        self.relation = relation
+        self.state = state
+        self.statusWord = statusWord
+        self.statusTone = statusTone
+        self.needsYou = needsYou
+        self.href = href
+    }
+}
+
+public struct RoadmapActor: Codable, Equatable, Sendable {
+    public let person: String
+    public let agent: String?
+
+    public init(person: String, agent: String? = nil) {
+        self.person = person
+        self.agent = agent
+    }
+}
+
+public struct RoadmapCard: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let version: Int
+    public let boardId: String
+    public let columnId: String
+    public let parentItemId: String?
+    public let parentTitle: String?
+    public let repo: String?
+    public let projectName: String?
+    public let schemaId: String
+    public let title: String
+    public let priority: Int
+    public let assignee: String?
+    public let dueAt: String?
+    public let labels: [RoadmapLabel]
+    public let extraLabelsCount: Int
+    public let linkedTasks: [RoadmapLinkedTask]
+    public let extraTasksCount: Int
+    public let needsYou: Bool
+    public let subItemsTotal: Int
+    public let subItemsDone: Int
+    public let blockedByCount: Int
+    public let commentsCount: Int
+    public let createdVia: String
+    public let contentProvenance: String
+    public let actor: RoadmapActor
+    public let position: Double
+    public let createdAt: String
+    public let updatedAt: String
+    public let completedAt: String?
+    public let archivedAt: String?
+
+    public init(id: String, version: Int = 1, boardId: String, columnId: String, parentItemId: String? = nil, parentTitle: String? = nil, repo: String? = nil, projectName: String? = nil, schemaId: String, title: String, priority: Int, assignee: String? = nil, dueAt: String? = nil, labels: [RoadmapLabel] = [], extraLabelsCount: Int, linkedTasks: [RoadmapLinkedTask] = [], extraTasksCount: Int, needsYou: Bool, subItemsTotal: Int, subItemsDone: Int, blockedByCount: Int, commentsCount: Int, createdVia: String, contentProvenance: String, actor: RoadmapActor, position: Double, createdAt: String, updatedAt: String, completedAt: String? = nil, archivedAt: String? = nil) {
+        self.id = id
+        self.version = version
+        self.boardId = boardId
+        self.columnId = columnId
+        self.parentItemId = parentItemId
+        self.parentTitle = parentTitle
+        self.repo = repo
+        self.projectName = projectName
+        self.schemaId = schemaId
+        self.title = title
+        self.priority = priority
+        self.assignee = assignee
+        self.dueAt = dueAt
+        self.labels = labels
+        self.extraLabelsCount = extraLabelsCount
+        self.linkedTasks = linkedTasks
+        self.extraTasksCount = extraTasksCount
+        self.needsYou = needsYou
+        self.subItemsTotal = subItemsTotal
+        self.subItemsDone = subItemsDone
+        self.blockedByCount = blockedByCount
+        self.commentsCount = commentsCount
+        self.createdVia = createdVia
+        self.contentProvenance = contentProvenance
+        self.actor = actor
+        self.position = position
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.completedAt = completedAt
+        self.archivedAt = archivedAt
+    }
+}
+
+public struct RoadmapColumnView: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let role: String
+    public let wipLimit: Int?
+    public let position: Double
+    public let totalCount: Int
+    public let shownCount: Int
+    public let hasMore: Bool
+    public let nextCursor: String?
+    public let items: [RoadmapCard]
+
+    public init(id: String, name: String, role: String, wipLimit: Int? = nil, position: Double, totalCount: Int, shownCount: Int, hasMore: Bool, nextCursor: String? = nil, items: [RoadmapCard] = []) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.wipLimit = wipLimit
+        self.position = position
+        self.totalCount = totalCount
+        self.shownCount = shownCount
+        self.hasMore = hasMore
+        self.nextCursor = nextCursor
+        self.items = items
+    }
+}
+
+public struct RoadmapProjectOption: Codable, Equatable, Sendable {
+    public let path: String
+    public let name: String
+
+    public init(path: String, name: String) {
+        self.path = path
+        self.name = name
+    }
+}
+
+public struct RoadmapBoardResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let board: RoadmapBoardSummary
+    public let columns: [RoadmapColumnView]
+    public let projects: [RoadmapProjectOption]
+    public let latestSeq: Int
+    public let canEdit: Bool
+    public let totalCount: Int
+    public let shownCount: Int
+
+    public init(version: Int = 1, board: RoadmapBoardSummary, columns: [RoadmapColumnView] = [], projects: [RoadmapProjectOption] = [], latestSeq: Int, canEdit: Bool, totalCount: Int, shownCount: Int) {
+        self.version = version
+        self.board = board
+        self.columns = columns
+        self.projects = projects
+        self.latestSeq = latestSeq
+        self.canEdit = canEdit
+        self.totalCount = totalCount
+        self.shownCount = shownCount
+    }
+}
+
+public struct RoadmapColumnPageResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let boardId: String
+    public let columnId: String
+    public let items: [RoadmapCard]
+    public let totalCount: Int
+    public let hasMore: Bool
+    public let nextCursor: String?
+
+    public init(version: Int = 1, boardId: String, columnId: String, items: [RoadmapCard] = [], totalCount: Int, hasMore: Bool, nextCursor: String? = nil) {
+        self.version = version
+        self.boardId = boardId
+        self.columnId = columnId
+        self.items = items
+        self.totalCount = totalCount
+        self.hasMore = hasMore
+        self.nextCursor = nextCursor
+    }
+}
+
+public enum RoadmapMarkdownInline: Codable, Equatable, Sendable {
+    case text(text: String)
+    case bold(text: String)
+    case code(text: String)
+    case link(label: String, url: String)
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, text, label, url }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "text":
+            self = .text(text: try c.decode(String.self, forKey: .text))
+        case "bold":
+            self = .bold(text: try c.decode(String.self, forKey: .text))
+        case "code":
+            self = .code(text: try c.decode(String.self, forKey: .text))
+        case "link":
+            self = .link(label: try c.decode(String.self, forKey: .label), url: try c.decode(String.self, forKey: .url))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .text(let text):
+            try c.encode("text", forKey: .kind)
+            try c.encode(text, forKey: .text)
+        case .bold(let text):
+            try c.encode("bold", forKey: .kind)
+            try c.encode(text, forKey: .text)
+        case .code(let text):
+            try c.encode("code", forKey: .kind)
+            try c.encode(text, forKey: .text)
+        case .link(let label, let url):
+            try c.encode("link", forKey: .kind)
+            try c.encode(label, forKey: .label)
+            try c.encode(url, forKey: .url)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+public struct RoadmapMarkdownListItem: Codable, Equatable, Sendable {
+    public let value: Int?
+    public let pieces: [RoadmapMarkdownInline]
+
+    public init(value: Int? = nil, pieces: [RoadmapMarkdownInline] = []) {
+        self.value = value
+        self.pieces = pieces
+    }
+}
+
+public enum RoadmapMarkdownBlock: Codable, Equatable, Sendable {
+    case paragraph(lines: [[RoadmapMarkdownInline]])
+    case list(ordered: Bool, items: [RoadmapMarkdownListItem])
+    case code(lang: String, code: String)
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, lines, ordered, items, lang, code }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "paragraph":
+            self = .paragraph(lines: try c.decode([[RoadmapMarkdownInline]].self, forKey: .lines))
+        case "list":
+            self = .list(ordered: try c.decode(Bool.self, forKey: .ordered), items: try c.decode([RoadmapMarkdownListItem].self, forKey: .items))
+        case "code":
+            self = .code(lang: try c.decode(String.self, forKey: .lang), code: try c.decode(String.self, forKey: .code))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .paragraph(let lines):
+            try c.encode("paragraph", forKey: .kind)
+            try c.encode(lines, forKey: .lines)
+        case .list(let ordered, let items):
+            try c.encode("list", forKey: .kind)
+            try c.encode(ordered, forKey: .ordered)
+            try c.encode(items, forKey: .items)
+        case .code(let lang, let code):
+            try c.encode("code", forKey: .kind)
+            try c.encode(lang, forKey: .lang)
+            try c.encode(code, forKey: .code)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+public struct RoadmapLink: Codable, Equatable, Sendable {
+    public let label: String
+    public let url: String
+
+    public init(label: String, url: String) {
+        self.label = label
+        self.url = url
+    }
+}
+
+public struct RoadmapItem: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let version: Int
+    public let boardId: String
+    public let columnId: String
+    public let parentItemId: String?
+    public let parentTitle: String?
+    public let repo: String?
+    public let projectName: String?
+    public let schemaId: String
+    public let title: String
+    public let priority: Int
+    public let assignee: String?
+    public let dueAt: String?
+    public let labels: [RoadmapLabel]
+    public let extraLabelsCount: Int
+    public let linkedTasks: [RoadmapLinkedTask]
+    public let extraTasksCount: Int
+    public let needsYou: Bool
+    public let subItemsTotal: Int
+    public let subItemsDone: Int
+    public let blockedByCount: Int
+    public let commentsCount: Int
+    public let createdVia: String
+    public let contentProvenance: String
+    public let actor: RoadmapActor
+    public let position: Double
+    public let createdAt: String
+    public let updatedAt: String
+    public let completedAt: String?
+    public let archivedAt: String?
+    public let body: String
+    public let bodyBlocks: [RoadmapMarkdownBlock]
+    public let links: [RoadmapLink]
+    public let allLabels: [RoadmapLabel]
+    public let allLinkedTasks: [RoadmapLinkedTask]
+    public let sourceRef: String?
+    public let archiveReason: String?
+    public let archivedBy: String?
+
+    public init(id: String, version: Int = 1, boardId: String, columnId: String, parentItemId: String? = nil, parentTitle: String? = nil, repo: String? = nil, projectName: String? = nil, schemaId: String, title: String, priority: Int, assignee: String? = nil, dueAt: String? = nil, labels: [RoadmapLabel] = [], extraLabelsCount: Int, linkedTasks: [RoadmapLinkedTask] = [], extraTasksCount: Int, needsYou: Bool, subItemsTotal: Int, subItemsDone: Int, blockedByCount: Int, commentsCount: Int, createdVia: String, contentProvenance: String, actor: RoadmapActor, position: Double, createdAt: String, updatedAt: String, completedAt: String? = nil, archivedAt: String? = nil, body: String, bodyBlocks: [RoadmapMarkdownBlock] = [], links: [RoadmapLink] = [], allLabels: [RoadmapLabel] = [], allLinkedTasks: [RoadmapLinkedTask] = [], sourceRef: String? = nil, archiveReason: String? = nil, archivedBy: String? = nil) {
+        self.id = id
+        self.version = version
+        self.boardId = boardId
+        self.columnId = columnId
+        self.parentItemId = parentItemId
+        self.parentTitle = parentTitle
+        self.repo = repo
+        self.projectName = projectName
+        self.schemaId = schemaId
+        self.title = title
+        self.priority = priority
+        self.assignee = assignee
+        self.dueAt = dueAt
+        self.labels = labels
+        self.extraLabelsCount = extraLabelsCount
+        self.linkedTasks = linkedTasks
+        self.extraTasksCount = extraTasksCount
+        self.needsYou = needsYou
+        self.subItemsTotal = subItemsTotal
+        self.subItemsDone = subItemsDone
+        self.blockedByCount = blockedByCount
+        self.commentsCount = commentsCount
+        self.createdVia = createdVia
+        self.contentProvenance = contentProvenance
+        self.actor = actor
+        self.position = position
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.completedAt = completedAt
+        self.archivedAt = archivedAt
+        self.body = body
+        self.bodyBlocks = bodyBlocks
+        self.links = links
+        self.allLabels = allLabels
+        self.allLinkedTasks = allLinkedTasks
+        self.sourceRef = sourceRef
+        self.archiveReason = archiveReason
+        self.archivedBy = archivedBy
+    }
+}
+
+public struct RoadmapColumnSummary: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let role: String
+    public let wipLimit: Int?
+    public let position: Double
+
+    public init(id: String, name: String, role: String, wipLimit: Int? = nil, position: Double) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.wipLimit = wipLimit
+        self.position = position
+    }
+}
+
+public struct RoadmapDep: Codable, Equatable, Sendable {
+    public let itemId: String
+    public let title: String
+    public let columnId: String
+    public let kind: String
+    public let direction: String
+
+    public init(itemId: String, title: String, columnId: String, kind: String, direction: String) {
+        self.itemId = itemId
+        self.title = title
+        self.columnId = columnId
+        self.kind = kind
+        self.direction = direction
+    }
+}
+
+public struct RoadmapComment: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let body: String
+    public let blocks: [RoadmapMarkdownBlock]
+    public let actor: RoadmapActor
+    public let contentProvenance: String
+    public let createdAt: String
+
+    public init(id: Int, body: String, blocks: [RoadmapMarkdownBlock] = [], actor: RoadmapActor, contentProvenance: String, createdAt: String) {
+        self.id = id
+        self.body = body
+        self.blocks = blocks
+        self.actor = actor
+        self.contentProvenance = contentProvenance
+        self.createdAt = createdAt
+    }
+}
+
+public struct RoadmapEvent: Codable, Equatable, Sendable {
+    public let seq: Int
+    public let boardId: String
+    public let itemId: String?
+    public let repo: String?
+    public let kind: String
+    public let actor: RoadmapActor
+    public let detail: [String: String]
+    public let createdAt: String
+
+    public init(seq: Int, boardId: String, itemId: String? = nil, repo: String? = nil, kind: String, actor: RoadmapActor, detail: [String: String] = [:], createdAt: String) {
+        self.seq = seq
+        self.boardId = boardId
+        self.itemId = itemId
+        self.repo = repo
+        self.kind = kind
+        self.actor = actor
+        self.detail = detail
+        self.createdAt = createdAt
+    }
+}
+
+public struct RoadmapItemDetailResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let item: RoadmapItem
+    public let columns: [RoadmapColumnSummary]
+    public let subItems: [RoadmapCard]
+    public let deps: [RoadmapDep]
+    public let comments: [RoadmapComment]
+    public let activity: [RoadmapEvent]
+    public let projects: [RoadmapProjectOption]
+    public let canEdit: Bool
+    public let canPromote: Bool
+
+    public init(version: Int = 1, item: RoadmapItem, columns: [RoadmapColumnSummary] = [], subItems: [RoadmapCard] = [], deps: [RoadmapDep] = [], comments: [RoadmapComment] = [], activity: [RoadmapEvent] = [], projects: [RoadmapProjectOption] = [], canEdit: Bool, canPromote: Bool) {
+        self.version = version
+        self.item = item
+        self.columns = columns
+        self.subItems = subItems
+        self.deps = deps
+        self.comments = comments
+        self.activity = activity
+        self.projects = projects
+        self.canEdit = canEdit
+        self.canPromote = canPromote
+    }
+}
+
+public struct RoadmapEventsResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let boardId: String
+    public let events: [RoadmapEvent]
+    public let latestSeq: Int
+
+    public init(version: Int = 1, boardId: String, events: [RoadmapEvent] = [], latestSeq: Int) {
+        self.version = version
+        self.boardId = boardId
+        self.events = events
+        self.latestSeq = latestSeq
+    }
+}
+
+public struct RoadmapSchemaField: Codable, Equatable, Sendable {
+    public let name: String
+    public let kind: String
+    public let required: Bool
+    public let values: [String]?
+
+    public init(name: String, kind: String, required: Bool, values: [String]? = nil) {
+        self.name = name
+        self.kind = kind
+        self.required = required
+        self.values = values
+    }
+}
+
+public struct RoadmapSchemaDef: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let fields: [RoadmapSchemaField]
+
+    public init(id: String, title: String, fields: [RoadmapSchemaField] = []) {
+        self.id = id
+        self.title = title
+        self.fields = fields
+    }
+}
+
+public struct RoadmapLimits: Codable, Equatable, Sendable {
+    public let title: Int
+    public let body: Int
+    public let comment: Int
+    public let maxLabelsPerItem: Int
+    public let maxDepsPerItem: Int
+    public let maxLinksPerItem: Int
+    public let maxBulkItems: Int
+
+    public init(title: Int, body: Int, comment: Int, maxLabelsPerItem: Int, maxDepsPerItem: Int, maxLinksPerItem: Int, maxBulkItems: Int) {
+        self.title = title
+        self.body = body
+        self.comment = comment
+        self.maxLabelsPerItem = maxLabelsPerItem
+        self.maxDepsPerItem = maxDepsPerItem
+        self.maxLinksPerItem = maxLinksPerItem
+        self.maxBulkItems = maxBulkItems
+    }
+}
+
+public struct RoadmapSchemaResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let board: RoadmapBoardSummary
+    public let columns: [RoadmapColumnSummary]
+    public let allowedRepos: [RoadmapProjectOption]
+    public let schemas: [RoadmapSchemaDef]
+    public let labelConvention: String
+    public let limits: RoadmapLimits
+
+    public init(version: Int = 1, board: RoadmapBoardSummary, columns: [RoadmapColumnSummary] = [], allowedRepos: [RoadmapProjectOption] = [], schemas: [RoadmapSchemaDef] = [], labelConvention: String, limits: RoadmapLimits) {
+        self.version = version
+        self.board = board
+        self.columns = columns
+        self.allowedRepos = allowedRepos
+        self.schemas = schemas
+        self.labelConvention = labelConvention
+        self.limits = limits
+    }
+}
+
+public struct RoadmapMutatedResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let ok: Bool
+    public let error: String?
+    public let message: String?
+    public let itemId: String?
+    public let itemVersion: Int?
+    public let seq: Int?
+    public let affected: Int
+    public let replayed: Bool
+
+    public init(version: Int = 1, ok: Bool, error: String? = nil, message: String? = nil, itemId: String? = nil, itemVersion: Int? = nil, seq: Int? = nil, affected: Int, replayed: Bool) {
+        self.version = version
+        self.ok = ok
+        self.error = error
+        self.message = message
+        self.itemId = itemId
+        self.itemVersion = itemVersion
+        self.seq = seq
+        self.affected = affected
+        self.replayed = replayed
+    }
+}
+
+public struct RoadmapPromoteAcceptance: Codable, Equatable, Sendable {
+    public let id: String
+    public let statement: String
+    public let how: String?
+    public let evidence: [String]
+
+    public init(id: String, statement: String, how: String? = nil, evidence: [String] = []) {
+        self.id = id
+        self.statement = statement
+        self.how = how
+        self.evidence = evidence
+    }
+}
+
+public struct RoadmapPromotePreviewResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let itemId: String
+    public let itemVersion: Int
+    public let boardId: String
+    public let proposalDigest: String
+    public let repo: String?
+    public let title: String
+    public let goal: String
+    public let outOfScope: String?
+    public let touches: [String]
+    public let acceptance: [RoadmapPromoteAcceptance]
+    public let contentProvenance: String
+    public let createdVia: String
+    public let quarantined: Bool
+    public let planning: String
+    public let deliverable: String
+    public let checks: String?
+    public let existingTaskIds: [String]
+    public let requiresAdditionalAck: Bool
+    public let allowAdditionalTask: Bool
+    public let projects: [RoadmapProjectOption]
+
+    public init(version: Int = 1, itemId: String, itemVersion: Int, boardId: String, proposalDigest: String, repo: String? = nil, title: String, goal: String, outOfScope: String? = nil, touches: [String] = [], acceptance: [RoadmapPromoteAcceptance] = [], contentProvenance: String, createdVia: String, quarantined: Bool, planning: String, deliverable: String, checks: String? = nil, existingTaskIds: [String] = [], requiresAdditionalAck: Bool, allowAdditionalTask: Bool, projects: [RoadmapProjectOption] = []) {
+        self.version = version
+        self.itemId = itemId
+        self.itemVersion = itemVersion
+        self.boardId = boardId
+        self.proposalDigest = proposalDigest
+        self.repo = repo
+        self.title = title
+        self.goal = goal
+        self.outOfScope = outOfScope
+        self.touches = touches
+        self.acceptance = acceptance
+        self.contentProvenance = contentProvenance
+        self.createdVia = createdVia
+        self.quarantined = quarantined
+        self.planning = planning
+        self.deliverable = deliverable
+        self.checks = checks
+        self.existingTaskIds = existingTaskIds
+        self.requiresAdditionalAck = requiresAdditionalAck
+        self.allowAdditionalTask = allowAdditionalTask
+        self.projects = projects
+    }
+}
+
+public struct RoadmapPromotedResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let ok: Bool
+    public let error: String?
+    public let message: String?
+    public let itemId: String
+    public let taskId: String?
+    public let taskHref: String?
+    public let replayed: Bool
+
+    public init(version: Int = 1, ok: Bool, error: String? = nil, message: String? = nil, itemId: String, taskId: String? = nil, taskHref: String? = nil, replayed: Bool) {
+        self.version = version
+        self.ok = ok
+        self.error = error
+        self.message = message
+        self.itemId = itemId
+        self.taskId = taskId
+        self.taskHref = taskHref
+        self.replayed = replayed
+    }
+}
+
 public struct LinkRedemptionRequest: Codable, Equatable, Sendable {
     public let code: String
 
     public init(code: String) {
         self.code = code
+    }
+}
+
+public struct RoadmapCreateItemRequest: Codable, Equatable, Sendable {
+    public let boardId: String?
+    public let columnId: String?
+    public let parentItemId: String?
+    public let repo: String?
+    public let schemaId: String?
+    public let title: String
+    public let body: String?
+    public let priority: Int?
+    public let assignee: String?
+    public let dueAt: String?
+    public let links: [RoadmapLink]?
+    public let labels: [String]?
+    public let sourceRef: String?
+    public let dedupeKey: String?
+    public let idempotencyKey: String?
+
+    public init(boardId: String? = nil, columnId: String? = nil, parentItemId: String? = nil, repo: String? = nil, schemaId: String? = nil, title: String, body: String? = nil, priority: Int? = nil, assignee: String? = nil, dueAt: String? = nil, links: [RoadmapLink]? = nil, labels: [String]? = nil, sourceRef: String? = nil, dedupeKey: String? = nil, idempotencyKey: String? = nil) {
+        self.boardId = boardId
+        self.columnId = columnId
+        self.parentItemId = parentItemId
+        self.repo = repo
+        self.schemaId = schemaId
+        self.title = title
+        self.body = body
+        self.priority = priority
+        self.assignee = assignee
+        self.dueAt = dueAt
+        self.links = links
+        self.labels = labels
+        self.sourceRef = sourceRef
+        self.dedupeKey = dedupeKey
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct RoadmapUpdateItemRequest: Codable, Equatable, Sendable {
+    public let version: Int?
+    public let title: String?
+    public let body: String?
+    public let priority: Int?
+    public let assignee: String?
+    public let dueAt: String?
+    public let repo: String?
+    public let links: [RoadmapLink]?
+    public let archived: Bool?
+    public let archiveReason: String?
+
+    public init(version: Int? = nil, title: String? = nil, body: String? = nil, priority: Int? = nil, assignee: String? = nil, dueAt: String? = nil, repo: String? = nil, links: [RoadmapLink]? = nil, archived: Bool? = nil, archiveReason: String? = nil) {
+        self.version = version
+        self.title = title
+        self.body = body
+        self.priority = priority
+        self.assignee = assignee
+        self.dueAt = dueAt
+        self.repo = repo
+        self.links = links
+        self.archived = archived
+        self.archiveReason = archiveReason
+    }
+}
+
+public struct RoadmapMoveItemRequest: Codable, Equatable, Sendable {
+    public let columnId: String
+    public let beforeItemId: String?
+    public let afterItemId: String?
+    public let position: Double?
+    public let version: Int?
+
+    public init(columnId: String, beforeItemId: String? = nil, afterItemId: String? = nil, position: Double? = nil, version: Int? = nil) {
+        self.columnId = columnId
+        self.beforeItemId = beforeItemId
+        self.afterItemId = afterItemId
+        self.position = position
+        self.version = version
+    }
+}
+
+public struct RoadmapLabelsRequest: Codable, Equatable, Sendable {
+    public let add: [String]?
+    public let remove: [String]?
+
+    public init(add: [String]? = nil, remove: [String]? = nil) {
+        self.add = add
+        self.remove = remove
+    }
+}
+
+public struct RoadmapDepsRequest: Codable, Equatable, Sendable {
+    public let action: String
+    public let kind: String
+    public let targetItemId: String
+
+    public init(action: String, kind: String, targetItemId: String) {
+        self.action = action
+        self.kind = kind
+        self.targetItemId = targetItemId
+    }
+}
+
+public struct RoadmapCommentRequest: Codable, Equatable, Sendable {
+    public let body: String
+    public let idempotencyKey: String?
+
+    public init(body: String, idempotencyKey: String? = nil) {
+        self.body = body
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct RoadmapLinkRequest: Codable, Equatable, Sendable {
+    public let taskId: String
+    public let relation: String?
+    public let unlink: Bool?
+
+    public init(taskId: String, relation: String? = nil, unlink: Bool? = nil) {
+        self.taskId = taskId
+        self.relation = relation
+        self.unlink = unlink
+    }
+}
+
+public struct RoadmapBulkRequest: Codable, Equatable, Sendable {
+    public let itemIds: [String]
+    public let columnId: String?
+    public let priority: Int?
+    public let addLabels: [String]?
+    public let removeLabels: [String]?
+    public let archive: Bool?
+    public let archiveReason: String?
+
+    public init(itemIds: [String] = [], columnId: String? = nil, priority: Int? = nil, addLabels: [String]? = nil, removeLabels: [String]? = nil, archive: Bool? = nil, archiveReason: String? = nil) {
+        self.itemIds = itemIds
+        self.columnId = columnId
+        self.priority = priority
+        self.addLabels = addLabels
+        self.removeLabels = removeLabels
+        self.archive = archive
+        self.archiveReason = archiveReason
+    }
+}
+
+public struct RoadmapPromotePreviewRequest: Codable, Equatable, Sendable {
+    public let repo: String?
+    public let title: String?
+    public let goal: String?
+    public let outOfScope: String?
+    public let touches: [String]?
+    public let acceptance: [RoadmapPromoteAcceptance]?
+    public let planning: String?
+    public let deliverable: String?
+    public let checks: String?
+    public let allowAdditionalTask: Bool?
+
+    public init(repo: String? = nil, title: String? = nil, goal: String? = nil, outOfScope: String? = nil, touches: [String]? = nil, acceptance: [RoadmapPromoteAcceptance]? = nil, planning: String? = nil, deliverable: String? = nil, checks: String? = nil, allowAdditionalTask: Bool? = nil) {
+        self.repo = repo
+        self.title = title
+        self.goal = goal
+        self.outOfScope = outOfScope
+        self.touches = touches
+        self.acceptance = acceptance
+        self.planning = planning
+        self.deliverable = deliverable
+        self.checks = checks
+        self.allowAdditionalTask = allowAdditionalTask
+    }
+}
+
+public struct RoadmapPromoteRequest: Codable, Equatable, Sendable {
+    public let itemVersion: Int
+    public let proposalDigest: String
+    public let repo: String
+    public let title: String
+    public let goal: String
+    public let outOfScope: String?
+    public let touches: [String]?
+    public let acceptance: [RoadmapPromoteAcceptance]
+    public let planning: String?
+    public let deliverable: String?
+    public let checks: String?
+    public let allowAdditionalTask: Bool?
+    public let idempotencyKey: String?
+
+    public init(itemVersion: Int, proposalDigest: String, repo: String, title: String, goal: String, outOfScope: String? = nil, touches: [String]? = nil, acceptance: [RoadmapPromoteAcceptance] = [], planning: String? = nil, deliverable: String? = nil, checks: String? = nil, allowAdditionalTask: Bool? = nil, idempotencyKey: String? = nil) {
+        self.itemVersion = itemVersion
+        self.proposalDigest = proposalDigest
+        self.repo = repo
+        self.title = title
+        self.goal = goal
+        self.outOfScope = outOfScope
+        self.touches = touches
+        self.acceptance = acceptance
+        self.planning = planning
+        self.deliverable = deliverable
+        self.checks = checks
+        self.allowAdditionalTask = allowAdditionalTask
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct RoadmapViewSaveRequest: Codable, Equatable, Sendable {
+    public let id: String?
+    public let boardId: String?
+    public let name: String
+    public let shared: Bool?
+    public let isDefault: Bool?
+    public let spec: [String: String]
+
+    public init(id: String? = nil, boardId: String? = nil, name: String, shared: Bool? = nil, isDefault: Bool? = nil, spec: [String: String] = [:]) {
+        self.id = id
+        self.boardId = boardId
+        self.name = name
+        self.shared = shared
+        self.isDefault = isDefault
+        self.spec = spec
+    }
+}
+
+public struct RoadmapConfigColumn: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let role: String
+    public let wipLimit: Int?
+    public let position: Double
+    public let archived: Bool?
+
+    public init(id: String, name: String, role: String, wipLimit: Int? = nil, position: Double, archived: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.wipLimit = wipLimit
+        self.position = position
+        self.archived = archived
+    }
+}
+
+public struct RoadmapConfigRequest: Codable, Equatable, Sendable {
+    public let boardId: String?
+    public let name: String?
+    public let statusSync: Bool?
+    public let agentInboxColumnId: String?
+    public let columns: [RoadmapConfigColumn]?
+    public let migrateToColumnId: String?
+
+    public init(boardId: String? = nil, name: String? = nil, statusSync: Bool? = nil, agentInboxColumnId: String? = nil, columns: [RoadmapConfigColumn]? = nil, migrateToColumnId: String? = nil) {
+        self.boardId = boardId
+        self.name = name
+        self.statusSync = statusSync
+        self.agentInboxColumnId = agentInboxColumnId
+        self.columns = columns
+        self.migrateToColumnId = migrateToColumnId
     }
 }
 

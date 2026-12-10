@@ -53,6 +53,16 @@ const FIXTURES: Record<string, EngineResponseName> = {
   "direct-chat-ship-refused.json": "directChatShipped",
   "direct-chat-attached.json": "directChatAttached",
   "direct-chat-attach-refused.json": "directChatAttached",
+  "roadmap-board.json": "roadmapBoard",
+  "roadmap-column-page.json": "roadmapColumnPage",
+  "roadmap-item-detail.json": "roadmapItemDetail",
+  "roadmap-events.json": "roadmapEvents",
+  "roadmap-schema.json": "roadmapSchema",
+  "roadmap-mutated.json": "roadmapMutated",
+  "roadmap-mutated-refused.json": "roadmapMutated",
+  "roadmap-promote-preview.json": "roadmapPromotePreview",
+  "roadmap-promoted.json": "roadmapPromoted",
+  "roadmap-promoted-refused.json": "roadmapPromoted",
 };
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(name, DIR), "utf8"));
 

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "ok": false,
+  "error": "conflict",
+  "message": "This item changed since you opened it. Reload and try again.",
+  "itemId": "rm-1",
+  "itemVersion": 3,
+  "seq": null,
+  "affected": 0,
+  "replayed": false
+}

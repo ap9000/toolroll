@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "itemId": "rm-2",
+  "itemVersion": 1,
+  "boardId": "global",
+  "proposalDigest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "repo": "/projects/demo",
+  "title": "Retry button flickers after network drop",
+  "goal": "Debounce retry state transitions after reconnect.",
+  "outOfScope": null,
+  "touches": [],
+  "acceptance": [
+    {
+      "id": "a1",
+      "statement": "Retry button stays stable when network drops and recovers.",
+      "how": "Vitest unit test",
+      "evidence": []
+    }
+  ],
+  "contentProvenance": "agent",
+  "createdVia": "auto-review",
+  "quarantined": true,
+  "planning": "auto",
+  "deliverable": "branch",
+  "checks": null,
+  "existingTaskIds": [],
+  "requiresAdditionalAck": false,
+  "allowAdditionalTask": false,
+  "projects": [
+    { "path": "/projects/demo", "name": "demo" }
+  ]
+}

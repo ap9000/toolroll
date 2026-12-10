@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "board": {
+    "id": "global",
+    "repo": null,
+    "name": "Roadmap",
+    "agentInboxColumnId": "inbox",
+    "statusSync": false
+  },
+  "columns": [
+    { "id": "inbox", "name": "Inbox", "role": "inbox", "wipLimit": null, "position": 1000 },
+    { "id": "next", "name": "Next up", "role": "next_up", "wipLimit": null, "position": 2000 },
+    { "id": "in_progress", "name": "In progress", "role": "in_progress", "wipLimit": null, "position": 3000 },
+    { "id": "done", "name": "Done", "role": "done", "wipLimit": null, "position": 4000 }
+  ],
+  "allowedRepos": [
+    { "path": "/projects/demo", "name": "demo" }
+  ],
+  "schemas": [
+    { "id": "item@1", "title": "Item", "fields": [] },
+    {
+      "id": "bug@1",
+      "title": "Bug",
+      "fields": [
+        { "name": "severity", "kind": "enum", "required": false, "values": ["low", "medium", "high", "critical"] },
+        { "name": "repro", "kind": "text", "required": false }
+      ]
+    }
+  ],
+  "labelConvention": "k=v (lowercase key 1..24 chars, value 1..48 chars)",
+  "limits": {
+    "title": 240,
+    "body": 32768,
+    "comment": 8192,
+    "maxLabelsPerItem": 24,
+    "maxDepsPerItem": 32,
+    "maxLinksPerItem": 16,
+    "maxBulkItems": 100
+  }
+}

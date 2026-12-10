@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "boardId": "global",
+  "columnId": "inbox",
+  "items": [
+    {
+      "id": "rm-3",
+      "version": 1,
+      "boardId": "global",
+      "columnId": "inbox",
+      "parentItemId": null,
+      "parentTitle": null,
+      "repo": "/projects/demo",
+      "projectName": "demo",
+      "schemaId": "item@1",
+      "title": "Document offline retry hints",
+      "priority": 1,
+      "assignee": null,
+      "dueAt": null,
+      "labels": [],
+      "extraLabelsCount": 0,
+      "linkedTasks": [],
+      "extraTasksCount": 0,
+      "needsYou": false,
+      "subItemsTotal": 0,
+      "subItemsDone": 0,
+      "blockedByCount": 0,
+      "commentsCount": 0,
+      "createdVia": "cli",
+      "contentProvenance": "person",
+      "actor": { "person": "alex", "agent": null },
+      "position": 2000,
+      "createdAt": "2026-12-01T12:00:00.000Z",
+      "updatedAt": "2026-12-01T12:00:00.000Z",
+      "completedAt": null,
+      "archivedAt": null
+    }
+  ],
+  "totalCount": 2,
+  "hasMore": false,
+  "nextCursor": null
+}

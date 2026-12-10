@@ -1,0 +1,197 @@
+{
+  "version": 1,
+  "item": {
+    "id": "rm-1",
+    "version": 3,
+    "boardId": "global",
+    "columnId": "in_progress",
+    "parentItemId": null,
+    "parentTitle": null,
+    "repo": "/projects/demo",
+    "projectName": "demo",
+    "schemaId": "feature@1",
+    "title": "Keyboard navigation for the roadmap board",
+    "priority": 3,
+    "assignee": "alex",
+    "dueAt": "2026-12-15T00:00:00.000Z",
+    "labels": [
+      { "k": "area", "v": "web" },
+      { "k": "kind", "v": "feature" }
+    ],
+    "extraLabelsCount": 1,
+    "linkedTasks": [
+      {
+        "taskId": "t-12",
+        "title": "Add roadmap keymap",
+        "relation": "promoted",
+        "state": "waiting",
+        "statusWord": "Needs you",
+        "statusTone": "needs",
+        "needsYou": true,
+        "href": "/t/t-12"
+      }
+    ],
+    "extraTasksCount": 0,
+    "needsYou": true,
+    "subItemsTotal": 1,
+    "subItemsDone": 0,
+    "blockedByCount": 1,
+    "commentsCount": 1,
+    "createdVia": "console",
+    "contentProvenance": "person",
+    "actor": { "person": "alex", "agent": null },
+    "position": 1000,
+    "createdAt": "2026-11-30T09:00:00.000Z",
+    "updatedAt": "2026-12-01T11:30:00.000Z",
+    "completedAt": null,
+    "archivedAt": null,
+    "body": "Support **Linear** keys in `roadmap` via [spec](/roadmap/rm-2).\n\n1. Press `j` and `k` to move.\n\n```ts\nconst scope = \"roadmap\";\n```",
+    "bodyBlocks": [
+      {
+        "kind": "paragraph",
+        "lines": [
+          [
+            { "kind": "text", "text": "Support " },
+            { "kind": "bold", "text": "Linear" },
+            { "kind": "text", "text": " keys in " },
+            { "kind": "code", "text": "roadmap" },
+            { "kind": "text", "text": " via " },
+            { "kind": "link", "label": "spec", "url": "/roadmap/rm-2" },
+            { "kind": "text", "text": "." }
+          ]
+        ]
+      },
+      {
+        "kind": "list",
+        "ordered": true,
+        "items": [
+          {
+            "value": 1,
+            "pieces": [
+              { "kind": "text", "text": "Press " },
+              { "kind": "code", "text": "j" },
+              { "kind": "text", "text": " and " },
+              { "kind": "code", "text": "k" },
+              { "kind": "text", "text": " to move." }
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "code",
+        "lang": "ts",
+        "code": "const scope = \"roadmap\";"
+      }
+    ],
+    "links": [
+      { "label": "Related task", "url": "/t/t-12" }
+    ],
+    "allLabels": [
+      { "k": "area", "v": "web" },
+      { "k": "kind", "v": "feature" },
+      { "k": "release", "v": "1a" }
+    ],
+    "allLinkedTasks": [
+      {
+        "taskId": "t-12",
+        "title": "Add roadmap keymap",
+        "relation": "promoted",
+        "state": "waiting",
+        "statusWord": "Needs you",
+        "statusTone": "needs",
+        "needsYou": true,
+        "href": "/t/t-12"
+      }
+    ],
+    "sourceRef": null,
+    "archiveReason": null,
+    "archivedBy": null
+  },
+  "columns": [
+    { "id": "inbox", "name": "Inbox", "role": "inbox", "wipLimit": null, "position": 1000 },
+    { "id": "next", "name": "Next up", "role": "next_up", "wipLimit": null, "position": 2000 },
+    { "id": "in_progress", "name": "In progress", "role": "in_progress", "wipLimit": 5, "position": 3000 },
+    { "id": "done", "name": "Done", "role": "done", "wipLimit": null, "position": 4000 }
+  ],
+  "subItems": [
+    {
+      "id": "rm-4",
+      "version": 1,
+      "boardId": "global",
+      "columnId": "next",
+      "parentItemId": "rm-1",
+      "parentTitle": "Keyboard navigation for the roadmap board",
+      "repo": "/projects/demo",
+      "projectName": "demo",
+      "schemaId": "item@1",
+      "title": "Wire Cmd+I properties toggle",
+      "priority": 1,
+      "assignee": null,
+      "dueAt": null,
+      "labels": [],
+      "extraLabelsCount": 0,
+      "linkedTasks": [],
+      "extraTasksCount": 0,
+      "needsYou": false,
+      "subItemsTotal": 0,
+      "subItemsDone": 0,
+      "blockedByCount": 0,
+      "commentsCount": 0,
+      "createdVia": "console",
+      "contentProvenance": "person",
+      "actor": { "person": "alex", "agent": null },
+      "position": 1000,
+      "createdAt": "2026-12-01T10:30:00.000Z",
+      "updatedAt": "2026-12-01T10:30:00.000Z",
+      "completedAt": null,
+      "archivedAt": null
+    }
+  ],
+  "deps": [
+    {
+      "itemId": "rm-2",
+      "title": "Retry button flickers after network drop",
+      "columnId": "inbox",
+      "kind": "blocks",
+      "direction": "inbound"
+    }
+  ],
+  "comments": [
+    {
+      "id": 1,
+      "body": "Keep global `c` bound to new item.",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "lines": [
+            [
+              { "kind": "text", "text": "Keep global " },
+              { "kind": "code", "text": "c" },
+              { "kind": "text", "text": " bound to new item." }
+            ]
+          ]
+        }
+      ],
+      "actor": { "person": "alex", "agent": null },
+      "contentProvenance": "person",
+      "createdAt": "2026-12-01T11:00:00.000Z"
+    }
+  ],
+  "activity": [
+    {
+      "seq": 3,
+      "boardId": "global",
+      "itemId": "rm-1",
+      "repo": "/projects/demo",
+      "kind": "moved",
+      "actor": { "person": "alex", "agent": null },
+      "detail": { "from": "next", "to": "in_progress" },
+      "createdAt": "2026-12-01T11:30:00.000Z"
+    }
+  ],
+  "projects": [
+    { "path": "/projects/demo", "name": "demo" }
+  ],
+  "canEdit": true,
+  "canPromote": true
+}

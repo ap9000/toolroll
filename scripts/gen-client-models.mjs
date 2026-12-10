@@ -266,6 +266,88 @@ const PATH_TYPE_NAMES = {
   "responses.directChatShipped#ok=true.ship": { rust: "DirectChatShipSummary", swift: "DirectChatShipSummary" },
   "responses.directChatAttached": { rust: "DirectChatAttached", swift: "DirectChatAttachedResponse", kind: "ok_union" },
   "responses.directChatAttached#ok=true.artifact": { rust: "DirectChatArtifact", swift: "DirectChatArtifact" },
+
+  // Roadmap
+  "responses.roadmapBoard": { rust: "RoadmapBoard", swift: "RoadmapBoardResponse" },
+  "responses.roadmapBoard.board": { rust: "RoadmapBoardSummary", swift: "RoadmapBoardSummary" },
+  "responses.roadmapBoard.columns[]": { rust: "RoadmapColumnView", swift: "RoadmapColumnView" },
+  "responses.roadmapBoard.columns[].items[]": { rust: "RoadmapCard", swift: "RoadmapCard" },
+  "responses.roadmapBoard.columns[].items[].labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
+  "responses.roadmapBoard.columns[].items[].linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapBoard.columns[].items[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
+  "responses.roadmapBoard.projects[]": { rust: "RoadmapProjectOption", swift: "RoadmapProjectOption" },
+
+  "responses.roadmapColumnPage": { rust: "RoadmapColumnPage", swift: "RoadmapColumnPageResponse" },
+  "responses.roadmapColumnPage.items[]": { rust: "RoadmapCard", swift: "RoadmapCard" },
+  "responses.roadmapColumnPage.items[].labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
+  "responses.roadmapColumnPage.items[].linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapColumnPage.items[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
+
+  "responses.roadmapItemDetail": { rust: "RoadmapItemDetail", swift: "RoadmapItemDetailResponse" },
+  "responses.roadmapItemDetail.item": { rust: "RoadmapItemDetailObject", swift: "RoadmapItem" },
+  "responses.roadmapItemDetail.item.labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
+  "responses.roadmapItemDetail.item.linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapItemDetail.item.actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
+  "responses.roadmapItemDetail.item.bodyBlocks[]": { rust: "RoadmapMarkdownBlock", swift: "RoadmapMarkdownBlock", kind: "tagged_union", tag: "kind" },
+  "responses.roadmapItemDetail.item.bodyBlocks[]#paragraph.lines[][]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
+  "responses.roadmapItemDetail.item.bodyBlocks[]#list.items[]": { rust: "RoadmapMarkdownListItem", swift: "RoadmapMarkdownListItem" },
+  "responses.roadmapItemDetail.item.bodyBlocks[]#list.items[].pieces[]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
+  "responses.roadmapItemDetail.item.links[]": { rust: "RoadmapLink", swift: "RoadmapLink" },
+  "responses.roadmapItemDetail.item.allLabels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
+  "responses.roadmapItemDetail.item.allLinkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapItemDetail.columns[]": { rust: "RoadmapColumnSummary", swift: "RoadmapColumnSummary" },
+  "responses.roadmapItemDetail.subItems[]": { rust: "RoadmapCard", swift: "RoadmapCard" },
+  "responses.roadmapItemDetail.subItems[].labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
+  "responses.roadmapItemDetail.subItems[].linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapItemDetail.subItems[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
+  "responses.roadmapItemDetail.deps[]": { rust: "RoadmapDep", swift: "RoadmapDep" },
+  "responses.roadmapItemDetail.comments[]": { rust: "RoadmapComment", swift: "RoadmapComment" },
+  "responses.roadmapItemDetail.comments[].blocks[]": { rust: "RoadmapMarkdownBlock", swift: "RoadmapMarkdownBlock", kind: "tagged_union", tag: "kind" },
+  "responses.roadmapItemDetail.comments[].blocks[]#paragraph.lines[][]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
+  "responses.roadmapItemDetail.comments[].blocks[]#list.items[]": { rust: "RoadmapMarkdownListItem", swift: "RoadmapMarkdownListItem" },
+  "responses.roadmapItemDetail.comments[].blocks[]#list.items[].pieces[]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
+  "responses.roadmapItemDetail.comments[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
+  "responses.roadmapItemDetail.activity[]": { rust: "RoadmapEvent", swift: "RoadmapEvent" },
+  "responses.roadmapItemDetail.activity[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
+  "responses.roadmapItemDetail.projects[]": { rust: "RoadmapProjectOption", swift: "RoadmapProjectOption" },
+
+  "responses.roadmapEvents": { rust: "RoadmapEvents", swift: "RoadmapEventsResponse" },
+  "responses.roadmapEvents.events[]": { rust: "RoadmapEvent", swift: "RoadmapEvent" },
+  "responses.roadmapEvents.events[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
+
+  "responses.roadmapSchema": { rust: "RoadmapSchemaRead", swift: "RoadmapSchemaResponse" },
+  "responses.roadmapSchema.board": { rust: "RoadmapBoardSummary", swift: "RoadmapBoardSummary" },
+  "responses.roadmapSchema.columns[]": { rust: "RoadmapColumnSummary", swift: "RoadmapColumnSummary" },
+  "responses.roadmapSchema.allowedRepos[]": { rust: "RoadmapProjectOption", swift: "RoadmapProjectOption" },
+  "responses.roadmapSchema.schemas[]": { rust: "RoadmapSchemaDef", swift: "RoadmapSchemaDef" },
+  "responses.roadmapSchema.schemas[].fields[]": { rust: "RoadmapSchemaField", swift: "RoadmapSchemaField" },
+  "responses.roadmapSchema.limits": { rust: "RoadmapLimits", swift: "RoadmapLimits" },
+
+  "responses.roadmapMutated": { rust: "RoadmapMutated", swift: "RoadmapMutatedResponse" },
+
+  "responses.roadmapPromotePreview": { rust: "RoadmapPromotePreview", swift: "RoadmapPromotePreviewResponse" },
+  "responses.roadmapPromotePreview.acceptance[]": { rust: "RoadmapPromoteAcceptance", swift: "RoadmapPromoteAcceptance" },
+  "responses.roadmapPromotePreview.projects[]": { rust: "RoadmapProjectOption", swift: "RoadmapProjectOption" },
+
+  "responses.roadmapPromoted": { rust: "RoadmapPromoted", swift: "RoadmapPromotedResponse" },
+
+  "requests.roadmapCreateItem": { rust: "RoadmapCreateItemRequest", swift: "RoadmapCreateItemRequest" },
+  "requests.roadmapCreateItem.links[]": { rust: "RoadmapLink", swift: "RoadmapLink" },
+  "requests.roadmapUpdateItem": { rust: "RoadmapUpdateItemRequest", swift: "RoadmapUpdateItemRequest" },
+  "requests.roadmapUpdateItem.links[]": { rust: "RoadmapLink", swift: "RoadmapLink" },
+  "requests.roadmapMoveItem": { rust: "RoadmapMoveItemRequest", swift: "RoadmapMoveItemRequest" },
+  "requests.roadmapLabels": { rust: "RoadmapLabelsRequest", swift: "RoadmapLabelsRequest" },
+  "requests.roadmapDeps": { rust: "RoadmapDepsRequest", swift: "RoadmapDepsRequest" },
+  "requests.roadmapComment": { rust: "RoadmapCommentRequest", swift: "RoadmapCommentRequest" },
+  "requests.roadmapLink": { rust: "RoadmapLinkRequest", swift: "RoadmapLinkRequest" },
+  "requests.roadmapBulk": { rust: "RoadmapBulkRequest", swift: "RoadmapBulkRequest" },
+  "requests.roadmapPromotePreview": { rust: "RoadmapPromotePreviewRequest", swift: "RoadmapPromotePreviewRequest" },
+  "requests.roadmapPromotePreview.acceptance[]": { rust: "RoadmapPromoteAcceptance", swift: "RoadmapPromoteAcceptance" },
+  "requests.roadmapPromote": { rust: "RoadmapPromoteRequest", swift: "RoadmapPromoteRequest" },
+  "requests.roadmapPromote.acceptance[]": { rust: "RoadmapPromoteAcceptance", swift: "RoadmapPromoteAcceptance" },
+  "requests.roadmapViewSave": { rust: "RoadmapViewSaveRequest", swift: "RoadmapViewSaveRequest" },
+  "requests.roadmapConfig": { rust: "RoadmapConfigRequest", swift: "RoadmapConfigRequest" },
+  "requests.roadmapConfig.columns[]": { rust: "RoadmapConfigColumn", swift: "RoadmapConfigColumn" },
 };
 
 // Enum paths -> Rust closed enums (where Rust models use typed enums) and Swift OpenWireEnums. A Swift `open: true` enum
@@ -344,6 +426,12 @@ const RUST_INT_OVERRIDES = {
 
 const RUST_NUMBER_OVERRIDES = {
   "ChatCardChartPoint.value": "serde_json::Number",
+  "RoadmapCard.position": "serde_json::Number",
+  "RoadmapItemDetailObject.position": "serde_json::Number",
+  "RoadmapColumnSummary.position": "serde_json::Number",
+  "RoadmapColumnView.position": "serde_json::Number",
+  "RoadmapMoveItemRequest.position": "serde_json::Number",
+  "RoadmapConfigColumn.position": "serde_json::Number",
 };
 
 // Fields that keep `#[serde(default)]` (no skip_serializing_if) for backward compatibility with older consoles.
@@ -857,6 +945,12 @@ const SWIFT_IDENTIFIABLE_KEY = {
   TaskResultReportFollowUp: "title",
   TaskResultReportShot: "file",
   TaskResultScreenshot: "url",
+  RoadmapColumnView: "id",
+  RoadmapColumnSummary: "id",
+  RoadmapCard: "id",
+  RoadmapItem: "id",
+  RoadmapComment: "id",
+  RoadmapSchemaDef: "id",
 };
 
 // Companion enrichment fields & compatibility adjustments for Swift
@@ -1429,8 +1523,9 @@ function generateSwift(contract, schemas, ir) {
       continue;
     }
 
-    if (name === "ChatCardBlock") {
-      out.push("public enum ChatCardBlock: Codable, Equatable, Sendable {");
+    if (t.kind === "tagged_union" && name !== "LeadCardPrimary") {
+      const tag = t.tag;
+      out.push(`public enum ${name}: Codable, Equatable, Sendable {`);
       for (const v of t.variants) {
         if (v.fields.length === 0) {
           out.push(`    case ${v.tagValue}`);
@@ -1441,7 +1536,7 @@ function generateSwift(contract, schemas, ir) {
       }
       out.push("    case other(String)");
       out.push("");
-      const allKeys = new Set(["kind"]);
+      const allKeys = new Set([tag]);
       for (const v of t.variants) {
         for (const f of v.fields) allKeys.add(f.name);
       }
@@ -1449,8 +1544,8 @@ function generateSwift(contract, schemas, ir) {
       out.push("");
       out.push("    public init(from decoder: Decoder) throws {");
       out.push("        let c = try decoder.container(keyedBy: CodingKeys.self)");
-      out.push("        let kind = try c.decode(String.self, forKey: .kind)");
-      out.push("        switch kind {");
+      out.push(`        let ${tag} = try c.decode(String.self, forKey: .${tag})`);
+      out.push(`        switch ${tag} {`);
       for (const v of t.variants) {
         if (v.fields.length === 0) {
           out.push(`        case "${v.tagValue}": self = .${v.tagValue}`);
@@ -1464,7 +1559,7 @@ function generateSwift(contract, schemas, ir) {
           out.push(`            self = .${v.tagValue}(${decs.join(", ")})`);
         }
       }
-      out.push("        default: self = .other(kind)");
+      out.push(`        default: self = .other(${tag})`);
       out.push("        }");
       out.push("    }");
       out.push("");
@@ -1474,11 +1569,11 @@ function generateSwift(contract, schemas, ir) {
       for (const v of t.variants) {
         if (v.fields.length === 0) {
           out.push(`        case .${v.tagValue}:`);
-          out.push(`            try c.encode("${v.tagValue}", forKey: .kind)`);
+          out.push(`            try c.encode("${v.tagValue}", forKey: .${tag})`);
         } else {
           const bindings = v.fields.map(f => `let ${f.name}`);
           out.push(`        case .${v.tagValue}(${bindings.join(", ")}):`);
-          out.push(`            try c.encode("${v.tagValue}", forKey: .kind)`);
+          out.push(`            try c.encode("${v.tagValue}", forKey: .${tag})`);
           for (const f of v.fields) {
             const isOpt = !f.isRequired || f.nullable;
             if (isOpt) {
@@ -1489,8 +1584,8 @@ function generateSwift(contract, schemas, ir) {
           }
         }
       }
-      out.push("        case .other(let kind):");
-      out.push("            try c.encode(kind, forKey: .kind)");
+      out.push(`        case .other(let ${tag}):`);
+      out.push(`            try c.encode(${tag}, forKey: .${tag})`);
       out.push("        }");
       out.push("    }");
       out.push("}");

@@ -239,6 +239,7 @@ export const roadmapLinkTaskRequestSchema = z.strictObject({
   action: z.enum(["link", "unlink"]),
   taskId: z.string().min(1).max(64),
   relation: z.enum(ROADMAP_TASK_RELATIONS).optional(),
+  unlink: z.boolean().optional(),
 });
 
 export const roadmapViewSaveRequestSchema = z.strictObject({
@@ -272,30 +273,30 @@ export const ROADMAP_BUILTIN_SCHEMAS: readonly RoadmapSchemaDef[] = Object.freez
     id: "bug@1",
     title: "Bug",
     fields: [
-      { name: "severity", type: "enum", required: false, values: ["low", "medium", "high", "critical"] },
-      { name: "repro", type: "text", required: false },
+      { name: "severity", kind: "enum", required: false, values: ["low", "medium", "high", "critical"] },
+      { name: "repro", kind: "text", required: false },
     ],
   },
   {
     id: "feature@1",
     title: "Feature",
     fields: [
-      { name: "impact", type: "enum", required: false, values: ["small", "medium", "large"] },
+      { name: "impact", kind: "enum", required: false, values: ["small", "medium", "large"] },
     ],
   },
   {
     id: "security-finding@1",
     title: "Security finding",
     fields: [
-      { name: "severity", type: "enum", required: true, values: ["low", "medium", "high", "critical"] },
-      { name: "surface", type: "text", required: false },
+      { name: "severity", kind: "enum", required: true, values: ["low", "medium", "high", "critical"] },
+      { name: "surface", kind: "text", required: false },
     ],
   },
   {
     id: "followup@1",
     title: "Follow-up",
     fields: [
-      { name: "source_task", type: "text", required: false },
+      { name: "source_task", kind: "text", required: false },
     ],
   },
 ]);

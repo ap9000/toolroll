@@ -29,7 +29,6 @@ import {
   type RoadmapCreatedVia,
   type RoadmapDepKind,
   type RoadmapDepView,
-  type RoadmapEventDetailValue,
   type RoadmapEventKind,
   type RoadmapEventView,
   type RoadmapEventsRead,
@@ -541,14 +540,15 @@ function parseLinksJson(raw: unknown): RoadmapLink[] {
   }
 }
 
-function parseEventDetail(raw: unknown): Record<string, RoadmapEventDetailValue> {
+function parseEventDetail(raw: unknown): Record<string, string> {
   if (typeof raw !== "string" || raw.trim() === "") return {};
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: Record<string, RoadmapEventDetailValue> = {};
+    const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean") out[k] = v;
+      if (typeof v === "string") out[k] = v;
+      else if (typeof v === "number" || typeof v === "boolean") out[k] = String(v);
     }
     return out;
   } catch {

@@ -247,7 +247,7 @@ export type RoadmapEventView = {
   repo: string | null;
   kind: RoadmapEventKind;
   actor: RoadmapActor;
-  detail: Record<string, RoadmapEventDetailValue>;
+  detail: Record<string, string>;
   createdAt: string;
 };
 
@@ -284,7 +284,7 @@ export type RoadmapEventsRead = {
 
 export type RoadmapSchemaField = {
   name: string;
-  type: "text" | "number" | "enum" | "date" | "person";
+  kind: "text" | "number" | "enum" | "date" | "person";
   required: boolean;
   values?: string[];
 };
