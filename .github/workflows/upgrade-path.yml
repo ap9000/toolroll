@@ -127,14 +127,15 @@ jobs:
           sudo -n "$(command -v node)" "$RUNNER_TEMP/harness/ci-candidate.mjs" prepare --workspace "$GITHUB_WORKSPACE" --temp "$RUNNER_TEMP" --npm-cache "$(npm config get cache)" --tool-cache "$RUNNER_TOOL_CACHE"
           rustup_src="${RUSTUP_HOME:-$HOME/.rustup}"
           cargo_src="${CARGO_HOME:-$HOME/.cargo}"
-          sudo -n cp -a "$rustup_src" /var/so-c/home/.rustup
-          sudo -n cp -a "$cargo_src" /var/so-c/home/.cargo
+          cand_home="/var/so-c/home"
+          sudo -n cp -a "$rustup_src" "$cand_home/.rustup"
+          sudo -n cp -a "$cargo_src" "$cand_home/.cargo"
           if [ "$cargo_src" != "$HOME/.cargo" ] && [ -d "$HOME/.cargo" ]; then
             for sub in registry git; do
-              if [ -d "$HOME/.cargo/$sub" ]; then sudo -n cp -a "$HOME/.cargo/$sub" "/var/so-c/home/.cargo/$sub"; fi
+              if [ -d "$HOME/.cargo/$sub" ]; then sudo -n cp -a "$HOME/.cargo/$sub" "$cand_home/.cargo/$sub"; fi
             done
           fi
-          sudo -n chown -hR so-candidate:so-candidate /var/so-c/home/.rustup /var/so-c/home/.cargo
+          sudo -n chown -hR so-candidate:so-candidate "$cand_home/.rustup" "$cand_home/.cargo"
       - run: '"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts'
       # Inside this job, not beside it: what it proves is this job's own isolation.
       - run: '"$RUNNER_TEMP/candidate" canary'
