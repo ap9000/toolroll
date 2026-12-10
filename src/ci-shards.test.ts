@@ -219,6 +219,21 @@ describe("ci-speed item 1: timing-balanced shards", () => {
     expect(shards.reduce((sum, one) => sum + one.total, 0)).toBeCloseTo(30 + 60 * 0.1 + 61 * FILE_OVERHEAD_SECONDS, 6);
   });
 
+  test("a shard with one very slow file still fills its other workers instead of starving while siblings overload", () => {
+    // Regression from PR #590 (run 48580723511): with finish=max(longest, total/workers), a 125s file pinned its shard
+    // at 125s and pushed 3.5x more work onto sibling shards (attack shard 1/3 ran 67s while shard 3/3 ran 387s).
+    const others = Array.from({ length: 18 }, (_, at) => `f${String(at).padStart(2, "0")}.test.ts`);
+    const table = { linux: { "giant.test.ts": 130, ...Object.fromEntries(others.map(file => [file, 20])) }, darwin: {} };
+    const { plan, shards } = planShards(["giant.test.ts", ...others], table, 3, { platform: "linux", workers: 3 });
+    const giantShard = plan.get("giant.test.ts")!;
+    const giantCount = [...plan.values()].filter(shard => shard === giantShard).length;
+    expect(giantCount).toBeGreaterThan(3);
+    const estimates = shards.map(one => one.estimate);
+    expect(Math.max(...estimates) - Math.min(...estimates)).toBeLessThanOrEqual(80);
+    const nonGiant = shards.filter((_, idx) => idx !== giantShard).map(one => one.estimate);
+    expect(Math.max(...nonGiant)).toBeLessThan(90);
+  });
+
   test("a refresh over several runs takes each file's median, so one fast or slow runner doesn't set the plan", () => {
     expect(medianTimes([{ "a.test.ts": 10, "b.test.ts": 1 }, { "a.test.ts": 30, "c.test.ts": 4 }, { "a.test.ts": 12, "b.test.ts": 2 }]))
       .toEqual({ "a.test.ts": 12, "b.test.ts": 1.5, "c.test.ts": 4 });
