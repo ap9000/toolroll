@@ -41,7 +41,7 @@ export function createDecideHandlers(runtime: ServerRuntime) {
         freshAt: null,
         passwordless: false,
         repos: runtime.admissionList(),
-        includeUnscoped: !restricted,
+        includeUnscoped: !restricted && runtime.visible(null),
       };
     } else {
       const account = store.accountOf(who.name);
@@ -63,15 +63,21 @@ export function createDecideHandlers(runtime: ServerRuntime) {
         freshAt: null,
         passwordless: false,
         repos: runtime.admissionList(),
-        includeUnscoped: !restricted,
+        includeUnscoped: !restricted && runtime.visible(null),
       };
     }
 
-    const rawProject = url.searchParams.get("project")?.trim() || null;
+    const projectParams = url.searchParams.getAll("project");
+    if (projectParams.length > 1) {
+      return respond(response, 404, "application/json", JSON.stringify({ error: "project" }));
+    }
+    const rawProject = projectParams[0]?.trim() || null;
     const project = rawProject !== null && rawProject !== "__all" ? rawProject : null;
     if (project !== null && !runtime.visible(project)) {
       return respond(response, 404, "application/json", JSON.stringify({ error: "project" }));
     }
+    const cursorParams = url.searchParams.getAll("cursor");
+    const cursor = cursorParams.length === 1 ? (cursorParams[0]?.trim() || null) : null;
 
     const consoleProjects = runtime.consoleProjects();
     const projects = consoleProjects.map(path => ({ path, name: projectName(path) }));
@@ -81,13 +87,15 @@ export function createDecideHandlers(runtime: ServerRuntime) {
       ? {
           ...releaseAsks(store, now, access, project, true),
           flows: flowAsks(store, consoleProjects, { name: viewer.name, approver: true }, project),
-          setup: setupAsks(
-            withBuilderStep(
-              runtime.firstRunStepsNow(now),
-              builderReadyFor(store, firstRunBuilderRepo(store, project, runtime.visible, runtime.managedRepos()), now),
-            ),
-            true,
-          ),
+          setup: runtime.restricted()
+            ? []
+            : setupAsks(
+                withBuilderStep(
+                  runtime.firstRunStepsNow(now),
+                  builderReadyFor(store, firstRunBuilderRepo(store, project, runtime.visible, runtime.managedRepos()), now),
+                ),
+                true,
+              ),
           projects: blockedProjectAsks(store, project, !runtime.restricted(), runtime.blockedProjectVisible),
         }
       : NO_HOME_ASKS;
@@ -122,6 +130,7 @@ export function createDecideHandlers(runtime: ServerRuntime) {
       surface: "web",
       asks,
       closedDoor,
+      ...(cursor !== null ? { cursor } : {}),
       ...(planAuthPreview === undefined ? {} : { planAuthPreview }),
     });
 

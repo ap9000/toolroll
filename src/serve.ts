@@ -1337,7 +1337,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // Tasks (P1.4) says every project as scope=all; an old link's all=1 still reads so.
     if (route.id === 'tasks' && !url.searchParams.has('project') && ((url.searchParams.get('scope') === 'all' && url.searchParams.getAll('scope').length === 1)
       || (url.searchParams.get('all') === '1' && url.searchParams.getAll('all').length === 1))) project = null;
-    if (route.id === 'work.rows' && who.via === 'bearer' && isRemoteTerminalRequest(request) && !url.searchParams.has('project') && request.headers['x-standing-orders-project'] === undefined) {
+    if ((route.id === 'work.rows' || route.id === 'engine.decide.deck') && who.via === 'bearer' && isRemoteTerminalRequest(request) && !url.searchParams.has('project') && request.headers['x-standing-orders-project'] === undefined) {
       project = null;
     }
     // Every page's Tasks count covers this one project view, whatever project the page itself shows.

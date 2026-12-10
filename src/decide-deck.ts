@@ -91,6 +91,8 @@ export type BuildDecideDeckInput = {
   closedDoor?: (taskId: string) => { title: string; why: string; road: "scope" | "agents" } | null;
   /** Optional plan auth preview from the console's own `taskViewData(..., { mintNonce: false })` (avoids duplicating freshness logic). */
   planAuthPreview?: (taskId: string) => { freshAt: number | null; localEligible: boolean | null; localMessage?: string | null; formDigest?: string | null } | null;
+  /** Optional Needs-you pagination cursor from a previous `DecideDeckRead.nextCursor`. */
+  cursor?: string | null;
 };
 
 function makeChoice(base: Partial<DecideChoice> & Pick<DecideChoice, "id" | "label" | "actKind">): DecideChoice {
@@ -140,7 +142,7 @@ function openChoice(href: string, label = "Open card", taskId: string | null = n
 }
 
 /** True when executing this scope involves paid/API-key billing (fail closed). */
-export function isScopePaid(store: Store, taskId: string, scope: Scope | null): boolean {
+function isScopePaid(store: Store, taskId: string, scope: Scope | null): boolean {
   if (scope === null) return false;
   // 1. Proposed fallback chain with any API-key or non-subscription provider.
   const chain = liveChainFromJson(scope.proposedChainJson ?? null);
@@ -172,7 +174,7 @@ export function isScopePaid(store: Store, taskId: string, scope: Scope | null): 
 }
 
 /** True when a finding is a security or trust-boundary finding (fail closed: anything not host-marked functional). */
-export function isSecurityOrTrustBoundaryFinding(finding: Pick<Finding, "state" | "invariantClass" | "source" | "tier" | "severity">): boolean {
+function isSecurityOrTrustBoundaryFinding(finding: Pick<Finding, "state" | "invariantClass" | "source" | "tier" | "severity">): boolean {
   if (finding.state === "closed") return false;
   // Monotonic fail-closed rule matching `src/findings.ts:classifyReviewFinding`:
   // only explicitly classified `"functional"` findings are non-trust-boundary.
@@ -633,7 +635,7 @@ function buildPlanCard(input: {
       requiresAuth = "passkey";
       opensPrompt = "passkey";
       reason = protectedWork || gate?.verdict === "vote"
-        ? "Protected work needs a live passkey — swipe opens the passkey prompt."
+        ? "Protected work — two approvers and a live passkey."
         : "Needs your passkey — swipe opens the passkey prompt.";
     } else {
       swipeAllowed = true;
@@ -656,12 +658,12 @@ function buildPlanCard(input: {
       requiresAuth = "password";
       opensPrompt = "card";
       reason = protectedWork || gate?.verdict === "vote"
-        ? "Protected work needs your password on the task page."
+        ? "Protected work — two approvers and your password on the task page."
         : field.field === "local-refused"
-          ? `${field.message} Open the card to approve.`
+          ? field.message
           : preview?.localMessage
-            ? `${preview.localMessage} Open the card to approve.`
-            : "Needs your password — swipe opens the card instead.";
+            ? preview.localMessage
+            : "Needs your password on the task page.";
     } else {
       swipeAllowed = true;
     }
@@ -702,14 +704,15 @@ function buildPlanCard(input: {
     digest: effectiveDigest,
   });
 
+  const protectedInBanner = protectedWork && (blockCode === "auth-required" || alreadyVoted);
   const facts: string[] = [];
   if (scope?.touches.length) facts.push(`${scope.touches.length} ${scope.touches.length === 1 ? "path" : "paths"}`);
   if (scope?.acceptance.length) facts.push(`${scope.acceptance.length} ${scope.acceptance.length === 1 ? "check" : "checks"}`);
   if (paid) facts.push("API key (paid)");
-  if (protectedWork) facts.push("Protected work");
+  if (protectedWork && !protectedInBanner) facts.push("Protected work");
 
   const caveats: string[] = [];
-  if (protectedWork) caveats.push("Protected work requires two approvers.");
+  if (protectedWork && !protectedInBanner) caveats.push("Protected work requires two approvers.");
   if (paid) caveats.push("Uses paid API-key billing.");
   if (hasSecurityFinding) caveats.push("Open security/trust-boundary finding on this task.");
   if (hasUnansweredRequiredQuestion) caveats.push("Open question still waits on this task.");
@@ -832,7 +835,7 @@ function buildResultCard(input: {
       blockCode = "auth-required";
       requiresAuth = "passkey";
       opensPrompt = "passkey";
-      reason = protectedWork ? "Protected work needs a live passkey — swipe opens the passkey prompt." : "Needs your passkey — swipe opens the passkey prompt.";
+      reason = protectedWork ? "Protected work — two approvers and a live passkey." : "Needs your passkey — swipe opens the passkey prompt.";
     } else {
       swipeAllowed = true;
     }
@@ -842,14 +845,14 @@ function buildResultCard(input: {
       blockCode = "auth-required";
       requiresAuth = "password";
       opensPrompt = "card";
-      reason = "Protected work needs your password on the task page.";
+      reason = "Protected work — two approvers and your password on the task page.";
     } else if (viewer.localOwner) {
       const localCheck = localWorkEligible(store, viewer.name, taskId, { act: "complete", changed: null });
       if (!localCheck.ok && localCheck.reason !== "local-mode-off") {
         blockCode = "auth-required";
         requiresAuth = "password";
         opensPrompt = "card";
-        reason = `${localCheck.message} Open the card to accept.`;
+        reason = localCheck.message;
       } else {
         swipeAllowed = true;
       }
@@ -1289,7 +1292,7 @@ function readRoadmapInboxCards(
   project: string | null,
   projects: readonly { path: string; name: string }[],
   now: Date,
-): DecideCard[] {
+): { cards: DecideCard[]; totalCount: number } {
   const canEdit = viewer.role === "approver" && !store.isDemo();
   const roadmapAccess: RoadmapViewerAccess = {
     person: viewer.name,
@@ -1316,9 +1319,9 @@ function readRoadmapInboxCards(
   const singleProjectRepo = project ?? (projects.length === 1 ? projects[0]!.path : null);
   const cards: DecideCard[] = [];
   const seenItems = new Set<string>();
+  let totalCount = 0;
 
   for (const boardId of boardIds) {
-    if (cards.length >= MAX_DECK_ROADMAP) break;
     const board = readRoadmapBoard(store, roadmapAccess, now, {
       boardId,
       ...(project !== null ? { repo: project } : {}),
@@ -1329,7 +1332,9 @@ function readRoadmapInboxCards(
     const inboxCol = board.columns.find(c => c.id === board.board.agentInboxColumnId)
       ?? board.columns.find(c => c.role === "inbox")
       ?? null;
-    if (inboxCol === null || inboxCol.items.length === 0) continue;
+    if (inboxCol === null || inboxCol.totalCount === 0) continue;
+    totalCount += inboxCol.totalCount;
+    if (cards.length >= MAX_DECK_ROADMAP || inboxCol.items.length === 0) continue;
 
     const nextUpCol = board.columns.find(c => c.role === "next_up") ?? null;
 
@@ -1396,21 +1401,26 @@ function readRoadmapInboxCards(
     }
   }
 
-  return cards;
+  return { cards, totalCount: Math.max(totalCount, cards.length) };
 }
 
 /** Build the ordered "Swipe to decide" deck for a signed-in person. Read-only. */
 export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
   const { store, now, evidenceRoot, project, projects, viewer, surface } = input;
+  const cursor = input.cursor?.trim() || null;
   const canAct = viewer.role === "approver" && !store.isDemo();
+  const includeUnplaced = viewer.includeUnscoped ?? (viewer.repos === null);
   const access: WorkSummaryAccess = {
     principal: "operator",
     repos: viewer.repos === null ? null : [...viewer.repos],
+    includeUnplaced,
+    viewer: viewer.name,
   };
 
   const needsPage = workIndexPage(store, now, access, {
     view: "needs-you",
     limit: MAX_DECK_NEEDS,
+    ...(cursor !== null ? { cursor } : {}),
     project,
     root: evidenceRoot,
   });
@@ -1516,18 +1526,26 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
 
   // Non-task Needs-you asks (held publications, flow cards, blocked projects, setup steps).
   const asks = input.asks ?? NO_HOME_ASKS;
+  const askCards: DecideCard[] = [];
   if (canAct) {
-    for (const h of asks.held) needsCards.push(buildAskRowCard(h, "release", "Release", canAct, now, surface));
-    for (const f of asks.flows) needsCards.push(buildAskRowCard(f, "flow", "Flow", canAct, now, surface));
-    for (const p of asks.projects ?? []) needsCards.push(buildAskRowCard(p, "unblock", "Folder access", canAct, now, surface));
+    for (const h of asks.held) askCards.push(buildAskRowCard(h, "release", "Release", canAct, now, surface));
+    for (const f of asks.flows) askCards.push(buildAskRowCard(f, "flow", "Flow", canAct, now, surface));
+    for (const p of asks.projects ?? []) askCards.push(buildAskRowCard(p, "unblock", "Folder access", canAct, now, surface));
     for (const s of asks.setup) {
       if (s.key === "builder" && needsPage.builderWaits > 0) continue;
-      needsCards.push(buildAskRowCard(s, "unblock", "Setup", canAct, now, surface));
+      askCards.push(buildAskRowCard(s, "unblock", "Setup", canAct, now, surface));
     }
   }
 
-  const roadmapCards = readRoadmapInboxCards(store, viewer, project, projects, now);
-  const cards = [...needsCards, ...roadmapCards];
+  const pageNeedsCards = cursor === null ? [...needsCards, ...askCards] : needsCards;
+  const roadmap = readRoadmapInboxCards(store, viewer, project, projects, now);
+  const roadmapCards = cursor === null ? roadmap.cards : [];
+  const cards = [...pageNeedsCards, ...roadmapCards];
+  const needsTotal = Math.max(pageNeedsCards.length, needsPage.totals["needs-you"] + askCards.length);
+  const roadmapTotal = roadmap.totalCount;
+  const totalCount = needsTotal + roadmapTotal;
+  const nextCursor = needsPage.nextCursor;
+  const hasMore = nextCursor !== null || (cursor === null && roadmapCards.length < roadmapTotal);
   const scopeName = project === null
     ? "All projects"
     : projects.find(one => one.path === project)?.name ?? projectName(project);
@@ -1537,12 +1555,14 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
     generatedAt: now.toISOString(),
     project,
     projectName: scopeName,
-    totalCount: cards.length,
-    needsYouCount: needsCards.length,
-    roadmapInboxCount: roadmapCards.length,
+    totalCount,
+    needsYouCount: needsTotal,
+    roadmapInboxCount: roadmapTotal,
     canAct,
     undoWindowMs: DECIDE_UNDO_WINDOW_MS,
     room: "workspace",
+    ...(hasMore ? { hasMore: true } : {}),
+    ...(nextCursor !== null ? { nextCursor } : {}),
     cards,
   };
 }

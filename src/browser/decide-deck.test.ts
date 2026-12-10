@@ -15,8 +15,11 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { DECIDE_UNDO_WINDOW_MS, type DecideCard, type DecideChoice, type DecideDeckRead } from "../decide-deck-types.js";
+import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf } from "./act.js";
 import { FormToken } from "./ui/index.js";
-import { bookmarkForDrag, DecideDeckView, resolveSwipeIntent, SWIPE_COMMIT_X, SWIPE_COMMIT_Y } from "./views/decide-deck.js";
+import { bookmarkForDrag, DecideDeckView, executeDecideChoice, resolveSwipeIntent, SWIPE_COMMIT_X, SWIPE_COMMIT_Y, type DecideDeckActApi } from "./views/decide-deck.js";
+
+const TEST_ACT: DecideDeckActApi = { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf };
 
 function makeChoice(over: Partial<DecideChoice> & Pick<DecideChoice, "id" | "label" | "actKind">): DecideChoice {
   return {
@@ -238,6 +241,7 @@ describe("DecideDeckView component", () => {
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    (window as unknown as { happyDOM?: { setURL(url: string): void } }).happyDOM?.setURL("http://127.0.0.1:4180/?view=deck");
     vi.useFakeTimers();
     host = document.createElement("div");
     document.body.append(host);
@@ -349,8 +353,7 @@ describe("DecideDeckView component", () => {
     expect(textarea).not.toBeNull();
 
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
-      setter.call(textarea, "Also add a unit test for timeout");
+      Reflect.set(HTMLTextAreaElement.prototype, "value", "Also add a unit test for timeout", textarea);
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const form = document.querySelector<HTMLFormElement>("[data-deck-note-sheet]")!;
@@ -425,5 +428,163 @@ describe("DecideDeckView component", () => {
     await act(async () => { window.dispatchEvent(trustedKey("[", true)); });
     expect(host.querySelector("[data-deck-card]")?.getAttribute("data-deck-card")).toBe("roadmap:RM-10");
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  test("deck Send back on a result always submits approve=0 even when workspace reports buildNow=true", async () => {
+    const reqToken = "a".repeat(32);
+    const resultCard = makeCard({
+      id: "task:t-res",
+      kind: "result",
+      title: "Fix retry jitter",
+      href: "/t/t-res?tab=result&run=7",
+      taskId: "t-res",
+      mainChoice: makeChoice({ id: "accept", label: "Accept", actKind: "accept-result", taskId: "t-res", runId: 7, digest: "b".repeat(64) }),
+      otherChoices: [
+        makeChoice({ id: "send-back", label: "Send back", actKind: "send-back-result", opensPrompt: "note", taskId: "t-res", runId: 7 }),
+      ],
+    });
+    const postedBodies: string[] = [];
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+      const href = String(url);
+      if (href.includes("format=workspace")) {
+        return new Response(JSON.stringify({
+          version: 1,
+          path: "/t/t-res",
+          title: "Fix retry jitter",
+          user: "alex",
+          csrf: "csrf-sb",
+          refreshUrl: "/t/t-res",
+          sensitive: false,
+          crewTruncated: false,
+          notices: [],
+          navigation: [],
+          projects: [],
+          crew: [],
+          focus: null,
+          result: null,
+          receipt: null,
+          conversation: null,
+          view: {
+            kind: "task",
+            id: "t-res",
+            historical: null,
+            result: {
+              current: true,
+              selected: {
+                panel: {
+                  sendBack: {
+                    action: "/r/7/comment",
+                    batch: "",
+                    source: "rev-source",
+                    request: reqToken,
+                    buildNow: true,
+                  },
+                },
+              },
+            },
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      postedBodies.push(String(init?.body ?? ""));
+      return new Response(JSON.stringify({ outcome: "done", words: "Sent back. The revision is filed." }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const outcome = await executeDecideChoice({
+      card: resultCard,
+      choice: resultCard.otherChoices[0]!,
+      csrf: "csrf-sb",
+      note: "Clamp backoff to 30 seconds",
+      fetcher,
+      act: TEST_ACT,
+    });
+    expect(outcome.ok).toBe(true);
+    expect(postedBodies).toHaveLength(1);
+    const params = new URLSearchParams(postedBodies[0]!);
+    expect(params.get("approve")).toBe("0");
+    expect(params.get("intent")).toBe("revise");
+    expect(params.get("note")).toBe("Clamp backoff to 30 seconds");
+  });
+
+  test("consecutive swipes queue independent 4s Undo windows without prematurely sending earlier acts", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } }));
+    const cardA = { ...sampleRoadmapCard, id: "roadmap:RM-1", title: "First inbox item", mainChoice: { ...sampleRoadmapCard.mainChoice!, roadmapItemId: "RM-1" } };
+    const cardB = { ...sampleRoadmapCard, id: "roadmap:RM-2", title: "Second inbox item", mainChoice: { ...sampleRoadmapCard.mainChoice!, roadmapItemId: "RM-2" } };
+    const deck = makeDeck([cardA, cardB]);
+
+    await act(async () => {
+      root.render(createElement(FormToken.Provider, { value: "csrf-q" },
+        createElement(DecideDeckView, { project: null, projectName: "All projects", listHref: "/", initialDeck: deck, fetcher, act: TEST_ACT }),
+      ));
+    });
+
+    // Swipe card A, wait 1.5s, swipe card B: neither may be sent yet!
+    await act(async () => { window.dispatchEvent(trustedKey("ArrowRight", true)); });
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await act(async () => { window.dispatchEvent(trustedKey("ArrowRight", true)); });
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-deck-undo-queue]")?.getAttribute("data-deck-undo-queue")).toBe("2");
+    expect(host.querySelector('[data-deck-undo="roadmap:RM-1"]')).not.toBeNull();
+    expect(host.querySelector('[data-deck-undo="roadmap:RM-2"]')).not.toBeNull();
+
+    // Advance 2.6s (total 4.1s for A, 2.6s for B): ONLY A commits; B stays undoable!
+    await act(async () => { vi.advanceTimersByTime(2600); });
+    await act(async () => { await Promise.resolve(); });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(String(fetcher.mock.calls[0]![0])).toContain("RM-1");
+    expect(host.querySelector('[data-deck-undo="roadmap:RM-2"]')).not.toBeNull();
+
+    // Press z before B's 4s expires -> cancels B cleanly; B is never sent.
+    await act(async () => { window.dispatchEvent(trustedKey("z", true)); });
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    await act(async () => { await Promise.resolve(); });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("[data-deck-card]")?.getAttribute("data-deck-card")).toBe("roadmap:RM-2");
+  });
+
+  test("truncated deck displays 'N of total' and continues paging via cursor", async () => {
+    const page1Cards = [
+      { ...sampleRoadmapCard, id: "task:t-1", title: "Card 1" },
+      { ...sampleRoadmapCard, id: "task:t-2", title: "Card 2" },
+    ];
+    const page2Cards = [
+      { ...sampleRoadmapCard, id: "task:t-3", title: "Card 3" },
+    ];
+    const initial: DecideDeckRead = {
+      ...makeDeck(page1Cards),
+      totalCount: 3,
+      needsYouCount: 3,
+      hasMore: true,
+      nextCursor: "cursor-page-2",
+    };
+    const fetcher = vi.fn<typeof fetch>(async (url) => {
+      expect(String(url)).toBe("/engine/decide/deck?cursor=cursor-page-2");
+      return new Response(JSON.stringify({
+        ...makeDeck(page2Cards),
+        totalCount: 3,
+        needsYouCount: 3,
+        hasMore: false,
+        nextCursor: null,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+
+    await act(async () => {
+      root.render(createElement(FormToken.Provider, { value: "csrf-p" },
+        createElement(DecideDeckView, { project: null, projectName: "All projects", listHref: "/", initialDeck: initial, fetcher, act: TEST_ACT }),
+      ));
+    });
+
+    expect(host.querySelector("[data-deck-truncated]")?.textContent?.trim()).toBe("2 of 3");
+    const loadMoreBtn = host.querySelector<HTMLButtonElement>("[data-deck-load-more]")!;
+    expect(loadMoreBtn).not.toBeNull();
+
+    await act(async () => { loadMoreBtn.click(); await Promise.resolve(); });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("[data-deck-count]")?.textContent).toBe("1 / 3");
+    expect(host.querySelector("[data-deck-truncated]")).toBeNull();
   });
 });

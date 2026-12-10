@@ -499,15 +499,17 @@ describe("the CI workflows", () => {
     const publish = workflow("publish.yml");
     expect(triggered(publish, { kind: "push", tag: "v0.9.80" })).toBe(true);
     expect(names({ kind: "push", tag: "v0.9.80" })).toEqual([...RELEASE_TAG_CHECKS].sort());
-    const proof = publish.jobs["proof"]!, publisher = publish.jobs["publish"]!, pkg = publish.jobs["package"]!;
+    const proof = publish.jobs["proof"]!, publisher = publish.jobs["publish"]!, pkg = publish.jobs["package"]!, verify = publish.jobs["verify"]!;
     const build = workflow("package-build.yml"), binary = build.jobs["binary"]!, assemble = build.jobs["assemble"]!;
     expect(publisher.needs).toEqual(["proof", "package"]);
-    // Read-only token for the proof and the whole package build; only the publisher may write (the GitHub release) and
+    expect(verify.needs).toEqual(["package", "publish"]);
+    // Read-only token for the proof, package build, and post-publish verification; only the publisher may write (the GitHub release) and
     // mint npm's OIDC token and dispatch the macOS release.
     const readMeta = { contents: "read", actions: "read", "pull-requests": "read" };
     expect(publish.permissions).toEqual({ contents: "read" });
     expect(proof.permissions).toEqual(readMeta);
     expect(publisher.permissions).toEqual({ contents: "write", "id-token": "write", actions: "write" });
+    expect(verify.permissions).toEqual({ contents: "read" });
     expect(pkg.permissions).toEqual(readMeta);
     expect(build.permissions).toEqual(readMeta);
     expect(binary.permissions).toEqual(readMeta);
@@ -521,12 +523,12 @@ describe("the CI workflows", () => {
     // Neither job nor any step may override failure, and the proof installs and runs nothing of the candidate's.
     // Only binary's tag-push-only reuse step and the compile steps it skips may be conditional; upload-artifact and
     // every step in proof, publisher and assemble remain unconditional.
-    for (const job of [proof, publisher, pkg, binary, assemble]) {
+    for (const job of [proof, publisher, pkg, verify, binary, assemble]) {
       expect(job.if).toBeUndefined();
       expect(job["continue-on-error"] ?? false).toBe(false);
       for (const step of job.steps ?? []) expect(step["continue-on-error"] ?? false).toBe(false);
     }
-    for (const job of [proof, publisher, pkg, assemble]) {
+    for (const job of [proof, publisher, pkg, verify, assemble]) {
       for (const step of job.steps ?? []) expect(step.if).toBeUndefined();
     }
     const reuseStep = binary.steps?.find(step => step.id === "reuse");
@@ -543,7 +545,7 @@ describe("the CI workflows", () => {
     expect(workflows.flatMap(one => Object.values(one.jobs).flatMap(job => job.steps ?? [])).filter(step => step.run === "npm test")).toEqual([]);
     const publishers = workflows.flatMap(one => Object.entries(one.jobs).filter(([, job]) => job.steps?.some(step => /\bnpm publish\b/.test(step.run ?? ""))).map(([id]) => `${one.file}:${id}`));
     expect(publishers).toEqual(["publish.yml:publish"]);
-    for (const job of [proof, publisher]) expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toMatchObject({ ref: "${{ github.sha }}", "persist-credentials": false });
+    for (const job of [proof, publisher, verify]) expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toMatchObject({ ref: "${{ github.sha }}", "persist-credentials": false });
     // The package build checks out exactly the tagged commit too: the caller hands it over as its only input.
     expect((pkg as { with?: unknown }).with).toEqual({ ref: "${{ github.sha }}" });
     for (const job of [binary, assemble]) expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toEqual({ ref: "${{ inputs.ref }}", "persist-credentials": false });
@@ -561,10 +563,15 @@ describe("the CI workflows", () => {
     expect(publisher.steps![dispatch]?.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     // Signed and never unsigned; a failed dispatch warns and never fails a publish that is already out.
     expect(publisher.steps![dispatch]?.run).toContain('gh workflow run mac-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \\\n  -f tag="$GITHUB_REF_NAME" -f publish_release=true -f allow_unsigned=false \\\n  || echo "::warning::');
-    const cdnWait = publisher.steps!.findIndex(step => step.name === "Wait for npm CDN installability");
-    expect(cdnWait).toBeGreaterThan(dispatch);
-    expect(publisher.steps![cdnWait]?.env).toBeUndefined();
-    expect(publisher.steps![cdnWait]?.run).toContain('node scripts/npm-cdn-wait.mjs --package toolroll --version "$version" --sha256 "$TARBALL_SHA256"');
+    // Post-publish readiness and install smoke live in the separate read-only `verify` job so re-running failed jobs
+    // resumes verification without republishing, and `publish` never executes package code.
+    const cdnWait = verify.steps!.findIndex(step => step.name === "Wait for npm CDN installability");
+    const smoke = verify.steps!.findIndex(step => step.name === "Install smoke of the published version");
+    expect(cdnWait).toBeGreaterThanOrEqual(0);
+    expect(smoke).toBeGreaterThan(cdnWait);
+    expect(verify.steps![cdnWait]?.env).toBeUndefined();
+    expect(verify.steps![cdnWait]?.run).toContain('node scripts/npm-cdn-wait.mjs --package toolroll --version "$version" --sha256 "$TARBALL_SHA256"');
+    expect(verify.steps![smoke]?.run).toContain('node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$version"');
     expect(Object.entries(publish.jobs).filter(([, job]) => job.permissions?.["actions"] === "write").map(([id]) => id)).toEqual(["publish"]);
     // The tag runs no tests: its only macOS runners build the workbench's macOS binaries (signing needs a Mac).
     expect(reported({ kind: "push", tag: "v0.9.80" }).filter(one => /macos/.test(one.runner)).map(one => one.name).sort()).toEqual(["package / binary · darwin-arm64", "package / binary · darwin-x64"]);

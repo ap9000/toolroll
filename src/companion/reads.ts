@@ -281,10 +281,12 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     }),
 
     decideDeck: (principal, params) => asDevice(principal, () => {
-      onlyKeys(params, ["project"]);
+      onlyKeys(params, ["project", "cursor"]);
       const rawProject = stringParam(params, "project");
       const project = rawProject !== null && rawProject !== "" && rawProject !== "__all" ? rawProject : null;
       if (project !== null && !runtime.visible(project)) refuse("not_found", "No such project.");
+      const rawCursor = stringParam(params, "cursor");
+      const cursor = rawCursor !== null && rawCursor !== "" ? rawCursor : null;
       const account = store.accountOf(principal.accountName);
       if (account === null || account.revokedAt !== null) refuse("standing_revoked", "This iPhone is no longer paired.");
       const now = runtime.clock();
@@ -315,6 +317,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         },
         surface: "companion",
         asks,
+        ...(cursor !== null ? { cursor } : {}),
       });
       return checkEngineResponse("decideDeck", deck);
     }),

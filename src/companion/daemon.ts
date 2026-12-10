@@ -218,8 +218,8 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
  * console wires work handlers; device.hello then lists WORK_FEATURE. Nothing here approves, accepts, lands or ships. */
 export const WORK_FEATURE = "work.v1";
 const WORK_V2_FEATURE = "work.v2";
-export const DECIDE_FEATURE = "decide.v1";
-export const ROADMAP_FEATURE = "roadmap.v1";
+const DECIDE_FEATURE = "decide.v1";
+const ROADMAP_FEATURE = "roadmap.v1";
 export const BROWSER_FEATURE = "browser.v1";
 export const PUSH_REGISTER_FEATURE = "push.register.v1";
 /** The phone shows a result's screenshots and check output (task.result, task.result.image). */
@@ -263,7 +263,7 @@ export interface CompanionReadHandlers {
   deviceHello: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
   workRows: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** "Swipe to decide" deck (`decide.deck`): read-only projection of Needs-you + Roadmap Inbox with fail-closed swipe rules. */
-  decideDeck?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  decideDeck?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   taskSteps: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskDiff: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** Pure read helper (`mintNonce: false`) — NEVER calls GET /t/<task>/approval. */

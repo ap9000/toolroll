@@ -644,4 +644,116 @@ describe("GET /engine/decide/deck HTTP route contract", () => {
     const otherJson = await otherBrowser.json() as { view: { swipeDecide?: boolean } };
     expect(otherJson.view.swipeDecide).toBeUndefined();
   });
+
+  test("project-limited session sees only its assigned project's cards and counts, and cannot query another project", async () => {
+    // Seed a task and Roadmap Inbox item in repoB (forbidden to the limited account) plus an unscoped Roadmap item.
+    fileTaskProposal(httpStore, { id: "t-repo-b-secret", title: "Secret repoB plan", repo: httpRepoB, filedVia: "cli", planning: "skip" }, T0);
+    propose(httpStore, { taskId: "t-repo-b-secret", goal: "Private repoB change", touches: ["src/secret.ts"], acceptance: [{ id: "c1", statement: "ok", how: null, evidence: ["manual-review"] }], now: T0 });
+    createRoadmapItem(
+      httpStore,
+      { actor: { person: "alex", agent: null }, createdVia: "console", provenance: "person", repos: null, role: "approver", now: T0 },
+      { title: "Secret repoB inbox item", repo: httpRepoB },
+    );
+    createRoadmapItem(
+      httpStore,
+      { actor: { person: "alex", agent: null }, createdVia: "console", provenance: "person", repos: null, role: "approver", now: T0 },
+      { title: "Global unscoped inbox item", repo: null },
+    );
+
+    // Create a project-limited approver who can ONLY see httpRepoA.
+    const limitedAdd = addApprover(httpStore, "dana-limited", T0, { name: "alex", token: "pw-alex-1234" }, undefined, {}, "pw-dana-1234");
+    expect(limitedAdd.ok).toBe(true);
+    httpStore.setAccountProjects("dana-limited", [httpRepoA], "alex", T0);
+
+    const loginRes = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      body: new URLSearchParams({ name: "dana-limited", token: "pw-dana-1234" }),
+      redirect: "manual",
+    });
+    expect(loginRes.status).toBe(303);
+    const danaCookie = (loginRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+
+    // Default deck read for project-limited session: ONLY repoA cards and counts!
+    const res = await fetch(`${baseUrl}/engine/decide/deck`, { headers: { cookie: danaCookie, accept: "application/json" } });
+    expect(res.status).toBe(200);
+    const parsed = decideDeckSchema.parse(await res.json());
+    expect(parsed.cards.some(c => c.taskId === "t-http-plan")).toBe(true);
+    expect(parsed.cards.some(c => c.taskId === "t-repo-b-secret")).toBe(false);
+    expect(parsed.cards.some(c => c.title === "Secret repoB inbox item")).toBe(false);
+    expect(parsed.cards.some(c => c.title === "Global unscoped inbox item")).toBe(false);
+    expect(parsed.cards.every(c => c.repo === httpRepoA)).toBe(true);
+    // Counts exclude repoB and unscoped items too.
+    expect(parsed.totalCount).toBe(parsed.cards.length);
+    expect(parsed.roadmapInboxCount).toBe(1);
+
+    // Explicit query for forbidden repoB is rejected (404).
+    const forbidden = await fetch(`${baseUrl}/engine/decide/deck?project=${encodeURIComponent(httpRepoB)}`, {
+      headers: { cookie: danaCookie, accept: "application/json" },
+    });
+    expect(forbidden.status).toBe(404);
+  });
+
+  test("deck paginates past 40 Needs-you tasks and reports true totals without silent truncation", () => {
+    const s = setupBaseStore();
+    try {
+      for (let i = 1; i <= 45; i++) {
+        const id = `t-page-${String(i).padStart(2, "0")}`;
+        fileTaskProposal(s.store, { id, title: `Plan #${i}`, repo: s.repoA, filedVia: "cli", planning: "skip" }, new Date(T0.getTime() + i * 1000));
+        propose(s.store, { taskId: id, goal: `Goal ${i}`, touches: ["src/app.ts"], acceptance: [{ id: "c1", statement: "ok", how: null, evidence: ["manual-review"] }], now: new Date(T0.getTime() + i * 1000) });
+      }
+      const viewer = { name: "alex", role: "approver" as const, via: "cookie" as const, localOwner: false, freshAt: NOW.getTime(), repos: [s.repoA], includeUnscoped: false };
+      const page1 = buildDecideDeck({
+        store: s.store,
+        now: NOW,
+        evidenceRoot: s.evidenceRoot,
+        project: s.repoA,
+        projects: [{ path: s.repoA, name: "repo-a" }],
+        viewer,
+        surface: "web",
+      });
+      expect(page1.cards).toHaveLength(40);
+      expect(page1.needsYouCount).toBe(45);
+      expect(page1.totalCount).toBe(45);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.nextCursor).toBeTruthy();
+
+      const page2 = buildDecideDeck({
+        store: s.store,
+        now: NOW,
+        evidenceRoot: s.evidenceRoot,
+        project: s.repoA,
+        projects: [{ path: s.repoA, name: "repo-a" }],
+        viewer,
+        surface: "web",
+        cursor: page1.nextCursor!,
+      });
+      expect(page2.cards).toHaveLength(5);
+      expect(page2.hasMore).toBeUndefined();
+      expect(page2.nextCursor).toBeUndefined();
+      const allIds = new Set([...page1.cards.map(c => c.id), ...page2.cards.map(c => c.id)]);
+      expect(allIds.size).toBe(45);
+
+      // Gated protected card says password/two-approvers once (in reason, not duplicated in facts or caveats).
+      s.store.setApprovalRules(s.repoA, { protectedPaths: ["sec/**"], protectProject: false, notRequester: false }, "alex", T0);
+      fileTaskProposal(s.store, { id: "t-prot-once", title: "Protected key rotation", repo: s.repoA, filedVia: "cli", planning: "skip" }, new Date(T0.getTime() + 99_000));
+      propose(s.store, { taskId: "t-prot-once", goal: "Rotate keys", touches: ["sec/keys.ts"], acceptance: [{ id: "c1", statement: "ok", how: null, evidence: ["manual-review"] }], now: new Date(T0.getTime() + 99_000) });
+      const protPage = buildDecideDeck({
+        store: s.store,
+        now: NOW,
+        evidenceRoot: s.evidenceRoot,
+        project: s.repoA,
+        projects: [{ path: s.repoA, name: "repo-a" }],
+        viewer,
+        surface: "web",
+      });
+      const protCard = protPage.cards.find(c => c.taskId === "t-prot-once")!;
+      expect(protCard.reason).toContain("password");
+      expect(protCard.reason).toContain("two approvers");
+      expect(protCard.facts).not.toContain("Protected work");
+      expect(protCard.caveats).toEqual([]);
+    } finally {
+      s.store.close();
+      for (const d of [s.evidenceRoot, s.worktree, s.repoA, s.repoB]) rmSync(d, { recursive: true, force: true });
+    }
+  });
 });

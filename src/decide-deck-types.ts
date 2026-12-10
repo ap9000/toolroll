@@ -17,10 +17,10 @@ export const DECIDE_CARD_KINDS = [
   "unblock",
   "roadmap",
 ] as const;
-export type DecideCardKind = (typeof DECIDE_CARD_KINDS)[number];
+type DecideCardKind = (typeof DECIDE_CARD_KINDS)[number];
 
 export const DECIDE_CARD_SOURCES = ["needs-you", "roadmap"] as const;
-export type DecideCardSource = (typeof DECIDE_CARD_SOURCES)[number];
+type DecideCardSource = (typeof DECIDE_CARD_SOURCES)[number];
 
 /** Why a card or choice cannot be decided by swipe alone (fail-closed policy). */
 export const DECIDE_SWIPE_BLOCK_CODES = [
@@ -59,10 +59,10 @@ export const DECIDE_ACT_KINDS = [
   "roadmap-promote",
   "open",
 ] as const;
-export type DecideActKind = (typeof DECIDE_ACT_KINDS)[number];
+type DecideActKind = (typeof DECIDE_ACT_KINDS)[number];
 
 export const DECIDE_CHIP_TONES = ["", "needs", "ask", "live", "done", "failed"] as const;
-export type DecideChipTone = (typeof DECIDE_CHIP_TONES)[number];
+type DecideChipTone = (typeof DECIDE_CHIP_TONES)[number];
 
 export type DecideChoice = {
   id: string;
@@ -135,5 +135,9 @@ export type DecideDeckRead = {
   canAct: boolean;
   undoWindowMs: number;
   room: string;
+  /** True when more cards exist beyond the currently returned page. */
+  hasMore?: boolean;
+  /** Opaque cursor to fetch the next page of Needs-you cards (when present). */
+  nextCursor?: string | null;
   cards: DecideCard[];
 };

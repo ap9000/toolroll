@@ -38,6 +38,7 @@
     "build:engine": "node scripts/engine-build.mjs --bundle dist/engine",
     "e2e:flows": "npm run build && node scripts/flows-e2e.mjs",
     "e2e:roadmap": "npm run build && node scripts/roadmap-e2e.mjs",
+    "e2e:decide-deck": "npm run build && node scripts/decide-deck-e2e.mjs",
     "e2e:app": "npm run build && node scripts/app-e2e.mjs",
     "e2e:app:parallel": "npm run build && node scripts/e2e-parallel.mjs scripts/app-e2e.mjs",
     "e2e": "npm run build && node scripts/flows-e2e.mjs && node scripts/app-e2e.mjs",

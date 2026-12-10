@@ -34,7 +34,7 @@ import { defaultEffortFor, type EffortLevel } from "./provider.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
-import { RemoteMains, type RemoteMainRead } from "./remote-main.js";
+import { NO_RECORDED_REMOTE, RemoteMains, type RemoteMainRead } from "./remote-main.js";
 import { canonicalProject } from "./project.js";
 import type { Runner as WorktreeRunner } from "./worktree.js";
 import { scanPatchForSecrets, redactSecretLines, readVerifiedArtifact, storeEvidence } from "./evidence.js";
@@ -916,7 +916,7 @@ type ReviewOutcome = { ok: true; findings: BuildFinding[] } | { ok: false; outco
 type ReviewRemotes = Pick<RemoteMains, "read" | "close">;
 
 type OwnReviewDiff =
-  | { ok: true; patch: string; base: string }
+  | { ok: true; patch: string; base?: string }
   | { ok: false; problem: string; tooLarge?: true };
 
 /** Share one remote-main check per repo within a single review pass so batch reviews avoid redundant ls-remote calls. */
@@ -935,13 +935,15 @@ function memoizeReviewRemotes(remotes: ReviewRemotes): ReviewRemotes {
   };
 }
 
-/** Read only the recorded candidate's change against fetched remote main; shared checkout refs/config never choose main. */
+/** Read only the recorded candidate's change against fetched remote main; shared checkout refs/config never choose main.
+ * For local-only projects with no recorded remote, falls back to Toolroll's own SHA-256-verified `terminal-diff` artifact
+ * captured outside the build fence; any project with a recorded remote still fails closed when remote main is unreadable. */
 async function ownReviewDiff(
   store: Store,
   remotes: Pick<RemoteMains, "read">,
   repo: string,
   head: string,
-  options: { maxBytes?: number } = {},
+  options: { maxBytes?: number; sourceRunId?: number; root?: string } = {},
 ): Promise<OwnReviewDiff> {
   if (!repo || !COMMIT_SHA.test(head)) return { ok: false, problem: "missing repository or invalid candidate revision" };
   const maxBytes = options.maxBytes ?? OWN_DIFF_MAX_BYTES;
@@ -949,6 +951,20 @@ async function ownReviewDiff(
   try {
     const read = await remotes.read(remoteRepo);
     if (!read.ok) {
+      if (read.why === NO_RECORDED_REMOTE && store.projectRemote(remoteRepo) === null && options.sourceRunId !== undefined && options.root !== undefined) {
+        const diffArtifact = store.artifactsFor(options.sourceRunId).find(one => one.kind === "terminal-diff");
+        const saved = diffArtifact !== undefined && diffArtifact.captureStatus === "ok"
+          ? readVerifiedArtifact(options.root, diffArtifact)
+          : null;
+        if (saved === null || !saved.ok) return { ok: false, problem: "the saved diff could not be read" };
+        if (saved.content.length > maxBytes) {
+          const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.floor(maxBytes / (1024 * 1024))} MiB` : `${maxBytes}-byte`;
+          return { ok: false, tooLarge: true, problem: `candidate diff exceeds the ${limitLabel} review limit` };
+        }
+        const raw = saved.content.toString("utf8");
+        const hits = scanPatchForSecrets(raw);
+        return { ok: true, patch: hits.length > 0 ? redactSecretLines(raw, hits) : raw };
+      }
       return {
         ok: false,
         problem: read.reason === "moved"
@@ -1057,7 +1073,7 @@ async function runReviewer(store: Store, options: {
         rawDiff = partRecords.map(part => part.text).join("");
         briefs = partRecords.map((part, i) => reviewBrief(title, scope, part.text, manifest.skipped, standingDirections, limits, {
           part: { index: i + 1, total: partRecords.length },
-          base: manifest.base,
+          ...(manifest.base ? { base: manifest.base } : {}),
         }));
       } catch (error) {
         return fail("incomplete", `incomplete review: ${error instanceof Error ? error.message : "saved multipart state could not be verified"}`);
@@ -1065,8 +1081,11 @@ async function runReviewer(store: Store, options: {
       startPartIndex = adoptIndex;
     }
   } else {
-    const own = await ownReviewDiff(store, options.remotes, repo ?? "", sourceHead,
-      options.ownDiffMaxBytes === undefined ? {} : { maxBytes: options.ownDiffMaxBytes });
+    const own = await ownReviewDiff(store, options.remotes, repo ?? "", sourceHead, {
+      ...(options.ownDiffMaxBytes === undefined ? {} : { maxBytes: options.ownDiffMaxBytes }),
+      sourceRunId: options.sourceRunId,
+      root: options.root,
+    });
     if (!own.ok) return own.tooLarge === true ? fail("too-large", own.problem, "refused") : fail("evidence", `the task's own diff could not be read (${own.problem})`);
     rawDiff = own.patch;
     // Escape markdown fences before splitting so byte budgets match the rendered brief exactly.
@@ -1074,7 +1093,7 @@ async function runReviewer(store: Store, options: {
     const preSkipped = filterReviewDiffSections(escapedDiff).skipped;
     const overhead = utf8Bytes(reviewBrief(title, scope, "", preSkipped, standingDirections, limits, {
       part: { index: REVIEW_MAX_PARTS, total: REVIEW_MAX_PARTS },
-      base: own.base,
+      ...(own.base === undefined ? {} : { base: own.base }),
     }));
     const diffBudget = REVIEW_BRIEF_MAX_BYTES - overhead;
     if (diffBudget < REVIEW_DIFF_MIN_BYTES) {
@@ -1095,7 +1114,7 @@ async function runReviewer(store: Store, options: {
     for (let i = 0; i < partRecords.length; i++) {
       const brief = reviewBrief(title, scope, partRecords[i]!.text, split.skipped, standingDirections, limits, {
         ...(partRecords.length > 1 ? { part: { index: i + 1, total: partRecords.length } } : {}),
-        base: own.base,
+        ...(own.base === undefined ? {} : { base: own.base }),
       });
       if (utf8Bytes(brief) > REVIEW_BRIEF_MAX_BYTES) {
         return fail("brief-too-large", `the review brief exceeded the ${REVIEW_BRIEF_MAX_BYTES / 1024} KiB argument size limit`);
@@ -1109,7 +1128,7 @@ async function runReviewer(store: Store, options: {
         }
         const manifest: SavedReviewInput = {
           head: sourceHead,
-          base: own.base,
+          base: own.base ?? "",
           skipped: split.skipped,
           parts: partRecords.map(({ text: _text, ...meta }) => meta),
         };

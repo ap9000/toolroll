@@ -19,7 +19,8 @@ import { FormToken, PostForm } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
 import { keyed } from "../mutation-key.js";
-import { ACT_TIMEOUT_MS, REDRAW_HOLD_MS, selectionRead, sentence, taskViewOf } from "../act.js";
+import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
+import type { DecideDeckActApi } from "./decide-deck.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay } from "../shell.js";
@@ -168,7 +169,9 @@ function keepSelection(id: string | null): void {
 /** What happened to an act whose selection had moved on: said once above the list, against its own task. */
 type Said = { title: string; words: string } | null;
 
-export type DecideDeckSlot = ComponentType<{ project: string | null; projectName: string; listHref: string }>;
+const DECIDE_ACT: DecideDeckActApi = { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf };
+
+export type DecideDeckSlot = ComponentType<{ project: string | null; projectName: string; listHref: string; act?: DecideDeckActApi }>;
 
 export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot }) {
   const oneColumn = useMedia(WORK_ONE_COLUMN);
@@ -254,7 +257,7 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
     {view.setup && <p className="so-work-setup" data-work-setup><a className="k-link" href={view.setup}>Finish setup</a></p>}
     {deckOn ? (
       view.swipeDecide === true && DecideDeck !== undefined ? (
-        <DecideDeck project={view.project} projectName={view.projectName} listHref={needsHref} />
+        <DecideDeck project={view.project} projectName={view.projectName} listHref={needsHref} act={DECIDE_ACT} />
       ) : (
         <KEmpty
           title="Swipe to decide is off on this device."

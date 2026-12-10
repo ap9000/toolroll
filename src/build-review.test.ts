@@ -1,5 +1,5 @@
 import { stubReviewRemote } from "../test/review-remotes.js";
-import { RemoteMains } from "./remote-main.js";
+import { NO_RECORDED_REMOTE, RemoteMains } from "./remote-main.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { validateNote } from "./decision.js";
 /**
@@ -1333,4 +1333,35 @@ test("A47 oversized diffs fail visibly as too-large and lockfiles are filtered b
   });
   expect(bigCalls).toHaveLength(0);
   expect(bigReports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("review limit") });
+});
+
+test("A1 local-only project without a recorded remote reviews its verified terminal-diff; a project with a recorded remote still fails closed", async () => {
+  vi.restoreAllMocks();
+  fileTask("local-only-task");
+  const localRun = finishedBuild("local-only-task", 0, PATCH + "\n+local-only-line");
+  maybeRequestAutoReview(store, REPO, localRun, true, false, now(), root);
+  const localCalls: { args: string[] }[] = [];
+  const localReports = await buildReviewPass(store, {
+    runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now,
+    agent: reviewer([], localCalls),
+  });
+  expect(localCalls).toHaveLength(1);
+  expect(localCalls[0]!.args.join(" ")).toContain("local-only-line");
+  expect(localCalls[0]!.args.join(" ")).not.toContain("fetched origin/main");
+  expect(localReports).toEqual([{ run: localRun, outcome: "reviewed", detail: "0 findings, 0 high" }]);
+  expect(candidateReviewStanding(store, localRun, HEAD, store.getScope("local-only-task")!.digest).passed).toBe(true);
+
+  // Once a remote IS recorded for the project, even a NO_RECORDED_REMOTE-shaped response fails closed.
+  store.upsertProject(REPO, "repo", now(), { remoteUrl: "https://example.com/repo.git" });
+  fileTask("remote-recorded-fail-closed");
+  const remoteRun = finishedBuild("remote-recorded-fail-closed", 0, PATCH);
+  maybeRequestAutoReview(store, REPO, remoteRun, true, false, now(), root);
+  const remoteCalls: { args: string[] }[] = [];
+  const remoteReports = await buildReviewPass(store, {
+    runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now,
+    agent: reviewer([], remoteCalls),
+    remotes: { read: async () => ({ ok: false, why: NO_RECORDED_REMOTE }), close: async () => {} },
+  });
+  expect(remoteCalls).toHaveLength(0);
+  expect(remoteReports[0]).toMatchObject({ outcome: "not-reviewed" });
 });

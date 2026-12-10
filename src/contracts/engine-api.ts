@@ -1464,6 +1464,8 @@ export const decideDeckSchema = z.strictObject({
   canAct: z.boolean(),
   undoWindowMs: z.number().int().positive(),
   room: z.string(),
+  hasMore: z.boolean().optional(),
+  nextCursor: z.string().nullable().optional(),
   cards: z.array(decideCardSchema),
 });
 

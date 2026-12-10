@@ -18,12 +18,33 @@ import {
   type DecideDeckRead,
 } from "../../decide-deck-types.js";
 import { approvalAsk } from "../../design/kit.js";
-import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
+import type { mintedNonce, mintRead, postInPlace, selectionRead, snapshotOf, taskViewOf } from "../act.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { keyed } from "../mutation-key.js";
 import { renderMatches } from "../render-env.js";
 import { FormToken } from "../ui/index.js";
 import { KButton, KChip, KEmpty, KField, KIcon, KLinkButton, KNote, KNotice, KOverlay, KTextarea, pressedByPerson, useKMenu } from "../ui/kit/index.js";
+
+/** Shared act helpers passed in from WorkView so decide-deck never splits `act.ts` into a separate critical chunk. */
+export type DecideDeckActApi = {
+  ACT_TIMEOUT_MS: number;
+  mintedNonce: typeof mintedNonce;
+  mintRead: typeof mintRead;
+  postInPlace: typeof postInPlace;
+  selectionRead: typeof selectionRead;
+  sentence: (text: string) => string;
+  snapshotOf: typeof snapshotOf;
+  taskViewOf: typeof taskViewOf;
+};
+
+const DEFAULT_ACT_TIMEOUT_MS = 15_000;
+
+function plainSentence(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed === "") return "";
+  const first = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return /[.!?]$/.test(first) ? first : `${first}.`;
+}
 
 /** Injected by scripts/browser-build.mjs (`LAZY_STYLES.decideDeck`); empty in SSR and tests. */
 declare const __SO_DECIDE_DECK_CSS__: string | undefined;
@@ -233,20 +254,20 @@ type ActExecResult =
   | { ok: true; words: string; openHref?: string }
   | { ok: false; words: string; openHref?: string; fullLoad?: boolean };
 
-async function refusalWords(response: Response, fallback: string): Promise<string> {
+async function refusalWords(response: Response, fallback: string, toSentence: (text: string) => string = plainSentence): Promise<string> {
   try {
     const ct = response.headers.get("content-type") ?? "";
     if (ct.includes("application/json")) {
       const data = (await response.json()) as { words?: unknown; message?: unknown; error?: unknown } | null;
-      if (typeof data?.words === "string" && data.words.trim() !== "") return sentence(data.words);
-      if (typeof data?.message === "string" && data.message.trim() !== "") return sentence(data.message);
+      if (typeof data?.words === "string" && data.words.trim() !== "") return toSentence(data.words);
+      if (typeof data?.message === "string" && data.message.trim() !== "") return toSentence(data.message);
       if (typeof data?.error === "string" && data.error.trim() !== "") return `${fallback} (${data.error}).`;
       return fallback;
     }
     const text = await response.text();
     const doc = new DOMParser().parseFromString(text, "text/html");
     const said = doc.querySelector(".problem")?.textContent?.trim();
-    return said ? `${sentence(said)} Nothing changed.` : fallback;
+    return said ? `${toSentence(said)} Nothing changed.` : fallback;
   } catch {
     return fallback;
   }
@@ -275,9 +296,12 @@ export async function executeDecideChoice(input: {
   csrf: string;
   note?: string;
   fetcher?: typeof fetch;
+  act?: DecideDeckActApi;
 }): Promise<ActExecResult> {
-  const { card, choice, csrf, note } = input;
+  const { card, choice, csrf, note, act } = input;
   const fetcher = input.fetcher ?? fetch;
+  const timeoutMs = act?.ACT_TIMEOUT_MS ?? DEFAULT_ACT_TIMEOUT_MS;
+  const toSentence = act?.sentence ?? plainSentence;
 
   if (choice.destructive) {
     return { ok: false, words: "Destructive actions can't be sent from the deck. Open the card." };
@@ -285,15 +309,15 @@ export async function executeDecideChoice(input: {
 
   switch (choice.actKind) {
     case "approve-plan": {
-      if (!choice.taskId || !choice.digest) {
+      if (!choice.taskId || !choice.digest || act === undefined) {
         return { ok: false, words: "Missing pinned plan details. Open the card to approve.", openHref: card.href, fullLoad: true };
       }
-      const minted = await mintRead(card.href, fetcher);
+      const minted = await act.mintRead(card.href, fetcher);
       if (minted === null) {
         return { ok: false, words: "Couldn't read the plan just now. Nothing changed." };
       }
-      const latest = snapshotOf(minted);
-      const nonce = mintedNonce(minted);
+      const latest = act.snapshotOf(minted);
+      const nonce = act.mintedNonce(minted);
       const ask = latest === null ? "password" : approvalAsk(latest.kind, latest.facts);
       if (latest === null || nonce === null || latest.taskId !== choice.taskId || latest.digest !== choice.digest || (ask !== "click" && ask !== "automatic")) {
         return {
@@ -303,7 +327,7 @@ export async function executeDecideChoice(input: {
           fullLoad: true,
         };
       }
-      const answer = await postInPlace(latest, csrf, nonce, fetcher);
+      const answer = await act.postInPlace(latest, csrf, nonce, fetcher);
       if (answer.kind === "elsewhere") {
         return { ok: false, words: "Needs review on the task page.", openHref: card.href, fullLoad: true };
       }
@@ -311,9 +335,9 @@ export async function executeDecideChoice(input: {
         return { ok: false, words: "No answer came back. Refresh the deck to see where this task stands." };
       }
       if (answer.outcome === "refused") {
-        return { ok: false, words: `${sentence(answer.words)} Nothing changed.` };
+        return { ok: false, words: `${toSentence(answer.words)} Nothing changed.` };
       }
-      return { ok: true, words: sentence(answer.words) || "Approved." };
+      return { ok: true, words: toSentence(answer.words) || "Approved." };
     }
 
     case "replan": {
@@ -329,23 +353,23 @@ export async function executeDecideChoice(input: {
           redirect: "manual",
           headers: keyed({}),
           body,
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (res.type === "opaqueredirect" || (res.status >= 200 && res.status < 400)) {
           return { ok: true, words: "Sent back for a new plan." };
         }
-        return { ok: false, words: await refusalWords(res, "Couldn't send back the plan. Nothing changed.") };
+        return { ok: false, words: await refusalWords(res, "Couldn't send back the plan. Nothing changed.", toSentence) };
       } catch {
         return { ok: false, words: "Couldn't reach Toolroll. Nothing changed." };
       }
     }
 
     case "accept-result": {
-      if (!choice.taskId || choice.runId === null || !choice.digest || !RECEIPT.test(choice.digest)) {
+      if (!choice.taskId || choice.runId === null || !choice.digest || !RECEIPT.test(choice.digest) || act === undefined) {
         return { ok: false, words: "Missing result receipt. Open the card to decide." };
       }
-      const workspace = await selectionRead(card.href, fetcher);
-      const view = taskViewOf(workspace);
+      const workspace = await act.selectionRead(card.href, fetcher);
+      const view = act.taskViewOf(workspace);
       const loaded = view?.result ?? null;
       const selected = loaded?.current === true && view?.historical == null ? loaded.selected : null;
       const complete = selected?.complete ?? null;
@@ -375,18 +399,18 @@ export async function executeDecideChoice(input: {
           redirect: "manual",
           headers: keyed({ "x-toolroll-act": "in-place", accept: "application/json" }),
           body,
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (res.type === "opaqueredirect" || res.redirected || !(res.headers.get("content-type") ?? "").includes("application/json")) {
           return { ok: false, words: "Open the result page to accept.", openHref: card.href, fullLoad: true };
         }
         const data = (await res.json().catch(() => null)) as { outcome?: unknown; words?: unknown } | null;
         if (data?.outcome === "done" && res.status === 200) {
-          return { ok: true, words: typeof data.words === "string" ? sentence(data.words) : "Accepted." };
+          return { ok: true, words: typeof data.words === "string" ? toSentence(data.words) : "Accepted." };
         }
         return {
           ok: false,
-          words: typeof data?.words === "string" ? `${sentence(data.words)} Nothing changed.` : "Couldn't accept this result. Nothing changed.",
+          words: typeof data?.words === "string" ? `${toSentence(data.words)} Nothing changed.` : "Couldn't accept this result. Nothing changed.",
         };
       } catch {
         return { ok: false, words: "Couldn't reach Toolroll. Check the task to see where it stands." };
@@ -398,8 +422,11 @@ export async function executeDecideChoice(input: {
       if (choice.runId === null || trimmed === "") {
         return { ok: false, words: "Add a short note explaining what should change." };
       }
-      const workspace = await selectionRead(card.href, fetcher);
-      const view = taskViewOf(workspace);
+      if (act === undefined) {
+        return { ok: false, words: "Open the result page to send it back.", openHref: card.href };
+      }
+      const workspace = await act.selectionRead(card.href, fetcher);
+      const view = act.taskViewOf(workspace);
       const selected = view?.result?.current === true && view.historical == null ? view.result.selected : null;
       const back = selected?.panel?.sendBack ?? null;
       const notesWaiting = back === null || back.batch === "" ? 0 : back.batch.split(",").length;
@@ -413,9 +440,10 @@ export async function executeDecideChoice(input: {
       ) {
         return { ok: false, words: "This result changed or has saved notes waiting. Open the result to send it back.", openHref: card.href };
       }
+      // Deck Send back only requests changes; never silently approves another build without showing/binding execution terms.
       const body = new URLSearchParams({
         csrf,
-        approve: back.buildNow === true ? "1" : "0",
+        approve: "0",
         intent: "revise",
         batch: back.batch,
         source: back.source,
@@ -429,18 +457,18 @@ export async function executeDecideChoice(input: {
           redirect: "manual",
           headers: keyed({ "x-toolroll-act": "in-place", accept: "application/json" }),
           body,
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (res.type === "opaqueredirect" || res.redirected || !(res.headers.get("content-type") ?? "").includes("application/json")) {
           return { ok: false, words: "Open the result page to send it back.", openHref: card.href, fullLoad: true };
         }
         const data = (await res.json().catch(() => null)) as { outcome?: unknown; words?: unknown } | null;
         if (data?.outcome === "done" && res.status === 200) {
-          return { ok: true, words: typeof data.words === "string" ? sentence(data.words) : "Sent back for revision." };
+          return { ok: true, words: typeof data.words === "string" ? toSentence(data.words) : "Sent back for revision." };
         }
         return {
           ok: false,
-          words: typeof data?.words === "string" ? `${sentence(data.words)} Nothing changed.` : "Couldn't send back this result. Nothing changed.",
+          words: typeof data?.words === "string" ? `${toSentence(data.words)} Nothing changed.` : "Couldn't send back this result. Nothing changed.",
         };
       } catch {
         return { ok: false, words: "Couldn't reach Toolroll. Nothing changed." };
@@ -457,9 +485,9 @@ export async function executeDecideChoice(input: {
           credentials: "same-origin",
           headers: keyed({}),
           body: new URLSearchParams({ csrf, choice: choice.optionId }),
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
-        if (!res.ok) return { ok: false, words: await refusalWords(res, "Couldn't save your answer. Nothing changed.") };
+        if (!res.ok) return { ok: false, words: await refusalWords(res, "Couldn't save your answer. Nothing changed.", toSentence) };
         return { ok: true, words: `Answered: ${choice.label}.` };
       } catch {
         return { ok: false, words: "Couldn't reach Toolroll. Nothing changed." };
@@ -477,12 +505,12 @@ export async function executeDecideChoice(input: {
           redirect: "manual",
           headers: keyed({}),
           body,
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (res.type === "opaqueredirect" || (res.status >= 200 && res.status < 400)) {
           return { ok: true, words: "Hold released." };
         }
-        return { ok: false, words: await refusalWords(res, "Couldn't release the hold. Nothing changed.") };
+        return { ok: false, words: await refusalWords(res, "Couldn't release the hold. Nothing changed.", toSentence) };
       } catch {
         return { ok: false, words: "Couldn't reach Toolroll. Nothing changed." };
       }
@@ -500,12 +528,12 @@ export async function executeDecideChoice(input: {
           redirect: "manual",
           headers: keyed({}),
           body,
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (res.type === "opaqueredirect" || (res.status >= 200 && res.status < 400)) {
           return { ok: true, words: "Queued for retry." };
         }
-        return { ok: false, words: await refusalWords(res, "Couldn't retry the build. Nothing changed.") };
+        return { ok: false, words: await refusalWords(res, "Couldn't retry the build. Nothing changed.", toSentence) };
       } catch {
         return { ok: false, words: "Couldn't reach Toolroll. Nothing changed." };
       }
@@ -524,11 +552,11 @@ export async function executeDecideChoice(input: {
             columnId: choice.targetColumnId,
             ...(choice.roadmapVersion !== null ? { version: choice.roadmapVersion } : {}),
           }),
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         const data = (await res.json().catch(() => null)) as RoadmapMutatedResp | null;
         if (res.ok && data?.ok) return { ok: true, words: `Moved to ${choice.label}.` };
-        return { ok: false, words: data?.message ? `${sentence(data.message)} Nothing changed.` : "Couldn't move this item. Nothing changed." };
+        return { ok: false, words: data?.message ? `${toSentence(data.message)} Nothing changed.` : "Couldn't move this item. Nothing changed." };
       } catch {
         return { ok: false, words: "Couldn't reach Toolroll. Nothing changed." };
       }
@@ -545,11 +573,11 @@ export async function executeDecideChoice(input: {
             archived: true,
             ...(choice.roadmapVersion !== null ? { version: choice.roadmapVersion } : {}),
           }),
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         const data = (await res.json().catch(() => null)) as RoadmapMutatedResp | null;
         if (res.ok && data?.ok) return { ok: true, words: "Archived from Inbox." };
-        return { ok: false, words: data?.message ? `${sentence(data.message)} Nothing changed.` : "Couldn't archive this item. Nothing changed." };
+        return { ok: false, words: data?.message ? `${toSentence(data.message)} Nothing changed.` : "Couldn't archive this item. Nothing changed." };
       } catch {
         return { ok: false, words: "Couldn't reach Toolroll. Nothing changed." };
       }
@@ -567,10 +595,10 @@ export async function executeDecideChoice(input: {
           credentials: "same-origin",
           headers: keyed({ "content-type": "application/json", "x-csrf-token": csrf, accept: "application/json" }),
           body: JSON.stringify({ repo: targetRepo }),
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (!prevRes.ok) {
-          return { ok: false, words: await refusalWords(prevRes, "Couldn't prepare a task proposal. Open the item.") };
+          return { ok: false, words: await refusalWords(prevRes, "Couldn't prepare a task proposal. Open the item.", toSentence) };
         }
         const preview = (await prevRes.json().catch(() => null)) as RoadmapPromotePreviewResp | null;
         if (preview === null || !preview.proposalDigest || !preview.repo) {
@@ -595,7 +623,7 @@ export async function executeDecideChoice(input: {
             checks: preview.checks,
             allowAdditionalTask: preview.allowAdditionalTask,
           }),
-          signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         const promoted = (await commitRes.json().catch(() => null)) as RoadmapPromotedResp | null;
         if (commitRes.ok && promoted?.ok) {
@@ -605,7 +633,7 @@ export async function executeDecideChoice(input: {
             ...(promoted.taskHref ? { openHref: promoted.taskHref } : {}),
           };
         }
-        return { ok: false, words: promoted?.message ? `${sentence(promoted.message)} Nothing changed.` : "Couldn't turn this item into a task." };
+        return { ok: false, words: promoted?.message ? `${toSentence(promoted.message)} Nothing changed.` : "Couldn't turn this item into a task." };
       } catch {
         return { ok: false, words: "Couldn't reach Toolroll. Nothing changed." };
       }
@@ -618,6 +646,7 @@ export async function executeDecideChoice(input: {
 }
 
 type PendingUndo = {
+  id: string;
   card: DecideCard;
   choice: DecideChoice;
   startedAt: number;
@@ -641,6 +670,8 @@ export type DecideDeckViewProps = {
   project: string | null;
   projectName: string;
   listHref: string;
+  /** Shared act helpers supplied by WorkView so decide-deck does not split `act.ts` into an extra critical chunk. */
+  act?: DecideDeckActApi;
   /** Optional seeded deck for deterministic unit testing. */
   initialDeck?: DecideDeckRead;
   /** Optional fetcher override for deterministic unit testing. */
@@ -655,21 +686,23 @@ const isInteractiveTarget = (target: EventTarget | null): boolean =>
 const isEditableElement = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
 
-export function DecideDeckView({ project, projectName, listHref, initialDeck, fetcher, onNavigate }: DecideDeckViewProps) {
+export function DecideDeckView({ project, projectName, listHref, act, initialDeck, fetcher, onNavigate }: DecideDeckViewProps) {
   const csrf = useContext(FormToken);
   const openMenu = useKMenu();
   const reducedMotion = useReducedMotion();
   const fetchImpl = fetcher ?? fetch;
+  const timeoutMs = act?.ACT_TIMEOUT_MS ?? DEFAULT_ACT_TIMEOUT_MS;
 
   const [deck, setDeck] = useState<DecideDeckRead | null>(initialDeck ?? null);
   const [loading, setLoading] = useState(initialDeck === undefined);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(initialDeck?.cards[0]?.id ?? null);
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
 
-  const [pendingUndo, setPendingUndo] = useState<PendingUndo | null>(null);
-  const [remainingMs, setRemainingMs] = useState(0);
-  const [sendingLabel, setSendingLabel] = useState<string | null>(null);
+  const [pendingQueue, setPendingQueue] = useState<PendingUndo[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [sendingLabels, setSendingLabels] = useState<string[]>([]);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -683,13 +716,14 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
   const [drag, setDrag] = useState<{ pointerId: number; startX: number; startY: number; dx: number; dy: number } | null>(null);
 
   const aliveRef = useRef(true);
-  const pendingRef = useRef<PendingUndo | null>(null);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingQueueRef = useRef<PendingUndo[]>([]);
+  const undoTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const tickTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadingMoreRef = useRef(false);
   const cardRef = useRef<HTMLDivElement>(null);
 
-  pendingRef.current = pendingUndo;
+  pendingQueueRef.current = pendingQueue;
 
   const navigateTo = useCallback((href: string, fullLoad: boolean) => {
     if (onNavigate) {
@@ -699,14 +733,21 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
     window.location.assign(href);
   }, [onNavigate]);
 
+  const deckUrl = useCallback((cursor: string | null = null) => {
+    const params = new URLSearchParams();
+    if (project) params.set("project", project);
+    if (cursor) params.set("cursor", cursor);
+    const qs = params.toString();
+    return qs === "" ? "/engine/decide/deck" : `/engine/decide/deck?${qs}`;
+  }, [project]);
+
   const loadDeck = useCallback(async (quiet = false) => {
     if (!quiet) { setLoading(true); setLoadError(null); }
-    const query = project ? `?project=${encodeURIComponent(project)}` : "";
     try {
-      const res = await fetchImpl(`/engine/decide/deck${query}`, {
+      const res = await fetchImpl(deckUrl(null), {
         credentials: "same-origin",
         headers: { accept: "application/json" },
-        signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!aliveRef.current) return;
       if (!res.ok) {
@@ -731,26 +772,78 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
       if (!quiet) setLoadError("Couldn't reach Toolroll. Check your connection and try again.");
       setLoading(false);
     }
-  }, [fetchImpl, project]);
+  }, [deckUrl, fetchImpl, timeoutMs]);
+
+  const loadMore = useCallback(async () => {
+    const cursor = deck?.nextCursor ?? null;
+    if (cursor === null || cursor === "" || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const res = await fetchImpl(deckUrl(cursor), {
+        credentials: "same-origin",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!aliveRef.current) return;
+      if (!res.ok) {
+        setProblem("Couldn't load more decisions. Try again.");
+        return;
+      }
+      const page = (await res.json()) as DecideDeckRead;
+      if (!aliveRef.current) return;
+      setDeck(prev => {
+        if (prev === null) return page;
+        const seen = new Set(prev.cards.map(c => c.id));
+        const merged = [...prev.cards];
+        for (const card of page.cards) {
+          if (!seen.has(card.id)) {
+            seen.add(card.id);
+            merged.push(card);
+          }
+        }
+        return {
+          ...prev,
+          generatedAt: page.generatedAt,
+          totalCount: Math.max(page.totalCount, merged.length),
+          needsYouCount: page.needsYouCount,
+          roadmapInboxCount: Math.max(prev.roadmapInboxCount, page.roadmapInboxCount),
+          hasMore: page.hasMore === true || (page.nextCursor ?? null) !== null,
+          nextCursor: page.nextCursor ?? null,
+          cards: merged,
+        };
+      });
+    } catch {
+      if (!aliveRef.current) return;
+      setProblem("Couldn't reach Toolroll to load more decisions.");
+    } finally {
+      loadingMoreRef.current = false;
+      if (aliveRef.current) setLoadingMore(false);
+    }
+  }, [deck?.nextCursor, deckUrl, fetchImpl, timeoutMs]);
 
   useEffect(() => {
     aliveRef.current = true;
+    const timers = undoTimersRef.current;
     if (initialDeck === undefined) void loadDeck(false);
     const onNudge = () => { if (initialDeck === undefined) void loadDeck(true); };
     window.addEventListener(WORKSPACE_NUDGE, onNudge);
     return () => {
       aliveRef.current = false;
       window.removeEventListener(WORKSPACE_NUDGE, onNudge);
-      if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
-      if (tickTimerRef.current !== null) clearInterval(tickTimerRef.current);
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      if (tickTimerRef.current !== null) { clearInterval(tickTimerRef.current); tickTimerRef.current = null; }
       if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current);
     };
   }, [initialDeck, loadDeck]);
 
+  const pendingIds = useMemo(() => new Set(pendingQueue.map(item => item.card.id)), [pendingQueue]);
+
   const visibleCards = useMemo(() => {
     const cards = deck?.cards ?? [];
-    return cards.filter(c => !dismissedIds.has(c.id) && pendingUndo?.card.id !== c.id);
-  }, [deck, dismissedIds, pendingUndo]);
+    return cards.filter(c => !dismissedIds.has(c.id) && !pendingIds.has(c.id));
+  }, [deck, dismissedIds, pendingIds]);
 
   const currentIndex = useMemo(() => {
     if (visibleCards.length === 0) return -1;
@@ -761,9 +854,25 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
 
   const currentCard = currentIndex >= 0 ? visibleCards[currentIndex]! : null;
 
-  const clearUndoTimers = useCallback(() => {
-    if (undoTimerRef.current !== null) { clearTimeout(undoTimerRef.current); undoTimerRef.current = null; }
-    if (tickTimerRef.current !== null) { clearInterval(tickTimerRef.current); tickTimerRef.current = null; }
+  // Continue paging seamlessly when the viewer finishes all currently loaded cards and more remain.
+  useEffect(() => {
+    if (visibleCards.length === 0 && (deck?.nextCursor ?? null) !== null && !loadingMore) {
+      void loadMore();
+    }
+  }, [deck?.nextCursor, loadMore, loadingMore, visibleCards.length]);
+
+  const syncTickTimer = useCallback((hasPending: boolean) => {
+    if (hasPending) {
+      if (tickTimerRef.current === null) {
+        tickTimerRef.current = setInterval(() => {
+          if (!aliveRef.current) return;
+          setNowMs(Date.now());
+        }, 100);
+      }
+    } else if (tickTimerRef.current !== null) {
+      clearInterval(tickTimerRef.current);
+      tickTimerRef.current = null;
+    }
   }, []);
 
   const flashReason = useCallback((reason: string, danger: boolean) => {
@@ -775,11 +884,15 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
   }, []);
 
   const commitHeld = useCallback(async (held: PendingUndo) => {
-    setSendingLabel(`${held.choice.label} · ${held.card.title}`);
+    const label = `${held.choice.label} · ${held.card.title}`;
+    setSendingLabels(prev => [...prev, label]);
     setProblem(null);
-    const result = await executeDecideChoice({ card: held.card, choice: held.choice, csrf, fetcher: fetchImpl });
+    const result = await executeDecideChoice({ card: held.card, choice: held.choice, csrf, fetcher: fetchImpl, ...(act === undefined ? {} : { act }) });
     if (!aliveRef.current) return;
-    setSendingLabel(null);
+    setSendingLabels(prev => {
+      const idx = prev.indexOf(label);
+      return idx === -1 ? prev : [...prev.slice(0, idx), ...prev.slice(idx + 1)];
+    });
     if (result.ok) {
       setStatusNote(result.words);
       window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
@@ -798,67 +911,63 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
       return;
     }
     if (initialDeck === undefined) void loadDeck(true);
-  }, [csrf, fetchImpl, initialDeck, loadDeck, navigateTo]);
-
-  const flushPending = useCallback(() => {
-    const held = pendingRef.current;
-    if (held === null) return;
-    clearUndoTimers();
-    pendingRef.current = null;
-    setPendingUndo(null);
-    setRemainingMs(0);
-    setDismissedIds(prev => new Set([...prev, held.card.id]));
-    void commitHeld(held);
-  }, [clearUndoTimers, commitHeld]);
+  }, [act, csrf, fetchImpl, initialDeck, loadDeck, navigateTo]);
 
   const enqueueUndo = useCallback((card: DecideCard, choice: DecideChoice) => {
-    // If another swipe was waiting in the undo window, flush it immediately before starting this one.
-    if (pendingRef.current !== null) flushPending();
+    // Each swipe keeps its own independent 4-second Undo window; never prematurely flush earlier queued swipes.
+    if (pendingQueueRef.current.some(item => item.card.id === card.id)) return;
     setProblem(null);
     setBlockedFlash(null);
     setStatusNote(null);
 
     const windowMs = deck?.undoWindowMs ?? DECIDE_UNDO_WINDOW_MS;
     const now = Date.now();
-    const held: PendingUndo = { card, choice, startedAt: now, deadlineAt: now + windowMs, windowMs };
+    const id = `${card.id}:${now}`;
+    const held: PendingUndo = { id, card, choice, startedAt: now, deadlineAt: now + windowMs, windowMs };
 
-    // Advance activeId to the next card immediately.
+    // Advance activeId to the next visible card immediately.
     const idx = visibleCards.findIndex(c => c.id === card.id);
-    const nextCard = visibleCards.filter(c => c.id !== card.id)[Math.max(0, Math.min(idx, visibleCards.length - 2))] ?? null;
+    const remaining = visibleCards.filter(c => c.id !== card.id);
+    const nextCard = remaining[Math.max(0, Math.min(idx, remaining.length - 1))] ?? null;
     setActiveId(nextCard?.id ?? null);
 
-    pendingRef.current = held;
-    setPendingUndo(held);
-    setRemainingMs(windowMs);
+    const nextQueue = [...pendingQueueRef.current, held];
+    pendingQueueRef.current = nextQueue;
+    setPendingQueue(nextQueue);
+    setNowMs(now);
+    syncTickTimer(true);
 
-    clearUndoTimers();
-    tickTimerRef.current = setInterval(() => {
-      const current = pendingRef.current;
-      if (current === null) return;
-      setRemainingMs(Math.max(0, current.deadlineAt - Date.now()));
-    }, 100);
-    undoTimerRef.current = setTimeout(() => {
-      const current = pendingRef.current;
-      if (current === null || current !== held) return;
-      clearUndoTimers();
-      pendingRef.current = null;
-      setPendingUndo(null);
-      setRemainingMs(0);
-      setDismissedIds(prev => new Set([...prev, held.card.id]));
-      void commitHeld(held);
+    const timer = setTimeout(() => {
+      undoTimersRef.current.delete(id);
+      const stillQueued = pendingQueueRef.current.find(item => item.id === id);
+      if (stillQueued === undefined) return;
+      const after = pendingQueueRef.current.filter(item => item.id !== id);
+      pendingQueueRef.current = after;
+      setPendingQueue(after);
+      syncTickTimer(after.length > 0);
+      setDismissedIds(prev => new Set([...prev, stillQueued.card.id]));
+      void commitHeld(stillQueued);
     }, windowMs);
-  }, [clearUndoTimers, commitHeld, deck?.undoWindowMs, flushPending, visibleCards]);
+    undoTimersRef.current.set(id, timer);
+  }, [commitHeld, deck?.undoWindowMs, syncTickTimer, visibleCards]);
 
-  const undoPending = useCallback(() => {
-    const held = pendingRef.current;
-    if (held === null) return;
-    clearUndoTimers();
-    pendingRef.current = null;
-    setPendingUndo(null);
-    setRemainingMs(0);
+  const undoEntry = useCallback((entryId?: string) => {
+    const queue = pendingQueueRef.current;
+    if (queue.length === 0) return;
+    const held = entryId === undefined ? queue[queue.length - 1]! : queue.find(item => item.id === entryId);
+    if (held === undefined) return;
+    const timer = undoTimersRef.current.get(held.id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      undoTimersRef.current.delete(held.id);
+    }
+    const after = queue.filter(item => item.id !== held.id);
+    pendingQueueRef.current = after;
+    setPendingQueue(after);
+    syncTickTimer(after.length > 0);
     setActiveId(held.card.id);
     setStatusNote(`Undid ${held.choice.label}. Nothing was sent.`);
-  }, [clearUndoTimers]);
+  }, [syncTickTimer]);
 
   const applyIntent = useCallback((card: DecideCard, intent: SwipeIntent, trigger: HTMLElement | null) => {
     if (intent.kind === "none") return;
@@ -890,11 +999,16 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
   }, [applyIntent, currentCard]);
 
   const stepCard = useCallback((delta: number) => {
-    if (visibleCards.length <= 1 || currentIndex < 0) return;
+    if (visibleCards.length === 0 || currentIndex < 0) return;
+    if (delta > 0 && currentIndex === visibleCards.length - 1 && (deck?.nextCursor ?? null) !== null) {
+      void loadMore();
+      return;
+    }
+    if (visibleCards.length <= 1) return;
     const nextIdx = (currentIndex + delta + visibleCards.length) % visibleCards.length;
     setBlockedFlash(null);
     setActiveId(visibleCards[nextIdx]!.id);
-  }, [currentIndex, visibleCards]);
+  }, [currentIndex, deck?.nextCursor, loadMore, visibleCards]);
 
   const submitNote = useCallback(async () => {
     if (notePrompt === null || noteBusy) return;
@@ -908,6 +1022,7 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
       csrf,
       note: clean,
       fetcher: fetchImpl,
+      ...(act === undefined ? {} : { act }),
     });
     if (!aliveRef.current) return;
     setNoteBusy(false);
@@ -921,7 +1036,7 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
     setDismissedIds(prev => new Set([...prev, cardId]));
     setStatusNote(result.words);
     window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
-  }, [csrf, fetchImpl, noteBusy, notePrompt, noteText]);
+  }, [act, csrf, fetchImpl, noteBusy, notePrompt, noteText]);
 
   // Global keyboard shortcuts for the deck (`←`, `→`, `↑`, `z`, `[`, `]`).
   useEffect(() => {
@@ -932,9 +1047,9 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
       if (event.repeat) return;
 
       if (event.key === "z" || event.key === "Z") {
-        if (pendingRef.current !== null) {
+        if (pendingQueueRef.current.length > 0) {
           event.preventDefault();
-          undoPending();
+          undoEntry();
         }
         return;
       }
@@ -953,7 +1068,7 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [choicesPrompt, currentCard, notePrompt, stepCard, triggerDirection, undoPending]);
+  }, [choicesPrompt, currentCard, notePrompt, stepCard, triggerDirection, undoEntry]);
 
   // Pointer drag handlers (disabled when prefers-reduced-motion: reduce).
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1017,24 +1132,35 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
     return `translate3d(${drag.dx}px, ${yOffset}px, 0) rotate(${rot.toFixed(2)}deg)`;
   }, [currentCard?.upChoice, drag, reducedMotion]);
 
+  const loadedCount = deck?.cards.length ?? 0;
+  const totalDeckCount = Math.max(loadedCount, deck?.totalCount ?? 0);
+  const hasMoreCursor = (deck?.nextCursor ?? null) !== null;
+  const isTruncated = deck?.hasMore === true || hasMoreCursor || totalDeckCount > loadedCount;
+
   const openJumpMenu = (trigger: HTMLElement) => {
     if (visibleCards.length === 0) return;
     openMenu(
       trigger,
       "Jump to card",
-      visibleCards.map((card, idx) => ({
-        label: `${idx + 1}. ${card.chip} · ${card.title}`,
-        current: card.id === currentCard?.id,
-        act: () => {
-          setBlockedFlash(null);
-          setActiveId(card.id);
-        },
-      })),
+      [
+        ...visibleCards.map((card, idx) => ({
+          label: `${idx + 1}. ${card.chip} · ${card.title}`,
+          current: card.id === currentCard?.id,
+          act: () => {
+            setBlockedFlash(null);
+            setActiveId(card.id);
+          },
+        })),
+        ...(hasMoreCursor ? [{
+          label: loadingMore ? "Loading more…" : `Load more (${loadedCount} of ${totalDeckCount})`,
+          current: false,
+          act: () => { void loadMore(); },
+        }] : []),
+      ],
     );
   };
 
-  const undoSeconds = Math.max(1, Math.ceil(remainingMs / 1000));
-  const undoPct = pendingUndo ? Math.max(0, Math.min(100, (remainingMs / pendingUndo.windowMs) * 100)) : 0;
+  const sendingLabel = sendingLabels[0] ?? null;
 
   if (loading && deck === null) {
     return (
@@ -1091,10 +1217,25 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
             sm
             label="→"
             aria-label="Next card"
-            disabled={visibleCards.length <= 1}
+            disabled={visibleCards.length <= 1 && !hasMoreCursor}
             data-deck-next=""
             onClick={() => stepCard(1)}
           />
+          {isTruncated && (
+            <span className="dd-truncated" data-deck-truncated="">
+              {loadedCount} of {totalDeckCount}
+            </span>
+          )}
+          {hasMoreCursor && (
+            <KButton
+              variant="ghost"
+              sm
+              label={loadingMore ? "Loading…" : "Load more"}
+              disabled={loadingMore}
+              data-deck-load-more=""
+              onClick={() => { void loadMore(); }}
+            />
+          )}
         </div>
         <div className="dd-bar-right">
           {currentCard && (
@@ -1122,35 +1263,54 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
         </p>
       )}
 
-      {/* 4-second local Undo hold bar (unsent until timer expires) */}
-      {pendingUndo !== null && (
-        <div className="dd-undo" role="status" aria-live="polite" data-deck-undo={pendingUndo.card.id}>
-          <div className="dd-undo-row">
-            <p className="dd-undo-text">
-              <span className="dd-undo-label">{pendingUndo.choice.label}</span>
-              {" · "}
-              {pendingUndo.card.title}
-              {" · "}
-              <span className="dd-undo-meta">Sending in {undoSeconds}s</span>
-            </p>
-            <KButton variant="outline" sm label="Undo (z)" data-deck-undo-btn="" onClick={undoPending} />
-          </div>
-          <div className="dd-undo-track" aria-hidden="true">
-            <div className="dd-undo-fill" style={{ width: `${undoPct}%` }} />
-          </div>
+      {/* 4-second local Undo hold queue (each swipe keeps its own full window, unsent until timer expires) */}
+      {pendingQueue.length > 0 && (
+        <div className="dd-undo-stack" role="status" aria-live="polite" data-deck-undo-queue={String(pendingQueue.length)}>
+          {[...pendingQueue].reverse().map((item, revIndex) => {
+            const leftMs = Math.max(0, item.deadlineAt - nowMs);
+            const secs = Math.max(1, Math.ceil(leftMs / 1000));
+            const pct = Math.max(0, Math.min(100, (leftMs / item.windowMs) * 100));
+            return (
+              <div key={item.id} className="dd-undo" data-deck-undo={item.card.id}>
+                <div className="dd-undo-row">
+                  <p className="dd-undo-text">
+                    <span className="dd-undo-label">{item.choice.label}</span>
+                    {" · "}
+                    {item.card.title}
+                    {" · "}
+                    <span className="dd-undo-meta">Sending in {secs}s</span>
+                  </p>
+                  <KButton
+                    variant="outline"
+                    sm
+                    label={revIndex === 0 ? "Undo (z)" : "Undo"}
+                    data-deck-undo-btn=""
+                    onClick={() => undoEntry(item.id)}
+                  />
+                </div>
+                <div className="dd-undo-track" aria-hidden="true">
+                  <div className="dd-undo-fill" style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
       {problem && <KNotice>{problem}</KNotice>}
       {sendingLabel && <p className="dd-status" role="status" data-deck-sending="">Sending: {sendingLabel}…</p>}
-      {!sendingLabel && statusNote && pendingUndo === null && <p className="dd-status" role="status" data-deck-status="">{statusNote}</p>}
+      {!sendingLabel && statusNote && pendingQueue.length === 0 && <p className="dd-status" role="status" data-deck-status="">{statusNote}</p>}
 
       {currentCard === null ? (
-        <KEmpty
-          title="Nothing waiting to decide."
-          text={pendingUndo !== null ? "Waiting to finish your last swipe." : "Needs-you tasks and Roadmap Inbox items appear here."}
-          action={<KLinkButton sm variant="outline" label="Back to Work" href={listHref} />}
-        />
+        loadingMore ? (
+          <p className="dd-status">Loading more decisions…</p>
+        ) : (
+          <KEmpty
+            title="Nothing waiting to decide."
+            text={pendingQueue.length > 0 ? "Waiting to finish your recent swipes." : "Needs-you tasks and Roadmap Inbox items appear here."}
+            action={<KLinkButton sm variant="outline" label="Back to Work" href={listHref} />}
+          />
+        )
       ) : (
         <div className={`dd-stage${reducedMotion ? " is-reduced" : ""}`} data-deck-stage="">
           {visibleCards.length > 1 && !reducedMotion && <div className="dd-stack-back" aria-hidden="true" />}
@@ -1275,7 +1435,7 @@ export function DecideDeckView({ project, projectName, listHref, initialDeck, fe
                 ) : (
                   <KLinkButton
                     variant="outline"
-                    label={mainChoice?.blockCode === "auth-required" ? "Review & sign in" : "Open card"}
+                    label="Open card"
                     href={currentCard.href}
                     data-deck-act="open-card"
                     {...(currentCard.requiresAuth !== "none" ? { "data-full-load": "" } : {})}

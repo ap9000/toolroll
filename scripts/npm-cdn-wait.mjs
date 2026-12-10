@@ -6,9 +6,9 @@
  *      `dist-tags.latest === <version>` and `versions[<version>].dist.tarball` on the same HTTPS registry origin;
  *   2. Fetching that tarball URL returns HTTP 200 whose streamed SHA-256 matches the exact packed tarball's SHA-256.
  *
- * Exits 0 on both readiness and bounded timeout (emitting a GitHub warning on timeout) so CDN propagation
- * lag never falsely fails a release that is already published on npm and GitHub, while reporting the exact
- * propagation time in stdout and `$GITHUB_STEP_SUMMARY`.
+ * Exits 0 only when the exact tarball is served with a matching SHA-256; exits 1 on timeout, digest mismatch,
+ * or untrusted registry responses (emitting a GitHub error and recording the failure in `$GITHUB_STEP_SUMMARY`).
+ * Never fails open: recovery resumes the verification job without republishing.
  */
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -160,7 +160,7 @@ const flag = (args, name) => {
   return at === -1 ? undefined : args[at + 1];
 };
 
-async function runCli(args) {
+export async function runCli(args, deps = {}) {
   const pkg = flag(args, "package") ?? "";
   const version = flag(args, "version") ?? "";
   const sha256 = (flag(args, "sha256") ?? "").toLowerCase();
@@ -168,6 +168,7 @@ async function runCli(args) {
   const timeoutSeconds = Number(flag(args, "timeout-seconds") ?? DEFAULT_TIMEOUT_SECONDS);
   const intervalSeconds = Number(flag(args, "interval-seconds") ?? DEFAULT_INTERVAL_SECONDS);
   const summary = flag(args, "summary");
+  const log = deps.log ?? (line => console.log(line));
   if (pkg === "" || version === "" || !SHA256.test(sha256) || !Number.isFinite(timeoutSeconds) || timeoutSeconds < 0 || !Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
     console.error("usage: npm-cdn-wait.mjs --package <name> --version <ver> --sha256 <64-hex> [--timeout-seconds 720] [--interval-seconds 10] [--registry <https-url>] [--summary <file>]");
     return 2;
@@ -179,17 +180,21 @@ async function runCli(args) {
     registry,
     timeoutMs: timeoutSeconds * 1000,
     intervalMs: intervalSeconds * 1000,
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    ...(deps.now ? { now: deps.now } : {}),
+    ...(deps.sleep ? { sleep: deps.sleep } : {}),
+    log,
   });
   if (result.ready) {
     const line = `npm CDN installable: ${pkg}@${version} verified in ${result.elapsedSeconds}s (${result.attempts} probe${result.attempts === 1 ? "" : "s"}, ${result.bytes} bytes, sha256 ${sha256.slice(0, 12)}…)`;
-    console.log(line);
+    log(line);
     if (summary !== undefined && summary !== "") appendFileSync(summary, `${line}\n`);
     return 0;
   }
-  const warn = `npm CDN did not serve ${pkg}@${version} within ${result.elapsedSeconds}s (${result.attempts} probes; last: ${cleanMessage(result.why)}); package is already published on npm.`;
-  console.log(`::warning::${warn}`);
-  if (summary !== undefined && summary !== "") appendFileSync(summary, `Warning: ${warn}\n`);
-  return 0;
+  const err = `npm CDN did not serve verified ${pkg}@${version} within ${result.elapsedSeconds}s (${result.attempts} probes; last: ${cleanMessage(result.why)}). Re-run the verify install job to resume verification without republishing.`;
+  log(`::error::${err}`);
+  if (summary !== undefined && summary !== "") appendFileSync(summary, `Error: ${err}\n`);
+  return 1;
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

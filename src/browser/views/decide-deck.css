@@ -27,6 +27,14 @@
   display: inline-flex;
   align-items: center;
   gap: var(--so-space-xs);
+  flex-wrap: wrap;
+}
+
+:is([data-view], body) .dd-shell .dd-truncated {
+  font: var(--so-typography-caption);
+  color: var(--so-muted);
+  font-variant-numeric: tabular-nums;
+  padding: 0 var(--so-space-xs);
 }
 
 :is([data-view], body) .dd-shell .dd-bar-right {
@@ -61,6 +69,12 @@
 
 :is([data-view], body) .dd-shell .dd-reason.is-danger.is-flash {
   border-color: var(--so-danger);
+}
+
+:is([data-view], body) .dd-shell .dd-undo-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-xs);
 }
 
 :is([data-view], body) .dd-shell .dd-undo {

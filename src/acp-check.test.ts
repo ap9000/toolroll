@@ -1,5 +1,6 @@
 /** ACP conformance grading preserves actionable terminal facts without needing a live fence. */
 import { expect, test } from "vitest";
+import { fakePid } from "../test/fake-pid.js";
 import { gradeAcpCheckAnswer, gradeAcpCheckStop } from "./acp-check.js";
 import type { InvokeResult } from "./invoke.js";
 
@@ -22,7 +23,8 @@ test.each([
 });
 
 test("A33 cancellation grading retains a missing-answer diagnostic", () => {
-  expect(gradeAcpCheckStop(answer({ diagnostic: "connection lost" }), [{ pid: 123, group: 123 }])).toContain("connection lost");
+  const pid = fakePid(1);
+  expect(gradeAcpCheckStop(answer({ diagnostic: "connection lost" }), [{ pid, group: pid }])).toContain("connection lost");
 });
 
 test("A33 the provider carries sanitized ACP failure text into check facts", async () => {

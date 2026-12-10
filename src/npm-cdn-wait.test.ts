@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
-import { isAllowedTarballUrl, probeNpmCdn, waitForNpmCdn } from "../scripts/npm-cdn-wait.mjs";
+import { isAllowedTarballUrl, probeNpmCdn, runCli, waitForNpmCdn } from "../scripts/npm-cdn-wait.mjs";
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
@@ -97,5 +97,74 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       log: () => {},
     });
     expect(timedOut).toMatchObject({ ready: false, elapsedSeconds: 25, attempts: 4, why: "packument answered HTTP 503" });
+  });
+
+  test("runCli fails closed (exit 1) on timeout and on tarball digest mismatch, and succeeds (exit 0) when verified", async () => {
+    const goodBytes = Buffer.from("verified-tarball-0.9.161");
+    const goodSha = sha256(goodBytes);
+    const tarballUrl = "https://registry.npmjs.org/toolroll/-/toolroll-0.9.161.tgz";
+
+    // 1. Timeout -> exit 1 with ::error:: (never fails open with 0).
+    let clock = 0;
+    const timeoutLogs: string[] = [];
+    const timeoutCode = await runCli(
+      ["--package", "toolroll", "--version", "0.9.161", "--sha256", goodSha, "--timeout-seconds", "10", "--interval-seconds", "5"],
+      {
+        fetchImpl: (async () => new Response("unavailable", { status: 503 })) as typeof fetch,
+        now: () => clock,
+        sleep: async (ms: number) => { clock += ms; },
+        log: (line: string) => timeoutLogs.push(line),
+      },
+    );
+    expect(timeoutCode).toBe(1);
+    expect(timeoutLogs.some(line => line.startsWith("::error::"))).toBe(true);
+    expect(timeoutLogs.some(line => line.startsWith("::warning::"))).toBe(false);
+
+    // 2. Tarball digest mismatch -> exit 1 with ::error:: naming sha256 mismatch.
+    clock = 0;
+    const mismatchLogs: string[] = [];
+    const mismatchFetch = async (url: string | URL) => {
+      if (String(url) === "https://registry.npmjs.org/toolroll") {
+        return new Response(JSON.stringify({
+          "dist-tags": { latest: "0.9.161" },
+          versions: { "0.9.161": { dist: { tarball: tarballUrl } } },
+        }), { status: 200 });
+      }
+      return new Response(Buffer.from("corrupted-tarball"), { status: 200 });
+    };
+    const mismatchCode = await runCli(
+      ["--package", "toolroll", "--version", "0.9.161", "--sha256", goodSha, "--timeout-seconds", "0", "--interval-seconds", "1"],
+      {
+        fetchImpl: mismatchFetch as typeof fetch,
+        now: () => clock,
+        sleep: async (ms: number) => { clock += ms; },
+        log: (line: string) => mismatchLogs.push(line),
+      },
+    );
+    expect(mismatchCode).toBe(1);
+    expect(mismatchLogs.some(line => line.startsWith("::error::") && line.includes("tarball sha256"))).toBe(true);
+
+    // 3. Verified tarball -> exit 0.
+    const okFetch = async (url: string | URL) => {
+      if (String(url) === "https://registry.npmjs.org/toolroll") {
+        return new Response(JSON.stringify({
+          "dist-tags": { latest: "0.9.161" },
+          versions: { "0.9.161": { dist: { tarball: tarballUrl } } },
+        }), { status: 200 });
+      }
+      return new Response(goodBytes, { status: 200 });
+    };
+    const okLogs: string[] = [];
+    const okCode = await runCli(
+      ["--package", "toolroll", "--version", "0.9.161", "--sha256", goodSha, "--timeout-seconds", "10", "--interval-seconds", "5"],
+      {
+        fetchImpl: okFetch as typeof fetch,
+        now: () => 0,
+        sleep: async () => {},
+        log: (line: string) => okLogs.push(line),
+      },
+    );
+    expect(okCode).toBe(0);
+    expect(okLogs.some(line => line.includes("npm CDN installable: toolroll@0.9.161 verified"))).toBe(true);
   });
 });

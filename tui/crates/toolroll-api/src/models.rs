@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "930b8f7c632ea99c95cfd3fac6dd11256e06dd441342336de092342f2d37e41b";
+    "d74f6fbe20d02af3f1c2b474a37e886ba2a84f7e60f9625744cccf4f8d07ce91";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -2255,6 +2255,10 @@ pub struct DecideDeck {
     pub can_act: bool,
     pub undo_window_ms: i64,
     pub room: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_more: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     pub cards: Vec<DecideCard>,
 }
 

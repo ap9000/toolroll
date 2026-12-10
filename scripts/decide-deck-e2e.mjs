@@ -106,7 +106,7 @@ await w.check("Swipe to decide is off by default and loads zero lazy deck assets
     };
     seedPlan("deck-approve", "Add rate-limit remaining header to webhook replies", "Expose X-RateLimit-Remaining so clients can pace retries.", ["src/webhook.ts"]);
     seedPlan("deck-sendback", "Compact mobile filter strip on Work", "Keep segment pills aligned on 390px viewports without wrapping.", ["src/ui/work.css"]);
-    seedPlan("deck-gated", "Rotate webhook HMAC signing keys", "Touches protected security files and requires your password on the task page.", ["security/hmac-keys.ts"]);
+    seedPlan("deck-gated", "Rotate webhook HMAC signing keys", "Rotate signing keys and verify dual-key verification during cutover.", ["security/hmac-keys.ts"]);
   } finally {
     store.close();
   }

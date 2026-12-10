@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "930b8f7c632ea99c95cfd3fac6dd11256e06dd441342336de092342f2d37e41b"
+    public static let engineContractDigest = "d74f6fbe20d02af3f1c2b474a37e886ba2a84f7e60f9625744cccf4f8d07ce91"
     public static let engineAPIVersion = 1
 }
 
@@ -3938,9 +3938,11 @@ public struct DecideDeckResponse: Codable, Equatable, Sendable {
     public let canAct: Bool
     public let undoWindowMs: Int
     public let room: String
+    public let hasMore: Bool?
+    public let nextCursor: String?
     public let cards: [DecideCard]
 
-    public init(version: Int = 1, generatedAt: String, project: String? = nil, projectName: String, totalCount: Int, needsYouCount: Int, roadmapInboxCount: Int, canAct: Bool, undoWindowMs: Int, room: String, cards: [DecideCard] = []) {
+    public init(version: Int = 1, generatedAt: String, project: String? = nil, projectName: String, totalCount: Int, needsYouCount: Int, roadmapInboxCount: Int, canAct: Bool, undoWindowMs: Int, room: String, hasMore: Bool? = nil, nextCursor: String? = nil, cards: [DecideCard] = []) {
         self.version = version
         self.generatedAt = generatedAt
         self.project = project
@@ -3951,6 +3953,8 @@ public struct DecideDeckResponse: Codable, Equatable, Sendable {
         self.canAct = canAct
         self.undoWindowMs = undoWindowMs
         self.room = room
+        self.hasMore = hasMore
+        self.nextCursor = nextCursor
         self.cards = cards
     }
 }

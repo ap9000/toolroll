@@ -19,7 +19,7 @@ import { GIB, IDLE_CHOICES, volumeFreeBytes } from "./storage.js";
 import { executeSweep, saveSweep, SWEEP_CURSOR, SWEEP_EVERY_MS } from "./storage-sweep.js";
 import { idleStorageSweep } from "./storage-sweep-schedule.js";
 import { checkoutIdle, checkoutLowDiskGb, openStore, setCheckoutIdle, setCheckoutLowDiskGb, type Store } from "./store.js";
-import { WorktreePool } from "./worktree.js";
+import { isRegenerableIgnoredPath, REGENERABLE_IGNORED_DIRS, WorktreePool } from "./worktree.js";
 
 const DAY = 86_400_000;
 // Near the real clock: a few store records stamp real time, and every test look is ahead of T0.
@@ -278,5 +278,52 @@ describe("2-day idle retention and low-disk checkout cleanup", () => {
     expect(idleField?.kind === "select" ? idleField.items.map(([v]) => v) : []).toEqual(["2d", "7d", "14d", "30d", "never"]);
     expect(lowDiskField?.kind === "select" ? lowDiskField.current : "").toBe("15");
     expect(lowDiskField?.kind === "select" ? lowDiskField.items.map(([v]) => v) : []).toContain("15");
+  });
+
+  test("idle and low-disk cleanup retain checkouts with ignored user files (notes.local.md) while still removing regenerable build output", async () => {
+    // Ignore both user notes and regenerable build output in the real git repository.
+    writeFileSync(join(repo, ".gitignore"), "notes.local.md\ndist/\nnode_modules/\n");
+    await git(["add", ".gitignore"]);
+    await git(["-c", "user.email=t@e.com", "-c", "user.name=T", "commit", "-qm", "ignore notes and dist"]);
+
+    expect(REGENERABLE_IGNORED_DIRS.has("node_modules")).toBe(true);
+    expect(REGENERABLE_IGNORED_DIRS.has("dist")).toBe(true);
+    expect(isRegenerableIgnoredPath("node_modules/")).toBe(true);
+    expect(isRegenerableIgnoredPath("dist/index.js")).toBe(true);
+    expect(isRegenerableIgnoredPath("notes.local.md")).toBe(false);
+    expect(isRegenerableIgnoredPath("docs/notes.local.md")).toBe(false);
+
+    const withNotes = await makeCheckout("ignored-notes", at(0));
+    writeFileSync(join(withNotes.path, "notes.local.md"), "my unsaved local notes\n");
+
+    const withDist = await makeCheckout("ignored-dist", at(0.1));
+    mkdirSync(join(withDist.path, "dist"), { recursive: true });
+    writeFileSync(join(withDist.path, "dist", "bundle.js"), "// generated\n");
+
+    setCheckoutIdle(store, "2d", "alex", at(0));
+
+    // 1. Low-disk cleanup (before idle window expires): keeps ignored-notes, removes ignored-dist.
+    const lowDiskPass = await cleanCheckouts(store, pool, () => at(1), {
+      manual: false,
+      actor: "worker",
+      idle: { occupied: () => false },
+      lowDisk: { thresholdBytes: 10 * GIB, freeBytes: async () => 2 * GIB },
+    });
+    expect(lowDiskPass.removed.map(row => row.path)).toEqual([withDist.path]);
+    expect(lowDiskPass.kept).toContainEqual({ path: withNotes.path, why: "has changes" });
+    expect(existsSync(join(withNotes.path, "notes.local.md"))).toBe(true);
+    expect(readFileSync(join(withNotes.path, "notes.local.md"), "utf8")).toBe("my unsaved local notes\n");
+    expect(existsSync(withDist.path)).toBe(false);
+
+    // 2. Idle cleanup (past 2d idle window): STILL keeps ignored-notes!
+    const idlePass = await cleanCheckouts(store, pool, () => at(5), {
+      manual: false,
+      actor: "worker",
+      idle: { occupied: () => false },
+    });
+    expect(idlePass.removed).toEqual([]);
+    expect(idlePass.kept).toContainEqual({ path: withNotes.path, why: "has changes" });
+    expect(existsSync(join(withNotes.path, "notes.local.md"))).toBe(true);
+    expect(readFileSync(join(withNotes.path, "notes.local.md"), "utf8")).toBe("my unsaved local notes\n");
   });
 });

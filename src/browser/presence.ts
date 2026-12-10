@@ -64,6 +64,42 @@ export function matchesTeamFilter(
   return true;
 }
 
+function sameOwners(a: Record<string, string | null>, b: Record<string, string | null>): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) if (a[key] !== b[key]) return false;
+  return true;
+}
+
+function sameTasks(a: Record<string, TaskPresence>, b: Record<string, TaskPresence>): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    const left = a[key];
+    const right = b[key];
+    if (left === undefined || right === undefined) return false;
+    if (
+      left.terminalController !== right.terminalController
+      || left.terminalProgram !== right.terminalProgram
+      || left.terminalViewers !== right.terminalViewers
+      || left.viewers.length !== right.viewers.length
+      || !left.viewers.every((viewer, i) => viewer === right.viewers[i])
+    ) return false;
+  }
+  return true;
+}
+
+function samePresence(prev: WorkspacePresence | null, next: WorkspacePresence): boolean {
+  if (prev === null) return false;
+  if (prev.seeded === true && next.accounts.length > 1) return false;
+  if (prev.me !== next.me) return false;
+  if (prev.accounts.length !== next.accounts.length) return false;
+  if (!prev.accounts.every((account, i) => account === next.accounts[i])) return false;
+  if (!sameTasks(prev.tasks, next.tasks)) return false;
+  if (!sameOwners(prev.owners, next.owners)) return false;
+  return true;
+}
+
 export function useWorkspacePresence(): WorkspacePresence | null {
   const seed = useContext(PresenceSeed);
   const [presence, setPresence] = useState<WorkspacePresence | null>(() => seed === null ? null : { ...seed, tasks: {}, seeded: true });
@@ -83,12 +119,13 @@ export function useWorkspacePresence(): WorkspacePresence | null {
           if (!alive || data === null || typeof data !== "object") return;
           const obj = data as Partial<WorkspacePresence> & { ok?: boolean };
           if (obj.ok !== true || typeof obj.me !== "string") return;
-          setPresence({
+          const next: WorkspacePresence = {
             me: obj.me,
             tasks: obj.tasks && typeof obj.tasks === "object" ? obj.tasks : {},
             owners: obj.owners && typeof obj.owners === "object" ? obj.owners : {},
             accounts: Array.isArray(obj.accounts) ? obj.accounts.filter((one): one is string => typeof one === "string") : [],
-          });
+          };
+          setPresence(prev => (samePresence(prev, next) ? prev : next));
         })
         .catch(() => { /* presence is observational only */ });
     };
