@@ -238,7 +238,7 @@ export const ROADMAP_DESCRIPTORS = [
 /** `roadmap label` reads `--remove <k=v>` as a value where globally (and in `roadmap dep`) `--remove` is a switch. */
 export const ROADMAP_LABEL_VALUE_FLAGS: ReadonlySet<string> = new Set(["remove"]);
 
-export type RoadmapRemoteCaller = {
+type RoadmapRemoteCaller = {
   account: string;
   capability: "read" | "act";
   source: "api" | "mcp";

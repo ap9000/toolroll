@@ -36,7 +36,7 @@ export function safeRoadmapUrl(raw: string): string | null {
 const INLINE_RE = /`([^`\n]+)`|\*\*([^*\n]+?)\*\*|(?<!!)\[([^\]\n]{1,120})\]\(([^)\s\n]{1,2000})\)/g;
 
 /** Parse one line into safe inline AST nodes. Images (`![alt](url)`) and non-allowlisted URLs stay plain text. */
-export function parseRoadmapInline(line: string): RoadmapMarkdownInline[] {
+function parseRoadmapInline(line: string): RoadmapMarkdownInline[] {
   const pieces: RoadmapMarkdownInline[] = [];
   let at = 0;
   for (const match of line.matchAll(INLINE_RE)) {

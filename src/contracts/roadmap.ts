@@ -68,7 +68,7 @@ export function parseRoadmapLabel(raw: string): { ok: true; label: RoadmapLabel 
   const eq = trimmed.indexOf("=");
   const k = eq < 0 ? "tag" : trimmed.slice(0, eq);
   const v = eq < 0 ? trimmed : trimmed.slice(eq + 1);
-  if (eq >= 0 && trimmed.indexOf("=", eq + 1) >= 0) {
+  if (eq >= 0 && trimmed.includes("=", eq + 1)) {
     return { ok: false, message: "Labels use key=value or a single tag word." };
   }
   if (!ROADMAP_LABEL_SEGMENT_RE.test(k) || !ROADMAP_LABEL_SEGMENT_RE.test(v)) {

@@ -4,7 +4,7 @@
  * page the key does nothing. Shortcuts sleep in text fields, with unbound modifiers, during IME composition, and while
  * the shortcuts list or a modal dialog is open. Navigation keys go to a page and post nothing. */
 
-export type ShortcutScope = "global" | "roadmap";
+type ShortcutScope = "global" | "roadmap";
 
 export type RoadmapShortcutAction =
   | "move-down"

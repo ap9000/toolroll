@@ -30,13 +30,6 @@ export type RoadmapEventKind = (typeof ROADMAP_EVENT_KINDS)[number];
 export const ROADMAP_PRIORITIES = [0, 1, 2, 3] as const;
 export type RoadmapPriority = (typeof ROADMAP_PRIORITIES)[number];
 
-export const ROADMAP_PRIORITY_LABELS: Readonly<Record<RoadmapPriority, string>> = Object.freeze({
-  0: "None",
-  1: "Low",
-  2: "Medium",
-  3: "High",
-});
-
 export const ROADMAP_DEFAULT_COLUMNS = Object.freeze([
   { id: "inbox", name: "Inbox", role: "inbox" as const, position: 1000 },
   { id: "next_up", name: "Next up", role: "next_up" as const, position: 2000 },
@@ -106,18 +99,10 @@ export type RoadmapActor = {
   agent: string | null;
 };
 
-export function formatRoadmapActor(actor: RoadmapActor): string {
-  return actor.agent === null || actor.agent === "" ? actor.person : `${actor.agent} via ${actor.person}`;
-}
-
 export type RoadmapLabel = {
   k: string;
   v: string;
 };
-
-export function formatRoadmapLabel(label: RoadmapLabel): string {
-  return label.k === "tag" ? label.v : `${label.k}=${label.v}`;
-}
 
 export type RoadmapLink = {
   label: string;
@@ -251,7 +236,7 @@ export type RoadmapEventView = {
   createdAt: string;
 };
 
-export type RoadmapItemDetail = RoadmapCard & {
+type RoadmapItemDetail = RoadmapCard & {
   body: string;
   bodyBlocks: RoadmapMarkdownBlock[];
   links: RoadmapLink[];
@@ -282,7 +267,7 @@ export type RoadmapEventsRead = {
   latestSeq: number;
 };
 
-export type RoadmapSchemaField = {
+type RoadmapSchemaField = {
   name: string;
   kind: "text" | "number" | "enum" | "date" | "person";
   required: boolean;
@@ -367,7 +352,7 @@ export type RoadmapMutatedRead = {
   replayed: boolean;
 };
 
-export const ROADMAP_PROVENANCE_RANK: Readonly<Record<RoadmapProvenance, number>> = Object.freeze({
+const ROADMAP_PROVENANCE_RANK: Readonly<Record<RoadmapProvenance, number>> = Object.freeze({
   person: 0,
   lead: 1,
   agent: 2,

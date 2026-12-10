@@ -15,7 +15,7 @@ export const V213_ROADMAP_BOARD_DDL = `CREATE TABLE roadmap_board (
   updated_at  TEXT NOT NULL
 )`;
 
-export const V213_ROADMAP_COLUMN_DDL = `CREATE TABLE roadmap_column (
+const V213_ROADMAP_COLUMN_DDL = `CREATE TABLE roadmap_column (
   id          TEXT PRIMARY KEY,
   board_id    TEXT NOT NULL REFERENCES roadmap_board(id),
   name        TEXT NOT NULL,
@@ -26,7 +26,7 @@ export const V213_ROADMAP_COLUMN_DDL = `CREATE TABLE roadmap_column (
   UNIQUE (board_id, id)
 )`;
 
-export const V213_ROADMAP_ITEM_DDL = `CREATE TABLE roadmap_item (
+const V213_ROADMAP_ITEM_DDL = `CREATE TABLE roadmap_item (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   version            INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   board_id           TEXT NOT NULL,
@@ -60,14 +60,14 @@ export const V213_ROADMAP_ITEM_DDL = `CREATE TABLE roadmap_item (
   FOREIGN KEY (board_id, column_id) REFERENCES roadmap_column(board_id, id)
 )`;
 
-export const V213_ROADMAP_ITEM_LABEL_DDL = `CREATE TABLE roadmap_item_label (
+const V213_ROADMAP_ITEM_LABEL_DDL = `CREATE TABLE roadmap_item_label (
   item_id INTEGER NOT NULL REFERENCES roadmap_item(id) ON DELETE CASCADE,
   k       TEXT NOT NULL,
   v       TEXT NOT NULL,
   PRIMARY KEY (item_id, k, v)
 )`;
 
-export const V213_ROADMAP_ITEM_DEP_DDL = `CREATE TABLE roadmap_item_dep (
+const V213_ROADMAP_ITEM_DEP_DDL = `CREATE TABLE roadmap_item_dep (
   src_item_id  INTEGER NOT NULL REFERENCES roadmap_item(id) ON DELETE CASCADE,
   dst_item_id  INTEGER NOT NULL REFERENCES roadmap_item(id) ON DELETE CASCADE,
   kind         TEXT NOT NULL CHECK (kind IN ('blocks','relates')),
@@ -78,7 +78,7 @@ export const V213_ROADMAP_ITEM_DEP_DDL = `CREATE TABLE roadmap_item_dep (
   CHECK (src_item_id <> dst_item_id)
 )`;
 
-export const V213_ROADMAP_ITEM_COMMENT_DDL = `CREATE TABLE roadmap_item_comment (
+const V213_ROADMAP_ITEM_COMMENT_DDL = `CREATE TABLE roadmap_item_comment (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   item_id            INTEGER NOT NULL REFERENCES roadmap_item(id) ON DELETE CASCADE,
   body               TEXT NOT NULL,
@@ -89,7 +89,7 @@ export const V213_ROADMAP_ITEM_COMMENT_DDL = `CREATE TABLE roadmap_item_comment 
   archived_at        TEXT
 )`;
 
-export const V213_ROADMAP_ITEM_TASK_DDL = `CREATE TABLE roadmap_item_task (
+const V213_ROADMAP_ITEM_TASK_DDL = `CREATE TABLE roadmap_item_task (
   item_id      INTEGER NOT NULL REFERENCES roadmap_item(id) ON DELETE CASCADE,
   task_id      TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
   relation     TEXT NOT NULL CHECK (relation IN ('promoted','follow-up','related')),
@@ -99,7 +99,7 @@ export const V213_ROADMAP_ITEM_TASK_DDL = `CREATE TABLE roadmap_item_task (
   PRIMARY KEY (item_id, task_id)
 )`;
 
-export const V213_ROADMAP_EVENT_DDL = `CREATE TABLE roadmap_event (
+const V213_ROADMAP_EVENT_DDL = `CREATE TABLE roadmap_event (
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
   board_id     TEXT NOT NULL REFERENCES roadmap_board(id),
   item_id      INTEGER REFERENCES roadmap_item(id) ON DELETE SET NULL,
@@ -111,7 +111,7 @@ export const V213_ROADMAP_EVENT_DDL = `CREATE TABLE roadmap_event (
   created_at   TEXT NOT NULL
 )`;
 
-export const V213_ROADMAP_VIEW_DDL = `CREATE TABLE roadmap_view (
+const V213_ROADMAP_VIEW_DDL = `CREATE TABLE roadmap_view (
   id         TEXT PRIMARY KEY,
   board_id   TEXT NOT NULL REFERENCES roadmap_board(id),
   name       TEXT NOT NULL,
@@ -123,7 +123,7 @@ export const V213_ROADMAP_VIEW_DDL = `CREATE TABLE roadmap_view (
   updated_at TEXT NOT NULL
 )`;
 
-export const V213_ROADMAP_IDEMPOTENCY_DDL = `CREATE TABLE roadmap_idempotency (
+const V213_ROADMAP_IDEMPOTENCY_DDL = `CREATE TABLE roadmap_idempotency (
   scope          TEXT NOT NULL,
   key            TEXT NOT NULL,
   request_digest TEXT NOT NULL,
@@ -134,7 +134,7 @@ export const V213_ROADMAP_IDEMPOTENCY_DDL = `CREATE TABLE roadmap_idempotency (
   PRIMARY KEY (scope, key)
 )`;
 
-export const V213_ROADMAP_QUOTA_EVENT_DDL = `CREATE TABLE roadmap_quota_event (
+const V213_ROADMAP_QUOTA_EVENT_DDL = `CREATE TABLE roadmap_quota_event (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   principal_key TEXT NOT NULL,
   cid           TEXT,
@@ -143,7 +143,7 @@ export const V213_ROADMAP_QUOTA_EVENT_DDL = `CREATE TABLE roadmap_quota_event (
   created_at    TEXT NOT NULL
 )`;
 
-export const V213_ROADMAP_INGEST_RECEIPT_DDL = `CREATE TABLE roadmap_ingest_receipt (
+const V213_ROADMAP_INGEST_RECEIPT_DDL = `CREATE TABLE roadmap_ingest_receipt (
   source_kind   TEXT NOT NULL,
   source_run_id TEXT NOT NULL,
   status        TEXT NOT NULL,

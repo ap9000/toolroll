@@ -1450,7 +1450,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         case "escape":
           if (peekCard) { setPeekCard(null); return; }
           if (selectedIds.length > 0) { setSelectedIds([]); return; }
-          if (focusedId) { setFocusedId(null); return; }
+          if (focusedId) setFocusedId(null);
           return;
         case "toggle-layout": {
           const next = layout === "board" ? "list" : "board";
@@ -1533,7 +1533,12 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           } else if (sheetDetail) {
             setShowProps(true);
           }
-          return;
+          break;
+        case "go-mine":
+        case "go-project":
+        case "go-views":
+        case "submit":
+          break;
       }
     };
     window.addEventListener(ROADMAP_KEY_EVENT, onRoadmapKey);

@@ -1092,7 +1092,7 @@ type PromoteDigestPayload = {
   allowAdditionalTask: boolean;
 };
 
-export function computePromoteProposalDigest(payload: PromoteDigestPayload): string {
+function computePromoteProposalDigest(payload: PromoteDigestPayload): string {
   return sha256Hex(JSON.stringify({
     itemId: payload.itemId,
     itemVersion: payload.itemVersion,
