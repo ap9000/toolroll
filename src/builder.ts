@@ -2414,6 +2414,28 @@ function typedHandoffResultOf(
   return checked.ok ? checked.value : undefined;
 }
 
+/** Re-prove the read-only workspace at each settlement boundary, including after park evidence capture. */
+async function proveInvestigateWorkspace(captured: CapturedBuild): Promise<BuildResult | null> {
+  if (captured.investigate !== undefined) {
+    const afterSnap = await captureInvestigateSnapshot(captured.git, captured.worktree);
+    if (afterSnap === null) {
+      return { ok: false, reason: "git", message: `Could not verify workspace state after read-only investigation in ${captured.worktree}.` };
+    }
+    if (
+      afterSnap.branch !== captured.investigate.before.branch ||
+      afterSnap.head !== captured.investigate.before.head ||
+      afterSnap.digest !== captured.investigate.before.digest
+    ) {
+      return {
+        ok: false,
+        reason: "no-op",
+        message: "Investigate mode is read-only: the workspace was modified during the run; nothing was committed or accepted.",
+      };
+    }
+  }
+  return null;
+}
+
 async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
   // The canonical input is consumed before parking, committing, or returning
   // a no-change result. Leaving it behind would make the next lease dirty.
@@ -2484,23 +2506,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
 
   // Read-only investigate mode proof: verify zero workspace changes occurred (preserving any pre-existing
   // uncommitted edits intact) BEFORE ingesting any park, proposal, or handoff.
-  if (captured.investigate !== undefined) {
-    const afterSnap = await captureInvestigateSnapshot(git, worktree);
-    if (afterSnap === null) {
-      return { ok: false, reason: "git", message: `Could not verify workspace state after read-only investigation in ${worktree}.` };
-    }
-    if (
-      afterSnap.branch !== captured.investigate.before.branch ||
-      afterSnap.head !== captured.investigate.before.head ||
-      afterSnap.digest !== captured.investigate.before.digest
-    ) {
-      return {
-        ok: false,
-        reason: "no-op",
-        message: "Investigate mode is read-only: the workspace was modified during the run; nothing was committed or accepted.",
-      };
-    }
-  }
+  { const modified = await proveInvestigateWorkspace(captured); if (modified !== null) return modified; }
 
   // The park, if the agent chose it. Checked after the fence re-proof and
   // before anything commits: a park never commits — whatever work is in
@@ -2549,7 +2555,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     agent,
     git,
     worktree,
-    ...(captured.investigate !== undefined ? { mailboxDir: captured.investigate.dir } : {}),
+    ...(captured.investigate !== undefined ? { mailboxDir: captured.investigate.dir, investigateMode: true } : {}),
     mailbox,
     baseRevision,
     root,
@@ -2568,7 +2574,11 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         message: `${taskId}'s lease did not survive its repair turns — the park is not this lease's to seal`,
       };
     }
-    if (parked.ok) return { ok: true, parked: parked.park, branch };
+    if (parked.ok) {
+      const modified = await proveInvestigateWorkspace(captured);
+      if (modified !== null) return modified;
+      return { ok: true, parked: parked.park, branch };
+    }
     return {
       ok: false,
       reason: "malformed-decision",
@@ -4043,6 +4053,8 @@ async function ingestPark(args: {
   git: Runner;
   worktree: string;
   mailboxDir?: string;
+  /** Investigation parks may be accepted as written, but never relaunch an agent to repair them. */
+  investigateMode?: boolean;
   mailbox: string;
   baseRevision: string | null;
   root: string;
@@ -4136,6 +4148,10 @@ async function ingestPark(args: {
   } else {
     problems = first.problems;
   }
+
+  // The approved profile can be broader than the read-only investigation launch. Fail closed
+  // before repair admission or invocation construction; malformed output never buys a relaunch.
+  if (args.investigateMode === true) return { ok: false, problems };
 
   // Bounded repair (§6): the same session, a compact error naming exactly
   // what failed, the instruction to re-emit only the file — twice, then it

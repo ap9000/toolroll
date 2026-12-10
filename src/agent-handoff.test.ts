@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   buildHandoffBrief,
   executeTaskHandoff,
@@ -22,6 +22,8 @@ import { fenceFor, macosFenceAvailable, runFolders, sandboxedSpawn, writeAllowli
 import { agentsLiveOf } from "./agents-live.js";
 import { mintApiToken } from "./api-tokens.js";
 import { build } from "./builder.js";
+import { run } from "./exec.js";
+import * as invocation from "./invoke.js";
 import { prepareSharedAction } from "./chat-actions.js";
 import { acquire } from "./claim.js";
 import { readTaskHandoffBrief, saveTaskHandoffBrief } from "./handoff-relay.js";
@@ -1137,7 +1139,8 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
         verified: true,
       });
 
-      const runAttempt = async (mutateWorkspace: boolean, handoffStatus: "no-change" | "completed", attemptIdx: number) => {
+      const runAttempt = async (mutateWorkspace: boolean, handoffStatus: "no-change" | "completed", attemptIdx: number,
+        park?: { payload: unknown; mutateAtSettlement?: boolean }) => {
         const leaseId = `lease-b9-${attemptIdx}`;
         const lease = acquire(store, ref.id, "local-b9", { token: "tok-b9", ttlMs: 60_000, now, newLeaseId: () => leaseId });
         if (!lease.ok) throw new Error(`acquire failed: ${JSON.stringify(lease)}`);
@@ -1155,10 +1158,13 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
           ...(auth !== null && auth.ok ? { route: auth.stamp } : {}),
         });
         const capturedArgs: string[] = [];
+        const launches = vi.spyOn(invocation, "invokeAgent");
+        let settlementMutation = false;
         const res = await build(store, {
           taskId: "t-b9",
           taskRef: ref.id,
           runner: "local-b9",
+          leaseId: lease.claim.leaseId,
           runId,
           worktree: wtDir,
           branch: "toolroll/t-b9",
@@ -1166,8 +1172,25 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
           model: "claude-opus-5-5",
           evidenceRoot: evRoot,
           now,
+          git: async (file, args, options) => {
+            const result = await run(file, args, options);
+            // Park evidence capture follows the initial workspace check. Mutate here to exercise
+            // the final settlement check with real git, without a timing-dependent race.
+            if (park?.mutateAtSettlement && args.includes("--porcelain=v2")) {
+              writeFileSync(join(wtDir, "settlement-edit.txt"), "changed while collecting park evidence\n");
+              settlementMutation = true;
+            }
+            return result;
+          },
           agent: async (_file: string, args: readonly string[]) => {
             capturedArgs.push(...args);
+            if (park !== undefined) {
+              const prompt = args[args.indexOf("-p") + 1] ?? "";
+              const output = /(\/[^\s"']+STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)/.exec(prompt)?.[1];
+              if (output === undefined && !args.includes("--resume")) throw new Error("No investigation park output path");
+              if (output !== undefined) writeFileSync(output, typeof park.payload === "string" ? park.payload : JSON.stringify(park.payload));
+              return { code: 0, stdout: JSON.stringify({ type: "result", subtype: "success", session_id: "investigate-session", result: "Parked" }), stderr: "", timedOut: false, notFound: false };
+            }
             const prompt = args[args.indexOf("-p") + 1] ?? args.at(-1) ?? "";
             if (mutateWorkspace) {
               writeFileSync(join(wtDir, "sneaky-edit.txt"), "edited in investigate mode\n", "utf8");
@@ -1187,8 +1210,15 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
             return { code: 0, stdout: JSON.stringify({ type: "result", subtype: "success", result: "Done" }), stderr: "", timedOut: false, notFound: false };
           },
         });
+        const launchProfiles = launches.mock.calls.map(([, , , input, options]) => ({
+          skipPermissions: input.skipPermissions,
+          readOnly: input.readOnly,
+          writes: options.writes,
+          readOnlyWorkspace: options.readOnlyWorkspace,
+        }));
+        launches.mockRestore();
         store.handle.prepare("DELETE FROM claim WHERE lease_id = ?").run(lease.claim.leaseId);
-        return { res, capturedArgs };
+        return { res, capturedArgs, launchProfiles, settlementMutation, runId };
       };
 
       // Attempt A: fake runner mutates a file -> MUST be refused and provider flags MUST be read-only!
@@ -1209,6 +1239,32 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
       const clean = await runAttempt(false, "no-change", 3);
       expect(clean.res.ok, JSON.stringify(clean.res)).toBe(true);
       if (clean.res.ok && "committed" in clean.res) expect(clean.res.committed).toBe(false);
+      expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim()).toBe(baseSha);
+      expect(readFileSync(join(wtDir, "app.ts"), "utf8")).toBe("export const version = 2;\n");
+
+      // A malformed park must never prepare or launch a repair with the broader signed profile.
+      const malformed = await runAttempt(false, "no-change", 4, { payload: "{broken" });
+      expect.soft(malformed.res).toMatchObject({ ok: false, reason: "malformed-decision" });
+      expect.soft(malformed.launchProfiles).toEqual([{ skipPermissions: false, readOnly: true, writes: "workspace", readOnlyWorkspace: true }]);
+      expect.soft(store.runsFor(ref.id).filter(r => r.parentRun === malformed.runId && r.role === "repair")).toEqual([]);
+      expect(store.artifactsFor(malformed.runId).some(a => a.kind === "park-payload")).toBe(true);
+
+      const validPark = {
+        urgency: "blocking",
+        recap: "The investigation needs a policy decision.",
+        question: "Should the version stay at 2?",
+        options: [
+          { id: "keep", label: "Keep version", consequence: "Version stays at 2.", reversible: true },
+          { id: "revert", label: "Revert version", consequence: "A later build restores version 1.", reversible: true },
+        ],
+        recommendation: "keep",
+      };
+      const cleanPark = await runAttempt(false, "no-change", 5, { payload: validPark });
+      expect(cleanPark.res).toMatchObject({ ok: true, parked: { decision: { question: validPark.question } } });
+
+      const changedPark = await runAttempt(false, "no-change", 6, { payload: validPark, mutateAtSettlement: true });
+      expect(changedPark.settlementMutation).toBe(true);
+      expect(changedPark.res).toMatchObject({ ok: false, reason: "no-op", message: expect.stringContaining("Investigate mode is read-only") });
       expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim()).toBe(baseSha);
       expect(readFileSync(join(wtDir, "app.ts"), "utf8")).toBe("export const version = 2;\n");
     } finally {
