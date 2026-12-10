@@ -1068,7 +1068,8 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     expect(html).toContain("Automatic recovery");
     expect(html).toContain(trigger.draftTaskId);
 
-    const draftHtml = nativePage(await (await fetch(url(`/t/${trigger.draftTaskId}`), { headers: { cookie } })).text());
+    // The approval box's own layout (`?decide=0`: the decision card is the default for a waiting plan).
+    const draftHtml = nativePage(await (await fetch(url(`/t/${trigger.draftTaskId}?decide=0`), { headers: { cookie } })).text());
     // The repair's approval says what it fixes in one plain lead sentence, the criterion as words; the signed goal
     // below it is whole, the machine brief ("Unmet: c1") included: a yes never sees less than it signs.
     expect(draftHtml).toContain(`<p class="approval-revision plan-sheet-revision" data-plan-revision="">Revises build #${run}: fixes it works.</p>`);

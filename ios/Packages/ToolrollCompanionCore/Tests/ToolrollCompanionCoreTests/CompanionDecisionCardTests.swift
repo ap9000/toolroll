@@ -154,3 +154,14 @@ func stepCardsWaitingTermsCarriesDecision() throws {
     #expect(DecisionRiskLevel.low.barFraction < DecisionRiskLevel.medium.barFraction)
     #expect(DecisionRiskLevel.medium.barFraction < DecisionRiskLevel.high.barFraction)
 }
+
+@Test("iPhone demo waiting plan shows Decision Card by default and preserves exact approval digest binding")
+func demoWaitingPlanDefaultsToDecisionCard() throws {
+    let steps = try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.decideTask)
+    let terms = try #require(steps.waitingTerms)
+    #expect(terms.key == "7a4e91c0b2f38411aa02c9d1e4f50b77")
+    let decision = try #require(terms.decision)
+    #expect(!decision.question.isEmpty)
+    #expect(decision.recommended == .approve)
+    #expect(!decision.summaryBullets.isEmpty)
+}
