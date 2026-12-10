@@ -24,9 +24,9 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TIMINGS_FILE = join(ROOT, "test", "timings.json");
-/** Workers a shard runs at once when planning (Vitest gets 3 on a hosted Linux runner, 2 on a hosted Mac): fixed, so every shard job of a run
- * plans the same split whatever its machine says. */
-const PLAN_WORKERS = { linux: 3, darwin: 2 };
+/** Workers a shard runs at once when planning (dedicated CI runners use all cores: 4 on ubuntu-24.04, 3 on macos-latest):
+ * fixed, so every shard job of a run plans the same split whatever its machine says. */
+const PLAN_WORKERS = { linux: 4, darwin: 3 };
 /** What a file nobody has timed yet weighs: a typical file, never zero (a new file still costs its shard something). */
 const UNKNOWN_SECONDS = 2;
 /**
@@ -103,16 +103,26 @@ export function medianTimes(runs) {
   return Object.fromEntries([...seen].map(([file, values]) => [file, median(values)]));
 }
 
-/** The shard reports in a folder laid out as `gh run download` leaves it: `<artifact>/shard-report.json`. */
+/** The shard reports in a folder laid out as `gh run download` leaves it: `<artifact>/shard-report.json`.
+ * When a run had retries (`-a1`, `-a2`), keeps only the newest attempt per shard. */
 function reportsIn(folder) {
-  const found = { linux: [], darwin: [] };
+  const newest = { linux: new Map(), darwin: new Map() };
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !/^(macos-)?shard-\d+-\d+(-a[1-9]\d*)?$/.test(entry.name)) continue;
+    if (!entry.isDirectory()) continue;
+    const match = /^(macos-)?shard-(\d+)-(\d+)(?:-a([1-9]\d*))?$/.exec(entry.name);
+    if (match === null) continue;
     const file = join(folder, entry.name, "shard-report.json");
     if (!existsSync(file)) continue;
-    found[entry.name.startsWith("macos-") ? "darwin" : "linux"].push(JSON.parse(readFileSync(file, "utf8")));
+    const platform = match[1] ? "darwin" : "linux";
+    const key = `${match[2]}-${match[3]}`;
+    const attempt = Number(match[4] ?? 1);
+    const prev = newest[platform].get(key);
+    if (prev === undefined || attempt > prev.attempt) newest[platform].set(key, { attempt, file });
   }
-  return found;
+  return {
+    linux: [...newest.linux.values()].map(({ file }) => JSON.parse(readFileSync(file, "utf8"))),
+    darwin: [...newest.darwin.values()].map(({ file }) => JSON.parse(readFileSync(file, "utf8"))),
+  };
 }
 
 const sorted = table => Object.fromEntries(Object.entries(table).sort(([a], [b]) => (a < b ? -1 : 1)));
