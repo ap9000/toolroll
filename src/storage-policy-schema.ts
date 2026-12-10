@@ -7,7 +7,7 @@ import type { Database } from "./store.js";
 
 export const V214_STEPS = Object.freeze(["storage-policy"] as const);
 
-export const V213_IDLE_CHECK = "idle IN ('7d', '14d', '30d', 'never')";
+const V213_IDLE_CHECK = "idle IN ('7d', '14d', '30d', 'never')";
 export const V214_IDLE_CHECK = "idle IN ('2d', '7d', '14d', '30d', 'never')";
 export const V214_LOW_DISK_COLUMN = "low_disk_gb INTEGER CHECK (low_disk_gb IS NULL OR (low_disk_gb >= 0 AND low_disk_gb <= 1000))";
 

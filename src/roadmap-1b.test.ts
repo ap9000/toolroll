@@ -576,7 +576,7 @@ describe("Roadmap Slice 1B: Activity plain column names, project-board split, an
       const cliOut: string[] = [];
       const cliCode = await runRoadmapCommand(
         ["import", cliMdPath],
-        new Map<string, string | true | string[]>([["repo", repoA], ["yes", true]]),
+        new Map<string, string | true>([["repo", repoA], ["yes", true]]),
         {
           store,
           write: l => cliOut.push(l),

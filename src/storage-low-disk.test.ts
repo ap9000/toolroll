@@ -273,10 +273,10 @@ describe("2-day idle retention and low-disk checkout cleanup", () => {
     const autoSection = sections.find(s => s.id === "automatic-cleanup")!;
     const form = autoSection.items[0]!;
     if (form.type !== "form") throw new Error("expected form");
-    const idleField = form.form.fields.find(f => f.name === "idle")!;
-    const lowDiskField = form.form.fields.find(f => f.name === "low_disk_gb")!;
-    expect(idleField.kind === "select" ? idleField.items.map(([v]) => v) : []).toEqual(["2d", "7d", "14d", "30d", "never"]);
-    expect(lowDiskField.kind === "select" ? lowDiskField.current : "").toBe("15");
-    expect(lowDiskField.kind === "select" ? lowDiskField.items.map(([v]) => v) : []).toContain("15");
+    const idleField = form.form.fields.find(f => f.kind === "select" && f.name === "idle");
+    const lowDiskField = form.form.fields.find(f => f.kind === "select" && f.name === "low_disk_gb");
+    expect(idleField?.kind === "select" ? idleField.items.map(([v]) => v) : []).toEqual(["2d", "7d", "14d", "30d", "never"]);
+    expect(lowDiskField?.kind === "select" ? lowDiskField.current : "").toBe("15");
+    expect(lowDiskField?.kind === "select" ? lowDiskField.items.map(([v]) => v) : []).toContain("15");
   });
 });
