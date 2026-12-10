@@ -17,6 +17,14 @@ import type { WorkStatus, WorkView } from './workspace-projection.js';
 import { approvedCheckOf, checkBackingOf, completionBlockersOf, leadOnIt, plainReasonOf, replacedWords, requirementsOf, stageOfCode, taskStatusOf, unverifiedWhenRefuted, workToneOf, type ChecksFact, type TaskStatusFacts } from './task-status.js';
 import { releaseCoverageOf, type ReleaseMemo } from './release-coverage.js';
 import { buildReviewOf } from './review-switch.js';
+import {
+  BLOCKER_FINDINGS_BY_FAMILY_SQL,
+  BUILD_REVIEWS_BY_TASK_SQL,
+  candidateReviewStanding,
+  FINDING_OCCURRENCES_BY_FINDING_SQL,
+  REVIEW_PASS_BY_SOURCE_SQL,
+  TASK_SCOPE_DIGEST_SQL,
+} from './findings.js';
 import { shownVerdictOf } from './proof.js';
 import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TASK_LEVEL_ACTION } from './check-levels.js';
 import { MARKER } from './worktree.js';
@@ -954,14 +962,23 @@ function resultReadinessFacts(store: Store, now: Date, root: string | undefined,
   // Without the evidence root nothing can be read, so the row makes no claim about the check at all: a recorded
   // failure or checks Off still say so; a pass, or a missing check, is the result's own page to say.
   const checks = report ? covered : root === undefined ? unreadChecksOf(covered) : approvedCheckOf(proof?.verdict ?? null, proof?.reasons ?? [], covered);
-  const review = buildReviewOf(store, run);
-  const high = review === null || review.sentBackAs !== null || review.state !== 'reviewed' ? 0 : review.high.length;
+  const resultHead = s(row, 'result_head');
+  const resultRun = store.getRun(run);
+  let scopeDigest = resultRun?.scopeDigest ?? null;
+  if (scopeDigest === null) {
+    try {
+      const scopeRow = store.handle.prepare(TASK_SCOPE_DIGEST_SQL).get(String(row['id']));
+      scopeDigest = scopeRow?.['digest'] == null ? null : String(scopeRow['digest']);
+    } catch { /* older schema */ }
+  }
+  const standing = candidateReviewStanding(store, run, resultHead, scopeDigest);
+  const high = standing.unresolvedBlockers.length;
   const checkRequired = root === undefined && checks === null ? false : requiredCheckCommandFor(store, repo, String(row['id']), checks?.level) !== null;
   const backing = checkBackingOf(checks);
   const requirements = requirementsOf(proof?.matrix, backing);
-  const verdict = shownVerdictOf(proof?.verdict ?? null, { checkFailed: !report && checks?.status === 'failed', highFindings: high, reviewPending: review?.state === 'pending',
+  const verdict = shownVerdictOf(proof?.verdict ?? null, { checkFailed: !report && checks?.status === 'failed', highFindings: high, reviewPending: standing.reviewState === 'pending',
     criteriaPassed: requirements === null || requirements.met === requirements.total });
-  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix: proof?.matrix, verdict: proof?.verdict ?? null, accepted, high });
+  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix: proof?.matrix, verdict: proof?.verdict ?? null, accepted, high, finalPassBlocker: standing.finalPassBlocker });
   return { checks, requirements: unverifiedWhenRefuted(requirements, verdict), ...(accepted ? { accepted } : {}), ...(blockers.length === 0 ? {} : { blockers }) };
 }
 
@@ -976,11 +993,13 @@ function prefetchResults(reads: WorkReads, store: Store, rows: readonly Row[]): 
   if (runIds.length === 0) return;
   prefetchResultRuns(store, runIds, reads);
   const all = (sql: string, ...params: unknown[]) => store.handle.prepare(sql).all(...params);
-  const keyed = (list: Record<string, unknown>[], column: string) => new Map(list.map(row => [row[column], row] as const));
-  // Each shown task's own check choice (check-levels.ts taskCheckLevel's first step): its ref and its newest choice.
+  // Each shown task's own check choice (check-levels.ts taskCheckLevel's first step): reuse task_ref rows already seeded by prefetchResultRuns.
   const taskIds = [...new Set(rows.filter(row => n(row, 'result_id') > 0).map(row => String(row['id'])))];
-  const tasks = keyed(all('SELECT * FROM task_ref WHERE backend = ? AND external_id IN (SELECT value FROM json_each(?))', BUILT_IN, JSON.stringify(taskIds)), 'external_id');
-  reads.seed('SELECT * FROM task_ref WHERE backend = ? AND external_id = ?', 'get', taskIds.map(id => [[BUILT_IN, id], tasks.get(id)] as const));
+  const tasks = new Map<string, Record<string, unknown>>();
+  for (const id of taskIds) {
+    const row = reads.store.handle.prepare('SELECT * FROM task_ref WHERE backend = ? AND external_id = ?').get(BUILT_IN, id);
+    if (row !== undefined) tasks.set(id, row);
+  }
   const chosen = all('SELECT task_id, repo, actor, at, outcome FROM action_ledger WHERE task_id IN (SELECT value FROM json_each(?)) AND action = ? ORDER BY id DESC', JSON.stringify(taskIds), TASK_LEVEL_ACTION);
   for (const id of taskIds) {
     const ref = tasks.get(id);
@@ -1028,6 +1047,98 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
       [[[...params, id, RUN_LEVEL_ACTION], level === undefined ? undefined : picked(level, ['actor', 'at', 'outcome'])]]);
     reads.seed(`SELECT id, actor, at, outcome, detail, action FROM action_ledger WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`, 'all',
       [[[...params, id, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED], own.filter(row => row['action'] !== RUN_LEVEL_ACTION).map(row => picked(row, ['id', 'actor', 'at', 'outcome', 'detail', 'action']))]]);
+  }
+  // Batch-seed every query `candidateReviewStanding` reads so Work pages stay constant-SQL regardless of row count.
+  try {
+    const passesByRun = new Map<number, Record<string, unknown>[]>(runIds.map(id => [id, []]));
+    for (const row of all('SELECT * FROM review_pass WHERE source_run IN (SELECT value FROM json_each(?)) ORDER BY id DESC', ids)) {
+      passesByRun.get(Number(row['source_run']))?.push(row);
+    }
+    reads.seed(REVIEW_PASS_BY_SOURCE_SQL, 'all', runIds.map(id => [[id], passesByRun.get(id) ?? []] as const));
+  } catch { /* older schema without review_pass */ }
+  const runTaskIds = [...new Set([...refs.values()].map(r => String(r['external_id'])))];
+  const missingScopeTaskIds = [...new Set(runIds.flatMap(id => {
+    const run = runs.get(id);
+    if (run === undefined || run['scope_digest'] != null) return [];
+    const ref = refs.get(Number(run['task_ref']));
+    return ref === undefined ? [] : [String(ref['external_id'])];
+  }))];
+  if (missingScopeTaskIds.length > 0) {
+    try {
+      const scopes = keyed(all('SELECT task_id, digest FROM task_scope WHERE task_id IN (SELECT value FROM json_each(?))', JSON.stringify(missingScopeTaskIds)), 'task_id');
+      reads.seed(TASK_SCOPE_DIGEST_SQL, 'get', missingScopeTaskIds.map(taskId => {
+        const row = scopes.get(taskId);
+        return [[taskId], row === undefined ? undefined : picked(row, ['digest'])] as const;
+      }));
+    } catch { /* older schema */ }
+  }
+  const fullRefs = new Map<string, Record<string, unknown>>();
+  let frontier = runTaskIds;
+  for (let depth = 0; depth < 64 && frontier.length > 0; depth++) {
+    const fetched = all('SELECT * FROM task_ref WHERE backend = ? AND external_id IN (SELECT value FROM json_each(?))', BUILT_IN, JSON.stringify(frontier));
+    const byId = keyed(fetched, 'external_id');
+    reads.seed('SELECT * FROM task_ref WHERE backend = ? AND external_id = ?', 'get', frontier.map(taskId => [[BUILT_IN, taskId], byId.get(taskId)] as const));
+    const next: string[] = [];
+    for (const taskId of frontier) {
+      const row = byId.get(taskId);
+      if (row === undefined) continue;
+      fullRefs.set(taskId, row);
+      const parent = row['revision_of'] == null ? null : String(row['revision_of']);
+      if (parent !== null && !fullRefs.has(parent) && !next.includes(parent)) next.push(parent);
+    }
+    frontier = next;
+  }
+  const familyRoots = new Set<string>();
+  const ancestralTasks = new Set<string>();
+  for (const taskId of runTaskIds) {
+    const seen = new Set<string>();
+    let cursor: string | null = taskId;
+    let expectedRepo: string | null | undefined;
+    let root = taskId;
+    while (cursor !== null && seen.size < 64 && !seen.has(cursor)) {
+      const row = fullRefs.get(cursor);
+      if (row === undefined) break;
+      const repo = row['repo'] == null ? null : String(row['repo']);
+      if (expectedRepo === undefined) expectedRepo = repo;
+      else if (repo !== expectedRepo) break;
+      seen.add(cursor);
+      ancestralTasks.add(cursor);
+      root = cursor;
+      cursor = row['revision_of'] == null ? null : String(row['revision_of']);
+    }
+    familyRoots.add(root);
+    ancestralTasks.add(taskId);
+  }
+  if (familyRoots.size > 0) {
+    const rootsList = [...familyRoots];
+    try {
+      const blockersByFamily = new Map<string, Record<string, unknown>[]>(rootsList.map(root => [root, []]));
+      const blockerIds: number[] = [];
+      for (const row of all(`SELECT * FROM finding WHERE family_root IN (SELECT value FROM json_each(?)) AND source = 'build-review' AND (tier = 'blocker' OR (tier IS NULL AND severity = 'HIGH')) ORDER BY id ASC`, JSON.stringify(rootsList))) {
+        blockersByFamily.get(String(row['family_root']))?.push(row);
+        blockerIds.push(Number(row['id']));
+      }
+      reads.seed(BLOCKER_FINDINGS_BY_FAMILY_SQL, 'all', rootsList.map(root => [[root], blockersByFamily.get(root) ?? []] as const));
+      if (blockerIds.length > 0) {
+        try {
+          const occByFinding = new Map<number, Record<string, unknown>[]>(blockerIds.map(fid => [fid, []]));
+          for (const occ of all('SELECT review_key, finding_id, source_run FROM finding_occurrence WHERE finding_id IN (SELECT value FROM json_each(?))', JSON.stringify(blockerIds))) {
+            occByFinding.get(Number(occ['finding_id']))?.push(occ);
+          }
+          reads.seed(FINDING_OCCURRENCES_BY_FINDING_SQL, 'all', blockerIds.map(fid => [[fid], occByFinding.get(fid) ?? []] as const));
+        } catch { /* older schema without finding_occurrence */ }
+      }
+    } catch { /* older schema without finding or tier */ }
+  }
+  if (ancestralTasks.size > 0) {
+    const ancList = [...ancestralTasks];
+    try {
+      const reviewsByTask = new Map<string, Record<string, unknown>[]>(ancList.map(id => [id, []]));
+      for (const row of all('SELECT run, task_id, state, findings_json, sent_back_as FROM build_review WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY run ASC', JSON.stringify(ancList))) {
+        reviewsByTask.get(String(row['task_id']))?.push(row);
+      }
+      reads.seed(BUILD_REVIEWS_BY_TASK_SQL, 'all', ancList.map(id => [[id], reviewsByTask.get(id) ?? []] as const));
+    } catch { /* older schema without build_review */ }
   }
 }
 

@@ -24,6 +24,7 @@ import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
+import { candidateReviewStanding, type CandidateReviewStanding } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
 import { NEEDS, WAITS, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
 import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
@@ -500,20 +501,23 @@ export function assignmentOf(given: Store, taskId: string, now: Date, access: As
     review, deployment: { status: "not-recorded" }, readiness, ...(need === null ? {} : { need }), ...(lead === null ? {} : { lead }), ...(earlierActive.length === 0 ? {} : { earlierActive: earlierActive.length, earlierRunning }) };
 }
 
-/** The result's shown verdict and completion blockers (task-status.ts), from the receipt, the project's approved check
- * and the automatic review. A HIGH finding a revision already took is resolved there. */
+/** The result's shown verdict and completion blockers (task-status.ts), fed from `candidateReviewStanding(store, runId, head, scopeDigest)`
+ * (plan-v2 §2.2), the receipt, and the project's approved check. */
 function readinessOf(store: Store, receipt: AssignmentReceipt, repo: string | null, review: BuildReviewView | null): NonNullable<AssignmentSnapshot["readiness"]> {
   const report = receipt.completionKind === "research-report";
-  const high = review === null || review.sentBackAs !== null || review.state !== "reviewed" ? 0 : review.high.length;
+  const standing = olderStoreSafe(() => candidateReviewStanding(store, receipt.runId, receipt.head, receipt.scopeDigest), null);
+  const high = standing === null
+    ? (review === null || review.sentBackAs !== null || review.state !== "reviewed" ? 0 : review.high.length)
+    : standing.unresolvedBlockers.length;
   const checkRequired = olderStoreSafe(() => requiredCheckCommandFor(store, repo, receipt.taskId, receipt.checks.level), null) !== null;
   const matrix = receipt.proof?.matrix ?? [];
   // The approved check as every surface reads it: a recorded pass the saved receipt can't show doesn't count.
   const checks = receiptChecksOf(receipt);
   const backing = checkBackingOf(checks);
   const verdict = shownVerdictOf(receipt.proof?.verdict ?? null, { checkFailed: !report && checks?.status === "failed", highFindings: high,
-    reviewPending: review?.state === "pending", criteriaPassed: matrix.every(row => requirementWordOf(row, null, backing) === "Met") });
+    reviewPending: standing?.reviewState === "pending" || review?.state === "pending", criteriaPassed: matrix.every(row => requirementWordOf(row, null, backing) === "Met") });
   const blockers = completionBlockersOf({ report, checks, checkRequired, matrix, verdict: receipt.proof?.verdict ?? null,
-    accepted: receipt.proofAcceptance !== null, high });
+    accepted: receipt.proofAcceptance !== null, high, finalPassBlocker: standing?.finalPassBlocker ?? null });
   return { verdict, checksOff: !report && receipt.checks.level === "off", blockers };
 }
 
@@ -659,7 +663,8 @@ export function finishAutomatically(store: Store, taskId: string, receiptDigest:
     if (current.state !== "ready-to-check") return { ok: false, reason: "not-ready", message: "Only a Ready result finishes automatically." };
     const receipt = current.receipt;
     if (receipt === null || receipt.digest !== receiptDigest) return { ok: false, reason: "stale", message: "The result changed. Read the current assignment before finishing it." };
-    const notGreen = notGreenReason(receipt, current.review, current.readiness?.blockers ?? []);
+    const standing = candidateReviewStanding(store, receipt.runId, receipt.head, receipt.scopeDigest);
+    const notGreen = notGreenReason(receipt, current.review, current.readiness?.blockers ?? [], standing);
     if (notGreen !== null) return { ok: false, ...notGreen };
     // A release task completes only on its own release approval, by a person or its sealed automatic approval: never here.
     const chain = store.revisionAncestryStatus(receipt.taskId);
@@ -677,11 +682,20 @@ export function finishAutomatically(store: Store, taskId: string, receiptDigest:
  * readiness blocker (a failed or missing required check, an unresolved requirement or HIGH finding) and nothing a person
  * still owes (owedAcceptance). finishAutomatically applies it before finishing. Null when green.
  */
-function notGreenReason(receipt: AssignmentReceipt, review: BuildReviewView | null, blockers: readonly CompletionBlocker[]): { reason: string; message: string } | null {
+function notGreenReason(
+  receipt: AssignmentReceipt,
+  review: BuildReviewView | null,
+  blockers: readonly CompletionBlocker[],
+  standing?: CandidateReviewStanding,
+): { reason: string; message: string } | null {
   if ((receipt.completionKind !== "verified-build" && receipt.completionKind !== "checked-build") || receipt.checks.status !== "passed") {
     return { reason: "not-ready", message: "Only a result whose checks passed finishes automatically." };
   }
-  if (review === null || review.run !== receipt.runId || review.state !== "reviewed" || review.sentBackAs !== null || review.high.length > 0) {
+  if (standing !== undefined) {
+    if (!standing.passed) {
+      return { reason: "not-ready", message: "Only a result whose automatic review finished with no HIGH finding finishes automatically." };
+    }
+  } else if (review === null || review.run !== receipt.runId || review.state !== "reviewed" || review.sentBackAs !== null || review.high.length > 0) {
     return { reason: "not-ready", message: "Only a result whose automatic review finished with no HIGH finding finishes automatically." };
   }
   if (blockers.length > 0) return { reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
