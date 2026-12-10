@@ -18107,6 +18107,11 @@ export function handBackServiceStoppedReview(
     store.handle.prepare(
       "UPDATE build_review SET reviewer_run = NULL WHERE run = ? AND state = 'pending' AND reviewer_run = ?",
     ).run(sourceRunId, reviewerRunId);
+    if (tableExists(store.handle, "review_pass")) {
+      store.handle.prepare(
+        "UPDATE review_pass SET reviewer_run = NULL WHERE request_id = ? AND state = 'pending' AND reviewer_run = ?",
+      ).run(requestId, reviewerRunId);
+    }
     store.bumpWake();
     return true;
   });
@@ -18303,6 +18308,10 @@ export function retireCrashedRunHost(
         .run(runId);
       db.prepare("UPDATE build_review SET reviewer_run = NULL WHERE reviewer_run = ? AND state = 'pending'")
         .run(runId);
+      if (tableExists(db, "review_pass")) {
+        db.prepare("UPDATE review_pass SET reviewer_run = NULL WHERE reviewer_run = ? AND state = 'pending'")
+          .run(runId);
+      }
     }
     store.addRunNote(runId, "Toolroll", note, now);
     store.recordAction({
@@ -18369,6 +18378,10 @@ export function handBackRunForSwitch(
         .run(runId);
       db.prepare("UPDATE build_review SET reviewer_run = NULL WHERE reviewer_run = ? AND state = 'pending'")
         .run(runId);
+      if (tableExists(db, "review_pass")) {
+        db.prepare("UPDATE review_pass SET reviewer_run = NULL WHERE reviewer_run = ? AND state = 'pending'")
+          .run(runId);
+      }
     }
     store.recordAction({
       at: stamp, actor: "system", repo, taskId, runId,

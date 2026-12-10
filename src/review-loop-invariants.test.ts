@@ -51,7 +51,7 @@ import { followThroughData } from "./server/task-view-data.js";
 import { register } from "./runner.js";
 import * as installedScope from "./scope.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { BUILT_IN, openStore, type Store } from "./store.js";
+import { BUILT_IN, handBackRunForSwitch, handBackServiceStoppedReview, openStore, retireCrashedRunHost, type Store } from "./store.js";
 import { completionBlockersOf, reviewStandingBlockers } from "./task-status.js";
 import { changedHistory, historySnapshot } from "./toolroll-update.js";
 import { sealVerificationReceipt, verificationEvidence } from "./verification-evidence.js";
@@ -1431,4 +1431,38 @@ test("historical fallback recognizes a repeated finding under another occurrence
   expect(closeFinding(store, { id: finding.id, expectedRound: finding.rounds, runId: second.run, head,
     scopeDigest: second.scopeDigest, by: "alex", note: "Reviewed the repeated finding" }, at(3))).toEqual({ ok: true });
   expect(candidateReviewStanding(store, second.run, head, second.scopeDigest).unresolvedBlockers).toEqual([]);
+});
+
+test("review hand-back helpers clear review_pass.reviewer_run alongside build_review and review_request", () => {
+  const { store, root, fileTask, finishBuild } = makeWorld();
+  const repo = "/repos/rl1";
+  const now = at(1);
+  const setupPendingPass = (taskId: string, leaseSuffix: string) => {
+    fileTask(taskId);
+    const { run: sourceRun } = finishBuild(taskId, { base: "a".repeat(40), head: "b".repeat(40), worktree: root });
+    const req = store.requestReview(sourceRun, "automatic", now);
+    if (!req.ok) throw new Error(`requestReview failed: ${req.reason}`);
+    const reviewerRun = Number(store.handle.prepare(
+      "INSERT INTO run (task_ref, lease_id, runner, role, provider, model, parent_run, review_attempt, pass_kind, started_at) VALUES (?, ?, 'w1', 'reviewer', 'claude', 'claude-sonnet-4-6', ?, 1, 'primary', ?)",
+    ).run(store.refFor(BUILT_IN, taskId).id, `review:${leaseSuffix}`, sourceRun, now.toISOString()).lastInsertRowid);
+    store.handle.prepare("UPDATE review_request SET consumed_at = ?, consumed_reason = 'dispatched', reviewer_run = ? WHERE id = ?")
+      .run(now.toISOString(), reviewerRun, req.id);
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, reviewer_run, queued_at) VALUES (?, ?, ?, 'pending', ?, ?, ?)")
+      .run(sourceRun, taskId, repo, req.id, reviewerRun, now.toISOString());
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, request_id, reviewer_run, state, queued_at) VALUES (?, ?, ?, 'primary', 'full', ?, ?, 'pending', ?)")
+      .run(sourceRun, taskId, repo, req.id, reviewerRun, now.toISOString());
+    return { sourceRun, requestId: req.id, reviewerRun };
+  };
+
+  const stopped = setupPendingPass("hb-stop", "stop");
+  expect(handBackServiceStoppedReview(store, stopped.reviewerRun, stopped.requestId, stopped.sourceRun, at(2))).toBe(true);
+  expect(store.handle.prepare("SELECT reviewer_run FROM review_pass WHERE request_id = ?").get(stopped.requestId)).toEqual({ reviewer_run: null });
+
+  const crashed = setupPendingPass("hb-crash", "crash");
+  expect(retireCrashedRunHost(store, crashed.reviewerRun, "host crashed", at(3)).action).toBe("requeued");
+  expect(store.handle.prepare("SELECT reviewer_run FROM review_pass WHERE request_id = ?").get(crashed.requestId)).toEqual({ reviewer_run: null });
+
+  const switched = setupPendingPass("hb-switch", "switch");
+  expect(handBackRunForSwitch(store, switched.reviewerRun, "runtime switch", at(4))).toBe(true);
+  expect(store.handle.prepare("SELECT reviewer_run FROM review_pass WHERE request_id = ?").get(switched.requestId)).toEqual({ reviewer_run: null });
 });
