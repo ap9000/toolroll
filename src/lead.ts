@@ -61,7 +61,18 @@ import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { repoPathOf, LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult } from "./lead-tools.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
-import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadEffort, type SubscriptionLeadRunner } from "./subscription-chat.js";
+import {
+  composeSubscriptionFollowUpMessage,
+  composeSubscriptionLeadPrompt,
+  createSubscriptionLeadSession,
+  performSubscriptionLeadRequest,
+  type SubscriptionFollowUpInput,
+  type SubscriptionLeadEffort,
+  type SubscriptionLeadRequest,
+  type SubscriptionLeadRunner,
+  type SubscriptionLeadSession,
+  type SubscriptionLeadSessionFactory,
+} from "./subscription-chat.js";
 import { LEAD_REPLY_LIMITS, leadContextData, leadContextDelta, localTimeOf, type LeadChannel } from './lead-context.js';
 import type { LeadContextBundle } from './contracts/lead-context.js';
 import { deterministicJson } from "./canonical-json.js";
@@ -154,6 +165,8 @@ export type LeadTurnInput = {
   fetcher?: typeof fetch;
   /** Injected by tests; production invokes the isolated local harness. */
   subscriptionRunner?: SubscriptionLeadRunner;
+  /** Optional per-reply live session factory (tests); production uses `createSubscriptionLeadSession` when `subscriptionRunner` is not overridden. */
+  subscriptionSessionFactory?: SubscriptionLeadSessionFactory;
   /** Live progress for someone watching (chat streaming): the steps, the
    * tools in plain words, and the reply as it is written. Display only;
    * never called with text that looks like a secret. */
@@ -879,6 +892,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
     });
   };
+  let liveSubSession: SubscriptionLeadSession | null = null;
+  const closeLiveSubSession = async (): Promise<void> => {
+    const active = liveSubSession;
+    liveSubSession = null;
+    if (active !== null) {
+      try { await active.close(); } catch { /* ignore teardown error */ }
+    }
+  };
   try {
   const progress = (event: LeadProgress): void => { try { input.onProgress?.(event); } catch { /* a watcher never breaks the turn */ } };
   progress({ kind: "started", turn: turnId });
@@ -969,6 +990,13 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     return claim;
   };
   let lastAdvertisedPrefix: string | null = null;
+  let subSessionFallenBack = false;
+  const subSessionToolsSent = new Set<string>(
+    (isQuick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name))).map(one => one.name),
+  );
+  let pendingSubToolResults: { callId: string; name: string; result: string }[] = [];
+  let pendingSubOperatorFollowUp: string | undefined;
+  let pendingSubDataDelta: string | null = null;
   while (steps < maxSteps) {
     const blocked = guard(await revalidated());
     if (blocked !== null) return blocked;
@@ -993,6 +1021,16 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       lastAdvertisedPrefix = advertisedPrefix;
     }
     const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs, localTimeOf(now, contextData.you.timeZone));
+    const newToolsForSession = !direct ? wireTools.filter(one => !subSessionToolsSent.has(one.name)) : [];
+    const stepFollowUp: SubscriptionFollowUpInput | undefined = !direct && steps > 0
+      ? {
+          toolResults: pendingSubToolResults,
+          ...(pendingSubOperatorFollowUp === undefined ? {} : { operatorFollowUp: pendingSubOperatorFollowUp }),
+          ...(pendingSubDataDelta === null ? {} : { dataDelta: pendingSubDataDelta }),
+          ...(newToolsForSession.length === 0 ? {} : { newTools: newToolsForSession }),
+          stepBudget,
+        }
+      : undefined;
     // Scan decoded text (including multiline DATA fields, attachments, thinking blocks, tool args, and decoded tool
     // results) BEFORE JSON serialization so `\n`/`\t` JSON escapes cannot mask word boundaries in `scanForSecrets`,
     // while keeping signed thinking blocks untouched when clean.
@@ -1004,6 +1042,9 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, stepBudget).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
     if (scanForSecrets(outboundForScan).length > 0) {
+      return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
+    }
+    if (stepFollowUp !== undefined && scanForSecrets(composeSubscriptionFollowUpMessage(stepFollowUp)).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
     const step = store.openLeadStep(
@@ -1023,7 +1064,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const stepStartWallMs = Date.now();
     const prefixSha = leadPrefixSha({
       contract: LEAD_CONTRACT,
-      tools: wireTools,
+      // Subscription static system prefix carries core tools only; found tools ride in userMessage/follow-ups.
+      tools: !direct && coreToolsCount < wireTools.length ? wireTools.slice(0, coreToolsCount) : wireTools,
       directions: standingDirections,
       ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : {}),
     });
@@ -1100,25 +1142,63 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       result = await settle(performLeadRequest(request as { url: string; headers: Record<string, string>; body: string; maxOutputTokens?: number }, directProvider, controller.signal, fetcher)
         .catch(() => ({ ok: false as const, problem: "network" })));
     } else {
-      const runner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
-      result = await settle((async () => runner({
+      const subRequest: SubscriptionLeadRequest = {
+        provider: subscriptionProvider as SubscriptionChatProviderId,
+        model: stepModel,
+        system: LEAD_CONTRACT,
+        ...(standingDirections === "" ? {} : { standingDirections }),
+        dataDocument: document,
+        history,
+        tools: wireTools,
+        coreToolsCount,
+        effort: replyEffort ?? "medium",
+        stepBudget,
+        timeoutMs: remainingMs,
+        signal: controller.signal,
+        ...(turnImages === undefined ? {} : { images: turnImages }),
+        // The reply as it is written; text that looks like a secret is
+        // never shown (the finished reply is scanned again before saving).
+        ...(input.onProgress === undefined ? {} : { onText: (text: string) => { if (controller.signal.aborted) return; if (scanForSecrets(text).length === 0) progress({ kind: "text", turn: turnId, step: steps, text }); else blockPreview(); } }),
+      };
+      const useLiveSession = !subSessionFallenBack && (input.subscriptionSessionFactory !== undefined || input.subscriptionRunner === undefined);
+      if (useLiveSession && liveSubSession === null) {
+        const makeSession = input.subscriptionSessionFactory ?? createSubscriptionLeadSession;
+        liveSubSession = makeSession({
           provider: subscriptionProvider as SubscriptionChatProviderId,
           model: stepModel,
           system: LEAD_CONTRACT,
           ...(standingDirections === "" ? {} : { standingDirections }),
-          dataDocument: document,
-          history,
-          tools: wireTools,
-          coreToolsCount,
+          coreTools: wireTools.slice(0, coreToolsCount),
+          ...(isQuick ? {} : { allSessionTools: LEAD_TOOL_SCHEMAS }),
           effort: replyEffort ?? "medium",
-          stepBudget,
-          timeoutMs: remainingMs,
-          signal: controller.signal,
-          ...(turnImages === undefined ? {} : { images: turnImages }),
-          // The reply as it is written; text that looks like a secret is
-          // never shown (the finished reply is scanned again before saving).
-          ...(input.onProgress === undefined ? {} : { onText: (text: string) => { if (controller.signal.aborted) return; if (scanForSecrets(text).length === 0) progress({ kind: "text", turn: turnId, step: steps, text }); else blockPreview(); } }),
-        }))().catch(() => ({ ok: false as const, problem: "provider-error" })));
+          streamingText: input.onProgress !== undefined,
+        });
+      }
+      const runSubStep = async (): Promise<typeof result> => {
+        if (liveSubSession !== null && !subSessionFallenBack) {
+          const liveResult = await liveSubSession
+            .step({ stepNumber: steps, request: subRequest, ...(stepFollowUp === undefined ? {} : { followUp: stepFollowUp }) })
+            .catch(() => ({ ok: false as const, problem: "session-crashed", fallbackEligible: true }));
+          if (!liveResult.ok && "fallbackEligible" in liveResult && liveResult.fallbackEligible === true && !controller.signal.aborted) {
+            // Mid-reply crash: tear down the broken live session and fall back cleanly to today's per-step path
+            // for this step and any remaining steps of this reply.
+            subSessionFallenBack = true;
+            await closeLiveSubSession();
+            const fallbackRunner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
+            return await fallbackRunner(subRequest).catch(() => ({ ok: false as const, problem: "provider-error" }));
+          }
+          return liveResult;
+        }
+        const runner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
+        return await runner(subRequest).catch(() => ({ ok: false as const, problem: "provider-error" }));
+      };
+      result = await settle(runSubStep());
+      if (result.ok) {
+        for (const t of newToolsForSession) subSessionToolsSent.add(t.name);
+        pendingSubToolResults = [];
+        pendingSubOperatorFollowUp = undefined;
+        pendingSubDataDelta = null;
+      }
     }
     now = clock();
     const finishStep = (outcome: Parameters<Store["finalizeChatTurn"]>[2]): boolean => store.finalizeChatTurn(step.id, stepStarted.generation, outcome, now);
@@ -1210,6 +1290,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     // A quick step that asked for more than a read: discard its calls unrun and hand off atomically to the main model.
     // Quick stays `running` until main durably takes over in one SQLite transaction (never "answered" with no answer).
     if (isQuick && quickStepEscalates(answer.calls)) {
+      await closeLiveSubSession();
       return await runLeadTurnOnce(input, {
         fromTurn: turnId,
         fromGeneration: started.generation,
@@ -1236,16 +1317,24 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       if (claim !== null && !repaired && steps < maxSteps) {
         repaired = true;
         nextReason = "repair";
+        const repairPrompt = deliverableRepair(claim);
         history.push(assistantEntry([]));
-        history.push({ role: "operator", text: deliverableRepair(claim) });
+        history.push({ role: "operator", text: repairPrompt });
+        pendingSubToolResults = [];
+        pendingSubOperatorFollowUp = repairPrompt;
+        pendingSubDataDelta = null;
         continue;
       }
       const candidate = claim === null ? answer.text : dropDeliverableClaims(answer.text);
       if (replyLimit !== null && candidate.length > replyLimit && !shortened && steps < maxSteps) {
         shortened = true;
         nextReason = "shorten";
+        const shortenPrompt = shortenAsk([{ field: "Your reply", limit: replyLimit, length: candidate.length }]);
         history.push(assistantEntry([]));
-        history.push({ role: "operator", text: shortenAsk([{ field: "Your reply", limit: replyLimit, length: candidate.length }]) });
+        history.push({ role: "operator", text: shortenPrompt });
+        pendingSubToolResults = [];
+        pendingSubOperatorFollowUp = shortenPrompt;
+        pendingSubDataDelta = null;
         continue;
       }
       reply = candidate;
@@ -1358,7 +1447,9 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         const result = JSON.stringify(outcome.ok ? outcome.body : null, blanked)?.slice(0, 2000) ?? null;
         process.stderr.write(`mate-trace ${JSON.stringify({ turn: turnId, step: steps, tool: call.name, args: args.length < 1500 ? call.args : args, ok: outcome.ok, ...(outcome.ok ? { result } : { message: outcome.message }) }, blanked)}\n`);
       }
-      history.push({ role: "tool", callId: call.id, name: call.name, result: capped(toolPayload) });
+      const resultJson = capped(toolPayload);
+      history.push({ role: "tool", callId: call.id, name: call.name, result: resultJson });
+      pendingSubToolResults.push({ callId: call.id, name: call.name, result: resultJson });
     }
     // After tools run, emit a deterministic DATA DELTA only when state actually changed since the last snapshot;
     // Step 1's full DATA stays byte-identical and unchanged steps append zero bytes.
@@ -1370,6 +1461,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
       history.push({ role: "data_delta", document: stepDelta.document });
       lastDeliveredContextData = freshSnapshot.data;
+      pendingSubDataDelta = stepDelta.document;
     }
     if (foundBeforeStep !== null) {
       const newlyFound = [...findTools.found]
@@ -1399,6 +1491,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   }
   return { ok: true, turn: turnId, reply, activity, proposals, steps, stoppedAtCap, settledMicrousd: settled };
   } finally {
+    await closeLiveSubSession();
     flushStepLedger();
   }
   } catch (error) {
