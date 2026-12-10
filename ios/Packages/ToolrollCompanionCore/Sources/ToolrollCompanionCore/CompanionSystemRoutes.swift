@@ -20,6 +20,10 @@ public enum CompanionSystemRoute: Equatable, Sendable {
     case roadmapItem(String)
     /// One Roadmap item on a specific paired Mac.
     case macRoadmapItem(mac: String, item: String)
+    /// Toolroll's own Update sheet for the current Mac (when only one Mac is paired).
+    case updates
+    /// Toolroll's own Update sheet scoped to a specific paired Mac.
+    case macUpdates(mac: String)
 
     public static let scheme = "toolroll"
 
@@ -47,6 +51,11 @@ public enum CompanionSystemRoute: Equatable, Sendable {
         case .macRoadmapItem(let mac, let item):
             c.host = "mac"
             c.path = "/" + (CompanionTaskId.valid(mac) ?? "") + "/roadmap/" + (CompanionTaskId.valid(item) ?? "")
+        case .updates:
+            c.host = "updates"
+        case .macUpdates(let mac):
+            c.host = "mac"
+            c.path = "/" + (CompanionTaskId.valid(mac) ?? "") + "/updates"
         }
         return c.url!
     }
@@ -64,6 +73,7 @@ public enum CompanionSystemRoute: Equatable, Sendable {
         case "needs-you" where path.isEmpty || path == "/": self = .needsYou
         case "running" where path.isEmpty || path == "/": self = .running
         case "lead" where path.isEmpty || path == "/": self = .lead(draft: nil)
+        case "updates" where path.isEmpty || path == "/": self = .updates
         case "roadmap":
             if path.isEmpty || path == "/" {
                 self = .roadmap(draft: nil)
@@ -79,14 +89,19 @@ public enum CompanionSystemRoute: Equatable, Sendable {
             guard path.hasPrefix("/"), let id = CompanionTaskId.valid(String(path.dropFirst())) else { return nil }
             self = .task(id)
         case "mac":
-            // `/<mac>/task/<task>` or `/<mac>/roadmap/<item>`: every id one safe word.
+            // `/<mac>/task/<task>`, `/<mac>/roadmap/<item>`, or `/<mac>/updates`: every id one safe word.
             let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 4, parts[0].isEmpty,
-                  let mac = CompanionTaskId.valid(parts[1]), let id = CompanionTaskId.valid(parts[3]) else { return nil }
-            if parts[2] == "task" {
-                self = .macTask(mac: mac, task: id)
-            } else if parts[2] == "roadmap" {
-                self = .macRoadmapItem(mac: mac, item: id)
+            if parts.count == 3, parts[0].isEmpty, parts[2] == "updates", let mac = CompanionTaskId.valid(parts[1]) {
+                self = .macUpdates(mac: mac)
+            } else if parts.count == 4, parts[0].isEmpty,
+                      let mac = CompanionTaskId.valid(parts[1]), let id = CompanionTaskId.valid(parts[3]) {
+                if parts[2] == "task" {
+                    self = .macTask(mac: mac, task: id)
+                } else if parts[2] == "roadmap" {
+                    self = .macRoadmapItem(mac: mac, item: id)
+                } else {
+                    return nil
+                }
             } else {
                 return nil
             }

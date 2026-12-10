@@ -15,6 +15,10 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
+import { readRuntimeUpdate } from "../toolroll-update.js";
+import { updateStatus } from "../update-status.js";
+import { PACKAGE_VERSION } from "../version.js";
 import { acceptAndCompleteAsOperator, acceptWindowCovers, assignmentOf } from "../assignment.js";
 import { land, landingWords, readLanding, type LandingPlan } from "../local-landing.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
@@ -60,9 +64,11 @@ import {
   PASSKEY_RP_NAME,
   randomChallenge32,
   sha256,
+  updateBindingForStatus,
   verifyRegistrationResponse,
   type PasskeyVerb,
   type PublishDestination,
+  type UpdatePasskeyAction,
   type VerbChallengeBinding,
   type WebAuthnAssertionPayload,
 } from "./webauthn.js";
@@ -108,6 +114,8 @@ export class CompanionActionError extends Error {
       | "refused"
       | "approvals_window_off"
       | "unavailable"
+      | "not_operator"
+      | "stale"
       /** Land / Ship: what the phone showed (and the passkey signed) is no longer what would happen. Nothing was done;
        * the phone shows the new terms for another look, never acts on them by itself. */
       | "changed"
@@ -556,8 +564,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       }
 
       const verbRaw = requireString(params, "verb");
-      if (verbRaw !== "approve" && verbRaw !== "accept" && verbRaw !== "land" && verbRaw !== "ship" && verbRaw !== "unlock" && verbRaw !== "resume" && verbRaw !== "policy") {
-        throw new CompanionActionError("invalid_params", "verb must be approve, accept, land, ship, resume, policy, or unlock");
+      if (verbRaw !== "approve" && verbRaw !== "accept" && verbRaw !== "land" && verbRaw !== "ship" && verbRaw !== "unlock" && verbRaw !== "resume" && verbRaw !== "policy" && verbRaw !== "update") {
+        throw new CompanionActionError("invalid_params", "verb must be approve, accept, land, ship, resume, policy, unlock, or update");
       }
       const verb = verbRaw as PasskeyVerb;
       const forceFresh = params["forceFresh"] === true;
@@ -686,6 +694,28 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         if (!isPhoneApprovalWindow(minutes)) throw new CompanionActionError("invalid_params", "minutes must be 0, 15, 60 or 480");
         binding = { verb: "policy", minutes };
         wording = `Change approvals on ${deviceName} to: ${phoneApprovalWords(minutes)}`;
+      } else if (verb === "update") {
+        // Toolroll's own update: standing instance operators only, always a live assertion bound to the exact attempt.
+        if (!store.isInstanceOperator(accountName)) {
+          throw new CompanionActionError("not_operator", "Only an instance operator can update Toolroll.");
+        }
+        const actionRaw = requireString(params, "action");
+        if (actionRaw !== "start" && actionRaw !== "cancel" && actionRaw !== "rollback") {
+          throw new CompanionActionError("invalid_params", "action must be start, cancel, or rollback");
+        }
+        const databaseFile = store.databaseFile();
+        if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:") {
+          throw new CompanionActionError("unavailable", "Updates aren't available on this Mac.");
+        }
+        const stateDir = dirname(databaseFile);
+        const current = runtime.options.updates?.current ?? PACKAGE_VERSION;
+        const status = updateStatus({ stateDir, current, now: t });
+        let latestJournalId: string | null = null;
+        try { latestJournalId = readRuntimeUpdate(stateDir)?.id ?? null; } catch { latestJournalId = null; }
+        const derived = updateBindingForStatus({ ...status, current, latestJournalId }, actionRaw as UpdatePasskeyAction, params);
+        if (!derived.ok) throw new CompanionActionError(derived.code, derived.message);
+        windowCovers = false;
+        binding = derived.binding;
       } else {
         const windowMinutes = deviceApprovalWindowMinutes(store, principal.deviceId);
         if (windowMinutes <= 0) throw windowOff();

@@ -60,11 +60,14 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
     public var tasks: [String: TaskEntry]
     /// Next-up column digest for the optional Roadmap Next-up widget (scrubbed with the snapshot on unpair).
     public var roadmapNextUp: RoadmapNextUpSnapshot?
+    /// Last seen Toolroll update status and timestamp (for calm Restarting continuity across brief restarts).
+    public var update: UpdateStatus?
+    public var updateSeenAt: Date?
 
     public init(
         machineId: String, deviceId: String, savedAt: Date, workspaceLabel: String, consoleUrl: String? = nil,
         needsCount: Int? = nil, inbox: [String: InboxPage] = [:], tasks: [String: TaskEntry] = [:],
-        roadmapNextUp: RoadmapNextUpSnapshot? = nil
+        roadmapNextUp: RoadmapNextUpSnapshot? = nil, update: UpdateStatus? = nil, updateSeenAt: Date? = nil
     ) {
         self.v = Self.version
         self.machineId = machineId
@@ -76,6 +79,8 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
         self.inbox = inbox
         self.tasks = tasks
         self.roadmapNextUp = roadmapNextUp
+        self.update = update
+        self.updateSeenAt = updateSeenAt
     }
 
     /// Keeps the newest `maxTasks` opened tasks.

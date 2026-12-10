@@ -63,6 +63,14 @@ private struct RootSystemRoutes: ViewModifier {
             } message: { entry in
                 Text("Siri or Shortcuts asked to add this to the Lead tab\(heldFor(entry)), but with your unsent draft it's over \(CompanionLeadDraft.maxCharacters) characters. Nothing was sent.\n\n\(entry.text)")
             }
+            .sheet(isPresented: Binding(
+                get: { app.updateSheetMac != nil },
+                set: { if !$0 { app.updateSheetMac = nil } }
+            )) {
+                if let mac = app.updateSheetMac {
+                    UpdateSheet(appState: app, targetMacID: mac)
+                }
+            }
     }
 
     private func handle() {
@@ -70,7 +78,7 @@ private struct RootSystemRoutes: ViewModifier {
         // A task or roadmap item on a named Mac: switch to that Mac first (unknown Mac ignored).
         let onMac = router.take {
             switch $0 {
-            case .macTask, .macRoadmapItem: return true
+            case .macTask, .macRoadmapItem, .macUpdates, .updates: return true
             default: return false
             }
         }
@@ -129,6 +137,7 @@ private struct RootSystemRoutes: ViewModifier {
         switch latest {
         case .lead: chat.tab = .lead
         case .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem: chat.tab = .roadmap
+        case .updates, .macUpdates: break
         case .needsYou, .running, .task, .macTask: chat.tab = .work
         }
     }
@@ -232,7 +241,7 @@ private struct InboxSystemRoutes: ViewModifier {
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
-            case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem: return false
+            case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
         switch route {
@@ -244,7 +253,7 @@ private struct InboxSystemRoutes: ViewModifier {
             path = []
         case .task(let id):
             path = [.task(id)]
-        case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .none:
+        case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates, .none:
             break
         }
     }

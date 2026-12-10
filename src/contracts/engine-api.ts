@@ -1780,6 +1780,7 @@ export const updateStatusSchema = z.strictObject({
   keptAside: z.string().nullable(),
   notesUrl: z.string().nullable(),
   rollbackTo: z.string().nullable(),
+  rollbackAttemptId: z.string().nullable().optional(),
   cancellable: z.boolean(),
   canEscalateNow: z.boolean(),
   primary: z.string(),

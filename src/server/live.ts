@@ -90,7 +90,7 @@ export class PingBudget {
 
 /** A page asks for a few rooms at once: its workspace, what it shows, its conversation. */
 const LIVE_ROOMS_PER_PAGE = 6;
-const ROOM_NAME = /^(workspace|task|flow|chat|team|agent|summary|agents-live|direct-chat|roadmap)(?::([^?]{1,400}))?(?:\?([^#]{0,600}))?$/;
+const ROOM_NAME = /^(workspace|task|flow|chat|team|agent|summary|agents-live|direct-chat|roadmap|update)(?::([^?]{1,400}))?(?:\?([^#]{0,600}))?$/;
 /** At most one workspace nudge a second: a burst of writes is one re-read, the first heard at once. */
 const WORKSPACE_SETTLE_MS = 1_000;
 /** How often a watched agent room looks at its run's log files: a log that grows with no database write is heard
@@ -131,7 +131,8 @@ export type LiveRoom =
   /** The Agents view's Live grid (agents-live-room.ts): per viewer, watching only. */
   | { kind: "agents-live" }
   | { kind: "direct-chat"; threadId: string }
-  | { kind: "roadmap"; boardId: string };
+  | { kind: "roadmap"; boardId: string }
+  | { kind: "update" };
 
 /** A room's name, read strictly: anything else is not a room. */
 function parseLiveRoom(name: string): LiveRoom | null {
@@ -166,6 +167,8 @@ function parseLiveRoom(name: string): LiveRoom | null {
       if (query !== undefined) return null;
       if (key === null) return { kind, boardId: ROADMAP_GLOBAL_BOARD_ID };
       return /^(?:[A-Za-z0-9_-]{1,64}|proj:[0-9a-f]{16})$/.test(key) ? { kind, boardId: key } : null;
+    case "update":
+      return key === null && query === undefined ? { kind } : null;
   }
   return null;
 }
@@ -272,24 +275,40 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   // Toolroll's own update (docs/update-experience.md section A): an instance operator's stream hears `update.changed`
   // carrying the status GET /engine/update reads, once on opening and then whenever what a person sees changes. One read
   // per poll serves every stream; nothing runs while no operator watches.
-  type UpdateWatcher = { connection: LiveConnection; valid: () => boolean };
+  type UpdateWatcher = { connection: LiveConnection; valid: () => boolean; deviceRoom?: string; leave?: () => void };
   const updateWatchers = new Set<UpdateWatcher>();
   let updateTimer: NodeJS.Timeout | null = null;
   let updateKey: string | null = null;
   const updateNow = (): UpdateStatusRead | null => {
-    const file = store.databaseFile();
-    if (file === null || file === "" || file === ":memory:") return null;
-    try { return updateStatus({ stateDir: dirname(file), current: runtime.options.updates?.current ?? PACKAGE_VERSION, now: clock() }); } catch { return null; }
+    try {
+      const file = store.databaseFile();
+      if (file === null || file === "" || file === ":memory:") return null;
+      return updateStatus({ stateDir: dirname(file), current: runtime.options.updates?.current ?? PACKAGE_VERSION, now: clock() });
+    } catch { return null; }
   };
   const sendUpdate = (watcher: UpdateWatcher, status: UpdateStatusRead): void => {
-    if (watcher.connection.open) watcher.connection.stream.send("update.changed", checkUpdateResponse("updateChanged", { event: "update.changed" as const, status }));
+    if (!watcher.connection.open) return;
+    if (watcher.deviceRoom !== undefined) {
+      watcher.connection.send(watcher.deviceRoom, "change", { status: checkUpdateResponse("updateStatus", status) });
+    } else {
+      watcher.connection.stream.send("update.changed", checkUpdateResponse("updateChanged", { event: "update.changed" as const, status }));
+    }
+  };
+  const checkUpdateWatcher = (watcher: UpdateWatcher): boolean => {
+    let valid = false;
+    try { valid = watcher.connection.open && watcher.valid(); } catch { /* a failed proof stops this watch */ }
+    if (!valid) {
+      if (watcher.deviceRoom !== undefined && watcher.connection.open) {
+        watcher.connection.send(watcher.deviceRoom, "gone");
+        watcher.connection.refuse(() => watcher.leave?.());
+      } else {
+        updateWatchers.delete(watcher);
+      }
+    }
+    return valid;
   };
   const pollUpdate = (): void => {
-    for (const watcher of [...updateWatchers]) {
-      let valid = false;
-      try { valid = watcher.connection.open && watcher.valid(); } catch { /* a failed proof stops this watch */ }
-      if (!valid) updateWatchers.delete(watcher);
-    }
+    for (const watcher of [...updateWatchers]) checkUpdateWatcher(watcher);
     if (updateWatchers.size === 0) { if (updateTimer !== null) clearInterval(updateTimer); updateTimer = null; updateKey = null; return; }
     const status = updateNow();
     if (status === null) return;
@@ -298,10 +317,20 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     updateKey = key;
     for (const watcher of updateWatchers) sendUpdate(watcher, status);
   };
-  const watchUpdate = (connection: LiveConnection, valid: () => boolean): void => {
-    const watcher: UpdateWatcher = { connection, valid };
+  const watchUpdate = (connection: LiveConnection, valid: () => boolean, deviceRoom?: string): void => {
+    const watcher: UpdateWatcher = deviceRoom === undefined ? { connection, valid } : { connection, valid, deviceRoom };
     updateWatchers.add(watcher);
-    connection.onEnd(() => { updateWatchers.delete(watcher); });
+    if (deviceRoom !== undefined) {
+      const unprove = connection.onKeepAlive(() => { checkUpdateWatcher(watcher); });
+      const unregister = connection.onClose(() => { updateWatchers.delete(watcher); unprove(); });
+      watcher.leave = () => {
+        updateWatchers.delete(watcher);
+        unregister();
+        unprove();
+      };
+    } else {
+      connection.onEnd(() => { updateWatchers.delete(watcher); });
+    }
     const status = updateNow();
     if (status !== null) sendUpdate(watcher, status);
     if (updateTimer === null) {
@@ -396,7 +425,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     const names = url.searchParams.getAll("room");
     if ([...url.searchParams.keys()].some(key => key !== "room") || names.length === 0 || names.length > LIVE_ROOMS_PER_PAGE || new Set(names).size !== names.length) return json(response, 400, { error: "room" });
     const rooms = names.map(name => ({ name, room: parseLiveRoom(name) }));
-    if (rooms.some(one => one.room === null) || rooms.filter(one => one.room?.kind === "agent").length > AGENT_ROOMS_PER_STREAM || rooms.filter(one => one.room?.kind === "workspace").length > 1 || rooms.filter(one => one.room?.kind === "chat").length > 1 || rooms.filter(one => one.room?.kind === "team").length > 1 || rooms.filter(one => one.room?.kind === "summary").length > 1 || rooms.filter(one => one.room?.kind === "agents-live").length > 1 || rooms.filter(one => one.room?.kind === "roadmap").length > 1) return json(response, 400, { error: "room" });
+    if (rooms.some(one => one.room === null || one.room.kind === "update") || rooms.filter(one => one.room?.kind === "agent").length > AGENT_ROOMS_PER_STREAM || rooms.filter(one => one.room?.kind === "workspace").length > 1 || rooms.filter(one => one.room?.kind === "chat").length > 1 || rooms.filter(one => one.room?.kind === "team").length > 1 || rooms.filter(one => one.room?.kind === "summary").length > 1 || rooms.filter(one => one.room?.kind === "agents-live").length > 1 || rooms.filter(one => one.room?.kind === "roadmap").length > 1) return json(response, 400, { error: "room" });
 
     // Admit every room before the stream opens, with the answers each page's own stream gave.
     const remoteTerminal = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
@@ -557,7 +586,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           if (turn !== undefined) connection.send(name, "turn", chatSnapshot(turn), order);
           else connection.send(name, "turn", { state: "idle" }, order);
         });
-      } else {
+      } else if (room.kind === "team") {
         const proved = teamActorOf(request, who);
         if (proved === null) return json(response, 401, { version: 1, ok: false, code: "unauthenticated", message: "Sign in to continue." } satisfies TeamResponse);
         let initial: TeamResponse;
@@ -652,7 +681,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     if (names.length === 0 || names.length > LIVE_ROOMS_PER_PAGE || new Set(names).size !== names.length) return { ok: false, code: "invalid_params", message: `Ask for 1 to ${LIVE_ROOMS_PER_PAGE} different rooms.` };
     const rooms = names.map(name => ({ name, room: parseLiveRoom(name) }));
     if (rooms.some(one => one.room === null || !LIVE_DEVICE_ROOMS.has(one.room.kind))) return { ok: false, code: "invalid_params", message: "Unknown room." };
-    for (const kind of ["workspace", "summary", "chat", "roadmap"]) if (rooms.filter(one => one.room?.kind === kind).length > 1) return { ok: false, code: "invalid_params", message: "Ask for each room once." };
+    for (const kind of ["workspace", "summary", "chat", "roadmap", "update"]) if (rooms.filter(one => one.room?.kind === kind).length > 1) return { ok: false, code: "invalid_params", message: "Ask for each room once." };
     if (rooms.filter(one => one.room?.kind === "agent").length > AGENT_ROOMS_PER_STREAM) return { ok: false, code: "invalid_params", message: `Ask for at most ${AGENT_ROOMS_PER_STREAM} runs.` };
     if (!device.stands()) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
     const seesRepo = (repo: string | null): boolean => device.as(() => visible(repo) && rowVisible(liveCeiling(), repo) && store.accountCanAccess(device.name, repo));
@@ -718,6 +747,13 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           deviceChats.set(key, chat.fingerprint);
           deviceChatRooms.join(key, { name: device.name, room: name, connection, valid: () => device.stands() && chat.valid() });
         });
+      } else if (room.kind === "update") {
+        if (!store.isInstanceOperator(device.name)) {
+          return { ok: false, code: "not_approver", message: "Only an instance operator can watch Toolroll updates." };
+        }
+        joins.push(connection => {
+          watchUpdate(connection, () => device.stands() && store.isInstanceOperator(device.name), name);
+        });
       }
     }
     if (joins.length === 0) return { ok: false, code: "not_found", message: "None of those rooms is here." };
@@ -730,6 +766,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
 
   const detachChat = live.bus.subscribe(() => {
     for (const viewer of [...chatViewers]) admitted(viewer);
+    if (updateWatchers.size > 0) pollUpdate();
   });
   return {
     registrations: handlersOf("live", {}, { live: liveStream, "live.ping": livePing }),

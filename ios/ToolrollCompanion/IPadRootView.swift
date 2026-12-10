@@ -273,7 +273,7 @@ struct IPadRootView: View {
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
-            case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem: return false
+            case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
         switch route {
@@ -340,7 +340,9 @@ private struct IPadSidebar: View {
                     MacNoticeCard(text: notice) { appState.notice = nil }
                 }
                 if case .unreachable(let hint) = appState.connection {
-                    if appState.localNetworkDenied { LocalNetworkCard() } else { OfflineCard(appState: appState, hint: hint, pairAgain: pairAgain) }
+                    if appState.isRestartingUpdate { RestartingCard(appState: appState) }
+                    else if appState.localNetworkDenied { LocalNetworkCard() }
+                    else { OfflineCard(appState: appState, hint: hint, pairAgain: pairAgain) }
                 }
                 if appState.isTerminal {
                     terminalCard

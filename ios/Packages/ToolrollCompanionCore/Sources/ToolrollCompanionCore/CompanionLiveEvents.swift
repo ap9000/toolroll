@@ -14,6 +14,8 @@ public enum LiveEventsFeature {
 public enum LiveRoomEvent: Equatable, Sendable {
     /// What the room shows changed (or, the first time, where it stands now).
     case change(room: String)
+    /// Operator-only `update` room pushed a checked `UpdateStatus` inline.
+    case updateChange(UpdateStatus)
     /// This phone can no longer see the room (or it is gone): it hears nothing more of it.
     case gone(room: String)
     /// The stream fell behind: read everything again; the watch ends after this.
@@ -28,7 +30,13 @@ public enum LiveRoomEvent: Equatable, Sendable {
         guard let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any], let kind = object["k"] as? String else { return .other }
         let room = object["room"] as? String
         switch kind {
-        case "change": return room.map { .change(room: $0) } ?? .other
+        case "change":
+            if room == UpdateFeature.room, let statusObj = object["status"],
+               let statusData = try? JSONSerialization.data(withJSONObject: statusObj),
+               let status = try? JSONDecoder().decode(UpdateStatus.self, from: statusData) {
+                return .updateChange(status)
+            }
+            return room.map { .change(room: $0) } ?? .other
         case "gone": return room.map { .gone(room: $0) } ?? .other
         case "reload": return .reload
         case "tick": return .tick
@@ -98,6 +106,8 @@ public enum LiveRefreshTarget: Hashable, Sendable {
     case chat(task: String?)
     /// A roadmap board changed (`roadmap` or `roadmap:<boardId>`).
     case roadmap(boardId: String)
+    /// Toolroll's own update status changed (inline status when pushed, nil when the phone should re-read).
+    case update(UpdateStatus?)
     /// Everything on screen (the stream fell behind).
     case everything
 }
@@ -121,8 +131,9 @@ public enum LiveEventsPolicy {
     /// The rooms the phone joins: the workspace always, the task on screen, the lead conversation for an approver, then
     /// the running runs (Running), as many as fit. A run's room hears its log grow, which no workspace write says.
     /// The project summary is the web's sidebar; the phone's Work lists already follow `workspace`.
-    public static func rooms(task: String?, runs: [Int] = [], chat: Bool, roadmap: Bool = false) -> [String] {
+    public static func rooms(task: String?, runs: [Int] = [], chat: Bool, roadmap: Bool = false, updates: Bool = false) -> [String] {
         var rooms = ["workspace"]
+        if updates { rooms.append(UpdateFeature.room) }
         if roadmap { rooms.append("roadmap") }
         if let task, !task.isEmpty, let encoded = task.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~"))) {
             rooms.append("task:\(encoded)")
@@ -148,12 +159,14 @@ public enum LiveEventsPolicy {
         switch event {
         case .tick, .other: return nil
         case .reload: return .everything
+        case .updateChange(let status): return .update(status)
         case .change(let room), .gone(let room): return target(of: room)
         }
     }
 
     static func target(of room: String) -> LiveRefreshTarget? {
         if room == "workspace" || room == "summary" { return .work }
+        if room == UpdateFeature.room { return .update(nil) }
         if room == "roadmap" { return .roadmap(boardId: "default") }
         if room.hasPrefix("roadmap:") {
             let decoded = String(room.dropFirst("roadmap:".count)).removingPercentEncoding

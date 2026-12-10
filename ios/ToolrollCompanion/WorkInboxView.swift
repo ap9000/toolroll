@@ -79,7 +79,9 @@ struct WorkInboxView: View {
                         MacNoticeCard(text: notice) { appState.notice = nil }
                     }
                     if case .unreachable(let hint) = appState.connection {
-                        if appState.localNetworkDenied {
+                        if appState.isRestartingUpdate {
+                            RestartingCard(appState: appState)
+                        } else if appState.localNetworkDenied {
                             LocalNetworkCard()
                         } else {
                             OfflineCard(appState: appState, hint: hint) { showScanner = true }

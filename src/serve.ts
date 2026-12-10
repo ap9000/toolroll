@@ -220,6 +220,7 @@ import { createCompanionWork } from './companion/work.js';
 import { createCompanionRoadmap } from './companion/roadmap.js';
 import { createCompanionBrowser } from './companion/browser.js';
 import { createCompanionPush } from './companion/push.js';
+import { createCompanionUpdate } from './companion/update.js';
 import { markLocalActivity } from './presence-hold.js';
 import { createPeopleHandlers } from './server/people-tokens.js';
 import type { RouteDeclaration } from './server/route-table.js';
@@ -2594,6 +2595,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
   });
   const companionPush = createCompanionPush({ store });
+  const companionUpdate = createCompanionUpdate({
+    runtime: handlerRuntime,
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
+  });
   phoneWorkByServer.set(server, companionWork);
   const phoneAccess = createPhoneAccess({
     store,
@@ -2604,6 +2609,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     roadmap: companionRoadmap,
     browser: companionBrowser,
     push: companionPush,
+    update: companionUpdate,
     log: line => console.error(line),
     // Where a phone's Handoff opens this console on the Mac: its public address when it has one, else its own loopback.
     consoleUrl: () => publicOrigin !== null ? publicOrigin.origin : servedPort() === null ? null : `http://127.0.0.1:${servedPort()}`,

@@ -23,6 +23,7 @@ import type { CompanionRoadmapHandlers } from "./roadmap.js";
 import type { CompanionWorkHandlers } from "./work.js";
 import type { CompanionBrowserHandlers } from "./browser.js";
 import type { CompanionPushHandlers } from "./push.js";
+import type { CompanionUpdateHandlers } from "./update.js";
 import { CompanionService, relayAddressesOf } from "./service.js";
 import { readCompanionHostKeys, type CompanionHostKeys } from "./store.js";
 
@@ -122,7 +123,7 @@ export interface PhoneAccess {
 }
 
 export function createPhoneAccess(opts: {
-  store: Store; reads: CompanionReadHandlers; actions?: CompanionActionHandlers; chat?: CompanionChatHandlers; work?: CompanionWorkHandlers; roadmap?: CompanionRoadmapHandlers; browser?: CompanionBrowserHandlers; push?: CompanionPushHandlers; env?: NodeJS.ProcessEnv; log?: (line: string) => void;
+  store: Store; reads: CompanionReadHandlers; actions?: CompanionActionHandlers; chat?: CompanionChatHandlers; work?: CompanionWorkHandlers; roadmap?: CompanionRoadmapHandlers; browser?: CompanionBrowserHandlers; push?: CompanionPushHandlers; update?: CompanionUpdateHandlers; env?: NodeJS.ProcessEnv; log?: (line: string) => void;
   /** This console's own address for the phone's Handoff links (device.hello's consoleUrl). */
   consoleUrl?: () => string | null;
   /** Advertise the direct listener over Bonjour (the console does; tests don't). */
@@ -150,6 +151,7 @@ export function createPhoneAccess(opts: {
       ...(opts.roadmap === undefined ? {} : { roadmap: opts.roadmap }),
       ...(opts.browser === undefined ? {} : { browser: opts.browser }),
       ...(opts.push === undefined ? {} : { push: opts.push }),
+      ...(opts.update === undefined ? {} : { update: opts.update }),
       direct: port.ok ? { port: port.port, fallbackPorts: FALLBACK_DIRECT_PORTS, preferredPort: saved.directPort, onBound: bound => saveDirectPort(opts.store.handle, bound) } : null,
       hosted: wantHosted ? hosted.url : null,
       ...(opts.log === undefined ? {} : { log: opts.log }),

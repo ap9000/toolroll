@@ -24,6 +24,7 @@ import type { CompanionRoadmapHandlers } from "./roadmap.js";
 import type { CompanionWorkHandlers } from "./work.js";
 import type { CompanionBrowserHandlers } from "./browser.js";
 import type { CompanionPushHandlers } from "./push.js";
+import type { CompanionUpdateHandlers } from "./update.js";
 import { startDirectServer, type RunningDirectServer } from "./direct-server.js";
 import { startBonjour, type BonjourAdvert, type Spawner } from "./bonjour.js";
 import { PACING_PER_HOSTED_LINK, TokenBucket } from "./framing.js";
@@ -69,6 +70,8 @@ export interface CompanionServiceOptions {
   browser?: CompanionBrowserHandlers;
   /** APNs alert & Live Activity push token registration (companion/push.ts). */
   push?: CompanionPushHandlers;
+  /** Toolroll's own update RPCs (companion/update.ts, operators only, passkey-gated). */
+  update?: CompanionUpdateHandlers;
   /** The direct listener (null: no direct path): the configured port, then `fallbackPorts` in order if it is taken.
    * `preferredPort` (the last bound one) is tried first when it is one of those; `onBound` hears the port it got. */
   direct: { port: number; host?: string; fallbackPorts?: readonly number[]; preferredPort?: number | null; onBound?: (port: number) => void } | null;
@@ -248,6 +251,7 @@ export class CompanionService {
       ...(opts.roadmap === undefined ? {} : { roadmap: opts.roadmap }),
       ...(opts.browser === undefined ? {} : { browser: opts.browser }),
       ...(opts.push === undefined ? {} : { push: opts.push }),
+      ...(opts.update === undefined ? {} : { update: opts.update }),
       // A confirmed pairing: the connected hosted relay must admit the phone before the phone is told (a refusal fails
       // the pairing). A relay that isn't connected right now learns of it from the full PUT on its next connect.
       onDeviceRegistered: async (deviceId, deviceRelayPub) => {

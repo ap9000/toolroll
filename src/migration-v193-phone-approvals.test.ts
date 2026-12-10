@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, updateSafeSchema, V193_STEPS, type Database } from "./store.js";
 import { V193_WIDENED } from "./phone-approvals-schema.js";
+import { V215_PASSKEY_CHALLENGES_KIND_CHECK, V215_WIDENED } from "./update-passkey-schema.js";
 import { changedHistory, historySnapshot } from "./toolroll-update.js";
 
 const dirs: string[] = [];
@@ -35,6 +36,7 @@ function v192File(): string {
   const file = fileIn("v192.db");
   openStore(file).close();
   const raw = new DatabaseSync(file);
+  for (const [table, before, after] of V215_WIDENED) rewrite(raw, after, before, table);
   for (const [table, before, after] of V193_WIDENED) rewrite(raw, after, before, table);
   raw.exec("DROP TABLE phone_approval_policy");
   insert(raw, "c-approve", "approve");
@@ -79,7 +81,10 @@ describe("v193: the iPhone's approvals, per phone", () => {
       expect(() => insert(after, "c-policy", "policy")).not.toThrow();
       // No pairing was given a setting by the upgrade: every one keeps the workspace's window.
       expect(after.prepare("SELECT count(*) AS n FROM phone_approval_policy").get()).toEqual({ n: 0 });
-      for (const [table, , widened] of V193_WIDENED) expect(String(after.prepare("SELECT sql FROM sqlite_master WHERE name = ?").get(table)?.["sql"])).toContain(widened);
+      for (const [table, , widened] of V193_WIDENED) {
+        const expected = table === TABLE ? V215_PASSKEY_CHALLENGES_KIND_CHECK : widened;
+        expect(String(after.prepare("SELECT sql FROM sqlite_master WHERE name = ?").get(table)?.["sql"])).toContain(expected);
+      }
       expect(after.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
     } finally { after.close(); }
   });
@@ -88,7 +93,7 @@ describe("v193: the iPhone's approvals, per phone", () => {
     const file = fileIn("damaged.db");
     openStore(file).close();
     const raw = new DatabaseSync(file);
-    rewrite(raw, AFTER, "kind IN ('register')");
+    rewrite(raw, V215_PASSKEY_CHALLENGES_KIND_CHECK, "kind IN ('register')");
     raw.close();
     expect(() => openStore(file)).toThrow(/refusing to open — the passkey_challenges table has an unknown shape/);
     const loose = fileIn("loose.db");

@@ -1,0 +1,306 @@
+import SwiftUI
+import ToolrollCompanionCore
+
+/// Toolroll update sheet (triage A51):
+/// reached from Settings → Paired Mac or a `toolroll://updates` deep link.
+/// Every mutating action confirms with a fresh Face ID / passkey assertion bound to the exact attemptId and versions.
+struct UpdateSheet: View {
+    @Bindable var appState: CompanionAppState
+    /// The paired Mac this sheet is scoped to. Reads and actions refuse (and the sheet dismisses) if the active Mac changes.
+    let targetMacID: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.toolrollAppearance) private var appearance
+
+    private var isTargetMacActive: Bool {
+        appState.activeMacID == targetMacID
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !isTargetMacActive {
+                        EmptyView()
+                    } else if let status = appState.lastUpdateStatus {
+                        let model = UpdateSheetModel(status: status, macName: appState.workspaceLabel)
+                        statusCard(model)
+                        actionSection(model)
+                    } else if appState.updateLoading || appState.connection == .connecting {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Checking Toolroll updates…")
+                                .font(.subheadline)
+                                .foregroundStyle(ToolrollTheme.muted)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 88)
+                        .card()
+                    } else if let error = appState.updateError {
+                        errorCard(error)
+                    } else {
+                        Text(appState.canRunActions && !appState.supportsUpdates
+                             ? "Toolroll updates can only be managed by an instance operator on a current Toolroll build."
+                             : "Open Updates while connected to your Mac to check for Toolroll updates.")
+                            .font(.subheadline)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .card()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
+            .navigationTitle("Toolroll updates")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        Task { await appState.refreshUpdateStatus(quiet: false, forMac: targetMacID) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(!isTargetMacActive || appState.updateLoading || appState.actionInFlight || !appState.canRunActions)
+                    .accessibilityLabel("Refresh update status")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                if !isTargetMacActive { dismiss() }
+            }
+            .onChange(of: appState.activeMacID) { _, active in
+                if active != targetMacID { dismiss() }
+            }
+            .task(id: targetMacID) {
+                guard isTargetMacActive else { dismiss(); return }
+                if appState.lastUpdateStatus == nil || appState.canRunActions {
+                    await appState.refreshUpdateStatus(quiet: appState.lastUpdateStatus != nil, forMac: targetMacID)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusCard(_ model: UpdateSheetModel) -> some View {
+        let state = model.status
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(model.versionTransition ?? "Toolroll \(state.from)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(ToolrollTheme.muted)
+                Spacer(minLength: 8)
+                statusBadge(model)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.restartingBannerLine ?? model.primaryLine)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+
+                if !model.secondaryLine.isEmpty {
+                    Text(model.secondaryLine)
+                        .font(.subheadline)
+                        .foregroundStyle(ToolrollTheme.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if let feedback = appState.updateError {
+                Text(feedback)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if model.showsSteps && !state.steps.isEmpty {
+                Divider().overlay(ToolrollTheme.hairline)
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(state.steps) { step in
+                        HStack(spacing: 10) {
+                            stepIcon(step.status)
+                            Text(step.label)
+                                .font(.footnote.weight(step.status == .current ? .semibold : .regular))
+                                .foregroundStyle(step.status == .pending ? ToolrollTheme.muted : ToolrollTheme.ink)
+                            Spacer()
+                        }
+                    }
+                }
+            }
+
+            if let notesURL = model.notesURL {
+                Divider().overlay(ToolrollTheme.hairline)
+                Link(destination: notesURL) {
+                    HStack {
+                        Text("What's new")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.ink)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    model.usesNeedsYouTone ? appearance.signal : ToolrollTheme.border,
+                    lineWidth: model.usesNeedsYouTone ? 1.5 : 1
+                )
+        )
+    }
+
+    @ViewBuilder
+    private func statusBadge(_ model: UpdateSheetModel) -> some View {
+        switch model.emphasis {
+        case .needsYou:
+            StatusDotLabel(word: model.status.state == .needsAttention ? "Needs attention" : "Security release", tone: .needs)
+        case .live:
+            LiveDot()
+        case .done:
+            Circle()
+                .fill(ToolrollTheme.success)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+        case .failed:
+            Circle()
+                .fill(ToolrollTheme.danger)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+        case .neutral:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func stepIcon(_ status: UpdateStepStatus) -> some View {
+        switch status {
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.success)
+                .frame(width: 16)
+        case .current:
+            Circle()
+                .fill(ToolrollTheme.info)
+                .frame(width: 8, height: 8)
+                .frame(width: 16)
+        case .pending:
+            Circle()
+                .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1.5)
+                .frame(width: 8, height: 8)
+                .frame(width: 16)
+        }
+    }
+
+    @ViewBuilder
+    private func actionSection(_ model: UpdateSheetModel) -> some View {
+        if model.status.state == .restarting || appState.isRestartingUpdate {
+            EmptyView()
+        } else if !appState.canRunActions {
+            HStack(spacing: 8) {
+                Image(systemName: "wifi.slash").font(.footnote).accessibilityHidden(true)
+                Text("Paused · your Mac is offline").font(.subheadline.weight(.medium))
+            }
+            .foregroundStyle(ToolrollTheme.muted)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .card(radius: 12)
+        } else if appState.passkeyStatus?.registered == false && !model.actions.isEmpty {
+            ApprovalsNeedPasskeyCard(appState: appState)
+        } else if !model.actions.isEmpty {
+            VStack(spacing: 10) {
+                ForEach(model.actions) { action in
+                    actionButton(action)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionButton(_ action: UpdateSheetModel.Action) -> some View {
+        let label = Text(action.title)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+        if action.isPrimary {
+            Button {
+                Task { await appState.performUpdateAction(action, forMac: targetMacID) }
+            } label: {
+                if appState.actionInFlight {
+                    ProgressView().tint(appearance.onSignal)
+                } else {
+                    label
+                }
+            }
+            .buttonStyle(SignalButtonStyle())
+            .disabled(!isTargetMacActive || appState.actionInFlight || !appState.canRunActions)
+            .accessibilityLabel(action.title)
+        } else {
+            Button {
+                Task { await appState.performUpdateAction(action, forMac: targetMacID) }
+            } label: {
+                label
+            }
+            .buttonStyle(OutlineButtonStyle(compact: false))
+            .disabled(!isTargetMacActive || appState.actionInFlight || !appState.canRunActions)
+            .accessibilityLabel(action.title)
+        }
+    }
+
+    private func errorCard(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.body)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Try again") {
+                Task { await appState.refreshUpdateStatus(quiet: false, forMac: targetMacID) }
+            }
+            .buttonStyle(OutlineButtonStyle(compact: true))
+            .disabled(!isTargetMacActive || appState.updateLoading || !appState.canRunActions)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+}
+
+/// Calm restart continuity card shown in place of `OfflineCard` while the paired Mac is in its restart window.
+struct RestartingCard: View {
+    let appState: CompanionAppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                LiveDot()
+                Text(appState.restartingBannerLine ?? "Restarting \(appState.workspaceLabel)…")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            if let secondary = appState.restartingSecondaryLine {
+                Text(secondary)
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.body)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+        .accessibilityElement(children: .combine)
+    }
+}

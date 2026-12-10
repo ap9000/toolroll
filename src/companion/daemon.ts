@@ -26,6 +26,7 @@ import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
 import type { CompanionBrowserHandlers } from "./browser.js";
 import type { CompanionPushHandlers } from "./push.js";
+import type { CompanionUpdateHandlers } from "./update.js";
 import {
   buildPairingPrologue,
   buildSessionPrologue,
@@ -242,10 +243,17 @@ export const PAIRED_DEVICE_ROADMAP_WRITE_ROUTES = new Set<string>([
 ]);
 export const BROWSER_FEATURE = "browser.v1";
 export const PUSH_REGISTER_FEATURE = "push.register.v1";
+export const UPDATE_FEATURE = "update.v1";
 /** The phone shows a result's screenshots and check output (task.result, task.result.image). */
 const RESULT_FEATURE = "work.result.v1";
 const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([
   "push.register.v1",
+]);
+const PAIRED_DEVICE_UPDATE_ROUTES = new Set<string>([
+  "update.status.v1",
+  "update.start.v1",
+  "update.cancel.v1",
+  "update.rollback.v1",
 ]);
 const PAIRED_DEVICE_BROWSER_ROUTES = new Set<string>([
   "browser.profiles",
@@ -533,6 +541,8 @@ export interface CompanionDaemonOptions {
   browser?: CompanionBrowserHandlers;
   /** APNs alert & Live Activity push token registration (`push.register.v1`). */
   push?: CompanionPushHandlers;
+  /** Toolroll's own update RPCs (`update.*.v1`, standing instance operators only, passkey-gated). */
+  update?: CompanionUpdateHandlers;
   /** The single relay link of a one-relay setup (tests, the reference relay). Links are otherwise passed per call. */
   sendToRelay?: (envelope: Buffer) => void;
   /** A pairing was confirmed and its PENDING row saved: every connected hosted relay must admit the phone before it is
@@ -570,6 +580,7 @@ export class CompanionDaemonEngine {
   private readonly roadmap: CompanionRoadmapHandlers | null;
   private readonly browser: CompanionBrowserHandlers | null;
   private readonly push: CompanionPushHandlers | null;
+  private readonly update: CompanionUpdateHandlers | null;
   private readonly defaultLink: PeerLink | null;
   private readonly onDeviceRegistered: ((deviceId: string, deviceRelayPubB64: string) => Promise<void> | void) | undefined;
   private readonly onDeviceRevoked: ((deviceId: string) => Promise<void> | void) | undefined;
@@ -600,6 +611,7 @@ export class CompanionDaemonEngine {
     this.roadmap = opts.roadmap ?? null;
     this.browser = opts.browser ?? null;
     this.push = opts.push ?? null;
+    this.update = opts.update ?? null;
     this.defaultLink = opts.sendToRelay === undefined ? null : relayEnvelopeLink("relay", opts.sendToRelay);
     this.onDeviceRegistered = opts.onDeviceRegistered;
     this.onDeviceRevoked = opts.onDeviceRevoked;
@@ -1438,7 +1450,8 @@ export class CompanionDaemonEngine {
     const isWork = this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method);
     const isBrowser = this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method);
     const isPush = this.push !== null && PAIRED_DEVICE_PUSH_ROUTES.has(method);
-    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isRoadmap && !isWork && !isBrowser && !isPush) {
+    const isUpdate = this.update !== null && PAIRED_DEVICE_UPDATE_ROUTES.has(method);
+    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isRoadmap && !isWork && !isBrowser && !isPush && !isUpdate) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1505,7 +1518,7 @@ export class CompanionDaemonEngine {
           // console's address for Handoff.
           const paths = this.pathsOf();
           result = hello !== null && typeof hello === "object"
-            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello) }
+            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello, principal) }
             : hello;
           break;
         }
@@ -1546,7 +1559,11 @@ export class CompanionDaemonEngine {
               : this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method)) ? () => this.roadmap!.call(p, method, params)
                 : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
                   : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
-                    : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params) : null);
+                    : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params)
+                      : this.update !== null && method === "update.status.v1" ? () => this.update!.status(p)
+                        : this.update !== null && method === "update.start.v1" ? () => this.update!.start(p, params)
+                          : this.update !== null && method === "update.cancel.v1" ? () => this.update!.cancel(p, params)
+                            : this.update !== null && method === "update.rollback.v1" ? () => this.update!.rollback(p, params) : null);
           if (call === null) {
             this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
             return;
@@ -1567,7 +1584,7 @@ export class CompanionDaemonEngine {
   }
 
   /** device.hello's `features`: what this Mac answers beyond Gate 1 (an older Mac sends none). */
-  private helloFeatures(hello: object): { features: string[] } {
+  private helloFeatures(hello: object, principal: PairedDevicePrincipal): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string") : [];
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
@@ -1581,6 +1598,7 @@ export class CompanionDaemonEngine {
     if ((this.roadmap !== null || this.work !== null) && !features.includes(ROADMAP_FEATURE)) features.push(ROADMAP_FEATURE);
     if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
     if (this.push !== null && !features.includes(PUSH_REGISTER_FEATURE)) features.push(PUSH_REGISTER_FEATURE);
+    if (this.update !== null && this.store.isInstanceOperator(principal.accountName) && !features.includes(UPDATE_FEATURE)) features.push(UPDATE_FEATURE);
     if (this.handlers.releaseCard !== undefined && this.actions !== null && !features.includes(RELEASE_FEATURE)) features.push(RELEASE_FEATURE);
     if (this.handlers.taskResult !== undefined && this.handlers.taskResultImage !== undefined && !features.includes(RESULT_FEATURE)) features.push(RESULT_FEATURE);
     if (this.handlers.workspaceEvents !== undefined && !features.includes(WORKSPACE_EVENTS_FEATURE)) features.push(WORKSPACE_EVENTS_FEATURE);

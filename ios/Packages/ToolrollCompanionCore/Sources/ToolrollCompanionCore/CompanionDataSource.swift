@@ -200,6 +200,13 @@ public protocol CompanionDataSource: Sendable {
     func roadmapLabel(_ request: CompanionRoadmapLabelRequest) async throws -> RoadmapMutatedResponse
     func roadmapDep(_ request: CompanionRoadmapDepRequest) async throws -> RoadmapMutatedResponse
     func roadmapComment(_ request: CompanionRoadmapCommentRequest) async throws -> RoadmapMutatedResponse
+
+    // MARK: Toolroll updates (`update.v1`, CompanionUpdate.swift, operators only, exact attempt binding)
+    func updateStatus() async throws -> UpdateStatus
+    func updateChallenge(action: UpdateActionKind, attemptId: String?, from: String?, to: String?, when: UpdateWhen?, at: String?, escalate: Bool?) async throws -> ApprovalChallengeResponse
+    func startUpdate(when: UpdateWhen, at: String?, version: String?, escalate: Bool, attemptId: String?, challenge: String, assertion: WebAuthnAssertion) async throws -> UpdateActedResponse
+    func cancelUpdate(to: String?, attemptId: String?, challenge: String, assertion: WebAuthnAssertion) async throws -> UpdateActedResponse
+    func rollbackUpdate(to: String?, attemptId: String?, challenge: String, assertion: WebAuthnAssertion) async throws -> UpdateActedResponse
 }
 
 /// A source that predates them (a test double, an older Mac's shape) says so.
@@ -871,6 +878,167 @@ public struct LiveCompanionSource: CompanionDataSource {
         let raw = try await client.watch(method: "chat.watch.subscribe", params: ChatThreadParams(thread: thread))
         let pull = ChatRecordPull(raw)
         return AsyncThrowingStream { try await pull.next() }
+    }
+
+    // MARK: Toolroll updates (`update.v1`)
+
+    private struct UpdateChallengeParams: Encodable, Sendable {
+        let verb = "update"
+        let action: String
+        let attemptId: String?
+        let from: String?
+        let to: String?
+        let when: String?
+        let at: String?
+        let escalate: Bool?
+        let forceFresh = true
+
+        enum CodingKeys: String, CodingKey {
+            case verb, action, attemptId, from, to, when, at, escalate, forceFresh
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(verb, forKey: .verb)
+            try c.encode(action, forKey: .action)
+            // Always send `attemptId` (including explicit JSON null for fresh start before any prior attempt)
+            // so the Mac enforces exact attempt identity on every challenge and rejects stale states.
+            try c.encode(attemptId, forKey: .attemptId)
+            try c.encodeIfPresent(from, forKey: .from)
+            try c.encodeIfPresent(to, forKey: .to)
+            try c.encodeIfPresent(when, forKey: .when)
+            try c.encodeIfPresent(at, forKey: .at)
+            try c.encodeIfPresent(escalate, forKey: .escalate)
+            try c.encode(forceFresh, forKey: .forceFresh)
+        }
+    }
+
+    private struct UpdateStartParams: Encodable, Sendable {
+        let when: String
+        let at: String?
+        let version: String?
+        let escalate: Bool?
+        let attemptId: String?
+        let challenge: String
+        let assertion: WebAuthnAssertion
+
+        enum CodingKeys: String, CodingKey {
+            case when, at, version, escalate, attemptId, challenge, assertion
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(when, forKey: .when)
+            try c.encodeIfPresent(at, forKey: .at)
+            try c.encodeIfPresent(version, forKey: .version)
+            try c.encodeIfPresent(escalate, forKey: .escalate)
+            try c.encode(attemptId, forKey: .attemptId)
+            try c.encode(challenge, forKey: .challenge)
+            try c.encode(assertion, forKey: .assertion)
+        }
+    }
+
+    private struct UpdateTargetParams: Encodable, Sendable {
+        let to: String?
+        let attemptId: String?
+        let challenge: String
+        let assertion: WebAuthnAssertion
+
+        enum CodingKeys: String, CodingKey {
+            case to, attemptId, challenge, assertion
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(to, forKey: .to)
+            try c.encode(attemptId, forKey: .attemptId)
+            try c.encode(challenge, forKey: .challenge)
+            try c.encode(assertion, forKey: .assertion)
+        }
+    }
+
+    public func updateStatus() async throws -> UpdateStatus {
+        try await client.call(UpdateFeature.statusMethod, params: EmptyParams())
+    }
+
+    public func updateChallenge(
+        action: UpdateActionKind,
+        attemptId: String?,
+        from: String?,
+        to: String?,
+        when: UpdateWhen?,
+        at: String?,
+        escalate: Bool?
+    ) async throws -> ApprovalChallengeResponse {
+        try await client.call(
+            "approval.challenge",
+            params: UpdateChallengeParams(
+                action: action.rawValue,
+                attemptId: attemptId,
+                from: from,
+                to: to,
+                when: when?.rawValue,
+                at: at,
+                escalate: escalate
+            )
+        )
+    }
+
+    public func startUpdate(
+        when: UpdateWhen,
+        at: String?,
+        version: String?,
+        escalate: Bool,
+        attemptId: String?,
+        challenge: String,
+        assertion: WebAuthnAssertion
+    ) async throws -> UpdateActedResponse {
+        try await client.call(
+            UpdateFeature.startMethod,
+            params: UpdateStartParams(
+                when: when.rawValue,
+                at: at,
+                version: version,
+                escalate: escalate ? true : nil,
+                attemptId: attemptId,
+                challenge: challenge,
+                assertion: assertion
+            )
+        )
+    }
+
+    public func cancelUpdate(
+        to: String?,
+        attemptId: String?,
+        challenge: String,
+        assertion: WebAuthnAssertion
+    ) async throws -> UpdateActedResponse {
+        try await client.call(
+            UpdateFeature.cancelMethod,
+            params: UpdateTargetParams(
+                to: to,
+                attemptId: attemptId,
+                challenge: challenge,
+                assertion: assertion
+            )
+        )
+    }
+
+    public func rollbackUpdate(
+        to: String?,
+        attemptId: String?,
+        challenge: String,
+        assertion: WebAuthnAssertion
+    ) async throws -> UpdateActedResponse {
+        try await client.call(
+            UpdateFeature.rollbackMethod,
+            params: UpdateTargetParams(
+                to: to,
+                attemptId: attemptId,
+                challenge: challenge,
+                assertion: assertion
+            )
+        )
     }
 
     /// Maps a stream of CHUNK payloads to live records. A record this build can't read, or of a kind it doesn't know,

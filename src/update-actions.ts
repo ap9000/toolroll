@@ -29,13 +29,22 @@ export type UpdateActDeps = {
   release?: Release | null;
 };
 
-/** What a surface asks for: when, and for `at` the local time. `escalate`: Update now for a waiting update. */
-export type UpdateRequest = { when?: string | null; at?: string | null; version?: string | null; escalate?: boolean };
+/** What a surface asks for: when, and for `at` the local time. `escalate`: Update now for a waiting update.
+ * `expectedAttemptId` / `expectedPriorId`: when provided (paired-device passkey acts), enforced under lock so an
+ * approval for attempt N can never apply to attempt N+1. */
+export type UpdateRequest = {
+  when?: string | null;
+  at?: string | null;
+  version?: string | null;
+  escalate?: boolean;
+  expectedAttemptId?: string;
+  expectedPriorId?: string | null;
+};
 
 export type UpdateActResult = {
   ok: boolean;
   /** One word a client can branch on when refused. */
-  error: "method" | "request" | "version" | "busy" | "past-switch" | "nothing" | "launch" | null;
+  error: "method" | "request" | "version" | "busy" | "past-switch" | "nothing" | "launch" | "stale" | null;
   message: string;
   id: string | null;
 };
@@ -66,7 +75,8 @@ export async function requestUpdate(deps: UpdateActDeps, request: UpdateRequest)
   const active = readJournal(deps.stateDir);
   const waiting = active !== null && !runtimeUpdateTerminal(active.phase);
   if (request.escalate === true || (waiting && request.when === "now" && runtimeUpdateEscalatable(active))) {
-    const asked = requestRuntimeUpdateNow(deps.stateDir, deps.now);
+    const asked = requestRuntimeUpdateNow(deps.stateDir, deps.now, request.expectedAttemptId);
+    if (asked.stale === true) return refused("stale", asked.message);
     return asked.ok ? { ok: true, error: null, message: asked.message, id: active?.id ?? null } : refused(waiting ? "past-switch" : "nothing", asked.message);
   }
   const method = methodRefusal(deps.method);
@@ -81,8 +91,11 @@ export async function requestUpdate(deps: UpdateActDeps, request: UpdateRequest)
   if (!VERSION.test(version)) return refused("request", `${version} is not a release version (x.y.z).`);
   if (!isNewer(version, deps.current.version)) return refused("version", `Toolroll ${version} is not newer than ${deps.current.version}. To go back, roll back instead.`);
   if (waiting) return refused("busy", `An update to ${active.to.version} is already under way.`);
-  const prepared = prepareRuntimeUpdate({ stateDir: deps.stateDir, databaseFile: deps.databaseFile, current: deps.current, actor: deps.actor, version, when, at }, deps.now);
-  if ("refused" in prepared) return refused("busy", prepared.refused);
+  const prepared = prepareRuntimeUpdate({
+    stateDir: deps.stateDir, databaseFile: deps.databaseFile, current: deps.current, actor: deps.actor, version, when, at,
+    ...(request.expectedPriorId === undefined ? {} : { expectedPriorId: request.expectedPriorId }),
+  }, deps.now);
+  if ("refused" in prepared) return refused(prepared.stale === true ? "stale" : "busy", prepared.refused);
   const done = when === "at" ? `Update to ${version} scheduled for ${at}. Work continues normally.`
     : when === "when-idle" ? `Update to ${version} will start when no agent is running. New work is not paused.`
     : `Updating to ${version}. Running agents will continue.`;
@@ -90,21 +103,33 @@ export async function requestUpdate(deps: UpdateActDeps, request: UpdateRequest)
 }
 
 /** Cancel an update that has not reached the switch. */
-export function cancelUpdate(deps: Pick<UpdateActDeps, "stateDir" | "now">): UpdateActResult {
+export function cancelUpdate(deps: Pick<UpdateActDeps, "stateDir" | "now">, opts?: { expectedAttemptId?: string }): UpdateActResult {
   const active = readJournal(deps.stateDir);
-  if (active === null || runtimeUpdateTerminal(active.phase)) return refused("nothing", "No update is in progress.");
-  const message = requestRuntimeUpdateCancel(deps.stateDir, deps.now);
+  if (active === null || runtimeUpdateTerminal(active.phase)) {
+    return opts?.expectedAttemptId !== undefined
+      ? refused("stale", "That update attempt is no longer active. Nothing was cancelled.")
+      : refused("nothing", "No update is in progress.");
+  }
+  if (opts?.expectedAttemptId !== undefined && active.id !== opts.expectedAttemptId) {
+    return refused("stale", "A different update is saved now. Nothing was cancelled.");
+  }
+  const message = requestRuntimeUpdateCancel(deps.stateDir, deps.now, opts?.expectedAttemptId === undefined ? {} : { expectedId: opts.expectedAttemptId });
   // requestRuntimeUpdateCancel says "Cancelled …" (it held the lock) or "Cancelling …" (the updater stops at its next wait).
   const cancelled = /^Cancell(ed|ing) /.test(message);
-  return cancelled ? { ok: true, error: null, message, id: active.id } : refused("past-switch", message);
+  if (cancelled) return { ok: true, error: null, message, id: active.id };
+  if (message.startsWith("A different update was saved")) return refused("stale", message);
+  return refused("past-switch", message);
 }
 
 /** Return to the version and database backup the last completed update replaced. */
-export async function rollbackUpdate(deps: UpdateActDeps): Promise<UpdateActResult> {
+export async function rollbackUpdate(deps: UpdateActDeps, opts?: { expectedAttemptId?: string }): Promise<UpdateActResult> {
   const method = methodRefusal(deps.method);
   if (method !== null) return refused("method", method);
-  const prepared = prepareRuntimeRollback({ stateDir: deps.stateDir, databaseFile: deps.databaseFile, actor: deps.actor, when: "now" }, deps.now);
-  if ("refused" in prepared) return refused(/already/.test(prepared.refused) ? "busy" : "nothing", prepared.refused);
+  const prepared = prepareRuntimeRollback({
+    stateDir: deps.stateDir, databaseFile: deps.databaseFile, actor: deps.actor, when: "now",
+    ...(opts?.expectedAttemptId === undefined ? {} : { expectedAttemptId: opts.expectedAttemptId }),
+  }, deps.now);
+  if ("refused" in prepared) return refused(prepared.stale === true ? "stale" : /already/.test(prepared.refused) ? "busy" : "nothing", prepared.refused);
   return launched(deps, prepared, `Rolling back to ${prepared.to.version}. Running agents carry over when it supports it, or stop safely with their work kept.`);
 }
 
