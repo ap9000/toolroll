@@ -1267,6 +1267,17 @@ public final class RoadmapController: ObservableObject {
         }
     }
 
+    /// Runs a shortcut's work only if the workspace/account it was pressed in is still the one shown when it starts:
+    /// a switch between the key press and the task starting drops the action instead of sending it as the new account.
+    private func bound(_ work: @escaping @MainActor () async -> Void) {
+        let gen = sessionGeneration
+        let pressedWith = client
+        Task { @MainActor [weak self] in
+            guard let self, self.sessionGeneration == gen, self.client === pressedWith else { return }
+            await work()
+        }
+    }
+
     public func performShortcutAction(_ action: RoadmapShortcutAction) {
         let cards = flatCards
         let targetId = activeTargetItemId
@@ -1326,10 +1337,10 @@ public final class RoadmapController: ObservableObject {
             showFilterPopover = true
 
         case .filterClearLast:
-            Task { await clearLastFilter() }
+            bound { [unowned self] in await self.clearLastFilter() }
 
         case .filterClearAll:
-            Task { await clearAllFilters() }
+            bound { [unowned self] in await self.clearAllFilters() }
 
         case .select:
             if let focusedItemId { toggleSelect(focusedItemId) }
@@ -1342,7 +1353,7 @@ public final class RoadmapController: ObservableObject {
 
         case .promote:
             if canEdit, let targetId {
-                Task { await beginPromote(itemId: targetId) }
+                bound { [unowned self] in await self.beginPromote(itemId: targetId) }
             }
 
         case .edit:
@@ -1398,7 +1409,7 @@ public final class RoadmapController: ObservableObject {
             }
             var next = query
             next.actor = (next.actor == me) ? nil : me
-            Task { await applyQuery(next) }
+            bound { [unowned self] in await self.applyQuery(next) }
 
         case .goProject:
             activeQuickAction = RoadmapQuickActionPrompt(kind: .goProject)
@@ -1412,7 +1423,7 @@ public final class RoadmapController: ObservableObject {
             if me.isEmpty {
                 activeQuickAction = RoadmapQuickActionPrompt(kind: .assign, itemId: targetId)
             } else {
-                Task { _ = await updateAssignee(itemId: targetId, assignee: me) }
+                bound { [unowned self] in _ = await self.updateAssignee(itemId: targetId, assignee: me) }
             }
 
         case .status: openQuickAction(.status, targetId: targetId, canEdit: canEdit)

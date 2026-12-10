@@ -605,6 +605,36 @@ struct RoadmapAndDeckUITests {
         #expect(controller.selectedDetail?.item.id == "rm-2")
     }
 
+    @Test("A shortcut pressed just before a workspace switch is dropped, never sent as the new account")
+    func shortcutDroppedAcrossWorkspaceSwitch() async throws {
+        func stub() -> UITestStubServer {
+            UITestStubServer { method, path, _, _ in
+                if method == "GET" && path == "/engine/roadmap" { return (200, Self.jsonData(DemoFixtures.roadmapBoard)) }
+                if method == "GET" && path.hasPrefix("/engine/roadmap/items/") {
+                    let id = String(path.split(separator: "/").last ?? "rm-1")
+                    return (200, Self.jsonData(DemoFixtures.roadmapDetail(for: id)))
+                }
+                return (200, Self.mutatedOK(itemId: "rm-2"))
+            }
+        }
+        let serverA = stub()
+        let serverB = stub()
+        let (clientA, portA) = Self.makeClient(server: serverA)
+        let (clientB, portB) = Self.makeClient(server: serverB)
+        let controller = RoadmapController()
+        controller.configure(client: clientA, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(portA)")
+        await controller.reloadBoard()
+        #expect(controller.handleKey(RoadmapKeyInput(key: "j")) == .action(.moveDown))
+        #expect(controller.activeTargetItemId != nil)
+
+        // Press "assign to me" in A, then switch to B before the queued action gets to run.
+        #expect(controller.handleKey(RoadmapKeyInput(key: "i")) == .action(.assignMe))
+        controller.configure(client: clientB, isDemo: false, viewerName: "dana", originURL: "http://127.0.0.1:\(portB)")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(serverB.writeCount() == 0)
+        #expect(serverA.writeCount() == 0)
+    }
+
     @Test("Native AppKit NSEvent key dispatch drives Roadmap and Decide Deck monitors and yields to text inputs")
     func nativeAppKitKeyEventDispatch() async throws {
         let server = UITestStubServer { method, path, _, _ in
