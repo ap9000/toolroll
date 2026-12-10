@@ -180,3 +180,11 @@ jobs:
           gh workflow run mac-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
             -f tag="$GITHUB_REF_NAME" -f publish_release=true -f allow_unsigned=false \
             || echo "::warning::Could not start the macOS release; run Actions → macOS Release for $GITHUB_REF_NAME."
+
+      # Report when npm's CDN actually serves dist-tags.latest and the exact published tarball bytes so operators and
+      # `toolroll release` know when `npm i -g toolroll` / Homebrew tarball fetches will succeed. Warns on timeout
+      # without failing a release that is already published.
+      - name: Wait for npm CDN installability
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          node scripts/npm-cdn-wait.mjs --package toolroll --version "$version" --sha256 "$TARBALL_SHA256" --timeout-seconds 720 --interval-seconds 10 --summary "$GITHUB_STEP_SUMMARY"

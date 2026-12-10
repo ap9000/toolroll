@@ -561,6 +561,10 @@ describe("the CI workflows", () => {
     expect(publisher.steps![dispatch]?.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     // Signed and never unsigned; a failed dispatch warns and never fails a publish that is already out.
     expect(publisher.steps![dispatch]?.run).toContain('gh workflow run mac-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \\\n  -f tag="$GITHUB_REF_NAME" -f publish_release=true -f allow_unsigned=false \\\n  || echo "::warning::');
+    const cdnWait = publisher.steps!.findIndex(step => step.name === "Wait for npm CDN installability");
+    expect(cdnWait).toBeGreaterThan(dispatch);
+    expect(publisher.steps![cdnWait]?.env).toBeUndefined();
+    expect(publisher.steps![cdnWait]?.run).toContain('node scripts/npm-cdn-wait.mjs --package toolroll --version "$version" --sha256 "$TARBALL_SHA256"');
     expect(Object.entries(publish.jobs).filter(([, job]) => job.permissions?.["actions"] === "write").map(([id]) => id)).toEqual(["publish"]);
     // The tag runs no tests: its only macOS runners build the workbench's macOS binaries (signing needs a Mac).
     expect(reported({ kind: "push", tag: "v0.9.80" }).filter(one => /macos/.test(one.runner)).map(one => one.name).sort()).toEqual(["package / binary · darwin-arm64", "package / binary · darwin-x64"]);
