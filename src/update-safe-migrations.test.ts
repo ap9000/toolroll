@@ -73,9 +73,11 @@ describe("update-safe migrations", () => {
     // v207 and v208 are claimed by other open branches; this build has no step for them.
     // v209 adds task_ref.builder_provider/model and reviewer_provider/model for per-task CLI agent choice, strictly additive.
     // v210 adds lead_step, the per-step Lead prompt-cache ledger, strictly additive.
+    // v211 and v212 are claimed by other open branches; this build has no step for them.
+    // v213 adds the Roadmap tables (boards, columns, items, labels, deps, comments, task links, events, views, idempotency, quotas, ingest receipts), strictly additive.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(210);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210]);
+    expect(SCHEMA_VERSION).toBe(213);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {
