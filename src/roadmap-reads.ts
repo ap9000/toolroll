@@ -431,11 +431,11 @@ const PRIORITY_GROUP_LABELS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 type DecodedCursor =
-  | { o: "manual"; df: 0 | 1; p: number; r: string; i: number }
-  | { o: "priority"; df: 0 | 1; pr: number; p: number; r: string; i: number }
-  | { o: "updated"; df: 0 | 1; u: string; r: string; i: number }
-  | { o: "created"; df: 0 | 1; c: string; r: string; i: number }
-  | { o: "due"; df: 0 | 1; dn: 0 | 1; d: string; p: number; r: string; i: number };
+  | { o: "manual"; df: 0 | 1; p: number; r: string; i: number; q?: number }
+  | { o: "priority"; df: 0 | 1; pr: number; p: number; r: string; i: number; q?: number }
+  | { o: "updated"; df: 0 | 1; u: string; r: string; i: number; q?: number }
+  | { o: "created"; df: 0 | 1; c: string; r: string; i: number; q?: number }
+  | { o: "due"; df: 0 | 1; dn: 0 | 1; d: string; p: number; r: string; i: number; q?: number };
 
 function encodeOrderedCursor(
   card: RoadmapCard,
@@ -443,22 +443,23 @@ function encodeOrderedCursor(
   ordering: RoadmapOrdering,
   orderCompletedByRecency: boolean,
   doneCols: ReadonlySet<string>,
+  boardSeq: number,
 ): string {
   const df: 0 | 1 = orderCompletedByRecency && doneCols.has(card.columnId) ? 1 : 0;
   const r = card.completedAt ?? card.updatedAt;
   if (ordering === "manual" && df === 0) {
-    return Buffer.from(JSON.stringify({ p: card.position, i: idNum }), "utf8").toString("base64url");
+    return Buffer.from(JSON.stringify({ p: card.position, i: idNum, q: boardSeq }), "utf8").toString("base64url");
   }
   const payload =
     ordering === "priority"
-      ? { o: "priority", df, pr: card.priority, p: card.position, r, i: idNum }
+      ? { o: "priority", df, pr: card.priority, p: card.position, r, i: idNum, q: boardSeq }
       : ordering === "updated"
-        ? { o: "updated", df, u: card.updatedAt, r, i: idNum }
+        ? { o: "updated", df, u: card.updatedAt, r, i: idNum, q: boardSeq }
         : ordering === "created"
-          ? { o: "created", df, c: card.createdAt, r, i: idNum }
+          ? { o: "created", df, c: card.createdAt, r, i: idNum, q: boardSeq }
           : ordering === "due"
-            ? { o: "due", df, dn: card.dueAt === null ? 1 : 0, d: card.dueAt ?? "", p: card.position, r, i: idNum }
-            : { o: "manual", df, p: card.position, r, i: idNum };
+            ? { o: "due", df, dn: card.dueAt === null ? 1 : 0, d: card.dueAt ?? "", p: card.position, r, i: idNum, q: boardSeq }
+            : { o: "manual", df, p: card.position, r, i: idNum, q: boardSeq };
   return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
 }
 
@@ -471,25 +472,27 @@ function decodeOrderedCursor(raw: string | null | undefined, ordering: RoadmapOr
     if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return null;
     const df: 0 | 1 = parsed["df"] === 1 ? 1 : 0;
     const r = typeof parsed["r"] === "string" ? parsed["r"] : "";
+    const qRaw = parsed["q"];
+    const q = typeof qRaw === "number" && Number.isSafeInteger(qRaw) && qRaw >= 0 ? qRaw : undefined;
     const o = typeof parsed["o"] === "string" ? parsed["o"] : "manual";
     if (o !== ordering) return null;
     if (o === "manual") {
       const p = parsed["p"];
-      if (typeof p === "number" && Number.isFinite(p)) return { o: "manual", df, p, r, i: id };
+      if (typeof p === "number" && Number.isFinite(p)) return { o: "manual", df, p, r, i: id, ...(q !== undefined ? { q } : {}) };
     } else if (o === "priority") {
       const pr = parsed["pr"], p = parsed["p"];
       if (typeof pr === "number" && Number.isInteger(pr) && typeof p === "number" && Number.isFinite(p)) {
-        return { o: "priority", df, pr, p, r, i: id };
+        return { o: "priority", df, pr, p, r, i: id, ...(q !== undefined ? { q } : {}) };
       }
     } else if (o === "updated") {
-      if (typeof parsed["u"] === "string") return { o: "updated", df, u: parsed["u"], r, i: id };
+      if (typeof parsed["u"] === "string") return { o: "updated", df, u: parsed["u"], r, i: id, ...(q !== undefined ? { q } : {}) };
     } else if (o === "created") {
-      if (typeof parsed["c"] === "string") return { o: "created", df, c: parsed["c"], r, i: id };
+      if (typeof parsed["c"] === "string") return { o: "created", df, c: parsed["c"], r, i: id, ...(q !== undefined ? { q } : {}) };
     } else if (o === "due") {
       const dn: 0 | 1 = parsed["dn"] === 1 ? 1 : 0;
       const d = parsed["d"], p = parsed["p"];
       if (typeof d === "string" && typeof p === "number" && Number.isFinite(p)) {
-        return { o: "due", df, dn, d, p, r, i: id };
+        return { o: "due", df, dn, d, p, r, i: id, ...(q !== undefined ? { q } : {}) };
       }
     }
   } catch { /* invalid cursor */ }
@@ -614,6 +617,7 @@ export type ReadRoadmapBoardOptions = {
 
 function appendTypedItemFilters(
   store: Store,
+  boardId: string,
   whereClauses: string[],
   params: (string | number)[],
   access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">,
@@ -699,13 +703,16 @@ function appendTypedItemFilters(
     params.push(...taskRf.params);
   } else if (opts.hasLinks === "needs-you") {
     const taskRf = repoFilterSql(access, "tr.repo");
+    const itemRf = repoFilterSql(access, "ri.repo", opts.repo);
+    const archivedSql = opts.includeArchived === true ? "" : " AND ri.archived_at IS NULL";
     const linked = store.handle.prepare(
       `SELECT DISTINCT lt.item_id, lt.task_id
        FROM roadmap_item_task lt
+       JOIN roadmap_item ri ON ri.id = lt.item_id
        JOIN task t ON t.id = lt.task_id
        LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id
-       WHERE ${taskRf.clause}`,
-    ).all(...taskRf.params) as { item_id: number; task_id: string }[];
+       WHERE ri.board_id = ?${archivedSql} AND ${itemRf.clause} AND ${taskRf.clause}`,
+    ).all(boardId, ...itemRf.params, ...taskRf.params) as { item_id: number; task_id: string }[];
     const workAccess = access.repos === null
       ? { principal: "operator" as const, repos: null }
       : { principal: "operator" as const, repos: [...access.repos] };
@@ -828,7 +835,7 @@ export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now:
   whereClauses.push(rf.clause);
   params.push(...rf.params);
 
-  appendTypedItemFilters(store, whereClauses, params, access, opts, now, doneCols);
+  appendTypedItemFilters(store, boardId, whereClauses, params, access, opts, now, doneCols);
   const whereSql = whereClauses.join(" AND ");
 
   const doneRecencyActive = orderCompletedByRecency && doneCols.size > 0;
@@ -906,7 +913,7 @@ export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now:
         shownCount: colItems.length,
         hasMore,
         nextCursor: hasMore
-          ? (last && lastIdNum !== null ? encodeOrderedCursor(last, lastIdNum, ordering, orderCompletedByRecency, doneCols) : START_CURSOR)
+          ? (last && lastIdNum !== null ? encodeOrderedCursor(last, lastIdNum, ordering, orderCompletedByRecency, doneCols, meta.latestSeq) : START_CURSOR)
           : null,
         items: colItems,
       };
@@ -979,7 +986,7 @@ export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now:
       shownCount: groupItems.length,
       hasMore,
       nextCursor: hasMore
-        ? (last && lastIdNum !== null ? encodeOrderedCursor(last, lastIdNum, ordering, orderCompletedByRecency, doneCols) : START_CURSOR)
+        ? (last && lastIdNum !== null ? encodeOrderedCursor(last, lastIdNum, ordering, orderCompletedByRecency, doneCols, meta.latestSeq) : START_CURSOR)
         : null,
       items: groupItems,
     });
@@ -1063,7 +1070,7 @@ export function readRoadmapColumnPage(
   const rf = repoFilterSql(access, "i.repo", opts.repo);
   whereClauses.push(rf.clause);
   params.push(...rf.params);
-  appendTypedItemFilters(store, whereClauses, params, access, { ...opts, columnId: null }, now, doneCols);
+  appendTypedItemFilters(store, boardId, whereClauses, params, access, { ...opts, columnId: null }, now, doneCols);
   const whereSql = whereClauses.join(" AND ");
 
   const countRow = store.handle.prepare(
@@ -1079,9 +1086,10 @@ export function readRoadmapColumnPage(
   const doneFlagParams: (string | number)[] = doneRecencyActive ? doneIds : [];
 
   const cursor = decodeOrderedCursor(opts.cursor, ordering);
+  const staleCursor = cursor !== null && cursor.q !== undefined && cursor.q !== meta.latestSeq;
   let cursorSql = "";
   const cursorParams: (string | number)[] = [];
-  if (cursor !== null) {
+  if (cursor !== null && !staleCursor) {
     if (!doneRecencyActive) {
       const c = baseCursorWhereSql(cursor, "");
       cursorSql = ` AND ${c.sql}`;
@@ -1134,8 +1142,9 @@ export function readRoadmapColumnPage(
     totalCount,
     hasMore,
     nextCursor: hasMore && last && lastIdNum !== null
-      ? encodeOrderedCursor(last, lastIdNum, ordering, orderCompletedByRecency, doneCols)
+      ? encodeOrderedCursor(last, lastIdNum, ordering, orderCompletedByRecency, doneCols, meta.latestSeq)
       : null,
+    ...(staleCursor ? { reset: true } : {}),
   };
 }
 

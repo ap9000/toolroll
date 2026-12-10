@@ -1139,6 +1139,7 @@ export const roadmapColumnPageSchema = z.strictObject({
   totalCount: z.number().int().nonnegative(),
   hasMore: z.boolean(),
   nextCursor: z.string().nullable(),
+  reset: z.boolean().optional(),
 });
 
 const roadmapDepSchema = z.strictObject({

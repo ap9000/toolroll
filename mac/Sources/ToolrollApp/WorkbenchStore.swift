@@ -159,7 +159,10 @@ public final class WorkbenchStore {
         didSet { UserDefaults.standard.set(isSidebarVisible, forKey: "toolroll.sidebarVisible") }
     }
     public var isInspectorVisible: Bool = false {
-        didSet { UserDefaults.standard.set(isInspectorVisible, forKey: "toolroll.inspectorVisible") }
+        didSet {
+            UserDefaults.standard.set(isInspectorVisible, forKey: "toolroll.inspectorVisible")
+            roadmapController.isInspectorVisible = isInspectorVisible
+        }
     }
     public var inspectorTab: InspectorTab = .diff
     public var isCommandPaletteOpen: Bool = false
@@ -431,17 +434,26 @@ public final class WorkbenchStore {
             await self.refreshWorkList()
             await self.roadmapController.reloadBoard()
         }
+        roadmapController.isInspectorVisible = isInspectorVisible
         syncRoadmapAndDecideClient()
     }
 
     public func syncRoadmapAndDecideClient() {
+        let workspaceId = isLocalSession ? localDatabasePath : activeProfile.workspaceId
         roadmapController.configure(
             client: client,
             isDemo: activeProfile.isDemo,
             viewerName: activeProfile.account,
-            originURL: activeProfile.origin
+            originURL: activeProfile.origin,
+            workspaceId: workspaceId
         )
-        decideController.configure(client: client, isDemo: activeProfile.isDemo)
+        decideController.configure(
+            client: client,
+            isDemo: activeProfile.isDemo,
+            viewerName: activeProfile.account,
+            originURL: activeProfile.origin,
+            workspaceId: workspaceId
+        )
     }
 
     public func openRoadmap(itemId: String? = nil) {
@@ -2872,10 +2884,10 @@ public final class WorkbenchStore {
             activeProfileName: activeProfile.name,
             terminalControlling: terminalSession.isControlling,
             roadmapCards: roadmapController.flatCards,
-            selectedRoadmapItemId: roadmapController.selectedItemId ?? roadmapController.focusedItemId,
+            selectedRoadmapItemId: roadmapController.activeTargetItemId,
             roadmapCanEdit: roadmapController.board?.canEdit ?? true,
             decideDeckEnabled: decideController.isEnabled,
-            decideDeckCount: decideController.cards.count
+            decideDeckCount: decideController.remainingCount
         )
     }
 
@@ -3126,13 +3138,16 @@ public final class WorkbenchStore {
             profiles = loaded.profiles
             activeProfile = target
             isLocalSession = false
+            localDatabasePath = nil
             client = ToolrollClient(profile: target)
         } else if name == "demo" {
             let demo = ProfileStore.demoProfile()
             activeProfile = demo
             isLocalSession = false
+            localDatabasePath = nil
             client = nil
         }
+        syncRoadmapAndDecideClient()
         terminalSession.disconnect(clearOutput: true)
         selectedTaskId = nil
         approvalCard = nil
@@ -3148,7 +3163,9 @@ public final class WorkbenchStore {
             profiles = loaded.profiles
             activeProfile = profile
             isLocalSession = false
+            localDatabasePath = nil
             client = ToolrollClient(profile: profile)
+            syncRoadmapAndDecideClient()
             isPairSheetOpen = false
             terminalSession.disconnect(clearOutput: true)
             selectedTaskId = nil

@@ -236,6 +236,8 @@ public final class RoadmapUndoCoordinator: ObservableObject {
     @Published public private(set) var statusLine: String?
     @Published public private(set) var canUndo: Bool = false
     @Published public private(set) var canRedo: Bool = false
+    private var generation: UInt64 = 0
+    private var inFlightTasks: [UUID: Task<Void, Never>] = [:]
 
     public init(undoManager: UndoManager = UndoManager()) {
         self.undoManager = undoManager
@@ -253,26 +255,33 @@ public final class RoadmapUndoCoordinator: ObservableObject {
         redo redoWork: @escaping @MainActor () async -> Bool
     ) {
         statusLine = "\(status) · ⌘Z to undo"
-        registerInternal(actionName: actionName, undo: undoWork, redo: redoWork)
+        registerInternal(actionName: actionName, generation: generation, undo: undoWork, redo: redoWork)
         refreshCapabilities()
     }
 
     private func registerInternal(
         actionName: String,
+        generation expectedGen: UInt64,
         undo undoWork: @escaping @MainActor () async -> Bool,
         redo redoWork: @escaping @MainActor () async -> Bool
     ) {
         undoManager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
-                target.registerInternal(actionName: actionName, undo: redoWork, redo: undoWork)
+                guard target.generation == expectedGen else { return }
+                target.registerInternal(actionName: actionName, generation: expectedGen, undo: redoWork, redo: undoWork)
                 target.refreshCapabilities()
-                Task { @MainActor in
+                let taskId = UUID()
+                let task = Task { @MainActor in
+                    defer { target.inFlightTasks.removeValue(forKey: taskId) }
+                    guard target.generation == expectedGen, !Task.isCancelled else { return }
                     let ok = await undoWork()
+                    guard target.generation == expectedGen, !Task.isCancelled else { return }
                     if ok {
                         target.statusLine = "Undid \(actionName.lowercased())."
                     }
                     target.refreshCapabilities()
                 }
+                target.inFlightTasks[taskId] = task
             }
         }
         undoManager.setActionName(actionName)
@@ -295,6 +304,11 @@ public final class RoadmapUndoCoordinator: ObservableObject {
     }
 
     public func clear() {
+        generation &+= 1
+        for task in inFlightTasks.values {
+            task.cancel()
+        }
+        inFlightTasks.removeAll()
         undoManager.removeAllActions()
         statusLine = nil
         refreshCapabilities()

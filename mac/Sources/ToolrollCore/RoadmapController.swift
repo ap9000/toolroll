@@ -118,7 +118,10 @@ public final class RoadmapController: ObservableObject {
     @Published public var editFocusToken: Int = 0
     @Published public var commentFocusToken: Int = 0
     @Published public var inspectorToggleToken: Int = 0
+    @Published public var inspectorRevealToken: Int = 0
     @Published public var commandMenuToken: Int = 0
+    @Published public var isInspectorVisible: Bool = false
+    @Published public private(set) var sessionGeneration: UInt64 = 0
 
     public let undoCoordinator: RoadmapUndoCoordinator
     public private(set) var filterHistory: [RoadmapBoardQuery] = []
@@ -127,6 +130,9 @@ public final class RoadmapController: ObservableObject {
     private var isDemo: Bool = false
     private var viewerName: String = ""
     private var originURL: String = ""
+    private var sessionIdentity: WorkspaceSessionIdentity?
+    private var detailLoadTask: Task<Void, Never>?
+    private var detailRequestSeq: UInt64 = 0
     public var copyHandler: @MainActor (String) -> Void = { _ in }
     public var onPromotedTask: (@MainActor (String) -> Void)?
 
@@ -134,12 +140,42 @@ public final class RoadmapController: ObservableObject {
         self.undoCoordinator = undoCoordinator ?? RoadmapUndoCoordinator()
     }
 
-    public func configure(client: ToolrollClient?, isDemo: Bool, viewerName: String, originURL: String) {
+    public func configure(
+        client: ToolrollClient?,
+        isDemo: Bool,
+        viewerName: String,
+        originURL: String,
+        workspaceId: String? = nil
+    ) {
+        let nextIdentity = WorkspaceSessionIdentity(
+            origin: originURL,
+            account: viewerName,
+            workspaceId: workspaceId,
+            isDemo: isDemo,
+            clientToken: client.map(ObjectIdentifier.init)
+        )
+        if sessionIdentity != nextIdentity {
+            resetSessionState()
+            self.sessionIdentity = nextIdentity
+            self.client = client
+            self.isDemo = isDemo
+            self.viewerName = viewerName
+            self.originURL = originURL
+            if isDemo {
+                self.board = DemoFixtures.roadmapBoard
+                if let first = DemoFixtures.roadmapCards.first {
+                    self.selectedItemId = first.id
+                    self.selectedDetail = DemoFixtures.roadmapDetail(for: first.id)
+                    self.focusedItemId = first.id
+                }
+            }
+            return
+        }
         self.client = client
         self.isDemo = isDemo
         self.viewerName = viewerName
         self.originURL = originURL
-        if isDemo {
+        if isDemo && self.board == nil {
             self.board = DemoFixtures.roadmapBoard
             if let first = DemoFixtures.roadmapCards.first {
                 self.selectedItemId = first.id
@@ -147,6 +183,52 @@ public final class RoadmapController: ObservableObject {
                 self.focusedItemId = first.id
             }
         }
+    }
+
+    /// Clears cached Roadmap state, pending prompts, in-flight detail loads, and undo history
+    /// when switching workspaces or accounts so old undo entries and late responses never cross sessions.
+    public func resetSessionState() {
+        sessionGeneration &+= 1
+        detailRequestSeq &+= 1
+        detailLoadTask?.cancel()
+        detailLoadTask = nil
+        undoCoordinator.clear()
+        keyState.clearPending()
+        board = nil
+        viewsMeta = nil
+        selectedItemId = nil
+        selectedDetail = nil
+        focusedItemId = nil
+        selectedIds.removeAll()
+        query = RoadmapBoardQuery()
+        activeViewId = nil
+        peekCard = nil
+        activeQuickAction = nil
+        showCreateSheet = false
+        showFilterPopover = false
+        showDisplayPopover = false
+        showShortcutsHelp = false
+        promoteItemId = nil
+        promotePreview = nil
+        promoteStale = false
+        promoteError = nil
+        isPromoteLoading = false
+        isLoading = false
+        loadingGroupId = nil
+        errorBanner = nil
+        filterHistory.removeAll()
+    }
+
+    /// Active shortcut and command-palette target: always prefers board/list keyboard focus,
+    /// falling back to the inspected item only when the inspector pane is actually visible.
+    public var activeTargetItemId: String? {
+        if let focusedItemId {
+            return focusedItemId
+        }
+        if isInspectorVisible, let selectedItemId {
+            return selectedItemId
+        }
+        return nil
     }
 
     public var statusLine: String? { undoCoordinator.statusLine }
@@ -231,15 +313,18 @@ public final class RoadmapController: ObservableObject {
     }
 
     public func reloadBoard(alsoLoadViews: Bool = false) async {
+        let gen = sessionGeneration
         if isDemo {
             board = DemoFixtures.roadmapBoard
             return
         }
-        guard let client else { return }
+        guard let boundClient = client else { return }
+        let requestedQuery = query
         isLoading = true
         errorBanner = nil
         do {
-            let fetched = try await client.fetchRoadmapBoard(query: query)
+            let fetched = try await boundClient.fetchRoadmapBoard(query: requestedQuery)
+            guard sessionGeneration == gen, self.client === boundClient else { return }
             board = fetched
             if let focused = focusedItemId, !flatCards.contains(where: { $0.id == focused }) {
                 focusedItemId = flatCards.first?.id
@@ -247,15 +332,25 @@ public final class RoadmapController: ObservableObject {
                 focusedItemId = flatCards.first?.id
             }
             if alsoLoadViews || viewsMeta == nil {
-                viewsMeta = try? await client.fetchRoadmapViews(boardId: query.boardId)
+                let fetchedViews = try? await boundClient.fetchRoadmapViews(boardId: requestedQuery.boardId)
+                guard sessionGeneration == gen, self.client === boundClient else { return }
+                viewsMeta = fetchedViews
             }
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return }
             errorBanner = error.localizedDescription
         }
-        isLoading = false
+        if sessionGeneration == gen {
+            isLoading = false
+        }
     }
 
     public func openItem(_ itemId: String) async {
+        let gen = sessionGeneration
+        detailLoadTask?.cancel()
+        detailLoadTask = nil
+        detailRequestSeq &+= 1
+        let seq = detailRequestSeq
         selectedItemId = itemId
         focusedItemId = itemId
         peekCard = nil
@@ -263,12 +358,49 @@ public final class RoadmapController: ObservableObject {
             selectedDetail = DemoFixtures.roadmapDetail(for: itemId)
             return
         }
-        guard let client else { return }
+        guard let boundClient = client else { return }
         do {
-            selectedDetail = try await client.fetchRoadmapItemDetail(id: itemId)
+            let fetched = try await boundClient.fetchRoadmapItemDetail(id: itemId)
+            guard sessionGeneration == gen, self.client === boundClient, detailRequestSeq == seq, selectedItemId == itemId else {
+                return
+            }
+            selectedDetail = fetched
             errorBanner = nil
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient, detailRequestSeq == seq, !Task.isCancelled else {
+                return
+            }
             errorBanner = error.localizedDescription
+        }
+    }
+
+    private func syncInspectorToFocus(_ itemId: String) {
+        guard isInspectorVisible else { return }
+        let gen = sessionGeneration
+        detailLoadTask?.cancel()
+        detailRequestSeq &+= 1
+        let seq = detailRequestSeq
+        selectedItemId = itemId
+        if isDemo {
+            selectedDetail = DemoFixtures.roadmapDetail(for: itemId)
+            return
+        }
+        guard let boundClient = client else { return }
+        detailLoadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let fetched = try await boundClient.fetchRoadmapItemDetail(id: itemId)
+                guard self.sessionGeneration == gen, self.client === boundClient, self.detailRequestSeq == seq, self.selectedItemId == itemId, !Task.isCancelled else {
+                    return
+                }
+                self.selectedDetail = fetched
+                self.errorBanner = nil
+            } catch {
+                guard self.sessionGeneration == gen, self.client === boundClient, self.detailRequestSeq == seq, !Task.isCancelled else {
+                    return
+                }
+                self.errorBanner = error.localizedDescription
+            }
         }
     }
 
@@ -278,21 +410,29 @@ public final class RoadmapController: ObservableObject {
     }
 
     public func loadMore(group: RoadmapDisplayGroup) async {
-        guard let client, !isDemo, group.hasMore else { return }
+        guard let boundClient = client, !isDemo, group.hasMore else { return }
+        let gen = sessionGeneration
         loadingGroupId = group.id
         do {
-            let page = try await client.fetchRoadmapColumnPage(
+            let page = try await boundClient.fetchRoadmapColumnPage(
                 columnId: group.id,
                 groupKey: group.isColumn ? nil : group.id,
                 query: query,
                 cursor: group.nextCursor
             )
+            guard sessionGeneration == gen, self.client === boundClient else { return }
             if let existing = board {
+                let resetGroup = page.reset == true
                 if !group.isColumn, let groups = existing.groups {
                     let nextGroups = groups.map { g -> RoadmapGroupView in
                         guard g.id == group.id else { return g }
-                        let existingIds = Set(g.items.map(\.id))
-                        let merged = g.items + page.items.filter { !existingIds.contains($0.id) }
+                        let merged: [RoadmapCard]
+                        if resetGroup {
+                            merged = page.items
+                        } else {
+                            let existingIds = Set(g.items.map(\.id))
+                            merged = g.items + page.items.filter { !existingIds.contains($0.id) }
+                        }
                         return RoadmapGroupView(
                             id: g.id,
                             name: g.name,
@@ -320,8 +460,13 @@ public final class RoadmapController: ObservableObject {
                 } else {
                     let nextCols = existing.columns.map { col -> RoadmapColumnView in
                         guard col.id == group.id else { return col }
-                        let existingIds = Set(col.items.map(\.id))
-                        let merged = col.items + page.items.filter { !existingIds.contains($0.id) }
+                        let merged: [RoadmapCard]
+                        if resetGroup {
+                            merged = page.items
+                        } else {
+                            let existingIds = Set(col.items.map(\.id))
+                            merged = col.items + page.items.filter { !existingIds.contains($0.id) }
+                        }
                         return RoadmapColumnView(
                             id: col.id,
                             name: col.name,
@@ -350,9 +495,12 @@ public final class RoadmapController: ObservableObject {
             }
             errorBanner = nil
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return }
             errorBanner = error.localizedDescription
         }
-        loadingGroupId = nil
+        if sessionGeneration == gen {
+            loadingGroupId = nil
+        }
     }
 
     public func applyQuery(_ next: RoadmapBoardQuery, recordFilterHistory: Bool = true) async {
@@ -502,9 +650,10 @@ public final class RoadmapController: ObservableObject {
         labels: [String] = [],
         parentItemId: String? = nil
     ) async -> String? {
-        guard let client, !isDemo else { return nil }
+        guard let boundClient = client, !isDemo else { return nil }
+        let gen = sessionGeneration
         do {
-            let res = try await client.createRoadmapItem(RoadmapCreateItemRequest(
+            let res = try await boundClient.createRoadmapItem(RoadmapCreateItemRequest(
                 boardId: query.boardId,
                 columnId: columnId,
                 parentItemId: parentItemId,
@@ -515,17 +664,20 @@ public final class RoadmapController: ObservableObject {
                 priority: priority,
                 labels: labels.isEmpty ? nil : labels
             ))
+            guard sessionGeneration == gen, self.client === boundClient else { return nil }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not create item."
                 return nil
             }
             undoCoordinator.setStatus("Created \(res.itemId ?? "item").")
             await reloadBoard(alsoLoadViews: true)
+            guard sessionGeneration == gen, self.client === boundClient else { return nil }
             if let id = res.itemId {
                 await openItem(id)
             }
             return res.itemId
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return nil }
             errorBanner = error.localizedDescription
             return nil
         }
@@ -533,18 +685,21 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func moveItem(itemId: String, toColumnId: String, recordUndo: Bool = true) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         let existing = flatCards.first(where: { $0.id == itemId })
-        let fromColumnId = existing?.columnId ?? selectedDetail?.item.columnId
-        let fromPosition = existing?.position ?? selectedDetail?.item.position
-        let version = existing?.version ?? selectedDetail?.item.version
+        let detailItem = selectedDetail?.item.id == itemId ? selectedDetail?.item : nil
+        let fromColumnId = existing?.columnId ?? detailItem?.columnId
+        let fromPosition = existing?.position ?? detailItem?.position
+        let version = existing?.version ?? detailItem?.version
         let targetColName = board?.columns.first(where: { $0.id == toColumnId })?.name ?? toColumnId
 
         do {
-            let res = try await client.moveRoadmapItem(
+            let res = try await boundClient.moveRoadmapItem(
                 id: itemId,
                 request: RoadmapMoveItemRequest(columnId: toColumnId, version: version)
             )
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not move item."
                 return false
@@ -554,39 +709,45 @@ public final class RoadmapController: ObservableObject {
                     actionName: "Move \(itemId)",
                     status: "Moved \(itemId) to \(targetColName)",
                     undo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.performRawMove(itemId: itemId, toColumnId: fromColumnId, position: fromPosition)
                     },
                     redo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.performRawMove(itemId: itemId, toColumnId: toColumnId, position: nil)
                     }
                 )
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
     }
 
     private func performRawMove(itemId: String, toColumnId: String, position: Double?) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         do {
-            let res = try await client.moveRoadmapItem(
+            let res = try await boundClient.moveRoadmapItem(
                 id: itemId,
                 request: RoadmapMoveItemRequest(columnId: toColumnId, position: position)
             )
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not move item."
                 return false
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -594,11 +755,15 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func updatePriority(itemId: String, priority: Int, recordUndo: Bool = true) async -> Bool {
-        guard let client, !isDemo else { return false }
-        let prevPriority = flatCards.first(where: { $0.id == itemId })?.priority ?? selectedDetail?.item.priority
-        let version = flatCards.first(where: { $0.id == itemId })?.version ?? selectedDetail?.item.version
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
+        let existing = flatCards.first(where: { $0.id == itemId })
+        let detailItem = selectedDetail?.item.id == itemId ? selectedDetail?.item : nil
+        let prevPriority = existing?.priority ?? detailItem?.priority
+        let version = existing?.version ?? detailItem?.version
         do {
-            let res = try await client.updateRoadmapItem(id: itemId, version: version, priority: priority)
+            let res = try await boundClient.updateRoadmapItem(id: itemId, version: version, priority: priority)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not update priority."
                 return false
@@ -608,19 +773,21 @@ public final class RoadmapController: ObservableObject {
                     actionName: "Priority change on \(itemId)",
                     status: "Set \(itemId) priority to \(Self.priorityName(priority))",
                     undo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updatePriority(itemId: itemId, priority: prevPriority, recordUndo: false)
                     },
                     redo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updatePriority(itemId: itemId, priority: priority, recordUndo: false)
                     }
                 )
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -628,12 +795,14 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func updateTitleAndBody(itemId: String, title: String, body: String?, recordUndo: Bool = true) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         let prevTitle = selectedDetail?.item.id == itemId ? selectedDetail?.item.title : flatCards.first(where: { $0.id == itemId })?.title
         let prevBody = selectedDetail?.item.id == itemId ? selectedDetail?.item.body : nil
         let version = selectedDetail?.item.id == itemId ? selectedDetail?.item.version : flatCards.first(where: { $0.id == itemId })?.version
         do {
-            let res = try await client.updateRoadmapItem(id: itemId, version: version, title: title, body: body)
+            let res = try await boundClient.updateRoadmapItem(id: itemId, version: version, title: title, body: body)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not save edits."
                 return false
@@ -643,19 +812,21 @@ public final class RoadmapController: ObservableObject {
                     actionName: "Edit \(itemId)",
                     status: "Updated \(itemId)",
                     undo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updateTitleAndBody(itemId: itemId, title: prevTitle, body: prevBody, recordUndo: false)
                     },
                     redo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updateTitleAndBody(itemId: itemId, title: title, body: body, recordUndo: false)
                     }
                 )
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -663,13 +834,15 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func updateAssignee(itemId: String, assignee: String?, recordUndo: Bool = true) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         let prev = selectedDetail?.item.id == itemId ? selectedDetail?.item.assignee : flatCards.first(where: { $0.id == itemId })?.assignee
         let version = selectedDetail?.item.id == itemId ? selectedDetail?.item.version : flatCards.first(where: { $0.id == itemId })?.version
         let clean = assignee?.trimmingCharacters(in: .whitespacesAndNewlines)
         let patch: RoadmapPatchValue<String> = (clean == nil || clean!.isEmpty) ? .clear : .set(clean!)
         do {
-            let res = try await client.updateRoadmapItem(id: itemId, version: version, assignee: patch)
+            let res = try await boundClient.updateRoadmapItem(id: itemId, version: version, assignee: patch)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not update assignee."
                 return false
@@ -680,19 +853,21 @@ public final class RoadmapController: ObservableObject {
                     actionName: "Assign \(itemId)",
                     status: label,
                     undo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updateAssignee(itemId: itemId, assignee: prev, recordUndo: false)
                     },
                     redo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updateAssignee(itemId: itemId, assignee: clean, recordUndo: false)
                     }
                 )
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -700,12 +875,14 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func updateDueDate(itemId: String, dueAt: String?, recordUndo: Bool = true) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         let prev = selectedDetail?.item.id == itemId ? selectedDetail?.item.dueAt : flatCards.first(where: { $0.id == itemId })?.dueAt
         let version = selectedDetail?.item.id == itemId ? selectedDetail?.item.version : flatCards.first(where: { $0.id == itemId })?.version
         let patch: RoadmapPatchValue<String> = (dueAt == nil || dueAt!.isEmpty) ? .clear : .set(dueAt!)
         do {
-            let res = try await client.updateRoadmapItem(id: itemId, version: version, dueAt: patch)
+            let res = try await boundClient.updateRoadmapItem(id: itemId, version: version, dueAt: patch)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not update due date."
                 return false
@@ -715,19 +892,21 @@ public final class RoadmapController: ObservableObject {
                     actionName: "Due date on \(itemId)",
                     status: dueAt == nil ? "Cleared due date on \(itemId)" : "Updated due date on \(itemId)",
                     undo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updateDueDate(itemId: itemId, dueAt: prev, recordUndo: false)
                     },
                     redo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updateDueDate(itemId: itemId, dueAt: dueAt, recordUndo: false)
                     }
                 )
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -735,12 +914,14 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func updateProject(itemId: String, repo: String?, recordUndo: Bool = true) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         let prev = selectedDetail?.item.id == itemId ? selectedDetail?.item.repo : flatCards.first(where: { $0.id == itemId })?.repo
         let version = selectedDetail?.item.id == itemId ? selectedDetail?.item.version : flatCards.first(where: { $0.id == itemId })?.version
         let patch: RoadmapPatchValue<String> = (repo == nil || repo!.isEmpty) ? .clear : .set(repo!)
         do {
-            let res = try await client.updateRoadmapItem(id: itemId, version: version, repo: patch)
+            let res = try await boundClient.updateRoadmapItem(id: itemId, version: version, repo: patch)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not update project."
                 return false
@@ -750,19 +931,21 @@ public final class RoadmapController: ObservableObject {
                     actionName: "Project on \(itemId)",
                     status: "Updated project on \(itemId)",
                     undo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updateProject(itemId: itemId, repo: prev, recordUndo: false)
                     },
                     redo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.updateProject(itemId: itemId, repo: repo, recordUndo: false)
                     }
                 )
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -770,10 +953,12 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func setArchived(itemId: String, archived: Bool, recordUndo: Bool = true) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         let version = selectedDetail?.item.id == itemId ? selectedDetail?.item.version : flatCards.first(where: { $0.id == itemId })?.version
         do {
-            let res = try await client.updateRoadmapItem(id: itemId, version: version, archived: archived)
+            let res = try await boundClient.updateRoadmapItem(id: itemId, version: version, archived: archived)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not update archive status."
                 return false
@@ -783,19 +968,21 @@ public final class RoadmapController: ObservableObject {
                     actionName: archived ? "Archive \(itemId)" : "Restore \(itemId)",
                     status: archived ? "Archived \(itemId)" : "Restored \(itemId)",
                     undo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.setArchived(itemId: itemId, archived: !archived, recordUndo: false)
                     },
                     redo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.setArchived(itemId: itemId, archived: archived, recordUndo: false)
                     }
                 )
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -803,9 +990,11 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func mutateLabels(itemId: String, add: [String] = [], remove: [String] = [], recordUndo: Bool = true) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         do {
-            let res = try await client.mutateRoadmapLabels(id: itemId, add: add, remove: remove)
+            let res = try await boundClient.mutateRoadmapLabels(id: itemId, add: add, remove: remove)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not update labels."
                 return false
@@ -815,19 +1004,21 @@ public final class RoadmapController: ObservableObject {
                     actionName: "Labels on \(itemId)",
                     status: "Updated labels on \(itemId)",
                     undo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.mutateLabels(itemId: itemId, add: remove, remove: add, recordUndo: false)
                     },
                     redo: { [weak self] in
-                        guard let self else { return false }
+                        guard let self, self.sessionGeneration == gen, self.client === boundClient else { return false }
                         return await self.mutateLabels(itemId: itemId, add: add, remove: remove, recordUndo: false)
                     }
                 )
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -835,20 +1026,24 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func addDependency(itemId: String, kind: String, targetItemId: String, reversed: Bool = false) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         let urlId = reversed ? targetItemId : itemId
         let bodyTarget = reversed ? itemId : targetItemId
         do {
-            let res = try await client.mutateRoadmapDeps(id: urlId, action: "add", kind: kind, targetItemId: bodyTarget)
+            let res = try await boundClient.mutateRoadmapDeps(id: urlId, action: "add", kind: kind, targetItemId: bodyTarget)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not add dependency."
                 return false
             }
             undoCoordinator.setStatus("Linked \(urlId) \(kind) \(bodyTarget).")
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -856,17 +1051,21 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func removeDependency(itemId: String, kind: String, targetItemId: String) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         do {
-            let res = try await client.mutateRoadmapDeps(id: itemId, action: "remove", kind: kind, targetItemId: targetItemId)
+            let res = try await boundClient.mutateRoadmapDeps(id: itemId, action: "remove", kind: kind, targetItemId: targetItemId)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not remove dependency."
                 return false
             }
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -874,20 +1073,24 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func addComment(itemId: String, body: String) async -> Bool {
-        guard let client, !isDemo else { return false }
+        guard let boundClient = client, !isDemo else { return false }
+        let gen = sessionGeneration
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         do {
-            let res = try await client.addRoadmapComment(id: itemId, body: trimmed)
+            let res = try await boundClient.addRoadmapComment(id: itemId, body: trimmed)
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Could not post comment."
                 return false
             }
             undoCoordinator.setStatus("Posted comment on \(itemId).")
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             if selectedItemId == itemId { await refreshSelectedDetail() }
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
@@ -895,45 +1098,55 @@ public final class RoadmapController: ObservableObject {
 
     @discardableResult
     public func runBulk(columnId: String? = nil, priority: Int? = nil, archive: Bool? = nil) async -> Bool {
-        guard let client, !isDemo, !selectedIds.isEmpty else { return false }
+        guard let boundClient = client, !isDemo, !selectedIds.isEmpty else { return false }
+        let gen = sessionGeneration
+        let targetIds = Array(selectedIds).sorted()
         do {
-            let res = try await client.bulkUpdateRoadmapItems(RoadmapBulkRequest(
-                itemIds: Array(selectedIds).sorted(),
+            let res = try await boundClient.bulkUpdateRoadmapItems(RoadmapBulkRequest(
+                itemIds: targetIds,
                 columnId: columnId,
                 priority: priority,
                 archive: archive
             ))
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             guard res.ok else {
                 errorBanner = res.message ?? res.error ?? "Bulk update failed."
                 return false
             }
-            let count = selectedIds.count
+            let count = targetIds.count
             selectedIds.removeAll()
             undoCoordinator.setStatus("Updated \(count) \(count == 1 ? "item" : "items").")
             await reloadBoard()
             return true
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return false }
             errorBanner = error.localizedDescription
             return false
         }
     }
 
     public func beginPromote(itemId: String) async {
+        let gen = sessionGeneration
         promoteItemId = itemId
         promotePreview = nil
         promoteStale = false
         promoteError = nil
         isPromoteLoading = true
-        guard let client, !isDemo else {
+        guard let boundClient = client, !isDemo else {
             isPromoteLoading = false
             return
         }
         do {
-            promotePreview = try await client.previewRoadmapPromote(id: itemId)
+            let fetched = try await boundClient.previewRoadmapPromote(id: itemId)
+            guard sessionGeneration == gen, self.client === boundClient, promoteItemId == itemId else { return }
+            promotePreview = fetched
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return }
             promoteError = error.localizedDescription
         }
-        isPromoteLoading = false
+        if sessionGeneration == gen {
+            isPromoteLoading = false
+        }
     }
 
     public func commitPromote(
@@ -946,7 +1159,8 @@ public final class RoadmapController: ObservableObject {
         checks: String?,
         allowAdditionalTask: Bool
     ) async -> String? {
-        guard let client, !isDemo, let itemId = promoteItemId, let preview = promotePreview else { return nil }
+        guard let boundClient = client, !isDemo, let itemId = promoteItemId, let preview = promotePreview else { return nil }
+        let gen = sessionGeneration
         promoteError = nil
         promoteStale = false
         do {
@@ -961,7 +1175,7 @@ public final class RoadmapController: ObservableObject {
 
             var digest = preview.proposalDigest
             if edited {
-                let refreshed = try await client.previewRoadmapPromote(
+                let refreshed = try await boundClient.previewRoadmapPromote(
                     id: itemId,
                     request: RoadmapPromotePreviewRequest(
                         repo: repo,
@@ -974,6 +1188,7 @@ public final class RoadmapController: ObservableObject {
                         allowAdditionalTask: allowAdditionalTask
                     )
                 )
+                guard sessionGeneration == gen, self.client === boundClient else { return nil }
                 if refreshed.itemVersion != preview.itemVersion {
                     promoteStale = true
                     promoteError = "This item changed while you were reviewing. Reload the preview to confirm the latest text."
@@ -982,7 +1197,7 @@ public final class RoadmapController: ObservableObject {
                 digest = refreshed.proposalDigest
             }
 
-            let promoted = try await client.promoteRoadmapItem(
+            let promoted = try await boundClient.promoteRoadmapItem(
                 id: itemId,
                 request: RoadmapPromoteRequest(
                     itemVersion: preview.itemVersion,
@@ -997,6 +1212,7 @@ public final class RoadmapController: ObservableObject {
                     allowAdditionalTask: allowAdditionalTask
                 )
             )
+            guard sessionGeneration == gen, self.client === boundClient else { return nil }
             guard promoted.ok, let taskId = promoted.taskId else {
                 if promoted.error == "stale-proposal" { promoteStale = true }
                 promoteError = promoted.message ?? promoted.error ?? "Could not create task."
@@ -1006,16 +1222,20 @@ public final class RoadmapController: ObservableObject {
             promotePreview = nil
             undoCoordinator.setStatus("Turned \(itemId) into task \(taskId).")
             await reloadBoard()
+            guard sessionGeneration == gen, self.client === boundClient else { return nil }
             if selectedItemId == itemId { await refreshSelectedDetail() }
+            guard sessionGeneration == gen, self.client === boundClient else { return nil }
             onPromotedTask?(taskId)
             return taskId
         } catch let err as ToolrollClientError {
+            guard sessionGeneration == gen, self.client === boundClient else { return nil }
             if case .refused(let msg) = err, msg.localizedCaseInsensitiveContains("stale") || msg.localizedCaseInsensitiveContains("changed") {
                 promoteStale = true
             }
             promoteError = err.localizedDescription
             return nil
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return nil }
             promoteError = error.localizedDescription
             return nil
         }
@@ -1049,7 +1269,7 @@ public final class RoadmapController: ObservableObject {
 
     public func performShortcutAction(_ action: RoadmapShortcutAction) {
         let cards = flatCards
-        let targetId = selectedItemId ?? focusedItemId
+        let targetId = activeTargetItemId
         let canEdit = board?.canEdit ?? false
 
         switch action {
@@ -1059,6 +1279,7 @@ public final class RoadmapController: ObservableObject {
             let next = cards[min(cards.count - 1, idx + 1)]
             focusedItemId = next.id
             if peekCard != nil { peekCard = next }
+            syncInspectorToFocus(next.id)
 
         case .moveUp:
             guard !cards.isEmpty else { return }
@@ -1066,10 +1287,14 @@ public final class RoadmapController: ObservableObject {
             let prev = cards[max(0, idx - 1)]
             focusedItemId = prev.id
             if peekCard != nil { peekCard = prev }
+            syncInspectorToFocus(prev.id)
 
         case .open:
-            if let focusedItemId {
-                Task { await openItem(focusedItemId) }
+            if let targetId {
+                Task {
+                    await openItem(targetId)
+                    inspectorRevealToken += 1
+                }
             }
 
         case .peek:
@@ -1123,7 +1348,10 @@ public final class RoadmapController: ObservableObject {
         case .edit:
             if let targetId {
                 Task {
-                    if selectedItemId != targetId { await openItem(targetId) }
+                    if selectedItemId != targetId || selectedDetail?.item.id != targetId {
+                        await openItem(targetId)
+                    }
+                    inspectorRevealToken += 1
                     editFocusToken += 1
                 }
             }
@@ -1131,7 +1359,10 @@ public final class RoadmapController: ObservableObject {
         case .comment:
             if let targetId {
                 Task {
-                    if selectedItemId != targetId { await openItem(targetId) }
+                    if selectedItemId != targetId || selectedDetail?.item.id != targetId {
+                        await openItem(targetId)
+                    }
+                    inspectorRevealToken += 1
                     commentFocusToken += 1
                 }
             }
@@ -1209,6 +1440,7 @@ public final class RoadmapController: ObservableObject {
         guard let col = board?.columns.first(where: { $0.role == role }) ?? board?.columns.first else { return }
         if let first = flatCards.first(where: { $0.columnId == col.id }) {
             focusedItemId = first.id
+            syncInspectorToFocus(first.id)
         }
     }
 }

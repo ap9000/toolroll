@@ -705,7 +705,9 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
       if (prev.board.id !== bid) return prev;
       if (!group.isColumn && prev.groups !== undefined) {
         const nextGroups = prev.groups.map(g => g.id !== group.id ? g : (() => {
-          const merged = [...g.items, ...page.items.filter(n => !g.items.some(e => e.id === n.id))];
+          const merged = page.reset === true
+            ? [...page.items]
+            : [...g.items, ...page.items.filter(n => !g.items.some(e => e.id === n.id))];
           return {
             ...g,
             items: merged,
@@ -722,7 +724,9 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         };
       }
       const nextCols = prev.columns.map(col => col.id !== group.id ? col : (() => {
-        const merged = [...col.items, ...page.items.filter(n => !col.items.some(e => e.id === n.id))];
+        const merged = page.reset === true
+          ? [...page.items]
+          : [...col.items, ...page.items.filter(n => !col.items.some(e => e.id === n.id))];
         return {
           ...col,
           items: merged,

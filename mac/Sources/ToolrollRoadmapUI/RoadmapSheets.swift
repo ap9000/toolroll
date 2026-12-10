@@ -534,8 +534,9 @@ public struct RoadmapQuickActionPopover: View {
         .padding(14)
         .frame(width: 260)
         .onAppear {
-            if prompt.kind == .rename { text = targetCard?.title ?? controller.selectedDetail?.item.title ?? "" }
-            else if prompt.kind == .assign { text = targetCard?.assignee ?? controller.selectedDetail?.item.assignee ?? "" }
+            let matchingDetail = controller.selectedDetail?.item.id == prompt.itemId ? controller.selectedDetail?.item : nil
+            if prompt.kind == .rename { text = targetCard?.title ?? matchingDetail?.title ?? "" }
+            else if prompt.kind == .assign { text = targetCard?.assignee ?? matchingDetail?.assignee ?? "" }
         }
     }
 

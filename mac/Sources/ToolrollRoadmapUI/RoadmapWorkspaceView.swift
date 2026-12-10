@@ -95,6 +95,11 @@ public struct RoadmapWorkspaceView: View {
         .onChange(of: controller.inspectorToggleToken) { _, _ in
             onToggleInspector?()
         }
+        .onChange(of: controller.inspectorRevealToken) { _, _ in
+            if let id = controller.selectedItemId ?? controller.focusedItemId {
+                onSelectItem?(id)
+            }
+        }
         .onChange(of: controller.commandMenuToken) { _, _ in
             onOpenCommandPalette?()
         }
@@ -467,7 +472,7 @@ public struct RoadmapWorkspaceView: View {
 
     private func boardCard(_ card: RoadmapCard, fallbackRole: String) -> some View {
         let isSelected = controller.selectedIds.contains(card.id)
-        let isFocused = controller.focusedItemId == card.id || controller.selectedItemId == card.id
+        let isFocused = controller.activeTargetItemId == card.id
         let role = controller.board?.columns.first(where: { $0.id == card.columnId })?.role ?? fallbackRole
         let borderColor: Color = (card.needsYou || isFocused || isSelected) ? RoadmapSignal.ink : RoadmapSignal.line
 
@@ -672,7 +677,7 @@ public struct RoadmapWorkspaceView: View {
 
     private func listRow(_ card: RoadmapCard, fallbackRole: String) -> some View {
         let isSelected = controller.selectedIds.contains(card.id)
-        let isFocused = controller.focusedItemId == card.id || controller.selectedItemId == card.id
+        let isFocused = controller.activeTargetItemId == card.id
         let role = controller.board?.columns.first(where: { $0.id == card.columnId })?.role ?? fallbackRole
         return HStack(spacing: 10) {
             if controller.board?.canEdit ?? false {
@@ -873,19 +878,13 @@ struct RoadmapKeyMonitorView: NSViewRepresentable {
             teardown()
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self else { return event }
-                let windowNumber = event.windowNumber
-                let keyCode = event.keyCode
-                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                let chars = event.charactersIgnoringModifiers ?? ""
                 let handled = MainActor.assumeIsolated {
-                    self.handle(
-                        windowNumber: windowNumber,
-                        keyCode: keyCode,
-                        command: flags.contains(.command),
-                        shift: flags.contains(.shift),
-                        option: flags.contains(.option),
-                        control: flags.contains(.control),
-                        chars: chars
+                    Self.dispatch(
+                        event: event,
+                        hostWindow: self.hostView?.window,
+                        onKey: self.onKey,
+                        onUndo: self.onUndo,
+                        onRedo: self.onRedo
                     )
                 }
                 return handled ? nil : event
@@ -899,27 +898,31 @@ struct RoadmapKeyMonitorView: NSViewRepresentable {
             }
         }
 
-        private func isEditableResponder(_ responder: NSResponder?) -> Bool {
+        static func isEditableResponder(_ responder: NSResponder?) -> Bool {
             guard let responder else { return false }
             if responder is NSTextView || responder is NSTextField { return true }
             return false
         }
 
-        private func handle(
-            windowNumber: Int,
-            keyCode: UInt16,
-            command: Bool,
-            shift: Bool,
-            option: Bool,
-            control: Bool,
-            chars: String
+        static func dispatch(
+            event: NSEvent,
+            hostWindow: NSWindow?,
+            onKey: @MainActor (RoadmapKeyInput) -> Bool,
+            onUndo: @MainActor () -> Bool,
+            onRedo: @MainActor () -> Bool
         ) -> Bool {
-            guard let hostWindow = hostView?.window, hostWindow.windowNumber == windowNumber else { return false }
+            guard let hostWindow, hostWindow.windowNumber == event.windowNumber else { return false }
             if isEditableResponder(hostWindow.firstResponder) {
                 return false
             }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let command = flags.contains(.command)
+            let shift = flags.contains(.shift)
+            let option = flags.contains(.option)
+            let control = flags.contains(.control)
+            let chars = event.charactersIgnoringModifiers ?? ""
             let rawKey: String
-            switch keyCode {
+            switch event.keyCode {
             case 125: rawKey = "ArrowDown"
             case 126: rawKey = "ArrowUp"
             case 36, 76: rawKey = "Enter"

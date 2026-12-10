@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 import ToolrollCore
-import ToolrollRoadmapUI
+@testable import ToolrollRoadmapUI
 import ToolrollShared
 
 private struct RecordedUIRequest: Sendable {
@@ -330,5 +330,403 @@ struct RoadmapAndDeckUITests {
             #expect(!lower.contains("toast(") && !lower.contains("toastview") && !lower.contains("showtoast"), "Found toast usage in \(file.lastPathComponent)")
             #expect(!content.contains("Color.yellow") && !content.contains("Color.orange") && !content.contains(".warning"), "Found amber/warning color in \(file.lastPathComponent)")
         }
+    }
+
+    @Test("Automatic deck expiry completes HTTP through URLSession without cancelling its own task")
+    func decideDeckAutomaticExpiryCompletesOverURLSession() async throws {
+        let fastDeck = DecideDeckResponse(
+            version: 1,
+            generatedAt: DemoFixtures.decideDeck.generatedAt,
+            project: nil,
+            projectName: "All projects",
+            totalCount: DemoFixtures.decideDeck.cards.count,
+            needsYouCount: 2,
+            roadmapInboxCount: 1,
+            canAct: true,
+            undoWindowMs: 500,
+            room: "workspace",
+            cards: DemoFixtures.decideDeck.cards
+        )
+        let server = UITestStubServer { method, path, _, _ in
+            if method == "GET" && path == "/engine/decide/deck" {
+                return (200, Self.jsonData(fastDeck))
+            }
+            return (200, Self.mutatedOK())
+        }
+        let (client, _) = Self.makeClient(server: server)
+        let suiteName = "com.toolroll.tests.autoexpiry.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = DecideDeckController(defaults: defaults)
+        controller.configure(client: client, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1")
+        await controller.reload()
+        controller.jumpTo(index: 1) // roadmap:rm-1
+
+        let verdict = controller.triggerSwipe(.right, autoFlush: true)
+        #expect(verdict.allowed == true)
+        #expect(controller.pendingCommits.count == 1)
+        #expect(server.writeCount() == 0)
+
+        // Wait on the real URLSession POST arriving after automatic expiry (bounded wait).
+        for _ in 0..<250 {
+            if server.hasRequest(method: "POST", path: "/engine/roadmap/items/rm-1/move")
+                && controller.pendingCommits.isEmpty
+                && controller.sendingLabels.isEmpty {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.hasRequest(method: "POST", path: "/engine/roadmap/items/rm-1/move"))
+        #expect(controller.pendingCommits.isEmpty)
+        #expect(controller.reasonBanner == nil)
+        #expect(controller.statusLine?.contains("Moved rm-1") == true)
+    }
+
+    @Test("Second swipe before expiry does not flush the first act early; each act keeps its own Undo window")
+    func decideDeckTwoSwipesBeforeExpiry() async throws {
+        let server = UITestStubServer { method, path, _, _ in
+            if method == "GET" && path == "/engine/decide/deck" {
+                return (200, Self.jsonData(DemoFixtures.decideDeck))
+            }
+            if method == "GET" && path == "/t/t-auth-refresh/approval" {
+                return (200, Self.jsonData(DemoFixtures.approvalCard(for: "t-auth-refresh")!))
+            }
+            return (200, Self.mutatedOK())
+        }
+        let (client, _) = Self.makeClient(server: server)
+        let suiteName = "com.toolroll.tests.twoswipe.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = DecideDeckController(defaults: defaults)
+        controller.configure(client: client, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1")
+        await controller.reload()
+        #expect(controller.cards.count == 3)
+
+        // Swipe A (index 0: task:t-auth-refresh), then swipe B (now index 0: roadmap:rm-1) 1s later.
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        #expect(controller.triggerSwipe(.right, now: t0, autoFlush: true).allowed == true)
+        #expect(controller.triggerSwipe(.right, now: t0.addingTimeInterval(1.0), autoFlush: true).allowed == true)
+
+        #expect(server.writeCount() == 0)
+        #expect(controller.pendingCommits.map(\.card.id) == ["task:t-auth-refresh", "roadmap:rm-1"])
+
+        // ⌘Z undoes B first, keeping A still held unsent.
+        #expect(controller.undoHeldCommit() == true)
+        #expect(controller.pendingCommits.map(\.card.id) == ["task:t-auth-refresh"])
+        #expect(controller.currentCard?.id == "roadmap:rm-1")
+        #expect(server.writeCount() == 0)
+
+        // Second ⌘Z undoes A as well — zero writes ever sent.
+        #expect(controller.undoHeldCommit() == true)
+        #expect(controller.pendingCommits.isEmpty)
+        #expect(controller.currentCard?.id == "task:t-auth-refresh")
+        #expect(server.writeCount() == 0)
+
+        // Re-stage both at t0 and t0+2s; flushing at t0+4.1s sends ONLY A, leaving B still undoable.
+        controller.jumpTo(index: 0)
+        #expect(controller.triggerSwipe(.right, now: t0, autoFlush: false).allowed == true)
+        #expect(controller.triggerSwipe(.right, now: t0.addingTimeInterval(2.0), autoFlush: false).allowed == true)
+        await controller.flushDue(at: t0.addingTimeInterval(4.1))
+        #expect(controller.pendingCommits.map(\.card.id) == ["roadmap:rm-1"])
+        #expect(!server.hasRequest(method: "POST", path: "/engine/roadmap/items/rm-1/move"))
+        #expect(controller.undoHeldCommit() == true)
+        #expect(controller.pendingCommits.isEmpty)
+    }
+
+    @Test("Decide Deck shows N of M when capped and loads next page via cursor")
+    func decideDeckNOfMAndCursorPagination() async throws {
+        let page1 = DecideDeckResponse(
+            version: 1,
+            generatedAt: DemoFixtures.decideDeck.generatedAt,
+            project: nil,
+            projectName: "All projects",
+            totalCount: 3,
+            needsYouCount: 2,
+            roadmapInboxCount: 1,
+            canAct: true,
+            undoWindowMs: 4000,
+            room: "workspace",
+            hasMore: true,
+            nextCursor: "cursor-page-2",
+            cards: Array(DemoFixtures.decideDeck.cards.prefix(2))
+        )
+        let page2 = DecideDeckResponse(
+            version: 1,
+            generatedAt: DemoFixtures.decideDeck.generatedAt,
+            project: nil,
+            projectName: "All projects",
+            totalCount: 3,
+            needsYouCount: 2,
+            roadmapInboxCount: 1,
+            canAct: true,
+            undoWindowMs: 4000,
+            room: "workspace",
+            hasMore: nil,
+            nextCursor: nil,
+            cards: [DemoFixtures.decideDeck.cards[2]]
+        )
+        let server = UITestStubServer { method, path, query, _ in
+            if method == "GET" && path == "/engine/decide/deck" {
+                if query?.contains("cursor=cursor-page-2") == true {
+                    return (200, Self.jsonData(page2))
+                }
+                return (200, Self.jsonData(page1))
+            }
+            return (200, Self.mutatedOK())
+        }
+        let (client, _) = Self.makeClient(server: server)
+        let suiteName = "com.toolroll.tests.paging.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = DecideDeckController(defaults: defaults)
+        controller.configure(client: client, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1")
+        await controller.reload()
+
+        #expect(controller.cards.count == 2)
+        #expect(controller.isTruncated == true)
+        #expect(controller.paginationLabel == "2 of 3")
+        #expect(controller.remainingCount == 3)
+        #expect(controller.hasMoreCursor == true)
+
+        // Mount view with truncated state to confirm clean rendering.
+        let host = NSHostingView(rootView: DecideDeckMacView(controller: controller))
+        host.frame = NSRect(x: 0, y: 0, width: 820, height: 640)
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.width > 0)
+
+        await controller.loadMore()
+        #expect(controller.cards.count == 3)
+        #expect(controller.isTruncated == false)
+        #expect(controller.paginationLabel == nil)
+        #expect(controller.hasMoreCursor == false)
+        #expect(server.requests.contains { $0.path == "/engine/decide/deck" && $0.query == "cursor=cursor-page-2" })
+    }
+
+    @Test("Shortcuts act on focused item B after open A -> j, both with hidden inspector and visible inspector")
+    func shortcutsActOnFocusedItemNotPreviouslyInspected() async throws {
+        let server = UITestStubServer { method, path, _, _ in
+            if method == "GET" && path == "/engine/roadmap" {
+                return (200, Self.jsonData(DemoFixtures.roadmapBoard))
+            }
+            if method == "GET" && path == "/engine/roadmap/items/rm-1" {
+                return (200, Self.jsonData(DemoFixtures.roadmapDetail(for: "rm-1")))
+            }
+            if method == "GET" && path == "/engine/roadmap/items/rm-2" {
+                return (200, Self.jsonData(DemoFixtures.roadmapDetail(for: "rm-2")))
+            }
+            if method == "POST" && path == "/engine/roadmap/items/rm-2/promote-preview" {
+                return (200, Self.jsonData(RoadmapPromotePreviewResponse(
+                    version: 1,
+                    itemId: "rm-2",
+                    itemVersion: 1,
+                    boardId: "global",
+                    proposalDigest: "dig-2",
+                    repo: "/repos/toolroll",
+                    title: "Preserve scroll position",
+                    goal: "Goal",
+                    outOfScope: nil,
+                    touches: [],
+                    acceptance: [],
+                    contentProvenance: "person",
+                    createdVia: "mac",
+                    quarantined: false,
+                    planning: "skip",
+                    deliverable: "code",
+                    checks: nil,
+                    existingTaskIds: [],
+                    requiresAdditionalAck: false,
+                    allowAdditionalTask: false,
+                    projects: DemoFixtures.roadmapProjects
+                )))
+            }
+            return (200, Self.mutatedOK(itemId: "rm-2"))
+        }
+        let (client, port) = Self.makeClient(server: server)
+        let controller = RoadmapController()
+        var copied: [String] = []
+        controller.copyHandler = { copied.append($0) }
+        controller.configure(client: client, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(port)")
+        await controller.reloadBoard()
+
+        // 1. Open A (rm-1), hide inspector, move focus to B (rm-2) with j, then mutate B.
+        controller.isInspectorVisible = true
+        await controller.openItem("rm-1")
+        #expect(controller.selectedItemId == "rm-1")
+        controller.isInspectorVisible = false
+
+        #expect(controller.handleKey(RoadmapKeyInput(key: "j")) == .action(.moveDown))
+        #expect(controller.focusedItemId == "rm-2")
+        #expect(controller.activeTargetItemId == "rm-2")
+
+        #expect(controller.handleKey(RoadmapKeyInput(key: "i")) == .action(.assignMe))
+        try await Self.waitUntil { server.hasRequest(method: "PATCH", path: "/engine/roadmap/items/rm-2", bodyContains: "\"alex\"") }
+        #expect(server.hasRequest(method: "PATCH", path: "/engine/roadmap/items/rm-2", bodyContains: "\"alex\""))
+        #expect(!server.hasRequest(method: "PATCH", path: "/engine/roadmap/items/rm-1"))
+
+        #expect(controller.handleKey(RoadmapKeyInput(key: "s")) == .action(.status))
+        #expect(controller.activeQuickAction == RoadmapQuickActionPrompt(kind: .status, itemId: "rm-2"))
+        _ = controller.handleKey(RoadmapKeyInput(key: "Escape"))
+
+        #expect(controller.handleKey(RoadmapKeyInput(key: "p")) == .action(.priority))
+        #expect(controller.activeQuickAction == RoadmapQuickActionPrompt(kind: .priority, itemId: "rm-2"))
+        _ = controller.handleKey(RoadmapKeyInput(key: "Escape"))
+
+        #expect(controller.handleKey(RoadmapKeyInput(key: "l")) == .action(.labelAdd))
+        #expect(controller.activeQuickAction == RoadmapQuickActionPrompt(kind: .labelAdd, itemId: "rm-2"))
+        _ = controller.handleKey(RoadmapKeyInput(key: "Escape"))
+
+        #expect(controller.handleKey(RoadmapKeyInput(key: "t")) == .action(.promote))
+        try await Self.waitUntil { controller.promoteItemId == "rm-2" && !controller.isPromoteLoading }
+        #expect(controller.promoteItemId == "rm-2")
+        controller.promoteItemId = nil
+
+        #expect(controller.handleKey(RoadmapKeyInput(key: ".", command: true)) == .action(.copyId))
+        #expect(copied == ["rm-2"])
+
+        // Clearing focus via Escape with hidden inspector leaves no target (never mutates hidden rm-1).
+        #expect(controller.handleKey(RoadmapKeyInput(key: "Escape")) == .action(.escape))
+        #expect(controller.focusedItemId == nil)
+        #expect(controller.activeTargetItemId == nil)
+        let writesBeforeHiddenAssign = server.writeCount()
+        #expect(controller.handleKey(RoadmapKeyInput(key: "i")) == .action(.assignMe))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(server.writeCount() == writesBeforeHiddenAssign)
+
+        // 2. Visible inspector: open A (rm-1), press j -> focus AND inspector selection move to B (rm-2).
+        controller.isInspectorVisible = true
+        await controller.openItem("rm-1")
+        #expect(controller.handleKey(RoadmapKeyInput(key: "j")) == .action(.moveDown))
+        #expect(controller.focusedItemId == "rm-2")
+        #expect(controller.selectedItemId == "rm-2")
+        try await Self.waitUntil { controller.selectedDetail?.item.id == "rm-2" }
+        #expect(controller.selectedDetail?.item.id == "rm-2")
+    }
+
+    @Test("Native AppKit NSEvent key dispatch drives Roadmap and Decide Deck monitors and yields to text inputs")
+    func nativeAppKitKeyEventDispatch() async throws {
+        let server = UITestStubServer { method, path, _, _ in
+            if method == "GET" && path == "/engine/roadmap" {
+                return (200, Self.jsonData(DemoFixtures.roadmapBoard))
+            }
+            if method == "GET" && path == "/engine/roadmap/items/rm-1" {
+                return (200, Self.jsonData(DemoFixtures.roadmapDetail(for: "rm-1")))
+            }
+            if method == "GET" && path == "/engine/roadmap/items/rm-2" {
+                return (200, Self.jsonData(DemoFixtures.roadmapDetail(for: "rm-2")))
+            }
+            return (200, Self.mutatedOK(itemId: "rm-2"))
+        }
+        let (client, port) = Self.makeClient(server: server)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+
+        let roadmap = RoadmapController()
+        roadmap.configure(client: client, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(port)")
+        await roadmap.reloadBoard()
+        await roadmap.openItem("rm-1")
+
+        let keyDown: (String, UInt16, NSEvent.ModifierFlags) -> NSEvent = { chars, code, flags in
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: flags,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: code
+            )!
+        }
+
+        // Dispatch real AppKit NSEvents: j -> i -> Cmd+B
+        let handledJ = RoadmapKeyMonitorView.Coordinator.dispatch(
+            event: keyDown("j", 38, []),
+            hostWindow: window,
+            onKey: { roadmap.handleKey($0) != .unhandled },
+            onUndo: { roadmap.undoCoordinator.undo() },
+            onRedo: { roadmap.undoCoordinator.redo() }
+        )
+        #expect(handledJ == true)
+        #expect(roadmap.focusedItemId == "rm-2")
+
+        let handledI = RoadmapKeyMonitorView.Coordinator.dispatch(
+            event: keyDown("i", 34, []),
+            hostWindow: window,
+            onKey: { roadmap.handleKey($0) != .unhandled },
+            onUndo: { roadmap.undoCoordinator.undo() },
+            onRedo: { roadmap.undoCoordinator.redo() }
+        )
+        #expect(handledI == true)
+        try await Self.waitUntil { server.hasRequest(method: "PATCH", path: "/engine/roadmap/items/rm-2", bodyContains: "\"alex\"") }
+        #expect(server.hasRequest(method: "PATCH", path: "/engine/roadmap/items/rm-2", bodyContains: "\"alex\""))
+
+        let handledCmdB = RoadmapKeyMonitorView.Coordinator.dispatch(
+            event: keyDown("b", 11, [.command]),
+            hostWindow: window,
+            onKey: { roadmap.handleKey($0) != .unhandled },
+            onUndo: { roadmap.undoCoordinator.undo() },
+            onRedo: { roadmap.undoCoordinator.redo() }
+        )
+        #expect(handledCmdB == true)
+        #expect(roadmap.layout == .list)
+
+        // When an NSTextField is first responder, native key monitor MUST NOT intercept typing.
+        let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        window.contentView?.addSubview(textField)
+        window.makeFirstResponder(textField)
+        let stolenWhileEditing = RoadmapKeyMonitorView.Coordinator.dispatch(
+            event: keyDown("j", 38, []),
+            hostWindow: window,
+            onKey: { roadmap.handleKey($0) != .unhandled },
+            onUndo: { roadmap.undoCoordinator.undo() },
+            onRedo: { roadmap.undoCoordinator.redo() }
+        )
+        #expect(stolenWhileEditing == false)
+
+        // Reset firstResponder and verify DecideDeckKeyMonitorView native NSEvent dispatch (Right arrow -> Cmd+Z).
+        window.makeFirstResponder(nil)
+        let suiteName = "com.toolroll.tests.deckkeys.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let decide = DecideDeckController(defaults: defaults)
+        decide.configure(client: nil, isDemo: true)
+        decide.jumpTo(index: 1)
+
+        let handledRight = DecideDeckKeyMonitorView.Coordinator.dispatch(
+            event: keyDown("", 124, []),
+            hostWindow: window,
+            onLeft: { _ = decide.triggerSwipe(.left, autoFlush: false) },
+            onRight: { _ = decide.triggerSwipe(.right, autoFlush: false) },
+            onUp: { _ = decide.triggerSwipe(.up, autoFlush: false) },
+            onPrev: { decide.stepPrevious() },
+            onNext: { decide.stepNext() },
+            onUndo: { decide.undoHeldCommit() }
+        )
+        #expect(handledRight == true)
+        #expect(decide.pendingCommits.count == 1)
+
+        let handledUndo = DecideDeckKeyMonitorView.Coordinator.dispatch(
+            event: keyDown("z", 6, [.command]),
+            hostWindow: window,
+            onLeft: { _ = decide.triggerSwipe(.left, autoFlush: false) },
+            onRight: { _ = decide.triggerSwipe(.right, autoFlush: false) },
+            onUp: { _ = decide.triggerSwipe(.up, autoFlush: false) },
+            onPrev: { decide.stepPrevious() },
+            onNext: { decide.stepNext() },
+            onUndo: { decide.undoHeldCommit() }
+        )
+        #expect(handledUndo == true)
+        #expect(decide.pendingCommits.isEmpty)
+        #expect(decide.currentCard?.id == "roadmap:rm-1")
     }
 }

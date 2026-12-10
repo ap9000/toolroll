@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "8d9e9b2798ccf0ef17c0608eed6d577b8ae98aa8df6f4c6fa7d610fcd5e0f231"
+    public static let engineContractDigest = "f8056080f8d2ffd625902a175a9a1b638f4fd895e1d088e28abba44b7cef4e51"
     public static let engineAPIVersion = 1
 }
 
@@ -3112,8 +3112,9 @@ public struct RoadmapColumnPageResponse: Codable, Equatable, Sendable {
     public let totalCount: Int
     public let hasMore: Bool
     public let nextCursor: String?
+    public let reset: Bool?
 
-    public init(version: Int = 1, boardId: String, columnId: String, items: [RoadmapCard] = [], totalCount: Int, hasMore: Bool, nextCursor: String? = nil) {
+    public init(version: Int = 1, boardId: String, columnId: String, items: [RoadmapCard] = [], totalCount: Int, hasMore: Bool, nextCursor: String? = nil, reset: Bool? = nil) {
         self.version = version
         self.boardId = boardId
         self.columnId = columnId
@@ -3121,6 +3122,7 @@ public struct RoadmapColumnPageResponse: Codable, Equatable, Sendable {
         self.totalCount = totalCount
         self.hasMore = hasMore
         self.nextCursor = nextCursor
+        self.reset = reset
     }
 }
 

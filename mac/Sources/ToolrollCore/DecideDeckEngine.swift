@@ -123,6 +123,112 @@ public enum DecideDeckPolicy {
     }
 }
 
+public struct WorkspaceSessionIdentity: Sendable, Equatable {
+    public let origin: String
+    public let account: String
+    public let workspaceId: String?
+    public let isDemo: Bool
+    public let clientToken: ObjectIdentifier?
+
+    public init(
+        origin: String,
+        account: String,
+        workspaceId: String? = nil,
+        isDemo: Bool,
+        clientToken: ObjectIdentifier?
+    ) {
+        self.origin = origin
+        self.account = account
+        self.workspaceId = workspaceId
+        self.isDemo = isDemo
+        self.clientToken = clientToken
+    }
+}
+
+public struct DecideCardPresentation: Sendable, Equatable {
+    public let rightVerdict: DecideSwipeVerdict
+    public let topBanner: String?
+    public let bannerDismissible: Bool
+    public let visibleFacts: [String]
+    public let visibleCaveats: [String]
+
+    public init(
+        rightVerdict: DecideSwipeVerdict,
+        topBanner: String?,
+        bannerDismissible: Bool,
+        visibleFacts: [String],
+        visibleCaveats: [String]
+    ) {
+        self.rightVerdict = rightVerdict
+        self.topBanner = topBanner
+        self.bannerDismissible = bannerDismissible
+        self.visibleFacts = visibleFacts
+        self.visibleCaveats = visibleCaveats
+    }
+
+    /// Resolves a single consolidated top banner and deduplicates protected-work / password copy
+    /// so every gated card states its requirement once.
+    public static func resolve(
+        card: DecideCard,
+        activeBanner: String? = nil,
+        dragDirection: DecideSwipeDirection? = nil
+    ) -> DecideCardPresentation {
+        let rightVerdict = DecideDeckPolicy.evaluate(card: card, direction: .right)
+        let dragVerdict = dragDirection.map { DecideDeckPolicy.evaluate(card: card, direction: $0) }
+
+        let topBanner: String?
+        let bannerDismissible: Bool
+        if let drag = dragVerdict, !drag.allowed, let why = drag.reason, !why.isEmpty {
+            topBanner = why
+            bannerDismissible = false
+        } else if let active = activeBanner?.trimmingCharacters(in: .whitespacesAndNewlines), !active.isEmpty {
+            topBanner = active
+            bannerDismissible = true
+        } else if !rightVerdict.allowed, let why = rightVerdict.reason, !why.isEmpty {
+            topBanner = why
+            bannerDismissible = false
+        } else {
+            topBanner = nil
+            bannerDismissible = false
+        }
+
+        let bannerLower = (topBanner ?? "").lowercased()
+        let authGated = card.requiresAuth != "none" || rightVerdict.blockCode == "auth-required"
+        let bannerMentionsProtected = bannerLower.contains("protected") || bannerLower.contains("two approvers")
+        let bannerMentionsAuth = bannerLower.contains("password") || bannerLower.contains("passkey")
+
+        let visibleFacts = card.facts.filter { fact in
+            let lower = fact.lowercased()
+            if authGated && bannerMentionsProtected && lower == "protected work" {
+                return false
+            }
+            return true
+        }
+
+        let visibleCaveats = card.caveats.filter { caveat in
+            let lower = caveat.lowercased()
+            if !bannerLower.isEmpty && lower == bannerLower {
+                return false
+            }
+            if authGated && bannerMentionsProtected && lower.contains("protected work") && lower.contains("two approvers") {
+                return false
+            }
+            if authGated && bannerMentionsAuth && (lower.contains("password") || lower.contains("passkey")) {
+                return false
+            }
+            return true
+        }
+
+        return DecideCardPresentation(
+            rightVerdict: rightVerdict,
+            topBanner: topBanner,
+            bannerDismissible: bannerDismissible,
+            visibleFacts: visibleFacts,
+            visibleCaveats: visibleCaveats
+        )
+    }
+}
+
 public struct DecidePendingCommit: Sendable, Equatable, Identifiable {
     public let id: String
     public let card: DecideCard
@@ -131,6 +237,8 @@ public struct DecidePendingCommit: Sendable, Equatable, Identifiable {
     public let note: String?
     public let createdAt: Date
     public let expiresAt: Date
+    public let undoWindowSeconds: TimeInterval
+    public let sessionGeneration: UInt64
 
     public init(
         id: String = UUID().uuidString,
@@ -139,15 +247,19 @@ public struct DecidePendingCommit: Sendable, Equatable, Identifiable {
         direction: DecideSwipeDirection,
         note: String? = nil,
         createdAt: Date = Date(),
-        undoWindowSeconds: TimeInterval = DecideDeckPolicy.defaultUndoWindowSeconds
+        undoWindowSeconds: TimeInterval = DecideDeckPolicy.defaultUndoWindowSeconds,
+        sessionGeneration: UInt64 = 0
     ) {
+        let window = max(0.1, undoWindowSeconds)
         self.id = id
         self.card = card
         self.choice = choice
         self.direction = direction
         self.note = note
         self.createdAt = createdAt
-        self.expiresAt = createdAt.addingTimeInterval(max(0.1, undoWindowSeconds))
+        self.undoWindowSeconds = window
+        self.expiresAt = createdAt.addingTimeInterval(window)
+        self.sessionGeneration = sessionGeneration
     }
 
     public func isDue(at now: Date) -> Bool {
@@ -160,12 +272,23 @@ public struct DecidePendingCommit: Sendable, Equatable, Identifiable {
 }
 
 public struct DecideUndoHoldBuffer: Sendable, Equatable {
-    public private(set) var pending: DecidePendingCommit?
+    public private(set) var queue: [DecidePendingCommit]
 
-    public init(pending: DecidePendingCommit? = nil) {
-        self.pending = pending
+    public var pending: DecidePendingCommit? { queue.last }
+    public var isEmpty: Bool { queue.isEmpty }
+    public var count: Int { queue.count }
+    public var pendingCardIds: Set<String> { Set(queue.map(\.card.id)) }
+
+    public init(queue: [DecidePendingCommit] = []) {
+        self.queue = queue
     }
 
+    public init(pending: DecidePendingCommit?) {
+        self.queue = pending.map { [$0] } ?? []
+    }
+
+    /// Stages a new pending commit with its own independent Undo window.
+    /// Never displaces or flushes earlier queued swipes.
     @discardableResult
     public mutating func stage(
         card: DecideCard,
@@ -173,30 +296,63 @@ public struct DecideUndoHoldBuffer: Sendable, Equatable {
         direction: DecideSwipeDirection,
         note: String? = nil,
         now: Date = Date(),
-        undoWindowSeconds: TimeInterval = DecideDeckPolicy.defaultUndoWindowSeconds
+        undoWindowSeconds: TimeInterval = DecideDeckPolicy.defaultUndoWindowSeconds,
+        sessionGeneration: UInt64 = 0
     ) -> DecidePendingCommit? {
-        let displaced = pending
-        pending = DecidePendingCommit(
+        guard !queue.contains(where: { $0.card.id == card.id }) else { return nil }
+        let commit = DecidePendingCommit(
             card: card,
             choice: choice,
             direction: direction,
             note: note,
             createdAt: now,
-            undoWindowSeconds: undoWindowSeconds
+            undoWindowSeconds: undoWindowSeconds,
+            sessionGeneration: sessionGeneration
         )
-        return displaced
+        queue.append(commit)
+        return commit
     }
 
-    public mutating func undo() -> DecidePendingCommit? {
-        guard let current = pending else { return nil }
-        pending = nil
-        return current
+    /// Undoes the specified pending commit, or the most recent one (LIFO) if `id` is nil.
+    public mutating func undo(id: String? = nil) -> DecidePendingCommit? {
+        guard !queue.isEmpty else { return nil }
+        if let id {
+            guard let idx = queue.firstIndex(where: { $0.id == id }) else { return nil }
+            return queue.remove(at: idx)
+        }
+        return queue.removeLast()
+    }
+
+    /// Removes and returns the commit matching `id` when its individual hold window expires.
+    public mutating func take(id: String) -> DecidePendingCommit? {
+        guard let idx = queue.firstIndex(where: { $0.id == id }) else { return nil }
+        return queue.remove(at: idx)
     }
 
     public mutating func takeIfDue(at now: Date) -> DecidePendingCommit? {
-        guard let current = pending, current.isDue(at: now) else { return nil }
-        pending = nil
-        return current
+        guard let idx = queue.firstIndex(where: { $0.isDue(at: now) }) else { return nil }
+        return queue.remove(at: idx)
+    }
+
+    public mutating func takeAllDue(at now: Date) -> [DecidePendingCommit] {
+        var due: [DecidePendingCommit] = []
+        var remaining: [DecidePendingCommit] = []
+        for item in queue {
+            if item.isDue(at: now) {
+                due.append(item)
+            } else {
+                remaining.append(item)
+            }
+        }
+        queue = remaining
+        return due
+    }
+
+    @discardableResult
+    public mutating func clear() -> [DecidePendingCommit] {
+        let removed = queue
+        queue.removeAll()
+        return removed
     }
 }
 

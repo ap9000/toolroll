@@ -385,4 +385,312 @@ struct RoadmapAndDeckTests {
         #expect(swipe.record(phase: .changed, deltaX: 110, deltaY: 2, isMomentum: false) == nil)
         #expect(swipe.record(phase: .ended, deltaX: 0, deltaY: 0, isMomentum: false) == .right)
     }
+
+    @Test("DecideUndoHoldBuffer retains independent Undo windows across multiple swipes (LIFO and targeted undo)")
+    func decideUndoBufferIndependentWindows() {
+        let cardA = DemoFixtures.decideDeck.cards[0]
+        let cardB = DemoFixtures.decideDeck.cards[1]
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        var buffer = DecideUndoHoldBuffer()
+        let stagedA = buffer.stage(card: cardA, choice: cardA.mainChoice!, direction: .right, now: t0, undoWindowSeconds: 4.0)
+        let stagedB = buffer.stage(card: cardB, choice: cardB.mainChoice!, direction: .right, now: t0.addingTimeInterval(1.0), undoWindowSeconds: 4.0)
+        #expect(stagedA?.card.id == cardA.id)
+        #expect(stagedB?.card.id == cardB.id)
+        #expect(buffer.count == 2)
+        #expect(buffer.queue.map(\.card.id) == [cardA.id, cardB.id])
+        #expect(buffer.takeAllDue(at: t0.addingTimeInterval(3.9)).isEmpty)
+
+        // At t0 + 4.1s, only A is due; B still has 0.9s of its own Undo window left.
+        let due1 = buffer.takeAllDue(at: t0.addingTimeInterval(4.1))
+        #expect(due1.map(\.card.id) == [cardA.id])
+        #expect(buffer.queue.map(\.card.id) == [cardB.id])
+
+        // Undo restores B without sending.
+        let undoneB = buffer.undo()
+        #expect(undoneB?.card.id == cardB.id)
+        #expect(buffer.isEmpty)
+
+        // Targeted undo removes the earlier card while preserving the newer card.
+        let a2 = buffer.stage(card: cardA, choice: cardA.mainChoice!, direction: .right, now: t0, undoWindowSeconds: 4.0)!
+        _ = buffer.stage(card: cardB, choice: cardB.mainChoice!, direction: .right, now: t0.addingTimeInterval(1.0), undoWindowSeconds: 4.0)!
+        #expect(buffer.undo(id: a2.id)?.card.id == cardA.id)
+        #expect(buffer.queue.map(\.card.id) == [cardB.id])
+    }
+
+    @Test("Switching workspaces/accounts cancels pending Decide Deck actions, clears Roadmap undo history, and rejects late responses")
+    @MainActor
+    func workspaceSwitchIsolatesControllersAndUndo() async throws {
+        let serverA = StubServer { req, _ in
+            if req.method == "GET" && req.path == "/engine/roadmap" {
+                return StubReply(status: 200, body: Self.jsonData(DemoFixtures.roadmapBoard), headers: ["Content-Type": "application/json"])
+            }
+            if req.method == "GET" && req.path == "/engine/decide/deck" {
+                let fastDeck = DecideDeckResponse(
+                    version: 1,
+                    generatedAt: DemoFixtures.decideDeck.generatedAt,
+                    project: nil,
+                    projectName: "Workspace A",
+                    totalCount: DemoFixtures.decideDeck.cards.count,
+                    needsYouCount: 2,
+                    roadmapInboxCount: 1,
+                    canAct: true,
+                    undoWindowMs: 500,
+                    room: "workspace",
+                    cards: DemoFixtures.decideDeck.cards
+                )
+                return StubReply(status: 200, body: Self.jsonData(fastDeck), headers: ["Content-Type": "application/json"])
+            }
+            return StubReply(status: 200, body: Self.mutatedOK(), headers: ["Content-Type": "application/json"])
+        }
+        let serverB = StubServer { req, _ in
+            if req.method == "GET" && req.path == "/engine/roadmap" {
+                return StubReply(status: 200, body: Self.jsonData(DemoFixtures.roadmapBoard), headers: ["Content-Type": "application/json"])
+            }
+            if req.method == "GET" && req.path == "/engine/decide/deck" {
+                return StubReply(status: 200, body: Self.jsonData(DemoFixtures.decideDeck), headers: ["Content-Type": "application/json"])
+            }
+            return StubReply(status: 200, body: Self.mutatedOK(), headers: ["Content-Type": "application/json"])
+        }
+        let portA = StubRegistry.register(serverA)
+        let portB = StubRegistry.register(serverB)
+        let clientA = ToolrollClient(localSession: .stub(port: portA, account: "alex"), session: StubURLProtocol.session())
+        let clientB = ToolrollClient(localSession: .stub(port: portB, account: "sam"), session: StubURLProtocol.session())
+
+        let roadmap = RoadmapController()
+        roadmap.configure(client: clientA, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(portA)", workspaceId: "ws-a")
+        await roadmap.reloadBoard()
+        #expect(await roadmap.moveItem(itemId: "rm-1", toColumnId: "next_up") == true)
+        #expect(roadmap.undoCoordinator.canUndo == true)
+
+        let suiteName = "com.toolroll.tests.switch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let decide = DecideDeckController(defaults: defaults)
+        decide.configure(client: clientA, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(portA)", workspaceId: "ws-a")
+        await decide.reload()
+        decide.jumpTo(index: 1) // roadmap:rm-1
+        #expect(decide.triggerSwipe(.right, autoFlush: true).allowed == true)
+        #expect(decide.pendingCommits.count == 1)
+
+        let writesABeforeSwitch = serverA.requests.filter { $0.method != "GET" }.count
+
+        // Switch to Workspace B (different account + client + workspaceId) before the 500ms hold fires.
+        roadmap.configure(client: clientB, isDemo: false, viewerName: "sam", originURL: "http://127.0.0.1:\(portB)", workspaceId: "ws-b")
+        decide.configure(client: clientB, isDemo: false, viewerName: "sam", originURL: "http://127.0.0.1:\(portB)", workspaceId: "ws-b")
+
+        #expect(roadmap.board == nil)
+        #expect(roadmap.selectedDetail == nil)
+        #expect(roadmap.undoCoordinator.canUndo == false)
+        #expect(roadmap.undoCoordinator.undo() == false)
+        #expect(decide.pendingCommits.isEmpty)
+        #expect(decide.deck == nil)
+        #expect(decide.cards.isEmpty)
+
+        // Wait past the cancelled 500ms timer window to verify Workspace A's queued swipe never fires on A or B.
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(serverA.requests.filter { $0.method != "GET" }.count == writesABeforeSwitch)
+        #expect(serverB.requests.filter { $0.method != "GET" }.isEmpty)
+    }
+
+    @Test("Decide Deck Send back always submits approve=0 with a 32-char hex request token and refuses when saved notes wait")
+    func decideSendBackNeverApprovesRebuild() async throws {
+        let server = StubServer { _, _ in
+            StubReply(
+                status: 200,
+                body: Data(#"{"outcome":"done","words":"Sent back. The revision is filed."}"#.utf8),
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        let port = StubRegistry.register(server)
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+
+        let resultCard = DecideCard(
+            id: "task:t-res-1",
+            kind: "result",
+            source: "needs-you",
+            title: "Result ready",
+            age: "2m",
+            href: "/t/t-res-1",
+            chip: "Ready",
+            chipTone: "needs",
+            swipeAllowed: true,
+            requiresAuth: "none",
+            taskId: "t-res-1",
+            isPaid: false,
+            hasSecurityFinding: false,
+            alreadyAnswered: false,
+            hasUnansweredRequiredQuestion: false
+        )
+        let sendBack = DecideChoice(
+            id: "send-back",
+            label: "Send back",
+            tone: "neutral",
+            destructive: false,
+            swipeAllowed: true,
+            requiresAuth: "none",
+            opensPrompt: "note",
+            actKind: "send-back-result",
+            endpoint: "/r/42/comment",
+            taskId: "t-res-1",
+            runId: 42,
+            batch: "",
+            source: "scope-digest-abc",
+            withAcceptance: false
+        )
+
+        let res = try await client.executeDecideChoice(card: resultCard, choice: sendBack, note: "Add timeout coverage")
+        #expect(res.ok == true)
+        let req = try #require(server.requests.first)
+        #expect(req.method == "POST")
+        #expect(req.path == "/r/42/comment")
+        let items = URLComponents(string: "http://example.invalid?\(req.body)")?.queryItems ?? []
+        let fields = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+        #expect(fields["approve"] == "0")
+        #expect(fields["intent"] == "revise")
+        #expect(fields["note"] == "Add timeout coverage")
+        #expect(fields["source"] == "scope-digest-abc")
+        #expect(fields["batch"] == "")
+        let token = fields["request"] ?? ""
+        #expect(token.count == 32 && token.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+
+        // Non-empty waiting batch refuses without writing so saved notes are never dropped.
+        let withBatch = DecideChoice(
+            id: "send-back",
+            label: "Send back",
+            tone: "neutral",
+            destructive: false,
+            swipeAllowed: true,
+            requiresAuth: "none",
+            opensPrompt: "note",
+            actKind: "send-back-result",
+            endpoint: "/r/42/comment",
+            taskId: "t-res-1",
+            runId: 42,
+            batch: "7,8",
+            source: "scope-digest-abc",
+            withAcceptance: false
+        )
+        let blocked = try await client.executeDecideChoice(card: resultCard, choice: withBatch, note: "Extra note")
+        #expect(blocked.ok == false)
+        #expect(blocked.needsCardOpen == true)
+        #expect(server.requests.count == 1)
+    }
+
+    @Test("Gated protected-work card consolidates password and two-approvers copy into one message")
+    func gatedCardSinglePasswordMessage() {
+        let gatedCard = DecideCard(
+            id: "task:t-prot",
+            kind: "plan",
+            source: "needs-you",
+            title: "Rotate signing keys",
+            age: "2m",
+            href: "/t/t-prot",
+            chip: "Plan",
+            chipTone: "ask",
+            facts: ["2 paths", "Protected work"],
+            caveats: ["Protected work requires two approvers.", "Needs your password on the task page."],
+            swipeAllowed: false,
+            blockCode: "auth-required",
+            reason: "Protected work — two approvers and your password on the task page.",
+            requiresAuth: "password",
+            mainChoice: DecideChoice(
+                id: "approve",
+                label: "Approve",
+                tone: "primary",
+                destructive: false,
+                swipeAllowed: false,
+                blockCode: "auth-required",
+                reason: "Protected work — two approvers and your password on the task page.",
+                requiresAuth: "password",
+                opensPrompt: "card",
+                actKind: "approve-plan",
+                taskId: "t-prot",
+                digest: "d-prot",
+                withAcceptance: false
+            ),
+            otherChoices: [],
+            upChoice: nil,
+            taskId: "t-prot",
+            isPaid: false,
+            hasSecurityFinding: false,
+            alreadyAnswered: false,
+            hasUnansweredRequiredQuestion: false
+        )
+
+        let pres = DecideCardPresentation.resolve(card: gatedCard)
+        #expect(pres.rightVerdict.allowed == false)
+        #expect(pres.topBanner == "Protected work — two approvers and your password on the task page.")
+        #expect(pres.bannerDismissible == false)
+        #expect(pres.visibleFacts == ["2 paths"])
+        #expect(pres.visibleCaveats.isEmpty)
+
+        // Swiping right sets activeBanner to the same reason; presentation still yields one banner.
+        let afterSwipe = DecideCardPresentation.resolve(card: gatedCard, activeBanner: pres.rightVerdict.reason)
+        #expect(afterSwipe.topBanner == pres.topBanner)
+        #expect(afterSwipe.visibleFacts == ["2 paths"])
+        #expect(afterSwipe.visibleCaveats.isEmpty)
+    }
+
+    @Test("RoadmapController.loadMore replaces stale group items when server signals reset=true")
+    @MainActor
+    func roadmapLoadMoreReplacesOnReset() async throws {
+        let initialBoard = RoadmapBoardResponse(
+            version: 1,
+            board: DemoFixtures.roadmapBoard.board,
+            columns: [
+                RoadmapColumnView(
+                    id: "inbox",
+                    name: "Inbox",
+                    role: "inbox",
+                    wipLimit: nil,
+                    position: 1000,
+                    totalCount: 3,
+                    shownCount: 2,
+                    hasMore: true,
+                    nextCursor: "stale-cur",
+                    items: [DemoFixtures.roadmapCards[0], DemoFixtures.roadmapCards[1]]
+                ),
+            ],
+            groups: nil,
+            projects: DemoFixtures.roadmapProjects,
+            latestSeq: 12,
+            canEdit: true,
+            totalCount: 3,
+            shownCount: 2
+        )
+        let resetPage = RoadmapColumnPageResponse(
+            version: 1,
+            boardId: "global",
+            columnId: "inbox",
+            items: [DemoFixtures.roadmapCards[2], DemoFixtures.roadmapCards[1]],
+            totalCount: 3,
+            hasMore: true,
+            nextCursor: "fresh-cur",
+            reset: true
+        )
+
+        let server = StubServer { req, _ in
+            if req.method == "GET" && req.path == "/engine/roadmap" {
+                return StubReply(status: 200, body: Self.jsonData(initialBoard), headers: ["Content-Type": "application/json"])
+            }
+            if req.method == "GET" && req.path == "/engine/roadmap/column/inbox" {
+                return StubReply(status: 200, body: Self.jsonData(resetPage), headers: ["Content-Type": "application/json"])
+            }
+            return StubReply(status: 200, body: Self.mutatedOK(), headers: ["Content-Type": "application/json"])
+        }
+        let port = StubRegistry.register(server)
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+
+        let controller = RoadmapController()
+        controller.configure(client: client, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(port)")
+        await controller.reloadBoard()
+        let inbox = try #require(controller.displayGroups.first)
+        #expect(inbox.items.map(\.id) == ["rm-1", "rm-2"])
+
+        await controller.loadMore(group: inbox)
+        let refreshed = try #require(controller.displayGroups.first)
+        #expect(refreshed.items.map(\.id) == ["rm-3", "rm-2"])
+        #expect(refreshed.nextCursor == "fresh-cur")
+    }
 }

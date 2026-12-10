@@ -745,4 +745,60 @@ describe("Roadmap HTTP, Engine API, and SSE", () => {
     expect(samPage2.totalCount).toBe(3);
     expect([...samHigh.items, ...samPage2.items].some(i => i.id === idBeta)).toBe(false);
   });
+
+  test("stale column pagination cursor restarts cleanly after concurrent moves instead of repeating or omitting items", async () => {
+    const h = await startHarness();
+    const alex = await h.signIn("alex");
+
+    const ids: string[] = [];
+    for (const label of ["First", "Second", "Third", "Fourth"]) {
+      const created = await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+        title: `Concurrent move ${label}`,
+        repo: h.repoA,
+        columnId: "inbox",
+      });
+      expect(created.status).toBe(201);
+      ids.push((created.json as { itemId: string }).itemId);
+    }
+    const [id1, id2, id3, id4] = ids as [string, string, string, string];
+
+    const page1Resp = await apiJson(h.base, "GET", "/engine/roadmap?limit=2", alex);
+    expect(page1Resp.status).toBe(200);
+    const board1 = roadmapBoardSchema.parse(page1Resp.json);
+    const inbox1 = board1.columns.find(c => c.id === "inbox")!;
+    expect(inbox1.items.map(i => i.id)).toEqual([id1, id2]);
+    expect(inbox1.hasMore).toBe(true);
+    const staleCursor = inbox1.nextCursor!;
+
+    // Concurrent moves across the page boundary: seen item 1 moves past item 3, unseen item 3 moves before item 2.
+    expect((await apiJson(h.base, "POST", `/engine/roadmap/items/${id1}/move`, alex, { columnId: "inbox", position: 3500 })).status).toBe(200);
+    expect((await apiJson(h.base, "POST", `/engine/roadmap/items/${id3}/move`, alex, { columnId: "inbox", position: 500 })).status).toBe(200);
+
+    // Paging with the stale cursor resets cleanly instead of returning [id1, id4] and silently dropping id3.
+    const stalePageResp = await apiJson(
+      h.base,
+      "GET",
+      `/engine/roadmap/column/inbox?limit=2&cursor=${encodeURIComponent(staleCursor)}`,
+      alex,
+    );
+    expect(stalePageResp.status).toBe(200);
+    const stalePage = roadmapColumnPageSchema.parse(stalePageResp.json);
+    expect(stalePage.reset).toBe(true);
+    expect(stalePage.items.map(i => i.id)).toEqual([id3, id2]);
+    expect(stalePage.hasMore).toBe(true);
+    expect(stalePage.nextCursor).toBeTruthy();
+
+    // Continuing with the fresh cursor covers all four items with zero repeats and zero omissions.
+    const nextPageResp = await apiJson(
+      h.base,
+      "GET",
+      `/engine/roadmap/column/inbox?limit=2&cursor=${encodeURIComponent(stalePage.nextCursor!)}`,
+      alex,
+    );
+    expect(nextPageResp.status).toBe(200);
+    const nextPage = roadmapColumnPageSchema.parse(nextPageResp.json);
+    expect(nextPage.reset).toBeUndefined();
+    expect(nextPage.items.map(i => i.id)).toEqual([id1, id4]);
+    expect(nextPage.hasMore).toBe(false);
+  });
 });

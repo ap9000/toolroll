@@ -399,11 +399,18 @@ extension ToolrollClient {
         return try await send(req, as: RoadmapSplitBoardResponse.self)
     }
 
-    public func fetchDecideDeck(project: String? = nil) async throws -> DecideDeckResponse {
+    public func fetchDecideDeck(project: String? = nil, cursor: String? = nil) async throws -> DecideDeckResponse {
         var comps = URLComponents()
         comps.path = "/engine/decide/deck"
+        var items: [URLQueryItem] = []
         if let project, !project.isEmpty {
-            comps.queryItems = [URLQueryItem(name: "project", value: project)]
+            items.append(URLQueryItem(name: "project", value: project))
+        }
+        if let cursor, !cursor.isEmpty {
+            items.append(URLQueryItem(name: "cursor", value: cursor))
+        }
+        if !items.isEmpty {
+            comps.queryItems = items
         }
         let req = try makeRequest(path: comps.string ?? "/engine/decide/deck")
         return try await send(req, as: DecideDeckResponse.self)
@@ -473,7 +480,15 @@ extension ToolrollClient {
             guard let taskId = choice.taskId, let runId = choice.runId, !trimmed.isEmpty else {
                 return DecideExecutionResult(ok: false, message: "Add a short note explaining what should change.")
             }
-            let words = try await sendBackResult(taskId: taskId, runId: runId, source: choice.source ?? "deck", note: trimmed)
+            if let batch = choice.batch, !batch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return DecideExecutionResult(
+                    ok: false,
+                    message: "This result has saved notes waiting. Open the result to send it back.",
+                    needsCardOpen: true
+                )
+            }
+            // Deck Send back only requests changes; never silently approves another build without showing/binding execution terms.
+            let words = try await sendBackResult(taskId: taskId, runId: runId, source: choice.source ?? "none", note: trimmed)
             return DecideExecutionResult(ok: true, message: words)
 
         case "answer-decision":

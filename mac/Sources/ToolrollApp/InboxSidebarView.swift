@@ -455,7 +455,7 @@ public struct InboxSidebarView: View {
 
     private var decideNavRow: some View {
         let isDecideActive = store.workspaceMode == .decide
-        let waiting = store.decideController.cards.count
+        let waiting = store.decideController.remainingCount
         return Button {
             withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
                 if isDecideActive {

@@ -30,12 +30,18 @@ public final class DecideDeckController: ObservableObject {
     @Published public var statusLine: String?
     @Published public var notePrompt: DecideNotePrompt?
     @Published public var isLoading: Bool = false
+    @Published public var isLoadingMore: Bool = false
     @Published public var projectFilter: String?
+    @Published public private(set) var sendingLabels: [String] = []
+    @Published public private(set) var sessionGeneration: UInt64 = 0
 
     private let defaults: UserDefaults
     private var client: ToolrollClient?
     private var isDemo: Bool = false
-    private var holdTimerTask: Task<Void, Never>?
+    private var sessionIdentity: WorkspaceSessionIdentity?
+    private var holdTimerTasks: [String: Task<Void, Never>] = [:]
+    private var inFlightExecutionTasks: [String: Task<Void, Never>] = [:]
+    private var inFlightCardIds: Set<String> = []
     public var onOpenCard: (@MainActor (DecideCard) -> Void)?
     public var onMutated: (@MainActor () async -> Void)?
 
@@ -44,12 +50,61 @@ public final class DecideDeckController: ObservableObject {
         self.isEnabled = DecideDeckPreferences.isEnabled(defaults: defaults)
     }
 
-    public func configure(client: ToolrollClient?, isDemo: Bool) {
+    public func configure(
+        client: ToolrollClient?,
+        isDemo: Bool,
+        viewerName: String = "",
+        originURL: String = "",
+        workspaceId: String? = nil
+    ) {
+        let nextIdentity = WorkspaceSessionIdentity(
+            origin: originURL,
+            account: viewerName,
+            workspaceId: workspaceId,
+            isDemo: isDemo,
+            clientToken: client.map(ObjectIdentifier.init)
+        )
+        if sessionIdentity != nextIdentity {
+            resetSessionState()
+            self.sessionIdentity = nextIdentity
+            self.client = client
+            self.isDemo = isDemo
+            if isDemo {
+                applyDeck(DemoFixtures.decideDeck)
+            }
+            return
+        }
         self.client = client
         self.isDemo = isDemo
-        if isDemo {
+        if isDemo && deck == nil {
             applyDeck(DemoFixtures.decideDeck)
         }
+    }
+
+    /// Cancels all unsent holds and in-flight work and wipes workspace-scoped state so
+    /// pending actions from one workspace/account can never fire against another.
+    public func resetSessionState() {
+        sessionGeneration &+= 1
+        for task in holdTimerTasks.values {
+            task.cancel()
+        }
+        holdTimerTasks.removeAll()
+        for task in inFlightExecutionTasks.values {
+            task.cancel()
+        }
+        inFlightExecutionTasks.removeAll()
+        inFlightCardIds.removeAll()
+        _ = holdBuffer.clear()
+        swipeAccumulator.reset()
+        deck = nil
+        cards = []
+        currentIndex = 0
+        reasonBanner = nil
+        statusLine = nil
+        notePrompt = nil
+        sendingLabels = []
+        isLoading = false
+        isLoadingMore = false
     }
 
     public var currentCard: DecideCard? {
@@ -57,8 +112,36 @@ public final class DecideDeckController: ObservableObject {
         return cards[currentIndex]
     }
 
+    public var pendingCommits: [DecidePendingCommit] {
+        holdBuffer.queue
+    }
+
     public var pendingCommit: DecidePendingCommit? {
         holdBuffer.pending
+    }
+
+    public var loadedCardCount: Int {
+        deck?.cards.count ?? cards.count
+    }
+
+    public var totalDeckCount: Int {
+        max(loadedCardCount, deck?.totalCount ?? cards.count)
+    }
+
+    public var remainingCount: Int {
+        max(cards.count, totalDeckCount - holdBuffer.count - inFlightCardIds.count)
+    }
+
+    public var hasMoreCursor: Bool {
+        !(deck?.nextCursor ?? "").isEmpty
+    }
+
+    public var isTruncated: Bool {
+        (deck?.hasMore == true) || hasMoreCursor || totalDeckCount > loadedCardCount
+    }
+
+    public var paginationLabel: String? {
+        isTruncated ? "\(loadedCardCount) of \(totalDeckCount)" : nil
     }
 
     public var undoWindowSeconds: TimeInterval {
@@ -67,25 +150,77 @@ public final class DecideDeckController: ObservableObject {
     }
 
     public func reload() async {
+        let gen = sessionGeneration
         if isDemo {
             applyDeck(DemoFixtures.decideDeck)
             return
         }
-        guard let client else { return }
+        guard let boundClient = client else { return }
         isLoading = true
         do {
-            let fetched = try await client.fetchDecideDeck(project: projectFilter)
+            let fetched = try await boundClient.fetchDecideDeck(project: projectFilter)
+            guard sessionGeneration == gen, self.client === boundClient else { return }
             applyDeck(fetched)
         } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return }
             reasonBanner = error.localizedDescription
         }
-        isLoading = false
+        if sessionGeneration == gen {
+            isLoading = false
+        }
+    }
+
+    public func loadMore() async {
+        guard !isDemo, let boundClient = client, let cursor = deck?.nextCursor, !cursor.isEmpty, !isLoadingMore else {
+            return
+        }
+        let gen = sessionGeneration
+        isLoadingMore = true
+        defer {
+            if sessionGeneration == gen {
+                isLoadingMore = false
+            }
+        }
+        do {
+            let page = try await boundClient.fetchDecideDeck(project: projectFilter, cursor: cursor)
+            guard sessionGeneration == gen, self.client === boundClient else { return }
+            if let existing = deck {
+                var seen = Set(existing.cards.map(\.id))
+                var merged = existing.cards
+                for card in page.cards where !seen.contains(card.id) {
+                    seen.insert(card.id)
+                    merged.append(card)
+                }
+                let nextHasMore = (page.hasMore == true) || !(page.nextCursor ?? "").isEmpty
+                let combined = DecideDeckResponse(
+                    version: existing.version,
+                    generatedAt: page.generatedAt,
+                    project: existing.project,
+                    projectName: existing.projectName,
+                    totalCount: max(page.totalCount, merged.count),
+                    needsYouCount: page.needsYouCount,
+                    roadmapInboxCount: max(existing.roadmapInboxCount, page.roadmapInboxCount),
+                    canAct: page.canAct,
+                    undoWindowMs: page.undoWindowMs,
+                    room: page.room,
+                    hasMore: nextHasMore ? true : nil,
+                    nextCursor: page.nextCursor,
+                    cards: merged
+                )
+                applyDeck(combined)
+            } else {
+                applyDeck(page)
+            }
+        } catch {
+            guard sessionGeneration == gen, self.client === boundClient else { return }
+            reasonBanner = error.localizedDescription
+        }
     }
 
     public func applyDeck(_ response: DecideDeckResponse) {
         deck = response
-        let heldId = holdBuffer.pending?.card.id
-        cards = response.cards.filter { $0.id != heldId }
+        let hiddenIds = holdBuffer.pendingCardIds.union(inFlightCardIds)
+        cards = response.cards.filter { !hiddenIds.contains($0.id) }
         if currentIndex >= cards.count {
             currentIndex = max(0, cards.count - 1)
         }
@@ -98,8 +233,15 @@ public final class DecideDeckController: ObservableObject {
     }
 
     public func stepNext() {
-        guard !cards.isEmpty else { return }
+        guard !cards.isEmpty else {
+            if hasMoreCursor { Task { await loadMore() } }
+            return
+        }
         reasonBanner = nil
+        if currentIndex == cards.count - 1 && hasMoreCursor {
+            Task { await loadMore() }
+            return
+        }
         currentIndex = (currentIndex + 1) % cards.count
     }
 
@@ -172,37 +314,58 @@ public final class DecideDeckController: ObservableObject {
         autoFlush: Bool
     ) {
         reasonBanner = nil
-        if let displaced = holdBuffer.stage(
+        let gen = sessionGeneration
+        let windowSeconds = undoWindowSeconds
+        guard let staged = holdBuffer.stage(
             card: card,
             choice: choice,
             direction: direction,
             note: note,
             now: now,
-            undoWindowSeconds: undoWindowSeconds
-        ) {
-            Task { await executePending(displaced) }
+            undoWindowSeconds: windowSeconds,
+            sessionGeneration: gen
+        ) else {
+            return
         }
         cards.removeAll { $0.id == card.id }
         if currentIndex >= cards.count {
             currentIndex = max(0, cards.count - 1)
         }
-        let secs = Int(ceil(undoWindowSeconds))
+        let secs = Int(ceil(windowSeconds))
         statusLine = "\(choice.label) · ⌘Z to undo (\(secs)s)"
-        holdTimerTask?.cancel()
+
+        if cards.isEmpty && hasMoreCursor {
+            Task { await loadMore() }
+        }
+
         guard autoFlush else { return }
-        let waitSeconds = undoWindowSeconds
-        holdTimerTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(waitSeconds))
+        let entryId = staged.id
+        holdTimerTasks[entryId] = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(windowSeconds))
+            } catch {
+                return
+            }
             guard let self, !Task.isCancelled else { return }
-            await self.flushDue(at: Date())
+            self.handleTimerExpired(entryId: entryId, expectedGeneration: gen)
         }
     }
 
+    /// Detaches the expired timer handle without cancelling the executing task and hands off
+    /// the HTTP execution to an independent task bound to this session generation.
+    private func handleTimerExpired(entryId: String, expectedGeneration: UInt64) {
+        holdTimerTasks.removeValue(forKey: entryId)
+        guard sessionGeneration == expectedGeneration else { return }
+        guard let entry = holdBuffer.take(id: entryId) else { return }
+        guard entry.sessionGeneration == expectedGeneration else { return }
+        inFlightCardIds.insert(entry.card.id)
+        _ = launchExecution(entry, expectedGeneration: expectedGeneration)
+    }
+
     @discardableResult
-    public func undoHeldCommit() -> Bool {
-        holdTimerTask?.cancel()
-        holdTimerTask = nil
-        guard let restored = holdBuffer.undo() else { return false }
+    public func undoHeldCommit(id: String? = nil) -> Bool {
+        guard let restored = holdBuffer.undo(id: id) else { return false }
+        holdTimerTasks.removeValue(forKey: restored.id)?.cancel()
         let insertAt = min(currentIndex, cards.count)
         cards.insert(restored.card, at: insertAt)
         currentIndex = insertAt
@@ -212,27 +375,73 @@ public final class DecideDeckController: ObservableObject {
     }
 
     public func flushDue(at now: Date = Date()) async {
-        guard let due = holdBuffer.takeIfDue(at: now) else { return }
-        holdTimerTask?.cancel()
-        holdTimerTask = nil
-        await executePending(due)
+        let gen = sessionGeneration
+        let dueEntries = holdBuffer.takeAllDue(at: now)
+        guard !dueEntries.isEmpty else { return }
+        var tasks: [Task<Void, Never>] = []
+        for entry in dueEntries {
+            holdTimerTasks.removeValue(forKey: entry.id)?.cancel()
+            guard entry.sessionGeneration == gen else { continue }
+            inFlightCardIds.insert(entry.card.id)
+            tasks.append(launchExecution(entry, expectedGeneration: gen))
+        }
+        for task in tasks {
+            await task.value
+        }
     }
 
-    private func executePending(_ pending: DecidePendingCommit) async {
+    private func launchExecution(_ pending: DecidePendingCommit, expectedGeneration: UInt64) -> Task<Void, Never> {
+        let boundClient = self.client
+        let demo = self.isDemo
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.executePending(
+                pending,
+                boundClient: boundClient,
+                isDemo: demo,
+                expectedGeneration: expectedGeneration
+            )
+        }
+        inFlightExecutionTasks[pending.id] = task
+        return task
+    }
+
+    private func executePending(
+        _ pending: DecidePendingCommit,
+        boundClient: ToolrollClient?,
+        isDemo: Bool,
+        expectedGeneration: UInt64
+    ) async {
+        let label = "\(pending.choice.label) · \(pending.card.title)"
+        sendingLabels.append(label)
+        defer {
+            if sessionGeneration == expectedGeneration {
+                inFlightExecutionTasks.removeValue(forKey: pending.id)
+                inFlightCardIds.remove(pending.card.id)
+                if let idx = sendingLabels.firstIndex(of: label) {
+                    sendingLabels.remove(at: idx)
+                }
+            }
+        }
+        guard sessionGeneration == expectedGeneration, !Task.isCancelled else { return }
         if isDemo {
             statusLine = "\(pending.choice.label) (demo)."
             return
         }
-        guard let client else { return }
+        guard let boundClient, self.client === boundClient else { return }
         do {
-            let result = try await client.executeDecideChoice(
+            let result = try await boundClient.executeDecideChoice(
                 card: pending.card,
                 choice: pending.choice,
                 note: pending.note
             )
+            guard sessionGeneration == expectedGeneration, self.client === boundClient, !Task.isCancelled else {
+                return
+            }
             if result.ok {
                 statusLine = result.message
                 if let onMutated { await onMutated() }
+                guard sessionGeneration == expectedGeneration, self.client === boundClient else { return }
                 await reload()
             } else {
                 restoreCard(pending.card)
@@ -243,6 +452,9 @@ public final class DecideDeckController: ObservableObject {
                 }
             }
         } catch {
+            guard sessionGeneration == expectedGeneration, self.client === boundClient, !Task.isCancelled else {
+                return
+            }
             restoreCard(pending.card)
             reasonBanner = error.localizedDescription
             statusLine = nil

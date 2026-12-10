@@ -1752,9 +1752,10 @@ public actor ToolrollClient {
         return try await sendFormAct(
             path: "/r/\(runId)/comment",
             fields: [
+                ("approve", "0"),
                 ("intent", "revise"),
                 ("note", note),
-                ("request", UUID().uuidString.lowercased()),
+                ("request", Self.leadRequestId()),
                 ("batch", ""),
                 ("source", source),
             ],

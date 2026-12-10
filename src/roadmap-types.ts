@@ -236,6 +236,7 @@ export type RoadmapColumnPageRead = {
   totalCount: number;
   hasMore: boolean;
   nextCursor: string | null;
+  reset?: boolean;
 };
 
 export type RoadmapDepView = {
