@@ -98,6 +98,7 @@ describe("the bound", () => {
   };
 
   test("a resend is a round, the limit goes to a person, and only a person closes it", () => {
+    const scopeDigest = "c".repeat(64);
     const id = send();
     answered(id, 0);
     expect(resendFinding(store, id, T0)).toMatchObject({ ok: true, round: 2 });
@@ -108,20 +109,27 @@ describe("the bound", () => {
     expect(getFinding(store, id)?.state).toBe("with-person");
     expect(store.handle.prepare("SELECT COUNT(*) AS n FROM notification WHERE dedupe_key LIKE 'finding-person:%'").get()?.["n"]).toBe(1);
     // It leaves no attempt's reach, and it never reopens by itself.
-    expect(attachFindings(store, taskRef, startRun(20), T0)).toEqual([]);
+    const latestRun = startRun(20);
+    store.stampRun(latestRun, { scopeDigest });
+    store.recordOutcomeFacts(latestRun, { headRevision: head });
+    expect(attachFindings(store, taskRef, latestRun, T0)).toEqual([]);
     expect(resendFinding(store, id, T0)).toMatchObject({ standing: "with-person" });
-    expect(closeFinding(store, id, "alex", "the reviewer is wrong here", at(30))).toEqual({ ok: true });
-    expect(getFinding(store, id)).toMatchObject({ state: "closed", closedBy: "alex" });
-    expect(closeFinding(store, id, "alex", "again", at(31))).toMatchObject({ ok: false });
+    // Stale round or missing candidate binding is refused atomically.
+    expect(closeFinding(store, { id, expectedRound: 1, runId: latestRun, head, scopeDigest, by: "alex", note: "stale" }, at(29))).toMatchObject({ ok: false, reason: "stale" });
+    expect(closeFinding(store, { id, expectedRound: 2, runId: null, head: null, scopeDigest: null, by: "alex", note: "unbound" }, at(29))).toMatchObject({ ok: false, reason: "unbound" });
+    expect(closeFinding(store, { id, expectedRound: 2, runId: latestRun, head, scopeDigest, by: "alex", note: "the reviewer is wrong here" }, at(30))).toEqual({ ok: true });
+    expect(getFinding(store, id)).toMatchObject({ state: "closed", closedBy: "alex", waivedRun: latestRun, waivedHead: head, waivedScopeDigest: scopeDigest });
+    expect(closeFinding(store, { id, expectedRound: 2, runId: latestRun, head, scopeDigest, by: "alex", note: "again" }, at(31))).toMatchObject({ ok: false });
   });
 
-  test("a review raising an answered finding again, in other words, is its next round; a new one in a family with a send-back spent stays on the result", () => {
+  test("a review raising an answered finding again, in other words, is its next round; a new HIGH in the unified model is recorded as a blocker too", () => {
     const id = send();
     answered(id, 0);
     const high = { severity: "HIGH" as const, file: "src/a.ts", line: 5, scenario: "looping forever when the server answers 500" };
     recordReviewFindings(store, { run: 99, taskId: "t-1", sentBackAs: null, high: [high, { ...high, file: "src/other.ts", scenario: "unrelated" }] }, T0);
     expect(getFinding(store, id)).toMatchObject({ state: "open", rounds: 2 });
-    expect(findingsOfTask(store, "t-1")).toHaveLength(1);
+    expect(findingsOfTask(store, "t-1")).toHaveLength(2);
+    expect(findingsOfTask(store, "t-1").find(f => f.file === "src/other.ts")).toMatchObject({ tier: "blocker", severity: "HIGH" });
     answered(id, 10);
     recordReviewFindings(store, { run: 100, taskId: "t-1", sentBackAs: null, high: [high] }, T0);
     expect(getFinding(store, id)?.state).toBe("with-person");

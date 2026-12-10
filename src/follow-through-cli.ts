@@ -44,7 +44,38 @@ export async function findingCommand(positional: readonly string[], flags: Flags
   if (action === "show") {
     const found = getFinding(store, Number(target));
     if (found === null) return no(command, "unknown-task", `no finding #${target ?? ""}`);
-    return ok(command, { finding: found }, () => [...findingLines(found), `  requested: ${found.action}`, ...(found.excerpt === null ? [] : [`  evidence: ${found.excerpt}`]), ...(found.sourceRun === null ? [] : [`  result: /r/${found.sourceRun}`])]);
+    const requiresCandidate = found.source === "build-review" || found.tier === "blocker";
+    let candRunId: number | null = null;
+    let candHead: string | null = null;
+    let candScopeDigest: string | null = null;
+    if (requiresCandidate) {
+      const family = store.taskFamilyOf(found.taskId, null, true);
+      const currentRef = family === null ? store.lookupRef(found.taskId) : store.lookupRef(family.current.id);
+      const latestBuilder = currentRef === null ? null : store.lastBuilderRun(currentRef.id);
+      const chosen = latestBuilder !== null && (found.sourceRun === null || latestBuilder.id >= found.sourceRun)
+        ? latestBuilder
+        : (found.sourceRun === null ? null : store.getRun(found.sourceRun));
+      if (chosen !== null) {
+        const ownerTask = store.externalIdFor(chosen.taskRef);
+        candRunId = chosen.id;
+        candHead = chosen.headRevision ?? chosen.baseRevision ?? null;
+        candScopeDigest = chosen.scopeDigest ?? (ownerTask === null ? null : store.getScope(ownerTask)?.digest ?? null);
+      }
+    }
+    const binding = { round: found.rounds, run: candRunId, head: candHead, scopeDigest: candScopeDigest };
+    const bindingWords = [
+      `--round ${found.rounds}`,
+      ...(candRunId === null ? [] : [`--run ${candRunId}`]),
+      ...(candHead === null ? [] : [`--head ${candHead}`]),
+      ...(candScopeDigest === null ? [] : [`--scope-digest ${candScopeDigest}`]),
+    ].join(" ");
+    return ok(command, { finding: found, binding }, () => [
+      ...findingLines(found),
+      `  requested: ${found.action}`,
+      ...(found.excerpt === null ? [] : [`  evidence: ${found.excerpt}`]),
+      ...(found.sourceRun === null ? [] : [`  result: /r/${found.sourceRun}`]),
+      ...(found.state === "closed" ? [] : [`  close binding: ${bindingWords}`]),
+    ]);
   }
   if (action === "send") {
     const review = text(flags, "from-review"), check = text(flags, "from-check"), note = text(flags, "note");
@@ -67,10 +98,33 @@ export async function findingCommand(positional: readonly string[], flags: Flags
   }
   if (action === "close") {
     const note = text(flags, "note");
-    if (target === undefined || note === undefined) return no(command, "usage", '`toolroll finding close <id> --note "why" --as <you> --token <t>`');
+    const roundRaw = text(flags, "round");
+    if (target === undefined || note === undefined || roundRaw === undefined) {
+      return no(command, "usage", '`toolroll finding close <id> --round <n> [--run <n> --head <sha> --scope-digest <digest>] --note "why" --as <you> --token <t>`');
+    }
+    const expectedRound = Number(roundRaw);
+    if (!Number.isSafeInteger(expectedRound) || expectedRound < 1) {
+      return no(command, "usage", "`--round` must be a positive whole number.");
+    }
+    const runRaw = text(flags, "run");
+    const runId = runRaw === undefined ? null : Number(runRaw);
+    if (runId !== null && (!Number.isSafeInteger(runId) || runId < 1)) {
+      return no(command, "usage", "`--run` must be a positive whole number.");
+    }
+    const head = text(flags, "head") ?? null;
+    const scopeDigest = text(flags, "scope-digest") ?? null;
     const by = await prove(command, getFinding(store, Number(target))?.repo ?? null);
     if (by === null) return 1;
-    const closed = closeFinding(store, Number(target), by, note, now);
+    // Never manufacture round, run, head, or scopeDigest from live state — pass only what the person explicitly saw.
+    const closed = closeFinding(store, {
+      id: Number(target),
+      expectedRound,
+      runId,
+      head,
+      scopeDigest,
+      by,
+      note,
+    }, now);
     return closed.ok ? ok(command, { finding: Number(target), closedBy: by }, () => [`Finding #${target} is closed.`]) : no(command, "refused", closed.message);
   }
   return no("finding", "usage", `try ${FINDING_ACTIONS.join(", ")}`);

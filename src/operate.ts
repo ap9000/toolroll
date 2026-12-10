@@ -380,6 +380,7 @@ import { routeWorkerModel } from "./model-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
 import { retryVanishedWhenStopped } from "./vanished-retry.js";
 import { requestMissingRechecks } from "./check-only.js";
+import { backfillReviewFindings } from "./findings.js";
 import { checkRepairOfRun, resumeParkedRepairs, startCheckRepair } from "./check-repair.js";
 import { capturesCommand, evidenceCommand, failingFirstCommand, findingCommand, handoverCommand, type FollowThroughContext } from "./follow-through-cli.js";
 import { recordBuilderWish } from "./builder-restart.js";
@@ -1144,6 +1145,8 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "despite",
   // task add --builder <provider:model> --reviewer <provider:model>: per-task agent choices.
   "builder", "reviewer",
+  // finding close --round <n> --run <id> --head <sha> --scope-digest <digest>: exact candidate binding.
+  "round", "head", "scope-digest",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "plan", "just-code",
@@ -7749,6 +7752,8 @@ async function runWatchLoop(args: {
         requestMissingRechecks(store, context.evidenceRoot, context.clock());
         // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
         resumeParkedRepairs(store, context.evidenceRoot, context.clock());
+        // Durably backfill any pre-v212 `build_review.findings_json` rows into unified `finding` + `finding_occurrence`.
+        try { backfillReviewFindings(store, context.clock()); } catch { /* next beat retries */ }
         await turn();
         // The release checks that clear the nightly's failures on main (release-once.md, part 3).
         const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());

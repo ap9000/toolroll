@@ -12,13 +12,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildChecksSections } from "./server/settings.js";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
+import { attachFindings, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
@@ -54,19 +56,21 @@ function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: 
 }
 
 /** A finished, committed build of `taskId` whose approved check exited `exit`. */
-function finishedBuild(taskId: string, exit = 0, patch = PATCH): number {
+function finishedBuild(taskId: string, exit = 0, patch = PATCH, opts: { head?: string; base?: string; worktree?: string } = {}): number {
   const ref = store.lookupRef(taskId)!;
   const authority = store.routeAuthorityFor(ref.id, "builder");
   if (!authority?.ok) throw new Error("fixture route");
   const at = now();
-  const run = store.startRun({ taskRef: ref.id, leaseId: `lease-${taskId}`, runner: "builder-1", branch: `so/${taskId}`, worktree: `/pool/${taskId}`, route: authority.stamp, now: at });
-  store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: BASE });
+  const buildHead = opts.head ?? HEAD;
+  const buildBase = opts.base ?? BASE;
+  const run = store.startRun({ taskRef: ref.id, leaseId: `lease-${taskId}`, runner: "builder-1", branch: `so/${taskId}`, worktree: opts.worktree ?? `/pool/${taskId}`, route: authority.stamp, now: at });
+  store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: buildBase });
   storeEvidence(store, root, run, "terminal-diff", "terminal-diff.patch", Buffer.from(patch), "git diff (exit 0)", at, { captureStatus: "ok" });
   storeEvidence(store, root, run, "check-log", "check.txt", Buffer.from(exit === 0 ? "1 passed" : "1 failed"), "npm test", at, { captureStatus: "ok" });
-  store.recordOutcomeFacts(run, { headRevision: HEAD, handoff: "Added the payout limit." });
+  store.recordOutcomeFacts(run, { headRevision: buildHead, handoff: "Added the payout limit." });
   store.finishRun(run, { outcome: "built", committed: true, now: at });
   store.setTaskState(taskId, "done", at);
-  sealVerificationReceipt(store, root, run, HEAD, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: exit }, at);
+  sealVerificationReceipt(store, root, run, buildHead, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: exit }, at);
   return run;
 }
 
@@ -91,15 +95,35 @@ function signHandsOff(): void {
   store.signMode({ repo: REPO, name: "hands-off", termsJson: modeTermsJson(terms), digest: modeDigestOf(terms), signedBy: "alex", absoluteExpiry: terms.absoluteExpiry, publication: terms.publication }, now());
 }
 
-/** A task the automatic review sent back once under hands-off, and its revision's finished build, queued for review. */
+/** A task the automatic review sent back once under hands-off, and its revision's finished build (with a real git fix + settled reply), queued for review. */
 async function revisionOfSendBack(): Promise<{ first: number; revision: string; second: number }> {
   signHandsOff();
   fileTask("work");
-  const first = finishedBuild("work");
+  const worktree = join(dir, "payouts-wt");
+  mkdirSync(join(worktree, "src"), { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, {
+    cwd: worktree, encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+  }).trim();
+  git("init", "-q");
+  writeFileSync(join(worktree, "src/payouts.ts"), "export const limit = 100;\n");
+  git("add", "."); git("commit", "-qm", "initial");
+  const head1 = git("rev-parse", "HEAD");
+  writeFileSync(join(worktree, "src/payouts.ts"), "export const limit = 100;\nexport const check = (n: number) => n <= limit;\n");
+  git("add", "."); git("commit", "-qm", "enforce payout limit");
+  const head2 = git("rev-parse", "HEAD");
+
+  const first = finishedBuild("work", 0, PATCH, { head: head1, worktree });
   maybeRequestAutoReview(store, REPO, first, true, false, now(), root);
-  await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." }]));
+  await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked.", invariantClass: "functional" }]));
   const revision = buildReviewOf(store, first)!.sentBackAs!;
-  const second = finishedBuild(revision);
+  const second = finishedBuild(revision, 0, PATCH, { head: head2, base: head1, worktree });
+  const revRef = store.lookupRef(revision)!.id;
+  attachFindings(store, revRef, second, now());
+  for (const f of findingsOfTask(store, revision).filter(one => one.state === "open")) {
+    saveFindingAnswer(store, second, { key: "fix", finding: f.id, answer: "fixed", detail: "Added limit check in src/payouts.ts" }, now());
+  }
+  settleFindingAnswers(store, second, worktree, now());
   maybeRequestAutoReview(store, REPO, second, true, false, now(), root);
   return { first, revision, second };
 }

@@ -129,6 +129,8 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
   const familyRuns = new Set((family?.versions.map(one => one.id) ?? [taskId]).flatMap(id => { const r = store.lookupRef(id); return r === null ? [] : store.runsFor(r.id).map(run => run.id); }));
   const captures = providerCaptures(store, null, 200).filter(one => familyRuns.has(one.run)).slice(0, 5);
   const latestFailed = repairs.find(one => one.state !== "fixed");
+  const currentBuilder = ref === null ? null : store.lastBuilderRun(ref.id);
+  const currentScopeDigest = store.getScope(taskId)?.digest ?? null;
   const briefView = handoffBriefForTask(store, root, taskId, now);
   return {
     findingCount: findings.length,
@@ -137,15 +139,36 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
       kind: "findings",
       taskHref: href,
       canAct,
-      items: findings.map(one => ({
-        id: one.id,
-        state: one.state,
-        line: findingLine(one),
-        standing: findingStandingWords(one),
-        from: findingFromWords(one),
-        canClose: one.state !== "closed",
-        canResend: one.state === "accepted" || one.state === "rejected",
-      })),
+      items: findings.map(one => {
+        const requiresCandidate = one.source === "build-review" || one.tier === "blocker";
+        let runId: number | null = null;
+        let head: string | null = null;
+        let scopeDigest: string | null = null;
+        if (requiresCandidate) {
+          const chosen = currentBuilder !== null && (one.sourceRun === null || currentBuilder.id >= one.sourceRun)
+            ? currentBuilder
+            : (one.sourceRun === null ? null : store.getRun(one.sourceRun));
+          if (chosen !== null) {
+            const ownerTask = store.externalIdFor(chosen.taskRef);
+            runId = chosen.id;
+            head = chosen.headRevision ?? chosen.baseRevision ?? null;
+            scopeDigest = chosen.scopeDigest ?? (ownerTask === taskId ? currentScopeDigest : ownerTask === null ? null : store.getScope(ownerTask)?.digest ?? null);
+          }
+        }
+        return {
+          id: one.id,
+          state: one.state,
+          line: findingLine(one),
+          standing: findingStandingWords(one),
+          from: findingFromWords(one),
+          round: one.rounds,
+          runId,
+          head,
+          scopeDigest,
+          canClose: one.state !== "closed",
+          canResend: one.state === "accepted" || one.state === "rejected",
+        };
+      }),
     },
     repairs: repairs.length === 0 ? null : {
       kind: "repairs",

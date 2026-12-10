@@ -15,6 +15,9 @@ import { limited, readVersioned, toModelSchema, versioned, type ContractResult }
 export const FINDING_SEVERITIES = ["HIGH", "MEDIUM", "LOW"] as const;
 export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
 
+export const INVARIANT_CLASSES = ["trust-boundary", "functional"] as const;
+export type InvariantClass = (typeof INVARIANT_CLASSES)[number];
+
 /** How many findings one review may raise. */
 export const FINDINGS_MAX = 40;
 
@@ -24,6 +27,8 @@ const buildFindingSchema = z.object({
   file: limited("file", "reviewPath").min(1).describe(`file: at most ${TEXT_LIMITS.reviewPath} characters, on one line.`),
   line: z.number().min(1).multipleOf(1),
   scenario: limited("scenario", "reviewNote").min(1).describe(`scenario: at most ${TEXT_LIMITS.reviewNote} characters, on one line.`),
+  invariantClass: z.enum(INVARIANT_CLASSES).optional().describe('invariantClass: "trust-boundary" for auth/approval/fence/credential/protected-path defects, or "functional" otherwise.'),
+  invariantId: limited("invariantId", "reviewPath", { shorten: false }).min(1).describe(`invariantId: optional invariant identifier, at most ${TEXT_LIMITS.reviewPath} characters, on one line.`).optional(),
 });
 
 export type BuildFinding = z.infer<typeof buildFindingSchema>;
@@ -47,7 +52,7 @@ export function readBuildFindings(input: unknown): ContractResult<BuildFindings>
       input = { ...body, findings: body["findings"].map(entry => {
         if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry;
         const finding = { ...entry } as Record<string, unknown>;
-        for (const key of ["file", "scenario"] as const) {
+        for (const key of ["file", "scenario", "invariantId"] as const) {
           const text = finding[key];
           if (typeof text === "string") finding[key] = text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
         }

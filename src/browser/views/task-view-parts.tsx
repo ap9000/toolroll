@@ -508,6 +508,10 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
             {item.canClose && <PostForm action={`${c.taskHref}/follow-through`} className="finding-close-form">
               <input type="hidden" name="act" value="close" />
               <input type="hidden" name="finding" value={String(item.id)} />
+              <input type="hidden" name="round" value={String(item.round)} />
+              {item.runId !== null && <input type="hidden" name="run" value={String(item.runId)} />}
+              {item.head !== null && <input type="hidden" name="head" value={item.head} />}
+              {item.scopeDigest !== null && <input type="hidden" name="scope_digest" value={item.scopeDigest} />}
               <KField label="Close note">
                 {({ id, describedBy, invalid }) => <KInput id={id} aria-describedby={describedBy || undefined} aria-invalid={invalid || undefined} type="text" name="note" required />}
               </KField>
