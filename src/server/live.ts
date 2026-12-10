@@ -652,7 +652,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     if (names.length === 0 || names.length > LIVE_ROOMS_PER_PAGE || new Set(names).size !== names.length) return { ok: false, code: "invalid_params", message: `Ask for 1 to ${LIVE_ROOMS_PER_PAGE} different rooms.` };
     const rooms = names.map(name => ({ name, room: parseLiveRoom(name) }));
     if (rooms.some(one => one.room === null || !LIVE_DEVICE_ROOMS.has(one.room.kind))) return { ok: false, code: "invalid_params", message: "Unknown room." };
-    for (const kind of ["workspace", "summary", "chat"]) if (rooms.filter(one => one.room?.kind === kind).length > 1) return { ok: false, code: "invalid_params", message: "Ask for each room once." };
+    for (const kind of ["workspace", "summary", "chat", "roadmap"]) if (rooms.filter(one => one.room?.kind === kind).length > 1) return { ok: false, code: "invalid_params", message: "Ask for each room once." };
     if (rooms.filter(one => one.room?.kind === "agent").length > AGENT_ROOMS_PER_STREAM) return { ok: false, code: "invalid_params", message: `Ask for at most ${AGENT_ROOMS_PER_STREAM} runs.` };
     if (!device.stands()) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
     const seesRepo = (repo: string | null): boolean => device.as(() => visible(repo) && rowVisible(liveCeiling(), repo) && store.accountCanAccess(device.name, repo));
@@ -678,6 +678,36 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         if (run === null || repo === null || !seesRepo(repo)) { gone.push(name); continue; }
         const runId = boardRunOf(store, run.id);
         joins.push(connection => agentRooms.join(runId, { name: device.name, room: name, connection, valid: () => device.stands() && seesRepo(repo) }));
+      } else if (room.kind === "roadmap") {
+        const readRoadmapScope = (): { repos: string[] | null; includeUnscoped: boolean; key: string } | null => {
+          const account = store.accountOf(device.name);
+          if (account === null || account.revokedAt !== null) return null;
+          const unrestricted = account.projects === null && device.as(() => visible(null) && rowVisible(liveCeiling(), null));
+          const repos = unrestricted
+            ? null
+            : [...new Set([...store.listProjects().map(one => one.path), ...device.as(() => runtime.managedRepos())])]
+              .filter(repo => seesRepo(repo))
+              .sort();
+          const scopeKey = repos === null ? "*" : repos.join("\0");
+          return { repos, includeUnscoped: unrestricted, key: JSON.stringify(["device", device.name, scopeKey, room.boardId]) };
+        };
+        const initialScope = readRoadmapScope();
+        if (initialScope === null) { gone.push(name); continue; }
+        const initialFp = roadmapFingerprint(store, { repos: initialScope.repos, includeUnscoped: initialScope.includeUnscoped }, room.boardId);
+        if (initialFp === null) { gone.push(name); continue; }
+        joins.push(connection => {
+          roadmapScopes.set(initialScope.key, { boardId: room.boardId, repos: initialScope.repos, includeUnscoped: initialScope.includeUnscoped });
+          roadmapRooms.join(initialScope.key, {
+            name: device.name,
+            room: name,
+            connection,
+            valid: () => {
+              if (!device.stands()) return false;
+              const currentScope = readRoadmapScope();
+              return currentScope !== null && currentScope.key === initialScope.key;
+            },
+          });
+        });
       } else if (room.kind === "chat") {
         if (room.project !== null) return { ok: false, code: "invalid_params", message: "Project conversations aren't on the phone." };
         const chat = device.chat?.(room.task) ?? null;

@@ -73,6 +73,53 @@ struct AskLeadIntent: AppIntent {
     }
 }
 
+struct AddToRoadmapIntent: AppIntent {
+    static let title: LocalizedStringResource = "Add to roadmap"
+    static let description = IntentDescription(
+        "Opens Toolroll with a pre-filled Roadmap draft. Nothing is added until you tap Add.",
+        categoryName: "Roadmap"
+    )
+    static let openAppWhenRun = true
+
+    @Parameter(
+        title: "Title",
+        inputOptions: String.IntentInputOptions(capitalizationType: .sentences, autocorrect: true),
+        requestValueDialog: "What should be added to your roadmap?"
+    )
+    var title: String
+
+    @Parameter(
+        title: "Notes",
+        default: "",
+        inputOptions: String.IntentInputOptions(capitalizationType: .sentences, multiline: true, autocorrect: true)
+    )
+    var notes: String
+
+    @Parameter(title: "Link")
+    var link: URL?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Add \(\.$title) to roadmap") {
+            \.$notes
+            \.$link
+        }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        switch CompanionRoadmapDraft.validate(title: title, body: notes, url: link?.absoluteString) {
+        case .failure(let problem):
+            return .result(dialog: "\(problem.message)")
+        case .success(let draft):
+            let router = SystemRouter.shared
+            guard router.route(.roadmap(draft: draft)) else {
+                return .result(dialog: "Couldn't open your roadmap draft: too many drafts are waiting. Open Toolroll to review them.")
+            }
+            return .result(dialog: "Opening Toolroll with your roadmap draft. Nothing is added until you tap Add.")
+        }
+    }
+}
+
 struct OpenTaskIntent: OpenIntent {
     static let title: LocalizedStringResource = "Open task"
     static let description = IntentDescription("Opens a Toolroll task in the app.", categoryName: "Work")
@@ -191,6 +238,15 @@ struct ToolrollShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Ask the lead",
             systemImageName: "bubble.left.and.bubble.right"
+        )
+        AppShortcut(
+            intent: AddToRoadmapIntent(),
+            phrases: [
+                "Add to roadmap in \(.applicationName)",
+                "Add to my \(.applicationName) roadmap",
+            ],
+            shortTitle: "Add to roadmap",
+            systemImageName: "rectangle.split.3x1"
         )
         AppShortcut(
             intent: OpenTaskIntent(),

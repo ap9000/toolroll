@@ -217,6 +217,7 @@ import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
 import { chatAttachmentsRootFor } from './companion/attachments.js';
 import { createCompanionWork } from './companion/work.js';
+import { createCompanionRoadmap } from './companion/roadmap.js';
 import { createCompanionBrowser } from './companion/browser.js';
 import { createCompanionPush } from './companion/push.js';
 import { markLocalActivity } from './presence-hold.js';
@@ -2574,6 +2575,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // New task, send-back, and Wave 2 task controls from the iPhone (companion/work.ts).
   const companionWork = createCompanionWork({ runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  const companionRoadmap = createCompanionRoadmap({ runtime: handlerRuntime,
+    onMutated: (boardId, seq) => liveBus.publish({ revision: `roadmap:${boardId ?? "global"}:${seq ?? Date.now()}` }) });
   const sharedBrowserManager = options.browserManager ?? new BrowserControlManager({
     onUpdated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
   });
@@ -2598,6 +2601,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     actions: companionActions,
     chat: companionChat,
     work: companionWork,
+    roadmap: companionRoadmap,
     browser: companionBrowser,
     push: companionPush,
     log: line => console.error(line),

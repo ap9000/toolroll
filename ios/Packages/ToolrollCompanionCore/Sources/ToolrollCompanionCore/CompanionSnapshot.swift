@@ -22,6 +22,32 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
         }
     }
 
+    public struct RoadmapNextUpSnapshot: Codable, Equatable, Sendable {
+        public struct Item: Codable, Equatable, Sendable {
+            public var id: String
+            public var title: String
+            public var priority: Int
+            public var project: String?
+            public var needsYou: Bool
+
+            public init(id: String, title: String, priority: Int = 0, project: String? = nil, needsYou: Bool = false) {
+                self.id = id
+                self.title = title
+                self.priority = priority
+                self.project = project
+                self.needsYou = needsYou
+            }
+        }
+
+        public var count: Int
+        public var items: [Item]
+
+        public init(count: Int, items: [Item]) {
+            self.count = count
+            self.items = items
+        }
+    }
+
     public var v: Int
     public var machineId: String
     public var deviceId: String
@@ -32,10 +58,13 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
     /// Work views by their server name (`needs-you`, `all`, …), page 1 and anything loaded after it.
     public var inbox: [String: InboxPage]
     public var tasks: [String: TaskEntry]
+    /// Next-up column digest for the optional Roadmap Next-up widget (scrubbed with the snapshot on unpair).
+    public var roadmapNextUp: RoadmapNextUpSnapshot?
 
     public init(
         machineId: String, deviceId: String, savedAt: Date, workspaceLabel: String, consoleUrl: String? = nil,
-        needsCount: Int? = nil, inbox: [String: InboxPage] = [:], tasks: [String: TaskEntry] = [:]
+        needsCount: Int? = nil, inbox: [String: InboxPage] = [:], tasks: [String: TaskEntry] = [:],
+        roadmapNextUp: RoadmapNextUpSnapshot? = nil
     ) {
         self.v = Self.version
         self.machineId = machineId
@@ -46,6 +75,7 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
         self.needsCount = needsCount
         self.inbox = inbox
         self.tasks = tasks
+        self.roadmapNextUp = roadmapNextUp
     }
 
     /// Keeps the newest `maxTasks` opened tasks.

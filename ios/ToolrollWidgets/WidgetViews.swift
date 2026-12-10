@@ -367,3 +367,151 @@ struct AccessoryInlineView: View {
         }
     }
 }
+
+// MARK: - Optional Roadmap Next-up Widget (obeys showsTitles; counts-only when off; scrubbed on unpair)
+
+struct RoadmapSmallNextUpView: View {
+    let glance: CompanionGlance?
+
+    var body: some View {
+        if let glance, let nextUp = glance.roadmapNextUp {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    MiniMark(size: 18)
+                    Spacer()
+                    Image(systemName: "rectangle.split.3x1")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(WidgetPalette.muted)
+                }
+                Spacer(minLength: 4)
+                Text("\(nextUp.count)")
+                    .font(.system(size: 40, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(WidgetPalette.ink)
+                    .widgetAccentable()
+                Text(nextUp.count == 1 ? "Next up" : "Next up")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(WidgetPalette.ink)
+                if glance.showsTitles, let first = nextUp.items.first, let title = first.title {
+                    Text(title)
+                        .font(.system(size: 12))
+                        .foregroundStyle(WidgetPalette.muted)
+                        .lineLimit(2)
+                        .privacySensitive()
+                        .padding(.top, 2)
+                } else {
+                    Text(nextUp.count == 0 ? "Nothing queued" : "Open Toolroll to view")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WidgetPalette.muted)
+                        .lineLimit(1)
+                        .padding(.top, 2)
+                }
+                Spacer(minLength: 4)
+                UpdatedLine(date: glance.savedAt)
+            }
+            .widgetURL(CompanionSystemRoute.roadmap(draft: nil).url)
+        } else {
+            EmptyGlanceView()
+                .widgetURL(CompanionSystemRoute.roadmap(draft: nil).url)
+        }
+    }
+}
+
+struct RoadmapMediumNextUpView: View {
+    let glance: CompanionGlance?
+
+    var body: some View {
+        if let glance, let nextUp = glance.roadmapNextUp {
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 0) {
+                    MiniMark(size: 18)
+                    Spacer(minLength: 4)
+                    Text("\(nextUp.count)")
+                        .font(.system(size: 38, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(WidgetPalette.ink)
+                        .widgetAccentable()
+                    Text("Next up")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(WidgetPalette.ink)
+                    Spacer(minLength: 4)
+                    UpdatedLine(date: glance.savedAt)
+                }
+                .frame(width: 92, alignment: .leading)
+                .widgetURL(CompanionSystemRoute.roadmap(draft: nil).url)
+
+                Rectangle().fill(WidgetPalette.hairline).frame(width: 1)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    if !glance.showsTitles {
+                        Spacer()
+                        Text(nextUp.count == 0 ? "Nothing queued in Next up" : "\(nextUp.count) in Next up")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(WidgetPalette.ink)
+                        Text("Titles hidden · tap to open Roadmap")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(WidgetPalette.muted)
+                        Spacer()
+                    } else if nextUp.items.isEmpty {
+                        Spacer()
+                        Text("Nothing queued in Next up")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(WidgetPalette.muted)
+                        Spacer()
+                    } else {
+                        ForEach(nextUp.items.prefix(3)) { item in
+                            Link(destination: item.route.url) {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .strokeBorder(item.needsYou ? WidgetPalette.ink : WidgetPalette.muted, lineWidth: 1.5)
+                                        .frame(width: 7, height: 7)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(item.title ?? "Next up item")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(WidgetPalette.ink)
+                                            .lineLimit(1)
+                                            .privacySensitive()
+                                        if let project = item.project {
+                                            Text(project)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(WidgetPalette.muted)
+                                                .lineLimit(1)
+                                                .privacySensitive()
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        } else {
+            EmptyGlanceView()
+                .widgetURL(CompanionSystemRoute.roadmap(draft: nil).url)
+        }
+    }
+}
+
+struct RoadmapAccessoryNextUpView: View {
+    let glance: CompanionGlance?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("Roadmap").font(.headline).widgetAccentable()
+            if let glance, let nextUp = glance.roadmapNextUp {
+                Text("\(nextUp.count) next up").font(.system(size: 14, weight: .medium))
+                if glance.showsTitles, let title = nextUp.items.first?.title {
+                    Text(title).font(.system(size: 13)).lineLimit(1).privacySensitive()
+                } else {
+                    Text("Open Toolroll").font(.system(size: 13))
+                }
+            } else {
+                Text("Open the app to start").font(.system(size: 13))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .widgetURL(CompanionSystemRoute.roadmap(draft: nil).url)
+    }
+}

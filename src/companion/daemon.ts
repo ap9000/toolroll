@@ -58,6 +58,7 @@ import { decodeRelayEnvelope, encodeRelayEnvelope, RelayOp, signRelayToken } fro
 import type { CompanionActionHandlers } from "./actions.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
 import type { CompanionChatHandlers } from "./chat.js";
+import type { CompanionRoadmapHandlers } from "./roadmap.js";
 import type { CompanionWorkHandlers } from "./work.js";
 import {
   activatePendingDevice,
@@ -219,7 +220,26 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
 export const WORK_FEATURE = "work.v1";
 const WORK_V2_FEATURE = "work.v2";
 const DECIDE_FEATURE = "decide.v1";
-const ROADMAP_FEATURE = "roadmap.v1";
+export const ROADMAP_FEATURE = "roadmap.v1";
+export const PAIRED_DEVICE_ROADMAP_READ_ROUTES = new Set<string>([
+  "roadmap.board",
+  "roadmap.column",
+  "roadmap.item",
+  "roadmap.events",
+  "roadmap.schema",
+  "roadmap.views",
+]);
+export const PAIRED_DEVICE_ROADMAP_WRITE_ROUTES = new Set<string>([
+  "roadmap.item.create",
+  "roadmap.item.update",
+  "roadmap.move",
+  "roadmap.archive",
+  "roadmap.label",
+  "roadmap.dep",
+  "roadmap.comment",
+  "roadmap.promote.preview",
+  "roadmap.promote",
+]);
 export const BROWSER_FEATURE = "browser.v1";
 export const PUSH_REGISTER_FEATURE = "push.register.v1";
 /** The phone shows a result's screenshots and check output (task.result, task.result.image). */
@@ -507,6 +527,8 @@ export interface CompanionDaemonOptions {
   chat?: CompanionChatHandlers;
   /** New task and send-back from the phone (companion/work.ts): PAIRED_DEVICE_WORK_ROUTES answer only when given. */
   work?: CompanionWorkHandlers;
+  /** Roadmap Slice 3 reads & writes (companion/roadmap.ts): PAIRED_DEVICE_ROADMAP_*_ROUTES answer when given. */
+  roadmap?: CompanionRoadmapHandlers;
   /** Shared browser control & remote takeover (ADR 0007): PAIRED_DEVICE_BROWSER_ROUTES answer only when given. */
   browser?: CompanionBrowserHandlers;
   /** APNs alert & Live Activity push token registration (`push.register.v1`). */
@@ -545,6 +567,7 @@ export class CompanionDaemonEngine {
   readonly actions: CompanionActionHandlers | null;
   private readonly chat: CompanionChatHandlers | null;
   private readonly work: CompanionWorkHandlers | null;
+  private readonly roadmap: CompanionRoadmapHandlers | null;
   private readonly browser: CompanionBrowserHandlers | null;
   private readonly push: CompanionPushHandlers | null;
   private readonly defaultLink: PeerLink | null;
@@ -574,6 +597,7 @@ export class CompanionDaemonEngine {
     this.actions = opts.actions ?? null;
     this.chat = opts.chat ?? null;
     this.work = opts.work ?? null;
+    this.roadmap = opts.roadmap ?? null;
     this.browser = opts.browser ?? null;
     this.push = opts.push ?? null;
     this.defaultLink = opts.sendToRelay === undefined ? null : relayEnvelopeLink("relay", opts.sendToRelay);
@@ -1410,10 +1434,11 @@ export class CompanionDaemonEngine {
     const isGate2 = this.actions !== null && PAIRED_DEVICE_GATE2_ROUTES.has(method);
     const isChat = this.chat !== null && (PAIRED_DEVICE_CHAT_ROUTES.has(method) || (this.chat.attachments !== undefined && PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES.has(method)));
     const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
+    const isRoadmap = this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method));
     const isWork = this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method);
     const isBrowser = this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method);
     const isPush = this.push !== null && PAIRED_DEVICE_PUSH_ROUTES.has(method);
-    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isWork && !isBrowser && !isPush) {
+    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isRoadmap && !isWork && !isBrowser && !isPush) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1518,9 +1543,10 @@ export class CompanionDaemonEngine {
           };
           const call = calls[method]
             ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params)
-              : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
-                : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
-                  : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params) : null);
+              : this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method)) ? () => this.roadmap!.call(p, method, params)
+                : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
+                  : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
+                    : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params) : null);
           if (call === null) {
             this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
             return;
@@ -1552,7 +1578,7 @@ export class CompanionDaemonEngine {
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     if (this.handlers.decideDeck !== undefined && !features.includes(DECIDE_FEATURE)) features.push(DECIDE_FEATURE);
-    if (this.work !== null && !features.includes(ROADMAP_FEATURE)) features.push(ROADMAP_FEATURE);
+    if ((this.roadmap !== null || this.work !== null) && !features.includes(ROADMAP_FEATURE)) features.push(ROADMAP_FEATURE);
     if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
     if (this.push !== null && !features.includes(PUSH_REGISTER_FEATURE)) features.push(PUSH_REGISTER_FEATURE);
     if (this.handlers.releaseCard !== undefined && this.actions !== null && !features.includes(RELEASE_FEATURE)) features.push(RELEASE_FEATURE);

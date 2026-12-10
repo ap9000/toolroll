@@ -13,6 +13,8 @@
 		AA0000040000000000000001 /* WelcomePairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* WelcomePairingView.swift */; };
 		AA0000050000000000000001 /* WorkInboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000001 /* WorkInboxView.swift */; };
 		AA0000F60000000000000001 /* DecideDeckView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F60000000000000001 /* DecideDeckView.swift */; };
+		AARM00010000000000000001 /* RoadmapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBRM00010000000000000001 /* RoadmapView.swift */; };
+		AARM00020000000000000001 /* RoadmapDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBRM00020000000000000001 /* RoadmapDetailView.swift */; };
 		AA0000060000000000000001 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000001 /* TaskDetailView.swift */; };
 		AA0000070000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000001 /* SettingsView.swift */; };
 		AA00000B0000000000000001 /* Presentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000B0000000000000001 /* Presentation.swift */; };
@@ -56,6 +58,9 @@
 		AA5Y000A0000000000000001 /* ToolrollShared in Frameworks */ = {isa = PBXBuildFile; productRef = PP5Y00020000000000000001 /* ToolrollShared */; };
 		AA5Y000B0000000000000001 /* ToolrollSharedUI in Frameworks */ = {isa = PBXBuildFile; productRef = PP5Y00030000000000000001 /* ToolrollSharedUI */; };
 		AA5Y00100000000000000001 /* ToolrollWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB5Y00200000000000000001 /* ToolrollWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AASH00010000000000000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBSH00010000000000000001 /* ShareViewController.swift */; };
+		AASH00020000000000000001 /* ToolrollCompanionCore in Frameworks */ = {isa = PBXBuildFile; productRef = PPSH00010000000000000001 /* ToolrollCompanionCore */; };
+		AASH00100000000000000001 /* ToolrollShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BBSH00200000000000000001 /* ToolrollShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AAUI00010000000000000001 /* SmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00010000000000000001 /* SmokeUITests.swift */; };
 		AA0000E10000000000000001 /* DebugSoftPasskey.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000E10000000000000001 /* DebugSoftPasskey.swift */; };
 		AAUI000020000000000000001 /* MacConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000020000000000000001 /* MacConsole.swift */; };
@@ -71,6 +76,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = TT5Y00010000000000000001;
 			remoteInfo = ToolrollWidgets;
+		};
+		CPSH00010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 110000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = TTSH00010000000000000001;
+			remoteInfo = ToolrollShareExtension;
 		};
 		CPUI00010000000000000001 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -89,6 +101,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				AA5Y00100000000000000001 /* ToolrollWidgets.appex in Embed Foundation Extensions */,
+				AASH00100000000000000001 /* ToolrollShareExtension.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -102,6 +115,8 @@
 		BB0000040000000000000001 /* WelcomePairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomePairingView.swift; sourceTree = "<group>"; };
 		BB0000050000000000000001 /* WorkInboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkInboxView.swift; sourceTree = "<group>"; };
 		BB0000F60000000000000001 /* DecideDeckView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecideDeckView.swift; sourceTree = "<group>"; };
+		BBRM00010000000000000001 /* RoadmapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoadmapView.swift; sourceTree = "<group>"; };
+		BBRM00020000000000000001 /* RoadmapDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoadmapDetailView.swift; sourceTree = "<group>"; };
 		BB0000060000000000000001 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
 		BB0000070000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		BB00000B0000000000000001 /* Presentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presentation.swift; sourceTree = "<group>"; };
@@ -143,6 +158,10 @@
 		BB5Y00080000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB5Y00090000000000000001 /* ToolrollWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ToolrollWidgets.entitlements; sourceTree = "<group>"; };
 		BB5Y00200000000000000001 /* ToolrollWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ToolrollWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BBSH00010000000000000001 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		BBSH00020000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BBSH00030000000000000001 /* ToolrollShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ToolrollShareExtension.entitlements; sourceTree = "<group>"; };
+		BBSH00200000000000000001 /* ToolrollShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ToolrollShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BBUI00010000000000000001 /* SmokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeUITests.swift; sourceTree = "<group>"; };
 		BBUI00200000000000000001 /* ToolrollCompanionUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ToolrollCompanionUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000E10000000000000001 /* DebugSoftPasskey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSoftPasskey.swift; sourceTree = "<group>"; };
@@ -173,6 +192,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FFSH00010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AASH00020000000000000001 /* ToolrollCompanionCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		FFUI00010000000000000001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -189,6 +216,7 @@
 				GG0000020000000000000001 /* ToolrollCompanion */,
 				GG5Y00010000000000000001 /* Shared */,
 				GG5Y00020000000000000001 /* ToolrollWidgets */,
+				GGSH00010000000000000001 /* ToolrollShareExtension */,
 				GGUI00010000000000000001 /* ToolrollCompanionUITests */,
 				GG0000040000000000000001 /* Products */,
 			);
@@ -203,6 +231,8 @@
 				BB0000040000000000000001 /* WelcomePairingView.swift */,
 				BB0000050000000000000001 /* WorkInboxView.swift */,
 				BB0000F60000000000000001 /* DecideDeckView.swift */,
+				BBRM00010000000000000001 /* RoadmapView.swift */,
+				BBRM00020000000000000001 /* RoadmapDetailView.swift */,
 				BB0000060000000000000001 /* TaskDetailView.swift */,
 				BB0000070000000000000001 /* SettingsView.swift */,
 				BB00000B0000000000000001 /* Presentation.swift */,
@@ -246,6 +276,7 @@
 			children = (
 				BB0000200000000000000001 /* ToolrollCompanion.app */,
 				BB5Y00200000000000000001 /* ToolrollWidgets.appex */,
+				BBSH00200000000000000001 /* ToolrollShareExtension.appex */,
 				BBUI00200000000000000001 /* ToolrollCompanionUITests.xctest */,
 			);
 			name = Products;
@@ -269,6 +300,16 @@
 				BB5Y00090000000000000001 /* ToolrollWidgets.entitlements */,
 			);
 			path = ToolrollWidgets;
+			sourceTree = "<group>";
+		};
+		GGSH00010000000000000001 /* ToolrollShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				BBSH00010000000000000001 /* ShareViewController.swift */,
+				BBSH00020000000000000001 /* Info.plist */,
+				BBSH00030000000000000001 /* ToolrollShareExtension.entitlements */,
+			);
+			path = ToolrollShareExtension;
 			sourceTree = "<group>";
 		};
 		GGUI00010000000000000001 /* ToolrollCompanionUITests */ = {
@@ -299,6 +340,7 @@
 			);
 			dependencies = (
 				TD5Y00010000000000000001 /* PBXTargetDependency */,
+				TDSH00010000000000000001 /* PBXTargetDependency */,
 			);
 			name = ToolrollCompanion;
 			packageProductDependencies = (
@@ -330,6 +372,26 @@
 			);
 			productName = ToolrollWidgets;
 			productReference = BB5Y00200000000000000001 /* ToolrollWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		TTSH00010000000000000001 /* ToolrollShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CFSH00010000000000000001 /* Build configuration list for PBXNativeTarget "ToolrollShareExtension" */;
+			buildPhases = (
+				SSSH00010000000000000001 /* Sources */,
+				FFSH00010000000000000001 /* Frameworks */,
+				RRSH00010000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ToolrollShareExtension;
+			packageProductDependencies = (
+				PPSH00010000000000000001 /* ToolrollCompanionCore */,
+			);
+			productName = ToolrollShareExtension;
+			productReference = BBSH00200000000000000001 /* ToolrollShareExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 		TTUI00010000000000000001 /* ToolrollCompanionUITests */ = {
@@ -365,6 +427,9 @@
 					TT5Y00010000000000000001 = {
 						CreatedOnToolsVersion = 16.0;
 					};
+					TTSH00010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
 					TTUI00010000000000000001 = {
 						CreatedOnToolsVersion = 16.0;
 						TestTargetID = TT0000010000000000000001;
@@ -390,6 +455,7 @@
 			targets = (
 				TT0000010000000000000001 /* ToolrollCompanion */,
 				TT5Y00010000000000000001 /* ToolrollWidgets */,
+				TTSH00010000000000000001 /* ToolrollShareExtension */,
 				TTUI00010000000000000001 /* ToolrollCompanionUITests */,
 			);
 		};
@@ -412,6 +478,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		RRSH00010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -425,6 +498,8 @@
 				AA0000040000000000000001 /* WelcomePairingView.swift in Sources */,
 				AA0000050000000000000001 /* WorkInboxView.swift in Sources */,
 				AA0000F60000000000000001 /* DecideDeckView.swift in Sources */,
+				AARM00010000000000000001 /* RoadmapView.swift in Sources */,
+				AARM00020000000000000001 /* RoadmapDetailView.swift in Sources */,
 				AA0000060000000000000001 /* TaskDetailView.swift in Sources */,
 				AA0000070000000000000001 /* SettingsView.swift in Sources */,
 				AA00000B0000000000000001 /* Presentation.swift in Sources */,
@@ -470,6 +545,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		SSSH00010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AASH00010000000000000001 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		SSUI00010000000000000001 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -489,6 +572,11 @@
 			isa = PBXTargetDependency;
 			target = TT5Y00010000000000000001 /* ToolrollWidgets */;
 			targetProxy = CP5Y00010000000000000001 /* PBXContainerItemProxy */;
+		};
+		TDSH00010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = TTSH00010000000000000001 /* ToolrollShareExtension */;
+			targetProxy = CPSH00010000000000000001 /* PBXContainerItemProxy */;
 		};
 		TDUI00010000000000000001 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -622,6 +710,48 @@
 			};
 			name = Release;
 		};
+		BCSH00010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ToolrollShareExtension/ToolrollShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = ToolrollShareExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.toolroll.ios.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		BCSH00020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ToolrollShareExtension/ToolrollShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = ToolrollShareExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.toolroll.ios.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		BCUI00010000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -680,6 +810,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		CFSH00010000000000000001 /* Build configuration list for PBXNativeTarget "ToolrollShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BCSH00010000000000000001 /* Debug */,
+				BCSH00020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		CFUI00010000000000000001 /* Build configuration list for PBXNativeTarget "ToolrollCompanionUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -732,6 +871,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = PK0000020000000000000001 /* XCLocalSwiftPackageReference "../swift/ToolrollShared" */;
 			productName = ToolrollSharedUI;
+		};
+		PPSH00010000000000000001 /* ToolrollCompanionCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = PK0000010000000000000001 /* XCLocalSwiftPackageReference "Packages/ToolrollCompanionCore" */;
+			productName = ToolrollCompanionCore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

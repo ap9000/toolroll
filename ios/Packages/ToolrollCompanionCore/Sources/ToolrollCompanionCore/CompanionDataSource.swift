@@ -181,6 +181,19 @@ public protocol CompanionDataSource: Sendable {
     func roadmapPromotePreview(itemId: String, repo: String?) async throws -> RoadmapPromotePreviewResponse
     /// `roadmap.promote`: create an unapproved task proposal from a Roadmap item (idempotent).
     func roadmapPromote(_ request: CompanionRoadmapPromoteRequest) async throws -> CompanionRoadmapPromoteResult
+
+    // MARK: Roadmap Slice 3 (`roadmap.v1`, CompanionRoadmap.swift)
+    func roadmapBoard(_ request: CompanionRoadmapBoardRequest) async throws -> RoadmapBoardResponse
+    func roadmapColumn(_ request: CompanionRoadmapColumnRequest) async throws -> RoadmapColumnPageResponse
+    func roadmapItem(id: String) async throws -> RoadmapItemDetailResponse
+    func roadmapEvents(boardId: String, since: Int, limit: Int?) async throws -> RoadmapEventsResponse
+    func roadmapSchema(boardId: String) async throws -> RoadmapSchemaResponse
+    func roadmapViews(boardId: String) async throws -> RoadmapViewsResponse
+    func roadmapCreate(_ request: CompanionRoadmapCreateRequest) async throws -> RoadmapMutatedResponse
+    func roadmapUpdate(_ request: CompanionRoadmapUpdateRequest) async throws -> RoadmapMutatedResponse
+    func roadmapLabel(_ request: CompanionRoadmapLabelRequest) async throws -> RoadmapMutatedResponse
+    func roadmapDep(_ request: CompanionRoadmapDepRequest) async throws -> RoadmapMutatedResponse
+    func roadmapComment(_ request: CompanionRoadmapCommentRequest) async throws -> RoadmapMutatedResponse
 }
 
 /// A source that predates them (a test double, an older Mac's shape) says so.

@@ -39,6 +39,12 @@ struct CompanionCache {
     var liveRunDiffs: [Int: Loadable<LiveRunDiff>] = [:]
     /// "Swipe to decide" deck (`decide.deck`).
     var decideDeck: Loadable<DecideDeckResponse> = Loadable()
+    /// Roadmap Slice 3 board, item details, and saved views (`roadmap.v1`).
+    var roadmapBoard: Loadable<RoadmapBoardResponse> = Loadable()
+    var roadmapDetails: [String: Loadable<RoadmapItemDetailResponse>] = [:]
+    var roadmapViews: RoadmapViewsResponse?
+    /// Last unfiltered Next-up column digest for the optional Roadmap Next-up widget.
+    var roadmapNextUp: CompanionSnapshot.RoadmapNextUpSnapshot?
     /// When each task was last opened (what the offline snapshot keeps).
     var opened: [String: Date] = [:]
 }
@@ -93,6 +99,14 @@ final class CompanionAppState {
     private(set) var liveStreamUp = false
     /// Bumped when a pushed event says the Work lists changed: Work re-reads them quietly.
     private(set) var liveWorkTick = 0
+    /// Bumped when a pushed event says the Roadmap changed: Roadmap re-reads quietly.
+    private(set) var liveRoadmapTick = 0
+    /// Pre-filled Roadmap draft from Share extension or AddToRoadmapIntent (opens quick-add sheet; never silent-submits).
+    var pendingRoadmapDraft: CompanionRoadmapDraft?
+    /// Pending Roadmap item id routed from widget / deep link.
+    var pendingRoadmapItemId: String?
+    /// Inline status/error message for Roadmap mutations.
+    var roadmapNotice: String?
     /// Bumped per task when its room changed: that task's screen re-reads it quietly.
     private(set) var liveTaskTicks: [String: Int] = [:]
     /// The task on screen, whose room the stream joins.
@@ -410,6 +424,9 @@ final class CompanionAppState {
         epoch += 1
         demoCache = CompanionCache()
         liveCache = CompanionCache()
+        pendingRoadmapDraft = nil
+        pendingRoadmapItemId = nil
+        roadmapNotice = nil
         clearApprovalState()
         passkeyStatus = nil
         connection = pairedRecord == nil ? .unpaired : .connecting
@@ -455,6 +472,7 @@ final class CompanionAppState {
             for row in page.rows { c.rows[row.id] = row }
         }
         c.needsCount = snapshot.needsCount
+        c.roadmapNextUp = snapshot.roadmapNextUp
         for (task, entry) in snapshot.tasks {
             if let row = entry.row { c.rows[task] = row }
             if let steps = entry.steps { c.steps[task] = Loadable(value: steps, phase: .loaded) }
@@ -485,7 +503,8 @@ final class CompanionAppState {
         let c = liveCache
         var snapshot = CompanionSnapshot(
             machineId: record.machineId, deviceId: record.deviceId, savedAt: lastUpdated ?? Date(),
-            workspaceLabel: workspaceLabel, consoleUrl: consoleUrl, needsCount: c.needsCount
+            workspaceLabel: workspaceLabel, consoleUrl: consoleUrl, needsCount: c.needsCount,
+            roadmapNextUp: c.roadmapNextUp
         )
         for (view, loadable) in c.inbox {
             if let page = loadable.value { snapshot.inbox[view.rawValue] = page }
@@ -821,6 +840,9 @@ final class CompanionAppState {
         DiffReviews.shared.clear()
         ResultImages.shared.clear()
         liveCache = CompanionCache()
+        pendingRoadmapDraft = nil
+        pendingRoadmapItemId = nil
+        roadmapNotice = nil
         lastUpdated = nil
         connection = state
         if let session = sessions.active { Task { await session.client.disconnect() } }
@@ -1322,6 +1344,11 @@ final class CompanionAppState {
         !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.flag) == true
     }
 
+    /// Whether this Mac serves Roadmap Slice 3 (`roadmap.v1`).
+    var supportsRoadmap: Bool {
+        isDemoMode || macFeatures?.contains(RoadmapFeature.flag) == true
+    }
+
     /// How long a screen waits between timed reads: slowly where the Mac pushes changes (the timer only runs while the
     /// stream is down), as before where it doesn't.
     func fallbackPoll(legacy seconds: Double) -> Duration {
@@ -1351,7 +1378,7 @@ final class CompanionAppState {
         let gen = epoch
         // The Lead tab follows its conversation on its own chat watch; the stream carries the workspace and the task.
         let loop = LiveEventsLoop(
-            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false),
+            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false, roadmap: supportsRoadmap),
             open: { [weak self] rooms in
                 guard let self else { throw CancellationError() }
                 return try await self.openLiveEvents(ticket: ticket, rooms: rooms, gen: gen)
@@ -1384,6 +1411,7 @@ final class CompanionAppState {
         case .work: liveWorkTick += 1
         case .run(let id): Task { [weak self] in await self?.readLiveRun(id) }
         case .task(let id): liveTaskTicks[id, default: 0] += 1
+        case .roadmap: liveRoadmapTick += 1
         case .chat: break // The Lead tab's chat watch already follows its conversation.
         case .everything: refreshTick += 1
         }
@@ -1911,6 +1939,235 @@ final class CompanionAppState {
 
         default:
             return (false, "Open the card to finish this decision.")
+        }
+    }
+
+    // MARK: Roadmap Slice 3 (`roadmap.v1`)
+
+    var roadmapBoardState: Loadable<RoadmapBoardResponse> { cache.roadmapBoard }
+
+    func roadmapDetail(_ itemId: String) -> Loadable<RoadmapItemDetailResponse> {
+        cache.roadmapDetails[itemId] ?? Loadable()
+    }
+
+    func loadRoadmap(_ request: CompanionRoadmapBoardRequest = .init(), quiet: Bool = false) async {
+        if !quiet { cache.roadmapBoard.phase = .loading }
+        do {
+            let board = try await fetch { try await $0.roadmapBoard(request) }
+            var c = cache
+            c.roadmapBoard = Loadable(value: board, phase: .loaded)
+            if request.q == nil && request.repo == nil && request.columns == nil && request.priorities == nil && request.whereLabels == nil {
+                if let nextUp = board.columns.first(where: { $0.role == "next_up" }) {
+                    c.roadmapNextUp = CompanionSnapshot.RoadmapNextUpSnapshot(
+                        count: nextUp.totalCount,
+                        items: nextUp.items.prefix(CompanionGlance.maxItems).map {
+                            .init(id: $0.id, title: $0.title, priority: $0.priority, project: $0.projectName, needsYou: $0.needsYou)
+                        }
+                    )
+                }
+            }
+            cache = c
+            noteSuccess()
+        } catch {
+            guard !quiet else { return }
+            let existing = cache.roadmapBoard
+            cache.roadmapBoard.phase = failurePhase(error, keeping: existing)
+        }
+    }
+
+    func loadMoreRoadmapGroup(groupId: String, isColumn: Bool, request: CompanionRoadmapBoardRequest) async {
+        guard let board = cache.roadmapBoard.value else { return }
+        let cursor: String?
+        if isColumn {
+            cursor = board.columns.first(where: { $0.id == groupId })?.nextCursor
+        } else {
+            cursor = board.groups?.first(where: { $0.id == groupId })?.nextCursor
+        }
+        guard let cursor, !cursor.isEmpty else { return }
+        let pageReq = CompanionRoadmapColumnRequest(
+            boardId: request.boardId,
+            columnId: isColumn ? groupId : "_group",
+            groupKey: isColumn ? nil : groupId,
+            cursor: cursor,
+            limit: request.perColumnLimit ?? 50,
+            repo: request.repo,
+            q: request.q,
+            columns: request.columns,
+            priorities: request.priorities,
+            whereLabels: request.whereLabels,
+            groupBy: request.groupBy,
+            groupLabelKey: request.groupLabelKey,
+            sort: request.sort,
+            orderCompletedByRecency: request.orderCompletedByRecency,
+            showCompleted: request.showCompleted,
+            showSubItems: request.showSubItems,
+            includeArchived: request.includeArchived
+        )
+        do {
+            let page = try await fetch { try await $0.roadmapColumn(pageReq) }
+            guard let current = cache.roadmapBoard.value else { return }
+            var nextColumns = current.columns
+            var nextGroups = current.groups
+            if page.reset == true {
+                await loadRoadmap(request, quiet: true)
+                return
+            }
+            if isColumn, let idx = nextColumns.firstIndex(where: { $0.id == groupId }) {
+                let col = nextColumns[idx]
+                let seen = Set(col.items.map(\.id))
+                let merged = col.items + page.items.filter { !seen.contains($0.id) }
+                nextColumns[idx] = RoadmapColumnView(
+                    id: col.id, name: col.name, role: col.role, wipLimit: col.wipLimit, position: col.position,
+                    totalCount: page.totalCount, shownCount: merged.count, hasMore: page.hasMore, nextCursor: page.nextCursor, items: merged
+                )
+            }
+            if var groups = nextGroups, let gIdx = groups.firstIndex(where: { $0.id == groupId }) {
+                let grp = groups[gIdx]
+                let seen = Set(grp.items.map(\.id))
+                let merged = grp.items + page.items.filter { !seen.contains($0.id) }
+                groups[gIdx] = RoadmapGroupView(
+                    id: grp.id, name: grp.name, role: grp.role, wipLimit: grp.wipLimit, isColumn: grp.isColumn,
+                    totalCount: page.totalCount, shownCount: merged.count, hasMore: page.hasMore, nextCursor: page.nextCursor, items: merged
+                )
+                nextGroups = groups
+            }
+            let updated = RoadmapBoardResponse(
+                version: current.version, board: current.board, columns: nextColumns, groups: nextGroups,
+                projects: current.projects, latestSeq: current.latestSeq, canEdit: current.canEdit,
+                totalCount: current.totalCount, shownCount: nextGroups?.reduce(0) { $0 + $1.shownCount } ?? nextColumns.reduce(0) { $0 + $1.shownCount }
+            )
+            var c = cache
+            c.roadmapBoard = Loadable(value: updated, phase: .loaded)
+            cache = c
+            noteSuccess()
+        } catch {
+            roadmapNotice = error.localizedDescription
+        }
+    }
+
+    func loadRoadmapItem(id: String, quiet: Bool = false) async {
+        if !quiet {
+            var existing = cache.roadmapDetails[id] ?? Loadable()
+            existing.phase = .loading
+            cache.roadmapDetails[id] = existing
+        }
+        do {
+            let detail = try await fetch { try await $0.roadmapItem(id: id) }
+            var c = cache
+            c.roadmapDetails[id] = Loadable(value: detail, phase: .loaded)
+            cache = c
+            noteSuccess()
+        } catch {
+            guard !quiet else { return }
+            let existing = cache.roadmapDetails[id] ?? Loadable()
+            cache.roadmapDetails[id] = Loadable(value: existing.value, phase: failurePhase(error, keeping: existing))
+        }
+    }
+
+    @discardableResult
+    func createRoadmapItem(_ request: CompanionRoadmapCreateRequest, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, itemId: String?, message: String?) {
+        guard let owner = actOwner() else { return (false, nil, "Your Mac isn't connected.") }
+        do {
+            let res = try await owner.source.roadmapCreate(request)
+            await loadRoadmap(reload, quiet: true)
+            return (res.ok, res.itemId, res.message)
+        } catch {
+            return (false, nil, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func moveRoadmapItem(itemId: String, toColumn columnId: String, version: Int? = nil, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        do {
+            let req = CompanionRoadmapMoveRequest(itemId: itemId, columnId: columnId, version: version, idempotencyKey: UUID().uuidString)
+            let res = try await owner.source.roadmapMove(req)
+            await loadRoadmap(reload, quiet: true)
+            if cache.roadmapDetails[itemId]?.value != nil {
+                await loadRoadmapItem(id: itemId, quiet: true)
+            }
+            return (res.ok, nil)
+        } catch {
+            roadmapNotice = error.localizedDescription
+            return (false, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func updateRoadmapItem(_ request: CompanionRoadmapUpdateRequest, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        do {
+            let res = try await owner.source.roadmapUpdate(request)
+            await loadRoadmap(reload, quiet: true)
+            if cache.roadmapDetails[request.itemId]?.value != nil {
+                await loadRoadmapItem(id: request.itemId, quiet: true)
+            }
+            return (res.ok, res.message)
+        } catch {
+            roadmapNotice = error.localizedDescription
+            return (false, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func archiveRoadmapItem(itemId: String, version: Int? = nil, fromSwipe: Bool = false, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        do {
+            let req = CompanionRoadmapArchiveRequest(itemId: itemId, version: version, fromSwipe: fromSwipe, idempotencyKey: UUID().uuidString)
+            let res = try await owner.source.roadmapArchive(req)
+            await loadRoadmap(reload, quiet: true)
+            return (res.ok, nil)
+        } catch {
+            roadmapNotice = error.localizedDescription
+            return (false, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func mutateRoadmapLabel(itemId: String, add: [String]? = nil, remove: [String]? = nil, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        do {
+            let req = CompanionRoadmapLabelRequest(itemId: itemId, add: add, remove: remove, idempotencyKey: UUID().uuidString)
+            let res = try await owner.source.roadmapLabel(req)
+            await loadRoadmap(reload, quiet: true)
+            await loadRoadmapItem(id: itemId, quiet: true)
+            return (res.ok, res.message)
+        } catch {
+            roadmapNotice = error.localizedDescription
+            return (false, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func addRoadmapComment(itemId: String, body: String) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        do {
+            let req = CompanionRoadmapCommentRequest(itemId: itemId, body: body, idempotencyKey: UUID().uuidString)
+            let res = try await owner.source.roadmapComment(req)
+            await loadRoadmapItem(id: itemId, quiet: true)
+            return (res.ok, res.message)
+        } catch {
+            roadmapNotice = error.localizedDescription
+            return (false, error.localizedDescription)
+        }
+    }
+
+    func previewPromoteRoadmapItem(itemId: String, repo: String?) async throws -> RoadmapPromotePreviewResponse {
+        try await fetch { try await $0.roadmapPromotePreview(itemId: itemId, repo: repo) }
+    }
+
+    func promoteRoadmapItem(_ request: CompanionRoadmapPromoteRequest, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, taskId: String?, message: String?) {
+        guard let owner = actOwner() else { return (false, nil, "Your Mac isn't connected.") }
+        do {
+            let promoted = try await owner.source.roadmapPromote(request)
+            await loadRoadmap(reload, quiet: true)
+            if cache.roadmapDetails[request.itemId]?.value != nil {
+                await loadRoadmapItem(id: request.itemId, quiet: true)
+            }
+            await loadInbox(.needsYou, quiet: true)
+            return (promoted.ok, promoted.taskId, nil)
+        } catch {
+            return (false, nil, error.localizedDescription)
         }
     }
 
@@ -2525,6 +2782,9 @@ final class CompanionAppState {
         lockState = .open
         localNetworkDenied = false
         liveCache = CompanionCache()
+        pendingRoadmapDraft = nil
+        pendingRoadmapItemId = nil
+        roadmapNotice = nil
         demoCache = CompanionCache()
         lastUpdated = nil
         activeMacID = nil
@@ -2602,6 +2862,9 @@ final class CompanionAppState {
         DiffReviews.shared.clear()
         ResultImages.shared.clear()
         liveCache = CompanionCache()
+        pendingRoadmapDraft = nil
+        pendingRoadmapItemId = nil
+        roadmapNotice = nil
         lastUpdated = nil
         localNetworkDenied = false
         connection = macReach[mac.id] == .refused ? .refused(reason: "device_revoked") : .connecting
@@ -2644,6 +2907,9 @@ final class CompanionAppState {
         if case .macTask(let mac, let task) = route {
             guard pairings.mac(mac) != nil else { return }
             switchMac(to: mac, then: .task(task))
+        } else if case .macRoadmapItem(let mac, let item) = route {
+            guard pairings.mac(mac) != nil else { return }
+            switchMac(to: mac, then: .roadmapItem(item))
         } else {
             SystemRouter.shared.route(route)
         }

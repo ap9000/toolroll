@@ -96,6 +96,8 @@ public enum LiveRefreshTarget: Hashable, Sendable {
     case run(Int)
     /// The lead conversation (or a task's, by its id).
     case chat(task: String?)
+    /// A roadmap board changed (`roadmap` or `roadmap:<boardId>`).
+    case roadmap(boardId: String)
     /// Everything on screen (the stream fell behind).
     case everything
 }
@@ -119,14 +121,15 @@ public enum LiveEventsPolicy {
     /// The rooms the phone joins: the workspace always, the task on screen, the lead conversation for an approver, then
     /// the running runs (Running), as many as fit. A run's room hears its log grow, which no workspace write says.
     /// The project summary is the web's sidebar; the phone's Work lists already follow `workspace`.
-    public static func rooms(task: String?, runs: [Int] = [], chat: Bool) -> [String] {
+    public static func rooms(task: String?, runs: [Int] = [], chat: Bool, roadmap: Bool = false) -> [String] {
         var rooms = ["workspace"]
+        if roadmap { rooms.append("roadmap") }
         if let task, !task.isEmpty, let encoded = task.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~"))) {
             rooms.append("task:\(encoded)")
         }
         if chat { rooms.append("chat") }
         var added = Set<Int>()
-        let fit = min(maxRunRooms, maxRooms - rooms.count)
+        let fit = min(maxRunRooms, max(0, maxRooms - rooms.count))
         for run in runs where run > 0 && added.count < fit && !added.contains(run) {
             added.insert(run)
             rooms.append("agent:\(run)")
@@ -151,6 +154,11 @@ public enum LiveEventsPolicy {
 
     static func target(of room: String) -> LiveRefreshTarget? {
         if room == "workspace" || room == "summary" { return .work }
+        if room == "roadmap" { return .roadmap(boardId: "default") }
+        if room.hasPrefix("roadmap:") {
+            let decoded = String(room.dropFirst("roadmap:".count)).removingPercentEncoding
+            return .roadmap(boardId: (decoded?.isEmpty == false ? decoded! : "default"))
+        }
         if room == "chat" { return .chat(task: nil) }
         if room.hasPrefix("chat?task=") { return .chat(task: String(room.dropFirst("chat?task=".count)).removingPercentEncoding) }
         if room.hasPrefix("task:") { return String(room.dropFirst("task:".count)).removingPercentEncoding.map { .task($0) } }
