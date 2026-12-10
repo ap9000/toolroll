@@ -36,6 +36,7 @@ import {
   persistTaskHandoffIntent,
   type ConfirmedHandoffIntent,
 } from "./agent-handoff.js";
+import { validateTaskAgentChoice } from "./agentconfig.js";
 import { fileTaskProposal } from "./proposal.js";
 import { APPROVAL_PROOF, approvalOf, machineActing, proofDetailOf, proposeGuarded } from "./scope.js";
 import { ACCEPT_PROVED_ACTION } from "./assignment.js";
@@ -596,9 +597,23 @@ const DIRECT_EXECUTORS: Partial<Record<ProposalKind, (ctx: ExecBase) => DoorOutc
     const mergedTouches = intent?.boundaries?.ownsPaths?.length
       ? [...new Set([...baseTouches, ...intent.boundaries.ownsPaths])].slice(0, 50)
       : baseTouches;
+    const parseAgentChoice = (raw: unknown, role: "builder" | "reviewer"): { ok: true; spec: { provider: string; model: string } | null } | { ok: false; message: string } => {
+      if (raw === undefined || raw === null) return { ok: true, spec: null };
+      if (typeof raw !== "object" || Array.isArray(raw)) return { ok: false, message: `Invalid ${role} agent choice.` };
+      const rec = raw as Record<string, unknown>;
+      if (typeof rec["provider"] !== "string" || typeof rec["model"] !== "string") return { ok: false, message: `Invalid ${role} agent choice.` };
+      const checked = validateTaskAgentChoice(store, repo as string, role, `${rec["provider"]}:${rec["model"]}`);
+      return checked.ok ? { ok: true, spec: checked.spec } : { ok: false, message: checked.problem };
+    };
+    const builderChoice = parseAgentChoice(payload["builderAgent"], "builder");
+    if (!builderChoice.ok) return refuse("refused", builderChoice.message);
+    const reviewerChoice = parseAgentChoice(payload["reviewerAgent"], "reviewer");
+    if (!reviewerChoice.ok) return refuse("refused", reviewerChoice.message);
     const filed = fileTaskProposal(store, {
       title, repo: repo as string, goal, outOfScope: payloadString(payload, "not"), touches: mergedTouches, acceptance: payload["acceptance"],
       ...(isInvestigate ? { deliverable: "report" as const } : {}), planning, filedVia: "mate", filedBy: { name: actor.name, kind: "person" as const }, proposedVia: "mate", admittedRepos: [...actor.repos],
+      ...(builderChoice.spec === null ? {} : { builderAgent: builderChoice.spec }),
+      ...(reviewerChoice.spec === null ? {} : { reviewerAgent: reviewerChoice.spec }),
     }, now);
     if (!filed.ok) return refuse("refused", `not filed: ${filed.message}`);
     if (isCheckLevel(payload["checks"])) setTaskCheckLevel(store, filed.id, payload["checks"], actor.name, now);

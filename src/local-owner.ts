@@ -370,6 +370,8 @@ export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct |
   task_handoff: "change-task-agents",
   workflow_orchestrate: "file-task",
   release_start: "start-release",
+  roadmap_update: "roadmap-manage",
+  roadmap_promote: "file-task",
 });
 
 /** Every task card operation (chat-task-actions.ts), decided for the local owner. */

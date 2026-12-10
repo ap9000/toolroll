@@ -61,6 +61,19 @@ export const GATEWAY_TOOL_INPUTS = {
     repo: gatewayRepo, title: text("taskTitle").min(1), intent: scopeText.optional(), idempotency_key: text("idempotencyKey").min(8),
     deliverable: z.enum(["branch", "report"]).optional(),
   }),
+  get_roadmap_schema: z.strictObject({ board: z.string().max(80).optional() }),
+  list_roadmap: z.strictObject({
+    board: z.string().max(80).optional(), repo: text("gatewayRepo").optional(), column: z.string().max(64).optional(),
+    where: z.array(z.string().max(65)).max(8).optional(), q: z.string().max(120).optional(), limit: limit(20).optional(),
+  }),
+  get_roadmap_item: z.strictObject({ id: z.string().regex(/^rm-[1-9][0-9]{0,9}$/) }),
+  file_roadmap_item: z.strictObject({
+    repo: gatewayRepo, board: z.string().max(80).optional(), schema: z.string().max(40).optional(),
+    title: z.string().min(1).max(200), body: z.string().max(8_000).optional(),
+    priority: z.int().min(0).max(3).optional(), labels: z.array(z.string().max(65)).max(16).optional(),
+    fields: z.object({}).catchall(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+    dedupe_key: z.string().max(120).optional(), idempotency_key: text("idempotencyKey").min(8),
+  }),
 } as const;
 
 export type GatewayToolName = keyof typeof GATEWAY_TOOL_INPUTS;
@@ -100,6 +113,10 @@ export const GATEWAY_TOOL_OUTPUTS = {
   propose_answer: proposed,
   get_contract: z.looseObject({ contract: str }),
   file_proposal: z.looseObject({ ref: str, replayed: z.boolean(), admission: str }),
+  get_roadmap_schema: z.looseObject({ board: z.looseObject({ id: str, name: str, agentInboxColumnId: str }), columns: list, schemas: list }),
+  list_roadmap: z.looseObject({ boardId: str, columns: list, totalCount: int, notice: str }),
+  get_roadmap_item: z.looseObject({ item: z.looseObject({ id: str, title: str, columnId: str }), notice: str }),
+  file_roadmap_item: z.looseObject({ itemId: str, itemVersion: int, columnId: str, replayed: z.boolean(), provenance: str }),
 } as const satisfies Record<GatewayToolName, z.ZodType>;
 
 // ------------------------------------------------------------- a person's tools
@@ -125,6 +142,31 @@ export const PERSON_TOOL_INPUTS = {
     repo: notFlag(gatewayRepo), title: notFlag(text("taskTitle").min(1)), idempotency_key: notFlag(text("idempotencyKey").min(8)),
     deliverable: z.enum(["branch", "report"]).optional(),
   }),
+  roadmap_schema: z.strictObject({ board: notFlag(z.string().min(1).max(80)).optional() }),
+  roadmap_list: z.strictObject({
+    board: notFlag(z.string().min(1).max(80)).optional(), repo: notFlag(gatewayRepo).optional(),
+    column: notFlag(z.string().min(1).max(64)).optional(), where: z.array(notFlag(z.string().min(1).max(65))).max(8).optional(),
+    q: notFlag(z.string().min(1).max(120)).optional(), limit: limit(20).optional(),
+  }),
+  roadmap_show: z.strictObject({ id: notFlag(z.string().regex(/^rm-[1-9][0-9]{0,9}$/)) }),
+  roadmap_events: z.strictObject({
+    board: notFlag(z.string().min(1).max(80)).optional(), since: z.int().min(0).optional(),
+    column: notFlag(z.string().min(1).max(64)).optional(), where: z.array(notFlag(z.string().min(1).max(65))).max(8).optional(),
+    limit: limit(100).optional(),
+  }),
+  roadmap_add: z.strictObject({
+    title: notFlag(z.string().min(1).max(200)), repo: notFlag(gatewayRepo).optional(),
+    board: notFlag(z.string().min(1).max(80)).optional(), schema: notFlag(z.string().min(1).max(40)).optional(),
+    body: notFlag(z.string().min(1).max(8_000)).optional(), priority: z.int().min(0).max(3).optional(),
+    labels: z.array(notFlag(z.string().min(1).max(65))).max(16).optional(),
+    fields: z.object({}).catchall(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+    idempotency_key: notFlag(text("idempotencyKey").min(1)),
+  }),
+  roadmap_label: z.strictObject({
+    id: notFlag(z.string().regex(/^rm-[1-9][0-9]{0,9}$/)),
+    add: z.array(notFlag(z.string().min(1).max(65))).max(16).optional(),
+    remove: z.array(notFlag(z.string().min(1).max(65))).max(16).optional(),
+  }),
 } as const;
 
 export type PersonToolName = keyof typeof PERSON_TOOL_INPUTS;
@@ -139,4 +181,10 @@ export const PERSON_TOOL_OUTPUTS = {
   task_review: envelope,
   review_findings: envelope,
   file_task: envelope.extend({ id: str.optional() }),
+  roadmap_schema: envelope,
+  roadmap_list: envelope,
+  roadmap_show: envelope,
+  roadmap_events: envelope,
+  roadmap_add: envelope,
+  roadmap_label: envelope,
 } as const satisfies Record<PersonToolName, z.ZodType>;

@@ -164,6 +164,7 @@ const GUIDE_ROWS: readonly GuideRow[] = [
             meaning: name === "id" ? "roadmap item id (rm-<n>)"
               : name === "task" ? "Toolroll task id"
               : name === "title" ? "short item title"
+              : name === "file" ? "path to a Markdown file to import"
               : "comment body text",
           })),
         }
@@ -622,6 +623,8 @@ const REMOTE_NO: readonly string[] = [
   "memory propose",
   // Declarative TUI panels live in this machine's ~/.toolroll/panels.toml.
   "card list", "card remove",
+  // Markdown import reads a local file on this machine.
+  "roadmap import",
 ];
 const REMOTE_FOLLOW_THROUGH: readonly string[] = [
   // On the server's machine or in the console: each writes through a verified person, and they read saved model text.
@@ -635,7 +638,7 @@ const REMOTE_STEP_UP: readonly string[] = [
   // Changing project memory: a person's own password, never a token (the lead only proposes it in chat).
   "memory decide", "memory retire", "memory apply", "memory tidy", "memory restore", "memory unmerge",
   "flows card approve", "flows card send-back", "flows script approve", "flows unattended",
-  "roadmap config",
+  "roadmap config", "roadmap split",
   "approver list", "approver add", "people list", "people invite", "people projects", "people revoke",
   // A person's own API tokens: a password step-up on the server's machine, or the console. Never with a token.
   "tokens create", "tokens list", "tokens revoke", "tokens rotate",
@@ -744,6 +747,8 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "roadmap restore": "roadmap-manage",
   "roadmap link": "roadmap-manage",
   "roadmap config": "roadmap-manage",
+  "roadmap import": "roadmap-manage",
+  "roadmap split": "roadmap-manage",
   "roadmap promote": "file-task",
 };
 /** Every guide row's local-owner mark, by invocation: `allow` with its act, else `deny`. Exported for the inventory test. */

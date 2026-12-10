@@ -1146,7 +1146,7 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   // task add --builder <provider:model> --reviewer <provider:model>: per-task agent choices.
   "builder", "reviewer",
   // roadmap: board/item filtering, fields, dependencies, links, and promotion options.
-  "board", "column", "priority", "due", "parent", "schema", "where", "q", "before", "add", "blocks", "relates", "relation", "planning", "deliverable", "inbox", "status-sync",
+  "board", "column", "priority", "due", "parent", "schema", "where", "q", "before", "add", "blocks", "relates", "relation", "planning", "deliverable", "inbox", "status-sync", "field", "fields-json",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "plan", "just-code",
@@ -1261,8 +1261,8 @@ export function parseOperateArgs(argv: readonly string[], ownValues: ReadonlySet
     // never take a following --flag. Explicit --name=value carries arbitrary literal leading hyphens for every flag.
     const namesFlag = (one: string) => { const flag = one.slice(2).split("=")[0]!; return booleans.has(flag) || wantsValue.has(flag); };
     if (value === undefined || (equals === -1 && value.startsWith("--") && (!SECRET_VALUE_FLAGS.has(name) || namesFlag(value)))) return { error: `--${name} needs a value` };
-    // `flows import --param a=1 --param b=2` and repeatable roadmap flags (`--label`, `--where`, `--add`, `--remove`): each value kept, one per line.
-    const repeatable = name === "param" || name === "label" || name === "where" || name === "add" || name === "remove";
+    // `flows import --param a=1 --param b=2` and repeatable roadmap flags (`--label`, `--where`, `--add`, `--remove`, `--field`): each value kept, one per line.
+    const repeatable = name === "param" || name === "label" || name === "where" || name === "add" || name === "remove" || name === "field";
     flags.set(name, repeatable && typeof flags.get(name) === "string" ? `${flags.get(name)}\n${value}` : value);
     if (name === "repo") {
       for (const one of value.split(",").map(part => part.trim()).filter(part => part !== "")) repoList.push(one);

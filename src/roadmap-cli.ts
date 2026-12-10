@@ -6,6 +6,7 @@
  * `src/roadmap-reads.ts`) so validation, secret scanning, quarantine, cross-project
  * visibility, idempotency, and event logging match the web console and Engine API.
  */
+import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { CheckLevel } from "./check-levels.js";
 import { isCheckLevel } from "./check-levels.js";
@@ -28,11 +29,13 @@ import {
   mutateRoadmapLabels,
   previewRoadmapPromote,
   promoteRoadmapItem,
+  splitProjectBoard,
   updateRoadmapConfig,
   updateRoadmapItem,
   waitForRoadmapEvents,
   type RoadmapWriteContext,
 } from "./roadmap.js";
+import { applyRoadmapImport, previewRoadmapImport } from "./roadmap-import.js";
 import {
   ROADMAP_GLOBAL_BOARD_ID,
   type RoadmapPriority,
@@ -127,6 +130,8 @@ export const ROADMAP_DESCRIPTORS = [
       { name: "due", takesValue: true, meaning: "due date (YYYY-MM-DD or ISO-8601 timestamp)" },
       { name: "parent", takesValue: true, meaning: "parent roadmap item id (rm-<n>) for a 1-level sub-item" },
       { name: "schema", takesValue: true, meaning: "schema id (default: item@1)" },
+      { name: "field", takesValue: true, meaning: "typed schema field key=value (repeatable)" },
+      { name: "fields-json", takesValue: true, meaning: "JSON object of typed schema fields" },
     ],
   },
   {
@@ -233,6 +238,32 @@ export const ROADMAP_DESCRIPTORS = [
       { name: "status-sync", takesValue: true, meaning: "on or off" },
     ],
   },
+  {
+    action: "import",
+    synopsis: "preview or import Roadmap items from a local Markdown file (previews until --yes)",
+    mutation: "keyed" as const,
+    audience: "operator" as const,
+    positionals: ["file"] as const,
+    flags: [
+      ...keyedWriteBase,
+      boardFlag,
+      columnFlag,
+      repoFlag,
+      { name: "schema", takesValue: true, meaning: "schema id for imported items (default: item@1)" },
+      { name: "yes", takesValue: false, meaning: "apply the previewed import (stamped external)" },
+    ],
+  },
+  {
+    action: "split",
+    synopsis: "split one project's items onto its own Roadmap board",
+    mutation: "unkeyed" as const,
+    audience: "operator" as const,
+    flags: [
+      ...writeBase,
+      repoFlag,
+      { name: "name", takesValue: true, meaning: "optional display name for the new project board" },
+    ],
+  },
 ] as const;
 
 /** `roadmap label` reads `--remove <k=v>` as a value where globally (and in `roadmap dep`) `--remove` is a switch. */
@@ -312,6 +343,80 @@ function exitForStatus(status: number): number {
   if (status === 400 || status === 422) return EXIT.usage;
   if (status >= 500) return EXIT.failed;
   return EXIT.refused;
+}
+
+function columnDisplayName(store: Store, columnId: string): string {
+  const row = store.handle.prepare("SELECT name FROM roadmap_column WHERE id = ?").get(columnId) as { name: string } | undefined;
+  return row?.name ?? columnId;
+}
+
+function readLocalMarkdownFile(pathArg: string): { ok: true; text: string } | { ok: false; message: string } {
+  const resolved = resolve(pathArg);
+  let stat;
+  try {
+    stat = lstatSync(resolved);
+  } catch {
+    return { ok: false, message: `Could not read Markdown file "${pathArg}".` };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, message: `"${pathArg}" is not a regular file (symlinks and directories are refused).` };
+  }
+  if (stat.size > 128 * 1024) {
+    return { ok: false, message: `Markdown file exceeds the 128 KiB import limit.` };
+  }
+  try {
+    return { ok: true, text: readFileSync(resolved, "utf8") };
+  } catch {
+    return { ok: false, message: `Could not read Markdown file "${pathArg}".` };
+  }
+}
+
+function parseItemFields(
+  store: Store,
+  access: RoadmapViewerAccess,
+  boardId: string | undefined,
+  schemaId: string | undefined,
+  fieldsJsonRaw: string | null,
+  fieldPairs: readonly string[],
+): { ok: true; fields: Record<string, string | number> | undefined } | { ok: false; message: string } {
+  if (fieldsJsonRaw === null && fieldPairs.length === 0) return { ok: true, fields: undefined };
+  const fields: Record<string, string | number> = {};
+  if (fieldsJsonRaw !== null) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fieldsJsonRaw);
+    } catch {
+      return { ok: false, message: "--fields-json must be valid JSON." };
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, message: "--fields-json must be a JSON object of key/value fields." };
+    }
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v !== "string" && (typeof v !== "number" || !Number.isFinite(v))) {
+        return { ok: false, message: `Field "${k}" in --fields-json must be a string or finite number.` };
+      }
+      fields[k] = v;
+    }
+  }
+  if (fieldPairs.length > 0) {
+    const schemaInfo = readRoadmapSchema(store, access, { boardId: boardId ?? ROADMAP_GLOBAL_BOARD_ID });
+    const targetDef = schemaInfo?.schemas.find(s => s.id === (schemaId ?? "item@1"));
+    const numberFields = new Set(targetDef?.fields.filter(f => f.kind === "number").map(f => f.name) ?? []);
+    for (const raw of fieldPairs) {
+      const eq = raw.indexOf("=");
+      if (eq <= 0) return { ok: false, message: `Invalid --field "${raw}". Use key=value.` };
+      const k = raw.slice(0, eq).trim();
+      const val = raw.slice(eq + 1).trim();
+      if (!k) return { ok: false, message: `Invalid --field "${raw}". Use key=value.` };
+      if (numberFields.has(k) && /^-?\d+(?:\.\d+)?$/.test(val)) {
+        const n = Number(val);
+        fields[k] = Number.isFinite(n) ? n : val;
+      } else {
+        fields[k] = val;
+      }
+    }
+  }
+  return { ok: true, fields };
 }
 
 function resolveWriteAuth(
@@ -533,11 +638,13 @@ export async function runRoadmapCommand(
     const detail = readRoadmapItemDetail(store, readAccess, now, id);
     if (detail === null) return fail("not-found", `Roadmap item ${id} was not found.`, EXIT.refused);
     const it = detail.item;
+    const colName = columnDisplayName(store, it.columnId);
     const lines = [
       `${it.id}  ${it.title}`,
-      `Column: ${it.columnId} · Priority: ${priorityText(it.priority)} · Schema: ${it.schemaId} · Origin: ${it.createdVia} (${it.contentProvenance})`,
+      `Column: ${colName} · Priority: ${priorityText(it.priority)} · Schema: ${it.schemaId} · Origin: ${it.createdVia} (${it.contentProvenance})`,
       ...(it.projectName ? [`Project: ${it.projectName} (${it.repo})`] : []),
       ...(it.allLabels.length > 0 ? [`Labels: ${it.allLabels.map(l => `${l.k}=${l.v}`).join(", ")}`] : []),
+      ...(Object.keys(it.fields).length > 0 ? [`Fields: ${Object.entries(it.fields).map(([k, v]) => `${k}=${v}`).join(", ")}`] : []),
       ...(it.allLinkedTasks.length > 0 ? [`Tasks: ${it.allLinkedTasks.map(t => `${t.taskId} (${t.statusWord})`).join(", ")}`] : []),
       ...(it.body ? ["", it.body] : []),
     ];
@@ -597,7 +704,37 @@ export async function runRoadmapCommand(
     return ok({ boardId, events: waited.events, latestSeq: waited.latestSeq }, lines);
   }
 
-  // ---- Promote preview works read-only; every commit and write requires approver authority --------------------------
+  // ---- Promote and import previews work read-only; every commit and write requires approver authority ---------------
+
+  if (action === "import" && !flags.has("yes")) {
+    if (remote?.source === "mcp") {
+      return fail("agent-forbidden", "Agents cannot import Markdown files into the Roadmap.", EXIT.refused);
+    }
+    const fileArg = args[0];
+    if (!fileArg) return fail("usage", "Use `toolroll roadmap import <file.md> [--repo <path>] [--yes]`.", EXIT.usage);
+    const loaded = readLocalMarkdownFile(fileArg);
+    if (!loaded.ok) return fail("usage", loaded.message, EXIT.usage);
+    const boardId = text(flags, "board") ?? undefined;
+    const columnId = text(flags, "column") ?? undefined;
+    const schemaId = text(flags, "schema") ?? undefined;
+    const repo = resolveRepoArg(text(flags, "repo"), projects);
+    const prev = previewRoadmapImport(store, readAccess, {
+      markdown: loaded.text,
+      ...(boardId !== undefined ? { boardId } : {}),
+      ...(columnId !== undefined ? { columnId } : {}),
+      ...(schemaId !== undefined ? { schemaId } : {}),
+      ...(repo !== null ? { repo } : {}),
+    });
+    if (!prev.ok) return fail(prev.error, prev.message, exitForStatus(prev.status));
+    const lines = [
+      `Import preview: ${prev.validCount} valid, ${prev.invalidCount} invalid item(s) for board ${prev.preview.boardId}`,
+      ...prev.items.map(i => `  ${i.valid ? "+" : "!"} #${i.index} [${columnDisplayName(store, i.columnId)}] ${i.title}${i.problem ? ` — ${i.problem}` : ""}`),
+      ...prev.warnings.map(w => `  Note: ${w}`),
+      "",
+      "Nothing was created. Re-run with --yes to import these items (stamped external provenance).",
+    ];
+    return ok({ applied: false, preview: prev.preview }, lines);
+  }
 
   if (action === "promote" && !flags.has("yes")) {
     const id = args[0];
@@ -640,6 +777,11 @@ export async function runRoadmapCommand(
     ]);
   }
 
+  // Agents over Person MCP may only add to Inbox and label items; never move, promote, configure, archive, split, or import.
+  if (remote?.source === "mcp" && action !== "add" && action !== "label") {
+    return fail("agent-forbidden", `Agents cannot run \`roadmap ${action}\`. Only read, add (to Inbox), and label are available over MCP.`, EXIT.refused);
+  }
+
   const auth = resolveWriteAuth(action, context);
   if (!auth.ok) return fail(auth.reason, auth.message, EXIT.refused);
   const { ctx, viewer } = auth;
@@ -669,6 +811,8 @@ export async function runRoadmapCommand(
     const schemaId = text(flags, "schema") ?? undefined;
     const repo = resolveRepoArg(text(flags, "repo"), projects);
     const labels = repeated(flags, "label");
+    const parsedFields = parseItemFields(store, viewer, boardId, schemaId, text(flags, "fields-json"), repeated(flags, "field"));
+    if (!parsedFields.ok) return fail("usage", parsedFields.message, EXIT.usage);
 
     const res = createRoadmapItem(store, ctx, {
       title,
@@ -681,9 +825,17 @@ export async function runRoadmapCommand(
       ...(dueAt !== undefined ? { dueAt } : {}),
       ...(parentItemId !== undefined ? { parentItemId } : {}),
       ...(schemaId !== undefined ? { schemaId } : {}),
+      ...(parsedFields.fields !== undefined ? { fields: parsedFields.fields } : {}),
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     });
-    if (!res.ok) return fail(res.error, res.message, exitForStatus(res.status));
+    if (!res.ok) {
+      const extra: Record<string, unknown> = {
+        ...(res.retryAfterSec !== undefined ? { retryAfterSec: res.retryAfterSec } : {}),
+        ...(res.limit !== undefined ? { limit: res.limit } : {}),
+        ...(res.current !== undefined ? { current: res.current } : {}),
+      };
+      return fail(res.error, res.message, exitForStatus(res.status), extra);
+    }
     return ok({ itemId: res.itemId, itemVersion: res.itemVersion, seq: res.seq, replayed: res.replayed }, [
       res.replayed ? `Replayed ${res.itemId} (already created with this key).` : `Added ${res.itemId}: ${title}`,
     ]);
@@ -701,8 +853,9 @@ export async function runRoadmapCommand(
       ...(afterItemId !== null ? { afterItemId } : {}),
     });
     if (!res.ok) return fail(res.error, res.message, exitForStatus(res.status));
-    return ok({ itemId: res.itemId, itemVersion: res.itemVersion, seq: res.seq, columnId: to }, [
-      `Moved ${res.itemId} to ${to}.`,
+    const colName = columnDisplayName(store, to);
+    return ok({ itemId: res.itemId, itemVersion: res.itemVersion, seq: res.seq, columnId: to, columnName: colName }, [
+      `Moved ${res.itemId} to ${colName}.`,
     ]);
   }
 
@@ -849,6 +1002,45 @@ export async function runRoadmapCommand(
       promoted.replayed
         ? `Replayed promotion of ${promoted.itemId} -> task ${promoted.taskId}.`
         : `Created task ${promoted.taskId} from ${promoted.itemId}.`,
+    ]);
+  }
+
+  if (action === "import") {
+    const fileArg = args[0];
+    if (!fileArg) return fail("usage", "Use `toolroll roadmap import <file.md> --yes [--repo <path>]`.", EXIT.usage);
+    const loaded = readLocalMarkdownFile(fileArg);
+    if (!loaded.ok) return fail("usage", loaded.message, EXIT.usage);
+    const boardId = text(flags, "board") ?? undefined;
+    const columnId = text(flags, "column") ?? undefined;
+    const schemaId = text(flags, "schema") ?? undefined;
+    const repo = resolveRepoArg(text(flags, "repo"), projects);
+    const applied = applyRoadmapImport(store, ctx, {
+      markdown: loaded.text,
+      ...(boardId !== undefined ? { boardId } : {}),
+      ...(columnId !== undefined ? { columnId } : {}),
+      ...(schemaId !== undefined ? { schemaId } : {}),
+      ...(repo !== null ? { repo } : {}),
+      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+    });
+    if (!applied.ok) return fail(applied.error, applied.message, exitForStatus(applied.status));
+    return ok({ applied: true, createdIds: applied.createdIds, preview: applied.preview }, [
+      `Imported ${applied.createdIds.length} Roadmap item(s): ${applied.createdIds.join(", ")}`,
+    ]);
+  }
+
+  if (action === "split") {
+    const repo = resolveRepoArg(text(flags, "repo"), projects);
+    if (repo === null) return fail("usage", "Use `toolroll roadmap split --repo <path> [--name <name>]`.", EXIT.usage);
+    const name = text(flags, "name") ?? undefined;
+    const split = splitProjectBoard(store, ctx, {
+      repo,
+      ...(name !== undefined ? { name } : {}),
+    });
+    if (!split.ok) return fail(split.error, split.message, exitForStatus(split.status));
+    return ok({ boardId: split.boardId, name: split.name, repo: split.repo, movedItems: split.movedItems, alreadyExisted: split.alreadyExisted }, [
+      split.alreadyExisted
+        ? `Project board "${split.name}" (${split.boardId}) already existed; moved ${split.movedItems} remaining item(s).`
+        : `Split project board "${split.name}" (${split.boardId}); moved ${split.movedItems} item(s).`,
     ]);
   }
 

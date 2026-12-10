@@ -97,7 +97,7 @@ export const REMOTE_ARGUMENTS: ReadonlyMap<string, RemoteArguments> = new Map([
   ['roadmap show', args('id')],
   ['roadmap events', args('', 'board since column where limit')],
   ['roadmap wait', args('', 'board since column where timeout')],
-  ['roadmap add', args('title*', 'key board column body priority label due parent schema')],
+  ['roadmap add', args('title*', 'key board column body priority label due parent schema field fields-json')],
   ['roadmap move', args('id', 'to before after')],
   ['roadmap label', args('id', 'add remove')],
   ['roadmap dep', args('id', 'blocks relates remove')],
