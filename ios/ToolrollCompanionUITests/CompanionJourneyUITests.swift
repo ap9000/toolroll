@@ -439,4 +439,84 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Exit 0")
         shot("47-passed-check-open")
     }
+
+    /// Swipe to decide (Slice 1C): off by default in Settings -> Appearance; turning it on shows Deck;
+    /// covers 4 s undo hold, roadmap inbox triage, send back with note, and passkey prompt on a gated card.
+    func test18SwipeToDecideJourney() throws {
+        // Off by default on this device.
+        launchLocked(["-appearance.swipeToDecide.v1", "<false/>", "--soft-passkey-decline-first"])
+        XCTAssertFalse(app.buttons["work.openDeck"].exists, "Swipe to decide must be off by default")
+
+        // Opt in via Settings -> Appearance.
+        openSettings()
+        let toggle = app.switches["appearance.swipeToDecide"]
+        toggle.scrollIntoViewIfNeeded(in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        toggle.tap()
+        shot("48-settings-swipe-opt-in")
+        if app.buttons["Done"].exists { app.buttons["Done"].tap() } else { app.swipeDown() }
+
+        let openDeck = app.buttons["work.openDeck"]
+        XCTAssertTrue(openDeck.waitForExistence(timeout: 15))
+        openDeck.tap()
+        waitFor("Swipe to decide", timeout: 20)
+        shot("49-deck-open")
+
+        // Jump via the count menu to the Roadmap Inbox card without answering.
+        let countButton = app.buttons["deck.count"]
+        XCTAssertTrue(countButton.waitForExistence(timeout: 15))
+        countButton.tap()
+        let roadmapOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Show elapsed timer in Deck undo bar")).firstMatch
+        XCTAssertTrue(roadmapOption.waitForExistence(timeout: 10))
+        roadmapOption.tap()
+        waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
+
+        // Commit Next up -> verify 4 s Undo hold appears -> tap Undo -> card returns unsent!
+        let mainAct = app.buttons["deck.act.main"]
+        XCTAssertTrue(mainAct.waitForExistence(timeout: 10))
+        mainAct.tap()
+        let undoBtn = app.buttons["deck.undo"]
+        XCTAssertTrue(undoBtn.waitForExistence(timeout: 5))
+        shot("50-deck-undo-hold")
+        undoBtn.tap()
+        waitFor("Undid Next up. Nothing was sent.", timeout: 10)
+        waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
+
+        // Send back a plan with a note.
+        countButton.tap()
+        let sendBackOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Refine mobile filter chips")).firstMatch
+        XCTAssertTrue(sendBackOption.waitForExistence(timeout: 10))
+        sendBackOption.tap()
+        waitFor("Refine mobile filter chips", timeout: 10)
+        let leftAct = app.buttons["deck.act.left"]
+        XCTAssertTrue(leftAct.waitForExistence(timeout: 10))
+        leftAct.tap()
+        waitFor("What should change?", timeout: 10)
+        let noteInput = app.textViews["deck.note.input"]
+        XCTAssertTrue(noteInput.waitForExistence(timeout: 10))
+        noteInput.tap()
+        noteInput.typeText("Keep the filter chips compact on narrow iPhones.")
+        shot("51-deck-send-back-note")
+        app.buttons["deck.note.submit"].tap()
+        waitFor("Sent back", timeout: 20)
+
+        // Gated card (protected work -> requires live passkey): shows reason banner, declines first passkey, then approves on retry!
+        countButton.tap()
+        let gatedOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Rotate auth signing keys")).firstMatch
+        XCTAssertTrue(gatedOption.waitForExistence(timeout: 10))
+        gatedOption.tap()
+        waitFor("Rotate auth signing keys", timeout: 10)
+        XCTAssertTrue(app.otherElements["deck.reason"].exists || element(containing: "passkey").exists, "gated card must show top reason banner")
+        shot("52-deck-gated-card")
+        let approvePasskey = app.buttons["deck.act.main"]
+        XCTAssertTrue(approvePasskey.waitForExistence(timeout: 10))
+        // First passkey is declined (`--soft-passkey-decline-first`): card must stay unapproved.
+        approvePasskey.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+        XCTAssertTrue(element(containing: "Rotate auth signing keys").exists, "declined passkey must not approve")
+        // Second passkey succeeds: approves via real passkey ceremony.
+        approvePasskey.tap()
+        waitFor("Approved", timeout: 30)
+        shot("53-deck-gated-approved")
+    }
 }

@@ -40,6 +40,7 @@ final class ToolrollAppearance: @unchecked Sendable {
     static let shared = ToolrollAppearance()
     static let themeStorageKey = "appearance.theme.v1"
     static let accentStorageKey = "appearance.accentHex.v1"
+    static let swipeToDecideStorageKey = "appearance.swipeToDecide.v1"
 
     var scheme: AppearanceScheme {
         didSet {
@@ -60,11 +61,18 @@ final class ToolrollAppearance: @unchecked Sendable {
         }
     }
 
+    var swipeToDecide: Bool {
+        didSet {
+            UserDefaults.standard.set(swipeToDecide, forKey: Self.swipeToDecideStorageKey)
+        }
+    }
+
     init() {
         let savedScheme = UserDefaults.standard.string(forKey: Self.themeStorageKey)
         scheme = savedScheme.flatMap(AppearanceScheme.init(rawValue:)) ?? .system
         let savedAccent = SignalAccent.normalHex(UserDefaults.standard.string(forKey: Self.accentStorageKey)) ?? SignalAccent.defaultHex
         accentHex = savedAccent
+        swipeToDecide = UserDefaults.standard.bool(forKey: Self.swipeToDecideStorageKey)
         ToolrollAppGroup.saveSharedAccent(savedAccent)
     }
 

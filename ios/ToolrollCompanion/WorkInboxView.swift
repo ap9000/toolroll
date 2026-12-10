@@ -42,6 +42,7 @@ struct WorkInboxView: View {
     @Bindable var appState: CompanionAppState
     @State private var filter: WorkFilter = .needsYou
     @State private var showSettings = false
+    @State private var showDeck = false
     @State private var showCanvas = false
     @State private var showBrowser = false
     @State private var showNewTask = false
@@ -57,6 +58,7 @@ struct WorkInboxView: View {
     @State private var watchTarget: LiveWatchTarget?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.toolrollAppearance) private var appearance
 
     struct LiveWatchTarget: Identifiable {
         let taskId: String
@@ -144,6 +146,18 @@ struct WorkInboxView: View {
             #endif
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
+            }
+            .fullScreenCover(isPresented: $showDeck) {
+                NavigationStack {
+                    DecideDeckView(
+                        appState: appState,
+                        onOpenTask: { taskId in
+                            showDeck = false
+                            path.append(.task(taskId))
+                        },
+                        onDismiss: { showDeck = false }
+                    )
+                }
             }
             .sheet(isPresented: $showNewTask) {
                 NewTaskView(appState: appState) { made in
@@ -422,6 +436,28 @@ struct WorkInboxView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(WorkFilter.allCases) { item in pill(item) }
+                        if appearance.swipeToDecide {
+                            Button {
+                                showDeck = true
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "rectangle.stack")
+                                        .font(.caption.weight(.semibold))
+                                    Text("Deck")
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                .foregroundStyle(ToolrollTheme.ink)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 36)
+                                .background(ToolrollTheme.surface, in: Capsule())
+                                .overlay {
+                                    Capsule().strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Deck")
+                            .accessibilityIdentifier("work.openDeck")
+                        }
                     }
                 }
                 .scrollClipDisabled(!sortable)
