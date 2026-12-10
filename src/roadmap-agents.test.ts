@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { mintApiToken } from "./api-tokens.js";
+import { prepareSharedAction } from "./chat-actions.js";
 import { main } from "./cli.js";
 import { credentialKeyOf } from "./converse.js";
 import { mintCoordinator } from "./coordinator.js";
@@ -545,6 +546,92 @@ describe("Lead Roadmap provenance & confirmation terms regressions (BLOCKER 1 & 
       expect(promJoined).toContain("codex:gpt-5.3-codex");
       expect(promJoined).toContain("required");
       expect(promJoined).toContain("report");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("BLOCKER 3: Lead roadmap_update proposals run secret scan and write-time validation before persisting any proposal", () => {
+    const { store, repoA, now } = setupWorld();
+    try {
+      const personItem = createRoadmapItem(store, personCtx(now), {
+        title: "Human item for validation",
+        schemaId: "bug@1",
+        repo: repoA,
+      });
+      expect(personItem.ok).toBe(true);
+      if (!personItem.ok || !personItem.itemId) return;
+
+      const lead = makeLeadCtx(store, [repoA], now);
+      const fakeTok = ["ghp", "_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+      const proposalCount = () =>
+        Number((store.handle.prepare("SELECT COUNT(*) AS n FROM lead_proposal").get() as { n: number }).n);
+
+      // Secret in every writable string field is refused plainly BEFORE any lead_proposal row is created
+      const secretCases: Record<string, unknown>[] = [
+        { item: personItem.itemId, title: `Leak ${fakeTok}` },
+        { item: personItem.itemId, body: `Token: ${fakeTok}` },
+        { item: personItem.itemId, fields: { repro: `Paste ${fakeTok}` } },
+        { item: personItem.itemId, fields: { [fakeTok]: "value" } },
+        { item: personItem.itemId, labels_add: [`area=${fakeTok}`] },
+        { item: personItem.itemId, labels_remove: [`area=${fakeTok}`] },
+        { item: personItem.itemId, due: fakeTok },
+      ];
+      for (const args of secretCases) {
+        const res = lead.call("roadmap_update", args);
+        expect(res.ok, JSON.stringify(args)).toBe(false);
+        if (!res.ok) {
+          expect(res.message).toMatch(/secret|token|private key/i);
+          expect(res.message).not.toContain(fakeTok);
+        }
+        expect(proposalCount()).toBe(0);
+      }
+
+      // Direct prepareSharedAction also refuses secrets before building or returning a proposal payload
+      expect(() =>
+        prepareSharedAction(store, lead.who, "roadmap_update", { item: personItem.itemId, body: fakeTok }, undefined, now),
+      ).toThrow(/secret|token|private key/i);
+      expect(proposalCount()).toBe(0);
+
+      // Write-time schema, date, text-safety, and label validations also run before proposal creation
+      const invalidCases: Record<string, unknown>[] = [
+        { item: personItem.itemId, title: "   " },
+        { item: personItem.itemId, title: "Safe\u202etitle" },
+        { item: personItem.itemId, due: "2026-02-31" },
+        { item: personItem.itemId, fields: { unknown_field: "x" } },
+        { item: personItem.itemId, fields: { severity: "extreme" } },
+        { item: personItem.itemId, labels_add: ["Bad Space!"] },
+      ];
+      for (const args of invalidCases) {
+        const res = lead.call("roadmap_update", args);
+        expect(res.ok, JSON.stringify(args)).toBe(false);
+        expect(proposalCount()).toBe(0);
+      }
+
+      // Label cap (16) is also enforced before proposal creation
+      const fullLabels = Array.from({ length: 16 }, (_, i) => `tag=k${i}`);
+      const cappedItem = createRoadmapItem(store, personCtx(now), {
+        title: "Full labels item",
+        repo: repoA,
+        labels: fullLabels,
+      });
+      expect(cappedItem.ok).toBe(true);
+      if (!cappedItem.ok || !cappedItem.itemId) return;
+      const overCap = lead.call("roadmap_update", { item: cappedItem.itemId, labels_add: ["tag=overflow"] });
+      expect(overCap.ok).toBe(false);
+      expect(proposalCount()).toBe(0);
+
+      // A clean valid edit still drafts a confirmation proposal cleanly
+      const clean = lead.call("roadmap_update", {
+        item: personItem.itemId,
+        title: "Clean validated title",
+        body: "Clean description",
+        due: "2026-12-31",
+        fields: { severity: "high", repro: "Steps without secrets" },
+        labels_add: ["area=security"],
+      });
+      expect(clean.ok).toBe(true);
+      expect(proposalCount()).toBe(1);
     } finally {
       store.close();
     }

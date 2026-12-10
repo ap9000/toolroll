@@ -19,6 +19,7 @@ import { parseRoadmapMarkdown } from "../roadmap-markdown.js";
 import type { RoadmapBoardRead, RoadmapCard, RoadmapItemDetailRead } from "../roadmap-types.js";
 import { RoadmapView } from "./views/roadmap-view.js";
 import { RoadmapItemView } from "./views/roadmap-detail.js";
+import { ensureRoadmapStyles } from "./views/roadmap-shared.js";
 import { installShortcuts } from "./shortcuts.js";
 import { installKitBehavior } from "./ui/kit/behavior.js";
 
@@ -702,5 +703,128 @@ test("lazy Roadmap shortcut delegate handles Roadmap keydown events and ? help o
     window.removeEventListener(ROADMAP_KEY_EVENT, onKey);
     stop();
     window.history.replaceState(null, "", prevPath || "/");
+  }
+});
+
+test("ensureRoadmapStyles does not block hydration when a server-linked stylesheet already failed before the helper runs", async () => {
+  const href = "/assets/chunk-roadmap.test-early-error.css";
+  const g = globalThis as { __SO_ROADMAP_CSS__?: string };
+  const prevHref = g.__SO_ROADMAP_CSS__;
+  const happySettings = (window as {
+    happyDOM?: {
+      settings?: {
+        disableCSSFileLoading?: boolean | undefined;
+        fetch?: { interceptor?: { beforeAsyncRequest?: (ctx: { request: { url: string } }) => Promise<Response | undefined> | Response | undefined } | null };
+      };
+    };
+  }).happyDOM?.settings;
+  const prevDisableCss = happySettings?.disableCSSFileLoading;
+  const prevInterceptor = happySettings?.fetch?.interceptor;
+  let cssMode: "fail" | "ok" | "hang" = "fail";
+  let cssRequests = 0;
+  const hangRef: { release: (() => void) | null } = { release: null };
+  if (happySettings?.fetch) {
+    happySettings.disableCSSFileLoading = false;
+    happySettings.fetch.interceptor = {
+      beforeAsyncRequest: async ({ request }) => {
+        if (!request.url.includes(href)) return undefined;
+        cssRequests += 1;
+        if (cssMode === "ok") return new window.Response(".rm-board { display: flex; }", { status: 200, headers: { "content-type": "text/css" } }) as unknown as Response;
+        if (cssMode === "fail") return new window.Response("missing", { status: 404 }) as unknown as Response;
+        return await new Promise<Response>(resolve => {
+          hangRef.release = () => resolve(new window.Response("missing", { status: 404 }) as unknown as Response);
+        });
+      },
+    };
+  }
+  const consoleErrSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  g.__SO_ROADMAP_CSS__ = href;
+  const cleanupLinks = () => {
+    for (const el of document.head.querySelectorAll(`link[rel="stylesheet"][href="${href}"]`)) el.remove();
+  };
+  try {
+    cleanupLinks();
+
+    // 1. Server-linked stylesheet fails BEFORE ensureRoadmapStyles() executes (its error event already passed; sheet === null).
+    cssMode = "fail";
+    const broken = document.createElement("link");
+    broken.rel = "stylesheet";
+    broken.setAttribute("href", href);
+    const earlyFailed = new Promise<void>(resolve => broken.addEventListener("error", () => resolve(), { once: true }));
+    document.head.append(broken);
+    await earlyFailed;
+    expect(broken.sheet).toBeNull();
+    expect(cssRequests).toBe(1);
+
+    // Now the helper runs after the error event has already fired.
+    // Even if the retry recovers, hydration must not wait on the dead link's already-missed error event.
+    cssMode = "ok";
+    let settled = false;
+    const ready = ensureRoadmapStyles().then(() => { settled = true; });
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(settled).toBe(true);
+    await ready;
+
+    // Stale failed link is replaced with a fresh retry link that actually loads and populates `.sheet`.
+    const retried = await vi.waitFor(() => {
+      const links = Array.from(document.head.querySelectorAll<HTMLLinkElement>(`link[rel="stylesheet"][href="${href}"]`));
+      expect(links).toHaveLength(1);
+      expect(links[0]).not.toBe(broken);
+      expect(links[0]!.sheet).not.toBeNull();
+      return links[0]!;
+    });
+    expect(cssRequests).toBe(2);
+
+    // Calling again once loaded is a no-op and keeps the exact link.
+    await ensureRoadmapStyles();
+    expect(document.head.querySelector(`link[rel="stylesheet"][href="${href}"]`)).toBe(retried);
+    expect(cssRequests).toBe(2);
+
+    // 2. When the background retry ALSO fails, it removes itself cleanly so a later navigation can retry again.
+    cleanupLinks();
+    cssMode = "fail";
+    const broken2 = document.createElement("link");
+    broken2.rel = "stylesheet";
+    broken2.setAttribute("href", href);
+    const earlyFailed2 = new Promise<void>(resolve => broken2.addEventListener("error", () => resolve(), { once: true }));
+    document.head.append(broken2);
+    await earlyFailed2;
+    await ensureRoadmapStyles();
+    await vi.waitFor(() => {
+      expect(document.head.querySelector(`link[rel="stylesheet"][href="${href}"]`)).toBeNull();
+    });
+
+    // 3. Missing stylesheet (e.g. client-side navigation): attaches a link and settles once loaded.
+    cssMode = "ok";
+    await ensureRoadmapStyles();
+    const added = document.head.querySelector<HTMLLinkElement>(`link[rel="stylesheet"][href="${href}"]`);
+    expect(added).not.toBeNull();
+    expect(added!.sheet).not.toBeNull();
+
+    // 4. Missing stylesheet whose fetch stalls still settles via bounded timeout without blocking hydration.
+    cleanupLinks();
+    cssMode = "hang";
+    vi.useFakeTimers();
+    try {
+      let stalledSettled = false;
+      const stalled = ensureRoadmapStyles().then(() => { stalledSettled = true; });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await stalled;
+      expect(stalledSettled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      hangRef.release?.();
+      hangRef.release = null;
+    }
+  } finally {
+    hangRef.release?.();
+    cleanupLinks();
+    consoleErrSpy.mockRestore();
+    if (happySettings) {
+      if (prevDisableCss !== undefined) happySettings.disableCSSFileLoading = prevDisableCss;
+      if (happySettings.fetch) happySettings.fetch.interceptor = prevInterceptor ?? null;
+    }
+    if (prevHref === undefined) delete g.__SO_ROADMAP_CSS__;
+    else g.__SO_ROADMAP_CSS__ = prevHref;
   }
 });

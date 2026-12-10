@@ -10,7 +10,7 @@ import { builtRun, releaseFixture, RELEASE_NOW, type ReleaseFixture } from "../t
 import { CHECK_STAMP_VERSION, unfencedStamp, type CheckStamp } from "./check-stamp.js";
 import { storeEvidence } from "./evidence.js";
 import { recordCheckStamp } from "./store.js";
-import { changeRefusal, effectivePolicy, preflightCarry, stricterOf } from "./release-carry.js";
+import { changeRefusal, effectivePolicy, preflightCarry, stricterOf, writerScanRefusal } from "./release-carry.js";
 import type { TreeChange } from "./commit-extract.js";
 
 let fixture: ReleaseFixture | null = null;
@@ -175,5 +175,21 @@ describe("the policy", () => {
     expect(changeRefusal(change("src/a.test.ts"), policy, new Set(["src/a.test.ts"]))).toBeNull();
     expect(changeRefusal(change("src/a.test.ts"), policy)).toBe("src/a.test.ts changes an existing test, and new tests go in a new file");
     expect(changeRefusal(change("src/a.ts"), policy)).toBe("src/a.ts isn't a test, a doc or the changelog");
+  });
+
+  test("post-build writer scan: unreadable host processes refuse on macOS and unfenced Linux, but Linux PID-namespace fenced builds rely on kernel reaping while still refusing any found writer", () => {
+    // Any found writer inside the build folder ALWAYS refuses, even on a Linux PID-namespace fenced build.
+    expect(writerScanRefusal([4242], "linux", true)).toContain("still running (process 4242)");
+    expect(writerScanRefusal([4242], "darwin", true)).toContain("still running (process 4242)");
+    // Unreadable scan (`null`, e.g. concurrent PR_SET_DUMPABLE=0 toolroll-engine):
+    // refuses on macOS (no PID namespace) and for unfenced/custom runners on Linux.
+    expect(writerScanRefusal(null, "darwin", true)).toContain("nothing the build started is still running");
+    expect(writerScanRefusal(null, "darwin", false)).toContain("nothing the build started is still running");
+    expect(writerScanRefusal(null, "linux", false)).toContain("nothing the build started is still running");
+    // Only a Linux fencedBuildRunner build (bwrap --unshare-pid --die-with-parent) passes on an unreadable unrelated host scan.
+    expect(writerScanRefusal(null, "linux", true)).toBeNull();
+    // Clean scan always passes.
+    expect(writerScanRefusal([], "linux", false)).toBeNull();
+    expect(writerScanRefusal([], "darwin", false)).toBeNull();
   });
 });

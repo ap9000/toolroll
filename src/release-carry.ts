@@ -307,10 +307,13 @@ export function preflightCarry(store: Store, input: { authority: number; to: str
 /** How a build step runs: the fenced default, or a test's stand-in. */
 export type BuildRunner = (file: string, args: readonly string[], options: { cwd: string; env: Record<string, string>; writable: readonly string[]; timeoutMs: number }) => Promise<ExecResult>;
 
+/** Runners built by `fencedBuildRunner` on Linux, where every command runs inside `bwrap --unshare-pid --die-with-parent`. */
+const LINUX_PID_NS_RUNNERS = new WeakSet<BuildRunner>();
+
 /** The default build runner: the OS fence, writes only where named, and no network — its only way out is a proxy of its
  * own that allows no host. No fence on this machine, no build. */
 export function fencedBuildRunner(store: Store): BuildRunner {
-  return async (file, args, options) => {
+  const runner: BuildRunner = async (file, args, options) => {
     if (!macosFenceAvailable() && !linuxFenceAvailable()) {
       return { code: 1, stdout: "", stderr: "This machine can't confine the build (no macOS sandbox, no working bubblewrap), so it didn't run.\n", timedOut: false, notFound: false };
     }
@@ -330,6 +333,24 @@ export function fencedBuildRunner(store: Store): BuildRunner {
         fence: launch.fence, fenceGrants: launch.fenceGrants, confinement: "required" });
     } finally { await egress.close(); }
   };
+  if (process.platform === "linux") LINUX_PID_NS_RUNNERS.add(runner);
+  return runner;
+}
+
+/**
+ * Whether the post-build writer scan refuses the digest, or null when the build is proven quiet.
+ * Any process found inside the build folder always refuses. An unreadable scan (`null`) refuses on macOS and for
+ * unfenced/custom runners on Linux; only a Linux `fencedBuildRunner` (`bwrap --unshare-pid --die-with-parent`,
+ * verified in `sandbox-launch.ts`) has kernel PID-namespace reaping proof so an unrelated `PR_SET_DUMPABLE=0` host
+ * process (such as `toolroll-engine`) does not falsely abort the carry.
+ */
+export function writerScanRefusal(left: readonly number[] | null, platform: NodeJS.Platform, pidNamespaceFenced: boolean): string | null {
+  if (left === null) {
+    if (platform === "linux" && pidNamespaceFenced) return null;
+    return "It can't be shown that nothing the build started is still running, so its output isn't trusted.";
+  }
+  if (left.length > 0) return `Something the build started is still running (process ${left.join(", ")}).`;
+  return null;
 }
 
 /** What the writer scan reads from the OS: injectable so each refusal shape can be shown (tests), real by default. */
@@ -578,8 +599,8 @@ export async function artifactDigest(gitDir: string, sha: string, runner: BuildR
       await new Promise(resolve => setTimeout(resolve, 250));
       left = processesInside(dir, began, scan);
     }
-    if (left === null) return { ok: false, message: "It can't be shown that nothing the build started is still running, so its output isn't trusted." };
-    if (left.length > 0) return { ok: false, message: `Something the build started is still running (process ${left.join(", ")}).` };
+    const writerProblem = writerScanRefusal(left, scan.platform, LINUX_PID_NS_RUNNERS.has(runner));
+    if (writerProblem !== null) return { ok: false, message: writerProblem };
     const paths = [...walk(src, "dist"), ...packed];
     const first = digestTree(src, paths);
     if (!first.ok) return first;

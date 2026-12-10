@@ -1029,7 +1029,7 @@ export const CHAT_ACTION_PARITY: Record<
     how: "Drafts one card for a 2 to 8 stage workflow, each stage naming its agent, through the shared confirm door; confirming files every stage as a task routed to its agent (a sequential stage waits on the one before), and building still follows the approval policy.",
     gap: null,
   },
-  get_roadmap_schema: {
+  roadmap_schema: {
     support: "direct",
     how: "Read during a turn: reads the Roadmap board's columns, agent inbox, allowed projects, typed schemas, label conventions, and limits.",
     gap: null,
@@ -1049,7 +1049,7 @@ export const CHAT_ACTION_PARITY: Record<
     how: "Edits the Lead's own unpromoted Inbox item directly, or drafts a confirmation card through the shared confirm door for any other Roadmap item.",
     gap: null,
   },
-  propose_roadmap_promote: {
+  propose_roadmap_task: {
     support: "direct",
     how: "Drafts a stale-safe confirmation card through the shared confirm door to turn a Roadmap item into a Toolroll task; never promotes directly.",
     gap: null,

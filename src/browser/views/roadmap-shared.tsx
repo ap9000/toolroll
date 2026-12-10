@@ -131,39 +131,90 @@ if (typeof document !== "undefined") {
 }
 
 let roadmapStyleReady: Promise<void> | null = null;
+const ROADMAP_STYLE_TIMEOUT_MS = 2_000;
 
-/** Ensure the lazy Roadmap stylesheet is attached and loaded before rendering (no-op when already linked in `<head>` or outside a browser). */
+/**
+ * Ensure the lazy Roadmap stylesheet is attached and loaded before rendering (no-op outside a browser).
+ *
+ * Does not depend on catching a server-linked stylesheet's `error` event: if `<head>` already holds a matching
+ * `<link rel="stylesheet">` with `sheet === null` (its `error` event may have fired before hydration began),
+ * replaces it with a background retry `<link>` and resolves immediately so Roadmap hydration cannot block.
+ */
 export function ensureRoadmapStyles(): Promise<void> {
   const href = typeof __SO_ROADMAP_CSS__ === "string" ? __SO_ROADMAP_CSS__ : "";
   if (href === "" || typeof document === "undefined") return Promise.resolve();
-  const existing = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).find(one => one.getAttribute("href") === href) ?? null;
-  if (existing?.sheet != null) return Promise.resolve();
   if (roadmapStyleReady !== null) return roadmapStyleReady;
+  const existing = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).find(one => one.getAttribute("href") === href) ?? null;
+  if (existing !== null) {
+    if (existing.sheet != null || existing.dataset.soStyleState === "loaded" || existing.dataset.soStyleState === "retry") {
+      return Promise.resolve();
+    }
+    // Pre-existing link with `sheet === null`: its error event may have already passed before hydration ran.
+    // Replace it with a fresh background retry link and proceed immediately so hydration is never blocked.
+    existing.remove();
+    const retry = document.createElement("link");
+    retry.rel = "stylesheet";
+    retry.dataset.soStyleState = "retry";
+    const onRetryLoad = () => {
+      retry.dataset.soStyleState = "loaded";
+      retry.removeEventListener("error", onRetryError);
+    };
+    const onRetryError = () => {
+      retry.removeEventListener("load", onRetryLoad);
+      retry.remove();
+    };
+    retry.addEventListener("load", onRetryLoad, { once: true });
+    retry.addEventListener("error", onRetryError, { once: true });
+    retry.href = href;
+    document.head.append(retry);
+    return Promise.resolve();
+  }
   roadmapStyleReady = new Promise<void>(resolve => {
-    const link = existing ?? document.createElement("link");
+    const link = document.createElement("link");
     let settled = false;
-    const done = (ok: boolean) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (outcome: "loaded" | "error" | "timeout") => {
       if (settled) return;
       settled = true;
-      link.removeEventListener("load", onLoad);
-      link.removeEventListener("error", onError);
-      if (!ok) {
-        if (existing === null) link.remove();
-        roadmapStyleReady = null;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      roadmapStyleReady = null;
+      if (outcome === "loaded") {
+        link.dataset.soStyleState = "loaded";
+        link.removeEventListener("error", onError);
+      } else if (outcome === "error") {
+        link.removeEventListener("load", onLoad);
+        link.remove();
+      } else {
+        link.dataset.soStyleState = "retry";
       }
       resolve();
     };
-    const onLoad = () => done(true);
-    const onError = () => done(false);
+    const onLoad = () => {
+      if (settled) {
+        link.dataset.soStyleState = "loaded";
+        link.removeEventListener("error", onError);
+        return;
+      }
+      finish("loaded");
+    };
+    const onError = () => {
+      if (settled) {
+        link.removeEventListener("load", onLoad);
+        link.remove();
+        return;
+      }
+      finish("error");
+    };
     link.addEventListener("load", onLoad, { once: true });
     link.addEventListener("error", onError, { once: true });
-    if (existing === null) {
-      link.rel = "stylesheet";
-      link.href = href;
-      document.head.append(link);
-    } else if (existing.sheet != null) {
-      done(true);
+    link.rel = "stylesheet";
+    link.href = href;
+    document.head.append(link);
+    if (link.sheet != null) {
+      finish("loaded");
+      return;
     }
+    timer = setTimeout(() => finish("timeout"), ROADMAP_STYLE_TIMEOUT_MS);
   });
   return roadmapStyleReady;
 }

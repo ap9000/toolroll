@@ -576,14 +576,17 @@ export function createRoadmapItem(store: Store, ctx: RoadmapWriteContext, input:
     const p = validateRoadmapText("Dedupe key", dedupeKey, { maxChars: 120, multiline: false });
     if (p !== null) return fail(400, p.reason, p.message);
   }
-  const dueCheck = validateIsoDateOrNull(input.dueAt);
-  if (!dueCheck.ok) return fail(400, "bad-date", dueCheck.message);
+  const dueCheck = validateDueAtWithSecretScan(input.dueAt);
+  if (!dueCheck.ok) return dueCheck;
 
   const linksCheck = validateRoadmapLinks(input.links ?? []);
   if (!linksCheck.ok) return fail(400, "bad-link", linksCheck.message);
 
   const labelsCheck = normalizeLabelInputs(input.labels);
   if (!labelsCheck.ok) return labelsCheck;
+
+  const fieldSecretErr = scanFieldsForSecrets(input.fields);
+  if (fieldSecretErr !== null) return fieldSecretErr;
 
   const schemaId = input.schemaId ?? "item@1";
   if (!ROADMAP_SCHEMA_ID_RE.test(schemaId)) return fail(422, "schema-invalid", "Schema id must look like item@1.");
@@ -758,7 +761,33 @@ export type UpdateRoadmapItemInput = {
   archiveReason?: string | null;
 };
 
-export function updateRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemIdRaw: string, input: UpdateRoadmapItemInput): RoadmapWriteResult {
+function scanFieldsForSecrets(
+  fields: Readonly<Record<string, string | number | boolean | null>> | undefined,
+): RoadmapWriteError | null {
+  if (fields === undefined) return null;
+  for (const [key, value] of Object.entries(fields)) {
+    if (scanForSecrets(key).length > 0 || (typeof value === "string" && scanForSecrets(value).length > 0)) {
+      return fail(400, "secret-detected", "Remove secrets, tokens, or private keys from Custom fields before saving.");
+    }
+  }
+  return null;
+}
+
+function validateDueAtWithSecretScan(
+  raw: string | null | undefined,
+): { ok: true; value: string | null } | RoadmapWriteError {
+  if (typeof raw === "string" && scanForSecrets(raw).length > 0) {
+    return fail(400, "secret-detected", "Remove secrets, tokens, or private keys from Due date before saving.");
+  }
+  const checked = validateIsoDateOrNull(raw);
+  return checked.ok ? checked : fail(400, "bad-date", checked.message);
+}
+
+function validateRoadmapUpdatePatch(input: UpdateRoadmapItemInput): {
+  ok: true;
+  dueCheck: { ok: true; value: string | null } | null;
+  linksCheck: { ok: true; links: RoadmapLink[] } | null;
+} | RoadmapWriteError {
   if (input.title !== undefined) {
     const p = validateRoadmapText("Title", input.title, { maxChars: ROADMAP_LIMITS.title, multiline: false });
     if (p !== null) return fail(400, p.reason, p.message);
@@ -775,13 +804,118 @@ export function updateRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemId
     const p = validateRoadmapText("Archive reason", input.archiveReason.trim(), { maxChars: ROADMAP_LIMITS.archiveReason, multiline: false });
     if (p !== null) return fail(400, p.reason, p.message);
   }
-  const dueCheck = input.dueAt !== undefined ? validateIsoDateOrNull(input.dueAt) : null;
-  if (dueCheck !== null && !dueCheck.ok) return fail(400, "bad-date", dueCheck.message);
+  const dueCheck = input.dueAt !== undefined ? validateDueAtWithSecretScan(input.dueAt) : null;
+  if (dueCheck !== null && !dueCheck.ok) return dueCheck;
   const linksCheck = input.links !== undefined ? validateRoadmapLinks(input.links) : null;
   if (linksCheck !== null && !linksCheck.ok) return fail(400, "bad-link", linksCheck.message);
   if (input.priority !== undefined && ![0, 1, 2, 3].includes(input.priority)) {
     return fail(400, "bad-priority", "Priority must be 0, 1, 2, or 3.");
   }
+  const fieldSecretErr = scanFieldsForSecrets(input.fields);
+  if (fieldSecretErr !== null) return fieldSecretErr;
+  return { ok: true, dueCheck, linksCheck };
+}
+
+type RoadmapUpdatePreviewInput = {
+  title?: string;
+  body?: string;
+  priority?: RoadmapPriority;
+  dueAt?: string | null;
+  fields?: Record<string, string | number | boolean | null>;
+  labelsAdd?: readonly (string | RoadmapLabel)[];
+  labelsRemove?: readonly (string | RoadmapLabel)[];
+};
+
+type RoadmapUpdatePreview = {
+  itemId: string;
+  itemVersion: number;
+  itemTitle: string;
+  title?: string;
+  body?: string;
+  priority?: RoadmapPriority;
+  dueAt?: string | null;
+  fields?: Record<string, string | number | boolean | null>;
+  labelsAdd: RoadmapLabel[];
+  labelsRemove: RoadmapLabel[];
+};
+
+/**
+ * Read-only validation for a proposed Roadmap edit (run before drafting or persisting any `roadmap_update`
+ * confirmation proposal). Enforces the exact same secret scan, text-safety, date, priority, typed schema,
+ * label syntax/cap, and visibility checks as `updateRoadmapItem` + `mutateRoadmapLabels` without mutating SQLite.
+ */
+export function previewRoadmapUpdate(
+  store: Store,
+  ctx: RoadmapWriteContext,
+  itemIdRaw: string,
+  input: RoadmapUpdatePreviewInput,
+): { ok: true; preview: RoadmapUpdatePreview } | RoadmapWriteError {
+  const patch = validateRoadmapUpdatePatch(input);
+  if (!patch.ok) return patch;
+
+  const addCheck = normalizeLabelInputs(input.labelsAdd);
+  if (!addCheck.ok) return addCheck;
+  const remCheck = normalizeLabelInputs(input.labelsRemove);
+  if (!remCheck.ok) return remCheck;
+
+  const found = readItemForWrite(store, ctx, itemIdRaw);
+  if (!found.ok) return found;
+  const { row, idNum } = found;
+
+  if (input.fields !== undefined) {
+    const boardId = String(row["board_id"]);
+    const boardRow = store.handle.prepare("SELECT config_json FROM roadmap_board WHERE id = ?").get(boardId) as Record<string, unknown>;
+    const colRows = store.handle.prepare(
+      "SELECT id, name, role, wip_limit, position FROM roadmap_column WHERE board_id = ? AND archived_at IS NULL ORDER BY position ASC, id ASC",
+    ).all(boardId) as Record<string, unknown>[];
+    const cols = colRows.map(c => ({ id: String(c["id"]), name: String(c["name"]), role: String(c["role"]) as RoadmapColumnRole, wipLimit: c["wip_limit"] == null ? null : Number(c["wip_limit"]), position: Number(c["position"]) }));
+    const cfg = parseBoardConfig(boardRow["config_json"] == null ? null : String(boardRow["config_json"]), cols);
+
+    let existingFields: Record<string, string | number | boolean | null> = {};
+    try {
+      const parsed = JSON.parse(String(row["fields_json"] ?? "{}")) as unknown;
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existingFields = parsed as Record<string, string | number | boolean | null>;
+      }
+    } catch { /* empty */ }
+    const checkedFields = validateItemFieldsAgainstSchema(String(row["schema_id"]), cfg.schemas, input.fields, {
+      mode: "update",
+      existingFields,
+    });
+    if (!checkedFields.ok) return fail(checkedFields.status, checkedFields.error, checkedFields.message);
+  }
+
+  if (addCheck.labels.length > 0 || remCheck.labels.length > 0) {
+    const existingRows = store.handle.prepare("SELECT k, v FROM roadmap_item_label WHERE item_id = ?").all(idNum) as { k: string; v: string }[];
+    const removeSet = new Set(remCheck.labels.map(l => `${l.k}=${l.v}`));
+    const remaining = new Set(existingRows.map(r => `${r.k}=${r.v}`).filter(key => !removeSet.has(key)));
+    const toInsert = addCheck.labels.filter(l => !remaining.has(`${l.k}=${l.v}`));
+    if (remaining.size + toInsert.length > ROADMAP_LIMITS.maxLabelsPerItem) {
+      return fail(400, "too-many-labels", `At most ${ROADMAP_LIMITS.maxLabelsPerItem} labels per item.`);
+    }
+  }
+
+  return {
+    ok: true,
+    preview: {
+      itemId: formatRoadmapItemId(idNum),
+      itemVersion: Number(row["version"]),
+      itemTitle: String(row["title"]),
+      ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      ...(patch.dueCheck !== null ? { dueAt: patch.dueCheck.value } : {}),
+      ...(input.fields !== undefined ? { fields: input.fields } : {}),
+      labelsAdd: addCheck.labels,
+      labelsRemove: remCheck.labels,
+    },
+  };
+}
+
+export function updateRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemIdRaw: string, input: UpdateRoadmapItemInput): RoadmapWriteResult {
+  const patch = validateRoadmapUpdatePatch(input);
+  if (!patch.ok) return patch;
+  const { dueCheck, linksCheck } = patch;
 
   return transactRoadmap(store, () => {
     const found = readItemForWrite(store, ctx, itemIdRaw);

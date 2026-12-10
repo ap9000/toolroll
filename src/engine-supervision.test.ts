@@ -99,6 +99,34 @@ function scratch(): string {
   return dir;
 }
 
+/**
+ * Probe whether a surviving process group has provably exited.
+ * - `ESRCH` proves exit (`"exited"`).
+ * - `EPERM` proves exit ONLY when `startFn(pid)` returns a known, non-null start time differing from `recordedStart`
+ *   (PID/PGID reused by another user's process). Unknown (`null`) start is `"unknown"`, never proof of exit.
+ */
+function probeGroupExitState(
+  pid: number,
+  recordedStart: string | null,
+  killFn: (target: number, sig: 0) => void = (target, sig) => { process.kill(target, sig); },
+  startFn: (target: number) => string | null = target => realProcessProbe.start(target),
+): "exited" | "alive" | "unknown" {
+  try {
+    killFn(-pid, 0);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ESRCH") return "exited";
+    if (code !== "EPERM") throw error;
+    const current = startFn(pid);
+    return recordedStart !== null && current !== null && current !== recordedStart ? "exited" : "unknown";
+  }
+  if (recordedStart !== null) {
+    const current = startFn(pid);
+    if (current !== null && current !== recordedStart) return "exited";
+  }
+  return "alive";
+}
+
 function bindEngineLaunch(
   store: ReturnType<typeof openStore>,
   launch: { runId: number; pid: number; started: string; specDigest: string; hostDir?: string },
@@ -2126,18 +2154,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
       const exitWait = Date.now() + 5_000;
       while (survivingAgentPid !== null && Date.now() < exitWait) {
-        try { process.kill(-survivingAgentPid, 0); } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code === "ESRCH") { survivingAgentPid = null; break; }
-          if (code !== "EPERM") throw error;
-          // On macOS, kill(-pgid, 0) returns EPERM when another user's process reuses the exited PGID/PID.
-          if (survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) !== survivingAgentStarted) {
-            survivingAgentPid = null; break;
-          }
-        }
-        if (survivingAgentStarted !== null) {
-          const cur = realProcessProbe.start(survivingAgentPid);
-          if (cur !== null && cur !== survivingAgentStarted) { survivingAgentPid = null; break; }
+        if (probeGroupExitState(survivingAgentPid, survivingAgentStarted) === "exited") {
+          survivingAgentPid = null;
+          break;
         }
         await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval while waiting for surviving agent group ESRCH
       }
@@ -3338,25 +3357,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         }
         const exitWait = Date.now() + 5_000;
         while (survivingAgentPid !== null && Date.now() < exitWait) {
-          try {
-            process.kill(-survivingAgentPid, 0);
-          } catch (err) {
-            const code = (err as NodeJS.ErrnoException)?.code;
-            if (code === "ESRCH") {
-              survivingAgentPid = null;
-              break;
-            }
-            if (code === "EPERM" && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) !== survivingAgentStarted) {
-              survivingAgentPid = null;
-              break;
-            }
-          }
-          if (survivingAgentStarted !== null) {
-            const current = realProcessProbe.start(survivingAgentPid);
-            if (current !== null && current !== survivingAgentStarted) {
-              survivingAgentPid = null;
-              break;
-            }
+          if (probeGroupExitState(survivingAgentPid, survivingAgentStarted) === "exited") {
+            survivingAgentPid = null;
+            break;
           }
           await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for surviving agent group ESRCH
         }
@@ -4415,4 +4418,23 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       store.close();
     }
   }, 20_000);
+
+  test("probeGroupExitState treats EPERM with unknown process start (null) as unknown, never as proof of exit", () => {
+    const eperm = () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); };
+    const esrch = () => { throw Object.assign(new Error("ESRCH"), { code: "ESRCH" }); };
+    const ok = () => {};
+
+    // EPERM with unknown start (null) is UNKNOWN — never proof of exit.
+    expect(probeGroupExitState(12345, "2026-12-10T00:00:00Z", eperm, () => null)).toBe("unknown");
+    // EPERM with same start or missing baseline is UNKNOWN.
+    expect(probeGroupExitState(12345, "2026-12-10T00:00:00Z", eperm, () => "2026-12-10T00:00:00Z")).toBe("unknown");
+    expect(probeGroupExitState(12345, null, eperm, () => "2026-12-10T00:05:00Z")).toBe("unknown");
+    // EPERM with a known, different start proves PID/PGID reuse (exited).
+    expect(probeGroupExitState(12345, "2026-12-10T00:00:00Z", eperm, () => "2026-12-10T00:05:00Z")).toBe("exited");
+    // ESRCH always proves exit.
+    expect(probeGroupExitState(12345, "2026-12-10T00:00:00Z", esrch, () => null)).toBe("exited");
+    // Signal 0 success matches the adjacent comparison: null stays alive, known different start proves exited.
+    expect(probeGroupExitState(12345, "2026-12-10T00:00:00Z", ok, () => null)).toBe("alive");
+    expect(probeGroupExitState(12345, "2026-12-10T00:00:00Z", ok, () => "2026-12-10T00:05:00Z")).toBe("exited");
+  });
 });

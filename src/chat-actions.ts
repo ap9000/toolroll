@@ -1,7 +1,6 @@
 import { validateTaskAgentChoice } from "./agentconfig.js";
 import { isCheckLevel } from "./check-levels.js";
-import { readRoadmapItemDetail } from "./roadmap-reads.js";
-import { mutateRoadmapLabels, previewRoadmapPromote, promoteRoadmapItem, updateRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
+import { mutateRoadmapLabels, previewRoadmapPromote, previewRoadmapUpdate, promoteRoadmapItem, updateRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
 import type { RoadmapPriority } from "./roadmap-types.js";
 import { currentLibrary, fetchGithubSkillBundle, parseGithubBundleUrl, saveFetchedSkillBundle, assessBundleUpdateSuspicion, enabledLibrarySkills, listSkillBundles, type FetchedSkillBundle } from "./skill-library.js";
 import { ignoredPluginLine } from "./plugin-bundle-source.js";
@@ -2743,36 +2742,51 @@ function roadmapUpdateActionSpec(): ActionSpec {
     prepare: ({ store, who, input, now }) => {
       const itemId = text(input, "item", 32);
       const acct = store.accountOf(who.name);
-      const access = {
-        person: who.name,
+      const ctx: RoadmapWriteContext = {
+        actor: { person: who.name, agent: null },
+        createdVia: "console",
+        provenance: "lead",
         repos: [...who.repos],
         includeUnscoped: acct?.projects === null,
-        canEdit: true,
+        role: "approver",
+        now,
       };
-      const detail = readRoadmapItemDetail(store, access, now, itemId);
-      if (detail === null) throw Error(`Roadmap item ${itemId} was not found in your projects.`);
-      const parts: string[] = [`Item: ${detail.item.id} — ${detail.item.title}`];
-      if (typeof input["title"] === "string") parts.push(`New title: ${input["title"].trim()}`);
-      if (typeof input["body"] === "string") {
-        parts.push(input["body"] === "" ? "Description: (cleared)" : `Description:\n${input["body"]}`);
+      const fields = input["fields"] !== undefined && input["fields"] !== null && typeof input["fields"] === "object" && !Array.isArray(input["fields"])
+        ? (input["fields"] as Record<string, string | number | boolean | null>)
+        : undefined;
+      const checked = previewRoadmapUpdate(store, ctx, itemId, {
+        ...(typeof input["title"] === "string" ? { title: input["title"] } : {}),
+        ...(typeof input["body"] === "string" ? { body: input["body"] } : {}),
+        ...(typeof input["priority"] === "number" ? { priority: input["priority"] as RoadmapPriority } : {}),
+        ...(input["dueAt"] !== undefined ? { dueAt: input["dueAt"] as string | null } : {}),
+        ...(fields !== undefined ? { fields } : {}),
+        ...(Array.isArray(input["labelsAdd"]) ? { labelsAdd: input["labelsAdd"] as string[] } : {}),
+        ...(Array.isArray(input["labelsRemove"]) ? { labelsRemove: input["labelsRemove"] as string[] } : {}),
+      });
+      if (!checked.ok) throw Error(checked.message);
+      const p = checked.preview;
+      const parts: string[] = [`Item: ${p.itemId} — ${p.itemTitle}`];
+      if (p.title !== undefined) parts.push(`New title: ${p.title}`);
+      if (p.body !== undefined) {
+        parts.push(p.body === "" ? "Description: (cleared)" : `Description:\n${p.body}`);
       }
-      if (typeof input["priority"] === "number") parts.push(`Priority: ${input["priority"]}`);
-      if (input["dueAt"] !== undefined) {
-        const dueText = input["dueAt"] === null || String(input["dueAt"]).trim() === "" ? "(cleared)" : String(input["dueAt"]).trim();
+      if (p.priority !== undefined) parts.push(`Priority: ${p.priority}`);
+      if (p.dueAt !== undefined) {
+        const dueText = p.dueAt === null ? "(cleared)" : String(input["dueAt"]).trim();
         parts.push(`Due date: ${dueText}`);
       }
-      if (input["fields"] !== undefined && input["fields"] !== null && typeof input["fields"] === "object" && !Array.isArray(input["fields"])) {
-        const entries = Object.entries(input["fields"] as Record<string, string | number | boolean | null>)
+      if (p.fields !== undefined) {
+        const entries = Object.entries(p.fields)
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         for (const [k, v] of entries) {
           parts.push(`Field ${k}: ${v === null ? "(cleared)" : String(v)}`);
         }
       }
-      if (Array.isArray(input["labelsAdd"]) && input["labelsAdd"].length > 0) parts.push(`Add labels: ${(input["labelsAdd"] as string[]).join(", ")}`);
-      if (Array.isArray(input["labelsRemove"]) && input["labelsRemove"].length > 0) parts.push(`Remove labels: ${(input["labelsRemove"] as string[]).join(", ")}`);
+      if (p.labelsAdd.length > 0) parts.push(`Add labels: ${p.labelsAdd.map(l => `${l.k}=${l.v}`).join(", ")}`);
+      if (p.labelsRemove.length > 0) parts.push(`Remove labels: ${p.labelsRemove.map(l => `${l.k}=${l.v}`).join(", ")}`);
       return {
-        state: { itemId: detail.item.id, itemVersion: detail.item.version },
-        title: `Update ${detail.item.id}`,
+        state: { itemId: p.itemId, itemVersion: p.itemVersion },
+        title: `Update ${p.itemId}`,
         terms: parts,
       };
     },
