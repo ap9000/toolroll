@@ -237,8 +237,8 @@ export function verifyArtifactArchive(files, { kind, platform }) {
   }
   const binPath = `bin/${platform}/${spec.binary}`;
   const reportPath = `reports/${platform}.json`;
-  const names = [...files.keys()].sort();
-  const expectedNames = [binPath, reportPath].sort();
+  const names = [...files.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const expectedNames = [binPath, reportPath].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (names.length !== expectedNames.length || names.some((n, i) => n !== expectedNames[i])) {
     return { ok: false, why: `unexpected archive entries: ${names.join(", ") || "(empty)"}` };
   }
@@ -395,7 +395,9 @@ async function fetchApiPages(api, path, key, identity) {
   throw new Error(`${path}: pagination limit`);
 }
 
-/** Download an artifact zip by id: 302 from GitHub API -> trusted blob host WITHOUT Authorization header, size-bounded. */
+/** Download an artifact zip by id: 302 from GitHub API -> trusted blob host WITHOUT Authorization header, size-bounded.
+ * @returns {Promise<Buffer>}
+ */
 async function downloadArtifactZip(repo, artifactId) {
   const token = process.env.GITHUB_TOKEN;
   if (typeof token !== "string" || token === "") throw new Error("no GITHUB_TOKEN");
@@ -445,7 +447,7 @@ function runSelfCheck(binary) {
 }
 
 /** Write verified bytes, ad-hoc sign on macOS, check binaryProblems + native --version self-check, write fresh report. */
-export function materializeAndVerify({ kind, platform, binBytes, outBinDir, outReportsDir, source, packageRoot = root, runTools = toolsSay, selfCheck = runSelfCheck, signDarwin = null }) {
+export function materializeAndVerify({ kind, platform, binBytes, outBinDir, outReportsDir, source, packageRoot = root, runTools = toolsSay, selfCheck = runSelfCheck, signDarwin = /** @type {((path: string) => void) | null} */ (null) }) {
   const started = Date.now();
   const outPath = kind === "tui" ? bundledTui(outBinDir, platform) : bundledEngine(outBinDir, platform);
   const reportPath = join(outReportsDir, `${platform}.json`);

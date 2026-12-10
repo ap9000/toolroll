@@ -186,7 +186,7 @@ describe("package-reuse redirect and ZIP archive security", () => {
       { name: "reports/linux-x64.json", data: report, method: 0 },
     ]);
     const files = readZipEntries(goodZip);
-    expect([...files.keys()].sort()).toEqual(["bin/linux-x64/toolroll-tui", "reports/linux-x64.json"]);
+    expect([...files.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(["bin/linux-x64/toolroll-tui", "reports/linux-x64.json"]);
     expect(verifyArtifactArchive(files, { kind: "tui", platform: "linux-x64" }).ok).toBe(true);
 
     // Attack cases rejected by readZipEntries:
