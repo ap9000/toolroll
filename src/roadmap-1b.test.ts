@@ -8,12 +8,14 @@
  * - Project-board split (atomic move for repo=targetRepo, unique column IDs, parent detachment safety)
  * - Markdown import (preview first, stamps created_via='import' & content_provenance='external', secret refusal)
  */
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { fileCoordinatorProposal, mintCoordinator } from "./coordinator.js";
 import { proposeAsCoordinator } from "./coordinator-proposals.js";
+import { runRoadmapCommand } from "./roadmap-cli.js";
 import { applyRoadmapImport, previewRoadmapImport } from "./roadmap-import.js";
 import { listRoadmapBoards, readRoadmapBoard, readRoadmapItemDetail, readRoadmapSchema, readRoadmapViews } from "./roadmap-reads.js";
 import {
@@ -32,6 +34,7 @@ import {
   type RoadmapWriteContext,
 } from "./roadmap.js";
 import { openStore, type Store } from "./store.js";
+import { hashPassword } from "./scope.js";
 
 const dirs: string[] = [];
 function tempRepo(name: string): string {
@@ -501,6 +504,95 @@ describe("Roadmap Slice 1B: Activity plain column names, project-board split, an
       store.close();
     }
   });
+
+  test("Person-run Markdown imports count toward the person bucket for active caps while keeping external quarantine and non-person caps intact", async () => {
+    const { store, repoA, now } = setupStore();
+    try {
+      const batch = (prefix: string, count: number): string =>
+        Array.from({ length: count }, (_, i) => `- [ ] ${prefix} item ${i + 1}`).join("\n");
+
+      // A person importing 60 items (35 + 25) into one repo must NOT be blocked by activeNonPersonPerRepo (50).
+      const first = applyRoadmapImport(store, personCtx(now), { markdown: batch("BatchA", 35), repo: repoA });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(first.createdIds).toHaveLength(35);
+
+      const second = applyRoadmapImport(store, personCtx(now), { markdown: batch("BatchB", 25), repo: repoA });
+      expect(second.ok, second.ok ? "" : second.message).toBe(true);
+      if (!second.ok) return;
+      expect(second.createdIds).toHaveLength(25);
+
+      // Every imported item still carries external provenance (quarantine unchanged) and actor_agent IS NULL.
+      const provRows = store.handle.prepare(
+        "SELECT DISTINCT created_via, content_provenance, actor_agent FROM roadmap_item WHERE repo = ?",
+      ).all(repoA) as { created_via: string; content_provenance: string; actor_agent: string | null }[];
+      expect(provRows).toEqual([{ created_via: "import", content_provenance: "external", actor_agent: null }]);
+
+      const promoPrev = previewRoadmapPromote(
+        store,
+        { person: "alex", repos: null, includeUnscoped: true, canEdit: true, canPromote: true },
+        first.createdIds[0]!,
+        { repo: repoA },
+      );
+      expect(promoPrev.ok).toBe(true);
+      if (promoPrev.ok) expect(promoPrev.preview.quarantined).toBe(true);
+
+      // Person-run imports must not consume the non-person 50/repo cap, and agent/non-person items still hit 50/repo.
+      const mcpCtx = (t: Date): RoadmapWriteContext => ({
+        actor: { person: "alex", agent: "mcp-person" },
+        createdVia: "mcp-person",
+        provenance: "agent",
+        repos: [repoA],
+        includeUnscoped: false,
+        role: "approver",
+        now: t,
+      });
+      for (let i = 0; i < 50; i++) {
+        const res = createRoadmapItem(store, mcpCtx(new Date(now.getTime() + Math.floor(i / 25) * 3_700_000)), {
+          title: `Agent item ${i + 1}`,
+          repo: repoA,
+        });
+        expect(res.ok, res.ok ? "" : res.message).toBe(true);
+      }
+      const blocked51 = createRoadmapItem(store, mcpCtx(new Date(now.getTime() + 8_000_000)), {
+        title: "Agent item 51",
+        repo: repoA,
+      });
+      expect(blocked51.ok).toBe(false);
+      if (!blocked51.ok) {
+        expect(blocked51.status).toBe(429);
+        expect(blocked51.reason).toBe("repo-cap");
+        expect(blocked51.limit).toBe(50);
+        expect(blocked51.current).toBe(50);
+      }
+
+      // Even with 50 active agent items on repoA, a person can still run another import via CLI without hitting repo-cap.
+      const third = applyRoadmapImport(store, personCtx(now), { markdown: "- [ ] Person import after agent cap", repo: repoA });
+      expect(third.ok, third.ok ? "" : third.message).toBe(true);
+
+      const cliMdPath = join(repoA, "cli-import.md");
+      writeFileSync(cliMdPath, "- [ ] CLI person import after 50 agent items\n", "utf8");
+      store.handle.prepare("UPDATE approver SET credential_hash = ? WHERE name = 'alex'").run(hashPassword("import-pass"));
+      const cliOut: string[] = [];
+      const cliCode = await runRoadmapCommand(
+        ["import", cliMdPath],
+        new Map<string, string | true | string[]>([["repo", repoA], ["yes", true]]),
+        {
+          store,
+          write: l => cliOut.push(l),
+          json: false,
+          clock: () => now,
+          credentials: { name: "alex", token: "import-pass" },
+          projects: [repoA],
+          remote: null,
+        },
+      );
+      expect(cliCode, cliOut.join("\n")).toBe(0);
+      expect(cliOut.join("\n")).toContain("Imported 1 Roadmap item(s)");
+    } finally {
+      store.close();
+    }
+  });
 });
 
 describe("Roadmap security & integrity regressions (batch A core)", () => {
@@ -744,18 +836,17 @@ describe("Roadmap security & integrity regressions (batch A core)", () => {
       expect(item2After.item.priority).toBe(0);
       expect(item2After.item.allLabels).toEqual([{ k: "a", v: "1" }]);
 
-      // 4) Refused multi-item import (hitting active non-person repo cap of 50 on item 4) must NOT keep items 1-3
-      // Seed 47 active non-person items on repoA so 3 fit and 4th hits the 50/repo cap
-      for (let i = 0; i < 47; i++) {
-        store.handle.prepare(
-          `INSERT INTO roadmap_item (version, board_id, column_id, repo, schema_id, title, body, priority, created_via, content_provenance, actor_person, position, created_at, updated_at)
-           VALUES (1, 'global', 'inbox', ?, 'item@1', ?, '', 0, 'import', 'external', 'alex', ?, ?, ?)`,
-        ).run(repoA, `Seed ${i}`, (i + 10) * 1000, now.toISOString(), now.toISOString());
-      }
+      // 4) Refused multi-item import (hitting an idempotency conflict on item 4) must NOT keep items 1-3
+      const conflictKey = `imp:${createHash("sha256").update("rollback-imp:4").digest("hex").slice(0, 24)}`;
+      const exp = new Date(now.getTime() + 86_400_000).toISOString();
+      store.handle.prepare(
+        "INSERT INTO roadmap_idempotency (scope, key, request_digest, item_id, task_id, created_at, expires_at) VALUES (?, ?, ?, NULL, NULL, ?, ?)",
+      ).run("create:global", conflictKey, "0".repeat(64), now.toISOString(), exp);
       const beforeCount = Number((store.handle.prepare("SELECT COUNT(*) AS n FROM roadmap_item").get() as { n: number }).n);
       const fourItemMd = "- [ ] Import 1\n- [ ] Import 2\n- [ ] Import 3\n- [ ] Import 4\n";
-      const badImport = applyRoadmapImport(store, personCtx(now), { markdown: fourItemMd, repo: repoA });
+      const badImport = applyRoadmapImport(store, personCtx(now), { markdown: fourItemMd, repo: repoA, idempotencyKey: "rollback-imp" });
       expect(badImport.ok).toBe(false);
+      if (!badImport.ok) expect(badImport.error).toBe("idempotency-conflict");
       const afterCount = Number((store.handle.prepare("SELECT COUNT(*) AS n FROM roadmap_item").get() as { n: number }).n);
       expect(afterCount).toBe(beforeCount);
     } finally {
