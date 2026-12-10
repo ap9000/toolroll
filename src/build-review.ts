@@ -34,6 +34,8 @@ import { defaultEffortFor, type EffortLevel } from "./provider.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
+import { RemoteMains } from "./remote-main.js";
+import { scanPatchForSecrets, redactSecretLines } from "./evidence.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
@@ -634,6 +636,26 @@ function reviewBrief(
 
 type ReviewOutcome = { ok: true; findings: BuildFinding[] } | { ok: false; outcome: "failed" | "refused"; reason: string; words: string };
 
+/** Read only the recorded candidate's change; shared checkout refs/config never choose main. */
+async function ownReviewPatch(store: Store, root: string, repo: string, head: string): Promise<string> {
+  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("invalid candidate revision");
+  const remotes = new RemoteMains(store, undefined, root);
+  try {
+    const read = await remotes.read(repo);
+    if (!read.ok) throw new Error(`could not fetch remote main: ${read.why}`);
+    const remote = read.remote;
+    if (!await remote.bring(repo, head)) throw new Error("could not fetch candidate");
+    const base = await remote.git(["--no-replace-objects", "merge-base", remote.main, head]);
+    if (base.code !== 0 || !/^[0-9a-f]{40}$/.test(base.stdout.trim())) throw new Error("could not resolve candidate merge base");
+    const diff = await remote.git(["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", base.stdout.trim(), head, "--"]);
+    if (diff.code !== 0 || diff.timedOut) throw new Error("could not read candidate diff");
+    if (Buffer.byteLength(diff.stdout) > 16 * 1024 * 1024) throw new Error("candidate diff exceeds the 16 MiB review limit");
+    return redactSecretLines(diff.stdout, scanPatchForSecrets(diff.stdout));
+  } finally {
+    await remotes.close();
+  }
+}
+
 async function runReviewer(store: Store, options: {
   reviewerRunId: number; sourceRunId: number; requestId: number; taskId: string; provider: string; model: string | null; effort?: EffortLevel; root: string;
   runner: string; token: string; clock: () => Date; agent?: Runner; idleTimeoutMs?: number; timeoutMs?: number; maxTurns?: number;
@@ -648,7 +670,13 @@ async function runReviewer(store: Store, options: {
   const title = store.getTask(options.taskId)?.title ?? options.taskId;
   const repo = store.lookupRef(options.taskId)?.repo ?? undefined;
   const standingDirections = renderStandingDirectionsPrompt(store, repo === undefined ? {} : { project: repo });
-  const prepared = prepareReviewDiff(read.content.toString("utf8"), INLINE_DIFF_BYTES);
+  let patch: string;
+  try {
+    patch = await ownReviewPatch(store, options.root, repo ?? "", store.getRun(options.sourceRunId)?.headRevision ?? "");
+  } catch (error) {
+    return fail("evidence", `the task's own diff could not be read (${error instanceof Error ? error.message : "unknown error"})`);
+  }
+  const prepared = prepareReviewDiff(patch, INLINE_DIFF_BYTES);
   const brief = reviewBrief(title, scope, prepared.diff, prepared.cut, prepared.skipped, standingDirections, {
     idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -661,7 +689,7 @@ async function runReviewer(store: Store, options: {
   const pulse = setInterval(() => { try { runnerHeartbeat(store, options.runner, options.token, options.clock()); } catch { /* the next pass settles it */ } }, 60_000);
   pulse.unref?.();
   try {
-    writeFileSync(join(scratch, REVIEW_PATCH_NAME), read.content, { mode: 0o600 });
+    writeFileSync(join(scratch, REVIEW_PATCH_NAME), patch, { mode: 0o600 });
     const reviewerRun = store.getRun(options.reviewerRunId);
     const invoked = await invokeAgent(store, options.reviewerRunId, { provider: options.provider as never, model: options.model }, {
       phase: "review", brief, maxTurns: options.maxTurns ?? CLAUDE_LIMITS.maxTurns,

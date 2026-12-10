@@ -18,7 +18,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { stubReviewRemote } from "../test/review-remotes.js";
 import { assignmentOf, checkAssignmentAsOperator, finishAutomatically } from "./assignment.js";
 import { buildReviewOf, buildReviewPass, startReviewSlots } from "./build-review.js";
 import type { Runner } from "./builder.js";
@@ -69,7 +70,9 @@ const DIFF_PATCH = ["diff --git a/src/app.ts b/src/app.ts", "--- a/src/app.ts", 
 
 const dirs: string[] = [];
 const stores: Store[] = [];
+beforeEach(() => { stubReviewRemote(() => DIFF_PATCH); });
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const s of stores.splice(0)) s.close();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });

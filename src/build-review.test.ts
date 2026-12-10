@@ -1,3 +1,4 @@
+import { stubReviewRemote } from "../test/review-remotes.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { validateNote } from "./decision.js";
 /**
@@ -41,6 +42,8 @@ const BASE = "b".repeat(40);
 const PATCH = ["diff --git a/src/payouts.ts b/src/payouts.ts", "--- a/src/payouts.ts", "+++ b/src/payouts.ts", "@@ -1,2 +1,3 @@", "+export const limit = 100;", ""].join("\n");
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 
+let reviewPatch = PATCH;
+let remoteCommands: string[][] = [];
 let dir: string, db: string, root: string, store: Store, token: string;
 const now = () => new Date();
 
@@ -57,6 +60,7 @@ function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: 
 
 /** A finished, committed build of `taskId` whose approved check exited `exit`. */
 function finishedBuild(taskId: string, exit = 0, patch = PATCH, opts: { head?: string; base?: string; worktree?: string } = {}): number {
+  reviewPatch = patch;
   const ref = store.lookupRef(taskId)!;
   const authority = store.routeAuthorityFor(ref.id, "builder");
   if (!authority?.ok) throw new Error("fixture route");
@@ -140,6 +144,8 @@ const reviewers = (taskId: string) => store.runsFor(store.lookupRef(taskId)!.id)
 const assignment = (taskId: string) => assignmentOf(store, taskId, now(), { principal: "operator", repos: [REPO] }, root)!;
 
 beforeEach(() => {
+  remoteCommands = [];
+  stubReviewRemote(() => reviewPatch, remoteCommands);
   dir = mkdtempSync(join(tmpdir(), "so-build-review-"));
   db = join(dir, "orders.db");
   // The CLI derives its evidence directory beside databaseFile; seed and read that same directory.
@@ -156,6 +162,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   store.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -1160,4 +1167,19 @@ describe("BLOCKER 7 — bounded explicit retry for failed automatic reviews", ()
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+});
+
+ test("A1 review uses the fetched-main merge-base diff rather than saved main changes", async () => {
+  fileTask("own-change");
+  const run = finishedBuild("own-change", 0, PATCH + "\n+unrelated-main-change");
+  reviewPatch = PATCH + "\n+task-only-change";
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const calls: { args: string[] }[] = [];
+  await pass(reviewer([], calls));
+  expect(calls[0]!.args.join(" ")).toContain("task-only-change");
+  expect(calls[0]!.args.join(" ")).not.toContain("unrelated-main-change");
+  expect(remoteCommands).toEqual([
+    ["--no-replace-objects", "merge-base", BASE, HEAD],
+    ["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", BASE, HEAD, "--"],
+  ]);
 });

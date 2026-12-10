@@ -5,7 +5,8 @@
  * under "Waiting for review" in dispatch), and the result stays out of the Needs you view, counts,
  * handoff notifications, and the phone deck until the review finishes and a manual criterion remains.
  */
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { stubReviewRemote } from "../test/review-remotes.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,7 +43,9 @@ const REPO = "/repos/review-pending-status";
 const MANUAL_STATEMENT = "Check the phone and desktop layout by eye";
 
 const cleanup: (() => void)[] = [];
+beforeEach(() => { stubReviewRemote(() => "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n"); });
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const fn of cleanup.splice(0)) fn();
 });
 
