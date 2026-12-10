@@ -15,7 +15,7 @@ import { limited, readVersioned, toModelSchema, versioned, type ContractResult }
 export const FINDING_SEVERITIES = ["HIGH", "MEDIUM", "LOW"] as const;
 export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
 
-export const INVARIANT_CLASSES = ["trust-boundary", "functional"] as const;
+const INVARIANT_CLASSES = ["trust-boundary", "functional"] as const;
 export type InvariantClass = (typeof INVARIANT_CLASSES)[number];
 
 /** How many findings one review may raise. */

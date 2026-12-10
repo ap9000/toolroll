@@ -54,10 +54,9 @@ const FULL_SHA = /^[0-9a-f]{40}$/i;
 /** `lead`: words the lead (a model) drafted, sent only once a person confirmed them; `sent_by` is that person. They are
  * never recorded as the person's own words. */
 export type FindingSource = "build-review" | "person" | "lead" | "check-failure";
-export type FindingTier = "blocker" | "follow-up";
-export type { InvariantClass } from "./contracts/review-findings.js";
-export type FindingClosureState = "proposed-close";
-export type FindingEscalation = "lead" | "person";
+type FindingTier = "blocker" | "follow-up";
+type FindingClosureState = "proposed-close";
+type FindingEscalation = "lead" | "person";
 export type ReviewPassKind = "primary" | "final";
 type ReviewPassMode = "full" | "incremental";
 
@@ -93,23 +92,6 @@ type FindingEventActor = "builder" | "reviewer" | "lead" | "person" | "system" |
 type FindingEventKind =
   | "opened" | "fixed" | "disagree" | "question"
   | "close_proposed" | "closed" | "reopened" | "amended" | "escalated" | "follow_up_filed";
-
-export type FindingEvent = {
-  id: number;
-  findingId: number;
-  actorKind: FindingEventActor;
-  runId: number | null;
-  round: number;
-  kind: FindingEventKind;
-  sha: string | null;
-  file: string | null;
-  line: number | null;
-  detail: string | null;
-  receiptId: number | null;
-  verdict: string | null;
-  problem: string | null;
-  at: string;
-};
 
 type ReviewPassView = {
   id: number;
@@ -182,7 +164,7 @@ const TRUST_BOUNDARY_TEXT_RE = /\b(?:auth(?:entic\w*|oriz\w*)?|unauthenticat\w*|
  *   scenario signals always classify as `"trust-boundary"`, overriding any model-supplied `"functional"` label.
  * - Returns `"functional"` only when explicitly labeled `"functional"` and clear of all trust-boundary signals.
  */
-export function classifyReviewFinding(input: {
+function classifyReviewFinding(input: {
   file: string | null;
   summary: string;
   invariantClass?: InvariantClass | null | undefined;
@@ -313,28 +295,6 @@ export function recordFindingOccurrence(
   }, undefined);
 }
 
-export function findingEventsOf(store: Pick<Store, "handle">, findingId: number): FindingEvent[] {
-  return readingFleet(() => {
-    const rows = store.handle.prepare("SELECT * FROM finding_event WHERE finding_id = ? ORDER BY id ASC").all(findingId);
-    return rows.map(row => ({
-      id: Number(row["id"]),
-      findingId: Number(row["finding_id"]),
-      actorKind: String(row["actor_kind"]) as FindingEventActor,
-      runId: optNumber(row["run_id"]),
-      round: Number(row["round"]),
-      kind: String(row["kind"]) as FindingEventKind,
-      sha: optText(row["sha"]),
-      file: optText(row["file"]),
-      line: optNumber(row["line"]),
-      detail: optText(row["detail"]),
-      receiptId: optNumber(row["receipt_id"]),
-      verdict: optText(row["verdict"]),
-      problem: optText(row["problem"]),
-      at: String(row["at"]),
-    }));
-  }, []);
-}
-
 function reviewPassOf(row: Record<string, unknown>): ReviewPassView {
   return {
     id: Number(row["id"]),
@@ -359,7 +319,7 @@ function reviewPassOf(row: Record<string, unknown>): ReviewPassView {
 }
 
 /** All review passes recorded for a source run, newest first. Empty on pre-v212 databases. */
-export function reviewPassesOf(store: Pick<Store, "handle">, sourceRunId: number): ReviewPassView[] {
+function reviewPassesOf(store: Pick<Store, "handle">, sourceRunId: number): ReviewPassView[] {
   return readingFleet(
     () => store.handle.prepare(REVIEW_PASS_BY_SOURCE_SQL).all(sourceRunId).map(reviewPassOf),
     [],
@@ -843,7 +803,7 @@ type HandoffFindingReplyInput = {
  * Security: builder text (including any claimed `sha`) is untrusted for the gate; this ONLY saves replies for open
  * findings delivered to `runId` (or escalates `question`) and NEVER closes any finding or clears any blocker.
  */
-export function ingestHandoffFindingReplies(
+function ingestHandoffFindingReplies(
   store: Store,
   runId: number,
   replies: readonly HandoffFindingReplyInput[],
