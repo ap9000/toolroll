@@ -854,15 +854,18 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   /** Wall-clock budget after which no new checkout removals start (sets `more: true`). */
   budgetMs?: number;
   /** The storage sweep's child only: idle checkouts go too. `occupied` asks the OS whether any process works in a folder. */
-  idle?: { occupied: (path: string) => boolean } }): Promise<CleanResult> {
+  idle?: { occupied: (path: string) => boolean };
+  /** Storage sweep child only: when free disk space drops below `thresholdBytes`, remove eligible clean saved checkouts oldest-first until above threshold. */
+  lowDisk?: { thresholdBytes: number; freeBytes: () => Promise<number | null> } }): Promise<CleanResult> {
   const cleanup = store.checkoutCleanup();
   if (!options.manual && cleanup === "never") return { removed: [], kept: [], freed: 0 };
   // `only`: the checkouts a person saw in the preview; nothing they didn't see goes.
   const rows = store.listWorktrees().filter(row => existsSync(row.path) && (options.repo === undefined || row.repo === options.repo) && (options.only === undefined || options.only.has(row.path)));
   let statuses = taskStatuses(store, now());
   const days = options.idle === undefined ? null : idleDays(store);
-  let facts: IdleFacts = days === null ? { byRef: new Map(), byBranch: new Map() } : idleFacts(store);
-  const occupied = options.idle?.occupied ?? (options.manual ? checkoutOccupied : undefined);
+  const lowDiskActive = !options.manual && options.lowDisk !== undefined && options.lowDisk.thresholdBytes > 0;
+  let facts: IdleFacts = days === null && !lowDiskActive ? { byRef: new Map(), byBranch: new Map() } : idleFacts(store);
+  const occupied = options.idle?.occupied ?? (options.manual || lowDiskActive ? checkoutOccupied : undefined);
   const allowSweepReclaim = occupied !== undefined && cleanup !== "never";
   let reclaimFacts = sweepReclaimFacts(store, statuses);
   const inUse = (path: string) => pool.inUse(path).held;
@@ -891,7 +894,7 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   };
   const refresh = () => {
     statuses = taskStatuses(store, now());
-    if (days !== null) facts = idleFacts(store);
+    if (days !== null || lowDiskActive) facts = idleFacts(store);
     reclaimFacts = sweepReclaimFacts(store, statuses);
   };
   const sizes = new Map<string, number>();
@@ -932,7 +935,70 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
     store.recordAction({ at: now().toISOString(), actor: options.actor, repo: row.repo, taskId, runId: null, action: "checkout removed", outcome: "removed",
       source: options.manual ? "request" : "work", detail: `${basename(row.path)} (${whyTag}released ${row.releasedAt?.slice(0, 10) ?? "?"}, about ${bytesWords(bytes)}); branch ${row.branch} kept` });
   }
-  return { removed, kept: pruned.kept, freed: removed.reduce((sum, one) => sum + one.bytes, 0), ...(pruned.removed.length >= max || hitBudget ? { more: true } : {}) };
+  const kept: { path: string; why: KeepWhy }[] = [...pruned.kept];
+  if (lowDiskActive && options.lowDisk !== undefined) {
+    const { thresholdBytes, freeBytes } = options.lowDisk;
+    let free = await freeBytes();
+    if (free !== null && free < thresholdBytes) {
+      const lowDiskEligibleSince = (row: WorktreeRow): string | null => {
+        if (row.taskRef === null || row.branch === "unknown" || row.releasedAt === null || row.runner !== null || inUse(row.path)) return null;
+        if (isPlanBranch(row.branch) || reclaimFacts.superseded.has(row.taskRef)) {
+          if (!allowSweepReclaim || sweepReclaimReason(inUse, row, reclaimFacts) === null) return null;
+        } else {
+          const keep = statusOf(row, statuses)?.keep;
+          if (keep !== null && keep !== "waiting for review" && keep !== "task not finished") return null;
+        }
+        const own = facts.byRef.get(row.taskRef), shared = facts.byBranch.get(row.branch);
+        if (own === undefined || own.blocked || shared?.blocked === true) return null;
+        return [own.activeAt, shared?.activeAt, row.createdAt, row.leasedAt, row.releasedAt]
+          .filter((one): one is string => typeof one === "string")
+          .sort()
+          .at(-1) ?? row.releasedAt;
+      };
+      const tried = new Set<string>([...removed.map(one => one.path), ...kept.map(one => one.path)]);
+      refresh();
+      const candidates = rows
+        .filter(row => !tried.has(row.path) && existsSync(row.path))
+        .map(row => ({ row, since: lowDiskEligibleSince(row) }))
+        .filter((one): one is { row: WorktreeRow; since: string } => one.since !== null)
+        .sort((a, b) => a.since.localeCompare(b.since) || (a.row.releasedAt ?? "").localeCompare(b.row.releasedAt ?? "") || a.row.path.localeCompare(b.row.path));
+      for (const { row } of candidates) {
+        if (free === null || free >= thresholdBytes) break;
+        if (deadline !== null && Date.now() >= deadline) { hitBudget = true; break; }
+        const lowDiskWanted = (r: WorktreeRow, recheck: boolean): boolean => {
+          if (recheck) refresh();
+          const ok = lowDiskEligibleSince(r) !== null && options.spare?.(r.path) !== true;
+          if (!ok) return false;
+          if (recheck) {
+            sizes.set(r.path, storageSizes.sizeOf(r.path) ?? 0);
+            refresh();
+            return lowDiskEligibleSince(r) !== null && options.spare?.(r.path) !== true && occupied?.(r.path) !== true;
+          }
+          return true;
+        };
+        const lowDiskProof = async (r: WorktreeRow) => pool.proveRecreatable(r, recordedHeads(store, r));
+        const lowDiskFinal = (latest: WorktreeRow): boolean => {
+          refresh();
+          return lowDiskEligibleSince(latest) !== null && options.spare?.(latest.path) !== true && occupied?.(latest.path) !== true;
+        };
+        const one = await pool.prune([row], lowDiskWanted, 1, undefined, lowDiskProof, lowDiskFinal);
+        for (const k of one.kept) kept.push(k);
+        for (const gone of one.removed) {
+          const taskId = gone.taskRef === null ? null : store.externalIdFor(gone.taskRef);
+          const bytes = sizes.get(gone.path) ?? 0;
+          storageSizes.forget([gone.path]);
+          removed.push({ path: gone.path, repo: gone.repo, branch: gone.branch, taskId, bytes, releasedAt: gone.releasedAt, why: null });
+          store.recordAction({
+            at: now().toISOString(), actor: options.actor, repo: gone.repo, taskId, runId: null,
+            action: "checkout removed", outcome: "removed", source: "work",
+            detail: `${basename(gone.path)} (low disk < ${bytesWords(thresholdBytes)}, released ${gone.releasedAt?.slice(0, 10) ?? "?"}, about ${bytesWords(bytes)}); branch ${gone.branch} kept`,
+          });
+        }
+        if (one.removed.length > 0) free = await freeBytes();
+      }
+    }
+  }
+  return { removed, kept, freed: removed.reduce((sum, one) => sum + one.bytes, 0), ...(pruned.removed.length >= max || hitBudget ? { more: true } : {}) };
 }
 
 /** The once-marker: the ledger entry the one-time pass writes when it is done. */

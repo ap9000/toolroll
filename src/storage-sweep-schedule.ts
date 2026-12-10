@@ -55,21 +55,23 @@ export type SweepSchedule = {
 
 const dueAt = (store: Store): number => store.serviceCursor(SWEEP_CURSOR) + SWEEP_EVERY_MS;
 
-/** Next sweep time accounting for eligible plan/superseded checkout reclaim backlogs (never spinning on dirty/occupied folders). */
-function effectiveDueAt(store: Store, now: Date, last: SweepRecord | null): number {
+/** Next sweep time accounting for eligible plan/superseded checkout reclaim backlogs and low disk space (never spinning on dirty/occupied folders). */
+function effectiveDueAt(store: Store, now: Date, last: SweepRecord | null, lowDisk = false): number {
   const cursor = store.serviceCursor(SWEEP_CURSOR);
   const daily = cursor + SWEEP_EVERY_MS;
   if (cursor === 0) return daily;
+  let due = daily;
+  if (lowDisk) due = Math.min(due, cursor + RETRY_MS);
   const backlog = sweepReclaimBacklog(store, now);
-  if (backlog.count === 0) return daily;
+  if (backlog.count === 0) return due;
   const reclaimCursor = store.serviceCursor(SWEEP_RECLAIM_CURSOR);
-  if (reclaimCursor === 0) return Math.min(daily, cursor);
+  if (reclaimCursor === 0) return Math.min(due, cursor);
   if (backlog.newestAt > reclaimCursor) {
     const lastAt = last === null ? 0 : Date.parse(last.at);
     const floor = Math.max(cursor, reclaimCursor, Number.isFinite(lastAt) ? lastAt : 0);
-    return Math.min(daily, floor + RETRY_MS);
+    return Math.min(due, floor + RETRY_MS);
   }
-  return daily;
+  return due;
 }
 
 /** Count from the last result, or the durable installation time before the first result. */
@@ -140,7 +142,7 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
   const owed = () => deps.pool !== null && !startedOwed.has(supervisor) && finishedOnceOwed(store, onceFile);
   const owedNow = owed();
   const lastAuto = lastSweep(store, "automatic");
-  const nextDue = () => deps.pool === null ? dueAt(store) : effectiveDueAt(store, at, lastAuto);
+  const nextDue = () => deps.pool === null ? dueAt(store) : effectiveDueAt(store, at, lastAuto, deps.lowDisk === true);
   if (!owedNow && at.getTime() < nextDue()) return null;
   const seen = looked.get(supervisor);
   if (!owedNow && seen !== undefined && at.getTime() - seen < SWEEP_CHECK_MS && at.getTime() >= seen) return null;

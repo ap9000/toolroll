@@ -40,7 +40,7 @@ import { utcMinute } from "./when.js";
 import { parseProtectedPaths, rulesSummary } from "./approval-policy.js";
 import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, type LedgerExport } from "./evidence-pack.js";
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
-import { CLEANUP_CHOICES, StorageSizes, bytesWords, cleanupWords, diskBytes, diskBytesAsync, diskBytesCached, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReportCached, storageSizes, storageSizesFile } from "./storage.js";
+import { CLEANUP_CHOICES, GIB, StorageSizes, bytesWords, cleanupWords, diskBytes, diskBytesAsync, diskBytesCached, idleCleanupWords, idleWords, lowDiskWords, parseCleanup, parseIdle, parseLowDiskGb, storageReportCached, storageSizes, storageSizesFile, volumeFreeBytes } from "./storage.js";
 import { acquireDeploymentLock } from "./deploy-lock.js";
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
 import { storageSweepSupervisor } from "./storage-sweep-process.js";
@@ -168,7 +168,7 @@ import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecord
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -669,7 +669,9 @@ export const OPERATE_HELP = `toolroll — operating the queue
   toolroll storage clean --landed [--yes]   preview work that landed in main over a week ago: marks its results complete, removes their clean checkouts and local branches; --yes does it (instance operator)
   toolroll storage cleanup <when>    remove a finished task's clean folder: finished|2d|7d|never (instance operator)
   toolroll storage cleanup idle <days>
-                                     remove an idle task's clean folder: 7|14|30|never (instance operator)
+                                     remove an idle task's clean folder: 2|7|14|30|never (instance operator)
+  toolroll storage cleanup low-disk <gb|off>
+                                     clean up eligible folders when free space drops below <gb> GB (default 10; instance operator)
   toolroll storage discard <path> --yes   throw away a checkout kept for its changes; its branch stays
   toolroll integrations [--json]     which integrations work: Connected, Not set up or Broken, and what to do (--saved: no new checks)
   toolroll monitoring                where the audit stream and traces go, and how each destination is doing
@@ -13709,9 +13711,14 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
     if (rest.length === 0) {
       const cleanup = store.checkoutCleanup();
       const idle = checkoutIdle(store);
-      return succeed(context.write, context.json, command, { cleanup, idle }, () => [`A finished task's clean folder is removed ${cleanupWords(cleanup)}; its branch stays.`, `A task's clean folder is removed ${idleWords(idle)}; its branch stays.`]);
+      const lowDiskGb = checkoutLowDiskGb(store);
+      return succeed(context.write, context.json, command, { cleanup, idle, lowDiskGb }, () => [
+        `A finished task's clean folder is removed ${cleanupWords(cleanup)}; its branch stays.`,
+        `A task's clean folder is removed ${idleWords(idle)}; its branch stays.`,
+        `Low-disk cleanup: ${lowDiskWords(lowDiskGb)}.`,
+      ]);
     }
-    const usage = `Use storage cleanup <${CLEANUP_CHOICES.map(one => one.value).join("|")}> or storage cleanup idle <7|14|30|never>.`;
+    const usage = `Use storage cleanup <${CLEANUP_CHOICES.map(one => one.value).join("|")}>, storage cleanup idle <2|7|14|30|never> or storage cleanup low-disk <gb|off>.`;
     if (rest[0] === "idle") {
       const idle = rest.length === 2 ? parseIdle(rest[1]!) : undefined;
       if (idle === undefined) return fail(context.write, context.json, command, "usage", usage, EXIT.usage);
@@ -13719,6 +13726,14 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
       if (actor === null) return refused("sets idle cleanup");
       const saved = setCheckoutIdle(store, idle, actor, context.clock());
       return succeed(context.write, context.json, command, { idle: saved }, () => [`Saved. A task's clean folder is removed ${idleWords(saved)}; its branch stays.`]);
+    }
+    if (rest[0] === "low-disk") {
+      const lowDiskGb = rest.length === 2 ? parseLowDiskGb(rest[1]!) : undefined;
+      if (lowDiskGb === undefined) return fail(context.write, context.json, command, "usage", usage, EXIT.usage);
+      const actor = await operator();
+      if (actor === null) return refused("sets low-disk cleanup");
+      const saved = setCheckoutLowDiskGb(store, lowDiskGb, actor, context.clock());
+      return succeed(context.write, context.json, command, { lowDiskGb: saved }, () => [`Saved. Low-disk cleanup: ${lowDiskWords(saved)}.`]);
     }
     const cleanup = rest.length === 1 ? parseCleanup(rest[0]!) : undefined;
     if (cleanup === undefined) return fail(context.write, context.json, command, "usage", usage, EXIT.usage);
@@ -19607,7 +19622,10 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   let storageSwept: SweepRecord | null = null;
   if (context.sweepOwner !== undefined) {
     try {
-      storageSwept = step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
+      const lowDiskGb = store.checkoutCleanup() === "never" ? 0 : checkoutLowDiskGb(store);
+      const freeBytes = lowDiskGb > 0 ? await volumeFreeBytes(worktrees.root) : null;
+      const lowDisk = freeBytes !== null && freeBytes < lowDiskGb * GIB;
+      storageSwept = step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner!, ...(lowDisk ? { lowDisk: true } : {}) }, clock));
     } catch { storageSwept = null; /* the next pass tries again */ }
   }
   const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);

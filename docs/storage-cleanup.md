@@ -6,7 +6,8 @@ itself; the code is `src/checkout-cleanup.ts`, the daily sweep `src/storage-swee
 | What | When it goes | Setting |
 | --- | --- | --- |
 | A finished task's clean folder | When the task is complete or cancelled, 2 days or a week after, or never | `toolroll storage cleanup <finished\|2d\|7d\|never>` |
-| An idle task's clean folder | After 7, 14 (default) or 30 days idle, or never | `toolroll storage cleanup idle <7\|14\|30\|never>` |
+| An idle task's clean folder | After 2, 7, 14 (default) or 30 days idle, or never | `toolroll storage cleanup idle <2\|7\|14\|30\|never>` |
+| Low-disk cleanup | When free space on the checkouts volume drops below the floor (default 10 GB), oldest eligible clean folders first until above floor | `toolroll storage cleanup low-disk <gb\|off>` |
 | A folder with uncommitted changes | Never by itself. Settings → Storage and `toolroll storage` list it; a person discards it or keeps it | `toolroll storage discard <path> --yes` |
 
 Finished tasks' folders left behind by older versions go once, at the service's first pass after the update, or by hand
