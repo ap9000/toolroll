@@ -90,7 +90,7 @@ export type BuildDecideDeckInput = {
   /** Optional consent-door check for plans (when available from console runtime). */
   closedDoor?: (taskId: string) => { title: string; why: string; road: "scope" | "agents" } | null;
   /** Optional plan auth preview from the console's own `taskViewData(..., { mintNonce: false })` (avoids duplicating freshness logic). */
-  planAuthPreview?: (taskId: string) => { freshAt: number | null; localEligible: boolean | null; localMessage?: string | null } | null;
+  planAuthPreview?: (taskId: string) => { freshAt: number | null; localEligible: boolean | null; localMessage?: string | null; formDigest?: string | null } | null;
 };
 
 function makeChoice(base: Partial<DecideChoice> & Pick<DecideChoice, "id" | "label" | "actKind">): DecideChoice {
@@ -585,6 +585,7 @@ function buildPlanCard(input: {
   const protectedWork = rules !== null && scope !== null && isProtectedWork(rules, [...scope.touches]);
   const door = input.closedDoor ? input.closedDoor(taskId) : null;
 
+  const preview = surface !== "companion" && input.planAuthPreview ? input.planAuthPreview(taskId) : null;
   let swipeAllowed = false;
   let blockCode: DecideSwipeBlockCode | null = null;
   let reason: string | null = null;
@@ -640,7 +641,6 @@ function buildPlanCard(input: {
   } else {
     // Web / Mac / TUI: read the one authoritative password rule (`approvalPasswordField`),
     // using the console's `taskViewData(..., { mintNonce: false })` preview when supplied.
-    const preview = input.planAuthPreview ? input.planAuthPreview(taskId) : null;
     const effectiveFreshAt = preview !== null ? preview.freshAt : viewer.freshAt;
     const field = approvalPasswordField(store, {
       name: viewer.name,
@@ -667,6 +667,8 @@ function buildPlanCard(input: {
     }
   }
 
+  const effectiveDigest = preview?.formDigest ?? scope?.digest ?? null;
+
   const mainChoice = makeChoice({
     id: "approve",
     label: "Approve",
@@ -681,7 +683,7 @@ function buildPlanCard(input: {
     actKind: "approve-plan",
     endpoint: `/t/${encodeURIComponent(taskId)}/approve`,
     taskId,
-    digest: scope?.digest ?? null,
+    digest: effectiveDigest,
   });
 
   const sendBackChoice = makeChoice({
@@ -695,9 +697,9 @@ function buildPlanCard(input: {
     reason: !canAct ? "Your account can view only." : alreadyAnswered ? "Already approved." : null,
     opensPrompt: canAct && !alreadyAnswered ? "note" : "card",
     actKind: "replan",
-    endpoint: `/chat?task=${encodeURIComponent(taskId)}`,
+    endpoint: `/t/${encodeURIComponent(taskId)}/plan`,
     taskId,
-    digest: scope?.digest ?? null,
+    digest: effectiveDigest,
   });
 
   const facts: string[] = [];

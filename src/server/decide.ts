@@ -107,6 +107,7 @@ export function createDecideHandlers(runtime: ServerRuntime) {
             freshAt: freshAt !== null && Number.isFinite(freshAt) ? freshAt : null,
             localEligible: view.approvalLocal == null ? null : view.approvalLocal.eligible,
             localMessage: view.approvalLocal != null && view.approvalLocal.eligible === false ? view.approvalLocal.message : null,
+            formDigest: view.approvalDigest ?? null,
           };
         }
       : undefined;

@@ -25,9 +25,10 @@ import * as teamChat from "./team-chat.js";
 import * as chat from "./chat-parts.js";
 import * as roadmap from "./views/roadmap-view.js";
 import * as roadmapItem from "./views/roadmap-detail.js";
+import * as decideDeck from "./views/decide-deck.js";
 
 // The split parts are all in this one bundle: a view renders at once, never through a fallback.
-provideParts({ views, "more-views": moreViews, task, settings, flows, pages, flow, result, "agents-live": agentsLive, "team-chat": teamChat, chat, roadmap, "roadmap-item": roadmapItem });
+provideParts({ views, "more-views": moreViews, task, settings, flows, pages, flow, result, "agents-live": agentsLive, "team-chat": teamChat, chat, roadmap, "roadmap-item": roadmapItem, "decide-deck": decideDeck });
 
 /** The workspace's markup, as the browser's first render of the same workspace and env draws it. */
 export function renderWorkspace(workspace: BrowserWorkspace, env: RenderEnv): string {
