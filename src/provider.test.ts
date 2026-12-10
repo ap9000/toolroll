@@ -307,7 +307,7 @@ describe("argv dialects", () => {
     expect(schema["required"]).toEqual(["version"]);
     for (const combinator of ["anyOf", "oneOf", "allOf", "if", "not", "$ref", "$defs"]) expect(schema).not.toHaveProperty(combinator);
     const properties = schema["properties"] as Record<string, unknown>;
-    expect(Object.keys(properties).sort()).toEqual(["comments", "coveredParts", "criteria", "findings", "learning", "learningAssessment", "readEvidence", "version"]);
+    expect(Object.keys(properties).sort()).toEqual(["comments", "criteria", "findings", "learning", "learningAssessment", "readEvidence", "version"]);
     // The build review's findings are their one schema (src/contracts/review-findings.ts), exactly.
     expect(properties["findings"]).toEqual(FINDINGS_MODEL_SCHEMA);
     expect(properties["readEvidence"]).toMatchObject({ type: "object", required: ["file", "sha256", "offset", "length"], additionalProperties: false, properties: { file: { maxLength: 100 }, sha256: { pattern: "^[0-9a-f]{64}$" }, offset: { minimum: 0 }, length: { minimum: 1, maximum: 65536 } } });

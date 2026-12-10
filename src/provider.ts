@@ -391,7 +391,6 @@ const CLAUDE_REVIEW_JSON_SCHEMA = {
     // The automatic build review's reply (build-review.ts), from its one
     // schema (src/contracts/review-findings.ts); parseBuildFindings reads it.
     findings: FINDINGS_MODEL_SCHEMA,
-    coveredParts: { type: "array", items: { type: "string" } },
     // The read request rides the same structured reply channel and
     // session. The machine validates the exact allowlist/hash/range
     // before supplying bytes; this only shapes the request.

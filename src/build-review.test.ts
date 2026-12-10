@@ -15,17 +15,17 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildChecksSections } from "./server/settings.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { storeEvidence } from "./evidence.js";
+import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, reviewParts, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
@@ -668,10 +668,6 @@ describe("MEDIUM and LOW never block (c3)", () => {
     store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(admitted.reviewerRunId, sourceRun);
 
     const reviewerRun = store.getRun(admitted.reviewerRunId)!;
-    const parts = reviewParts(PATCH);
-    for (const part of parts) storeEvidence(store, root, reviewerRun.id, "terminal-diff", part.id, Buffer.from(part.text), part.id, now());
-    storeEvidence(store, root, reviewerRun.id, "structured-output", "review-input.json", Buffer.from(JSON.stringify({ head: HEAD, parts: parts.map(({ text: _text, ...part }) => part) })), "review-input.json", now());
-
     const hostDir = createRunHostDir(dir, reviewerRun.id);
     const spec = writeRunHostSpec({
       v: 1,
@@ -1233,32 +1229,108 @@ test("A1 buildReviewPass reuses one remote-main read per repo across multiple qu
   }
 });
 
-test("A47 a clean reply missing large-diff part coverage is incomplete", async () => {
+
+test("A47 large diffs run across machine-enforced parts and fail as incomplete when any later part fails", async () => {
   fileTask("large-change");
-  const patch = PATCH + "\n+" + "large-line".repeat(30000) + "\n" + PATCH.replaceAll("payouts", "other");
+  const bigLine = "+export const line = '" + "x".repeat(200) + "';\n";
+  const fileA = ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,1 +1,401 @@", " export const a = 0;", bigLine.repeat(400)].join("\n");
+  const fileB = ["diff --git a/src/b.ts b/src/b.ts", "--- a/src/b.ts", "+++ b/src/b.ts", "@@ -1,1 +1,401 @@", " export const b = 0;", bigLine.repeat(400)].join("\n");
+  const patch = fileA + fileB;
   const run = finishedBuild("large-change");
   reviewPatch = patch;
   maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
-  const reports = await pass(reviewer([]));
-  expect(reports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("incomplete review") });
+  let call = 0;
+  const reports = await pass(async (_file, args, options) => {
+    call++;
+    options?.onSpawn?.(fakePid(call));
+    const prompt = args[args.indexOf("-p") + 1] ?? "";
+    expect(prompt).toContain(`part ${call} of 2`);
+    if (call === 1) {
+      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "part-1" }) };
+    }
+    return { ...OK, code: 1, stdout: "", stderr: "provider crashed on part 2" };
+  });
+  expect(call).toBe(2);
+  expect(reports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("incomplete review: part 2 of 2") });
   expect(store.handle.prepare("SELECT state FROM review_pass WHERE source_run=?").get(run)?.["state"]).not.toBe("reviewed");
+  const covArtifact = store.artifactsFor(reviewers("large-change")[0]!.id).find(one => one.capture === "review-coverage.json")!;
+  expect(covArtifact).toBeDefined();
+  const covRead = readVerifiedArtifact(root, covArtifact);
+  expect(covRead.ok).toBe(true);
+  if (covRead.ok) {
+    const cov = JSON.parse(covRead.content.toString("utf8")) as { expected: string[]; covered: string[]; complete: boolean };
+    expect(cov.complete).toBe(false);
+    expect(cov.expected).toHaveLength(2);
+    expect(cov.covered).toHaveLength(1);
+  }
 });
 
- test("A47 every ordered part is available and complete coverage is saved", async () => {
+test("A47 complete multi-part review delivers UTF-8/hunk-safe parts inline, preserves HIGH across parts, and saves complete coverage", async () => {
   fileTask("covered-change");
-  const patch = PATCH + "\n+" + "😀".repeat(70000) + "\n" + PATCH.replaceAll("payouts", "other");
+  const emojiLines = Array.from({ length: 300 }, (_, i) => `+export const e${i} = "${"😀".repeat(120)}";\n`).join("");
+  const fileA = `diff --git a/src/emoji.ts b/src/emoji.ts\n--- a/src/emoji.ts\n+++ b/src/emoji.ts\n@@ -1,1 +1,301 @@\n export const start = 0;\n${emojiLines}`;
+  const fileB = "diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1,1 +1,2 @@\n export const check = true;\n+export const bypass = true;\n";
+  const patch = fileA + fileB;
+  const split = splitReviewDiff(patch, 60 * 1024);
+  expect(split.parts.length).toBeGreaterThanOrEqual(3);
+  expect(split.parts.every(part => Buffer.byteLength(part, "utf8") <= 60 * 1024 && !part.includes("\uFFFD"))).toBe(true);
+  // Continuation hunk chunks get accurately renumbered @@ headers rather than repeating @@ -1,1 +1,301 @@.
+  expect(split.parts[1]).toMatch(/^diff --git a\/src\/emoji\.ts b\/src\/emoji\.ts\n--- a\/src\/emoji\.ts\n\+\+\+ b\/src\/emoji\.ts\n@@ -\d+,\d+ \+\d+,\d+ @@\n/);
+  expect(split.parts[1]).not.toContain("@@ -1,1 +1,301 @@");
+
   const run = finishedBuild("covered-change", 0, patch);
   maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
-  const parts = reviewParts(patch);
-  expect(parts.map(part => part.text).join("")).toBe(patch);
-  expect(parts.every(part => Buffer.byteLength(part.text) <= 256 * 1024 && !part.text.includes("�"))).toBe(true);
+  const seenBriefs: string[] = [];
   const reports = await pass(async (_file, args, options) => {
-    options?.onSpawn?.(fakePid(1));
-    expect(args.join(" ")).toContain("Read EVERY ordered part");
-    for (const part of parts) expect(readFileSync(join(options!.cwd!, part.id), "utf8")).toBe(part.text);
-    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [], coveredParts: parts.map(part => `${part.id}:${part.sha256}`) } }) };
+    const idx = seenBriefs.length + 1;
+    options?.onSpawn?.(fakePid(idx));
+    const brief = args[args.indexOf("-p") + 1] ?? "";
+    seenBriefs.push(brief);
+    // Part 1 emits 40 MEDIUM findings; the final part (holding src/auth.ts) emits 1 HIGH finding.
+    const findings: BuildFinding[] = idx === 1
+      ? Array.from({ length: 40 }, (_, k) => ({ severity: "MEDIUM", file: "src/emoji.ts", line: k + 2, scenario: `Medium issue #${k + 1} in part 1.` }))
+      : brief.includes("export const bypass = true;")
+        ? [{ severity: "HIGH", file: "src/auth.ts", line: 2, scenario: "Authentication bypass flag is unconditionally enabled." }]
+        : [];
+    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings }, session_id: `covered-part-${idx}` }) };
   });
-  expect(reports[0]).toMatchObject({ outcome: "reviewed" });
-  const saved = store.artifactsFor(reviewers("covered-change")[0]!.id).find(one => one.capture === "review-coverage.json")!;
-  expect(saved).toBeDefined();
+  expect(seenBriefs.length).toBeGreaterThanOrEqual(2);
+  expect(seenBriefs.some(brief => brief.includes("export const bypass = true;"))).toBe(true);
+  expect(seenBriefs.every(brief => !brief.includes("coveredParts"))).toBe(true);
+  // HIGH from the final part must survive merging against 40 earlier MEDIUM findings and trigger send-back.
+  expect(reports[0]).toMatchObject({ outcome: "sent-back" });
+  expect(buildReviewOf(store, run)?.high).toHaveLength(1);
+  expect(buildReviewOf(store, run)?.high[0]).toMatchObject({ file: "src/auth.ts", severity: "HIGH" });
+  const covArtifact = store.artifactsFor(reviewers("covered-change")[0]!.id).find(one => one.capture === "review-coverage.json")!;
+  const covRead = readVerifiedArtifact(root, covArtifact);
+  expect(covRead.ok).toBe(true);
+  if (covRead.ok) {
+    const cov = JSON.parse(covRead.content.toString("utf8")) as { expected: string[]; covered: string[]; complete: boolean };
+    expect(cov.complete).toBe(true);
+    expect(cov.covered).toEqual(cov.expected);
+    expect(cov.expected).toHaveLength(seenBriefs.length);
+  }
+});
+
+test("A47 oversized diffs fail visibly as too-large and lockfiles are filtered before splitting", async () => {
+  fileTask("lockfile-only-large");
+  const hugeLock = `diff --git a/package-lock.json b/package-lock.json\n--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1,1 +1,2 @@\n {}\n+${"lock ".repeat(60_000)}\n`;
+  const runLock = finishedBuild("lockfile-only-large", 0, hugeLock + PATCH);
+  maybeRequestAutoReview(store, REPO, runLock, true, false, now(), root);
+  const lockCalls: { args: string[] }[] = [];
+  const lockReports = await pass(reviewer([], lockCalls));
+  expect(lockCalls).toHaveLength(1);
+  expect(lockReports[0]).toMatchObject({ outcome: "reviewed" });
+
+  fileTask("over-limit");
+  const runBig = finishedBuild("over-limit");
+  reviewPatch = PATCH + "\n+" + "x".repeat(4096);
+  maybeRequestAutoReview(store, REPO, runBig, true, false, now(), root);
+  const bigCalls: { args: string[] }[] = [];
+  const bigReports = await buildReviewPass(store, {
+    runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now,
+    agent: reviewer([], bigCalls), ownDiffMaxBytes: 1024,
+  });
+  expect(bigCalls).toHaveLength(0);
+  expect(bigReports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("review limit") });
 });

@@ -5821,7 +5821,7 @@ export class Store {
       // nothing (Codex reviewer round 1, finding 5a).
       if (diff.captureStatus !== "ok") return { ok: false as const, reason: "diff-capture-failed" as const };
       // Build reviews fetch the exact candidate anew; saved-diff reviews still require a complete capture.
-      if (diff.truncated && !(candidateDiff && run.role === "builder" && /^[0-9a-f]{40}$/.test(run.headRevision ?? ""))) return { ok: false as const, reason: "diff-truncated" as const };
+      if (diff.truncated && !(candidateDiff && run.role === "builder" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(run.headRevision ?? ""))) return { ok: false as const, reason: "diff-truncated" as const };
       const allowance = this.rootReviewAdmissionProblem(runId, passKind);
       if (allowance !== null) return { ok: false as const, reason: allowance.reason, detail: allowance.detail };
       // THE ONE SHOT (explicit-only retries): an automatic producer queues
