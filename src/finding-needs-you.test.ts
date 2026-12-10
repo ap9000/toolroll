@@ -8,7 +8,7 @@ import { heldFindingCount, sendFinding } from "./findings.js";
 import { NEEDS, NEED_ASK } from "./needs-you.js";
 import { fileTaskProposal } from "./proposal.js";
 import { addApprover } from "./scope.js";
-import { openStore, type Store } from "./store.js";
+import { openStore, openStoreReadOnly, type Store } from "./store.js";
 import { assignmentStageOf } from "./task-status.js";
 import { workIndexPage } from "./work-index.js";
 import { workStatusOf, type WorkFacts } from "./workspace-projection.js";
@@ -56,10 +56,12 @@ describe("a finding held for a person", () => {
   });
 
   test("a database not yet at v155 shows nothing and still lists", () => {
-    store.handle.exec("DROP TABLE finding_answer; DROP TABLE finding");
+    store.handle.exec("DROP TABLE finding_event; DROP TABLE finding_occurrence; DROP TABLE finding_answer; DROP TABLE finding");
     expect(heldFindingCount(store, "t-1")).toBe(0);
     store.close();
-    store = openStore(file);
+    // A migrating writer (`openStore`) refuses a v212 file missing `finding`; a same-schema read-only reader lists cleanly.
+    expect(() => openStore(file)).toThrow(/missing/);
+    store = openStoreReadOnly(file)!;
     expect(workIndexPage(store, now, { principal: "operator", repos: [REPO] }, { limit: 50 }).items.some(one => one.primaryAction?.code === "inspect-findings")).toBe(false);
   });
 
