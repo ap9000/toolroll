@@ -192,12 +192,97 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Build the OS-independent runtime and browser bundle (`dist/` excluding `dist/engine`) once on Ubuntu, in parallel
+  # with `scope` and the OS engine builds, so Linux and macOS shards skip compiling TypeScript, Tailwind CSS, esbuild
+  # bundles, and brotli assets per shard. H1 hardened: install and build run inside `so-candidate` with its canary, and
+  # the trusted copy rejects symlinks and non-regular files without loading candidate code.
+  build-dist:
+    name: build · dist
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+      - name: Tested commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA" || { echo "checked out $(git rev-parse HEAD), expected $TESTED_SHA" >&2; exit 1; }
+          echo "tested commit: $TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The harness comes from the base revision: nothing the candidate wrote decides how it is run.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && 'main') || github.sha }}
+          path: .trusted-base
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          # The newest patch release: a cached older one hid SQLite 3.54.1 from the suite (0.9.105).
+          check-latest: true
+          cache: npm
+      - name: The candidate's user and its copy of the checkout
+        shell: bash
+        run: |
+          harness=.trusted-base/scripts
+          if [ ! -f "$harness/ci-candidate.mjs" ]; then echo "::warning::the base revision has no candidate harness yet; using this change's own (a person approves it)"; harness=scripts; fi
+          mkdir -p "$RUNNER_TEMP/harness"
+          cp "$harness/ci-candidate.mjs" "$harness/ci-candidate-probe.cjs" "$RUNNER_TEMP/harness/"
+          sudo -n "$(command -v node)" "$RUNNER_TEMP/harness/ci-candidate.mjs" prepare --workspace "$GITHUB_WORKSPACE" --temp "$RUNNER_TEMP" --npm-cache "$(npm config get cache)" --tool-cache "$RUNNER_TOOL_CACHE"
+      - run: '"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts'
+      - run: '"$RUNNER_TEMP/candidate" canary'
+      - run: '"$RUNNER_TEMP/candidate" run -- npm run build:dist'
+      - name: Collect symlink-free dist artifact on the trusted side
+        shell: bash
+        run: |
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const state = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, "candidate-state.json"), "utf8"));
+          const srcRoot = path.join(state.checkout, "dist");
+          const dstRoot = path.join(process.env.RUNNER_TEMP, "dist-out");
+          fs.rmSync(dstRoot, { recursive: true, force: true });
+          fs.mkdirSync(dstRoot, { recursive: true });
+          const stRoot = fs.lstatSync(srcRoot);
+          if (!stRoot.isDirectory() || stRoot.isSymbolicLink()) throw new Error("dist is not a regular directory");
+          const walk = rel => {
+            const fromDir = rel === "" ? srcRoot : path.join(srcRoot, rel);
+            for (const name of fs.readdirSync(fromDir)) {
+              if (rel === "" && (name === "engine" || name === "tui")) continue;
+              const childRel = rel === "" ? name : path.join(rel, name);
+              const from = path.join(srcRoot, childRel);
+              const to = path.join(dstRoot, childRel);
+              const st = fs.lstatSync(from);
+              if (st.isSymbolicLink()) throw new Error("refusing symlink in dist: " + childRel);
+              if (st.isDirectory()) { fs.mkdirSync(to, { recursive: true }); walk(childRel); continue; }
+              if (!st.isFile()) throw new Error("refusing non-regular entry in dist: " + childRel);
+              const fd = fs.openSync(from, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+              try {
+                fs.writeFileSync(to, fs.readFileSync(fd), { mode: st.mode & 0o777 });
+              } finally { fs.closeSync(fd); }
+            }
+          };
+          walk("");
+          for (const req of ["cli.js", "bin.js", "ssr-workspace.js", "capabilities.json", "browser/manifest.json", "browser/THIRD_PARTY_NOTICES.txt"]) {
+            if (!fs.lstatSync(path.join(dstRoot, req)).isFile()) throw new Error("missing required dist file: " + req);
+          }
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-24-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dist-out
+          if-no-files-found: error
+          retention-days: 7
+
   # The unit suite (`npm run test:all`) in shards: twelve on Node 24, run side by side (docs/plans/pipeline-speed.md: one
   # job ran it in 14–21 minutes). `--shard=i/K` takes the files test/timings.json's plan gives shard i, slowest first
   # (test/shard-sequencer.ts), so the shards end together. Each shard records the files it ran on the tested commit.
   test-shard:
     name: node ${{ matrix.node }} · shard ${{ matrix.shard }}/12
-    needs: [scope, engine-linux]
+    needs: [scope, engine-linux, build-dist]
     # Pinned: ubuntu-latest moved to 26.04 (2026-10-21), where bubblewrap runs
     # unprivileged, so the agent-fence and ACP tests take the Linux fence road
     # they were never written for.
@@ -287,14 +372,21 @@ jobs:
       - uses: actions/download-artifact@v4
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
+          # Any attempt's prebuilt dist for this commit: a rerun of only the failed jobs keeps the first attempt's.
+          pattern: dist-24-a*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v4
+        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        with:
           # Any attempt's engine for this commit: a rerun of only the failed jobs keeps the first attempt's.
           pattern: engine-24-linux-x64-a*
           merge-multiple: true
           path: dist/engine
-      - name: Make engine binary executable
+      - name: Make prebuilt entrypoints and engine binary executable
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
-        run: chmod 0755 dist/engine/linux-x64/toolroll-engine
+        run: chmod 0755 dist/bin.js dist/cli.js dist/engine/linux-x64/toolroll-engine
       # docs/plans/trusted-release-reports.md, H1: every phase that loads the candidate's code (install, typecheck, the
       # build's Tailwind plugins, the tests) runs as a user of its own, with no sudo, in a copy of the checkout.
       - name: The candidate's user and its copy of the checkout
@@ -314,8 +406,9 @@ jobs:
       # Types are the same on every shard and platform: one shard per run checks them (pipeline speed).
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && matrix.shard == 1 }}
         run: '"$RUNNER_TEMP/candidate" run -- npm run typecheck'
+      # Verify prebuilt dist/ and refresh mtimes after ci-candidate.mjs prepare copied dist/ before src/.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
-        run: '"$RUNNER_TEMP/candidate" run -- npm run build'
+        run: '"$RUNNER_TEMP/candidate" run -- node scripts/dist-ready.mjs'
       # Vitest's own JSON report, back on fd 3 and converted on the trusted side: no candidate script summarizes it.
       # TOOLROLL_REQUIRE_NATIVE: a native attack that can't run here fails instead of skipping (a skip is not evidence);
       # the join's verifier runs with the same --native policy.
@@ -419,7 +512,7 @@ jobs:
   # records the files it ran on the tested commit.
   macos-shard:
     name: node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5
-    needs: [scope, engine-macos]
+    needs: [scope, engine-macos, build-dist]
     runs-on: macos-latest
     timeout-minutes: 40
     env:
@@ -461,14 +554,21 @@ jobs:
       - uses: actions/download-artifact@v4
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
+          # Any attempt's prebuilt dist for this commit: a rerun of only the failed jobs keeps the first attempt's.
+          pattern: dist-24-a*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v4
+        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        with:
           # Any attempt's engine for this commit: a rerun of only the failed jobs keeps the first attempt's.
           pattern: engine-24-darwin-arm64-a*
           merge-multiple: true
           path: dist/engine
-      - name: Make engine binary executable
+      - name: Make prebuilt entrypoints and engine binary executable
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
-        run: chmod 0755 dist/engine/darwin-arm64/toolroll-engine && codesign --force --sign - dist/engine/darwin-arm64/toolroll-engine
+        run: chmod 0755 dist/bin.js dist/cli.js dist/engine/darwin-arm64/toolroll-engine && codesign --force --sign - dist/engine/darwin-arm64/toolroll-engine
       # docs/plans/trusted-release-reports.md, H1: every phase that loads the candidate's code (install, typecheck, the
       # build's Tailwind plugins, the tests) runs as a user of its own, with no sudo, in a copy of the checkout.
       - name: The candidate's user and its copy of the checkout
@@ -485,8 +585,9 @@ jobs:
       # Inside this job, not beside it: what it proves is this job's own isolation.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" canary'
+      # Verify prebuilt dist/ and refresh mtimes after ci-candidate.mjs prepare copied dist/ before src/.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
-        run: '"$RUNNER_TEMP/candidate" run -- npm run build'
+        run: '"$RUNNER_TEMP/candidate" run -- node scripts/dist-ready.mjs'
       # Vitest's own JSON report, back on fd 3 and converted on the trusted side: no candidate script summarizes it.
       # TOOLROLL_REQUIRE_NATIVE: a native attack that can't run here fails instead of skipping (a skip is not evidence);
       # the join's verifier runs with the same --native policy.

@@ -10,7 +10,7 @@ export function buildIsStale(root: string): boolean {
   const runtimeBuiltAt = statSync(runtimeOutput).mtimeMs;
   const buildInputs = [
     "package.json", "package-lock.json", "tsconfig.json", "tsconfig.build.json",
-    "tsconfig.browser.json", "scripts/browser-build.mjs", "scripts/postbuild.mjs",
+    "tsconfig.browser.json", "scripts/build-dist.mjs", "scripts/browser-build.mjs", "scripts/postbuild.mjs",
     "THIRD_PARTY_NOTICES.md",
   ];
   if (buildInputs.some(input => !existsSync(join(root, input)) || statSync(join(root, input)).mtimeMs > runtimeBuiltAt)) return true;

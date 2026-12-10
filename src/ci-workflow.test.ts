@@ -118,8 +118,8 @@ const reported = (event: Event) => workflows.filter(one => triggered(one, event)
 const names = (event: Event) => reported(event).map(one => one.name).sort();
 const executed = (event: Event) => reported(event).filter(one => one.runs).map(one => one.name).sort();
 const pr = (paths: string[], branch = "toolroll/some-change"): Event => ({ kind: "pull_request", paths, branch });
-const ENGINE_24 = ["engine · linux-x64", "engine · darwin-arm64"] as const;
-const ENGINE_22 = ["node 22 · engine · linux-x64", "node 22 · engine · darwin-arm64"] as const;
+const ENGINE_24 = ["engine · linux-x64", "engine · darwin-arm64", "build · dist"] as const;
+const ENGINE_22 = ["node 22 · engine · linux-x64", "node 22 · engine · darwin-arm64", "node 22 · build · dist"] as const;
 const AREA = ["linux native containment · delegated cgroup v2", "linux fence · sandbox-runtime", "Windows Job Object containment", "git 2.41 · debian trixie", "git 2.47 · debian trixie"];
 const SCOPE = "area lanes · scope";
 /** native-lanes.yml: the root lanes' own run. Never required names; ci.yml's jobs of those purposes wait for them. */
@@ -446,6 +446,7 @@ describe("the CI workflows", () => {
       "ci.yml: macos ${{ always() }}", `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
       `main-push.yml: full ${UNPROVEN}`, `main-push.yml: native-lanes ${UNPROVEN}`,
       `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-fence-1 ${LANE}`, `native-lanes.yml: linux-fence-2 ${LANE}`, `native-lanes.yml: linux-fence-3 ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
+      `release-candidate.yml: build-dist \${{ ${NOT_PR} }}`,
       `release-candidate.yml: engine-linux \${{ ${NOT_PR} }}`, `release-candidate.yml: engine-macos \${{ ${NOT_PR} }}`,
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
@@ -778,7 +779,11 @@ describe("the CI workflows", () => {
         // checkout: no candidate script summarizes it (Codex review round 1, finding 1).
         const suiteRun = runsOf(shard).find(run => run.includes("npm run test:all"));
         expect(suiteRun).toContain(`--report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=\${{ matrix.shard }}/${count}`);
-        expect(runsOf(shard)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- npm run build']));
+        expect(runsOf(shard)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- node scripts/dist-ready.mjs']));
+        expect(shard.needs, `${file} ${shardId}`).toContain("build-dist");
+        const buildDist = one.jobs["build-dist"]!;
+        expect(runsOf(buildDist)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- npm run build:dist']));
+        expect(buildDist.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: `dist-${node}-a\${{ github.run_attempt }}`, path: "${{ runner.temp }}/dist-out", "if-no-files-found": "error" });
         // Types are checked once per run, on Linux shard 1 (the step above is gated to it); the macOS shards don't repeat it.
         expect(runsOf(shard).filter(run => run.endsWith("npm run typecheck")).length, `${file} ${shardId}`).toBe(os === "macos" ? 0 : 1);
         expect(runsOf(shard).filter(run => run.includes("ci-shards"))).toEqual([]);
@@ -873,7 +878,7 @@ describe("H1: the root lanes run in a workflow run of their own", () => {
 });
 
 describe("H1: every phase that loads a candidate's code runs as its own user", () => {
-  const HARDENED = [["ci.yml", "test-shard"], ["ci.yml", "macos-shard"], ["ci.yml", "node-latest"], ["ci.yml", "git-floor"], ["ci.yml", "git-247"], ["release-candidate.yml", "test-shard"], ["release-candidate.yml", "macos-shard"]] as const;
+  const HARDENED = [["ci.yml", "build-dist"], ["ci.yml", "test-shard"], ["ci.yml", "macos-shard"], ["ci.yml", "node-latest"], ["ci.yml", "git-floor"], ["ci.yml", "git-247"], ["release-candidate.yml", "build-dist"], ["release-candidate.yml", "test-shard"], ["release-candidate.yml", "macos-shard"]] as const;
   const LOADS_CANDIDATE = /\bnpm (ci|run|test|install)\b|\bnpx\b|\bvitest\b|\btsc\b|\bnode scripts\/|^scripts\//;
   test.each(HARDENED)("%s %s: nothing of the candidate's runs outside the harness, the canary runs inside the job, and no token is left to find", (file, id) => {
     const job = workflow(file).jobs[id]!;
