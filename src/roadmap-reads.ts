@@ -160,9 +160,14 @@ function readBoardAndColumns(store: Store, boardId: string, access: Pick<Roadmap
   allColumnNames: Map<string, string>;
   customSchemas: RoadmapSchemaDef[];
   defaultDisplay: RoadmapDisplayOptions | null;
+  latestSeq: number;
   seeded: boolean;
 } | null {
-  const row = store.handle.prepare("SELECT id, repo, name, config_json FROM roadmap_board WHERE id = ?").get(boardId) as Record<string, unknown> | undefined;
+  const row = store.handle.prepare(
+    `SELECT id, repo, name, config_json,
+            (SELECT COALESCE(MAX(seq), 0) FROM roadmap_event WHERE board_id = roadmap_board.id) AS latest_seq
+     FROM roadmap_board WHERE id = ?`,
+  ).get(boardId) as Record<string, unknown> | undefined;
   if (row === undefined) {
     if (boardId !== ROADMAP_GLOBAL_BOARD_ID) return null;
     const columns: RoadmapColumnSummary[] = ROADMAP_DEFAULT_COLUMNS.map(c => ({ id: c.id, name: c.name, role: c.role, wipLimit: null, position: c.position }));
@@ -172,6 +177,7 @@ function readBoardAndColumns(store: Store, boardId: string, access: Pick<Roadmap
       allColumnNames: new Map(columns.map(c => [c.id, c.name])),
       customSchemas: [],
       defaultDisplay: null,
+      latestSeq: 0,
       seeded: false,
     };
   }
@@ -209,6 +215,7 @@ function readBoardAndColumns(store: Store, boardId: string, access: Pick<Roadmap
     allColumnNames,
     customSchemas: cfg.schemas,
     defaultDisplay: cfg.defaultDisplay,
+    latestSeq: Number(row["latest_seq"] ?? 0),
     seeded: true,
   };
 }
@@ -262,36 +269,43 @@ function hydrateCards(
     }
   }
 
-  // 3. Batch sub-item totals/done (repo-filtered!)
+  // 3–5. Batch sub-item totals/done (repo-filtered), inbound blocked-by counts (repo-filtered), and comment counts in one query.
   const subRepo = repoFilterSql(access, "repo");
-  const subRows = store.handle.prepare(
-    `SELECT parent_item_id, column_id FROM roadmap_item WHERE parent_item_id IN (${placeholders}) AND archived_at IS NULL AND ${subRepo.clause}`,
-  ).all(...ids, ...subRepo.params) as { parent_item_id: number; column_id: string }[];
-  const subCounts = new Map<number, { total: number; done: number }>();
-  for (const r of subRows) {
-    const pid = Number(r.parent_item_id);
-    const entry = subCounts.get(pid) ?? { total: 0, done: 0 };
-    entry.total += 1;
-    if (doneColumnIds.has(String(r.column_id))) entry.done += 1;
-    subCounts.set(pid, entry);
-  }
-
-  // 4. Batch blocked-by counts (inbound 'blocks' edges from visible non-archived items)
   const depRepo = repoFilterSql(access, "s.repo");
-  const blockedRows = store.handle.prepare(
-    `SELECT d.dst_item_id AS item_id, COUNT(*) AS n
+  const doneIds = [...doneColumnIds];
+  const doneSumExpr = doneIds.length === 0
+    ? "0"
+    : `SUM(CASE WHEN column_id IN (${doneIds.map(() => "?").join(", ")}) THEN 1 ELSE 0 END)`;
+  const metricRows = store.handle.prepare(
+    `SELECT 'sub' AS kind, parent_item_id AS item_id, COUNT(*) AS n, ${doneSumExpr} AS aux
+     FROM roadmap_item
+     WHERE parent_item_id IN (${placeholders}) AND archived_at IS NULL AND ${subRepo.clause}
+     GROUP BY parent_item_id
+     UNION ALL
+     SELECT 'blocked' AS kind, d.dst_item_id AS item_id, COUNT(*) AS n, 0 AS aux
      FROM roadmap_item_dep d
      JOIN roadmap_item s ON s.id = d.src_item_id AND s.archived_at IS NULL AND ${depRepo.clause}
      WHERE d.dst_item_id IN (${placeholders}) AND d.kind = 'blocks'
-     GROUP BY d.dst_item_id`,
-  ).all(...depRepo.params, ...ids) as { item_id: number; n: number }[];
-  const blockedCounts = new Map<number, number>(blockedRows.map(r => [Number(r.item_id), Number(r.n)]));
-
-  // 5. Batch comment counts
-  const commentRows = store.handle.prepare(
-    `SELECT item_id, COUNT(*) AS n FROM roadmap_item_comment WHERE item_id IN (${placeholders}) AND archived_at IS NULL GROUP BY item_id`,
-  ).all(...ids) as { item_id: number; n: number }[];
-  const commentCounts = new Map<number, number>(commentRows.map(r => [Number(r.item_id), Number(r.n)]));
+     GROUP BY d.dst_item_id
+     UNION ALL
+     SELECT 'comment' AS kind, item_id, COUNT(*) AS n, 0 AS aux
+     FROM roadmap_item_comment
+     WHERE item_id IN (${placeholders}) AND archived_at IS NULL
+     GROUP BY item_id`,
+  ).all(
+    ...doneIds, ...ids, ...subRepo.params,
+    ...depRepo.params, ...ids,
+    ...ids,
+  ) as { kind: string; item_id: number; n: number; aux: number }[];
+  const subCounts = new Map<number, { total: number; done: number }>();
+  const blockedCounts = new Map<number, number>();
+  const commentCounts = new Map<number, number>();
+  for (const r of metricRows) {
+    const itemId = Number(r.item_id);
+    if (r.kind === "sub") subCounts.set(itemId, { total: Number(r.n), done: Number(r.aux) });
+    else if (r.kind === "blocked") blockedCounts.set(itemId, Number(r.n));
+    else if (r.kind === "comment") commentCounts.set(itemId, Number(r.n));
+  }
 
   // 6. Batch linked tasks + canonical status via taskWorkSummaryOf (once per unique taskId)
   const linkRows = store.handle.prepare(
@@ -584,13 +598,12 @@ export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now:
     };
   });
 
-  const seqRow = store.handle.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM roadmap_event WHERE board_id = ?").get(boardId) as { seq?: number } | undefined;
   return {
     version: 1,
     board: meta.board,
     columns,
     projects,
-    latestSeq: Number(seqRow?.seq ?? 0),
+    latestSeq: meta.latestSeq,
     canEdit: access.canEdit,
     totalCount,
     shownCount,
