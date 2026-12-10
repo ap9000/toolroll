@@ -71,7 +71,7 @@ import { fence } from "./brief-fence.js";
 import { parseRoadmapLabel } from "./contracts/roadmap.js";
 import { readRoadmapBoard, readRoadmapItemDetail, readRoadmapSchema } from "./roadmap-reads.js";
 import { jsonSchemaForRoadmapDef } from "./roadmap-schemas.js";
-import { createRoadmapItem, mutateRoadmapLabels, updateRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
+import { createRoadmapItem, mutateRoadmapLabels, transactRoadmap, updateRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
 import type { RoadmapPriority } from "./roadmap-types.js";
 import { isNewModel, modelWords, priceWords, runtimeStates, seenModels } from "./model-catalog.js";
 import { agentsSummary, chosenWords, PHASES, postureWords, routeProblems, sameSpec, sizeSourceWords, sizeWords, specWords, type PhaseRoute, type TaskSize } from "./phase-routing.js";
@@ -604,11 +604,11 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   shared_browser: ["browser", "shared browser", "login", "sign in", "1password", "screenshot", "takeover", "human takeover", "before after", "before-after", "2fa", "mfa", "visual proof", "web page", "navigate"],
   handoff_task: ["handoff", "hand off", "transfer", "relay", "switch agent", "claude", "codex", "gemini", "neon", "grok", "worktree", "branch", "pass to"],
   orchestrate_workflow: ["orchestrate", "workflow", "multi-agent", "pipeline", "stage", "stages", "parallel", "sequential", "handoff", "claude", "codex", "gemini", "neon", "coordinate"],
-  get_roadmap_schema: ["roadmap", "backlog", "schema", "columns", "fields", "labels", "inbox"],
+  roadmap_schema: ["roadmap", "backlog", "schema", "columns", "fields", "labels", "inbox"],
   list_roadmap: ["roadmap", "backlog", "board", "items", "inbox", "next up", "triage"],
   roadmap_add: ["roadmap", "backlog", "add", "file", "idea", "bug", "feature", "inbox"],
   roadmap_update: ["roadmap", "backlog", "edit", "update", "label", "priority"],
-  propose_roadmap_promote: ["roadmap", "promote", "turn into task", "backlog", "start task"],
+  propose_roadmap_task: ["roadmap", "promote", "turn into task", "backlog", "start task"],
 };
 
 /** At most this many find_tools searches per reply, results per search, and bytes of found tool schemas per reply. */
@@ -2945,7 +2945,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       );
     },
   },
-  get_roadmap_schema: {
+  roadmap_schema: {
     description: "Read Roadmap columns, agent inbox, allowed repos, typed schemas (JSON Schemas), labels, and limits.",
     handle: (ctx, args) => {
       const acct = ctx.store.accountOf(ctx.who.name);
@@ -3085,29 +3085,33 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           role: "approver",
           now: ctx.now,
         };
-        let lastVersion = detail.item.version;
-        const hasFieldEdit = args.title !== undefined || args.body !== undefined || args.priority !== undefined || args.fields !== undefined || args.due !== undefined;
-        if (hasFieldEdit) {
-          const res = updateRoadmapItem(ctx.store, writeCtx, detail.item.id, {
-            version: lastVersion,
-            ...(args.title !== undefined ? { title: args.title } : {}),
-            ...(args.body !== undefined ? { body: args.body } : {}),
-            ...(args.priority !== undefined ? { priority: args.priority as RoadmapPriority } : {}),
-            ...(args.fields !== undefined ? { fields: args.fields } : {}),
-            ...(args.due !== undefined ? { dueAt: args.due } : {}),
-          });
-          if (!res.ok) return { ok: false, message: res.message };
-          lastVersion = res.itemVersion ?? lastVersion + 1;
-        }
-        if ((args.labels_add && args.labels_add.length > 0) || (args.labels_remove && args.labels_remove.length > 0)) {
-          const lbl = mutateRoadmapLabels(ctx.store, writeCtx, detail.item.id, {
-            ...(args.labels_add ? { add: args.labels_add } : {}),
-            ...(args.labels_remove ? { remove: args.labels_remove } : {}),
-          });
-          if (!lbl.ok) return { ok: false, message: lbl.message };
-          lastVersion = lbl.itemVersion ?? lastVersion + 1;
-        }
-        return { ok: true, body: { executed: true, itemId: detail.item.id, itemVersion: lastVersion } };
+        const directRes = transactRoadmap(ctx.store, () => {
+          let lastVersion = detail.item.version;
+          const hasFieldEdit = args.title !== undefined || args.body !== undefined || args.priority !== undefined || args.fields !== undefined || args.due !== undefined;
+          if (hasFieldEdit) {
+            const res = updateRoadmapItem(ctx.store, writeCtx, detail.item.id, {
+              version: lastVersion,
+              ...(args.title !== undefined ? { title: args.title } : {}),
+              ...(args.body !== undefined ? { body: args.body } : {}),
+              ...(args.priority !== undefined ? { priority: args.priority as RoadmapPriority } : {}),
+              ...(args.fields !== undefined ? { fields: args.fields } : {}),
+              ...(args.due !== undefined ? { dueAt: args.due } : {}),
+            });
+            if (!res.ok) return res;
+            lastVersion = res.itemVersion ?? lastVersion + 1;
+          }
+          if ((args.labels_add && args.labels_add.length > 0) || (args.labels_remove && args.labels_remove.length > 0)) {
+            const lbl = mutateRoadmapLabels(ctx.store, writeCtx, detail.item.id, {
+              ...(args.labels_add ? { add: args.labels_add } : {}),
+              ...(args.labels_remove ? { remove: args.labels_remove } : {}),
+            });
+            if (!lbl.ok) return lbl;
+            lastVersion = lbl.itemVersion ?? lastVersion + 1;
+          }
+          return { ok: true as const, itemVersion: lastVersion };
+        });
+        if (!directRes.ok) return { ok: false, message: directRes.message };
+        return { ok: true, body: { executed: true, itemId: detail.item.id, itemVersion: directRes.itemVersion } };
       }
 
       return draftSharedAction(ctx, "roadmap_update", {
@@ -3122,7 +3126,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       }, { awaiting: "human confirmation", fallback: "That Roadmap update could not be drafted." });
     },
   },
-  propose_roadmap_promote: {
+  propose_roadmap_task: {
     description: "Draft a stale-safe confirmation card to turn a Roadmap item into a Toolroll task. Never promotes directly.",
     handle: (ctx, args) => {
       const acct = ctx.store.accountOf(ctx.who.name);

@@ -31,6 +31,7 @@ import {
   readRoadmapEvents,
   readRoadmapItemDetail,
   readRoadmapSchema,
+  readRoadmapViews,
   roadmapFingerprint,
   type RoadmapViewerAccess,
 } from "./roadmap-reads.js";
@@ -497,5 +498,135 @@ describe("Roadmap security: secrets, controls, Markdown XSS, cross-project auth,
     const schema = readRoadmapSchema(store, allAccess())!;
     expect(schema.schemas.map(s => s.id)).toContain("security-finding@1");
     expect(schema.board.agentInboxColumnId).toBe("inbox");
+  });
+
+  test("BLOCKER 6, 7, 8: cross-project scoping hides latest_seq, ingest notices, relationship filters, moved activity, and hidden promoted tasks", () => {
+    const { store, repoA, repoB } = setupWorld();
+
+    // Seed item in repoB (hidden from Sam) and item in repoA (visible to Sam)
+    const itemB = createRoadmapItem(store, personCtx(), { title: "Hidden beta blocker", repo: repoB });
+    const itemA = createRoadmapItem(store, personCtx(), { title: "Visible alpha item", repo: repoA });
+    const subB = createRoadmapItem(store, personCtx(), { title: "Hidden beta child", repo: repoB, parentItemId: itemA.ok ? itemA.itemId! : null });
+    expect(itemB.ok && itemA.ok && subB.ok).toBe(true);
+    if (!itemB.ok || !itemA.ok || !subB.ok) return;
+
+    // BLOCKER 6a: viewer with repos: [] receives latestSeq 0 even though items/events exist
+    const emptyAccess: RoadmapViewerAccess = { person: "sam", repos: [], includeUnscoped: false, canEdit: false };
+    const emptyBoard = readRoadmapBoard(store, emptyAccess, NOW)!;
+    expect(emptyBoard.totalCount).toBe(0);
+    expect(emptyBoard.latestSeq).toBe(0);
+
+    // BLOCKER 6b: ingest notice from hidden repoB run must NOT leak to Sam (repos: [repoA]) or emptyAccess
+    const refB = store.refFor("built-in", "t-hidden-b");
+    store.placeTask(refB.id, repoB, {}, NOW);
+    const runB = Number(store.handle.prepare(
+      "INSERT INTO run (task_ref, lease_id, runner, branch, worktree, started_at, outcome, role) VALUES (?, 'l-b', 'r', 'b', '/tmp/b', ?, 'built', 'builder')",
+    ).run(refB.id, NOW.toISOString()).lastInsertRowid);
+    store.handle.prepare(
+      "INSERT INTO roadmap_ingest_receipt (source_kind, source_run_id, status, counts_json, note, created_at) VALUES ('handoff', ?, 'failed', '{}', 'Secret beta failure run detail', ?)",
+    ).run(String(runB), NOW.toISOString());
+
+    const samAccess: RoadmapViewerAccess = { person: "sam", repos: [repoA], includeUnscoped: false, canEdit: true, canPromote: true };
+    expect(readRoadmapViews(store, emptyAccess, NOW)?.ingestNotice).toBeNull();
+    expect(readRoadmapViews(store, samAccess, NOW)?.ingestNotice).toBeNull();
+    expect(readRoadmapViews(store, allAccess(), NOW)?.ingestNotice?.failedCount).toBe(1);
+
+    // BLOCKER 7: hidden blocker (itemB -> itemA), hidden sub-item (subB), and hidden linked task must NOT match Sam's filters
+    expect(mutateRoadmapDep(store, personCtx(), itemB.itemId!, { action: "add", kind: "blocks", targetItemId: itemA.itemId! }).ok).toBe(true);
+    store.createTask({ id: "t-hidden-b", title: "Hidden beta task" }, NOW);
+    expect(linkRoadmapTask(store, personCtx(), itemA.itemId!, { action: "link", taskId: "t-hidden-b", relation: "promoted" }).ok).toBe(true);
+
+    const blockedOnly = readRoadmapBoard(store, samAccess, NOW, { blocked: "only" })!;
+    expect(blockedOnly.totalCount).toBe(0);
+    const unblocked = readRoadmapBoard(store, samAccess, NOW, { blocked: "unblocked" })!;
+    expect(unblocked.totalCount).toBe(1);
+    const withSubs = readRoadmapBoard(store, samAccess, NOW, { hasSubItems: true })!;
+    expect(withSubs.totalCount).toBe(0);
+    const withLinks = readRoadmapBoard(store, samAccess, NOW, { hasLinks: "any" })!;
+    expect(withLinks.totalCount).toBe(0);
+    const noLinks = readRoadmapBoard(store, samAccess, NOW, { hasLinks: "none" })!;
+    expect(noLinks.totalCount).toBe(1);
+
+    // BLOCKER 8a: moving itemB into repoA must NOT expose earlier repoB activity to Sam
+    expect(updateRoadmapItem(store, personCtx(), itemB.itemId!, { repo: repoA }).ok).toBe(true);
+    const movedDetail = readRoadmapItemDetail(store, samAccess, NOW, itemB.itemId!)!;
+    expect(movedDetail.activity.every(e => e.repo !== repoB)).toBe(true);
+
+    // BLOCKER 8b: relationship events referencing hidden targets/tasks are omitted for Sam
+    const itemADetail = readRoadmapItemDetail(store, samAccess, NOW, itemA.itemId!)!;
+    expect(itemADetail.activity.some(e => e.detail["taskId"] === "t-hidden-b")).toBe(false);
+    const samEvents = readRoadmapEvents(store, samAccess, { since: 0 });
+    expect(samEvents.events.some(e => e.detail["taskId"] === "t-hidden-b")).toBe(false);
+
+    // BLOCKER 8c: promotion preview filters existingTaskIds by task access
+    const samPreview = previewRoadmapPromote(store, samAccess, itemA.itemId!, { repo: repoA });
+    expect(samPreview.ok).toBe(true);
+    if (samPreview.ok) {
+      expect(samPreview.preview.existingTaskIds).toEqual([]);
+      expect(samPreview.preview.requiresAdditionalAck).toBe(false);
+    }
+    const alexPreview = previewRoadmapPromote(store, allAccess(), itemA.itemId!, { repo: repoA });
+    expect(alexPreview.ok && alexPreview.preview.existingTaskIds).toEqual(["t-hidden-b"]);
+  });
+
+  test("BLOCKER 16 & 17: column pagination preserves active filters and 100-item board cap keeps all 6 columns accessible", () => {
+    const { store, repoA } = setupWorld();
+    expect(updateRoadmapConfig(store, personCtx(), {
+      columns: [
+        { id: "col_a", name: "Col A", role: "inbox", position: 1000 },
+        { id: "col_b", name: "Col B", role: "next_up", position: 2000 },
+        { id: "col_c", name: "Col C", role: "in_progress", position: 3000 },
+        { id: "col_d", name: "Col D", role: "custom", position: 4000 },
+        { id: "col_e", name: "Col E", role: "custom", position: 5000 },
+        { id: "col_f", name: "Col F", role: "done", position: 6000 },
+      ],
+      agentInboxColumnId: "col_a",
+    }).ok).toBe(true);
+
+    // Seed 6 columns x 20 items = 120 items (exceeds 100-item board cap)
+    for (const col of ["col_a", "col_b", "col_c", "col_d", "col_e", "col_f"]) {
+      for (let i = 1; i <= 20; i++) {
+        const res = createRoadmapItem(store, personCtx(), {
+          title: `${col} item ${i}`,
+          columnId: col,
+          repo: repoA,
+          priority: i % 2 === 0 ? 3 : 1,
+          labels: i % 2 === 0 ? ["area=api"] : ["area=docs"],
+        });
+        expect(res.ok).toBe(true);
+      }
+    }
+
+    // BLOCKER 17: every column is represented and every truncated column reports hasMore=true with a usable nextCursor
+    const board = readRoadmapBoard(store, allAccess(), NOW)!;
+    expect(board.totalCount).toBe(120);
+    expect(board.shownCount).toBe(100);
+    const colF = board.columns.find(c => c.id === "col_f")!;
+    expect(colF.totalCount).toBe(20);
+    expect(colF.shownCount).toBeGreaterThan(0);
+    expect(colF.hasMore).toBe(true);
+    expect(colF.nextCursor).not.toBeNull();
+
+    // BLOCKER 16: readRoadmapColumnPage preserves active filters (priority, where, archived)
+    const p1 = readRoadmapColumnPage(store, allAccess(), NOW, {
+      columnId: "col_a",
+      limit: 5,
+      priorities: [3],
+      where: [{ k: "area", v: "api" }],
+    })!;
+    expect(p1.totalCount).toBe(10);
+    expect(p1.items).toHaveLength(5);
+    expect(p1.items.every(i => i.priority === 3)).toBe(true);
+    expect(p1.hasMore).toBe(true);
+    const p2 = readRoadmapColumnPage(store, allAccess(), NOW, {
+      columnId: "col_a",
+      limit: 5,
+      cursor: p1.nextCursor,
+      priorities: [3],
+      where: [{ k: "area", v: "api" }],
+    })!;
+    expect(p2.items).toHaveLength(5);
+    expect(p2.items.every(i => i.priority === 3)).toBe(true);
+    expect(p2.hasMore).toBe(false);
   });
 });

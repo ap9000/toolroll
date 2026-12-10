@@ -9,6 +9,8 @@ import { safeRoadmapUrl } from "../roadmap-markdown.js";
 import {
   ROADMAP_COLUMN_ID_RE,
   ROADMAP_COLUMN_ROLES,
+  ROADMAP_CREATED_VIA,
+  ROADMAP_DEFAULT_DISPLAY_OPTIONS,
   ROADMAP_DEP_KINDS,
   ROADMAP_DISPLAY_PROPERTIES,
   ROADMAP_GROUPING_VALUES,
@@ -17,12 +19,19 @@ import {
   ROADMAP_LIMITS,
   ROADMAP_ORDERING_VALUES,
   ROADMAP_PRIORITIES,
+  ROADMAP_PROVENANCE,
   ROADMAP_SCHEMA_FIELD_KINDS,
   ROADMAP_SCHEMA_ID_RE,
   ROADMAP_SUBGROUPING_VALUES,
   ROADMAP_TASK_RELATIONS,
+  type RoadmapCreatedVia,
+  type RoadmapDisplayOptions,
+  type RoadmapFilterSpec,
   type RoadmapLabel,
   type RoadmapLink,
+  type RoadmapPriority,
+  type RoadmapProvenance,
+  type RoadmapSavedViewSpec,
   type RoadmapSchemaDef,
 } from "../roadmap-types.js";
 
@@ -247,15 +256,6 @@ export const roadmapLinkTaskRequestSchema = z.strictObject({
   unlink: z.boolean().optional(),
 });
 
-export const roadmapViewSaveRequestSchema = z.strictObject({
-  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
-  boardId: z.string().min(1).max(80).optional(),
-  name: z.string().min(1).max(ROADMAP_LIMITS.maxViewName),
-  shared: z.boolean().optional(),
-  isDefault: z.boolean().optional(),
-  spec: z.record(z.string(), z.unknown()),
-});
-
 const roadmapDisplayOptionsSchema = z.strictObject({
   layout: z.enum(["board", "list"]),
   grouping: z.enum(ROADMAP_GROUPING_VALUES),
@@ -268,6 +268,214 @@ const roadmapDisplayOptionsSchema = z.strictObject({
   showEmptyGroups: z.boolean(),
   properties: z.array(z.enum(ROADMAP_DISPLAY_PROPERTIES)).max(ROADMAP_DISPLAY_PROPERTIES.length),
 });
+
+const roadmapDisplayOptionsPartialSchema = roadmapDisplayOptionsSchema.partial();
+
+const roadmapFilterSpecSchema = z.strictObject({
+  q: z.string().max(120).optional(),
+  columns: z.array(z.string().regex(ROADMAP_COLUMN_ID_RE)).max(20).optional(),
+  priorities: z.array(prioritySchema).max(4).optional(),
+  labels: z.array(z.string().min(1).max(65)).max(16).optional(),
+  provenances: z.array(z.enum(ROADMAP_PROVENANCE)).max(ROADMAP_PROVENANCE.length).optional(),
+  actor: z.string().max(80).optional(),
+  createdVia: z.array(z.enum(ROADMAP_CREATED_VIA)).max(ROADMAP_CREATED_VIA.length).optional(),
+  blocked: z.enum(["only", "unblocked"]).optional(),
+  hasSubItems: z.boolean().optional(),
+  due: z.enum(["overdue", "week", "has", "none"]).optional(),
+  repo: z.string().max(4_096).optional(),
+  hasLinks: z.enum(["any", "needs-you", "none"]).optional(),
+  schemas: z.array(z.string().regex(ROADMAP_SCHEMA_ID_RE)).max(20).optional(),
+  includeArchived: z.boolean().optional(),
+});
+
+const roadmapSavedViewSpecSchema = z.strictObject({
+  display: roadmapDisplayOptionsPartialSchema.optional(),
+  filter: roadmapFilterSpecSchema.optional(),
+});
+
+export const roadmapViewSaveRequestSchema = z.strictObject({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+  boardId: z.string().min(1).max(80).optional(),
+  name: z.string().min(1).max(ROADMAP_LIMITS.maxViewName),
+  shared: z.boolean().optional(),
+  isDefault: z.boolean().optional(),
+  spec: roadmapSavedViewSpecSchema,
+});
+
+/**
+ * Strictly validate, normalize, and secret-scan a saved view specification before persistence.
+ * Fails closed on unknown keys, wrong types, control/disguised characters, secrets, or oversize payloads.
+ */
+export function validateRoadmapSavedViewSpec(
+  raw: unknown,
+): { ok: true; spec: RoadmapSavedViewSpec; specJson: string } | { ok: false; error: string; message: string } {
+  const parsed = roadmapSavedViewSpecSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const path = issue && issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+    return { ok: false, error: "bad-spec", message: `Invalid saved view specification (${path}${issue?.message ?? "invalid value"}).` };
+  }
+
+  const rawDisplay = parsed.data.display ?? {};
+  const groupLabelKey = (rawDisplay.groupLabelKey ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS.groupLabelKey).trim();
+  if (groupLabelKey !== "") {
+    const gp = validateRoadmapText("Group label key", groupLabelKey, { maxChars: 32, multiline: false });
+    if (gp !== null) return { ok: false, error: gp.reason, message: gp.message };
+    if (!ROADMAP_LABEL_SEGMENT_RE.test(groupLabelKey)) {
+      return { ok: false, error: "bad-spec", message: "Group label key must use lowercase letters, numbers, dots, dashes, or underscores." };
+    }
+  }
+  const display: RoadmapDisplayOptions = {
+    layout: rawDisplay.layout ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS.layout,
+    grouping: rawDisplay.grouping ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS.grouping,
+    groupLabelKey: groupLabelKey || ROADMAP_DEFAULT_DISPLAY_OPTIONS.groupLabelKey,
+    subGrouping: rawDisplay.subGrouping ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS.subGrouping,
+    ordering: rawDisplay.ordering ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS.ordering,
+    orderCompletedByRecency: rawDisplay.orderCompletedByRecency ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS.orderCompletedByRecency,
+    showCompleted: rawDisplay.showCompleted ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS.showCompleted,
+    showSubItems: rawDisplay.showSubItems ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS.showSubItems,
+    showEmptyGroups: rawDisplay.showEmptyGroups ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS.showEmptyGroups,
+    properties: rawDisplay.properties ? [...new Set(rawDisplay.properties)] : [...ROADMAP_DEFAULT_DISPLAY_OPTIONS.properties],
+  };
+
+  const rawFilter = parsed.data.filter ?? {};
+  const filter: RoadmapFilterSpec = {};
+  if (rawFilter.q !== undefined) {
+    const q = rawFilter.q.trim();
+    if (q !== "") {
+      const p = validateRoadmapText("Filter search", q, { maxChars: 120, multiline: false });
+      if (p !== null) return { ok: false, error: p.reason, message: p.message };
+      filter.q = q;
+    }
+  }
+  if (rawFilter.columns !== undefined && rawFilter.columns.length > 0) {
+    const cols: string[] = [];
+    for (const c of rawFilter.columns) {
+      const p = validateRoadmapText("Filter column", c, { maxChars: 64, multiline: false });
+      if (p !== null) return { ok: false, error: p.reason, message: p.message };
+      if (!cols.includes(c)) cols.push(c);
+    }
+    if (cols.length > 0) filter.columns = cols;
+  }
+  if (rawFilter.priorities !== undefined && rawFilter.priorities.length > 0) {
+    filter.priorities = [...new Set(rawFilter.priorities)];
+  }
+  if (rawFilter.labels !== undefined && rawFilter.labels.length > 0) {
+    const labels: string[] = [];
+    for (const rawLbl of rawFilter.labels) {
+      const lbl = parseRoadmapLabel(rawLbl);
+      if (!lbl.ok) return { ok: false, error: "bad-label", message: lbl.message };
+      const norm = `${lbl.label.k}=${lbl.label.v}`;
+      if (!labels.includes(norm)) labels.push(norm);
+    }
+    if (labels.length > 0) filter.labels = labels;
+  }
+  if (rawFilter.provenances !== undefined && rawFilter.provenances.length > 0) {
+    filter.provenances = [...new Set(rawFilter.provenances)];
+  }
+  if (rawFilter.actor !== undefined) {
+    const actor = rawFilter.actor.trim();
+    if (actor !== "") {
+      const p = validateRoadmapText("Filter actor", actor, { maxChars: 80, multiline: false });
+      if (p !== null) return { ok: false, error: p.reason, message: p.message };
+      filter.actor = actor;
+    }
+  }
+  if (rawFilter.createdVia !== undefined && rawFilter.createdVia.length > 0) {
+    filter.createdVia = [...new Set(rawFilter.createdVia)];
+  }
+  if (rawFilter.blocked !== undefined) filter.blocked = rawFilter.blocked;
+  if (rawFilter.hasSubItems === true) filter.hasSubItems = true;
+  if (rawFilter.due !== undefined) filter.due = rawFilter.due;
+  if (rawFilter.repo !== undefined) {
+    const repo = rawFilter.repo.trim();
+    if (repo !== "") {
+      const p = validateRoadmapText("Filter project", repo, { maxChars: 4_096, multiline: false });
+      if (p !== null) return { ok: false, error: p.reason, message: p.message };
+      filter.repo = repo;
+    }
+  }
+  if (rawFilter.hasLinks !== undefined) filter.hasLinks = rawFilter.hasLinks;
+  if (rawFilter.schemas !== undefined && rawFilter.schemas.length > 0) {
+    const schemas: string[] = [];
+    for (const s of rawFilter.schemas) {
+      const p = validateRoadmapText("Filter schema", s, { maxChars: 40, multiline: false });
+      if (p !== null) return { ok: false, error: p.reason, message: p.message };
+      if (!schemas.includes(s)) schemas.push(s);
+    }
+    if (schemas.length > 0) filter.schemas = schemas;
+  }
+  if (rawFilter.includeArchived === true) filter.includeArchived = true;
+
+  const spec: RoadmapSavedViewSpec = { display, filter };
+  const specJson = JSON.stringify(spec);
+  if (Buffer.byteLength(specJson, "utf8") > 8_192) {
+    return { ok: false, error: "too-long", message: "View specification exceeds 8 KiB." };
+  }
+  if (scanForSecrets(specJson).length > 0) {
+    return { ok: false, error: "secret-detected", message: "Remove secrets, tokens, or private keys from View specification before saving." };
+  }
+  return { ok: true, spec, specJson };
+}
+
+/** Sanitize a stored `filter` JSON object on read so corrupt/legacy rows never violate the wire contract or crash consumers. */
+export function sanitizeRoadmapFilterSpec(raw: unknown): RoadmapFilterSpec {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const r = raw as Record<string, unknown>;
+  const out: RoadmapFilterSpec = {};
+  if (typeof r["q"] === "string") {
+    const q = r["q"].trim().slice(0, 120);
+    if (q !== "") out.q = q;
+  }
+  if (Array.isArray(r["columns"])) {
+    const cols = [...new Set(r["columns"].filter((c): c is string => typeof c === "string" && ROADMAP_COLUMN_ID_RE.test(c)))].slice(0, 20);
+    if (cols.length > 0) out.columns = cols;
+  }
+  if (Array.isArray(r["priorities"])) {
+    const prios = [...new Set(r["priorities"].filter((p): p is RoadmapPriority => typeof p === "number" && Number.isInteger(p) && p >= 0 && p <= 3))].slice(0, 4);
+    if (prios.length > 0) out.priorities = prios;
+  }
+  if (Array.isArray(r["labels"])) {
+    const labels: string[] = [];
+    for (const entry of r["labels"]) {
+      if (typeof entry !== "string") continue;
+      const parsed = parseRoadmapLabel(entry);
+      if (parsed.ok) {
+        const norm = `${parsed.label.k}=${parsed.label.v}`;
+        if (!labels.includes(norm)) labels.push(norm);
+      }
+    }
+    if (labels.length > 0) out.labels = labels.slice(0, 16);
+  }
+  if (Array.isArray(r["provenances"])) {
+    const set = new Set<string>(ROADMAP_PROVENANCE);
+    const provs = [...new Set(r["provenances"].filter((v): v is RoadmapProvenance => typeof v === "string" && set.has(v)))];
+    if (provs.length > 0) out.provenances = provs;
+  }
+  if (typeof r["actor"] === "string") {
+    const actor = r["actor"].trim().slice(0, 80);
+    if (actor !== "") out.actor = actor;
+  }
+  if (Array.isArray(r["createdVia"])) {
+    const set = new Set<string>(ROADMAP_CREATED_VIA);
+    const vias = [...new Set(r["createdVia"].filter((v): v is RoadmapCreatedVia => typeof v === "string" && set.has(v)))];
+    if (vias.length > 0) out.createdVia = vias;
+  }
+  if (r["blocked"] === "only" || r["blocked"] === "unblocked") out.blocked = r["blocked"];
+  if (r["hasSubItems"] === true) out.hasSubItems = true;
+  if (r["due"] === "overdue" || r["due"] === "week" || r["due"] === "has" || r["due"] === "none") out.due = r["due"];
+  if (typeof r["repo"] === "string") {
+    const repo = r["repo"].trim().slice(0, 4_096);
+    if (repo !== "") out.repo = repo;
+  }
+  if (r["hasLinks"] === "any" || r["hasLinks"] === "needs-you" || r["hasLinks"] === "none") out.hasLinks = r["hasLinks"];
+  if (Array.isArray(r["schemas"])) {
+    const schemas = [...new Set(r["schemas"].filter((s): s is string => typeof s === "string" && ROADMAP_SCHEMA_ID_RE.test(s)))].slice(0, 20);
+    if (schemas.length > 0) out.schemas = schemas;
+  }
+  if (r["includeArchived"] === true) out.includeArchived = true;
+  return out;
+}
 
 const roadmapSchemaFieldInputSchema = z.strictObject({
   name: z.string().min(1).max(32),

@@ -321,4 +321,58 @@ describe("Opt-in status sync reconciler (reconcileRoadmapSync)", () => {
       store.close();
     }
   });
+
+  test("BLOCKER 11 & 12: empty repos scope processes nothing, and cursor rotation prevents starving items beyond batch cap", async () => {
+    const { store, repo, now, alexToken } = setupWorld();
+    try {
+      expect(updateRoadmapConfig(store, personCtx(now), { statusSync: true }).ok).toBe(true);
+
+      // Seed 10 items; item #1 is the OLDEST and has a completed task, while items #2..#10 are newer with active tasks.
+      const doneTask = seedCompletedTask(store, repo, "t-old-done", "Oldest done task", now, alexToken);
+      const oldest = createRoadmapItem(store, personCtx(now), { title: "Oldest item", repo, columnId: "in_progress" });
+      expect(oldest.ok).toBe(true);
+      if (!oldest.ok || !oldest.itemId) return;
+      expect(linkRoadmapTask(store, personCtx(now), oldest.itemId, { action: "link", taskId: doneTask.taskId, relation: "promoted" }).ok).toBe(true);
+
+      // Manually set item #1 back to in_progress with an older updated_at so newest-first would starve it
+      store.handle.prepare("UPDATE roadmap_item SET column_id = 'in_progress', updated_at = '2026-12-01T00:00:00.000Z' WHERE id = 1").run();
+
+      for (let i = 2; i <= 10; i++) {
+        const tAt = new Date(now.getTime() + i * 1000);
+        const task = fileTaskProposal(store, { id: `t-newer-${i}`, title: `Newer ${i}`, repo, filedVia: "cli" }, tAt);
+        expect(task.ok).toBe(true);
+        const it = createRoadmapItem(store, personCtx(tAt), { title: `Newer item ${i}`, repo, columnId: "in_progress" });
+        expect(it.ok).toBe(true);
+        if (!it.ok || !it.itemId) return;
+        expect(linkRoadmapTask(store, personCtx(tAt), it.itemId, { action: "link", taskId: `t-newer-${i}`, relation: "promoted" }).ok).toBe(true);
+      }
+
+      // BLOCKER 11: empty repos array must process NOTHING (never unrestricted!)
+      const emptyScope = await reconcileRoadmapSync(store, { now: new Date(now.getTime() + 60_000), repos: [], maxBatch: 50 });
+      expect(emptyScope.checked).toBe(0);
+      expect(emptyScope.moved).toBe(0);
+      expect(readRoadmapItemDetail(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, now, oldest.itemId)?.item.columnId).toBe("in_progress");
+
+      // Also put the completed task on the LAST item (#10) as well? Even better: put a completed task on item #1 (lowest id, oldest timestamp)
+      // AND put a completed task on item #8, run with maxBatch: 3 across beats -> EVERY item is visited and both move to Done!
+      const doneTask8 = seedCompletedTask(store, repo, "t-eight-done", "Eighth done task", now, alexToken);
+      expect(linkRoadmapTask(store, personCtx(now), "rm-8", { action: "link", taskId: doneTask8.taskId, relation: "promoted" }).ok).toBe(true);
+      store.handle.prepare("UPDATE roadmap_item SET column_id = 'in_progress', updated_at = '2026-12-02T00:00:00.000Z' WHERE id = 8").run();
+      // Remove the active task from rm-8 so all its linked tasks stand completed
+      store.handle.prepare("DELETE FROM roadmap_item_task WHERE item_id = 8 AND task_id = 't-newer-8'").run();
+
+      const tBeat = new Date(now.getTime() + 120_000);
+      // Run 4 beats of maxBatch = 3 (covers 10 items completely)
+      let totalMoved = 0;
+      for (let b = 0; b < 4; b++) {
+        const r = await reconcileRoadmapSync(store, { now: new Date(tBeat.getTime() + b * 1000), repos: [repo], maxBatch: 3 });
+        totalMoved += r.moved;
+      }
+      expect(totalMoved).toBe(2);
+      expect(readRoadmapItemDetail(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, tBeat, "rm-1")?.item.columnId).toBe("done");
+      expect(readRoadmapItemDetail(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, tBeat, "rm-8")?.item.columnId).toBe("done");
+    } finally {
+      store.close();
+    }
+  });
 });

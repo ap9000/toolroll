@@ -15,11 +15,17 @@ import { afterEach, describe, expect, test } from "vitest";
 import { fileCoordinatorProposal, mintCoordinator } from "./coordinator.js";
 import { proposeAsCoordinator } from "./coordinator-proposals.js";
 import { applyRoadmapImport, previewRoadmapImport } from "./roadmap-import.js";
-import { listRoadmapBoards, readRoadmapBoard, readRoadmapItemDetail, readRoadmapSchema } from "./roadmap-reads.js";
+import { listRoadmapBoards, readRoadmapBoard, readRoadmapItemDetail, readRoadmapSchema, readRoadmapViews } from "./roadmap-reads.js";
 import {
+  bulkUpdateRoadmapItems,
   createRoadmapItem,
+  deleteRoadmapView,
   moveRoadmapItem,
+  mutateRoadmapDep,
+  mutateRoadmapLabels,
+  previewRoadmapPromote,
   promoteRoadmapItem,
+  saveRoadmapView,
   splitProjectBoard,
   updateRoadmapConfig,
   updateRoadmapItem,
@@ -491,6 +497,356 @@ describe("Roadmap Slice 1B: Activity plain column names, project-board split, an
       const secretMd = `- [ ] Leak ghp_${"A".repeat(36)}`;
       const secretApply = applyRoadmapImport(store, personCtx(now), { markdown: secretMd, repo: repoA });
       expect(secretApply.ok).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("Roadmap security & integrity regressions (batch A core)", () => {
+  test("BLOCKER 3: secret scanning covers saved-view spec, promotion touches, and acceptance how/evidence", () => {
+    const { store, repoA, now } = setupStore();
+    try {
+      const secret = `ghp_${"A".repeat(36)}`;
+
+      // Saved-view spec must reject secrets in any string field
+      const badView = saveRoadmapView(store, personCtx(now), {
+        name: "Safe name",
+        shared: false,
+        spec: { filter: { q: `token ${secret}` } },
+      });
+      expect(badView.ok).toBe(false);
+      if (!badView.ok) expect(badView.error).toBe("secret-detected");
+
+      const item = createRoadmapItem(store, personCtx(now), { title: "Safe item", repo: repoA });
+      expect(item.ok).toBe(true);
+      if (!item.ok || !item.itemId) return;
+
+      // Promotion preview and commit must reject secrets in touches
+      const badTouchesPreview = previewRoadmapPromote(
+        store,
+        { person: "alex", repos: null, includeUnscoped: true, canEdit: true, canPromote: true },
+        item.itemId,
+        { repo: repoA, touches: [`src/${secret}.ts`] },
+      );
+      expect(badTouchesPreview.ok).toBe(false);
+      if (!badTouchesPreview.ok) expect(badTouchesPreview.error).toBe("secret-detected");
+
+      // Promotion preview and commit must reject secrets in acceptance `how`
+      const badHowPreview = previewRoadmapPromote(
+        store,
+        { person: "alex", repos: null, includeUnscoped: true, canEdit: true, canPromote: true },
+        item.itemId,
+        {
+          repo: repoA,
+          acceptance: [{ id: "a1", statement: "Clean statement", how: `curl -H "Authorization: Bearer ${secret}"`, evidence: ["check"] }],
+        },
+      );
+      expect(badHowPreview.ok).toBe(false);
+      if (!badHowPreview.ok) expect(badHowPreview.error).toBe("secret-detected");
+
+      const goodPreview = previewRoadmapPromote(
+        store,
+        { person: "alex", repos: null, includeUnscoped: true, canEdit: true, canPromote: true },
+        item.itemId,
+        { repo: repoA },
+      );
+      expect(goodPreview.ok).toBe(true);
+      if (!goodPreview.ok) return;
+
+      const badTouchesCommit = promoteRoadmapItem(store, personCtx(now), item.itemId, {
+        itemVersion: goodPreview.preview.itemVersion,
+        proposalDigest: goodPreview.preview.proposalDigest,
+        repo: repoA,
+        title: goodPreview.preview.title,
+        goal: goodPreview.preview.goal,
+        touches: [`src/${secret}.ts`],
+        acceptance: goodPreview.preview.acceptance,
+      });
+      expect(badTouchesCommit.ok).toBe(false);
+      if (!badTouchesCommit.ok) expect(badTouchesCommit.error).toBe("secret-detected");
+
+      const badHowCommit = promoteRoadmapItem(store, personCtx(now), item.itemId, {
+        itemVersion: goodPreview.preview.itemVersion,
+        proposalDigest: goodPreview.preview.proposalDigest,
+        repo: repoA,
+        title: goodPreview.preview.title,
+        goal: goodPreview.preview.goal,
+        acceptance: [{ id: "a1", statement: "Clean statement", how: `use ${secret}`, evidence: ["check"] }],
+      });
+      expect(badHowCommit.ok).toBe(false);
+      if (!badHowCommit.ok) expect(badHowCommit.error).toBe("secret-detected");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("BLOCKER 4: restricted approver cannot overwrite or delete hidden-project or global shared views", () => {
+    const { store, repoA, repoB, now } = setupStore();
+    try {
+      store.handle.prepare("INSERT INTO approver (name, credential_hash, added_at, role) VALUES (?, 'hash', ?, 'approver')").run("sam", now.toISOString());
+      store.setAccountProjects("sam", [repoA], "alex", now);
+
+      const splitB = splitProjectBoard(store, personCtx(now), { repo: repoB });
+      expect(splitB.ok).toBe(true);
+      if (!splitB.ok || !splitB.boardId) return;
+
+      const viewB = saveRoadmapView(store, personCtx(now), {
+        boardId: splitB.boardId,
+        name: "Beta shared view",
+        shared: true,
+        spec: { filter: { priorities: [3] } },
+      });
+      expect(viewB.ok).toBe(true);
+      if (!viewB.ok || !viewB.viewId) return;
+
+      const globalView = saveRoadmapView(store, personCtx(now), {
+        boardId: "global",
+        name: "Global shared view",
+        shared: true,
+        spec: { filter: { priorities: [2] } },
+      });
+      expect(globalView.ok).toBe(true);
+      if (!globalView.ok || !globalView.viewId) return;
+
+      const samCtx: RoadmapWriteContext = {
+        actor: { person: "sam", agent: null },
+        createdVia: "console",
+        provenance: "person",
+        repos: [repoA],
+        includeUnscoped: false,
+        role: "approver",
+        now,
+      };
+
+      // Sam tries to overwrite project B's view by claiming boardId: "global"
+      const overwriteB = saveRoadmapView(store, samCtx, {
+        id: viewB.viewId,
+        boardId: "global",
+        name: "Hijacked",
+        shared: true,
+        spec: { filter: {} },
+      });
+      expect(overwriteB.ok).toBe(false);
+
+      // Sam tries to delete project B's view
+      const deleteB = deleteRoadmapView(store, samCtx, viewB.viewId);
+      expect(deleteB.ok).toBe(false);
+
+      // Sam tries to create, overwrite, or delete a shared view on global board
+      expect(saveRoadmapView(store, samCtx, { boardId: "global", name: "Sam shared", shared: true, spec: { filter: {} } }).ok).toBe(false);
+      expect(saveRoadmapView(store, samCtx, { id: globalView.viewId, boardId: "global", name: "Sam hijack", shared: true, spec: { filter: {} } }).ok).toBe(false);
+      expect(deleteRoadmapView(store, samCtx, globalView.viewId).ok).toBe(false);
+
+      // Project B's view and global view remain intact
+      const bViews = readRoadmapViews(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, now, { boardId: splitB.boardId });
+      expect(bViews?.views.find(v => v.id === viewB.viewId)?.name).toBe("Beta shared view");
+      const gViews = readRoadmapViews(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, now, { boardId: "global" });
+      expect(gViews?.views.find(v => v.id === globalView.viewId)?.name).toBe("Global shared view");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("BLOCKER 5: restricted approver cannot reconfigure the global board (columns, schemas, statusSync)", () => {
+    const { store, repoA, repoB, now } = setupStore();
+    try {
+      store.handle.prepare("INSERT INTO approver (name, credential_hash, added_at, role) VALUES (?, 'hash', ?, 'approver')").run("sam", now.toISOString());
+      store.setAccountProjects("sam", [repoA], "alex", now);
+
+      expect(createRoadmapItem(store, personCtx(now), { title: "Hidden beta item", repo: repoB, columnId: "next_up" }).ok).toBe(true);
+
+      const samCtx: RoadmapWriteContext = {
+        actor: { person: "sam", agent: null },
+        createdVia: "console",
+        provenance: "person",
+        repos: [repoA],
+        includeUnscoped: false,
+        role: "approver",
+        now,
+      };
+
+      const cfgSync = updateRoadmapConfig(store, samCtx, { boardId: "global", statusSync: true });
+      expect(cfgSync.ok).toBe(false);
+      if (!cfgSync.ok) expect(cfgSync.status).toBe(403);
+
+      const cfgMigrate = updateRoadmapConfig(store, samCtx, {
+        boardId: "global",
+        columns: [
+          { id: "inbox", name: "Inbox", role: "inbox", position: 1000 },
+          { id: "next_up", name: "Next up", role: "next_up", position: 2000, archived: true },
+          { id: "in_progress", name: "In progress", role: "in_progress", position: 3000 },
+          { id: "done", name: "Done", role: "done", position: 4000 },
+        ],
+        migrateToColumnId: "inbox",
+      });
+      expect(cfgMigrate.ok).toBe(false);
+
+      // Beta item was NOT moved
+      const detail = readRoadmapItemDetail(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, now, "rm-1");
+      expect(detail?.item.columnId).toBe("next_up");
+
+      // Sam CAN still configure a dedicated project board for repoA
+      const splitA = splitProjectBoard(store, samCtx, { repo: repoA });
+      expect(splitA.ok).toBe(true);
+      if (splitA.ok && splitA.boardId) {
+        expect(updateRoadmapConfig(store, samCtx, { boardId: splitA.boardId, name: "Alpha Board", statusSync: true }).ok).toBe(true);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("BLOCKER 9: refused mutations roll back completely (labels, config, bulk, import)", () => {
+    const { store, repoA, now } = setupStore();
+    try {
+      // 1) Refused label mutation must NOT commit its prior deletes
+      const labels16 = Array.from({ length: 16 }, (_, i) => `k${i}=v${i}`);
+      const created = createRoadmapItem(store, personCtx(now), { title: "Max labels", repo: repoA, labels: labels16 });
+      expect(created.ok).toBe(true);
+      if (!created.ok || !created.itemId) return;
+
+      const badLabels = mutateRoadmapLabels(store, personCtx(now), created.itemId, {
+        remove: ["k0=v0"],
+        add: ["extra1=a", "extra2=b"],
+      });
+      expect(badLabels.ok).toBe(false);
+      const afterLabels = readRoadmapItemDetail(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, now, created.itemId)!;
+      expect(afterLabels.item.allLabels).toHaveLength(16);
+      expect(afterLabels.item.allLabels.some(l => l.k === "k0" && l.v === "v0")).toBe(true);
+
+      // 2) Refused config update must NOT retain renamed columns written earlier in the loop
+      const badCfg = updateRoadmapConfig(store, personCtx(now), {
+        boardId: "global",
+        columns: [
+          { id: "inbox", name: "Renamed Inbox Should Rollback", role: "inbox", position: 1000 },
+          { id: "next_up", name: "Next up", role: "next_up", position: 2000 },
+          { id: "in_progress", name: "In progress", role: "in_progress", position: 3000 },
+          { id: "done", name: "Done", role: "done", position: 4000 },
+        ],
+        agentInboxColumnId: "nonexistent_col",
+      });
+      expect(badCfg.ok).toBe(false);
+      const schemaAfter = readRoadmapSchema(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true })!;
+      expect(schemaAfter.columns.find(c => c.id === "inbox")?.name).toBe("Inbox");
+
+      // 3) Refused bulk update must NOT commit earlier items' changes
+      const item2 = createRoadmapItem(store, personCtx(now), { title: "Bulk 1", repo: repoA, labels: ["a=1"] });
+      expect(item2.ok).toBe(true);
+      if (!item2.ok || !item2.itemId) return;
+      const badBulk = bulkUpdateRoadmapItems(store, personCtx(now), {
+        itemIds: [item2.itemId, created.itemId],
+        priority: 3,
+        addLabels: ["overflow=yes"],
+      });
+      expect(badBulk.ok).toBe(false);
+      const item2After = readRoadmapItemDetail(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, now, item2.itemId)!;
+      expect(item2After.item.priority).toBe(0);
+      expect(item2After.item.allLabels).toEqual([{ k: "a", v: "1" }]);
+
+      // 4) Refused multi-item import (hitting active non-person repo cap of 50 on item 4) must NOT keep items 1-3
+      // Seed 47 active non-person items on repoA so 3 fit and 4th hits the 50/repo cap
+      for (let i = 0; i < 47; i++) {
+        store.handle.prepare(
+          `INSERT INTO roadmap_item (version, board_id, column_id, repo, schema_id, title, body, priority, created_via, content_provenance, actor_person, position, created_at, updated_at)
+           VALUES (1, 'global', 'inbox', ?, 'item@1', ?, '', 0, 'import', 'external', 'alex', ?, ?, ?)`,
+        ).run(repoA, `Seed ${i}`, (i + 10) * 1000, now.toISOString(), now.toISOString());
+      }
+      const beforeCount = Number((store.handle.prepare("SELECT COUNT(*) AS n FROM roadmap_item").get() as { n: number }).n);
+      const fourItemMd = "- [ ] Import 1\n- [ ] Import 2\n- [ ] Import 3\n- [ ] Import 4\n";
+      const badImport = applyRoadmapImport(store, personCtx(now), { markdown: fourItemMd, repo: repoA });
+      expect(badImport.ok).toBe(false);
+      const afterCount = Number((store.handle.prepare("SELECT COUNT(*) AS n FROM roadmap_item").get() as { n: number }).n);
+      expect(afterCount).toBe(beforeCount);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("BLOCKER 10: saved-view spec is strictly validated on write AND sanitized on read", () => {
+    const { store, now } = setupStore();
+    try {
+      const badQ = saveRoadmapView(store, personCtx(now), {
+        name: "Bad filter type",
+        shared: false,
+        spec: { filter: { q: 123 } },
+      });
+      expect(badQ.ok).toBe(false);
+
+      const badUnknown = saveRoadmapView(store, personCtx(now), {
+        name: "Unknown top-level key",
+        shared: false,
+        spec: { bogus: true },
+      });
+      expect(badUnknown.ok).toBe(false);
+
+      // Even if legacy/corrupt JSON is already stored in DB, readRoadmapViews sanitizes it to valid contract shape
+      const okView = saveRoadmapView(store, personCtx(now), {
+        name: "Good view",
+        shared: false,
+        spec: { filter: { q: "valid", priorities: [2] } },
+      });
+      expect(okView.ok).toBe(true);
+      if (!okView.ok || !okView.viewId) return;
+      store.handle.prepare("UPDATE roadmap_view SET spec_json = ? WHERE id = ?")
+        .run(JSON.stringify({ filter: { q: 123, priorities: ["bad", 2, 99], unknownKey: "x" }, display: { layout: "invalid" } }), okView.viewId);
+      const read = readRoadmapViews(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, now);
+      const v = read?.views.find(one => one.id === okView.viewId);
+      expect(v).toBeDefined();
+      if (!v) return;
+      expect(v.spec.filter.q).toBeUndefined();
+      expect(v.spec.filter.priorities).toEqual([2]);
+      expect((v.spec.filter as Record<string, unknown>)["unknownKey"]).toBeUndefined();
+      expect(v.spec.display.layout).toBe("board");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("BLOCKER 20: dependency limits bound BOTH source and destination incident edges", () => {
+    const { store, repoA, now } = setupStore();
+    try {
+      const target = createRoadmapItem(store, personCtx(now), { title: "Hub target", repo: repoA });
+      expect(target.ok).toBe(true);
+      if (!target.ok || !target.itemId) return;
+
+      for (let i = 1; i <= 20; i++) {
+        const src = createRoadmapItem(store, personCtx(now), { title: `Blocker ${i}`, repo: repoA });
+        expect(src.ok).toBe(true);
+        if (!src.ok || !src.itemId) return;
+        expect(mutateRoadmapDep(store, personCtx(now), src.itemId, { action: "add", kind: "blocks", targetItemId: target.itemId }).ok).toBe(true);
+      }
+      const src21 = createRoadmapItem(store, personCtx(now), { title: "Blocker 21", repo: repoA });
+      expect(src21.ok).toBe(true);
+      if (!src21.ok || !src21.itemId) return;
+      const dep21 = mutateRoadmapDep(store, personCtx(now), src21.itemId, { action: "add", kind: "blocks", targetItemId: target.itemId });
+      expect(dep21.ok).toBe(false);
+      if (!dep21.ok) expect(dep21.error).toBe("too-many-deps");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("FOLLOW-UP 25 & 26: bulk moves set sync_override_at and retired schemas retain field-type immutability", () => {
+    const { store, repoA, now } = setupStore();
+    try {
+      const created = createRoadmapItem(store, personCtx(now), { title: "Bulk override", repo: repoA, columnId: "inbox" });
+      expect(created.ok).toBe(true);
+      if (!created.ok || !created.itemId) return;
+      expect(bulkUpdateRoadmapItems(store, personCtx(now), { itemIds: [created.itemId], columnId: "next_up" }).ok).toBe(true);
+      const overrideRow = store.handle.prepare("SELECT sync_override_at FROM roadmap_item WHERE id = 1").get() as { sync_override_at: string | null };
+      expect(overrideRow.sync_override_at).toBe(now.toISOString());
+
+      // Define custom@1 with text value, retire it, then try reintroducing custom@1 with number value -> must refuse
+      expect(updateRoadmapConfig(store, personCtx(now), {
+        schemas: [{ id: "custom@1", title: "Custom", fields: [{ name: "value", kind: "text", required: false }] }],
+      }).ok).toBe(true);
+      expect(updateRoadmapConfig(store, personCtx(now), { schemas: [] }).ok).toBe(true);
+      const reintro = updateRoadmapConfig(store, personCtx(now), {
+        schemas: [{ id: "custom@1", title: "Custom", fields: [{ name: "value", kind: "number", required: false }] }],
+      });
+      expect(reintro.ok).toBe(false);
+      if (!reintro.ok) expect(reintro.error).toBe("schema-immutable");
     } finally {
       store.close();
     }

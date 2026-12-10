@@ -153,11 +153,11 @@
         { "title": "Review the footer", "agent": "codex", "role": "review", "instructions": "Review the footer change and add missing tests.", "handoffFromPrevious": true }
       ], "acceptance": [{ "id": "c1", "statement": "The footer tests pass", "evidence": ["check"] }] }
     ],
-    "get_roadmap_schema": [{}, { "board": "global" }],
+    "roadmap_schema": [{}, { "board": "global" }],
     "list_roadmap": [{}, { "repo": "r1", "column": "inbox", "priority": 3, "limit": 10 }],
     "roadmap_add": [{ "title": "Tighten webhook TTL", "repo": "r1", "schema": "security-finding@1", "fields": { "severity": "high", "surface": "webhooks" }, "labels": ["area=security"] }],
     "roadmap_update": [{ "item": "rm-1", "title": "Tighten webhook TTL to 5m", "priority": 3 }],
-    "propose_roadmap_promote": [{ "item": "rm-1", "repo": "r1", "planning": "auto" }]
+    "propose_roadmap_task": [{ "item": "rm-1", "repo": "r1", "planning": "auto" }]
   },
   "gateway": {
     "get_project_context": [{ "repo": "/repo/demo", "query": "footer" }, { "repo": "/repo/demo", "query": "src/serve.ts", "mode": "impact" }],

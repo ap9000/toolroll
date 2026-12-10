@@ -165,7 +165,7 @@ function parseLiveRoom(name: string): LiveRoom | null {
     case "roadmap":
       if (query !== undefined) return null;
       if (key === null) return { kind, boardId: ROADMAP_GLOBAL_BOARD_ID };
-      return /^[A-Za-z0-9_-]{1,64}$/.test(key) ? { kind, boardId: key } : null;
+      return /^(?:[A-Za-z0-9_-]{1,64}|proj:[0-9a-f]{16})$/.test(key) ? { kind, boardId: key } : null;
   }
   return null;
 }

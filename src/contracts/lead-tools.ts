@@ -334,7 +334,7 @@ export const LEAD_TOOL_INPUTS = {
     acceptance: acceptance.optional(),
     ...handoffIntentCommon,
   }),
-  get_roadmap_schema: z.strictObject({ board: z.string().max(80).optional() }),
+  roadmap_schema: z.strictObject({ board: z.string().max(80).optional() }),
   list_roadmap: z.strictObject({
     board: z.string().max(80).optional(), repo: repoId.optional(), column: z.string().max(64).optional(),
     priority: z.int().min(0).max(3).optional(), where: z.array(z.string().max(65)).max(8).optional(),
@@ -354,7 +354,7 @@ export const LEAD_TOOL_INPUTS = {
     fields: z.object({}).catchall(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
     due: z.string().max(40).nullable().optional(),
   }),
-  propose_roadmap_promote: z.strictObject({
+  propose_roadmap_task: z.strictObject({
     item: z.string().regex(/^rm-[1-9][0-9]{0,9}$/), repo: repoId.optional(), title: z.string().max(200).optional(),
     goal: z.string().max(8_000).optional(), planning: planning.optional(), deliverable: z.enum(["branch", "report"]).optional(),
     checks: z.enum(["full", "quick", "off"]).optional(), builder: z.string().max(120).optional(),
@@ -517,14 +517,14 @@ export const LEAD_TOOL_OUTPUTS = {
   shared_browser: z.looseObject({ action: z.enum(["status", "open", "screenshot", "request_human_takeover", "close"]) }),
   handoff_task: cardDrafted,
   orchestrate_workflow: cardDrafted,
-  get_roadmap_schema: z.looseObject({ board: z.looseObject({ id: str, name: str, agentInboxColumnId: str }), columns: list, schemas: list }),
+  roadmap_schema: z.looseObject({ board: z.looseObject({ id: str, name: str, agentInboxColumnId: str }), columns: list, schemas: list }),
   list_roadmap: z.looseObject({ boardId: str, columns: list, totalCount: int, notice: str }),
   roadmap_add: z.looseObject({ itemId: str, itemVersion: int, columnId: str, replayed: z.boolean() }),
   roadmap_update: z.union([
     z.looseObject({ executed: z.literal(true), itemId: str, itemVersion: int }),
     cardDrafted,
   ]),
-  propose_roadmap_promote: cardDrafted,
+  propose_roadmap_task: cardDrafted,
 } as const satisfies Record<LeadToolName, z.ZodType>;
 
 /**

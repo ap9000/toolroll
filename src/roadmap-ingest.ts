@@ -421,15 +421,33 @@ export async function captureRoadmapFollowUps(
 
 /**
  * Summarize recent (7d) auto-ingest caps or failures from `roadmap_ingest_receipt` so the UI surfaces
- * them visibly instead of hiding dropped follow-ups. Returns `null` when clean.
+ * them visibly instead of hiding dropped follow-ups. Scopes receipts to `repos` when bounded. Returns `null` when clean.
  */
-export function readRecentIngestNotice(store: Store, now: Date): RoadmapIngestNotice | null {
+export function readRecentIngestNotice(store: Store, now: Date, repos?: readonly string[] | null): RoadmapIngestNotice | null {
+  if (repos !== undefined && repos !== null && repos.length === 0) return null;
   const cutoffIso = new Date(now.getTime() - INGEST_WINDOW_MS).toISOString();
+  let repoClause = "1 = 1";
+  const repoParams: string[] = [];
+  if (repos !== undefined && repos !== null) {
+    const ph = repos.map(() => "?").join(", ");
+    repoClause = `r.rec_repo IN (${ph})`;
+    repoParams.push(...repos);
+  }
   const rows = store.handle.prepare(
-    `SELECT status, note, created_at FROM roadmap_ingest_receipt
-     WHERE status IN ('capped', 'failed') AND created_at >= ?
-     ORDER BY created_at DESC LIMIT 25`,
-  ).all(cutoffIso) as { status: string; note: string | null; created_at: string }[];
+    `SELECT r.status, r.note, r.created_at
+     FROM (
+       SELECT rec.status, rec.note, rec.created_at,
+              CASE
+                WHEN rec.source_kind = 'build_review' THEN (SELECT br.repo FROM build_review br WHERE CAST(br.run AS TEXT) = rec.source_run_id)
+                WHEN rec.source_kind = 'handoff' THEN (SELECT tr.repo FROM run rn JOIN task_ref tr ON tr.id = rn.task_ref AND tr.backend = 'built-in' WHERE CAST(rn.id AS TEXT) = rec.source_run_id)
+                ELSE NULL
+              END AS rec_repo
+       FROM roadmap_ingest_receipt rec
+       WHERE rec.status IN ('capped', 'failed') AND rec.created_at >= ?
+     ) r
+     WHERE ${repoClause}
+     ORDER BY r.created_at DESC LIMIT 25`,
+  ).all(cutoffIso, ...repoParams) as { status: string; note: string | null; created_at: string }[];
   if (rows.length === 0) return null;
   let cappedCount = 0;
   let failedCount = 0;

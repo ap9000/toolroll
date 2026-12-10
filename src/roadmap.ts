@@ -27,14 +27,16 @@ import {
   parseRoadmapLabel,
   validateIsoDateOrNull,
   validateRoadmapLinks,
+  validateRoadmapSavedViewSpec,
   validateRoadmapText,
 } from "./contracts/roadmap.js";
+import { scanForSecrets } from "./evidence.js";
 import { fastAcceptance } from "./fast-start.js";
 import { familyInReach } from "./findings.js";
 import { canonicalProject, projectName } from "./project.js";
 import { fileTaskProposal } from "./proposal.js";
 import { parseBoardConfig, readRoadmapEvents, repoVisibleTo, type RoadmapViewerAccess } from "./roadmap-reads.js";
-import { validateBoardSchemasUpdate, validateItemFieldsAgainstSchema } from "./roadmap-schemas.js";
+import { mergeSchemaFieldHistory, validateBoardSchemasUpdate, validateItemFieldsAgainstSchema } from "./roadmap-schemas.js";
 import { reconcileRoadmapItemSyncSync } from "./roadmap-sync.js";
 import {
   formatRoadmapItemId,
@@ -117,6 +119,98 @@ function fail(
     ...(extra?.limit !== undefined ? { limit: extra.limit } : {}),
     ...(extra?.current !== undefined ? { current: extra.current } : {}),
   };
+}
+
+class RoadmapRollback extends Error {
+  constructor(readonly error: RoadmapWriteError) {
+    super(error.message);
+  }
+}
+
+/**
+ * Run a Roadmap mutation atomically, rolling back completely (even when nested inside an outer transaction)
+ * whenever the callback returns `{ ok: false }` or throws.
+ */
+export function transactRoadmap<T extends { ok: true }>(
+  store: Store,
+  body: () => T | RoadmapWriteError,
+): T | RoadmapWriteError {
+  try {
+    return store.transact(() =>
+      store.savepoint(() => {
+        const res = body();
+        if (!res.ok) throw new RoadmapRollback(res);
+        return res;
+      }),
+    );
+  } catch (err) {
+    if (err instanceof RoadmapRollback) return err.error;
+    throw err;
+  }
+}
+
+/**
+ * Whether `ctx` has instance-wide authority to change the Global (`repo IS NULL`) board's shared config or shared views.
+ * Restricted accounts, project-scoped tokens, and server ceilings that exclude any stored project or board item fail closed.
+ */
+function canManageGlobalBoard(store: Store, ctx: RoadmapWriteContext, boardId: string): boolean {
+  const account = store.accountOf(ctx.actor.person);
+  if (account !== null && account.projects !== null) return false;
+  if (ctx.repos === null) return true;
+  if (ctx.includeUnscoped !== true) return false;
+  if (ctx.repos.length === 0) {
+    const anyRepoItem = store.handle.prepare(
+      "SELECT 1 AS hit FROM roadmap_item WHERE board_id = ? AND repo IS NOT NULL LIMIT 1",
+    ).get(boardId);
+    if (anyRepoItem !== undefined) return false;
+    const anyProject = store.handle.prepare("SELECT 1 AS hit FROM project LIMIT 1").get();
+    return anyProject === undefined;
+  }
+  const ph = ctx.repos.map(() => "?").join(", ");
+  const hiddenItem = store.handle.prepare(
+    `SELECT 1 AS hit FROM roadmap_item WHERE board_id = ? AND repo IS NOT NULL AND repo NOT IN (${ph}) LIMIT 1`,
+  ).get(boardId, ...ctx.repos);
+  if (hiddenItem !== undefined) return false;
+  const hiddenProject = store.handle.prepare(
+    `SELECT 1 AS hit FROM project WHERE path NOT IN (${ph}) LIMIT 1`,
+  ).get(...ctx.repos);
+  return hiddenProject === undefined;
+}
+
+function canAccessBoardRepo(store: Store, ctx: RoadmapWriteContext, boardRepo: string): boolean {
+  if (!repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, boardRepo)) return false;
+  const account = store.accountOf(ctx.actor.person);
+  if (account !== null && !store.accountCanAccess(ctx.actor.person, boardRepo)) return false;
+  return true;
+}
+
+function validatePromoteMetaStrings(
+  touches: readonly string[],
+  acceptance: readonly RoadmapPromoteAcceptance[],
+  confirmedIntent: ConfirmedHandoffIntent | null,
+): RoadmapWriteError | null {
+  for (const touch of touches) {
+    const p = validateRoadmapText("Touches path", touch, { maxChars: 200, multiline: false });
+    if (p !== null) return fail(400, p.reason, p.message);
+  }
+  for (const criterion of acceptance) {
+    const idProb = validateRoadmapText("Acceptance id", criterion.id, { maxChars: 40, multiline: false });
+    if (idProb !== null) return fail(400, idProb.reason, idProb.message);
+    const stmtProb = validateRoadmapText("Acceptance criterion", criterion.statement, { maxChars: 1_000, multiline: false });
+    if (stmtProb !== null) return fail(400, stmtProb.reason, stmtProb.message);
+    if (criterion.how !== null && criterion.how !== "") {
+      const howProb = validateRoadmapText("Acceptance check method", criterion.how, { maxChars: 500, multiline: false });
+      if (howProb !== null) return fail(400, howProb.reason, howProb.message);
+    }
+    for (const ev of criterion.evidence) {
+      const evProb = validateRoadmapText("Acceptance evidence", ev, { maxChars: 64, multiline: false });
+      if (evProb !== null) return fail(400, evProb.reason, evProb.message);
+    }
+  }
+  if (confirmedIntent !== null && scanForSecrets(JSON.stringify(confirmedIntent)).length > 0) {
+    return fail(400, "secret-detected", "Remove secrets, tokens, or private keys from Handoff intent before saving.");
+  }
+  return null;
 }
 
 function isAgentCaller(ctx: Pick<RoadmapWriteContext, "createdVia" | "actor">): boolean {
@@ -496,10 +590,15 @@ export function createRoadmapItem(store: Store, ctx: RoadmapWriteContext, input:
   const priority: RoadmapPriority = input.priority ?? 0;
   if (![0, 1, 2, 3].includes(priority)) return fail(400, "bad-priority", "Priority must be 0, 1, 2, or 3.");
 
+  const idempKeyInput = input.idempotencyKey?.trim();
+  if (idempKeyInput) {
+    const p = validateRoadmapText("Idempotency key", idempKeyInput, { maxChars: 200, multiline: false });
+    if (p !== null) return fail(400, p.reason, p.message);
+  }
   const rawFields = input.fields ?? {};
   const boardId = input.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
 
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     if (boardId === ROADMAP_GLOBAL_BOARD_ID) ensureGlobalBoard(store, ctx.now);
     const boardRow = store.handle.prepare("SELECT id, repo, config_json FROM roadmap_board WHERE id = ?").get(boardId) as Record<string, unknown> | undefined;
     if (boardRow === undefined) return fail(404, "unknown-board", `Board ${boardId} was not found.`);
@@ -684,7 +783,7 @@ export function updateRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemId
     return fail(400, "bad-priority", "Priority must be 0, 1, 2, or 3.");
   }
 
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     const found = readItemForWrite(store, ctx, itemIdRaw);
     if (!found.ok) return found;
     const { row, idNum } = found;
@@ -815,7 +914,7 @@ export function moveRoadmapItem(
 ): RoadmapWriteResult {
   if (isAgentCaller(ctx)) return fail(403, "agent-forbidden", "Agents cannot move Roadmap items between columns.");
   if (!ROADMAP_COLUMN_ID_RE.test(input.columnId)) return fail(400, "bad-column", "Invalid column id.");
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     const found = readItemForWrite(store, ctx, itemIdRaw);
     if (!found.ok) return found;
     const { row, idNum } = found;
@@ -881,7 +980,7 @@ export function mutateRoadmapLabels(
     return fail(400, "empty-change", "Choose at least one label to add or remove.");
   }
 
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     const found = readItemForWrite(store, ctx, itemIdRaw);
     if (!found.ok) return found;
     const { row, idNum } = found;
@@ -952,7 +1051,7 @@ export function mutateRoadmapDep(
   srcItemIdRaw: string,
   input: { action: "add" | "remove"; kind: RoadmapDepKind; targetItemId: string },
 ): RoadmapWriteResult {
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     const src = readItemForWrite(store, ctx, srcItemIdRaw);
     if (!src.ok) return src;
     const dst = readItemForWrite(store, ctx, input.targetItemId);
@@ -964,18 +1063,28 @@ export function mutateRoadmapDep(
     const iso = ctx.now.toISOString();
 
     if (input.action === "add") {
-      const countRow = store.handle.prepare(
-        "SELECT COUNT(*) AS n FROM roadmap_item_dep WHERE src_item_id = ? OR dst_item_id = ?",
-      ).get(src.idNum, src.idNum) as { n?: number } | undefined;
-      if (Number(countRow?.n ?? 0) >= ROADMAP_LIMITS.maxDepsPerItem) {
-        return fail(400, "too-many-deps", `At most ${ROADMAP_LIMITS.maxDepsPerItem} dependencies per item.`);
+      const already = store.handle.prepare(
+        "SELECT 1 AS hit FROM roadmap_item_dep WHERE src_item_id = ? AND dst_item_id = ? AND kind = ?",
+      ).get(src.idNum, dst.idNum, input.kind);
+      if (already === undefined) {
+        const countStmt = store.handle.prepare(
+          "SELECT COUNT(*) AS n FROM roadmap_item_dep WHERE src_item_id = ? OR dst_item_id = ?",
+        );
+        const srcCount = Number((countStmt.get(src.idNum, src.idNum) as { n?: number } | undefined)?.n ?? 0);
+        if (srcCount >= ROADMAP_LIMITS.maxDepsPerItem) {
+          return fail(400, "too-many-deps", `At most ${ROADMAP_LIMITS.maxDepsPerItem} dependencies per item.`);
+        }
+        const dstCount = Number((countStmt.get(dst.idNum, dst.idNum) as { n?: number } | undefined)?.n ?? 0);
+        if (dstCount >= ROADMAP_LIMITS.maxDepsPerItem) {
+          return fail(400, "too-many-deps", `Target ${formatRoadmapItemId(dst.idNum)} already has the maximum of ${ROADMAP_LIMITS.maxDepsPerItem} dependencies.`);
+        }
+        if (input.kind === "blocks" && blocksCycleExists(store, src.idNum, dst.idNum)) {
+          return fail(409, "dep-cycle", "Adding that blocker would create a dependency cycle.");
+        }
+        store.handle.prepare(
+          "INSERT OR IGNORE INTO roadmap_item_dep (src_item_id, dst_item_id, kind, actor_person, actor_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        ).run(src.idNum, dst.idNum, input.kind, ctx.actor.person, ctx.actor.agent, iso);
       }
-      if (input.kind === "blocks" && blocksCycleExists(store, src.idNum, dst.idNum)) {
-        return fail(409, "dep-cycle", "Adding that blocker would create a dependency cycle.");
-      }
-      store.handle.prepare(
-        "INSERT OR IGNORE INTO roadmap_item_dep (src_item_id, dst_item_id, kind, actor_person, actor_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-      ).run(src.idNum, dst.idNum, input.kind, ctx.actor.person, ctx.actor.agent, iso);
     } else {
       store.handle.prepare(
         "DELETE FROM roadmap_item_dep WHERE src_item_id = ? AND dst_item_id = ? AND kind = ?",
@@ -1011,8 +1120,13 @@ export function addRoadmapComment(
   });
   if (bodyProblem !== null) return fail(400, bodyProblem.reason, bodyProblem.message);
   const body = input.body.trim();
+  const commentIdemp = input.idempotencyKey?.trim();
+  if (commentIdemp) {
+    const p = validateRoadmapText("Idempotency key", commentIdemp, { maxChars: 200, multiline: false });
+    if (p !== null) return fail(400, p.reason, p.message);
+  }
 
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     const found = readItemForWrite(store, ctx, itemIdRaw);
     if (!found.ok) return found;
     const { row, idNum } = found;
@@ -1102,7 +1216,7 @@ export function bulkUpdateRoadmapItems(store: Store, ctx: RoadmapWriteContext, i
     if (p !== null) return fail(400, p.reason, p.message);
   }
 
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     let lastSeq: number | null = null;
     const iso = ctx.now.toISOString();
     const resolved: { row: Record<string, unknown>; idNum: number }[] = [];
@@ -1167,12 +1281,17 @@ export function bulkUpdateRoadmapItems(store: Store, ctx: RoadmapWriteContext, i
       }
 
       const nextVersion = Number(row["version"]) + 1;
+      const nextProv = raiseProvenance(String(row["content_provenance"]) as RoadmapProvenance, ctx.provenance);
+      const nextSyncOverrideAt = moved && ctx.actor.agent === null
+        ? iso
+        : (row["sync_override_at"] == null ? null : String(row["sync_override_at"]));
       store.handle.prepare(
         `UPDATE roadmap_item
          SET version = ?, column_id = ?, position = ?, priority = ?, completed_at = ?,
+             sync_override_at = ?, content_provenance = ?,
              archived_at = ?, archived_by = ?, archive_reason = ?, updated_at = ?
          WHERE id = ?`,
-      ).run(nextVersion, nextColId, nextPos, nextPriority, nextCompletedAt, nextArchivedAt, nextArchivedBy, nextArchiveReason, iso, idNum);
+      ).run(nextVersion, nextColId, nextPos, nextPriority, nextCompletedAt, nextSyncOverrideAt, nextProv, nextArchivedAt, nextArchivedBy, nextArchiveReason, iso, idNum);
 
       const kind: RoadmapEventKind = archiveEvent ?? (moved ? "moved" : addCheck.labels.length > 0 || remCheck.labels.length > 0 ? "labeled" : "updated");
       lastSeq = appendEvent(store, {
@@ -1207,7 +1326,7 @@ export function linkRoadmapTask(
   const relation: RoadmapTaskRelation = input.relation ?? "related";
 
   let syncedIdNum: number | null = null;
-  const result = store.transact(() => {
+  const result = transactRoadmap(store, () => {
     const found = readItemForWrite(store, ctx, itemIdRaw);
     if (!found.ok) return found;
     const { row, idNum } = found;
@@ -1319,6 +1438,29 @@ function computePromoteProposalDigest(payload: PromoteDigestPayload): string {
   }));
 }
 
+function computePromoteContentDigest(payload: Omit<PromoteDigestPayload, "itemVersion">): string {
+  return sha256Hex(JSON.stringify({
+    itemId: payload.itemId,
+    boardId: payload.boardId,
+    repo: payload.repo,
+    title: payload.title,
+    goal: payload.goal,
+    outOfScope: payload.outOfScope,
+    touches: payload.touches,
+    acceptance: payload.acceptance.map(a => ({ id: a.id, statement: a.statement, how: a.how, evidence: a.evidence })),
+    contentProvenance: payload.contentProvenance,
+    createdVia: payload.createdVia,
+    planning: payload.planning,
+    deliverable: payload.deliverable,
+    builderAgent: payload.builderAgent,
+    reviewerAgent: payload.reviewerAgent,
+    checks: payload.checks,
+    handoffIntent: payload.handoffIntent,
+    handoffIntentDigest: payload.handoffIntentDigest,
+    allowAdditionalTask: payload.allowAdditionalTask,
+  }));
+}
+
 export type PromotePreviewInput = {
   repo?: string | null;
   title?: string;
@@ -1334,6 +1476,8 @@ export type PromotePreviewInput = {
   handoffIntent?: unknown;
   handoffIntentDigest?: string | null;
   allowAdditionalTask?: boolean;
+  /** Provenance of the caller proposing this promotion (e.g. `"lead"` for Lead chat cards; monotonic). */
+  proposerProvenance?: RoadmapProvenance;
 };
 
 export function previewRoadmapPromote(
@@ -1383,7 +1527,8 @@ export function previewRoadmapPromote(
   const deliverable = input.deliverable ?? "branch";
   const checks: CheckLevel | null = input.checks !== undefined && input.checks !== null && isCheckLevel(input.checks) ? input.checks : null;
   const allowAdditionalTask = input.allowAdditionalTask === true;
-  const contentProvenance = String(row["content_provenance"]) as RoadmapProvenance;
+  const rowProvenance = String(row["content_provenance"]) as RoadmapProvenance;
+  const contentProvenance = raiseProvenance(rowProvenance, input.proposerProvenance ?? "person");
   const createdVia = String(row["created_via"]) as RoadmapCreatedVia;
   const itemVersion = Number(row["version"]);
   const boardId = String(row["board_id"]);
@@ -1401,10 +1546,20 @@ export function previewRoadmapPromote(
       return fail(409, "stale-proposal", "Handoff intent digest does not match.");
     }
   }
+  const metaErr = validatePromoteMetaStrings(touches, acceptance, confirmedIntent);
+  if (metaErr !== null) return metaErr;
 
-  const existingTaskIds = (store.handle.prepare(
-    "SELECT task_id FROM roadmap_item_task WHERE item_id = ? AND relation = 'promoted' ORDER BY created_at DESC",
-  ).all(idNum) as { task_id: string }[]).map(r => String(r.task_id));
+  const promotedTaskRows = store.handle.prepare(
+    `SELECT lt.task_id, tr.repo
+     FROM roadmap_item_task lt
+     JOIN task t ON t.id = lt.task_id
+     LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id
+     WHERE lt.item_id = ? AND lt.relation = 'promoted'
+     ORDER BY lt.created_at DESC`,
+  ).all(idNum) as { task_id: string; repo: string | null }[];
+  const existingTaskIds = promotedTaskRows
+    .filter(r => repoVisibleTo(access, r.repo == null ? null : String(r.repo)))
+    .map(r => String(r.task_id));
 
   const proposalDigest = computePromoteProposalDigest({
     itemId, itemVersion, boardId, repo: canonicalRepo, title, goal, outOfScope, touches, acceptance,
@@ -1478,6 +1633,8 @@ export type PromoteCommitInput = {
   handoffIntentDigest?: string | null;
   allowAdditionalTask?: boolean;
   idempotencyKey?: string;
+  /** When true (CLI retry without `--digest`), idempotency matches the version-agnostic content digest. */
+  allowVersionAgnosticReplay?: boolean;
 };
 
 export type PromoteCommitResult =
@@ -1511,12 +1668,8 @@ export function promoteRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemI
     id: a.id.trim(),
     statement: a.statement.trim(),
     how: a.how?.trim() || null,
-    evidence: [...a.evidence],
+    evidence: (a.evidence as readonly string[]).map(e => e.trim()).filter(Boolean),
   }));
-  for (const criterion of acceptance) {
-    const p = validateRoadmapText("Acceptance criterion", criterion.statement, { maxChars: 1_000, multiline: false });
-    if (p !== null) return fail(400, p.reason, p.message);
-  }
   const touches = (input.touches ?? []).map(t => t.trim()).filter(Boolean).slice(0, 50);
   const planning = input.planning ?? "auto";
   const deliverable = input.deliverable ?? "branch";
@@ -1535,8 +1688,15 @@ export function promoteRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemI
       return fail(409, "stale-proposal", "Handoff intent digest does not match.");
     }
   }
+  const metaErr = validatePromoteMetaStrings(touches, acceptance, confirmedIntent);
+  if (metaErr !== null) return metaErr;
+  const promoteIdemp = input.idempotencyKey?.trim();
+  if (promoteIdemp) {
+    const p = validateRoadmapText("Idempotency key", promoteIdemp, { maxChars: 200, multiline: false });
+    if (p !== null) return fail(400, p.reason, p.message);
+  }
 
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     const found = readItemForWrite(store, ctx, itemIdRaw);
     if (!found.ok) return found;
     const { row, idNum } = found;
@@ -1550,9 +1710,19 @@ export function promoteRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemI
     const liveVersion = Number(row["version"]);
     const itemId = formatRoadmapItemId(idNum);
     const boardId = String(row["board_id"]);
-    const contentProvenance = String(row["content_provenance"]) as RoadmapProvenance;
+    const rowProvenance = String(row["content_provenance"]) as RoadmapProvenance;
+    const contentProvenance = raiseProvenance(rowProvenance, ctx.provenance);
     const createdVia = String(row["created_via"]) as RoadmapCreatedVia;
     const originAutoReview = Number(row["origin_auto_review"] ?? 0) === 1;
+
+    const contentDigest = computePromoteContentDigest({
+      itemId, boardId, repo: canonicalRepo, title, goal, outOfScope, touches, acceptance,
+      contentProvenance, createdVia, planning, deliverable,
+      builderAgent: input.builderAgent ?? null,
+      reviewerAgent: input.reviewerAgent ?? null,
+      checks, handoffIntent: confirmedIntent, handoffIntentDigest: intentDigestStr,
+      allowAdditionalTask,
+    });
 
     // Check idempotency BEFORE version/already-promoted refusal so retries after a successful promote replay cleanly!
     const idempKey = input.idempotencyKey?.trim();
@@ -1561,12 +1731,26 @@ export function promoteRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemI
       const scope = `promote:${idNum}`;
       const existing = store.handle.prepare("SELECT request_digest, task_id FROM roadmap_idempotency WHERE scope = ? AND key = ?").get(scope, idempKey) as Record<string, unknown> | undefined;
       if (existing !== undefined) {
-        if (!hashesEqual(String(existing["request_digest"]), input.proposalDigest)) {
+        const storedRaw = String(existing["request_digest"]);
+        const sep = storedRaw.indexOf(":");
+        const storedProposalDigest = sep >= 0 ? storedRaw.slice(0, sep) : storedRaw;
+        const storedContentDigest = sep >= 0 ? storedRaw.slice(sep + 1) : null;
+        const matched = input.allowVersionAgnosticReplay === true
+          ? (storedContentDigest !== null ? hashesEqual(storedContentDigest, contentDigest) : hashesEqual(storedProposalDigest, input.proposalDigest))
+          : hashesEqual(storedProposalDigest, input.proposalDigest);
+        if (!matched) {
           return fail(409, "idempotency-conflict", "That idempotency key was already used for a different promotion.");
         }
         const taskId = existing["task_id"] == null ? null : String(existing["task_id"]);
+        if (taskId !== null) {
+          const tRef = store.lookupRef(taskId);
+          const tRepo = tRef?.repo ?? null;
+          if (!repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, tRepo)) {
+            return fail(403, "outside-ceiling", "That task is outside your access.");
+          }
+        }
         return {
-          ok: true, status: 200, version: 1, error: null, message: null,
+          ok: true as const, status: 200, version: 1 as const, error: null, message: null,
           itemId, taskId, taskHref: taskId ? `/t/${encodeURIComponent(taskId)}` : null, replayed: true,
         };
       }
@@ -1588,11 +1772,19 @@ export function promoteRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemI
       return fail(409, "stale-proposal", "The promotion details no longer match the previewed digest. Reload the preview and try again.");
     }
 
-    const existingPromoted = store.handle.prepare(
-      "SELECT task_id FROM roadmap_item_task WHERE item_id = ? AND relation = 'promoted' LIMIT 1",
-    ).get(idNum) as { task_id: string } | undefined;
-    if (existingPromoted !== undefined && !allowAdditionalTask) {
-      return fail(409, "already-promoted", `This item is already linked to task ${existingPromoted.task_id}. Confirm filing an additional task to continue.`);
+    const existingPromotedRows = store.handle.prepare(
+      `SELECT lt.task_id, tr.repo
+       FROM roadmap_item_task lt
+       JOIN task t ON t.id = lt.task_id
+       LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id
+       WHERE lt.item_id = ? AND lt.relation = 'promoted'
+       ORDER BY lt.created_at DESC`,
+    ).all(idNum) as { task_id: string; repo: string | null }[];
+    const visiblePromoted = existingPromotedRows.filter(r =>
+      repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, r.repo == null ? null : String(r.repo)),
+    );
+    if (visiblePromoted.length > 0 && !allowAdditionalTask) {
+      return fail(409, "already-promoted", `This item is already linked to task ${visiblePromoted[0]!.task_id}. Confirm filing an additional task to continue.`);
     }
 
     const filedVia = originAutoReview ? "roadmap:auto-review" : `${ROADMAP_FILED_VIA_PREFIX}${contentProvenance}`;
@@ -1662,7 +1854,7 @@ export function promoteRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemI
       const exp = new Date(ctx.now.getTime() + ROADMAP_LIMITS.idempotencyTtlMs).toISOString();
       store.handle.prepare(
         "INSERT INTO roadmap_idempotency (scope, key, request_digest, item_id, task_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      ).run(`promote:${idNum}`, idempKey, input.proposalDigest, idNum, filed.id, iso, exp);
+      ).run(`promote:${idNum}`, idempKey, `${expectedDigest}:${contentDigest}`, idNum, filed.id, iso, exp);
     }
 
     return {
@@ -1680,43 +1872,77 @@ export function saveRoadmapView(
   input: { id?: string; boardId?: string; name: string; shared?: boolean; isDefault?: boolean; spec: Record<string, unknown> },
 ): (RoadmapWriteResult & { viewId?: string }) {
   if (isAgentCaller(ctx)) return fail(403, "agent-forbidden", "Agents cannot create or modify saved Roadmap views.");
+  if (input.id !== undefined) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.id)) return fail(400, "bad-id", "Invalid view id.");
+    const idProb = validateRoadmapText("View id", input.id, { maxChars: 64, multiline: false });
+    if (idProb !== null) return fail(400, idProb.reason, idProb.message);
+  }
   const nameProblem = validateRoadmapText("View name", input.name, { maxChars: ROADMAP_LIMITS.maxViewName, multiline: false });
   if (nameProblem !== null) return fail(400, nameProblem.reason, nameProblem.message);
-  const specJson = JSON.stringify(input.spec);
-  if (Buffer.byteLength(specJson, "utf8") > 8_192) return fail(400, "too-long", "View specification exceeds 8 KiB.");
+  const checkedSpec = validateRoadmapSavedViewSpec(input.spec);
+  if (!checkedSpec.ok) return fail(400, checkedSpec.error, checkedSpec.message);
+  const { specJson } = checkedSpec;
+  if (checkedSpec.spec.filter.repo !== undefined) {
+    if (!canAccessBoardRepo(store, ctx, checkedSpec.spec.filter.repo)) {
+      return fail(403, "outside-ceiling", "That project is outside your access.");
+    }
+  }
   if (input.shared === true && ctx.role !== "approver") {
     return fail(403, "approver-required", "Only an approver can save a shared view.");
   }
 
-  const boardId = input.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
+  const requestedBoardId = input.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
   const viewId = input.id ?? `v_${sha256Hex(`${ctx.actor.person}:${input.name}:${ctx.now.toISOString()}`).slice(0, 12)}`;
   const owner = input.shared === true ? null : ctx.actor.person;
   const iso = ctx.now.toISOString();
 
-  return store.transact(() => {
-    if (boardId === ROADMAP_GLOBAL_BOARD_ID) ensureGlobalBoard(store, ctx.now);
-    const board = store.handle.prepare("SELECT id, repo FROM roadmap_board WHERE id = ?").get(boardId) as Record<string, unknown> | undefined;
-    if (board === undefined) return fail(404, "unknown-board", `Board ${boardId} was not found.`);
-    const boardRepo = board["repo"] == null ? null : String(board["repo"]);
-    if (boardRepo !== null && !repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, boardRepo)) {
-      return fail(404, "unknown-board", `Board ${boardId} was not found.`);
-    }
-
-    const existing = store.handle.prepare("SELECT owner FROM roadmap_view WHERE id = ?").get(viewId) as { owner: string | null } | undefined;
+  return transactRoadmap(store, () => {
+    const existing = store.handle.prepare("SELECT id, board_id, owner FROM roadmap_view WHERE id = ?").get(viewId) as { id: string; board_id: string; owner: string | null } | undefined;
     if (existing !== undefined) {
-      if (existing.owner === null && ctx.role !== "approver") return fail(403, "approver-required", "Only an approver can edit a shared view.");
-      if (existing.owner !== null && existing.owner !== ctx.actor.person) return fail(403, "not-owner", "You can only edit your own personal views.");
+      const existingBoard = store.handle.prepare("SELECT id, repo FROM roadmap_board WHERE id = ?").get(existing.board_id) as Record<string, unknown> | undefined;
+      if (existingBoard === undefined) return fail(404, "not-found", "That saved view was not found.");
+      const existingBoardRepo = existingBoard["repo"] == null ? null : String(existingBoard["repo"]);
+      if (existingBoardRepo !== null && !canAccessBoardRepo(store, ctx, existingBoardRepo)) {
+        return fail(404, "not-found", "That saved view was not found.");
+      }
+      if (input.boardId !== undefined && input.boardId !== existing.board_id) {
+        return fail(400, "board-mismatch", "A saved view cannot be moved to another board.");
+      }
+      if (existing.owner === null) {
+        if (ctx.role !== "approver") return fail(403, "approver-required", "Only an approver can edit a shared view.");
+        if (existingBoardRepo === null && !canManageGlobalBoard(store, ctx, existing.board_id)) {
+          return fail(403, "outside-ceiling", "Only an instance-wide approver can edit a shared Global view.");
+        }
+      } else {
+        if (existing.owner !== ctx.actor.person) return fail(403, "not-owner", "You can only edit your own personal views.");
+        if (input.shared === true) {
+          if (ctx.role !== "approver") return fail(403, "approver-required", "Only an approver can save a shared view.");
+          if (existingBoardRepo === null && !canManageGlobalBoard(store, ctx, existing.board_id)) {
+            return fail(403, "outside-ceiling", "Only an instance-wide approver can share a view on the Global board.");
+          }
+        }
+      }
       store.handle.prepare("UPDATE roadmap_view SET name = ?, spec_json = ?, is_default = ?, updated_at = ? WHERE id = ?")
         .run(input.name.trim(), specJson, input.isDefault ? 1 : 0, iso, viewId);
     } else {
-      const posRow = store.handle.prepare("SELECT COALESCE(MAX(position), 0) AS m FROM roadmap_view WHERE board_id = ?").get(boardId) as { m?: number } | undefined;
+      if (requestedBoardId === ROADMAP_GLOBAL_BOARD_ID) ensureGlobalBoard(store, ctx.now);
+      const board = store.handle.prepare("SELECT id, repo FROM roadmap_board WHERE id = ?").get(requestedBoardId) as Record<string, unknown> | undefined;
+      if (board === undefined) return fail(404, "unknown-board", `Board ${requestedBoardId} was not found.`);
+      const boardRepo = board["repo"] == null ? null : String(board["repo"]);
+      if (boardRepo !== null && !canAccessBoardRepo(store, ctx, boardRepo)) {
+        return fail(404, "unknown-board", `Board ${requestedBoardId} was not found.`);
+      }
+      if (boardRepo === null && input.shared === true && !canManageGlobalBoard(store, ctx, requestedBoardId)) {
+        return fail(403, "outside-ceiling", "Only an instance-wide approver can save a shared Global view.");
+      }
+      const posRow = store.handle.prepare("SELECT COALESCE(MAX(position), 0) AS m FROM roadmap_view WHERE board_id = ?").get(requestedBoardId) as { m?: number } | undefined;
       store.handle.prepare(
         "INSERT INTO roadmap_view (id, board_id, name, owner, spec_json, is_default, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ).run(viewId, boardId, input.name.trim(), owner, specJson, input.isDefault ? 1 : 0, Number(posRow?.m ?? 0) + 1000, iso, iso);
+      ).run(viewId, requestedBoardId, input.name.trim(), owner, specJson, input.isDefault ? 1 : 0, Number(posRow?.m ?? 0) + 1000, iso, iso);
     }
 
     return {
-      ok: true, status: 200, version: 1, error: null, message: null,
+      ok: true as const, status: 200, version: 1 as const, error: null, message: null,
       itemId: viewId, itemVersion: null, seq: null, affected: 1, replayed: false, viewId,
     };
   });
@@ -1725,14 +1951,25 @@ export function saveRoadmapView(
 export function deleteRoadmapView(store: Store, ctx: RoadmapWriteContext, viewId: string): RoadmapWriteResult {
   if (isAgentCaller(ctx)) return fail(403, "agent-forbidden", "Agents cannot delete saved Roadmap views.");
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(viewId)) return fail(400, "bad-id", "Invalid view id.");
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     const existing = store.handle.prepare("SELECT id, board_id, owner FROM roadmap_view WHERE id = ?").get(viewId) as { id: string; board_id: string; owner: string | null } | undefined;
     if (existing === undefined) return fail(404, "not-found", "That saved view was not found.");
-    if (existing.owner === null && ctx.role !== "approver") return fail(403, "approver-required", "Only an approver can delete a shared view.");
+    const board = store.handle.prepare("SELECT id, repo FROM roadmap_board WHERE id = ?").get(existing.board_id) as Record<string, unknown> | undefined;
+    if (board === undefined) return fail(404, "not-found", "That saved view was not found.");
+    const boardRepo = board["repo"] == null ? null : String(board["repo"]);
+    if (boardRepo !== null && !canAccessBoardRepo(store, ctx, boardRepo)) {
+      return fail(404, "not-found", "That saved view was not found.");
+    }
+    if (existing.owner === null) {
+      if (ctx.role !== "approver") return fail(403, "approver-required", "Only an approver can delete a shared view.");
+      if (boardRepo === null && !canManageGlobalBoard(store, ctx, existing.board_id)) {
+        return fail(403, "outside-ceiling", "Only an instance-wide approver can delete a shared Global view.");
+      }
+    }
     if (existing.owner !== null && existing.owner !== ctx.actor.person) return fail(403, "not-owner", "You can only delete your own personal views.");
     store.handle.prepare("DELETE FROM roadmap_view WHERE id = ?").run(viewId);
     return {
-      ok: true, status: 200, version: 1, error: null, message: null,
+      ok: true as const, status: 200, version: 1 as const, error: null, message: null,
       itemId: null, itemVersion: null, seq: null, affected: 1, replayed: false,
     };
   });
@@ -1761,6 +1998,8 @@ export function updateRoadmapConfig(
   if (input.columns !== undefined) {
     for (const c of input.columns) {
       if (!ROADMAP_COLUMN_ID_RE.test(c.id)) return fail(400, "bad-column", `Invalid column id ${c.id}.`);
+      const idProb = validateRoadmapText("Column id", c.id, { maxChars: 64, multiline: false });
+      if (idProb !== null) return fail(400, idProb.reason, idProb.message);
       const p = validateRoadmapText("Column name", c.name, { maxChars: ROADMAP_LIMITS.maxColumnName, multiline: false });
       if (p !== null) return fail(400, p.reason, p.message);
       if (c.wipLimit !== undefined && c.wipLimit !== null && (!Number.isInteger(c.wipLimit) || c.wipLimit < 1 || c.wipLimit > 999)) {
@@ -1768,17 +2007,25 @@ export function updateRoadmapConfig(
       }
     }
   }
+  if (input.defaultDisplay !== undefined && input.defaultDisplay !== null) {
+    const checkedDefault = validateRoadmapSavedViewSpec({ display: input.defaultDisplay });
+    if (!checkedDefault.ok) return fail(400, checkedDefault.error, checkedDefault.message);
+  }
 
   const boardId = input.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
   const iso = ctx.now.toISOString();
 
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     if (boardId === ROADMAP_GLOBAL_BOARD_ID) ensureGlobalBoard(store, ctx.now);
     const board = store.handle.prepare("SELECT id, repo, name, config_json FROM roadmap_board WHERE id = ?").get(boardId) as Record<string, unknown> | undefined;
     if (board === undefined) return fail(404, "unknown-board", `Board ${boardId} was not found.`);
     const boardRepo = board["repo"] == null ? null : String(board["repo"]);
-    if (boardRepo !== null && !repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, boardRepo)) {
-      return fail(404, "unknown-board", `Board ${boardId} was not found.`);
+    if (boardRepo !== null) {
+      if (!canAccessBoardRepo(store, ctx, boardRepo)) {
+        return fail(404, "unknown-board", `Board ${boardId} was not found.`);
+      }
+    } else if (!canManageGlobalBoard(store, ctx, boardId)) {
+      return fail(403, "outside-ceiling", "Only an instance-wide approver can change Global board settings. Split a dedicated project board to customize settings for your project.");
     }
 
     const existingCols = store.handle.prepare("SELECT id, name, role, wip_limit, position, archived_at FROM roadmap_column WHERE board_id = ?").all(boardId) as Record<string, unknown>[];
@@ -1826,10 +2073,12 @@ export function updateRoadmapConfig(
     if (!activeCols.includes(nextInbox)) return fail(400, "unknown-column", `Inbox column ${nextInbox} is not an active column on this board.`);
 
     let nextSchemas = existingCfg.schemas;
+    let nextSchemaHistory = mergeSchemaFieldHistory(existingCfg.schemaHistory, existingCfg.schemas);
     if (input.schemas !== undefined) {
-      const checkedSchemas = validateBoardSchemasUpdate(existingCfg.schemas, input.schemas);
+      const checkedSchemas = validateBoardSchemasUpdate(existingCfg.schemas, input.schemas, existingCfg.schemaHistory);
       if (!checkedSchemas.ok) return fail(checkedSchemas.status, checkedSchemas.error, checkedSchemas.message);
       nextSchemas = checkedSchemas.schemas;
+      nextSchemaHistory = checkedSchemas.history;
     }
 
     const nextDefaultDisplay = input.defaultDisplay !== undefined ? input.defaultDisplay : existingCfg.defaultDisplay;
@@ -1838,11 +2087,15 @@ export function updateRoadmapConfig(
       agentInboxColumnId: nextInbox,
       statusSync: input.statusSync ?? existingCfg.statusSync,
       schemas: nextSchemas,
+      ...(Object.keys(nextSchemaHistory).length > 0 ? { schemaHistory: nextSchemaHistory } : {}),
       ...(nextDefaultDisplay !== null ? { defaultDisplay: nextDefaultDisplay } : {}),
     };
     const nextConfigJson = JSON.stringify(nextConfig);
     if (Buffer.byteLength(nextConfigJson, "utf8") > ROADMAP_LIMITS.maxConfigBytes) {
       return fail(400, "config-too-large", "Board configuration exceeds 16 KiB.");
+    }
+    if (scanForSecrets(nextConfigJson).length > 0) {
+      return fail(400, "secret-detected", "Remove secrets, tokens, or private keys from Board configuration before saving.");
     }
 
     store.handle.prepare("UPDATE roadmap_board SET name = ?, config_json = ?, updated_at = ? WHERE id = ?")
@@ -1855,7 +2108,7 @@ export function updateRoadmapConfig(
     });
 
     return {
-      ok: true, status: 200, version: 1, error: null, message: null,
+      ok: true as const, status: 200, version: 1 as const, error: null, message: null,
       itemId: null, itemVersion: null, seq: null, affected: 1, replayed: false,
     };
   });
@@ -1891,7 +2144,7 @@ export function splitProjectBoard(
   const colPrefix = `p_${hash.slice(0, 8)}`;
   const iso = ctx.now.toISOString();
 
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     ensureGlobalBoard(store, ctx.now);
     const existing = store.handle.prepare("SELECT id, name, config_json FROM roadmap_board WHERE repo = ?").get(targetRepo) as Record<string, unknown> | undefined;
     const globalRow = store.handle.prepare("SELECT config_json FROM roadmap_board WHERE id = ?").get(ROADMAP_GLOBAL_BOARD_ID) as { config_json: string };

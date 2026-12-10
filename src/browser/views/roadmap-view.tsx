@@ -75,23 +75,23 @@ function normalizeDisplay(raw?: Partial<RoadmapDisplayOptions> | null): RoadmapD
 
 function normalizeFilter(raw?: RoadmapFilterSpec | null): RoadmapFilterSpec {
   const out: RoadmapFilterSpec = {};
-  if (!raw) return out;
-  const q = raw.q?.trim();
+  if (!raw || typeof raw !== "object") return out;
+  const q = typeof raw.q === "string" ? raw.q.trim() : "";
   if (q) out.q = q;
-  if (raw.repo) out.repo = raw.repo;
-  if (raw.columns && raw.columns.length > 0) out.columns = [...raw.columns];
-  if (raw.priorities && raw.priorities.length > 0) out.priorities = [...raw.priorities];
-  if (raw.labels && raw.labels.length > 0) out.labels = [...raw.labels];
-  if (raw.provenances && raw.provenances.length > 0) out.provenances = [...raw.provenances];
-  const actor = raw.actor?.trim();
+  if (typeof raw.repo === "string" && raw.repo) out.repo = raw.repo;
+  if (Array.isArray(raw.columns) && raw.columns.length > 0) out.columns = raw.columns.filter((c): c is string => typeof c === "string");
+  if (Array.isArray(raw.priorities) && raw.priorities.length > 0) out.priorities = raw.priorities.filter((p): p is RoadmapPriority => typeof p === "number" && p >= 0 && p <= 3);
+  if (Array.isArray(raw.labels) && raw.labels.length > 0) out.labels = raw.labels.filter((l): l is string => typeof l === "string");
+  if (Array.isArray(raw.provenances) && raw.provenances.length > 0) out.provenances = raw.provenances.filter((p): p is RoadmapProvenance => typeof p === "string");
+  const actor = typeof raw.actor === "string" ? raw.actor.trim() : "";
   if (actor) out.actor = actor;
-  if (raw.createdVia && raw.createdVia.length > 0) out.createdVia = [...raw.createdVia];
-  if (raw.schemas && raw.schemas.length > 0) out.schemas = [...raw.schemas];
-  if (raw.blocked) out.blocked = raw.blocked;
-  if (raw.hasSubItems) out.hasSubItems = true;
-  if (raw.due) out.due = raw.due;
-  if (raw.hasLinks) out.hasLinks = raw.hasLinks;
-  if (raw.includeArchived) out.includeArchived = true;
+  if (Array.isArray(raw.createdVia) && raw.createdVia.length > 0) out.createdVia = raw.createdVia.filter((v): v is RoadmapCreatedVia => typeof v === "string");
+  if (Array.isArray(raw.schemas) && raw.schemas.length > 0) out.schemas = raw.schemas.filter((s): s is string => typeof s === "string");
+  if (raw.blocked === "only" || raw.blocked === "unblocked") out.blocked = raw.blocked;
+  if (raw.hasSubItems === true) out.hasSubItems = true;
+  if (raw.due === "overdue" || raw.due === "week" || raw.due === "has" || raw.due === "none") out.due = raw.due;
+  if (raw.hasLinks === "any" || raw.hasLinks === "needs-you" || raw.hasLinks === "none") out.hasLinks = raw.hasLinks;
+  if (raw.includeArchived === true) out.includeArchived = true;
   return out;
 }
 
@@ -340,6 +340,9 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
   const [loadingCol, setLoadingCol] = useState<string | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const boardReqRef = useRef(0);
+  const detailReqRef = useRef(0);
+  const viewsReqRef = useRef(0);
   const openMenu = useKMenu();
 
   useEffect(() => {
@@ -367,10 +370,12 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
   }, []);
 
   const reloadBoard = useCallback(async (nextFilter?: RoadmapFilterSpec, nextBoardId?: string) => {
+    const seq = ++boardReqRef.current;
     const f = nextFilter ?? filter;
     const bid = nextBoardId ?? board.board.id;
     const params = buildQueryParams(bid, display, f, null, true);
     const res = await apiFetch<RoadmapBoardRead>("GET", `/engine/roadmap?${params.toString()}`, csrf);
+    if (seq !== boardReqRef.current) return;
     if (res.ok && res.data) {
       setBoard(res.data);
       setBannerError(null);
@@ -380,8 +385,9 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
   }, [board.board.id, csrf, display, filter]);
 
   const loadViewsMeta = useCallback(async (boardId: string, selectViewId?: string | null) => {
+    const seq = ++viewsReqRef.current;
     const res = await apiFetch<RoadmapViewsRead>("GET", `/engine/roadmap/views?board=${encodeURIComponent(boardId)}`, csrf);
-    if (!res.ok || !res.data || res.data.version !== 1) return null;
+    if (seq !== viewsReqRef.current || !res.ok || !res.data || res.data.version !== 1) return null;
     setViewsMeta(res.data);
     if (selectViewId) {
       const target = res.data.views.find(v => v.id === selectViewId);
@@ -478,9 +484,11 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
   }, [display, loadViewsMeta, reloadBoard, syncUrl]);
 
   const openDetail = useCallback(async (itemId: string, trigger: HTMLElement | null = null) => {
+    const seq = ++detailReqRef.current;
     setSheetTrigger(trigger);
     setPeekCard(null);
     const res = await apiFetch<RoadmapItemDetailRead>("GET", `/engine/roadmap/items/${encodeURIComponent(itemId)}`, csrf);
+    if (seq !== detailReqRef.current) return;
     if (res.ok && res.data) {
       setSheetDetail(res.data);
       setBannerError(null);
@@ -491,13 +499,15 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
 
   const refreshDetail = useCallback(async () => {
     if (!sheetDetail) return;
+    const seq = ++detailReqRef.current;
     const res = await apiFetch<RoadmapItemDetailRead>("GET", `/engine/roadmap/items/${encodeURIComponent(sheetDetail.item.id)}`, csrf);
-    if (res.ok && res.data) setSheetDetail(res.data);
+    if (seq === detailReqRef.current && res.ok && res.data) setSheetDetail(res.data);
     await reloadBoard();
   }, [sheetDetail, csrf, reloadBoard]);
 
   // Live updates via SSE `room=roadmap[:<boardId>]`
-  useLiveRoom(board.board.id === ROADMAP_GLOBAL_BOARD_ID ? view.room : `roadmap:${board.board.id}`, event => {
+  const liveRoom = board.board.id === ROADMAP_GLOBAL_BOARD_ID ? "roadmap" : `roadmap:${board.board.id}`;
+  useLiveRoom(liveRoom, event => {
     if (event === "change" || event === "reload") {
       void reloadBoard();
       if (sheetDetail) void openDetail(sheetDetail.item.id, sheetTrigger);
@@ -634,30 +644,37 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     await loadViewsMeta(board.board.id);
   };
 
-  const loadMoreColumn = async (columnId: string, cursor: string) => {
+  const loadMoreColumn = async (columnId: string, cursor: string | null) => {
+    const seq = boardReqRef.current;
+    const bid = board.board.id;
     setLoadingCol(columnId);
-    const params = new URLSearchParams({ board: board.board.id, cursor });
-    if (filter.repo) params.set("project", filter.repo);
+    const params = buildQueryParams(bid, display, filter, null, true);
+    if (cursor) params.set("cursor", cursor);
     const res = await apiFetch<RoadmapColumnPageRead>(
       "GET",
       `/engine/roadmap/column/${encodeURIComponent(columnId)}?${params.toString()}`,
       csrf,
     );
     setLoadingCol(null);
+    if (seq !== boardReqRef.current) return;
     if (!res.ok || !res.data) {
       setBannerError(res.error || "Could not load more items.");
       return;
     }
     const page = res.data;
-    setBoard(prev => ({
+    setBoard(prev => prev.board.id !== bid ? prev : ({
       ...prev,
-      columns: prev.columns.map(col => col.id !== columnId ? col : {
-        ...col,
-        items: [...col.items, ...page.items.filter(n => !col.items.some(e => e.id === n.id))],
-        shownCount: col.shownCount + page.items.length,
-        hasMore: page.hasMore,
-        nextCursor: page.nextCursor,
-      }),
+      columns: prev.columns.map(col => col.id !== columnId ? col : (() => {
+        const merged = [...col.items, ...page.items.filter(n => !col.items.some(e => e.id === n.id))];
+        return {
+          ...col,
+          items: merged,
+          shownCount: merged.length,
+          totalCount: page.totalCount,
+          hasMore: page.hasMore,
+          nextCursor: page.nextCursor,
+        };
+      })()),
     }));
   };
 
@@ -1011,14 +1028,14 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
               ) : (
                 col.items.map(card => renderCard(card, col.role))
               )}
-              {col.hasMore && col.nextCursor && (
+              {col.hasMore && (
                 <KButton
                   variant="outline"
                   sm
                   label="Load more"
                   busy={loadingCol === col.id ? "Loading…" : false}
                   disabled={loadingCol === col.id}
-                  onClick={() => { void loadMoreColumn(col.id, col.nextCursor!); }}
+                  onClick={() => { void loadMoreColumn(col.id, col.nextCursor); }}
                 />
               )}
             </div>
@@ -1139,14 +1156,14 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
                       );
                     })
                   )}
-                  {col.hasMore && col.nextCursor && (
+                  {col.hasMore && (
                     <div className="rm-toolbar" style={{ padding: "8px 12px" }}>
                       <KButton
                         variant="outline"
                         sm
                         label="Load more"
                         busy={loadingCol === col.id ? "Loading…" : false}
-                        onClick={() => { void loadMoreColumn(col.id, col.nextCursor!); }}
+                        onClick={() => { void loadMoreColumn(col.id, col.nextCursor); }}
                       />
                     </div>
                   )}
@@ -1501,6 +1518,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         >
           <Suspense fallback={<KNote>Loading item…</KNote>}>
             <LazyItemDetailBody
+              key={sheetDetail.item.id}
               detail={sheetDetail}
               csrf={csrf}
               inSheet

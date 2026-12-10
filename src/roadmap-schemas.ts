@@ -48,11 +48,33 @@ function allSchemasForBoard(boardSchemas: readonly RoadmapSchemaDef[]): RoadmapS
   return out;
 }
 
-/** Validate a board's custom schema definitions update (<=12, valid IDs, immutable field kinds). */
+export type RoadmapSchemaFieldHistory = Record<string, Record<string, RoadmapSchemaFieldKind>>;
+
+/** Merge active schema definitions into the immutable per-schema field-kind history. */
+export function mergeSchemaFieldHistory(
+  prior: Readonly<Record<string, Readonly<Record<string, RoadmapSchemaFieldKind>>>>,
+  schemas: readonly RoadmapSchemaDef[],
+): RoadmapSchemaFieldHistory {
+  const next: RoadmapSchemaFieldHistory = {};
+  for (const [id, fields] of Object.entries(prior)) {
+    next[id] = { ...fields };
+  }
+  for (const def of schemas) {
+    const entry = next[def.id] ?? {};
+    for (const f of def.fields) {
+      if (entry[f.name] === undefined) entry[f.name] = f.kind;
+    }
+    next[def.id] = entry;
+  }
+  return next;
+}
+
+/** Validate a board's custom schema definitions update (<=12, valid IDs, immutable field kinds including retired versions). */
 export function validateBoardSchemasUpdate(
   existing: readonly RoadmapSchemaDef[],
   incoming: readonly RoadmapSchemaDef[],
-): { ok: true; schemas: RoadmapSchemaDef[] } | SchemaValidationError {
+  historical: Readonly<Record<string, Readonly<Record<string, RoadmapSchemaFieldKind>>>> = {},
+): { ok: true; schemas: RoadmapSchemaDef[]; history: RoadmapSchemaFieldHistory } | SchemaValidationError {
   if (incoming.length > ROADMAP_LIMITS.maxSchemasPerBoard) {
     return {
       ok: false,
@@ -61,7 +83,7 @@ export function validateBoardSchemasUpdate(
       message: `At most ${ROADMAP_LIMITS.maxSchemasPerBoard} custom schemas per board.`,
     };
   }
-  const existingById = new Map(existing.map(s => [s.id, s]));
+  const historyBase = mergeSchemaFieldHistory(historical, existing);
   const seenIds = new Set<string>();
   const normalized: RoadmapSchemaDef[] = [];
 
@@ -86,8 +108,7 @@ export function validateBoardSchemasUpdate(
       return { ok: false, status: 422, error: "schema-invalid", message: `Schema ${id} can define at most ${MAX_FIELDS_PER_SCHEMA} fields.` };
     }
 
-    const prev = existingById.get(id);
-    const prevFieldKind = new Map<string, RoadmapSchemaFieldKind>(prev?.fields.map(f => [f.name, f.kind]) ?? []);
+    const prevFieldKind = historyBase[id] ?? {};
     const seenFields = new Set<string>();
     const cleanFields: RoadmapSchemaField[] = [];
 
@@ -103,7 +124,7 @@ export function validateBoardSchemasUpdate(
       if (!ROADMAP_SCHEMA_FIELD_KINDS.includes(f.kind)) {
         return { ok: false, status: 422, error: "schema-invalid", message: `Unsupported field type "${String(f.kind)}" in schema ${id}.` };
       }
-      const oldKind = prevFieldKind.get(name);
+      const oldKind = prevFieldKind[name];
       if (oldKind !== undefined && oldKind !== f.kind) {
         return {
           ok: false,
@@ -136,7 +157,7 @@ export function validateBoardSchemasUpdate(
     normalized.push({ id, title: raw.title.trim(), fields: cleanFields });
   }
 
-  return { ok: true, schemas: normalized };
+  return { ok: true, schemas: normalized, history: mergeSchemaFieldHistory(historyBase, normalized) };
 }
 
 type StoredFieldValue = string | number | boolean | null;

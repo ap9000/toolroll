@@ -191,6 +191,25 @@ test("promote previews by default, refuses stale --digest, commits with --yes, a
   const taskId = String(committed.body["taskId"]);
   expect(taskId.length).toBeGreaterThan(0);
 
+  // BLOCKER 19: replaying identical promote with original --digest and --key succeeds cleanly!
+  const replayWithDigest = await cli(["promote", "rm-1", "--yes", "--digest", digest, "--key", "k-prom-1"]);
+  expect(replayWithDigest.code).toBe(0);
+  expect(replayWithDigest.body).toMatchObject({ ok: true, applied: true, itemId: "rm-1", taskId, replayed: true });
+
+  // BLOCKER 19: replaying identical promote WITHOUT --digest and same --key also succeeds cleanly!
+  await cli(["add", "Build retry queue", "--repo", repo, "--body", "Backoff failed deliveries."]);
+  const firstNoDigest = await cli(["promote", "rm-2", "--yes", "--key", "k-prom-2"]);
+  expect(firstNoDigest.code).toBe(0);
+  const taskId2 = String(firstNoDigest.body["taskId"]);
+  const replayNoDigest = await cli(["promote", "rm-2", "--yes", "--key", "k-prom-2"]);
+  expect(replayNoDigest.code).toBe(0);
+  expect(replayNoDigest.body).toMatchObject({ ok: true, applied: true, itemId: "rm-2", taskId: taskId2, replayed: true });
+
+  // Reusing same key with different title still refuses with idempotency-conflict.
+  const conflict = await cli(["promote", "rm-2", "--yes", "--title", "Different title", "--key", "k-prom-2"]);
+  expect(conflict.code).toBe(3);
+  expect(conflict.body["reason"]).toBe("idempotency-conflict");
+
   // Unlink & re-link via `roadmap link`.
   expect((await cli(["link", "rm-1", taskId, "--unlink"])).code).toBe(0);
   expect((await cli(["link", "rm-1", taskId, "--relation", "related"])).code).toBe(0);

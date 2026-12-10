@@ -2752,9 +2752,22 @@ function roadmapUpdateActionSpec(): ActionSpec {
       const detail = readRoadmapItemDetail(store, access, now, itemId);
       if (detail === null) throw Error(`Roadmap item ${itemId} was not found in your projects.`);
       const parts: string[] = [`Item: ${detail.item.id} — ${detail.item.title}`];
-      if (typeof input["title"] === "string") parts.push(`New title: ${input["title"].trim().slice(0, 140)}`);
-      if (typeof input["body"] === "string") parts.push(`Description updated (${input["body"].length} chars)`);
+      if (typeof input["title"] === "string") parts.push(`New title: ${input["title"].trim()}`);
+      if (typeof input["body"] === "string") {
+        parts.push(input["body"] === "" ? "Description: (cleared)" : `Description:\n${input["body"]}`);
+      }
       if (typeof input["priority"] === "number") parts.push(`Priority: ${input["priority"]}`);
+      if (input["dueAt"] !== undefined) {
+        const dueText = input["dueAt"] === null || String(input["dueAt"]).trim() === "" ? "(cleared)" : String(input["dueAt"]).trim();
+        parts.push(`Due date: ${dueText}`);
+      }
+      if (input["fields"] !== undefined && input["fields"] !== null && typeof input["fields"] === "object" && !Array.isArray(input["fields"])) {
+        const entries = Object.entries(input["fields"] as Record<string, string | number | boolean | null>)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        for (const [k, v] of entries) {
+          parts.push(`Field ${k}: ${v === null ? "(cleared)" : String(v)}`);
+        }
+      }
       if (Array.isArray(input["labelsAdd"]) && input["labelsAdd"].length > 0) parts.push(`Add labels: ${(input["labelsAdd"] as string[]).join(", ")}`);
       if (Array.isArray(input["labelsRemove"]) && input["labelsRemove"].length > 0) parts.push(`Remove labels: ${(input["labelsRemove"] as string[]).join(", ")}`);
       return {
@@ -2777,33 +2790,35 @@ function roadmapUpdateActionSpec(): ActionSpec {
         role: "approver",
         now,
       };
-      const hasFieldPatch = req["title"] !== undefined || req["body"] !== undefined || req["priority"] !== undefined || req["dueAt"] !== undefined || req["fields"] !== undefined;
-      if (hasFieldPatch) {
-        const res = updateRoadmapItem(store, ctx, itemId, {
-          version: itemVersion,
-          ...(typeof req["title"] === "string" ? { title: req["title"] } : {}),
-          ...(typeof req["body"] === "string" ? { body: req["body"] } : {}),
-          ...(typeof req["priority"] === "number" ? { priority: req["priority"] as RoadmapPriority } : {}),
-          ...(req["dueAt"] !== undefined ? { dueAt: req["dueAt"] as string | null } : {}),
-          ...(req["fields"] !== undefined ? { fields: req["fields"] as Record<string, string | number | boolean | null> } : {}),
-        });
-        if (!res.ok) throw Error(res.message);
-      }
-      const add = Array.isArray(req["labelsAdd"]) ? (req["labelsAdd"] as string[]) : [];
-      const remove = Array.isArray(req["labelsRemove"]) ? (req["labelsRemove"] as string[]) : [];
-      if (add.length > 0 || remove.length > 0) {
-        const lbl = mutateRoadmapLabels(store, ctx, itemId, {
-          ...(add.length > 0 ? { add } : {}),
-          ...(remove.length > 0 ? { remove } : {}),
-        });
-        if (!lbl.ok) throw Error(lbl.message);
-      }
+      store.transact(() => {
+        const hasFieldPatch = req["title"] !== undefined || req["body"] !== undefined || req["priority"] !== undefined || req["dueAt"] !== undefined || req["fields"] !== undefined;
+        if (hasFieldPatch) {
+          const res = updateRoadmapItem(store, ctx, itemId, {
+            version: itemVersion,
+            ...(typeof req["title"] === "string" ? { title: req["title"] } : {}),
+            ...(typeof req["body"] === "string" ? { body: req["body"] } : {}),
+            ...(typeof req["priority"] === "number" ? { priority: req["priority"] as RoadmapPriority } : {}),
+            ...(req["dueAt"] !== undefined ? { dueAt: req["dueAt"] as string | null } : {}),
+            ...(req["fields"] !== undefined ? { fields: req["fields"] as Record<string, string | number | boolean | null> } : {}),
+          });
+          if (!res.ok) throw Error(res.message);
+        }
+        const add = Array.isArray(req["labelsAdd"]) ? (req["labelsAdd"] as string[]) : [];
+        const remove = Array.isArray(req["labelsRemove"]) ? (req["labelsRemove"] as string[]) : [];
+        if (add.length > 0 || remove.length > 0) {
+          const lbl = mutateRoadmapLabels(store, ctx, itemId, {
+            ...(add.length > 0 ? { add } : {}),
+            ...(remove.length > 0 ? { remove } : {}),
+          });
+          if (!lbl.ok) throw Error(lbl.message);
+        }
+      });
       return actionDone(`Updated Roadmap item ${itemId}.`, `/roadmap/${encodeURIComponent(itemId)}`);
     },
   };
 }
 
-/** Slice 1B: stale-safe, digest-bound Lead promotion proposal (`propose_roadmap_promote`). Kept last to preserve ordinals. */
+/** Slice 1B: stale-safe, digest-bound Lead promotion proposal (`propose_roadmap_task`). Kept last to preserve ordinals. */
 function roadmapPromoteActionSpec(): ActionSpec {
   return {
     prepare: ({ store, who, repo, project, input }) => {
@@ -2841,6 +2856,7 @@ function roadmapPromoteActionSpec(): ActionSpec {
         ...(builderAgent !== null ? { builderAgent } : {}),
         ...(reviewerAgent !== null ? { reviewerAgent } : {}),
         ...(input["allowAdditionalTask"] === true ? { allowAdditionalTask: true } : {}),
+        proposerProvenance: "lead",
       });
       if (!prev.ok) throw Error(prev.message);
       const p = prev.preview;
@@ -2867,7 +2883,16 @@ function roadmapPromoteActionSpec(): ActionSpec {
           `Roadmap item: ${p.itemId} (v${p.itemVersion})`,
           `Project: ${project}`,
           `Task title: ${p.title}`,
-          `Goal: ${p.goal.slice(0, 280)}${p.goal.length > 280 ? "…" : ""}`,
+          `Goal:\n${p.goal}`,
+          ...(p.outOfScope !== null ? [`Out of scope:\n${p.outOfScope}`] : []),
+          ...(p.touches.length > 0 ? [`Touches: ${p.touches.join(", ")}`] : []),
+          ...(p.acceptance.length > 0 ? [`Acceptance:\n${p.acceptance.map(a => `- ${a.statement}${a.how ? ` (${a.how})` : ""}`).join("\n")}`] : []),
+          `Planning: ${p.planning}`,
+          `Deliverable: ${p.deliverable}`,
+          `Checks: ${p.checks ?? "project default"}`,
+          ...(builderAgent !== null ? [`Builder: ${builderAgent.provider}:${builderAgent.model}`] : []),
+          ...(reviewerAgent !== null ? [`Reviewer: ${reviewerAgent.provider}:${reviewerAgent.model}`] : []),
+          ...(p.allowAdditionalTask ? ["Additional task: allowed"] : []),
           ...(p.quarantined ? ["Contains agent or external text — approving the task still requires your explicit review."] : []),
           ...(p.requiresAdditionalAck ? [`Already linked to: ${p.existingTaskIds.join(", ")}`] : []),
         ],
@@ -2879,7 +2904,7 @@ function roadmapPromoteActionSpec(): ActionSpec {
       const ctx: RoadmapWriteContext = {
         actor: { person: actor, agent: null },
         createdVia: "console",
-        provenance: "person",
+        provenance: "lead",
         repos: [...who.repos],
         includeUnscoped: acct?.projects === null,
         role: "approver",

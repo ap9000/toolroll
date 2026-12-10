@@ -971,7 +971,7 @@ export async function runRoadmapCommand(
     const p = prev.preview;
     if (p.repo === null) return fail("missing-repo", "Choose a project with --repo <path> before creating a task.", EXIT.usage);
     const givenDigest = text(flags, "digest");
-    if (givenDigest !== null && givenDigest !== p.proposalDigest) {
+    if (givenDigest !== null && idempotencyKey === undefined && givenDigest !== p.proposalDigest) {
       return fail("stale-proposal", "This item changed since the preview. Re-run without --yes to inspect the latest proposal.", EXIT.refused, {
         expectedDigest: p.proposalDigest,
       });
@@ -990,6 +990,7 @@ export async function runRoadmapCommand(
       checks: p.checks,
       allowAdditionalTask: p.allowAdditionalTask,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+      ...(idempotencyKey !== undefined && givenDigest === null ? { allowVersionAgnosticReplay: true } : {}),
     });
     if (!promoted.ok) return fail(promoted.error, promoted.message, exitForStatus(promoted.status));
     return ok({

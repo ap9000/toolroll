@@ -238,7 +238,7 @@ describe("Roadmap HTTP, Engine API, and SSE", () => {
     const viewPut = await apiJson(h.base, "PUT", "/engine/roadmap/views", alex, {
       name: "Active bugs",
       shared: false,
-      spec: { where: "kind=bug" },
+      spec: { filter: { labels: ["kind=bug"] } },
     });
     expect(viewPut.status).toBe(200);
     expect(roadmapMutatedSchema.parse(viewPut.json).ok).toBe(true);
@@ -538,5 +538,75 @@ describe("Roadmap HTTP, Engine API, and SSE", () => {
     const splitBoard = await apiJson(h.base, "GET", `/engine/roadmap?board=${encodeURIComponent(splitJson.boardId)}`, alex);
     expect(splitBoard.status).toBe(200);
     expect(roadmapBoardSchema.parse(splitBoard.json).totalCount).toBe(3);
+
+    // BLOCKER 13: project board (`proj:<16hex>`) joins its SSE room (authorized viewer succeeds, hidden viewer gets 404)
+    const projRoomName = `roadmap:${splitJson.boardId}`;
+    const sseAbort = new AbortController();
+    const sseRes = await fetch(`${h.base}/live?room=${encodeURIComponent(projRoomName)}`, {
+      headers: { cookie: alex.cookie },
+      signal: sseAbort.signal,
+    });
+    expect(sseRes.status).toBe(200);
+    sseAbort.abort();
+
+    // Split repoB and verify Sam (restricted to repoA) gets 404 trying to join repoB's SSE room
+    const splitB = await apiJson(h.base, "POST", "/engine/roadmap/split", alex, { repo: h.repoB });
+    expect(splitB.status).toBe(201);
+    const boardBId = (splitB.json as { boardId: string }).boardId;
+    const deniedSse = await fetch(`${h.base}/live?room=${encodeURIComponent(`roadmap:${boardBId}`)}`, {
+      headers: { cookie: sam.cookie },
+    });
+    expect(deniedSse.status).toBe(404);
+  });
+
+  test("BLOCKER 16 & 18: column endpoint applies active filters and link endpoint honors action='unlink'", async () => {
+    const h = await startHarness();
+    const alex = await h.signIn("alex");
+
+    // Seed tasks and items
+    h.store.createTask({ id: "t-unlink-1", title: "Task to unlink" }, NOW);
+    const tref = h.store.refFor("built-in", "t-unlink-1");
+    h.store.placeTask(tref.id, h.repoA, {}, NOW);
+
+    const a1 = await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "High priority bug",
+      repo: h.repoA,
+      priority: 3,
+      labels: ["area=api"],
+    });
+    const a2 = await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "Low priority doc",
+      repo: h.repoA,
+      priority: 1,
+      labels: ["area=docs"],
+    });
+    expect(a1.status).toBe(201);
+    expect(a2.status).toBe(201);
+    const id1 = (a1.json as { itemId: string }).itemId;
+
+    // BLOCKER 16: GET /engine/roadmap/column/inbox with priority=3&where=area=api returns only matching items
+    const colPage = await apiJson(h.base, "GET", "/engine/roadmap/column/inbox?priority=3&where=area%3Dapi", alex);
+    expect(colPage.status).toBe(200);
+    const parsedPage = roadmapColumnPageSchema.parse(colPage.json);
+    expect(parsedPage.totalCount).toBe(1);
+    expect(parsedPage.items.map(i => i.id)).toEqual([id1]);
+
+    // BLOCKER 18: POST /engine/roadmap/items/:id/link with { action: "link" } links, then { action: "unlink" } unlinks!
+    const linked = await apiJson(h.base, "POST", `/engine/roadmap/items/${id1}/link`, alex, {
+      action: "link",
+      taskId: "t-unlink-1",
+      relation: "related",
+    });
+    expect(linked.status).toBe(200);
+    const afterLink = roadmapItemDetailSchema.parse((await apiJson(h.base, "GET", `/engine/roadmap/items/${id1}`, alex)).json);
+    expect(afterLink.item.allLinkedTasks.map(t => t.taskId)).toEqual(["t-unlink-1"]);
+
+    const unlinked = await apiJson(h.base, "POST", `/engine/roadmap/items/${id1}/link`, alex, {
+      action: "unlink",
+      taskId: "t-unlink-1",
+    });
+    expect(unlinked.status).toBe(200);
+    const afterUnlink = roadmapItemDetailSchema.parse((await apiJson(h.base, "GET", `/engine/roadmap/items/${id1}`, alex)).json);
+    expect(afterUnlink.item.allLinkedTasks).toEqual([]);
   });
 });

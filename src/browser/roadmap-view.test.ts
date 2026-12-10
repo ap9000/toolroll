@@ -514,3 +514,164 @@ test("Display options popover, + Filter + AI filter preview, Saved views Revert/
     expect(fetchCalls.some(c => c.url === "/engine/roadmap/import" && c.body?.["apply"] === true)).toBe(true);
   });
 });
+
+test("BLOCKER 14: live version refresh preserves dirty title/body draft and exposes conflict actions", async () => {
+  const d1 = sampleDetail();
+  const view1: BrowserRoadmapItemView = { kind: "roadmap-item", detail: d1, room: "roadmap" };
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => {
+    root!.render(createElement(RoadmapItemView, { view: view1, csrf: "csrf-rm" }));
+  });
+
+  // Start editing title & body
+  const editBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Edit")!;
+  await act(async () => { editBtn.click(); });
+  const titleInput = document.querySelector('input[type="text"], input:not([type])') as HTMLInputElement;
+  expect(titleInput).not.toBeNull();
+  await act(async () => {
+    Reflect.set(HTMLInputElement.prototype, "value", "My unsaved in-progress title", titleInput);
+    titleInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  // Simulate SSE refresh bumping item version (e.g. another person added a comment or edited the item)
+  const d2 = sampleDetail({
+    item: {
+      ...d1.item,
+      version: 2,
+      title: "Remote concurrent title",
+    },
+  });
+  await act(async () => {
+    root!.render(createElement(RoadmapItemView, { view: { kind: "roadmap-item", detail: d2, room: "roadmap" }, csrf: "csrf-rm" }));
+  });
+
+  // Must remain in edit mode, preserve the unsaved draft, and show a conflict notice
+  const stillInput = document.querySelector('input[type="text"], input:not([type])') as HTMLInputElement | null;
+  expect(stillInput).not.toBeNull();
+  expect(stillInput!.value).toBe("My unsaved in-progress title");
+  expect(document.querySelector("[data-roadmap-edit-conflict]")).not.toBeNull();
+});
+
+test("BLOCKER 15: switching items in detail sheet resets comment draft so it never posts to the next item", async () => {
+  const detail1 = sampleDetail();
+  const detail2 = sampleDetail({
+    item: {
+      ...sampleDetail().item,
+      id: "rm-2",
+      title: "Review release notes",
+    },
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.includes("/engine/roadmap/items/rm-1")) {
+      return new Response(JSON.stringify(detail1), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.includes("/engine/roadmap/items/rm-2")) {
+      return new Response(JSON.stringify(detail2), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ version: 1, boardId: "global", views: [], defaultDisplay: null, boards: [], schemas: [], ingestNotice: null }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }));
+
+  await mountBoard();
+  const card1 = document.querySelector('[data-roadmap-card="rm-1"]') as HTMLElement;
+  await act(async () => { card1.click(); });
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-roadmap-detail="rm-1"]')).not.toBeNull();
+  });
+
+  // Type a comment draft on rm-1
+  const commentArea = document.querySelector('textarea[aria-label="Add a comment"]') as HTMLTextAreaElement;
+  expect(commentArea).not.toBeNull();
+  await act(async () => {
+    Reflect.set(HTMLTextAreaElement.prototype, "value", "Draft meant only for rm-1", commentArea);
+    commentArea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(commentArea.value).toBe("Draft meant only for rm-1");
+
+  // Click Next item -> moves to rm-2; comment draft MUST be cleared!
+  const nextBtn = document.querySelector('button[aria-label="Next item"]') as HTMLButtonElement;
+  expect(nextBtn).not.toBeNull();
+  await act(async () => { nextBtn.click(); });
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-roadmap-detail="rm-2"]')).not.toBeNull();
+  });
+  const commentArea2 = document.querySelector('textarea[aria-label="Add a comment"]') as HTMLTextAreaElement;
+  expect(commentArea2.value).toBe("");
+});
+
+test("BLOCKER 16 & 17 (browser): Load more forwards all active filters and works even when column starts with 0 shown", async () => {
+  const urls: string[] = [];
+  const board = sampleBoard({
+    columns: [
+      { id: "inbox", name: "Inbox", role: "inbox", position: 1000, wipLimit: null, totalCount: 25, shownCount: 1, hasMore: true, items: [sampleCard({ id: "rm-1", priority: 3 })], nextCursor: "cur1" },
+      { id: "next_up", name: "Next up", role: "next_up", position: 2000, wipLimit: null, totalCount: 20, shownCount: 0, hasMore: true, items: [], nextCursor: null },
+      { id: "in_progress", name: "In progress", role: "in_progress", position: 3000, wipLimit: null, totalCount: 0, shownCount: 0, hasMore: false, items: [], nextCursor: null },
+      { id: "done", name: "Done", role: "done", position: 4000, wipLimit: null, totalCount: 0, shownCount: 0, hasMore: false, items: [], nextCursor: null },
+    ],
+    totalCount: 45,
+    shownCount: 1,
+  });
+
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    urls.push(url);
+    if (url.startsWith("/engine/roadmap/column/")) {
+      return new Response(JSON.stringify({
+        version: 1,
+        boardId: "global",
+        columnId: url.includes("/next_up") ? "next_up" : "inbox",
+        items: [sampleCard({ id: "rm-99", columnId: url.includes("/next_up") ? "next_up" : "inbox", priority: 3 })],
+        totalCount: 25,
+        hasMore: false,
+        nextCursor: null,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.startsWith("/engine/roadmap/views")) {
+      return new Response(JSON.stringify({ version: 1, boardId: "global", views: [], defaultDisplay: null, boards: [], schemas: [], ingestNotice: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify(board), { status: 200, headers: { "content-type": "application/json" } });
+  }));
+
+  const view: BrowserRoadmapView = {
+    kind: "roadmap",
+    layout: "board",
+    board,
+    room: "roadmap",
+    selectedItem: null,
+    query: { repo: "/repos/shop", q: "webhook", archived: true },
+  };
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => {
+    root!.render(createElement(RoadmapView, { view, csrf: "csrf-rm" }));
+  });
+
+  // Click Load more in Inbox -> must include q=webhook, project=/repos/shop, archived=1, cursor=cur1
+  const inboxLoadMore = document.querySelector('.rm-col[data-column-id="inbox"] button:not([aria-label])') as HTMLButtonElement;
+  expect(inboxLoadMore?.textContent).toContain("Load more");
+  await act(async () => { inboxLoadMore.click(); });
+  await vi.waitFor(() => {
+    expect(urls.some(u => u.includes("/engine/roadmap/column/inbox?"))).toBe(true);
+  });
+  const inboxCall = urls.find(u => u.includes("/engine/roadmap/column/inbox?"))!;
+  expect(inboxCall).toContain("q=webhook");
+  expect(inboxCall).toContain("archived=1");
+  expect(inboxCall).toContain("cursor=cur1");
+
+  // Column with shownCount=0, hasMore=true, nextCursor=null MUST still render Load more and load without cursor
+  const nextUpLoadMore = [...document.querySelectorAll<HTMLButtonElement>('.rm-col[data-column-id="next_up"] button')].find(b => b.textContent?.includes("Load more"));
+  expect(nextUpLoadMore).toBeDefined();
+  await act(async () => { nextUpLoadMore!.click(); });
+  await vi.waitFor(() => {
+    expect(urls.some(u => u.includes("/engine/roadmap/column/next_up?"))).toBe(true);
+  });
+});

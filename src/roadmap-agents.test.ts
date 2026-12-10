@@ -1,7 +1,7 @@
 /**
  * Roadmap Slice 1B agent surfaces & binary-served skill tests:
- * - Lead tools: get_roadmap_schema, list_roadmap, roadmap_add (-> Inbox), roadmap_update (own unpromoted Inbox direct,
- *   else confirmation card via draftSharedAction), propose_roadmap_promote (stale-safe confirmation card)
+ * - Lead tools: roadmap_schema, list_roadmap, roadmap_add (-> Inbox), roadmap_update (own unpromoted Inbox direct,
+ *   else confirmation card via draftSharedAction), propose_roadmap_task (stale-safe confirmation card)
  * - propose_task: optional builder & reviewer validated via validateTaskAgentChoice and persisted on confirm
  * - Coordinator MCP: get_roadmap_schema, list_roadmap, get_roadmap_item, file_roadmap_item (Inbox only, bidirectional quota,
  *   repo isolation, no promote/move/config tools)
@@ -28,6 +28,7 @@ import { createRoadmapItem, moveRoadmapItem, type RoadmapWriteContext } from "./
 import { runRoadmapCommand } from "./roadmap-cli.js";
 import { readRoadmapItemDetail } from "./roadmap-reads.js";
 import { openStore, type Store } from "./store.js";
+import { roadmapQuarantineOf } from "./task-source.js";
 
 const dirs: string[] = [];
 function tempRepo(name: string): string {
@@ -122,7 +123,7 @@ function makeLeadCtx(store: Store, repos: readonly string[], now: Date) {
 }
 
 describe("Lead Roadmap tools & propose_task builder/reviewer", () => {
-  test("get_roadmap_schema, list_roadmap, roadmap_add (Inbox only), roadmap_update (own unpromoted Inbox vs draftSharedAction), and propose_roadmap_promote", () => {
+  test("roadmap_schema, list_roadmap, roadmap_add (Inbox only), roadmap_update (own unpromoted Inbox vs draftSharedAction), and propose_roadmap_task", () => {
     const { store, repoA, repoB, now } = setupWorld();
     try {
       // Seed one human item in repoA and one in repoB (outside Lead's [repoA] ceiling)
@@ -133,8 +134,8 @@ describe("Lead Roadmap tools & propose_task builder/reviewer", () => {
 
       const lead = makeLeadCtx(store, [repoA], now);
 
-      // 1. get_roadmap_schema returns r1 (never raw path repoA) and built-in schemas
-      const schemaRes = lead.call("get_roadmap_schema", {});
+      // 1. roadmap_schema returns r1 (never raw path repoA) and built-in schemas
+      const schemaRes = lead.call("roadmap_schema", {});
       expect(schemaRes.ok).toBe(true);
       if (schemaRes.ok) {
         const serialized = JSON.stringify(schemaRes.body);
@@ -212,8 +213,8 @@ describe("Lead Roadmap tools & propose_task builder/reviewer", () => {
         expect((movedEdit.body as { executed?: boolean }).executed).toBe(false);
       }
 
-      // 6. propose_roadmap_promote drafts a confirmation card bound to itemVersion + proposalDigest
-      const promo = lead.call("propose_roadmap_promote", {
+      // 6. propose_roadmap_task drafts a confirmation card bound to itemVersion + proposalDigest
+      const promo = lead.call("propose_roadmap_task", {
         item: addedId,
         repo: "r1",
       });
@@ -429,5 +430,123 @@ describe("Binary-served roadmap skill", () => {
     const getOut: string[] = [];
     expect(await main(["skills", "get", "roadmap"], line => getOut.push(line))).toBe(0);
     expect(getOut.join("\n")).toContain("roadmap wait");
+  });
+});
+
+describe("Lead Roadmap provenance & confirmation terms regressions (BLOCKER 1 & 2)", () => {
+  test("BLOCKER 1: Lead promotion overrides on a person item preserve lead provenance, quarantine, proposedVia, and task_source", () => {
+    const { store, repoA, now } = setupWorld();
+    try {
+      const personItem = createRoadmapItem(store, personCtx(now), {
+        title: "Human roadmap item",
+        body: "Original person body",
+        repo: repoA,
+      });
+      expect(personItem.ok).toBe(true);
+      if (!personItem.ok || !personItem.itemId) return;
+
+      const lead = makeLeadCtx(store, [repoA], now);
+      const drafted = lead.call("propose_roadmap_task", {
+        item: personItem.itemId,
+        repo: "r1",
+        title: "Lead-authored replacement title",
+        goal: "Lead-authored replacement goal",
+      });
+      expect(drafted.ok).toBe(true);
+      if (!drafted.ok) return;
+      const proposalId = (drafted.body as { proposal: number }).proposal;
+      const propRow = store.handle.prepare("SELECT payload_json FROM lead_proposal WHERE id = ?").get(proposalId) as { payload_json: string };
+      const parsed = JSON.parse(propRow.payload_json) as { terms: string[] };
+      expect(parsed.terms.some(t => t.includes("Contains agent or external text"))).toBe(true);
+
+      lead.finishTurn();
+      const confirmed = confirmLeadProposal(store, lead.who, proposalId, now, { authority: "full", via: "web" });
+      expect(confirmed.ok).toBe(true);
+      if (!confirmed.ok || !confirmed.taskId) return;
+
+      expect(store.filedViaOf(confirmed.taskId)).toBe("roadmap:lead");
+      expect(store.getScope(confirmed.taskId)?.proposedVia).toBe("mate");
+      expect(roadmapQuarantineOf(store, confirmed.taskId)).toBe("lead");
+      expect(store.taskSourceOf(confirmed.taskId)).not.toBeNull();
+
+      // Lead edit confirmation on a person item raises provenance monotonically to "lead" (and never lowers "agent")
+      const lead2 = makeLeadCtx(store, [repoA], now);
+      const editCard = lead2.call("roadmap_update", { item: personItem.itemId, title: "Lead-edited title" });
+      expect(editCard.ok).toBe(true);
+      if (!editCard.ok) return;
+      const editProposalId = (editCard.body as { proposal: number }).proposal;
+      lead2.finishTurn();
+      const confirmedEdit = confirmLeadProposal(store, lead2.who, editProposalId, now, { authority: "full", via: "web" });
+      expect(confirmedEdit.ok).toBe(true);
+      const afterLeadEdit = readRoadmapItemDetail(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true }, now, personItem.itemId);
+      expect(afterLeadEdit?.item.contentProvenance).toBe("lead");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("BLOCKER 2: chat confirmation terms include every material change without truncation (update & promote)", () => {
+    const { store, repoA, now } = setupWorld();
+    try {
+      store.setPhaseConfig(repoA, "build", "claude", "claude-sonnet-4-6", "alex", now);
+      store.setPhaseConfig(repoA, "review", "codex", "gpt-5.3-codex", "alex", now);
+
+      const personItem = createRoadmapItem(store, personCtx(now), {
+        title: "Short human title",
+        schemaId: "bug@1",
+        repo: repoA,
+      });
+      expect(personItem.ok).toBe(true);
+      if (!personItem.ok || !personItem.itemId) return;
+
+      const lead = makeLeadCtx(store, [repoA], now);
+      const longTitle = `${"Long title prefix ".repeat(9)}TAIL_MARKER_TITLE`.slice(0, 195);
+      const fullBody = "Exact description text that the approver must see verbatim with SECRET_FREE_MARKER_99.";
+      const upd = lead.call("roadmap_update", {
+        item: personItem.itemId,
+        title: longTitle,
+        body: fullBody,
+        priority: 3,
+        due: "2026-12-31",
+        fields: { severity: "high", repro: "Click save twice" },
+        labels_add: ["area=security"],
+      });
+      expect(upd.ok).toBe(true);
+      if (!upd.ok) return;
+      const updPropId = (upd.body as { proposal: number }).proposal;
+      const updPayload = JSON.parse((store.handle.prepare("SELECT payload_json FROM lead_proposal WHERE id = ?").get(updPropId) as { payload_json: string }).payload_json) as { terms: string[] };
+      const updJoined = updPayload.terms.join("\n");
+      expect(updJoined).toContain("TAIL_MARKER_TITLE");
+      expect(updJoined).toContain("SECRET_FREE_MARKER_99");
+      expect(updJoined).toContain("2026-12-31");
+      expect(updJoined).toContain("severity");
+      expect(updJoined).toContain("Click save twice");
+
+      const longGoal = `${"Detailed promotion goal paragraph. ".repeat(12)}GOAL_END_MARKER_42`;
+      const prom = lead.call("propose_roadmap_task", {
+        item: personItem.itemId,
+        repo: "r1",
+        title: "Promote full terms test",
+        goal: longGoal,
+        planning: "required",
+        deliverable: "report",
+        checks: "full",
+        builder: "claude:claude-sonnet-4-6",
+        reviewer: "codex:gpt-5.3-codex",
+      });
+      expect(prom.ok).toBe(true);
+      if (!prom.ok) return;
+      const promPropId = (prom.body as { proposal: number }).proposal;
+      const promPayload = JSON.parse((store.handle.prepare("SELECT payload_json FROM lead_proposal WHERE id = ?").get(promPropId) as { payload_json: string }).payload_json) as { terms: string[] };
+      const promJoined = promPayload.terms.join("\n");
+      expect(promJoined).toContain("GOAL_END_MARKER_42");
+      expect(promJoined).toContain("full");
+      expect(promJoined).toContain("claude:claude-sonnet-4-6");
+      expect(promJoined).toContain("codex:gpt-5.3-codex");
+      expect(promJoined).toContain("required");
+      expect(promJoined).toContain("report");
+    } finally {
+      store.close();
+    }
   });
 });

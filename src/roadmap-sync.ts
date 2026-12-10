@@ -12,6 +12,7 @@
  * - Appends `roadmap_event` (`kind = 'synced'`) carrying plain column names (`fromColumnName`, `toColumnName`).
  * - Processes bounded batches and yields via `setImmediate` so the worker never freezes.
  */
+import { createHash } from "node:crypto";
 import { COMPLETION_ACTION } from "./result-completion.js";
 import { parseBoardConfig } from "./roadmap-reads.js";
 import { formatRoadmapItemId, type RoadmapColumnRole, type RoadmapColumnSummary } from "./roadmap-types.js";
@@ -220,7 +221,8 @@ export function reconcileRoadmapItemSyncSync(
 }
 
 /**
- * Reconcile opt-in `statusSync` boards in bounded batches, yielding cleanly between chunks so the worker stays responsive.
+ * Reconcile opt-in `statusSync` boards in bounded batches, rotating through every eligible item
+ * via a persisted cursor (`service_cursor`) and yielding cleanly between chunks so no item ever starves.
  */
 export async function reconcileRoadmapSync(
   store: Store,
@@ -228,6 +230,8 @@ export async function reconcileRoadmapSync(
 ): Promise<RoadmapSyncResult> {
   const result: RoadmapSyncResult = { checked: 0, moved: 0, paused: 0 };
   if (options.shouldStop?.()) return result;
+  // Empty worker repo scope must process NOTHING, never fall back to unrestricted reconciliation.
+  if (options.repos !== undefined && options.repos.length === 0) return result;
 
   const syncBoards = loadSyncBoards(store);
   if (syncBoards.size === 0) return result;
@@ -236,33 +240,75 @@ export async function reconcileRoadmapSync(
   const bPlaceholders = boardIds.map(() => "?").join(", ");
   const maxBatch = Math.max(1, Math.min(options.maxBatch ?? DEFAULT_MAX_BATCH, 200));
 
-  const params: (string | number)[] = [...boardIds];
   let repoClause = "";
-  if (options.repos !== undefined && options.repos.length > 0) {
-    const rPlaceholders = options.repos.map(() => "?").join(", ");
-    repoClause = `AND (i.repo IS NULL OR i.repo IN (${rPlaceholders}))`;
-    params.push(...options.repos);
+  const repoParams: string[] = [];
+  let cursorKey = "roadmap-sync:cursor";
+  if (options.repos !== undefined) {
+    const uniqueRepos = [...new Set(options.repos)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const rPlaceholders = uniqueRepos.map(() => "?").join(", ");
+    repoClause = `AND (
+      i.repo IN (${rPlaceholders})
+      OR (
+        i.repo IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM roadmap_item_task lt2
+          LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = lt2.task_id
+          WHERE lt2.item_id = i.id
+            AND lt2.relation IN ('promoted', 'related')
+            AND (tr.repo IS NULL OR tr.repo NOT IN (${rPlaceholders}))
+        )
+      )
+    )`;
+    repoParams.push(...uniqueRepos, ...uniqueRepos);
+    const scopeHash = createHash("sha256").update(uniqueRepos.join("\0")).digest("hex").slice(0, 16);
+    cursorKey = `roadmap-sync:cursor:${scopeHash}`;
   }
-  params.push(maxBatch);
 
-  const candidates = store.handle.prepare(
+  const cursor = store.serviceCursor(cursorKey);
+  const firstBatch = store.handle.prepare(
     `SELECT DISTINCT i.id
      FROM roadmap_item i
      JOIN roadmap_item_task lt ON lt.item_id = i.id AND lt.relation IN ('promoted', 'related')
      WHERE i.archived_at IS NULL
        AND i.board_id IN (${bPlaceholders})
        ${repoClause}
-     ORDER BY i.updated_at DESC
+       AND i.id > ?
+     ORDER BY i.id ASC
      LIMIT ?`,
-  ).all(...params) as { id: number }[];
+  ).all(...boardIds, ...repoParams, cursor, maxBatch) as { id: number }[];
 
+  let candidates = firstBatch;
+  if (firstBatch.length < maxBatch && cursor > 0) {
+    const remaining = maxBatch - firstBatch.length;
+    const wrapped = store.handle.prepare(
+      `SELECT DISTINCT i.id
+       FROM roadmap_item i
+       JOIN roadmap_item_task lt ON lt.item_id = i.id AND lt.relation IN ('promoted', 'related')
+       WHERE i.archived_at IS NULL
+         AND i.board_id IN (${bPlaceholders})
+         ${repoClause}
+         AND i.id <= ?
+       ORDER BY i.id ASC
+       LIMIT ?`,
+    ).all(...boardIds, ...repoParams, cursor, remaining) as { id: number }[];
+    candidates = [...firstBatch, ...wrapped];
+  }
+
+  let lastCheckedId: number | null = null;
   for (let idx = 0; idx < candidates.length; idx += 1) {
     if (options.shouldStop?.()) break;
+    const idNum = Number(candidates[idx]!.id);
     result.checked += 1;
-    const outcome = reconcileRoadmapItemSyncSync(store, Number(candidates[idx]!.id), options.now, syncBoards);
+    lastCheckedId = idNum;
+    const outcome = reconcileRoadmapItemSyncSync(store, idNum, options.now, syncBoards);
     if (outcome.moved) result.moved += 1;
     if (outcome.paused) result.paused += 1;
     if ((idx + 1) % 10 === 0) await yieldTurn();
+  }
+
+  const nextCursor = lastCheckedId ?? 0;
+  if (nextCursor !== cursor) {
+    store.setServiceCursor(cursorKey, nextCursor, options.now);
   }
 
   return result;

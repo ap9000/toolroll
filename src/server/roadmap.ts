@@ -141,7 +141,7 @@ function splitListParams(params: URLSearchParams, name: string): string[] {
   return out;
 }
 
-function parseTypedBoardFilterParams(params: URLSearchParams): Omit<ReadRoadmapBoardOptions, "boardId" | "repo" | "query" | "includeArchived" | "perColumnLimit" | "where"> {
+function parseTypedBoardFilterParams(params: URLSearchParams): Omit<ReadRoadmapBoardOptions, "boardId" | "columnId" | "repo" | "query" | "includeArchived" | "perColumnLimit" | "where"> {
   const columns = splitListParams(params, "column");
   const priorities: RoadmapPriority[] = [];
   for (const raw of splitListParams(params, "priority")) {
@@ -473,12 +473,20 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     const cursor = ctx.url.searchParams.get("cursor")?.trim() || null;
     const limit = parsePositiveInt(ctx.url.searchParams.get("limit"));
     const repo = ctx.url.searchParams.get("project")?.trim() || ctx.url.searchParams.get("repo")?.trim() || null;
+    const query = ctx.url.searchParams.get("q")?.trim() || null;
+    const includeArchived = parseBoolParam(ctx.url.searchParams.get("archived"));
+    const where = parseWhereParams(ctx.url.searchParams);
+    const typedFilters = parseTypedBoardFilterParams(ctx.url.searchParams);
     const page = readRoadmapColumnPage(store, viewer.access, ctx.now, {
       boardId,
       columnId,
       cursor,
       ...(limit !== undefined ? { limit } : {}),
       repo,
+      query,
+      includeArchived,
+      ...(where.length > 0 ? { where } : {}),
+      ...typedFilters,
     });
     if (page === null) return checked(ctx, 404, "refusal", { error: "unknown-column" });
     checked(ctx, 200, "roadmapColumnPage", page);
@@ -605,9 +613,15 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     if (!writer.ok) return mutatedError(ctx, writer.status, writer.error, writer.message);
     const parsed = parseJson(ctx, roadmapLinkTaskRequestSchema);
     if (!parsed.ok) return mutatedError(ctx, parsed.status, parsed.error, parsed.message);
+    if (
+      parsed.data.unlink !== undefined &&
+      ((parsed.data.unlink && parsed.data.action !== "unlink") || (!parsed.data.unlink && parsed.data.action !== "link"))
+    ) {
+      return mutatedError(ctx, 400, "invalid-request", "Conflicting action and unlink flags.");
+    }
     const itemId = ENGINE_ITEM_PATH.exec(ctx.url.pathname)?.[1] ?? "";
     const result = linkRoadmapTask(store, writer.writeCtx, itemId, {
-      action: parsed.data.unlink === true ? "unlink" : "link",
+      action: parsed.data.action,
       taskId: parsed.data.taskId,
       ...(parsed.data.relation !== undefined ? { relation: parsed.data.relation } : {}),
     });

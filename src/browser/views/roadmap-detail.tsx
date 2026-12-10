@@ -91,6 +91,8 @@ export function ItemDetailBody({
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(item.title);
   const [editBody, setEditBody] = useState(item.body);
+  const [editBase, setEditBase] = useState(() => ({ version: item.version, title: item.title, body: item.body }));
+  const [remoteChanged, setRemoteChanged] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -103,34 +105,83 @@ export function ItemDetailBody({
   const [newDepTarget, setNewDepTarget] = useState("");
   const [newDepKind, setNewDepKind] = useState<"blocks" | "relates">("blocks");
   const [assigneeDraft, setAssigneeDraft] = useState(item.assignee ?? "");
+  const assigneeBaseRef = useRef(item.assignee ?? "");
+  const itemIdRef = useRef(item.id);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const editBaseVersionRef = useRef(editBase.version);
+  editBaseVersionRef.current = editBase.version;
 
   const colNames = useMemo(() => new Map(detail.columns.map(c => [c.id, c.name])), [detail.columns]);
 
+  // Reset every per-item draft when navigating to a different item (never carry drafts across items).
   useEffect(() => {
+    itemIdRef.current = item.id;
+    setEditing(false);
     setEditTitle(item.title);
     setEditBody(item.body);
+    setEditBase({ version: item.version, title: item.title, body: item.body });
+    setRemoteChanged(false);
     setAssigneeDraft(item.assignee ?? "");
-    setEditing(false);
+    assigneeBaseRef.current = item.assignee ?? "";
+    setCommentBody("");
+    setNewLabel("");
+    setNewSubTitle("");
+    setNewDepTarget("");
     setProblem(null);
+  }, [item.id]);
+
+  // Preserve dirty drafts on live refreshes; only sync untouched fields and expose concurrent edits.
+  useEffect(() => {
+    if (itemIdRef.current !== item.id) return;
+    const nextAssignee = item.assignee ?? "";
+    setAssigneeDraft(prev => (prev === assigneeBaseRef.current ? nextAssignee : prev));
+    assigneeBaseRef.current = nextAssignee;
+    if (!editingRef.current) {
+      setEditTitle(item.title);
+      setEditBody(item.body);
+      setEditBase({ version: item.version, title: item.title, body: item.body });
+      setRemoteChanged(false);
+    } else if (item.version !== editBaseVersionRef.current) {
+      setRemoteChanged(true);
+    }
   }, [item.id, item.version, item.title, item.body, item.assignee]);
+
+  const startEditing = useCallback(() => {
+    setEditTitle(item.title);
+    setEditBody(item.body);
+    setEditBase({ version: item.version, title: item.title, body: item.body });
+    setRemoteChanged(false);
+    setProblem(null);
+    setEditing(true);
+  }, [item.title, item.body, item.version]);
+
+  const loadLatestDraft = () => {
+    setEditTitle(item.title);
+    setEditBody(item.body);
+    setEditBase({ version: item.version, title: item.title, body: item.body });
+    setRemoteChanged(false);
+    setProblem(null);
+  };
 
   useEffect(() => {
     if (focusCommentSignal > 0) commentRef.current?.focus();
   }, [focusCommentSignal]);
 
   useEffect(() => {
-    if (editSignal > 0 && detail.canEdit) setEditing(true);
-  }, [editSignal, detail.canEdit]);
+    if (editSignal > 0 && detail.canEdit && !editingRef.current) startEditing();
+  }, [editSignal, detail.canEdit, startEditing]);
 
-  const patchItem = async (payload: Record<string, unknown>) => {
+  const patchItem = async (payload: Record<string, unknown>, versionOverride?: number) => {
     setProblem(null);
     const res = await apiFetch<RoadmapMutatedRead>(
       "PATCH",
       `/engine/roadmap/items/${encodeURIComponent(item.id)}`,
       csrf,
-      { version: item.version, ...payload },
+      { version: versionOverride ?? item.version, ...payload },
     );
     if (!res.ok || !res.data?.ok) {
+      if (res.status === 409) setRemoteChanged(true);
       setProblem(res.error || "Could not save change.");
       return false;
     }
@@ -138,11 +189,14 @@ export function ItemDetailBody({
     return true;
   };
 
-  const saveEdit = async () => {
+  const saveEdit = async (forceLatest = false) => {
     setEditBusy(true);
-    const ok = await patchItem({ title: editTitle.trim(), body: editBody });
+    const ok = await patchItem({ title: editTitle.trim(), body: editBody }, forceLatest ? item.version : editBase.version);
     setEditBusy(false);
-    if (ok) setEditing(false);
+    if (ok) {
+      setEditing(false);
+      setRemoteChanged(false);
+    }
   };
 
   const moveColumn = async (columnId: string) => {
@@ -251,15 +305,17 @@ export function ItemDetailBody({
   const submitComment = async () => {
     const clean = commentBody.trim();
     if (!clean) return;
+    const targetItemId = item.id;
     setCommentBusy(true);
     setProblem(null);
     const res = await apiFetch<RoadmapMutatedRead>(
       "POST",
-      `/engine/roadmap/items/${encodeURIComponent(item.id)}/comments`,
+      `/engine/roadmap/items/${encodeURIComponent(targetItemId)}/comments`,
       csrf,
       { body: clean },
     );
     setCommentBusy(false);
+    if (itemIdRef.current !== targetItemId) return;
     if (!res.ok || !res.data?.ok) {
       setProblem(res.error || "Could not post comment.");
       return;
@@ -328,11 +384,24 @@ export function ItemDetailBody({
           {editing ? (
             <form
               className="rm-form-stack"
-              onSubmit={(e: FormEvent) => { e.preventDefault(); if (!editBusy) void saveEdit(); }}
+              onSubmit={(e: FormEvent) => { e.preventDefault(); if (!editBusy) void saveEdit(false); }}
               onKeyDown={(e: ReactKeyboardEvent) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); if (!editBusy) void saveEdit(); }
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); if (!editBusy) void saveEdit(false); }
               }}
             >
+              {remoteChanged && (
+                <div data-roadmap-edit-conflict="">
+                  <KNotice>
+                    {item.title !== editBase.title || item.body !== editBase.body
+                      ? "Updated elsewhere while you were editing. Your draft is kept."
+                      : "Activity updated elsewhere. Your draft is kept."}
+                  </KNotice>
+                  <div className="rm-form-actions">
+                    <KButton variant="ghost" sm label="Load latest" onClick={loadLatestDraft} />
+                    <KButton variant="outline" sm label="Save my draft" busy={editBusy ? "Saving…" : false} disabled={editBusy} onClick={() => { void saveEdit(true); }} />
+                  </div>
+                </div>
+              )}
               <KField label="Title">
                 {ids => <KInput id={ids.id} value={editTitle} onChange={e => setEditTitle(e.target.value)} maxLength={200} autoFocus />}
               </KField>
@@ -340,7 +409,7 @@ export function ItemDetailBody({
                 {ids => <KTextarea id={ids.id} value={editBody} onChange={e => setEditBody(e.target.value)} rows={6} />}
               </KField>
               <div className="rm-form-actions">
-                <KButton variant="ghost" sm label="Cancel" onClick={() => setEditing(false)} />
+                <KButton variant="ghost" sm label="Cancel" onClick={() => { setEditing(false); setRemoteChanged(false); }} />
                 <KButton variant="outline" sm type="submit" label="Save" busy={editBusy ? "Saving…" : false} disabled={editBusy} />
               </div>
             </form>
@@ -348,7 +417,7 @@ export function ItemDetailBody({
             <div className="rm-form-stack">
               <div className="rm-section-h">
                 <h2 className="rm-detail-title">{item.title}</h2>
-                {detail.canEdit && <KButton variant="ghost" sm label="Edit" onClick={() => setEditing(true)} />}
+                {detail.canEdit && <KButton variant="ghost" sm label="Edit" onClick={startEditing} />}
               </div>
               {item.bodyBlocks.length > 0 ? (
                 <div className="rm-body-prose">
@@ -356,7 +425,7 @@ export function ItemDetailBody({
                 </div>
               ) : (
                 detail.canEdit
-                  ? <div><KButton variant="ghost" sm label="Add description…" onClick={() => setEditing(true)} /></div>
+                  ? <div><KButton variant="ghost" sm label="Add description…" onClick={startEditing} /></div>
                   : <KNote>No description.</KNote>
               )}
             </div>
@@ -727,6 +796,7 @@ export function RoadmapItemView({ view, csrf }: { view: BrowserRoadmapItemView; 
         right={<KLinkButton variant="ghost" sm href="/roadmap" lead="back" label="All items" />}
       />
       <ItemDetailBody
+        key={detail.item.id}
         detail={detail}
         csrf={csrf}
         inSheet={false}

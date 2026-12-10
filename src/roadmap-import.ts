@@ -13,7 +13,7 @@ import { parseRoadmapLabel, validateRoadmapText } from "./contracts/roadmap.js";
 import { canonicalProject } from "./project.js";
 import { readRoadmapSchema, repoVisibleTo, type RoadmapViewerAccess } from "./roadmap-reads.js";
 import { validateItemFieldsAgainstSchema } from "./roadmap-schemas.js";
-import { createRoadmapItem, type RoadmapWriteContext, type RoadmapWriteError } from "./roadmap.js";
+import { createRoadmapItem, transactRoadmap, type RoadmapWriteContext, type RoadmapWriteError } from "./roadmap.js";
 import {
   ROADMAP_GLOBAL_BOARD_ID,
   ROADMAP_LIMITS,
@@ -356,8 +356,12 @@ export function applyRoadmapImport(
   };
 
   const baseKey = input.idempotencyKey?.trim() || null;
+  if (baseKey !== null) {
+    const keyProb = validateRoadmapText("Idempotency key", baseKey, { maxChars: 200, multiline: false });
+    if (keyProb !== null) return { ok: false, status: 400, error: keyProb.reason, message: keyProb.message };
+  }
 
-  return store.transact(() => {
+  return transactRoadmap(store, () => {
     const createdIds: string[] = [];
     for (const item of preview.items) {
       const itemKey = baseKey === null
