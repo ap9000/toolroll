@@ -1026,6 +1026,48 @@ async function runReviewer(store: Store, options: {
   const collected: BuildFinding[] = [];
   const completedParts: { id: string; sha256: string; findingsCount: number }[] = [];
 
+  // Both fresh reviews and adopted reviews must prove diff completeness through the same read,
+  // truncation, size-limit, brief-budget, and part-count validation before settling as reviewed.
+  const own = await ownReviewDiff(store, options.remotes, repo ?? "", sourceHead, {
+    ...(options.ownDiffMaxBytes === undefined ? {} : { maxBytes: options.ownDiffMaxBytes }),
+    sourceRunId: options.sourceRunId,
+    root: options.root,
+  });
+  if (!own.ok) return own.tooLarge === true ? fail("too-large", own.problem, "refused") : fail("evidence", `the task's own diff could not be read (${own.problem})`);
+  const escapedDiff = escapeDiffFences(own.patch);
+  const preSkipped = filterReviewDiffSections(escapedDiff).skipped;
+  const overhead = utf8Bytes(reviewBrief(title, scope, "", preSkipped, standingDirections, limits, {
+    part: { index: REVIEW_MAX_PARTS, total: REVIEW_MAX_PARTS },
+    ...(own.base === undefined ? {} : { base: own.base }),
+  }));
+  const diffBudget = REVIEW_BRIEF_MAX_BYTES - overhead;
+  if (diffBudget < REVIEW_DIFF_MIN_BYTES) {
+    return fail("brief-too-large", `the review brief leaves too little room for the diff within the ${REVIEW_BRIEF_MAX_BYTES / 1024} KiB argument size limit`);
+  }
+  const split = splitReviewDiff(escapedDiff, diffBudget);
+  if (split.parts.length > REVIEW_MAX_PARTS) {
+    return fail("too-large", `too large to review (needs ${split.parts.length} parts; the limit is ${REVIEW_MAX_PARTS})`, "refused");
+  }
+  const freshPartTexts = split.parts.length > 0 ? split.parts : [""];
+  const freshPartRecords: ReviewPartRecord[] = freshPartTexts.map((text, index) => ({
+    id: partIdOf(index),
+    index,
+    bytes: utf8Bytes(text),
+    sha256: createHash("sha256").update(text).digest("hex"),
+    text,
+  }));
+  const freshBriefs: string[] = [];
+  for (let i = 0; i < freshPartRecords.length; i++) {
+    const brief = reviewBrief(title, scope, freshPartRecords[i]!.text, split.skipped, standingDirections, limits, {
+      ...(freshPartRecords.length > 1 ? { part: { index: i + 1, total: freshPartRecords.length } } : {}),
+      ...(own.base === undefined ? {} : { base: own.base }),
+    });
+    if (utf8Bytes(brief) > REVIEW_BRIEF_MAX_BYTES) {
+      return fail("brief-too-large", `the review brief exceeded the ${REVIEW_BRIEF_MAX_BYTES / 1024} KiB argument size limit`);
+    }
+    freshBriefs.push(brief);
+  }
+
   if (options.adoptRunHost !== undefined) {
     const revCtx = options.adoptRunHost.context?.reviewer;
     const artifacts = store.artifactsFor(options.reviewerRunId);
@@ -1034,15 +1076,25 @@ async function runReviewer(store: Store, options: {
     const manifest = saved?.ok ? (() => {
       try { return JSON.parse(saved.content.toString("utf8")) as SavedReviewInput; } catch { return null; }
     })() : null;
+    if (manifestArtifact !== undefined && manifest === null) {
+      return fail("incomplete", "incomplete review: saved review input could not be verified");
+    }
     const isMultipartAdopt = (revCtx?.partTotal ?? 1) > 1 || (manifest !== null && manifest.parts.length > 1);
     if (!isMultipartAdopt) {
-      // Single-part adoption (including pre-0.9.162 detached hosts with no saved review-input.json).
-      const singleMeta = manifest?.parts[0];
+      if (manifest !== null && manifest.head !== sourceHead) {
+        return fail("incomplete", "incomplete review: saved review input does not match candidate revision");
+      }
+      if (freshPartRecords.length > 1) {
+        return fail("incomplete", "incomplete review: candidate diff requires multiple review parts");
+      }
+      // Single-part adoption (including pre-0.9.162 detached hosts with no saved review-input.json)
+      // now carries the validated single part metadata from ownReviewDiff above.
+      const singleMeta = manifest?.parts[0] ?? freshPartRecords[0]!;
       partRecords = [{
-        id: singleMeta?.id ?? partIdOf(0),
+        id: singleMeta.id,
         index: 0,
-        bytes: singleMeta?.bytes ?? 0,
-        sha256: singleMeta?.sha256 ?? createHash("sha256").update("").digest("hex"),
+        bytes: singleMeta.bytes,
+        sha256: singleMeta.sha256,
         text: "",
       }];
       briefs = [""];
@@ -1085,46 +1137,9 @@ async function runReviewer(store: Store, options: {
       startPartIndex = adoptIndex;
     }
   } else {
-    const own = await ownReviewDiff(store, options.remotes, repo ?? "", sourceHead, {
-      ...(options.ownDiffMaxBytes === undefined ? {} : { maxBytes: options.ownDiffMaxBytes }),
-      sourceRunId: options.sourceRunId,
-      root: options.root,
-    });
-    if (!own.ok) return own.tooLarge === true ? fail("too-large", own.problem, "refused") : fail("evidence", `the task's own diff could not be read (${own.problem})`);
     rawDiff = own.patch;
-    // Escape markdown fences before splitting so byte budgets match the rendered brief exactly.
-    const escapedDiff = escapeDiffFences(rawDiff);
-    const preSkipped = filterReviewDiffSections(escapedDiff).skipped;
-    const overhead = utf8Bytes(reviewBrief(title, scope, "", preSkipped, standingDirections, limits, {
-      part: { index: REVIEW_MAX_PARTS, total: REVIEW_MAX_PARTS },
-      ...(own.base === undefined ? {} : { base: own.base }),
-    }));
-    const diffBudget = REVIEW_BRIEF_MAX_BYTES - overhead;
-    if (diffBudget < REVIEW_DIFF_MIN_BYTES) {
-      return fail("brief-too-large", `the review brief leaves too little room for the diff within the ${REVIEW_BRIEF_MAX_BYTES / 1024} KiB argument size limit`);
-    }
-    const split = splitReviewDiff(escapedDiff, diffBudget);
-    if (split.parts.length > REVIEW_MAX_PARTS) {
-      return fail("too-large", `too large to review (needs ${split.parts.length} parts; the limit is ${REVIEW_MAX_PARTS})`, "refused");
-    }
-    const partTexts = split.parts.length > 0 ? split.parts : [""];
-    partRecords = partTexts.map((text, index) => ({
-      id: partIdOf(index),
-      index,
-      bytes: utf8Bytes(text),
-      sha256: createHash("sha256").update(text).digest("hex"),
-      text,
-    }));
-    for (let i = 0; i < partRecords.length; i++) {
-      const brief = reviewBrief(title, scope, partRecords[i]!.text, split.skipped, standingDirections, limits, {
-        ...(partRecords.length > 1 ? { part: { index: i + 1, total: partRecords.length } } : {}),
-        ...(own.base === undefined ? {} : { base: own.base }),
-      });
-      if (utf8Bytes(brief) > REVIEW_BRIEF_MAX_BYTES) {
-        return fail("brief-too-large", `the review brief exceeded the ${REVIEW_BRIEF_MAX_BYTES / 1024} KiB argument size limit`);
-      }
-      briefs.push(brief);
-    }
+    partRecords = freshPartRecords;
+    briefs = freshBriefs;
     if (partRecords.length > 1) {
       try {
         for (const part of partRecords) {
@@ -1442,6 +1457,7 @@ async function runAdmittedReview(
       provider: admitted.spec.provider, model: admitted.spec.model, effort: admitted.effort,
       root: options.root, runner: options.runner, token: options.token, clock, remotes,
       ...(options.agent === undefined ? {} : { agent: options.agent }),
+      ...(options.ownDiffMaxBytes === undefined ? {} : { ownDiffMaxBytes: options.ownDiffMaxBytes }),
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
       ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
       ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),
@@ -1525,6 +1541,7 @@ export async function adoptReviewHost(
       clock,
       remotes,
       ...(options.agent === undefined ? {} : { agent: options.agent }),
+      ...(options.ownDiffMaxBytes === undefined ? {} : { ownDiffMaxBytes: options.ownDiffMaxBytes }),
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
       ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
       ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),

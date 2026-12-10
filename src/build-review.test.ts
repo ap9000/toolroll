@@ -1379,3 +1379,101 @@ test("A1 local-only project without a recorded remote reviews its verified termi
   expect(remoteCalls).toHaveLength(0);
   expect(remoteReports[0]).toMatchObject({ outcome: "not-reviewed" });
 });
+
+test("rm-126 adoptReviewHost validates diff completeness the same way a fresh review does", async () => {
+  vi.restoreAllMocks();
+  const makeAdoptedHost = (taskId: string, sourceRun: number, findings: BuildFinding[] = []) => {
+    maybeRequestAutoReview(store, REPO, sourceRun, true, false, now(), root);
+    const request = store.openReviewRequests().find(one => one.run === sourceRun)!;
+    const admitted = store.admitReview(request.id, { runner: "builder-1", token: "tok-builder-1", provider: "claude", model: "opus" }, now());
+    if (!admitted.ok) throw new Error(admitted.reason);
+    store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(admitted.reviewerRunId, sourceRun);
+    const reviewerRun = store.getRun(admitted.reviewerRunId)!;
+    const hostDir = createRunHostDir(dir, reviewerRun.id);
+    const spec = writeRunHostSpec({
+      v: 1, runId: reviewerRun.id, runtimeDist: dir, hostDir, transport: "plain",
+      file: process.execPath, args: [], env: {}, secretEnv: [], owner: "reviewer",
+    });
+    const record: RunHostRecord = {
+      v: 1, runId: reviewerRun.id, hostDir, specPath: spec.specPath, specDigest: spec.digest, runtimeDist: dir,
+      pid: fakePid(20 + reviewerRun.id), started: "fixture", role: "reviewer", provider: reviewerRun.provider,
+      model: reviewerRun.model, taskRef: reviewerRun.taskRef, taskId, leaseId: reviewerRun.leaseId,
+      branch: null, worktree: null, phase: "review", lastSeq: 0, createdAt: now().toISOString(),
+    };
+    writeRunHostRecord(dir, record);
+    const exitRecord: RunHostExitRecord = {
+      v: 1, runId: reviewerRun.id, hostPid: record.pid, hostStarted: record.started, specDigest: spec.digest,
+      code: 0, timedOut: false, notFound: false, stopped: false, stoppedByPlane: false,
+      stdout: JSON.stringify({ structured_output: { version: 1, findings }, session_id: `adopted-${reviewerRun.id}` }),
+      stderr: "", sessionId: `adopted-${reviewerRun.id}`, lastSeq: 0, egressCounts: null,
+      finishedAt: now().toISOString(), error: null,
+    };
+    writeFileSync(runHostExitPath(hostDir), JSON.stringify(exitRecord), { mode: 0o600 });
+    return {
+      record,
+      context: {
+        v: 1 as const, runId: reviewerRun.id, role: "reviewer" as const, taskId, taskRef: reviewerRun.taskRef,
+        leaseId: reviewerRun.leaseId, runner: "builder-1", provider: reviewerRun.provider, model: reviewerRun.model,
+        branch: null, worktree: null, baseRevision: null,
+        reviewer: { requestId: request.id, sourceRunId: sourceRun, evidenceRoot: root },
+      },
+    };
+  };
+
+  // 1. Local-only project with a truncated saved terminal-diff cannot be adopted as reviewed.
+  fileTask("adopt-local-truncated");
+  const cutRun = finishedBuild("adopt-local-truncated", 0, PATCH + "\n+cut-line");
+  store.handle.prepare("UPDATE artifact SET truncated = 1 WHERE run = ? AND kind = 'terminal-diff'").run(cutRun);
+  const cutReport = await adoptReviewHost(store, makeAdoptedHost("adopt-local-truncated", cutRun), {
+    runner: "builder-1", token: "tok-builder-1", root, clock: now,
+    remotes: { read: async () => ({ ok: false, why: NO_RECORDED_REMOTE }), close: async () => {} },
+  });
+  expect(cutReport).toMatchObject({ run: cutRun, outcome: "not-reviewed", detail: expect.stringContaining("cut at capture") });
+  expect(buildReviewOf(store, cutRun)?.state).toBe("not-reviewed");
+  expect(candidateReviewStanding(store, cutRun, HEAD, store.getScope("adopt-local-truncated")!.digest).passed).toBe(false);
+
+  // 2. Local-only project with a complete, un-truncated terminal-diff CAN be adopted as reviewed.
+  fileTask("adopt-local-complete");
+  const okRun = finishedBuild("adopt-local-complete", 0, PATCH + "\n+complete-line");
+  const okReport = await adoptReviewHost(store, makeAdoptedHost("adopt-local-complete", okRun), {
+    runner: "builder-1", token: "tok-builder-1", root, clock: now,
+    remotes: { read: async () => ({ ok: false, why: NO_RECORDED_REMOTE }), close: async () => {} },
+  });
+  expect(okReport).toEqual({ run: okRun, outcome: "reviewed", detail: "0 findings, 0 high" });
+  expect(candidateReviewStanding(store, okRun, HEAD, store.getScope("adopt-local-complete")!.digest).passed).toBe(true);
+
+  // 3. Oversized diff exceeding ownDiffMaxBytes cannot be adopted as reviewed.
+  fileTask("adopt-over-limit");
+  const bigRun = finishedBuild("adopt-over-limit", 0, PATCH + "\n+" + "x".repeat(4096));
+  const bigReport = await adoptReviewHost(store, makeAdoptedHost("adopt-over-limit", bigRun), {
+    runner: "builder-1", token: "tok-builder-1", root, clock: now, ownDiffMaxBytes: 1024,
+    remotes: { read: async () => ({ ok: false, why: NO_RECORDED_REMOTE }), close: async () => {} },
+  });
+  expect(bigReport).toMatchObject({ run: bigRun, outcome: "not-reviewed", detail: expect.stringContaining("review limit") });
+  expect(candidateReviewStanding(store, bigRun, HEAD, store.getScope("adopt-over-limit")!.digest).passed).toBe(false);
+
+  // 4. Single-part detached review cannot be adopted when the diff requires multiple parts.
+  fileTask("adopt-needs-multipart");
+  const bigLine = "+export const line = '" + "x".repeat(200) + "';\n";
+  const multiPatch =
+    ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,1 +1,401 @@", " export const a = 0;", bigLine.repeat(400)].join("\n") +
+    ["diff --git a/src/b.ts b/src/b.ts", "--- a/src/b.ts", "+++ b/src/b.ts", "@@ -1,1 +1,401 @@", " export const b = 0;", bigLine.repeat(400)].join("\n");
+  const multiRun = finishedBuild("adopt-needs-multipart", 0, multiPatch);
+  const multiReport = await adoptReviewHost(store, makeAdoptedHost("adopt-needs-multipart", multiRun), {
+    runner: "builder-1", token: "tok-builder-1", root, clock: now,
+    remotes: { read: async () => ({ ok: false, why: NO_RECORDED_REMOTE }), close: async () => {} },
+  });
+  expect(multiReport).toMatchObject({ run: multiRun, outcome: "not-reviewed", detail: expect.stringContaining("multiple review parts") });
+  expect(candidateReviewStanding(store, multiRun, HEAD, store.getScope("adopt-needs-multipart")!.digest).passed).toBe(false);
+
+  // 5. Project with a recorded remote fails closed on adoption when remote main cannot be read.
+  store.upsertProject(REPO, "repo", now(), { remoteUrl: "https://example.com/repo.git" });
+  fileTask("adopt-remote-unreadable");
+  const remoteRun = finishedBuild("adopt-remote-unreadable", 0, PATCH);
+  const remoteReport = await adoptReviewHost(store, makeAdoptedHost("adopt-remote-unreadable", remoteRun), {
+    runner: "builder-1", token: "tok-builder-1", root, clock: now,
+    remotes: { read: async () => ({ ok: false, why: NO_RECORDED_REMOTE }), close: async () => {} },
+  });
+  expect(remoteReport).toMatchObject({ run: remoteRun, outcome: "not-reviewed" });
+  expect(candidateReviewStanding(store, remoteRun, HEAD, store.getScope("adopt-remote-unreadable")!.digest).passed).toBe(false);
+});
