@@ -5757,8 +5757,8 @@ export class Store {
    * (`task review`, the task and result pages) and automatic (a mode whose
    * terms say reviewAuto) requests land through this ONE door, and every
    * refusal is decided transactionally against the same facts the pass
-   * will re-prove: the diff must exist and be complete (a truncated
-   * artifact is refused HERE, before any money), and the run's bounded
+   * will re-prove: the diff must exist and be complete for saved-diff reviews. Build reviews fetch the recorded
+   * candidate again and require complete part coverage instead. The run's bounded
    * review allowance (v50) must still admit an attempt — no successful
    * review yet, no root still open, no request already queued, and fewer
    * than REVIEW_ROOT_ATTEMPTS roots so far. A second ask after a failed or
@@ -5773,8 +5773,8 @@ export class Store {
    * or any earlier request, so a replayed build disposition never queues
    * a retry.
    */
-  requestReview(runId: number, by: string, now: Date, basis?: { kind: "mode"; digest: string }, origin: ReviewRequestOrigin = basis === undefined ? "operator" : "automatic", passKind: "primary" | "final" = "primary",): ReturnType<Store["queueReviewRequest"]> {
-    return this.queueReviewRequest(runId, by, now, basis, origin, false, passKind);
+  requestReview(runId: number, by: string, now: Date, basis?: { kind: "mode"; digest: string }, origin: ReviewRequestOrigin = basis === undefined ? "operator" : "automatic", passKind: "primary" | "final" = "primary", candidateDiff = false): ReturnType<Store["queueReviewRequest"]> {
+    return this.queueReviewRequest(runId, by, now, basis, origin, false, passKind, candidateDiff);
   }
 
   private queueReviewRequest(
@@ -5785,6 +5785,7 @@ export class Store {
     origin: ReviewRequestOrigin,
     signedRetry: boolean,
     passKind: "primary" | "final" = "primary",
+    candidateDiff = false,
   ):
     | { ok: true; id: number; attempt: number }
     | {
@@ -5819,7 +5820,8 @@ export class Store {
       // reviewing an error message would spend the run's one review on
       // nothing (Codex reviewer round 1, finding 5a).
       if (diff.captureStatus !== "ok") return { ok: false as const, reason: "diff-capture-failed" as const };
-      if (diff.truncated) return { ok: false as const, reason: "diff-truncated" as const };
+      // Build reviews fetch the exact candidate anew; saved-diff reviews still require a complete capture.
+      if (diff.truncated && !(candidateDiff && run.role === "builder" && /^[0-9a-f]{40}$/.test(run.headRevision ?? ""))) return { ok: false as const, reason: "diff-truncated" as const };
       const allowance = this.rootReviewAdmissionProblem(runId, passKind);
       if (allowance !== null) return { ok: false as const, reason: allowance.reason, detail: allowance.detail };
       // THE ONE SHOT (explicit-only retries): an automatic producer queues

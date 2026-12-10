@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildChecksSections } from "./server/settings.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -24,7 +24,7 @@ import { storeEvidence } from "./evidence.js";
 import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, reviewParts, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
@@ -667,6 +667,10 @@ describe("MEDIUM and LOW never block (c3)", () => {
     store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(admitted.reviewerRunId, sourceRun);
 
     const reviewerRun = store.getRun(admitted.reviewerRunId)!;
+    const parts = reviewParts(PATCH);
+    for (const part of parts) storeEvidence(store, root, reviewerRun.id, "terminal-diff", part.id, Buffer.from(part.text), part.id, now());
+    storeEvidence(store, root, reviewerRun.id, "structured-output", "review-input.json", Buffer.from(JSON.stringify({ head: HEAD, parts: parts.map(({ text: _text, ...part }) => part) })), "review-input.json", now());
+
     const hostDir = createRunHostDir(dir, reviewerRun.id);
     const spec = writeRunHostSpec({
       v: 1,
@@ -1182,4 +1186,34 @@ describe("BLOCKER 7 — bounded explicit retry for failed automatic reviews", ()
     ["--no-replace-objects", "merge-base", BASE, HEAD],
     ["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", BASE, HEAD, "--"],
   ]);
+});
+
+test("A47 a clean reply missing large-diff part coverage is incomplete", async () => {
+  fileTask("large-change");
+  const patch = PATCH + "\n+" + "large-line".repeat(30000) + "\n" + PATCH.replaceAll("payouts", "other");
+  const run = finishedBuild("large-change");
+  reviewPatch = patch;
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const reports = await pass(reviewer([]));
+  expect(reports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("incomplete review") });
+  expect(store.handle.prepare("SELECT state FROM review_pass WHERE source_run=?").get(run)?.["state"]).not.toBe("reviewed");
+});
+
+ test("A47 every ordered part is available and complete coverage is saved", async () => {
+  fileTask("covered-change");
+  const patch = PATCH + "\n+" + "😀".repeat(70000) + "\n" + PATCH.replaceAll("payouts", "other");
+  const run = finishedBuild("covered-change", 0, patch);
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const parts = reviewParts(patch);
+  expect(parts.map(part => part.text).join("")).toBe(patch);
+  expect(parts.every(part => Buffer.byteLength(part.text) <= 256 * 1024 && !part.text.includes("�"))).toBe(true);
+  const reports = await pass(async (_file, args, options) => {
+    options?.onSpawn?.(fakePid(1));
+    expect(args.join(" ")).toContain("Read EVERY ordered part");
+    for (const part of parts) expect(readFileSync(join(options!.cwd!, part.id), "utf8")).toBe(part.text);
+    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [], coveredParts: parts.map(part => `${part.id}:${part.sha256}`) } }) };
+  });
+  expect(reports[0]).toMatchObject({ outcome: "reviewed" });
+  const saved = store.artifactsFor(reviewers("covered-change")[0]!.id).find(one => one.capture === "review-coverage.json")!;
+  expect(saved).toBeDefined();
 });
