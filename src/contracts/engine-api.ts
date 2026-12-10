@@ -1093,6 +1093,19 @@ const roadmapColumnViewSchema = z.strictObject({
   items: z.array(roadmapCardSchema),
 });
 
+const roadmapGroupViewSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  role: z.enum(ROADMAP_COLUMN_ROLES).nullable(),
+  wipLimit: z.number().int().min(1).max(999).nullable(),
+  isColumn: z.boolean(),
+  totalCount: z.number().int().nonnegative(),
+  shownCount: z.number().int().nonnegative(),
+  hasMore: z.boolean(),
+  nextCursor: z.string().nullable(),
+  items: z.array(roadmapCardSchema),
+});
+
 const roadmapBoardSummarySchema = z.strictObject({
   id: z.string(),
   repo: z.string().nullable(),
@@ -1110,6 +1123,7 @@ export const roadmapBoardSchema = z.strictObject({
   version,
   board: roadmapBoardSummarySchema,
   columns: z.array(roadmapColumnViewSchema),
+  groups: z.array(roadmapGroupViewSchema).optional(),
   projects: z.array(roadmapProjectOptionSchema),
   latestSeq: z.number().int().nonnegative(),
   canEdit: z.boolean(),

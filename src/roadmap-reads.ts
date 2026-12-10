@@ -19,7 +19,10 @@ import {
   ROADMAP_DEFAULT_COLUMNS,
   ROADMAP_DEFAULT_DISPLAY_OPTIONS,
   ROADMAP_GLOBAL_BOARD_ID,
+  ROADMAP_GROUPING_VALUES,
+  ROADMAP_LABEL_SEGMENT_RE,
   ROADMAP_LIMITS,
+  ROADMAP_ORDERING_VALUES,
   ROADMAP_SCHEMA_FIELD_KINDS,
   type RoadmapBoardOption,
   type RoadmapBoardRead,
@@ -38,11 +41,14 @@ import {
   type RoadmapEventView,
   type RoadmapEventsRead,
   type RoadmapFilterSpec,
+  type RoadmapGroupView,
+  type RoadmapGrouping,
   type RoadmapIngestNotice,
   type RoadmapItemDetailRead,
   type RoadmapLabel,
   type RoadmapLink,
   type RoadmapLinkedTask,
+  type RoadmapOrdering,
   type RoadmapPriority,
   type RoadmapProjectOption,
   type RoadmapProvenance,
@@ -417,21 +423,166 @@ function hydrateCards(
 }
 
 const START_CURSOR = Buffer.from(JSON.stringify({ s: 1 }), "utf8").toString("base64url");
+const PRIORITY_GROUP_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  "3": "High",
+  "2": "Medium",
+  "1": "Low",
+  "0": "None",
+});
 
-function encodeCursor(position: number, id: number): string {
-  return Buffer.from(JSON.stringify({ p: position, i: id }), "utf8").toString("base64url");
+type DecodedCursor =
+  | { o: "manual"; df: 0 | 1; p: number; r: string; i: number }
+  | { o: "priority"; df: 0 | 1; pr: number; p: number; r: string; i: number }
+  | { o: "updated"; df: 0 | 1; u: string; r: string; i: number }
+  | { o: "created"; df: 0 | 1; c: string; r: string; i: number }
+  | { o: "due"; df: 0 | 1; dn: 0 | 1; d: string; p: number; r: string; i: number };
+
+function encodeOrderedCursor(
+  card: RoadmapCard,
+  idNum: number,
+  ordering: RoadmapOrdering,
+  orderCompletedByRecency: boolean,
+  doneCols: ReadonlySet<string>,
+): string {
+  const df: 0 | 1 = orderCompletedByRecency && doneCols.has(card.columnId) ? 1 : 0;
+  const r = card.completedAt ?? card.updatedAt;
+  if (ordering === "manual" && df === 0) {
+    return Buffer.from(JSON.stringify({ p: card.position, i: idNum }), "utf8").toString("base64url");
+  }
+  const payload =
+    ordering === "priority"
+      ? { o: "priority", df, pr: card.priority, p: card.position, r, i: idNum }
+      : ordering === "updated"
+        ? { o: "updated", df, u: card.updatedAt, r, i: idNum }
+        : ordering === "created"
+          ? { o: "created", df, c: card.createdAt, r, i: idNum }
+          : ordering === "due"
+            ? { o: "due", df, dn: card.dueAt === null ? 1 : 0, d: card.dueAt ?? "", p: card.position, r, i: idNum }
+            : { o: "manual", df, p: card.position, r, i: idNum };
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
 }
 
-function decodeCursor(raw: string | null | undefined): { p: number; i: number } | null {
-  if (!raw || raw.length > 200) return null;
+function decodeOrderedCursor(raw: string | null | undefined, ordering: RoadmapOrdering): DecodedCursor | null {
+  if (!raw || raw.length > 400) return null;
   try {
     const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as Record<string, unknown>;
     if (parsed["s"] === 1) return null;
-    if (typeof parsed["p"] === "number" && Number.isFinite(parsed["p"]) && typeof parsed["i"] === "number" && Number.isSafeInteger(parsed["i"]) && parsed["i"] > 0) {
-      return { p: parsed["p"], i: parsed["i"] };
+    const id = parsed["i"];
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return null;
+    const df: 0 | 1 = parsed["df"] === 1 ? 1 : 0;
+    const r = typeof parsed["r"] === "string" ? parsed["r"] : "";
+    const o = typeof parsed["o"] === "string" ? parsed["o"] : "manual";
+    if (o !== ordering) return null;
+    if (o === "manual") {
+      const p = parsed["p"];
+      if (typeof p === "number" && Number.isFinite(p)) return { o: "manual", df, p, r, i: id };
+    } else if (o === "priority") {
+      const pr = parsed["pr"], p = parsed["p"];
+      if (typeof pr === "number" && Number.isInteger(pr) && typeof p === "number" && Number.isFinite(p)) {
+        return { o: "priority", df, pr, p, r, i: id };
+      }
+    } else if (o === "updated") {
+      if (typeof parsed["u"] === "string") return { o: "updated", df, u: parsed["u"], r, i: id };
+    } else if (o === "created") {
+      if (typeof parsed["c"] === "string") return { o: "created", df, c: parsed["c"], r, i: id };
+    } else if (o === "due") {
+      const dn: 0 | 1 = parsed["dn"] === 1 ? 1 : 0;
+      const d = parsed["d"], p = parsed["p"];
+      if (typeof d === "string" && typeof p === "number" && Number.isFinite(p)) {
+        return { o: "due", df, dn, d, p, r, i: id };
+      }
     }
   } catch { /* invalid cursor */ }
   return null;
+}
+
+function sanitizeGroupLabelKey(raw: string | null | undefined): string {
+  const clean = (raw ?? "").trim().toLowerCase();
+  return clean !== "" && ROADMAP_LABEL_SEGMENT_RE.test(clean) ? clean : "area";
+}
+
+function normalizeGrouping(raw: RoadmapGrouping | string | null | undefined): RoadmapGrouping {
+  return typeof raw === "string" && (ROADMAP_GROUPING_VALUES as readonly string[]).includes(raw)
+    ? (raw as RoadmapGrouping)
+    : "column";
+}
+
+function normalizeOrdering(raw: RoadmapOrdering | string | null | undefined): RoadmapOrdering {
+  return typeof raw === "string" && (ROADMAP_ORDERING_VALUES as readonly string[]).includes(raw)
+    ? (raw as RoadmapOrdering)
+    : "manual";
+}
+
+function groupKeySql(groupBy: RoadmapGrouping, labelKey: string): { expr: string; params: (string | number)[] } {
+  switch (groupBy) {
+    case "priority":
+      return { expr: "CAST(i.priority AS TEXT)", params: [] };
+    case "project":
+      return { expr: "COALESCE(i.repo, '__none__')", params: [] };
+    case "label":
+      return {
+        expr: "COALESCE((SELECT ? || '=' || MIN(gl.v) FROM roadmap_item_label gl WHERE gl.item_id = i.id AND gl.k = ?), ?)",
+        params: [labelKey, labelKey, `__no_${labelKey}__`],
+      };
+    case "actor":
+      return {
+        expr: "CASE WHEN i.actor_agent IS NOT NULL AND i.actor_agent <> '' THEN i.actor_agent || ' via ' || i.actor_person ELSE i.actor_person END",
+        params: [],
+      };
+    case "column":
+    default:
+      return { expr: "i.column_id", params: [] };
+  }
+}
+
+function baseOrderBySql(ordering: RoadmapOrdering, prefix: string): string {
+  switch (ordering) {
+    case "priority":
+      return `${prefix}priority DESC, ${prefix}position ASC, ${prefix}id ASC`;
+    case "updated":
+      return `${prefix}updated_at DESC, ${prefix}id DESC`;
+    case "created":
+      return `${prefix}created_at DESC, ${prefix}id DESC`;
+    case "due":
+      return `CASE WHEN ${prefix}due_at IS NULL THEN 1 ELSE 0 END ASC, COALESCE(${prefix}due_at, '') ASC, ${prefix}position ASC, ${prefix}id ASC`;
+    case "manual":
+    default:
+      return `${prefix}position ASC, ${prefix}id ASC`;
+  }
+}
+
+function baseCursorWhereSql(cursor: DecodedCursor, prefix: string): { sql: string; params: (string | number)[] } {
+  switch (cursor.o) {
+    case "priority":
+      return {
+        sql: `(${prefix}priority < ? OR (${prefix}priority = ? AND ${prefix}position > ?) OR (${prefix}priority = ? AND ${prefix}position = ? AND ${prefix}id > ?))`,
+        params: [cursor.pr, cursor.pr, cursor.p, cursor.pr, cursor.p, cursor.i],
+      };
+    case "updated":
+      return {
+        sql: `(${prefix}updated_at < ? OR (${prefix}updated_at = ? AND ${prefix}id < ?))`,
+        params: [cursor.u, cursor.u, cursor.i],
+      };
+    case "created":
+      return {
+        sql: `(${prefix}created_at < ? OR (${prefix}created_at = ? AND ${prefix}id < ?))`,
+        params: [cursor.c, cursor.c, cursor.i],
+      };
+    case "due": {
+      const dnExpr = `CASE WHEN ${prefix}due_at IS NULL THEN 1 ELSE 0 END`;
+      const dExpr = `COALESCE(${prefix}due_at, '')`;
+      return {
+        sql: `(${dnExpr} > ? OR (${dnExpr} = ? AND ${dExpr} > ?) OR (${dnExpr} = ? AND ${dExpr} = ? AND ${prefix}position > ?) OR (${dnExpr} = ? AND ${dExpr} = ? AND ${prefix}position = ? AND ${prefix}id > ?))`,
+        params: [cursor.dn, cursor.dn, cursor.d, cursor.dn, cursor.d, cursor.p, cursor.dn, cursor.d, cursor.p, cursor.i],
+      };
+    }
+    case "manual":
+    default:
+      return {
+        sql: `(${prefix}position > ? OR (${prefix}position = ? AND ${prefix}id > ?))`,
+        params: [cursor.p, cursor.p, cursor.i],
+      };
+  }
 }
 
 export type ReadRoadmapBoardOptions = {
@@ -447,20 +598,37 @@ export type ReadRoadmapBoardOptions = {
   blocked?: "only" | "unblocked" | null;
   hasSubItems?: boolean;
   due?: "overdue" | "week" | "has" | "none" | null;
-  hasLinks?: "any" | "none" | null;
+  hasLinks?: "any" | "needs-you" | "none" | null;
   where?: readonly { k: string; v: string }[];
   query?: string | null;
   includeArchived?: boolean;
   perColumnLimit?: number;
+  groupBy?: RoadmapGrouping;
+  groupLabelKey?: string | null;
+  ordering?: RoadmapOrdering;
+  orderCompletedByRecency?: boolean;
+  showCompleted?: "all" | "hide";
+  showSubItems?: boolean;
+  showEmptyGroups?: boolean;
 };
 
 function appendTypedItemFilters(
+  store: Store,
   whereClauses: string[],
   params: (string | number)[],
   access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">,
   opts: ReadRoadmapBoardOptions,
   now: Date,
+  doneCols: ReadonlySet<string>,
 ): void {
+  if (opts.showCompleted === "hide" && doneCols.size > 0) {
+    const doneList = [...doneCols];
+    whereClauses.push(`i.column_id NOT IN (${doneList.map(() => "?").join(", ")})`);
+    params.push(...doneList);
+  }
+  if (opts.showSubItems === false) {
+    whereClauses.push("i.parent_item_id IS NULL");
+  }
   if (opts.columnId) {
     whereClauses.push("i.column_id = ?");
     params.push(opts.columnId);
@@ -529,6 +697,37 @@ function appendTypedItemFilters(
     const taskRf = repoFilterSql(access, "tr.repo");
     whereClauses.push(`NOT EXISTS (SELECT 1 FROM roadmap_item_task lt JOIN task t ON t.id = lt.task_id LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id WHERE lt.item_id = i.id AND ${taskRf.clause})`);
     params.push(...taskRf.params);
+  } else if (opts.hasLinks === "needs-you") {
+    const taskRf = repoFilterSql(access, "tr.repo");
+    const linked = store.handle.prepare(
+      `SELECT DISTINCT lt.item_id, lt.task_id
+       FROM roadmap_item_task lt
+       JOIN task t ON t.id = lt.task_id
+       LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id
+       WHERE ${taskRf.clause}`,
+    ).all(...taskRf.params) as { item_id: number; task_id: string }[];
+    const workAccess = access.repos === null
+      ? { principal: "operator" as const, repos: null }
+      : { principal: "operator" as const, repos: [...access.repos] };
+    const summaryCache = new Map<string, boolean>();
+    const needsItemIds = new Set<number>();
+    for (const row of linked) {
+      const tid = String(row.task_id);
+      let isNeeds = summaryCache.get(tid);
+      if (isNeeds === undefined) {
+        const s = taskWorkSummaryOf(store, tid, now, workAccess);
+        isNeeds = Boolean(s?.status.views.includes("needs-you"));
+        summaryCache.set(tid, isNeeds);
+      }
+      if (isNeeds) needsItemIds.add(Number(row.item_id));
+    }
+    if (needsItemIds.size === 0) {
+      whereClauses.push("1 = 0");
+    } else {
+      const ids = [...needsItemIds];
+      whereClauses.push(`i.id IN (${ids.map(() => "?").join(", ")})`);
+      params.push(...ids);
+    }
   }
   if (opts.query && opts.query.trim() !== "") {
     const q = `%${opts.query.trim().toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
@@ -541,19 +740,77 @@ function appendTypedItemFilters(
   }
 }
 
-/** Bounded board read: filtered ROW_NUMBER() windowing (≤20/col, ≤100 total) + filtered GROUP BY counts. */
+function buildEmptyGroupsForNonColumn(
+  groupBy: Exclude<RoadmapGrouping, "column">,
+  projects: readonly RoadmapProjectOption[],
+  showEmptyGroups: boolean,
+): RoadmapGroupView[] {
+  if (!showEmptyGroups) return [];
+  if (groupBy === "priority") {
+    return (["3", "2", "1", "0"] as const).map(id => ({
+      id,
+      name: PRIORITY_GROUP_LABELS[id]!,
+      role: null,
+      wipLimit: null,
+      isColumn: false,
+      totalCount: 0,
+      shownCount: 0,
+      hasMore: false,
+      nextCursor: null,
+      items: [],
+    }));
+  }
+  if (groupBy === "project") {
+    return [
+      ...projects.map(p => ({
+        id: p.path,
+        name: p.name,
+        role: null,
+        wipLimit: null,
+        isColumn: false,
+        totalCount: 0,
+        shownCount: 0,
+        hasMore: false,
+        nextCursor: null,
+        items: [],
+      })),
+      {
+        id: "__none__",
+        name: "No project",
+        role: null,
+        wipLimit: null,
+        isColumn: false,
+        totalCount: 0,
+        shownCount: 0,
+        hasMore: false,
+        nextCursor: null,
+        items: [],
+      },
+    ];
+  }
+  return [];
+}
+
+/** Bounded board read: filtered ROW_NUMBER() windowing (≤20/group, ≤100 total) + filtered GROUP BY counts over ALL matching items. */
 export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now: Date, opts: ReadRoadmapBoardOptions = {}): RoadmapBoardRead | null {
   const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
   const meta = readBoardAndColumns(store, boardId, access);
   if (meta === null) return null;
   const projects = visibleProjectsOf(store, access);
   const perCol = Math.max(1, Math.min(ROADMAP_LIMITS.maxColumnPage, Math.floor(opts.perColumnLimit ?? ROADMAP_LIMITS.maxColumnPage)));
+  const groupBy = normalizeGrouping(opts.groupBy);
+  const labelKey = sanitizeGroupLabelKey(opts.groupLabelKey);
+  const ordering = normalizeOrdering(opts.ordering);
+  const orderCompletedByRecency = opts.orderCompletedByRecency === true;
+  const showEmptyGroups = opts.showEmptyGroups !== false;
 
   if (!meta.seeded) {
+    const emptyCols = meta.columns.map(c => ({ ...c, totalCount: 0, shownCount: 0, hasMore: false, nextCursor: null, items: [] }));
     return {
       version: 1,
       board: meta.board,
-      columns: meta.columns.map(c => ({ ...c, totalCount: 0, shownCount: 0, hasMore: false, nextCursor: null, items: [] })),
+      columns: emptyCols,
+      ...(groupBy !== "column" ? { groups: buildEmptyGroupsForNonColumn(groupBy, projects, showEmptyGroups) } : {}),
       projects,
       latestSeq: 0,
       canEdit: access.canEdit,
@@ -562,6 +819,7 @@ export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now:
     };
   }
 
+  const doneCols = new Set(meta.columns.filter(c => c.role === "done").map(c => c.id));
   const whereClauses: string[] = ["i.board_id = ?"];
   const params: (string | number)[] = [boardId];
   if (opts.includeArchived !== true) whereClauses.push("i.archived_at IS NULL");
@@ -570,69 +828,178 @@ export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now:
   whereClauses.push(rf.clause);
   params.push(...rf.params);
 
-  appendTypedItemFilters(whereClauses, params, access, opts, now);
+  appendTypedItemFilters(store, whereClauses, params, access, opts, now, doneCols);
   const whereSql = whereClauses.join(" AND ");
 
-  // Filtered counts per column (GROUP BY after repo filter!)
-  const countRows = store.handle.prepare(
-    `SELECT i.column_id, COUNT(*) AS n FROM roadmap_item i WHERE ${whereSql} GROUP BY i.column_id`,
-  ).all(...params) as { column_id: string; n: number }[];
-  const totalByCol = new Map<string, number>(countRows.map(r => [String(r.column_id), Number(r.n)]));
+  const doneRecencyActive = orderCompletedByRecency && doneCols.size > 0;
+  const doneIds = [...doneCols];
+  const doneFlagExpr = doneRecencyActive
+    ? `CASE WHEN i.column_id IN (${doneIds.map(() => "?").join(", ")}) THEN 1 ELSE 0 END`
+    : "0";
+  const doneFlagParams: (string | number)[] = doneRecencyActive ? doneIds : [];
 
-  // Filtered ROW_NUMBER() windowing (<=perCol per column, <=100 total; round-robin by rn ASC so no column starves)
+  const gk = groupKeySql(groupBy, labelKey);
+  const innerOrderBy = doneRecencyActive
+    ? `done_flag ASC, CASE WHEN done_flag = 1 THEN done_recency ELSE '' END DESC, CASE WHEN done_flag = 1 THEN id ELSE 0 END DESC, ${baseOrderBySql(ordering, "")}`
+    : baseOrderBySql(ordering, "");
+
+  // Filtered counts per group across ALL matching items (GROUP BY after repo filter!)
+  const countRows = store.handle.prepare(
+    `SELECT ${gk.expr} AS group_key, COUNT(*) AS n FROM roadmap_item i WHERE ${whereSql} GROUP BY group_key`,
+  ).all(...gk.params, ...params) as { group_key: string; n: number }[];
+  const totalByGroup = new Map<string, number>(countRows.map(r => [String(r.group_key), Number(r.n)]));
+
+  // Filtered ROW_NUMBER() windowing (<=perCol per group, <=100 total; round-robin by rn ASC so no group starves)
   const itemRows = store.handle.prepare(
-    `WITH ranked AS (
+    `WITH base AS (
        SELECT i.id, i.version, i.board_id, i.column_id, i.parent_item_id, i.repo, i.schema_id,
               i.title, i.priority, i.assignee, i.due_at, i.created_via, i.content_provenance,
               i.actor_person, i.actor_agent, i.position, i.created_at, i.updated_at,
               i.completed_at, i.archived_at,
-              ROW_NUMBER() OVER (PARTITION BY i.column_id ORDER BY i.position ASC, i.id ASC) AS rn
+              ${gk.expr} AS group_key,
+              ${doneFlagExpr} AS done_flag,
+              COALESCE(i.completed_at, i.updated_at) AS done_recency
        FROM roadmap_item i
        WHERE ${whereSql}
+     ),
+     ranked AS (
+       SELECT id, version, board_id, column_id, parent_item_id, repo, schema_id,
+              title, priority, assignee, due_at, created_via, content_provenance,
+              actor_person, actor_agent, position, created_at, updated_at,
+              completed_at, archived_at, group_key,
+              ROW_NUMBER() OVER (PARTITION BY group_key ORDER BY ${innerOrderBy}) AS rn
+       FROM base
      )
      SELECT id, version, board_id, column_id, parent_item_id, repo, schema_id,
             title, priority, assignee, due_at, created_via, content_provenance,
             actor_person, actor_agent, position, created_at, updated_at,
-            completed_at, archived_at
+            completed_at, archived_at, group_key
      FROM ranked
      WHERE rn <= ?
-     ORDER BY rn ASC, column_id ASC, position ASC, id ASC
+     ORDER BY rn ASC, group_key ASC, id ASC
      LIMIT ?`,
-  ).all(...params, perCol, ROADMAP_LIMITS.maxBoardItems) as Record<string, unknown>[];
+  ).all(...gk.params, ...doneFlagParams, ...params, perCol, ROADMAP_LIMITS.maxBoardItems) as Record<string, unknown>[];
 
-  const doneCols = new Set(meta.columns.filter(c => c.role === "done").map(c => c.id));
   const { cards } = hydrateCards(store, access, now, itemRows, doneCols);
-  const cardsByCol = new Map<string, RoadmapCard[]>();
-  for (const card of cards) {
-    const list = cardsByCol.get(card.columnId) ?? [];
-    list.push(card);
-    cardsByCol.set(card.columnId, list);
+  const cardsByGroup = new Map<string, RoadmapCard[]>();
+  for (let idx = 0; idx < cards.length; idx++) {
+    const key = String(itemRows[idx]!["group_key"]);
+    const list = cardsByGroup.get(key) ?? [];
+    list.push(cards[idx]!);
+    cardsByGroup.set(key, list);
+  }
+
+  if (groupBy === "column") {
+    let totalCount = 0;
+    let shownCount = 0;
+    const columns: RoadmapColumnView[] = meta.columns.map(col => {
+      const colItems = cardsByGroup.get(col.id) ?? [];
+      const colTotal = totalByGroup.get(col.id) ?? 0;
+      totalCount += colTotal;
+      shownCount += colItems.length;
+      const hasMore = colTotal > colItems.length;
+      const last = colItems[colItems.length - 1];
+      const lastIdNum = last ? parseRoadmapItemId(last.id) : null;
+      return {
+        ...col,
+        totalCount: colTotal,
+        shownCount: colItems.length,
+        hasMore,
+        nextCursor: hasMore
+          ? (last && lastIdNum !== null ? encodeOrderedCursor(last, lastIdNum, ordering, orderCompletedByRecency, doneCols) : START_CURSOR)
+          : null,
+        items: colItems,
+      };
+    });
+
+    return {
+      version: 1,
+      board: meta.board,
+      columns,
+      projects,
+      latestSeq: meta.latestSeq,
+      canEdit: access.canEdit,
+      totalCount,
+      shownCount,
+    };
+  }
+
+  // Non-column server-side grouping over ALL matching items with per-group cursors.
+  const bucketOrder: { id: string; name: string }[] = [];
+  const seenBuckets = new Set<string>();
+  const addBucket = (id: string, name: string) => {
+    if (seenBuckets.has(id)) return;
+    seenBuckets.add(id);
+    bucketOrder.push({ id, name });
+  };
+
+  if (groupBy === "priority") {
+    for (const id of ["3", "2", "1", "0"] as const) addBucket(id, PRIORITY_GROUP_LABELS[id]!);
+  } else if (groupBy === "project") {
+    for (const p of projects) addBucket(p.path, p.name);
+    addBucket("__none__", "No project");
+    for (const key of [...totalByGroup.keys()].sort()) {
+      if (!seenBuckets.has(key)) addBucket(key, key === "__none__" ? "No project" : projectName(key));
+    }
+  } else if (groupBy === "label") {
+    const noKey = `__no_${labelKey}__`;
+    const sortedKeys = [...totalByGroup.keys()].sort((a, b) => {
+      if (a === noKey) return 1;
+      if (b === noKey) return -1;
+      return a.localeCompare(b);
+    });
+    for (const key of sortedKeys) {
+      addBucket(key, key === noKey ? `No ${labelKey}` : key);
+    }
+  } else {
+    for (const key of [...totalByGroup.keys()].sort((a, b) => a.localeCompare(b))) {
+      addBucket(key, key);
+    }
   }
 
   let totalCount = 0;
   let shownCount = 0;
-  const columns: RoadmapColumnView[] = meta.columns.map(col => {
-    const colItems = cardsByCol.get(col.id) ?? [];
-    const colTotal = totalByCol.get(col.id) ?? 0;
-    totalCount += colTotal;
-    shownCount += colItems.length;
-    const hasMore = colTotal > colItems.length;
-    const last = colItems[colItems.length - 1];
+  const groups: RoadmapGroupView[] = [];
+  for (const bucket of bucketOrder) {
+    const groupTotal = totalByGroup.get(bucket.id) ?? 0;
+    const groupItems = cardsByGroup.get(bucket.id) ?? [];
+    totalCount += groupTotal;
+    shownCount += groupItems.length;
+    if (!showEmptyGroups && groupTotal === 0) continue;
+    const hasMore = groupTotal > groupItems.length;
+    const last = groupItems[groupItems.length - 1];
     const lastIdNum = last ? parseRoadmapItemId(last.id) : null;
-    return {
-      ...col,
-      totalCount: colTotal,
-      shownCount: colItems.length,
+    groups.push({
+      id: bucket.id,
+      name: bucket.name,
+      role: null,
+      wipLimit: null,
+      isColumn: false,
+      totalCount: groupTotal,
+      shownCount: groupItems.length,
       hasMore,
-      nextCursor: hasMore ? (last && lastIdNum !== null ? encodeCursor(last.position, lastIdNum) : START_CURSOR) : null,
-      items: colItems,
-    };
-  });
+      nextCursor: hasMore
+        ? (last && lastIdNum !== null ? encodeOrderedCursor(last, lastIdNum, ordering, orderCompletedByRecency, doneCols) : START_CURSOR)
+        : null,
+      items: groupItems,
+    });
+  }
+
+  // Keep column definitions available for Create / Move menus without duplicating cards on the wire.
+  const columnStubs: RoadmapColumnView[] = meta.columns.map(col => ({
+    ...col,
+    totalCount: 0,
+    shownCount: 0,
+    hasMore: false,
+    nextCursor: null,
+    items: [],
+  }));
 
   return {
     version: 1,
     board: meta.board,
-    columns,
+    columns: columnStubs,
+    groups,
     projects,
     latestSeq: meta.latestSeq,
     canEdit: access.canEdit,
@@ -643,11 +1010,12 @@ export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now:
 
 export type ReadRoadmapColumnPageOptions = Omit<ReadRoadmapBoardOptions, "columnId" | "perColumnLimit"> & {
   columnId: string;
+  groupKey?: string | null;
   cursor?: string | null;
   limit?: number;
 };
 
-/** Cursor-paginated items for one column (GET /engine/roadmap/column/:id?cursor=...), preserving all active filters. */
+/** Cursor-paginated items for one column or server group (GET /engine/roadmap/column/:id?cursor=...), preserving all active filters and sort order. */
 export function readRoadmapColumnPage(
   store: Store,
   access: RoadmapViewerAccess,
@@ -656,18 +1024,46 @@ export function readRoadmapColumnPage(
 ): RoadmapColumnPageRead | null {
   const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
   const meta = readBoardAndColumns(store, boardId, access);
-  if (meta === null || !meta.columns.some(c => c.id === opts.columnId)) return null;
-  if (!meta.seeded) {
-    return { version: 1, boardId, columnId: opts.columnId, items: [], totalCount: 0, hasMore: false, nextCursor: null };
+  if (meta === null) return null;
+  const groupBy = normalizeGrouping(opts.groupBy);
+  const labelKey = sanitizeGroupLabelKey(opts.groupLabelKey);
+  const ordering = normalizeOrdering(opts.ordering);
+  const orderCompletedByRecency = opts.orderCompletedByRecency === true;
+
+  const targetKey = groupBy === "column" ? opts.columnId : (opts.groupKey ?? opts.columnId);
+  if (groupBy === "column") {
+    if (!meta.columns.some(c => c.id === targetKey)) return null;
+  } else if (groupBy === "priority") {
+    if (!(targetKey in PRIORITY_GROUP_LABELS)) return null;
+  } else if (groupBy === "project") {
+    if (targetKey !== "__none__" && !repoVisibleTo(access, targetKey)) return null;
+  } else if (!targetKey) {
+    return null;
   }
+
+  if (!meta.seeded) {
+    return { version: 1, boardId, columnId: targetKey, items: [], totalCount: 0, hasMore: false, nextCursor: null };
+  }
+
   const limit = Math.max(1, Math.min(ROADMAP_LIMITS.maxColumnPage, Math.floor(opts.limit ?? ROADMAP_LIMITS.maxColumnPage)));
-  const whereClauses: string[] = ["i.board_id = ?", "i.column_id = ?"];
-  const params: (string | number)[] = [boardId, opts.columnId];
+  const doneCols = new Set(meta.columns.filter(c => c.role === "done").map(c => c.id));
+  const whereClauses: string[] = ["i.board_id = ?"];
+  const params: (string | number)[] = [boardId];
+
+  if (groupBy === "column") {
+    whereClauses.push("i.column_id = ?");
+    params.push(targetKey);
+  } else {
+    const gk = groupKeySql(groupBy, labelKey);
+    whereClauses.push(`(${gk.expr}) = ?`);
+    params.push(...gk.params, targetKey);
+  }
+
   if (opts.includeArchived !== true) whereClauses.push("i.archived_at IS NULL");
   const rf = repoFilterSql(access, "i.repo", opts.repo);
   whereClauses.push(rf.clause);
   params.push(...rf.params);
-  appendTypedItemFilters(whereClauses, params, access, { ...opts, columnId: null }, now);
+  appendTypedItemFilters(store, whereClauses, params, access, { ...opts, columnId: null }, now, doneCols);
   const whereSql = whereClauses.join(" AND ");
 
   const countRow = store.handle.prepare(
@@ -675,35 +1071,71 @@ export function readRoadmapColumnPage(
   ).get(...params) as { n?: number } | undefined;
   const totalCount = Number(countRow?.n ?? 0);
 
-  const cursor = decodeCursor(opts.cursor);
-  const cursorSql = cursor === null ? "" : " AND (i.position > ? OR (i.position = ? AND i.id > ?))";
-  const cursorParams: (string | number)[] = cursor === null ? [] : [cursor.p, cursor.p, cursor.i];
+  const doneRecencyActive = orderCompletedByRecency && doneCols.size > 0;
+  const doneIds = [...doneCols];
+  const doneFlagExpr = doneRecencyActive
+    ? `CASE WHEN i.column_id IN (${doneIds.map(() => "?").join(", ")}) THEN 1 ELSE 0 END`
+    : "0";
+  const doneFlagParams: (string | number)[] = doneRecencyActive ? doneIds : [];
+
+  const cursor = decodeOrderedCursor(opts.cursor, ordering);
+  let cursorSql = "";
+  const cursorParams: (string | number)[] = [];
+  if (cursor !== null) {
+    if (!doneRecencyActive) {
+      const c = baseCursorWhereSql(cursor, "");
+      cursorSql = ` AND ${c.sql}`;
+      cursorParams.push(...c.params);
+    } else if (cursor.df === 1) {
+      cursorSql = " AND (done_flag = 1 AND (done_recency < ? OR (done_recency = ? AND id < ?)))";
+      cursorParams.push(cursor.r, cursor.r, cursor.i);
+    } else {
+      const c = baseCursorWhereSql(cursor, "");
+      cursorSql = ` AND (done_flag = 1 OR (done_flag = 0 AND ${c.sql}))`;
+      cursorParams.push(...c.params);
+    }
+  }
+
+  const orderBySql = doneRecencyActive
+    ? `done_flag ASC, CASE WHEN done_flag = 1 THEN done_recency ELSE '' END DESC, CASE WHEN done_flag = 1 THEN id ELSE 0 END DESC, ${baseOrderBySql(ordering, "")}`
+    : baseOrderBySql(ordering, "");
 
   const rows = store.handle.prepare(
-    `SELECT i.id, i.version, i.board_id, i.column_id, i.parent_item_id, i.repo, i.schema_id,
-            i.title, i.priority, i.assignee, i.due_at, i.created_via, i.content_provenance,
-            i.actor_person, i.actor_agent, i.position, i.created_at, i.updated_at,
-            i.completed_at, i.archived_at
-     FROM roadmap_item i
-     WHERE ${whereSql}${cursorSql}
-     ORDER BY i.position ASC, i.id ASC
+    `WITH base AS (
+       SELECT i.id, i.version, i.board_id, i.column_id, i.parent_item_id, i.repo, i.schema_id,
+              i.title, i.priority, i.assignee, i.due_at, i.created_via, i.content_provenance,
+              i.actor_person, i.actor_agent, i.position, i.created_at, i.updated_at,
+              i.completed_at, i.archived_at,
+              ${doneFlagExpr} AS done_flag,
+              COALESCE(i.completed_at, i.updated_at) AS done_recency
+       FROM roadmap_item i
+       WHERE ${whereSql}
+     )
+     SELECT id, version, board_id, column_id, parent_item_id, repo, schema_id,
+            title, priority, assignee, due_at, created_via, content_provenance,
+            actor_person, actor_agent, position, created_at, updated_at,
+            completed_at, archived_at
+     FROM base
+     WHERE 1 = 1${cursorSql}
+     ORDER BY ${orderBySql}
      LIMIT ?`,
-  ).all(...params, ...cursorParams, limit + 1) as Record<string, unknown>[];
+  ).all(...doneFlagParams, ...params, ...cursorParams, limit + 1) as Record<string, unknown>[];
 
   const hasMore = rows.length > limit;
   const pageRows = hasMore ? rows.slice(0, limit) : rows;
-  const doneCols = new Set(meta.columns.filter(c => c.role === "done").map(c => c.id));
   const { cards } = hydrateCards(store, access, now, pageRows, doneCols);
   const last = cards[cards.length - 1];
   const lastIdNum = last ? parseRoadmapItemId(last.id) : null;
   return {
     version: 1,
     boardId,
-    columnId: opts.columnId,
+    columnId: targetKey,
     items: cards,
     totalCount,
     hasMore,
-    nextCursor: hasMore && last && lastIdNum !== null ? encodeCursor(last.position, lastIdNum) : null,
+    nextCursor: hasMore && last && lastIdNum !== null
+      ? encodeOrderedCursor(last, lastIdNum, ordering, orderCompletedByRecency, doneCols)
+      : null,
   };
 }
 

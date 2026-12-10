@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "d74f6fbe20d02af3f1c2b474a37e886ba2a84f7e60f9625744cccf4f8d07ce91";
+    "8d9e9b2798ccf0ef17c0608eed6d577b8ae98aa8df6f4c6fa7d610fcd5e0f231";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1738,6 +1738,21 @@ pub struct RoadmapColumnView {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapGroupView {
+    pub id: String,
+    pub name: String,
+    pub role: Option<String>,
+    pub wip_limit: Option<i64>,
+    pub is_column: bool,
+    pub total_count: i64,
+    pub shown_count: i64,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+    pub items: Vec<RoadmapCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoadmapProjectOption {
     pub path: String,
@@ -1750,6 +1765,8 @@ pub struct RoadmapBoard {
     pub version: u32,
     pub board: RoadmapBoardSummary,
     pub columns: Vec<RoadmapColumnView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<RoadmapGroupView>>,
     pub projects: Vec<RoadmapProjectOption>,
     pub latest_seq: i64,
     pub can_edit: bool,

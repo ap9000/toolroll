@@ -190,6 +190,19 @@ export type RoadmapColumnView = RoadmapColumnSummary & {
   items: RoadmapCard[];
 };
 
+export type RoadmapGroupView = {
+  id: string;
+  name: string;
+  role: RoadmapColumnRole | null;
+  wipLimit: number | null;
+  isColumn: boolean;
+  totalCount: number;
+  shownCount: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+  items: RoadmapCard[];
+};
+
 export type RoadmapBoardSummary = {
   id: string;
   repo: string | null;
@@ -207,6 +220,7 @@ export type RoadmapBoardRead = {
   version: 1;
   board: RoadmapBoardSummary;
   columns: RoadmapColumnView[];
+  groups?: RoadmapGroupView[];
   projects: RoadmapProjectOption[];
   latestSeq: number;
   canEdit: boolean;

@@ -16,6 +16,8 @@ import {
   ROADMAP_DISPLAY_PROPERTIES,
   ROADMAP_PROVENANCE,
   type RoadmapBoardRead,
+  type RoadmapCard,
+  type RoadmapColumnSummary,
   type RoadmapCreatedVia,
   type RoadmapDisplayOptions,
   type RoadmapDisplayProperty,
@@ -23,12 +25,15 @@ import {
   type RoadmapFilterSpec,
   type RoadmapGrouping,
   type RoadmapImportPreviewRead,
+  type RoadmapLabel,
   type RoadmapMutatedRead,
   type RoadmapOrdering,
   type RoadmapPriority,
+  type RoadmapProjectOption,
   type RoadmapPromotedRead,
   type RoadmapPromotePreviewRead,
   type RoadmapProvenance,
+  type RoadmapSavedViewRead,
   type RoadmapSchemaDef,
   type RoadmapSplitBoardRead,
   type RoadmapSubGrouping,
@@ -108,6 +113,33 @@ async function overlayFetch<T>(
   }
 }
 
+export type RoadmapQuickActionKind =
+  | "status"
+  | "priority"
+  | "label-add"
+  | "label-remove"
+  | "assign"
+  | "rename"
+  | "due"
+  | "project"
+  | "dep-relates"
+  | "dep-blocks"
+  | "dep-blocked-by"
+  | "go-project"
+  | "go-views";
+
+export type RoadmapQuickActionTarget = {
+  id: string;
+  version: number;
+  title: string;
+  columnId: string;
+  priority: RoadmapPriority;
+  assignee: string | null;
+  dueAt: string | null;
+  repo: string | null;
+  labels: RoadmapLabel[];
+};
+
 export type RoadmapOverlayState =
   | { kind: "create"; columnId: string; trigger: HTMLElement | null }
   | { kind: "promote"; itemId: string; trigger: HTMLElement | null }
@@ -115,7 +147,13 @@ export type RoadmapOverlayState =
   | { kind: "filter"; trigger: HTMLElement | null }
   | { kind: "save-view"; trigger: HTMLElement | null; initialName?: string; initialShared?: boolean; editingViewId?: string | null }
   | { kind: "import"; trigger: HTMLElement | null }
-  | { kind: "board-settings"; trigger: HTMLElement | null };
+  | { kind: "board-settings"; trigger: HTMLElement | null }
+  | {
+      kind: "quick-action";
+      action: RoadmapQuickActionKind;
+      item: RoadmapQuickActionTarget | null;
+      trigger: HTMLElement | null;
+    };
 
 export type RoadmapOverlayHostProps =
   | {
@@ -124,9 +162,19 @@ export type RoadmapOverlayHostProps =
       onClose: () => void;
     }
   | {
+      overlay: Extract<RoadmapOverlayState, { kind: "quick-action" }>;
+      columns: readonly RoadmapColumnSummary[];
+      projects: readonly RoadmapProjectOption[];
+      csrf: string;
+      onClose: () => void;
+      onMutated: (note?: string) => void;
+    }
+  | {
       overlay: RoadmapOverlayState;
       board: RoadmapBoardRead;
       schemas: readonly RoadmapSchemaDef[];
+      views?: readonly RoadmapSavedViewRead[];
+      activeViewId?: string | null;
       display: RoadmapDisplayOptions;
       defaultDisplay: RoadmapDisplayOptions | null;
       filter: RoadmapFilterSpec;
@@ -135,6 +183,9 @@ export type RoadmapOverlayHostProps =
       onClose: () => void;
       onDisplayChange: (next: RoadmapDisplayOptions) => void;
       onFilterChange: (next: RoadmapFilterSpec) => void;
+      onSelectView?: (view: RoadmapSavedViewRead | null) => void;
+      onRequestSaveView?: () => void;
+      onMoved?: (item: Pick<RoadmapCard, "id" | "columnId" | "position" | "version">, toColumnId: string) => void;
       onCreated: (itemId: string | null) => void;
       onViewsChanged: (selectViewId?: string | null) => void;
       onBoardChanged: (nextBoardId?: string) => void;
@@ -529,7 +580,16 @@ function PromoteItemSheet({
           </KNotice>
         )}
         {preview && !loading && (
-          <form className="rm-form-stack" onSubmit={(e: FormEvent) => { e.preventDefault(); if (!busy) void commit(); }}>
+          <form
+            className="rm-form-stack"
+            onSubmit={(e: FormEvent) => { e.preventDefault(); if (!busy) void commit(); }}
+            onKeyDown={(e: ReactKeyboardEvent) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                if (!busy && (!preview.requiresAdditionalAck || allowAdditionalTask)) void commit();
+              }
+            }}
+          >
             {preview.quarantined && (
               <KInfoLine>
                 This item includes agent or external text. Toolroll will always ask for your approval before code runs.
@@ -983,8 +1043,8 @@ function FilterMenuPopover({
             wide
             aria-label="Filter linked tasks"
             value={filter.hasLinks ?? ""}
-            onChange={e => setSingleOrClear("hasLinks", e.target.value ? (e.target.value as "any" | "none") : undefined)}
-            items={[["", "Any"], ["any", "Has linked task"], ["none", "No linked task"]]}
+            onChange={e => setSingleOrClear("hasLinks", e.target.value ? (e.target.value as "any" | "needs-you" | "none") : undefined)}
+            items={[["", "Any"], ["any", "Has linked task"], ["needs-you", "Waiting on you"], ["none", "No linked task"]]}
           />
         </div>
 
@@ -1086,7 +1146,17 @@ function SaveViewSheet({
 
   return (
     <KOverlay kind="popover" title={editingViewId ? "Update view" : "Save view"} trigger={trigger} onClose={() => onClose()}>
-      <form className="rm-pop-body" onSubmit={e => { void submit(e); }} data-roadmap-save-view="">
+      <form
+        className="rm-pop-body"
+        onSubmit={e => { void submit(e); }}
+        onKeyDown={(e: ReactKeyboardEvent) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+            e.preventDefault();
+            if (!busy) void submit(e);
+          }
+        }}
+        data-roadmap-save-view=""
+      >
         {problem && <KNotice>{problem}</KNotice>}
         <KField label="View name">
           {ids => (
@@ -1345,7 +1415,16 @@ function BoardManageSheet({
     <KOverlay kind="drawer" title="Board settings" trigger={trigger} onClose={() => onClose()}>
       <div className="rm-form-stack" data-roadmap-board-settings="">
         {problem && <KNotice>{problem}</KNotice>}
-        <form className="rm-form-stack" onSubmit={e => { void saveSettings(e); }}>
+        <form
+          className="rm-form-stack"
+          onSubmit={e => { void saveSettings(e); }}
+          onKeyDown={(e: ReactKeyboardEvent) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              e.preventDefault();
+              if (!busy) void saveSettings(e);
+            }
+          }}
+        >
           <KField label="Board name">
             {ids => <KInput id={ids.id} value={name} onChange={e => setName(e.target.value)} maxLength={80} />}
           </KField>
@@ -1401,6 +1480,434 @@ function BoardManageSheet({
   );
 }
 
+// ---- Linear Keyboard Quick-Action Popover ---------------------------------------------------------------------------
+
+const QUICK_PRIORITY_ITEMS: readonly (readonly [RoadmapPriority, string])[] = [
+  [3, "High"],
+  [2, "Medium"],
+  [1, "Low"],
+  [0, "None"],
+];
+
+function quickActionTitle(action: RoadmapQuickActionKind, itemId: string | null): string {
+  const suffix = itemId ? ` · ${itemId}` : "";
+  switch (action) {
+    case "status": return `Change status${suffix}`;
+    case "priority": return `Change priority${suffix}`;
+    case "label-add": return `Add label${suffix}`;
+    case "label-remove": return `Remove label${suffix}`;
+    case "assign": return `Assign${suffix}`;
+    case "rename": return `Rename${suffix}`;
+    case "due": return `Set due date${suffix}`;
+    case "project": return `Set project${suffix}`;
+    case "dep-relates": return `Relate item${suffix}`;
+    case "dep-blocks": return `Mark blocking${suffix}`;
+    case "dep-blocked-by": return `Mark blocked by${suffix}`;
+    case "go-project": return "Filter by project";
+    case "go-views": return "Saved views";
+  }
+}
+
+function QuickActionPopover({
+  action,
+  item,
+  columns,
+  projects,
+  views,
+  activeViewId,
+  filter,
+  csrf,
+  trigger,
+  onClose,
+  onDone,
+  onSelectFilterRepo,
+  onSelectView,
+  onRequestSaveView,
+  onMoveColumn,
+}: {
+  action: RoadmapQuickActionKind;
+  item: RoadmapQuickActionTarget | null;
+  columns: readonly RoadmapColumnSummary[];
+  projects: readonly RoadmapProjectOption[];
+  views?: readonly RoadmapSavedViewRead[];
+  activeViewId?: string | null;
+  filter?: RoadmapFilterSpec;
+  csrf: string;
+  trigger: HTMLElement | null;
+  onClose: () => void;
+  onDone: () => void;
+  onSelectFilterRepo?: (repo: string | undefined) => void;
+  onSelectView?: (view: RoadmapSavedViewRead | null) => void;
+  onRequestSaveView?: () => void;
+  onMoveColumn?: (columnId: string) => boolean;
+}) {
+  const [text, setText] = useState(() => {
+    if (action === "assign") return item?.assignee ?? "";
+    if (action === "rename") return item?.title ?? "";
+    if (action === "due") return item?.dueAt ? item.dueAt.slice(0, 10) : "";
+    return "";
+  });
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const patchItem = async (payload: Record<string, unknown>) => {
+    if (!item) return;
+    setBusy(true);
+    setProblem(null);
+    const res = await overlayFetch<RoadmapMutatedRead>(
+      "PATCH",
+      `/engine/roadmap/items/${encodeURIComponent(item.id)}`,
+      csrf,
+      { version: item.version, ...payload },
+    );
+    setBusy(false);
+    if (!res.ok || !res.data?.ok) {
+      setProblem(res.error || "Could not update item.");
+      return;
+    }
+    onDone();
+  };
+
+  const moveItem = async (columnId: string) => {
+    if (!item) return;
+    if (onMoveColumn && onMoveColumn(columnId)) {
+      onClose();
+      return;
+    }
+    setBusy(true);
+    setProblem(null);
+    const res = await overlayFetch<RoadmapMutatedRead>(
+      "POST",
+      `/engine/roadmap/items/${encodeURIComponent(item.id)}/move`,
+      csrf,
+      { columnId, version: item.version },
+    );
+    setBusy(false);
+    if (!res.ok || !res.data?.ok) {
+      setProblem(res.error || "Could not move item.");
+      return;
+    }
+    onDone();
+  };
+
+  const mutateLabels = async (payload: { add?: string[]; remove?: string[] }) => {
+    if (!item) return;
+    setBusy(true);
+    setProblem(null);
+    const res = await overlayFetch<RoadmapMutatedRead>(
+      "POST",
+      `/engine/roadmap/items/${encodeURIComponent(item.id)}/labels`,
+      csrf,
+      payload,
+    );
+    setBusy(false);
+    if (!res.ok || !res.data?.ok) {
+      setProblem(res.error || "Could not update labels.");
+      return;
+    }
+    onDone();
+  };
+
+  const addDep = async () => {
+    if (!item) return;
+    const target = text.trim();
+    if (!target) { setProblem("Enter a target item ID (for example rm-2)."); return; }
+    setBusy(true);
+    setProblem(null);
+    // For "blocked by" (`m b`), the target item blocks `item.id`, so post on target with targetItemId = item.id.
+    const urlItemId = action === "dep-blocked-by" ? target : item.id;
+    const bodyTargetId = action === "dep-blocked-by" ? item.id : target;
+    const kind = action === "dep-relates" ? "relates" : "blocks";
+    const res = await overlayFetch<RoadmapMutatedRead>(
+      "POST",
+      `/engine/roadmap/items/${encodeURIComponent(urlItemId)}/deps`,
+      csrf,
+      { action: "add", kind, targetItemId: bodyTargetId },
+    );
+    setBusy(false);
+    if (!res.ok || !res.data?.ok) {
+      setProblem(res.error || "Could not add dependency.");
+      return;
+    }
+    onDone();
+  };
+
+  const onFormKeyDown = (e: ReactKeyboardEvent, submitFn: () => void) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      if (!busy) submitFn();
+    }
+  };
+
+  return (
+    <KOverlay kind="popover" title={quickActionTitle(action, item?.id ?? null)} trigger={trigger} onClose={onClose}>
+      <div className="rm-pop-body" data-roadmap-quick-action={action}>
+        {problem && <KNotice>{problem}</KNotice>}
+
+        {action === "status" && item && (
+          <div className="rm-form-stack">
+            {columns.map(col => (
+              <KButton
+                key={col.id}
+                variant={col.id === item.columnId ? "outline" : "ghost"}
+                sm
+                label={col.name}
+                disabled={busy}
+                onClick={() => { void moveItem(col.id); }}
+              />
+            ))}
+          </div>
+        )}
+
+        {action === "priority" && item && (
+          <div className="rm-form-stack">
+            {QUICK_PRIORITY_ITEMS.map(([p, label]) => (
+              <KButton
+                key={p}
+                variant={item.priority === p ? "outline" : "ghost"}
+                sm
+                label={label}
+                disabled={busy}
+                onClick={() => { void patchItem({ priority: p }); }}
+              />
+            ))}
+          </div>
+        )}
+
+        {action === "label-add" && item && (
+          <form
+            className="rm-form-stack"
+            onSubmit={e => {
+              e.preventDefault();
+              const vals = text.split(",").map(s => s.trim()).filter(Boolean);
+              if (vals.length === 0) { setProblem("Enter a label (for example area=web)."); return; }
+              void mutateLabels({ add: vals });
+            }}
+            onKeyDown={e => onFormKeyDown(e, () => {
+              const vals = text.split(",").map(s => s.trim()).filter(Boolean);
+              if (vals.length > 0) void mutateLabels({ add: vals });
+            })}
+          >
+            <KInput
+              aria-label="Label to add"
+              placeholder="area=web"
+              value={text}
+              onChange={e => setText(e.target.value)}
+              autoFocus
+            />
+            <div className="rm-form-actions">
+              <KButton variant="ghost" sm label="Cancel" onClick={onClose} />
+              <KButton variant="primary" sm type="submit" label="Add label" busy={busy ? "Adding…" : false} disabled={busy} />
+            </div>
+          </form>
+        )}
+
+        {action === "label-remove" && item && (
+          <div className="rm-form-stack">
+            {item.labels.length > 0 ? (
+              <div className="rm-chips">
+                {item.labels.map(l => (
+                  <KButton
+                    key={`${l.k}=${l.v}`}
+                    variant="outline"
+                    sm
+                    label={`Remove ${l.k}=${l.v}`}
+                    disabled={busy}
+                    onClick={() => { void mutateLabels({ remove: [`${l.k}=${l.v}`] }); }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <KNote>No labels on {item.id}.</KNote>
+            )}
+            <form
+              className="rm-inline-form"
+              onSubmit={e => {
+                e.preventDefault();
+                const raw = text.trim();
+                if (!raw) return;
+                void mutateLabels({ remove: [raw] });
+              }}
+            >
+              <KInput
+                aria-label="Label to remove"
+                placeholder="key=value"
+                value={text}
+                onChange={e => setText(e.target.value)}
+              />
+              <KButton variant="outline" sm type="submit" label="Remove" disabled={busy || text.trim() === ""} />
+            </form>
+          </div>
+        )}
+
+        {action === "assign" && item && (
+          <form
+            className="rm-form-stack"
+            onSubmit={e => { e.preventDefault(); void patchItem({ assignee: text.trim() || null }); }}
+            onKeyDown={e => onFormKeyDown(e, () => { void patchItem({ assignee: text.trim() || null }); })}
+          >
+            <KInput
+              aria-label="Assignee name"
+              placeholder="username"
+              value={text}
+              onChange={e => setText(e.target.value)}
+              autoFocus
+            />
+            <div className="rm-form-actions">
+              {item.assignee && (
+                <KButton variant="ghost" sm label="Unassign" disabled={busy} onClick={() => { void patchItem({ assignee: null }); }} />
+              )}
+              <KButton variant="primary" sm type="submit" label="Assign" busy={busy ? "Saving…" : false} disabled={busy} />
+            </div>
+          </form>
+        )}
+
+        {action === "rename" && item && (
+          <form
+            className="rm-form-stack"
+            onSubmit={e => {
+              e.preventDefault();
+              const clean = text.trim();
+              if (!clean) { setProblem("Enter a title."); return; }
+              void patchItem({ title: clean });
+            }}
+            onKeyDown={e => onFormKeyDown(e, () => {
+              const clean = text.trim();
+              if (clean) void patchItem({ title: clean });
+            })}
+          >
+            <KInput
+              aria-label="New title"
+              value={text}
+              onChange={e => setText(e.target.value)}
+              maxLength={200}
+              autoFocus
+            />
+            <div className="rm-form-actions">
+              <KButton variant="ghost" sm label="Cancel" onClick={onClose} />
+              <KButton variant="primary" sm type="submit" label="Rename" busy={busy ? "Saving…" : false} disabled={busy} />
+            </div>
+          </form>
+        )}
+
+        {action === "due" && item && (
+          <form
+            className="rm-form-stack"
+            onSubmit={e => {
+              e.preventDefault();
+              void patchItem({ dueAt: text ? `${text}T00:00:00.000Z` : null });
+            }}
+          >
+            <KInput
+              type="date"
+              aria-label="Due date"
+              value={text}
+              onChange={e => setText(e.target.value)}
+              autoFocus
+            />
+            <div className="rm-form-actions">
+              {item.dueAt && (
+                <KButton variant="ghost" sm label="Clear date" disabled={busy} onClick={() => { void patchItem({ dueAt: null }); }} />
+              )}
+              <KButton variant="primary" sm type="submit" label="Set date" busy={busy ? "Saving…" : false} disabled={busy} />
+            </div>
+          </form>
+        )}
+
+        {action === "project" && item && (
+          <div className="rm-form-stack">
+            <KButton
+              variant={item.repo === null ? "outline" : "ghost"}
+              sm
+              label="No project"
+              disabled={busy}
+              onClick={() => { void patchItem({ repo: null }); }}
+            />
+            {projects.map(p => (
+              <KButton
+                key={p.path}
+                variant={item.repo === p.path ? "outline" : "ghost"}
+                sm
+                label={p.name}
+                disabled={busy}
+                onClick={() => { void patchItem({ repo: p.path }); }}
+              />
+            ))}
+          </div>
+        )}
+
+        {(action === "dep-relates" || action === "dep-blocks" || action === "dep-blocked-by") && item && (
+          <form
+            className="rm-form-stack"
+            onSubmit={e => { e.preventDefault(); void addDep(); }}
+            onKeyDown={e => onFormKeyDown(e, () => { void addDep(); })}
+          >
+            <KInput
+              aria-label="Target item ID"
+              placeholder="rm-2"
+              value={text}
+              onChange={e => setText(e.target.value)}
+              autoFocus
+            />
+            <div className="rm-form-actions">
+              <KButton variant="ghost" sm label="Cancel" onClick={onClose} />
+              <KButton variant="primary" sm type="submit" label="Link" busy={busy ? "Linking…" : false} disabled={busy} />
+            </div>
+          </form>
+        )}
+
+        {action === "go-project" && (
+          <div className="rm-form-stack">
+            <KButton
+              variant={!filter?.repo ? "outline" : "ghost"}
+              sm
+              label="All projects"
+              onClick={() => { onSelectFilterRepo?.(undefined); onClose(); }}
+            />
+            {projects.map(p => (
+              <KButton
+                key={p.path}
+                variant={filter?.repo === p.path ? "outline" : "ghost"}
+                sm
+                label={p.name}
+                onClick={() => { onSelectFilterRepo?.(p.path); onClose(); }}
+              />
+            ))}
+          </div>
+        )}
+
+        {action === "go-views" && (
+          <div className="rm-form-stack">
+            <KButton
+              variant={!activeViewId ? "outline" : "ghost"}
+              sm
+              label="All items"
+              onClick={() => { onSelectView?.(null); onClose(); }}
+            />
+            {(views ?? []).map(v => (
+              <KButton
+                key={v.id}
+                variant={activeViewId === v.id ? "outline" : "ghost"}
+                sm
+                label={v.name}
+                onClick={() => { onSelectView?.(v); onClose(); }}
+              />
+            ))}
+            {onRequestSaveView && (
+              <KButton
+                variant="outline"
+                sm
+                label="Save current view…"
+                onClick={onRequestSaveView}
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </KOverlay>
+  );
+}
+
 // ---- Lazy Host Entry Point ------------------------------------------------------------------------------------------
 
 export default function RoadmapOverlayHost(props: RoadmapOverlayHostProps) {
@@ -1415,8 +1922,54 @@ export default function RoadmapOverlayHost(props: RoadmapOverlayHostProps) {
       />
     );
   }
+  if (overlay.kind === "quick-action" && "columns" in props) {
+    return (
+      <QuickActionPopover
+        action={overlay.action}
+        item={overlay.item}
+        columns={props.columns}
+        projects={props.projects}
+        csrf={props.csrf}
+        trigger={overlay.trigger}
+        onClose={props.onClose}
+        onDone={() => { props.onClose(); props.onMutated(); }}
+      />
+    );
+  }
   if (!("board" in props)) return null;
   switch (overlay.kind) {
+    case "quick-action":
+      return (
+        <QuickActionPopover
+          action={overlay.action}
+          item={overlay.item}
+          columns={props.board.columns}
+          projects={props.board.projects}
+          {...(props.views ? { views: props.views } : {})}
+          {...(props.activeViewId !== undefined ? { activeViewId: props.activeViewId } : {})}
+          filter={props.filter}
+          csrf={props.csrf}
+          trigger={overlay.trigger}
+          onClose={props.onClose}
+          onDone={() => { props.onClose(); props.onBoardChanged(); }}
+          onSelectFilterRepo={repo => {
+            const next = { ...props.filter };
+            if (repo) next.repo = repo;
+            else delete next.repo;
+            props.onFilterChange(next);
+          }}
+          {...(props.onSelectView ? { onSelectView: props.onSelectView } : {})}
+          {...(props.onRequestSaveView ? { onRequestSaveView: props.onRequestSaveView } : {})}
+          {...(overlay.item && props.onMoved ? {
+            onMoveColumn: toColumnId => {
+              const found = (props.board.groups ?? props.board.columns).flatMap(g => g.items).find(c => c.id === overlay.item!.id);
+              if (!found) return false;
+              if (found.columnId !== toColumnId) props.onMoved!(found, toColumnId);
+              return true;
+            },
+          } : {})}
+        />
+      );
     case "create":
       return (
         <CreateItemSheet

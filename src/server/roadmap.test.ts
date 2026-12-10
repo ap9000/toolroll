@@ -10,7 +10,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDecisionServer } from "../serve.js";
-import { addApprover } from "../scope.js";
+import { fileTaskProposal } from "../proposal.js";
+import { addApprover, propose } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { mintApiToken } from "../api-tokens.js";
 import {
@@ -608,5 +609,140 @@ describe("Roadmap HTTP, Engine API, and SSE", () => {
     expect(unlinked.status).toBe(200);
     const afterUnlink = roadmapItemDetailSchema.parse((await apiJson(h.base, "GET", `/engine/roadmap/items/${id1}`, alex)).json);
     expect(afterUnlink.item.allLinkedTasks).toEqual([]);
+  });
+
+  test("server-side grouping, sorting, display filters, and per-group cursor pagination cover all matching items and preserve repo isolation", async () => {
+    const h = await startHarness();
+    const alex = await h.signIn("alex");
+    const sam = await h.signIn("sam");
+
+    // Seed 3 High-priority items in repoA (plus 1 in repoB), 1 Low-priority item with 3 labels (testing label beyond 2-chip card cap), 1 sub-item, 1 done item.
+    const r1 = await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "High one",
+      repo: h.repoA,
+      priority: 3,
+      dueAt: "2026-12-25T00:00:00.000Z",
+      labels: ["k1=v1", "k2=v2", "area=core"],
+    });
+    const r2 = await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "High two",
+      repo: h.repoA,
+      priority: 3,
+      dueAt: "2026-12-15T00:00:00.000Z",
+    });
+    const r3 = await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "High three",
+      repo: h.repoA,
+      priority: 3,
+      dueAt: "2026-12-20T00:00:00.000Z",
+    });
+    const rBeta = await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "Beta high",
+      repo: h.repoB,
+      priority: 3,
+    });
+    const rDone = await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "Shipped item",
+      repo: h.repoA,
+      columnId: "done",
+      priority: 1,
+    });
+    const id1 = (r1.json as { itemId: string }).itemId;
+    const id2 = (r2.json as { itemId: string }).itemId;
+    const id3 = (r3.json as { itemId: string }).itemId;
+    const idBeta = (rBeta.json as { itemId: string }).itemId;
+    const idDone = (rDone.json as { itemId: string }).itemId;
+
+    const rSub = await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "Sub-item under High one",
+      repo: h.repoA,
+      parentItemId: id1,
+      priority: 2,
+    });
+    const idSub = (rSub.json as { itemId: string }).itemId;
+
+    // Link a task awaiting plan approval to id2 to exercise hasLinks=needs-you
+    const filed = fileTaskProposal(h.store, { id: "t-needs-1", title: "Needs approval", repo: h.repoA, filedVia: "cli", planning: "skip" }, NOW);
+    expect(filed.ok).toBe(true);
+    const prop = propose(h.store, {
+      taskId: "t-needs-1",
+      goal: "Needs approval",
+      touches: ["src/a.ts"],
+      acceptance: [{ id: "c1", statement: "Works", how: null, evidence: ["manual-review"] }],
+      now: NOW,
+    });
+    expect(prop.digest).toBeTruthy();
+    const linkRes = await apiJson(h.base, "POST", `/engine/roadmap/items/${id2}/link`, alex, {
+      action: "link",
+      taskId: "t-needs-1",
+      relation: "related",
+    });
+    expect(linkRes.status).toBe(200);
+
+    // 1. groupBy=priority&sort=due&limit=2 -> High group has 4 total, 2 shown, cursor paginates to remaining 2 in exact due order
+    const p1 = await apiJson(h.base, "GET", "/engine/roadmap?groupBy=priority&sort=due&limit=2", alex);
+    expect(p1.status).toBe(200);
+    const b1 = roadmapBoardSchema.parse(p1.json);
+    expect(b1.groups).toBeDefined();
+    expect(b1.columns.every(c => c.items.length === 0)).toBe(true);
+    const highGroup = b1.groups!.find(g => g.id === "3")!;
+    expect(highGroup.name).toBe("High");
+    expect(highGroup.totalCount).toBe(4);
+    expect(highGroup.shownCount).toBe(2);
+    expect(highGroup.hasMore).toBe(true);
+    expect(highGroup.nextCursor).toBeTruthy();
+    expect(highGroup.items.map(i => i.id)).toEqual([id2, id3]);
+
+    const p2 = await apiJson(
+      h.base,
+      "GET",
+      `/engine/roadmap/column/_group?groupBy=priority&groupKey=3&sort=due&limit=2&cursor=${encodeURIComponent(highGroup.nextCursor!)}`,
+      alex,
+    );
+    expect(p2.status).toBe(200);
+    const page2 = roadmapColumnPageSchema.parse(p2.json);
+    expect(page2.totalCount).toBe(4);
+    expect(page2.hasMore).toBe(false);
+    expect(page2.items.map(i => i.id)).toEqual([id1, idBeta]);
+
+    // 2. groupBy=label&groupLabelKey=area groups id1 under area=core even though area=core is its 3rd label (beyond 2-chip card cap)
+    const byLabel = await apiJson(h.base, "GET", "/engine/roadmap?groupBy=label&groupLabelKey=area&showEmptyGroups=0", alex);
+    expect(byLabel.status).toBe(200);
+    const bl = roadmapBoardSchema.parse(byLabel.json);
+    const coreGroup = bl.groups!.find(g => g.id === "area=core");
+    expect(coreGroup).toBeDefined();
+    expect(coreGroup!.items.map(i => i.id)).toEqual([id1]);
+
+    // 3. groupBy=project, groupBy=actor
+    const byProj = await apiJson(h.base, "GET", "/engine/roadmap?groupBy=project&showEmptyGroups=0", alex);
+    expect(roadmapBoardSchema.parse(byProj.json).groups!.map(g => g.id).sort()).toEqual([h.repoA, h.repoB].sort());
+
+    const byActor = await apiJson(h.base, "GET", "/engine/roadmap?groupBy=actor&showEmptyGroups=0", alex);
+    expect(roadmapBoardSchema.parse(byActor.json).groups!.some(g => g.id === "alex")).toBe(true);
+
+    // 4. Display filters: showCompleted=hide, showSubItems=0, hasLinks=needs-you
+    const noDone = roadmapBoardSchema.parse((await apiJson(h.base, "GET", "/engine/roadmap?showCompleted=hide", alex)).json);
+    expect(noDone.columns.flatMap(c => c.items).some(i => i.id === idDone)).toBe(false);
+
+    const noSubs = roadmapBoardSchema.parse((await apiJson(h.base, "GET", "/engine/roadmap?showSubItems=0", alex)).json);
+    expect(noSubs.columns.flatMap(c => c.items).some(i => i.id === idSub)).toBe(false);
+
+    const needsYou = roadmapBoardSchema.parse((await apiJson(h.base, "GET", "/engine/roadmap?hasLinks=needs-you", alex)).json);
+    expect(highGroup.items[0]!.linkedTasks).toHaveLength(1);
+    expect(highGroup.items[0]!.linkedTasks[0]!.needsYou).toBe(true);
+    expect(needsYou.columns.flatMap(c => c.items).map(i => i.id)).toEqual([id2]);
+
+    // 5. Repo isolation: Sam (repoA only) sees only 3 High items (never repoB) on both board and _group page
+    const samGrouped = roadmapBoardSchema.parse((await apiJson(h.base, "GET", "/engine/roadmap?groupBy=priority&limit=2", sam)).json);
+    const samHigh = samGrouped.groups!.find(g => g.id === "3")!;
+    expect(samHigh.totalCount).toBe(3);
+    const samPage2 = roadmapColumnPageSchema.parse((await apiJson(
+      h.base,
+      "GET",
+      `/engine/roadmap/column/_group?groupBy=priority&groupKey=3&limit=2&cursor=${encodeURIComponent(samHigh.nextCursor!)}`,
+      sam,
+    )).json);
+    expect(samPage2.totalCount).toBe(3);
+    expect([...samHigh.items, ...samPage2.items].some(i => i.id === idBeta)).toBe(false);
   });
 });
