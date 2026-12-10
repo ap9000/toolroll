@@ -1,8 +1,8 @@
 /**
  * Per-attempt isolated builder resume (review-loop Slice 2, plan-v2 §2.5):
  * - Repairs, automatic review send-backs, and same-scope person revisions resume the predecessor builder's exact
- *   session across worktrees where the provider supports it (Claude, Codex, OpenRouter, Pi, ACP), while Gemini
- *   stays cold cross-worktree.
+ *   session across worktrees where isolated copies are supported (Claude, Codex, OpenRouter, Pi). ACP and
+ *   Gemini repairs stay cold.
  * - Transactional proof runs BEFORE any single-file session carry; profile/scope drift refuses binding and copies
  *   nothing; missing files roll back via clearUnstartedResume and fall back cleanly to a fresh session.
  * - ACP pre-prompt failures (resume-unsupported, session-load-failed with promptSent === false) withdraw start and
@@ -724,30 +724,24 @@ describe("ACP pre-prompt vs post-prompt fallback boundaries", () => {
     }
   });
 
-  test("BLOCKER 4b + FOLLOW-UP 10 — ACP repair enforces global single-consumer exclusion and session-load-failed stays durably consumed", () => {
+  test.each(["selection", "binding"])("ACP repairs start cold at %s even when finished source runs share a persistent session", (gate) => {
     for (const phase of ["build", "repair"] as const) store.setPhaseConfig("installation", phase, "opencode", "fake/model", "test", T0);
-    approvedTask("t-acp-rep");
     const sourceWt = temp("br-acp-rsrc-"), repWt = temp("br-acp-r1-"), evidence = temp("br-acp-rev-");
-    const source = finishSourceBuild("t-acp-rep", sourceWt, "opencode", "ses_acp_only_one", "p".repeat(32));
-
-    // Repair draft 1 binds ACP source session, then fails pre-prompt with session-load-failed and rolls back with consumption.
-    const rep1 = makeRepairDraft("t-acp-rep", source, evidence);
-    const run1 = startOn(rep1.ref, { leaseId: "l-ar1", branch: "feat/r1", worktree: repWt, provider: "opencode", model: "fake/model" });
-    store.stampRun(run1, { scopeDigest: store.getScope(rep1.id)!.digest, profileDigest: "p".repeat(32) });
-    expect(bindRepairResume(store, run1, source, "ses_acp_only_one")).toEqual({ ok: true });
-    expect(clearUnstartedResume(store, run1, { consumedSourceRun: source, now: T0 })).toBe(true);
-    expect(store.getRun(run1)).toMatchObject({ parentRun: null, sessionId: null });
-    // Even if fallback launch subsequently writes run_tool (tools/skipped), consumption survives!
-    store.recordRunTools(run1, JSON.stringify({ tools: [], skipped: [] }), T0);
-    store.finishRun(run1, { outcome: "failed", reason: "provider-error", now: T0 });
-
-    // A second attempt on the same repair draft MUST NOT retry the dead ACP session (durably consumed!).
-    const run2 = startOn(rep1.ref, { leaseId: "l-ar2", branch: "feat/r1", worktree: repWt, provider: "opencode", model: "fake/model" });
-    store.stampRun(run2, { scopeDigest: store.getScope(rep1.id)!.digest, profileDigest: "p".repeat(32) });
-    expect(bindRepairResume(store, run2, source, "ses_acp_only_one")).toMatchObject({ ok: false });
-    expect(selectBuilderResume({
-      store, taskId: rep1.id, taskRef: rep1.ref, runId: run2, provider: "opencode", branch: "feat/r1", worktree: repWt,
-      baseRevision: "base", scopeDigest: store.getScope(rep1.id)!.digest, profileDigest: "p".repeat(32), answersCount: 0,
-    })).toMatchObject({ kind: "cold" });
+    for (const i of [0, 1]) {
+      const taskId = `t-acp-rep-${i}`;
+      approvedTask(taskId);
+      const source = finishSourceBuild(taskId, sourceWt, "opencode", "ses_shared_repair", "p".repeat(32));
+      const repair = makeRepairDraft(taskId, source, evidence);
+      const run = startOn(repair.ref, { leaseId: `l-ar${i}`, branch: `feat/r${i}`, worktree: repWt, provider: "opencode", model: "fake/model" });
+      store.stampRun(run, { scopeDigest: store.getScope(repair.id)!.digest, profileDigest: "p".repeat(32) });
+      if (gate === "binding") expect(bindRepairResume(store, run, source, "ses_shared_repair")).toMatchObject({ ok: false });
+      expect(selectBuilderResume({
+        store, taskId: repair.id, taskRef: repair.ref, runId: run, provider: "opencode", branch: `feat/r${i}`, worktree: repWt,
+        baseRevision: "base", scopeDigest: store.getScope(repair.id)!.digest, profileDigest: "p".repeat(32), answersCount: 0,
+      })).toEqual({ kind: "cold", repairTranscriptFallbackRun: source, note: null });
+      expect(bindRepairResume(store, run, source, "ses_shared_repair")).toMatchObject({ ok: false });
+      expect(store.getRun(run)).toMatchObject({ parentRun: null, sessionId: null });
+      store.finishRun(run, { outcome: "failed", reason: "provider-error", now: T0 });
+    }
   });
 });

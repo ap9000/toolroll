@@ -17764,7 +17764,7 @@ export function bindRepairResume(store: Store, runId: number, sourceRunId: numbe
     if (rev === null || chain === null || rev.sourceRun !== sourceRunId || chain.sourceRun !== sourceRunId) {
       return { ok: false as const, problem: `run #${runId} is not a repair draft for run #${sourceRunId}` };
     }
-    if (source === null || source.role !== "builder" || source.provider !== attempt.provider || (!supportsCrossWorktreeResume(source.provider) && !isAcpProvider(source.provider))) {
+    if (source === null || source.role !== "builder" || source.provider !== attempt.provider || !supportsCrossWorktreeResume(source.provider)) {
       return { ok: false as const, problem: `run #${sourceRunId} is not a matching resumable builder run on ${attempt.provider}` };
     }
     const sourceRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(source.taskRef) as { repo: string | null } | undefined;
@@ -17781,23 +17781,10 @@ export function bindRepairResume(store: Store, runId: number, sourceRunId: numbe
     if (!unchangedRevisionScopeIfStamped(store, rev.sourceTask, source, taskId!, attempt)) {
       return { ok: false as const, problem: `run #${runId} scope terms drifted from run #${sourceRunId}` };
     }
-    if (isAcpProvider(source.provider)) {
-      // ACP `session/load` mutates provider-side session storage in place: enforce global single-consumer exclusion so
-      // at most one repair attempt across the entire store may ever claim or consume this predecessor ACP session.
-      const globalTried = store.handle.prepare(
-        "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.role = 'builder' AND r.id <> ? AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
-      ).get(runId, sourceRunId, sourceRunId);
-      if (globalTried !== undefined) return { ok: false as const, problem: `run #${sourceRunId}'s ACP session was already claimed or consumed` };
-      const liveShared = store.handle.prepare(
-        "SELECT 1 AS hit FROM run WHERE session_id = ? AND role = 'builder' AND outcome IS NULL AND id NOT IN (?, ?) LIMIT 1",
-      ).get(sessionId, runId, sourceRunId);
-      if (liveShared !== undefined) return { ok: false as const, problem: `session ${sessionId} is currently held by another open run` };
-    } else {
-      const tried = store.handle.prepare(
-        "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ? AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
-      ).get(attempt.taskRef, runId, sourceRunId, sourceRunId);
-      if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this repair task` };
-    }
+    const tried = store.handle.prepare(
+      "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ? AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
+    ).get(attempt.taskRef, runId, sourceRunId, sourceRunId);
+    if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this repair task` };
     const bound = store.handle.prepare("UPDATE run SET parent_run = ?, session_id = COALESCE(session_id, ?) WHERE id = ? AND parent_run IS NULL AND outcome IS NULL").run(sourceRunId, sessionId, runId);
     if (Number(bound.changes) !== 1) return { ok: false as const, problem: `run #${runId} moved under the binding` };
     return { ok: true as const };
@@ -18724,8 +18711,8 @@ export const BUILDER_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 /** Providers that support per-attempt isolated cross-worktree builder resume by copying a snapshot of the single
  * authorized predecessor session file (repairs, send-backs, same-scope person revisions). ACP has no isolated session
- * fork/snapshot (cross-task ACP send-backs and person revisions stay cold; single-consumer failed-check repair is
- * handled explicitly in `bindRepairResume`), and Gemini stays cold cross-worktree. */
+ * fork/snapshot (cross-task ACP repairs, send-backs, and person revisions stay cold), and Gemini stays cold
+ * cross-worktree. */
 export function supportsCrossWorktreeResume(provider: string): boolean {
   return provider === "claude" || provider === "codex" || provider === "openrouter" || provider === "pi";
 }

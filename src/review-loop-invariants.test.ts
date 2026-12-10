@@ -1741,6 +1741,69 @@ describe("0.9.159 Codex review blockers — backfill, candidate binding, work pr
     expect(singlePassExecutions).toBe(0);
   });
 
+  test("pending earlier reviews never pin the durable backfill scan across 205 reviews", async () => {
+    const { store, repo, root, fileTask, finishBuild } = makeWorld();
+    fileTask("bf-pending");
+    const runs: number[] = [];
+    for (let i = 0; i < 205; i++) {
+      const { run } = finishBuild("bf-pending", { base: "b".repeat(40), head: "a".repeat(40), worktree: root });
+      runs.push(run);
+      store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(run, "bf-pending", repo, i === 0 ? "pending" : "reviewed", JSON.stringify({ findings: [{ severity: "HIGH", file: `src/f${i}.ts`, line: 1, scenario: `Historical finding ${i}.` }] }), at(1).toISOString(), at(1).toISOString());
+    }
+    let turns = 0;
+    const sweep = () => backfillReviewFindingsAsync(store, () => at(2), { turn: async () => { turns++; } });
+    expect(await sweep()).toEqual({ inserted: 200, batches: 8, done: false });
+    expect(turns).toBe(8);
+    expect(store.serviceCursor("review-findings-backfill")).toBe(runs[199]);
+    const second = await sweep();
+    expect(second.inserted).toBe(5);
+    expect(second.batches).toBeLessThanOrEqual(8);
+    expect(store.serviceCursor("review-findings-backfill")).toBe(runs[204]);
+    expect(findingsOfTask(store, "bf-pending")).toHaveLength(205);
+
+    // Completing the early review after traversal must still reconcile its new findings.
+    store.handle.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ? WHERE run = ?")
+      .run(JSON.stringify({ findings: [{ severity: "HIGH", file: "src/late.ts", line: 2, scenario: "Late pending review result." }] }), runs[0]!);
+    expect((await sweep()).inserted).toBe(1);
+    expect(findingsOfTask(store, "bf-pending")).toHaveLength(206);
+    expect(store.serviceCursor("review-findings-backfill")).toBe(runs[204]);
+    expect(await sweep()).toEqual({ inserted: 0, batches: 0, done: true });
+  });
+
+  test("pending reconciliation is paged independently, including empty reviews and pending final passes", async () => {
+    const { store, repo, root, fileTask, finishBuild } = makeWorld();
+    fileTask("bf-reconcile");
+    const runs: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const { run, scopeDigest } = finishBuild("bf-reconcile", { base: "b".repeat(40), head: "a".repeat(40), worktree: root });
+      runs.push(run);
+      store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, queued_at) VALUES (?, ?, ?, ?, ?)")
+        .run(run, "bf-reconcile", repo, i === 29 ? "reviewed" : "pending", at(1).toISOString());
+      if (i === 29) store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at) VALUES (?, ?, ?, 'final', 'pending', ?, ?, ?)")
+        .run(run, "bf-reconcile", repo, "a".repeat(40), scopeDigest, at(1).toISOString());
+    }
+    let turns = 0;
+    const sweep = () => backfillReviewFindingsAsync(store, () => at(2), { batchSize: 10, maxBatches: 1, turn: async () => { turns++; } });
+    for (let i = 0; i < 3; i++) {
+      expect(await sweep()).toEqual({ inserted: 0, batches: 1, done: false });
+      expect(store.serviceCursor("review-findings-backfill")).toBe(runs[i * 10 + 9]);
+    }
+    store.handle.prepare("UPDATE review_pass SET state = 'reviewed' WHERE source_run = ?").run(runs[29]!);
+    for (const i of [0, 29]) store.handle.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ? WHERE run = ?")
+      .run(JSON.stringify({ findings: [{ severity: "HIGH", file: `src/late${i}.ts`, line: 1, scenario: `Late result ${i}.` }] }), runs[i]!);
+    for (let i = 0; i < 3; i++) {
+      expect(await sweep()).toEqual({ inserted: i === 1 ? 0 : 1, batches: 1, done: false });
+      expect(store.serviceCursor("review-findings-reconcile")).toBe(runs[i * 10 + 9]);
+      expect(store.serviceCursor("review-findings-backfill")).toBe(runs[29]);
+    }
+    expect(turns).toBe(6);
+    expect(await sweep()).toEqual({ inserted: 0, batches: 1, done: true });
+    expect(store.serviceCursor("review-findings-reconcile")).toBe(0);
+    expect(store.handle.prepare("SELECT review_key FROM finding_occurrence WHERE source_run = ?").get(runs[29]!))
+      .toEqual({ review_key: `build-review:${runs[29]}:final:0` });
+  });
+
   test("BLOCKER 8 — paged backfill commits small bounded batches, yields the event loop between batches, and resumes from cursor", async () => {
     const { store, repo, root, fileTask, finishBuild } = makeWorld();
     fileTask("bf-paged");

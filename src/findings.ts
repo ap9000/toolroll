@@ -64,6 +64,12 @@ const TASK_REF_BY_EXTERNAL_SQL = "SELECT * FROM task_ref WHERE backend = ? AND e
 const BUILD_REVIEW_BY_RUN_SQL = "SELECT * FROM build_review WHERE run = ?";
 const BUILT_IN_BACKEND = "built-in";
 const BACKFILL_CURSOR_KEY = "review-findings-backfill";
+const BACKFILL_PENDING_PREFIX = "review-findings-pending:";
+const BACKFILL_RECONCILE_KEY = "review-findings-reconcile";
+
+function hasPendingBackfill(store: Store): boolean {
+  return store.handle.prepare("SELECT 1 FROM service_cursor WHERE key GLOB ? LIMIT 1").get(`${BACKFILL_PENDING_PREFIX}*`) !== undefined;
+}
 
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 
@@ -1292,29 +1298,32 @@ type BackfillBatchResult = {
 };
 
 function backfillNeedCheck(store: Store): { cursor: number; maxRun: number } | null {
-  const maxRow = store.handle.prepare("SELECT MAX(run) AS max_run FROM build_review WHERE findings_json IS NOT NULL").get();
+  const maxRow = store.handle.prepare("SELECT MAX(run) AS max_run FROM build_review").get();
   const maxRun = optNumber(maxRow?.["max_run"]);
   if (maxRun === null) return null;
   let cursor = 0;
   try { cursor = store.serviceCursor(BACKFILL_CURSOR_KEY); } catch { cursor = 0; }
-  if (maxRun <= cursor) return null;
+  if (maxRun <= cursor && !hasPendingBackfill(store)) return null;
   return { cursor, maxRun };
 }
 
 function backfillOneBatch(store: Store, now: Date, afterRun: number, batchSize: number): BackfillBatchResult {
   const pending = backfillNeedCheck(store);
   if (pending === null) return { inserted: 0, processed: 0, nextAfterRun: afterRun, done: true };
-  const startAfter = Math.max(pending.cursor, afterRun);
+  const reconciling = pending.cursor >= pending.maxRun;
+  const startAfter = reconciling ? store.serviceCursor(BACKFILL_RECONCILE_KEY) : Math.max(pending.cursor, afterRun);
   const limit = Math.max(1, Math.trunc(batchSize));
 
-  const candidates = store.handle.prepare(`SELECT b.run, b.task_id, b.repo, b.findings_json, b.sent_back_as, b.finished_at, b.queued_at
-    FROM build_review b
-    WHERE b.run > ?
-      AND b.findings_json IS NOT NULL
-    ORDER BY b.run ASC
-    LIMIT ?`).all(startAfter, limit);
-
   return store.transact((): BackfillBatchResult => {
+    const candidates = store.handle.prepare(`SELECT b.run, b.task_id, b.repo, b.findings_json, b.sent_back_as, b.finished_at, b.queued_at,
+        (b.state = 'pending' OR EXISTS (SELECT 1 FROM review_pass p WHERE p.source_run = b.run AND p.state = 'pending')) AS still_pending
+      FROM build_review b
+      WHERE ${reconciling
+        ? "b.run IN (SELECT value FROM service_cursor WHERE key GLOB ? AND value > ? ORDER BY value LIMIT ?)"
+        : "b.run > ?"}
+      ORDER BY b.run ASC
+      LIMIT ?`).all(...(reconciling ? [`${BACKFILL_PENDING_PREFIX}*`, startAfter, limit, limit] : [startAfter, limit]));
+
     let inserted = 0;
     let lastRun = startAfter;
     const lookupByKey = (reviewKey: string): { finding: Finding; sourceKeyMatches: boolean } | null => {
@@ -1329,6 +1338,10 @@ function backfillOneBatch(store: Store, now: Date, afterRun: number, batchSize: 
     for (const row of candidates) {
       const runId = Number(row["run"]);
       lastRun = runId;
+      // Keep pending work separately; it must never rewind the historical scan.
+      const pendingKey = `${BACKFILL_PENDING_PREFIX}${runId}`;
+      if (Number(row["still_pending"]) === 1) store.setServiceCursor(pendingKey, runId, now);
+      else store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(pendingKey);
       const taskId = String(row["task_id"]);
       const repo = String(row["repo"]);
       const sentAt = row["finished_at"] === null ? String(row["queued_at"]) : String(row["finished_at"]);
@@ -1450,19 +1463,15 @@ function backfillOneBatch(store: Store, now: Date, afterRun: number, batchSize: 
       });
     }
 
-    const done = candidates.length < limit || lastRun >= pending.maxRun;
-    const minPendingReview = optNumber(store.handle.prepare("SELECT MIN(run) AS min_run FROM build_review WHERE state = 'pending'").get()?.["min_run"]);
-    const minPendingPass = readingFleet(
-      () => optNumber(store.handle.prepare("SELECT MIN(source_run) AS min_run FROM review_pass WHERE state = 'pending'").get()?.["min_run"]),
-      null,
-    );
-    const minPending = minPendingReview === null ? minPendingPass : minPendingPass === null ? minPendingReview : Math.min(minPendingReview, minPendingPass);
-    const safeMax = done ? pending.maxRun : lastRun;
-    const nextCursor = minPending !== null ? Math.max(pending.cursor, Math.min(safeMax, minPending - 1)) : safeMax;
-    if (nextCursor > pending.cursor) {
-      try { store.setServiceCursor(BACKFILL_CURSOR_KEY, nextCursor, now); } catch { /* partial handle */ }
+    if (reconciling) {
+      const done = candidates.length < limit;
+      store.setServiceCursor(BACKFILL_RECONCILE_KEY, done ? 0 : lastRun, now);
+      return { inserted, processed: candidates.length, nextAfterRun: afterRun, done };
     }
-    return { inserted, processed: candidates.length, nextAfterRun: lastRun, done };
+    const scanDone = candidates.length < limit || lastRun >= pending.maxRun;
+    const nextCursor = scanDone ? pending.maxRun : lastRun;
+    store.setServiceCursor(BACKFILL_CURSOR_KEY, nextCursor, now);
+    return { inserted, processed: candidates.length, nextAfterRun: nextCursor, done: scanDone && !hasPendingBackfill(store) };
   });
 }
 

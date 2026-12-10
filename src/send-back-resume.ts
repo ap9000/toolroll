@@ -361,6 +361,25 @@ export function selectBuilderResume(args: {
 }): BuilderResumeSelection {
   const { store, taskId, taskRef, runId, provider, branch, worktree, baseRevision, scopeDigest, profileDigest, answersCount, recoveredDraftRun, claudeHome } = args;
 
+  // ACP sessions have no isolated copy: every repair attempt must start fresh (session/new) carrying the source
+  // build's transcript and handoff, never resuming a persistent ACP session (including parked retries).
+  const repairChain = store.repairChainForDraft(taskId);
+  if (isAcpProvider(provider) && repairChain !== null) {
+    const repairSource = store.revisionSourceOf(taskRef);
+    let repairTranscriptFallbackRun: number | null = null;
+    if (repairSource !== null && repairSource.sourceRun === repairChain.sourceRun) {
+      const sourceRun = store.getRun(repairChain.sourceRun);
+      if (sourceRun !== null && sourceRun.role === "builder" && sourceRun.provider === provider) {
+        const sourceRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(sourceRun.taskRef) as { repo: string | null } | undefined;
+        const attemptRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(taskRef) as { repo: string | null } | undefined;
+        if (sourceRepo?.repo != null && sourceRepo.repo === attemptRepo?.repo) {
+          repairTranscriptFallbackRun = sourceRun.id;
+        }
+      }
+    }
+    return { kind: "cold", repairTranscriptFallbackRun, note: null };
+  }
+
   // 1. Warm park resume (same task, same branch, same base, same scope/profile, answers attached, one try per park).
   if (answersCount > 0) {
     const candidate = store.resumeCandidate(taskRef, provider, branch);
@@ -401,32 +420,24 @@ export function selectBuilderResume(args: {
     }
   }
 
-  // 3. Failed-check repair draft resume (Claude, Codex, OpenRouter, Pi via isolated file copy; ACP via globally
-  // single-consumer `session/load` per Owner decision 5; never Gemini cross-worktree).
-  const repairChain = store.repairChainForDraft(taskId);
+  // 3. Failed-check repair draft resume (isolated-copy providers only).
   if (repairChain !== null) {
     const repairSource = store.revisionSourceOf(taskRef);
     if (repairSource !== null && repairSource.sourceRun === repairChain.sourceRun) {
       const sourceRun = store.getRun(repairChain.sourceRun);
       const sid = sourceRun?.sessionId?.trim() ?? "";
-      if (sourceRun !== null && sourceRun.role === "builder" && sourceRun.provider === provider && sid !== "" && SESSION_ID.test(sid) && (supportsCrossWorktreeResume(provider) || isAcpProvider(provider))) {
-        const knownLoad = isAcpProvider(provider) ? (runAcpCapabilities(store, sourceRun.id)?.loadSession ?? null) : true;
-        if (knownLoad === false) {
-          return { kind: "cold", repairTranscriptFallbackRun: sourceRun.id, note: null };
-        }
+      if (sourceRun !== null && sourceRun.role === "builder" && sourceRun.provider === provider && sid !== "" && SESSION_ID.test(sid) && supportsCrossWorktreeResume(provider)) {
         const bound = bindRepairResume(store, runId, sourceRun.id, sid);
         if (bound.ok) {
-          const carryProblem = isAcpProvider(provider)
-            ? null
-            : carryBuilderSessionFile(store, {
-                provider,
-                sourceTaskRef: sourceRun.taskRef,
-                targetTaskRef: taskRef,
-                sourceWorktree: sourceRun.worktree,
-                targetWorktree: worktree,
-                sessionId: sid,
-                ...(claudeHome === undefined ? {} : { claudeHome }),
-              });
+          const carryProblem = carryBuilderSessionFile(store, {
+            provider,
+            sourceTaskRef: sourceRun.taskRef,
+            targetTaskRef: taskRef,
+            sourceWorktree: sourceRun.worktree,
+            targetWorktree: worktree,
+            sessionId: sid,
+            ...(claudeHome === undefined ? {} : { claudeHome }),
+          });
           if (carryProblem === null) {
             const folderNote = sourceRun.worktree === worktree
               ? ""
