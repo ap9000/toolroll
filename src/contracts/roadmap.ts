@@ -256,7 +256,7 @@ export const roadmapViewSaveRequestSchema = z.strictObject({
   spec: z.record(z.string(), z.unknown()),
 });
 
-export const roadmapDisplayOptionsSchema = z.strictObject({
+const roadmapDisplayOptionsSchema = z.strictObject({
   layout: z.enum(["board", "list"]),
   grouping: z.enum(ROADMAP_GROUPING_VALUES),
   groupLabelKey: z.string().max(32),

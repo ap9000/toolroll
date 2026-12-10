@@ -36,7 +36,7 @@ export type SchemaValidationError = {
 };
 
 /** Combine built-in schemas with board-configured schemas (built-ins always take precedence). */
-export function allSchemasForBoard(boardSchemas: readonly RoadmapSchemaDef[]): RoadmapSchemaDef[] {
+function allSchemasForBoard(boardSchemas: readonly RoadmapSchemaDef[]): RoadmapSchemaDef[] {
   const out: RoadmapSchemaDef[] = [...ROADMAP_BUILTIN_SCHEMAS];
   const seen = new Set(BUILTIN_IDS);
   for (const s of boardSchemas) {
@@ -191,7 +191,7 @@ export function validateItemFieldsAgainstSchema(
   const def = defs.find(s => s.id === schemaId);
   if (def === undefined) {
     if (opts.mode === "update" && rawFields === undefined) {
-      return { ok: true, fields: { ...(opts.existingFields ?? {}) } };
+      return { ok: true, fields: { ...opts.existingFields } };
     }
     return {
       ok: false,
@@ -202,8 +202,8 @@ export function validateItemFieldsAgainstSchema(
   }
 
   const incoming: Record<string, StoredFieldValue> = opts.mode === "update"
-    ? { ...(opts.existingFields ?? {}), ...(rawFields ?? {}) }
-    : { ...(rawFields ?? {}) };
+    ? { ...opts.existingFields, ...rawFields }
+    : { ...rawFields };
 
   // Strip null/empty values on optional fields before Zod validation so clearing an optional field works cleanly.
   const prepared: Record<string, StoredFieldValue> = {};

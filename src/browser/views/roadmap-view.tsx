@@ -428,7 +428,6 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     });
     return () => { cancelled = true; };
     // Run once for the active board identity
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [board.board.id]);
 
   const applyDisplay = useCallback((next: RoadmapDisplayOptions) => {

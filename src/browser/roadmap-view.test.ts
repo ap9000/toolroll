@@ -454,8 +454,7 @@ test("Display options popover, + Filter + AI filter preview, Saved views Revert/
   });
   const aiInput = document.querySelector("[data-roadmap-ai-filter-input]") as HTMLInputElement;
   await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    setter?.call(aiInput, "high priority bugs");
+    Reflect.set(HTMLInputElement.prototype, "value", "high priority bugs", aiInput);
     aiInput.dispatchEvent(new Event("input", { bubbles: true }));
   });
   const previewBtn = [...document.querySelectorAll<HTMLButtonElement>("[data-roadmap-filter-popover] button")].find(b => b.textContent?.trim() === "Preview")!;
@@ -501,8 +500,7 @@ test("Display options popover, + Filter + AI filter preview, Saved views Revert/
   });
   const mdArea = document.querySelector("[data-roadmap-import-sheet] textarea") as HTMLTextAreaElement;
   await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-    setter?.call(mdArea, "## Next up\n- Imported audit");
+    Reflect.set(HTMLTextAreaElement.prototype, "value", "## Next up\n- Imported audit", mdArea);
     mdArea.dispatchEvent(new Event("input", { bubbles: true }));
   });
   const previewImportBtn = [...document.querySelectorAll<HTMLButtonElement>("[data-roadmap-import-sheet] button")].find(b => b.textContent?.includes("Preview import"))!;
