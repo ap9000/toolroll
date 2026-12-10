@@ -133,7 +133,7 @@ const LATEST = "node 26 · SQLite";
 const GATE = "gate changes";
 /** Checks a pull request also runs that no release waits for (youiyoux.yml: it fails a pull request that adds UI
  * drift, but a release never waits for it). */
-const ADVISORY = ["youiyoux · UI drift", "journeys · app (scripted)", "journeys · flows (scripted)", "upgrade path · scope", "upgrade path", GATE, "guard checks"];
+const ADVISORY = ["youiyoux · UI drift", "journeys · app (scripted)", "journeys · flows (scripted)", "journeys · roadmap (scripted)", "upgrade path · scope", "upgrade path", GATE, "guard checks"];
 /** install-smoke.yml: advisory too, but only on pull requests that change what gets packed or installed. */
 const INSTALL_SMOKE_HOSTS = ["install smoke · ubuntu-24.04", "install smoke · macos-latest"];
 /** Its container lanes (scripts/container-smoke.sh): the first terminal start on the Linux machines people have. */

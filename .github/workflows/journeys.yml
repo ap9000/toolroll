@@ -1,7 +1,7 @@
 name: Journeys
 
-# Every pull request (docs/plans/ci-speed.md, item 4): the scripted end-to-end journeys (scripts/app-e2e.mjs and
-# scripts/flows-e2e.mjs with --journeys scripted: the real console, worker and browser, the model scripted, no model
+# Every pull request (docs/plans/ci-speed.md, item 4): the scripted end-to-end journeys (scripts/app-e2e.mjs,
+# scripts/flows-e2e.mjs, and scripts/roadmap-e2e.mjs with --journeys scripted: the real console, worker and browser, the model scripted, no model
 # calls), their groups side by side, each in a world of its own (scripts/e2e-parallel.mjs). A journey a change left
 # stale fails here, on the pull request, instead of in the release check. Advisory for now: it is not one of
 # REQUIRED_PR_CHECKS, and the release verdict leaves these jobs out by name and workflow (release.ts
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [app, flows]
+        script: [app, flows, roadmap]
     steps:
       - uses: actions/checkout@v5
         with:
