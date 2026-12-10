@@ -135,7 +135,7 @@ jobs:
           TOOLROLL_RELEASE_NO_RETRY: "1"
           TOOLROLL_CHECK_KEEP_GOING: "1"
           TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS: "90"
-        run: node scripts/e2e-parallel.mjs "scripts/$SCRIPT-e2e.mjs" --skip-build --journeys scripted --at-once 4 --output "$RUNNER_TEMP/journeys"
+        run: node scripts/e2e-parallel.mjs "scripts/$SCRIPT-e2e.mjs" --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys"
       - if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
