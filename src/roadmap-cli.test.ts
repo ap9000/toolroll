@@ -162,7 +162,7 @@ test("events and zero-poll wait return exit 3 on timeout and wake on matching co
 
   // Concurrent write wakes `roadmap wait` without polling.
   const waitPromise = cli(["wait", "--since", String(latestSeq), "--where", "area=sync", "--timeout", "5"]);
-  setTimeout(() => { void cli(["comment", "rm-1", "Wake up!"]); }, 40);
+  setImmediate(() => { void cli(["comment", "rm-1", "Wake up!"]); });
   const woke = await waitPromise;
   expect(woke.code).toBe(0);
   expect(woke.body["ok"]).toBe(true);

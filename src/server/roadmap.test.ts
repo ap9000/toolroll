@@ -400,8 +400,7 @@ describe("Roadmap HTTP, Engine API, and SSE", () => {
             else if (closed) { cleanup(); resolve(false); }
           };
           const cleanup = () => { clearTimeout(timer); waiters.delete(check); };
-          // guard: bound SSE wakeup ceiling
-          const timer = setTimeout(() => { cleanup(); resolve(predicate(buf)); }, maxMs);
+          const timer = setTimeout(() => { cleanup(); resolve(predicate(buf)); }, maxMs); // guard: bound SSE wakeup ceiling
           waiters.add(check);
         });
       };

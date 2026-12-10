@@ -271,18 +271,22 @@ test("stale 409 promote response surfaces Reload preview and refreshes proposal 
   await mountItem();
   const openBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Turn into task"))!;
   await act(async () => { openBtn.click(); });
-  await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+  await vi.waitFor(() => {
+    expect([...document.querySelectorAll("button")].some(b => b.textContent?.includes("Create task"))).toBe(true);
+  });
 
   const confirmBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Create task"))!;
   await act(async () => { confirmBtn.click(); });
-  await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain("changed while you were reviewing");
+  });
 
-  expect(document.body.textContent).toContain("changed while you were reviewing");
   const reloadBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Reload preview"))!;
   expect(reloadBtn).toBeDefined();
 
   await act(async () => { reloadBtn.click(); });
-  await act(async () => { await new Promise(r => setTimeout(r, 0)); });
-  expect(previewCount).toBe(2);
+  await vi.waitFor(() => {
+    expect(previewCount).toBe(2);
+  });
   expect(calls.some(c => c.url.endsWith("/promote") && c.body?.["proposalDigest"] === "digest-v1")).toBe(true);
 });
