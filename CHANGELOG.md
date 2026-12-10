@@ -4,6 +4,30 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.159 — 2026-12-09
+
+Warm Lead and builder sessions across steps and retries, and a unified candidate-bound review findings gate.
+
+### New
+- Subscription-path Lead replies keep one live session per reply (long-lived `stream-json` on Claude and reply-private
+  resumed threads on Codex) so multi-step replies in Lead chat stay fast and keep prompt caches warm.
+- Builder retries after a park, service stop, repair, review send-back, or same-scope revision resume the task's
+  isolated session across Claude, Codex, OpenRouter, Pi, and ACP while keeping sessions isolated per task and repo.
+
+### Changed
+- Lead chat sends full project `DATA` once per session/reply and appends compact deterministic deltas on later turns
+  and post-tool refreshes, preserving cached prefixes across multi-step answers.
+- Automatic reviews record candidate-bound passes (`reviewed_head` and `scope_digest`), classify findings fail-closed,
+  verify builder `findingReplies` against real git diffs, and gate task completion, Work readiness, and deploys on it.
+- Closing a review finding (on the task page or via `toolroll finding close`) requires the exact round, run, head, and
+  scope digest shown to the person, and surfaces unresolved candidate-specific waivers clearly.
+
+### Fixed
+- Failed primary reviews, stale reviewed heads/scopes, and unanswered or escalated blockers can no longer be bypassed
+  by a clean later review or manual completion, while repeated HIGHs across sibling candidates stay closable.
+- Handing back a review interrupted by a service stop, crash, or runtime switch clears `review_pass.reviewer_run`
+  alongside `build_review` so the pass reruns cleanly.
+
 ## 0.9.158 — 2026-12-09
 
 The Rust engine supervises live runs natively; Lead handoffs, results, and wakes are typed and immediate.
