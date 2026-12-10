@@ -1235,7 +1235,14 @@ export async function toolServerFor(store: ToolServerStore, repo: string, option
   const untrusted = [cache, ...options.untrusted ?? []].filter(path => existsSync(path)).map(path => realpathSync(path));
   // The storage check, awaited off this thread (protected-storage.ts): the console's Test button never waits on it.
   let storage: ProtectedStorage;
-  try { storage = await prepareProtectedStorage(home); } catch (error) {
+  try {
+    const noticeStore = "enqueueNotification" in store ? (store as unknown as import("./protected-storage.js").ProtectedStorageNoticeStore) : null;
+    storage = await prepareProtectedStorage(home, process.env, process.platform, undefined, undefined, {
+      sandboxEnforced: true,
+      databaseFile,
+      store: noticeStore,
+    });
+  } catch (error) {
     const refused = storageRefusalOf(error);
     if (refused === null) throw error;
     return { problem: refused.message };
