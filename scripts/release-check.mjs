@@ -18,7 +18,7 @@ import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { gateWords, openGate } from "./provider-gate.mjs";
-import { passedCandidateCI, macUnitFiles } from "./release-check-ci.mjs";
+import { codexAvailable, codexUnitFiles, macUnitFiles, passedCandidateProofs } from "./release-check-ci.mjs";
 import { VERSIONED, needsUpgrade, upgradeChanges } from "./upgrade-rule.mjs";
 import { makeTempRoot, runSuite, writeNow } from "./suite-lifecycle.mjs";
 import { createHash } from "node:crypto";
@@ -306,7 +306,9 @@ const fileOfIdentity = identity => /^unit:(.+?)::/.exec(identity)?.[1] ?? /^file
 export function buildReport({ handshake, exitCode, parts, unitLines, reusedFromCI, journeyRuns, upgradeLines }) {
   const watched = new Set([...(handshake.watch ?? []), ...(handshake.plan?.required ?? [])]);
   const watchedFiles = new Set([...watched].map(fileOfIdentity).filter(one => one !== null));
-  const units = unitLines === null ? null : (() => {
+  const units = unitLines === null
+    ? (reusedFromCI ? { reusedFromCI: true, finished: true, runErrors: 0, files: [], identities: [] } : null)
+    : (() => {
     const files = new Map(), identities = new Map();
     let finished = false, runErrors = 0;
     for (const line of unitLines) {
@@ -679,15 +681,70 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     if (!whole && (groups === null || groups.length === 0)) return null;
     return { label, kind, script, argv: [`scripts/${script}-e2e.mjs`, ...(script === "app" ? ["--skip-build"] : []), "--journeys", kind, "--at-once", String(budget.lanes[script]), ...(groups === null ? [] : ["--run-groups", groups.join(",")])] };
   }).filter(one => one !== null);
-  // The logs and the build's outcome; removed when the check ends, however it ends.
-  const ci = targeted !== null ? { passed: false, why: "a targeted check runs its own units" } : !selection.ciSubstitute ? { passed: false, why: "a release's check runs its own units" }
-    : plan.checks ? passedCandidateCI({ full, git }) : { passed: false, why: "no unit suite selected" };
+  // The upgrade path packs the built candidate: it starts once the build passed. A targeted check runs only the
+  // versions its plan names, or the whole part again.
+  // A whole-upgrade obligation runs every published version (--full): never a smaller selection than the full check owed.
+  const upgradeArgs = targeted === null ? (full ? ["--full"] : []) : targeted.parts.includes("upgrade") ? ["--full"] : ["--versions", targeted.versions.join(",")];
+  const upgradeSelected = existsSync(join("scripts", "upgrade-path.mjs")) && (targeted === null ? upgrade : targeted.parts.includes("upgrade") || targeted.versions.length > 0);
+  const scriptedSelected = journeyRuns.some(one => one.kind === "scripted");
+  const canReuseCI = targeted === null && selection.ciSubstitute && !full;
+  const noReuseWhy = targeted !== null ? "a targeted check runs its own parts"
+    : !selection.ciSubstitute ? "a release's check runs its own parts"
+    : "--full runs every check locally";
+  const proofs = canReuseCI
+    ? passedCandidateProofs({ full, git, want: { ci: true, journeys: scriptedSelected, upgrade: upgradeSelected } })
+    : {
+      sha: null,
+      ci: { passed: false, why: noReuseWhy, covers: { typecheck: false, build: false, units: false, macos: false } },
+      journeys: { passed: false, why: noReuseWhy },
+      upgrade: { passed: false, why: noReuseWhy },
+    };
+  const ci = proofs.ci;
   let localUnits = [];
-  if (ci.passed && process.platform === "darwin") {
-    try { localUnits = macUnitFiles(); if (localUnits.length === 0) throw Error("no macOS tests found"); }
-    catch { ci.passed = false; ci.why = "macOS test selection unreadable; running all units"; }
+  let localUnitsWhy = "";
+  if (plan.checks && ci.passed) {
+    if (ci.covers.macos) {
+      if (codexAvailable()) {
+        try { localUnits = codexUnitFiles(); }
+        catch { ci.passed = false; ci.why = "Codex test selection unreadable; running all units"; }
+        if (ci.passed) localUnitsWhy = localUnits.length > 0
+          ? `${localUnits.length} Codex-sandbox files run locally (CI runners have no codex)`
+          : "0 local unit files (CI ran Linux and macOS suites)";
+      } else {
+        localUnitsWhy = "0 local unit files (CI ran Linux and macOS suites; codex not installed locally)";
+      }
+    } else if (process.platform === "darwin") {
+      try { localUnits = macUnitFiles(); if (localUnits.length === 0) throw Error("no macOS tests found"); }
+      catch { ci.passed = false; ci.why = "macOS test selection unreadable; running all units"; }
+      if (ci.passed) localUnitsWhy = `${localUnits.length} macOS files run locally`;
+    } else {
+      localUnitsWhy = "0 local unit files";
+    }
   }
-  console.log(`Units: ${ci.passed ? "reuse CI; macOS tests still run locally" : "local"} (${ci.why}).`);
+  const journeysCovered = canReuseCI && scriptedSelected && proofs.journeys.passed;
+  const localJourneyRuns = journeysCovered ? journeyRuns.filter(one => one.kind !== "scripted") : journeyRuns;
+  const upgradeCovered = canReuseCI && upgradeSelected && proofs.upgrade.passed;
+  const upgradeRunsLocally = upgradeSelected && !upgradeCovered;
+  // The unit suite through Vitest itself, so its main process can hold the pipe (npm hands a script no fd 3). A checkout
+  // without Vitest or the reporter (another project's) runs its own `test:all`, which reports nothing.
+  const direct = existsSync(join("node_modules", "vitest", "vitest.mjs")) && existsSync(join("test", "release-reporter.ts"));
+  const unitFiles = targeted === null ? localUnits : targeted.parts.includes("unit") ? [] : [...new Set([...targeted.units, ...targeted.sanity])];
+  const unitsRun = targeted === null ? plan.checks && (!ci.passed || localUnits.length > 0) : targeted.parts.includes("unit") || unitFiles.length > 0;
+  const typecheckCovered = canReuseCI && ci.passed && ci.covers.typecheck;
+  const typecheckRunsLocally = !typecheckCovered;
+  // Any remaining local part (real-model journeys, local Codex/fallback units, or local upgrade/scripted journeys)
+  // executes against this checkout's dist/, so the local build runs whenever any local part runs.
+  const needsLocalBuild = unitsRun || localJourneyRuns.length > 0 || upgradeRunsLocally;
+  const buildCovered = canReuseCI && !needsLocalBuild && ci.passed && ci.covers.build;
+  const buildRunsLocally = !buildCovered;
+
+  console.log(`Units: ${plan.checks ? (ci.passed ? `reuse CI; ${localUnitsWhy}` : "local") : "not selected"} (${plan.checks ? ci.why : "no unit suite selected"}).`);
+  if (scriptedSelected) console.log(`Scripted journeys: ${journeysCovered ? `reuse CI (${proofs.journeys.why})` : `local (${proofs.journeys.why})`}.`);
+  if (localJourneyRuns.some(one => one.kind === "real")) console.log("Real-model journeys: local (CI has no real-model credentials).");
+  if (upgradeSelected) console.log(`Upgrade path: ${upgradeCovered ? `reuse CI (${proofs.upgrade.why})` : `local (${proofs.upgrade.why})`}.`);
+  if (typecheckCovered) console.log(`Typecheck: reuse CI (${ci.why}).`);
+  if (buildCovered) console.log(`Build: reuse CI (${ci.why}; no local parts need a build).`);
+
   const dir = makeTempRoot("release-check-");
   const parts = partRunner(dir, { failFast: !releaseRun }), run = parts.run;
   // A release run ends itself before the plane's limit: whatever still runs then is stopped, and every log and the report
@@ -697,37 +754,32 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   limiter?.unref?.();
   // One provider gate for both real-model runners (they find it in TOOLROLL_CHECK_GATE); scripted runs take none.
   let gate = null;
-  if (journeyRuns.some(each => each.kind === "real")) {
+  if (localJourneyRuns.some(each => each.kind === "real")) {
     mkdirSync(join(dir, "gate"));
     try { gate = openGate({ dir: join(dir, "gate"), reserve: true, env: { TOOLROLL_CHECK_PROVIDERS: process.env.TOOLROLL_CHECK_PROVIDERS || "4" } }); } catch (error) { console.error(error.message); process.exit(2); }
   }
   // Results, from each harness process's fd-3 pipe only (never a file): the Vitest main process, each journey runner
   // and the upgrade path.
-  const unitLines = [], upgradeLines = [], journeyLines = new Map(journeyRuns.map(one => [one.label, []]));
-  // The unit suite through Vitest itself, so its main process can hold the pipe (npm hands a script no fd 3). A checkout
-  // without Vitest or the reporter (another project's) runs its own `test:all`, which reports nothing.
-  const direct = existsSync(join("node_modules", "vitest", "vitest.mjs")) && existsSync(join("test", "release-reporter.ts"));
-  const unitFiles = targeted === null ? localUnits : targeted.parts.includes("unit") ? [] : [...new Set([...targeted.units, ...targeted.sanity])];
-  const unitsRun = targeted === null ? plan.checks && (!ci.passed || localUnits.length > 0) : targeted.parts.includes("unit") || unitFiles.length > 0;
+  const unitLines = [], upgradeLines = [], journeyLines = new Map(localJourneyRuns.map(one => [one.label, []]));
   // The unit tests' setup (test/ensure-build.ts) waits for this file: the build's outcome.
   const built = join(dir, "build-outcome");
-  const typecheck = run("typecheck", "npm", ["run", "typecheck"]);
-  const build = run("build", "npm", ["run", "build"]).then(one => {
+  const typecheck = typecheckRunsLocally ? run("typecheck", "npm", ["run", "typecheck"]) : null;
+  const build = buildRunsLocally ? run("build", "npm", ["run", "build"]).then(one => {
     // Whole or not at all: written aside, then renamed into place.
     writeFileSync(`${built}.part`, one.code === 0 ? "ok" : `failed (exit ${one.code})`);
     renameSync(`${built}.part`, built);
     return one;
-  });
+  }) : null;
   const units = !unitsRun ? [] : direct
     ? [run("unit", process.execPath, [join("node_modules", "vitest", "vitest.mjs"), "run", "--reporter=dot", "--reporter=./test/release-reporter.ts", `--maxWorkers=${budget.unitWorkers}`, ...unitFiles], { TOOLROLL_RELEASE_BUILD: built }, line => unitLines.push(line))]
     : [run("unit", "npm", ["run", "test:all", "--", "--run", "--reporter=dot", `--maxWorkers=${budget.unitWorkers}`, ...unitFiles], { TOOLROLL_RELEASE_BUILD: built })];
   // The journeys need the built console; they don't start when the build (or a typecheck already done) failed.
   let typed = null, held = false;
-  typecheck.then(one => { typed = one; });
-  const journeys = build.then(async one => {
+  if (typecheck !== null) typecheck.then(one => { typed = one; });
+  const journeys = localJourneyRuns.length === 0 ? Promise.resolve([]) : build.then(async one => {
     // Too little room for every part at once: the journeys wait for the typecheck and the units.
-    if (budget.sequential) { await typecheck; await Promise.all(units); }
-    held = journeyRuns.length > 0 && (parts.signal.aborted || one.code !== 0 || (typed !== null && typed.code !== 0));
+    if (budget.sequential) { if (typecheck !== null) await typecheck; await Promise.all(units); }
+    held = localJourneyRuns.length > 0 && (parts.signal.aborted || one.code !== 0 || (typed !== null && typed.code !== 0));
     if (held) return [];
     const journey = each => run(each.label, process.execPath, ["scripts/e2e-parallel.mjs", ...each.argv, "--output", join("evidence", `release-${process.pid}`, each.label)],
       journeyEnv(each.kind, gate, process.env, releaseRun), line => journeyLines.get(each.label).push(line));
@@ -735,31 +787,30 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     // the scripted ones end — not after the units too (docs/plans/pipeline-speed.md, D1: that wait put a 3–6 minute
     // real-model wave after an 8–12 minute unit part). The lanes are the budget's either way, so the check's load never
     // goes past what the first wave already ran under.
-    return Promise.all(journeyRuns.filter(each => each.kind === "scripted").map(journey)).then(async scripted => {
+    return Promise.all(localJourneyRuns.filter(each => each.kind === "scripted").map(journey)).then(async scripted => {
       if (parts.signal.aborted) return scripted;
-      return [...scripted, ...await Promise.all(journeyRuns.filter(each => each.kind === "real").map(journey))];
+      return [...scripted, ...await Promise.all(localJourneyRuns.filter(each => each.kind === "real").map(journey))];
     });
   });
-  // The upgrade path packs the built candidate: it starts once the build passed. A targeted check runs only the
-  // versions its plan names, or the whole part again.
-  // A whole-upgrade obligation runs every published version (--full): never a smaller selection than the full check owed.
-  const upgradeArgs = targeted === null ? (full ? ["--full"] : []) : targeted.parts.includes("upgrade") ? ["--full"] : ["--versions", targeted.versions.join(",")];
-  const upgradeSelected = existsSync(join("scripts", "upgrade-path.mjs")) && (targeted === null ? upgrade : targeted.parts.includes("upgrade") || targeted.versions.length > 0);
   let upgradeHeld = false;
-  const upgraded = build.then(async one => {
+  const upgraded = !upgradeRunsLocally ? Promise.resolve([]) : build.then(async one => {
     // …and the upgrade path waits for the journeys.
     if (budget.sequential) await journeys;
-    upgradeHeld = upgradeSelected && (parts.signal.aborted || one.code !== 0);
-    return upgradeSelected && !upgradeHeld ? [run("upgrade", process.execPath, ["scripts/upgrade-path.mjs", ...upgradeArgs],
+    upgradeHeld = upgradeRunsLocally && (parts.signal.aborted || one.code !== 0);
+    return upgradeRunsLocally && !upgradeHeld ? [run("upgrade", process.execPath, ["scripts/upgrade-path.mjs", ...upgradeArgs],
       { TOOLROLL_UPGRADE_WORKERS: String(budget.upgradeWorkers), ...(releaseRun ? { TOOLROLL_CHECK_KEEP_GOING: "1" } : {}) }, line => upgradeLines.push(line))] : [];
   }).then(list => Promise.all(list));
-  const first = await Promise.all([typecheck, build]);
+  const first = await Promise.all([typecheck, build].filter(one => one !== null));
   const results = [...await Promise.all(units), ...await journeys, ...await upgraded];
   // Every part's output was streamed as it came (each line tagged with its part); the summary follows.
   console.log("== summary");
   console.log(`plan: ${targeted === null ? plan.why : `targeted from run ${targeted.base}`}`);
   if (parts.failure()) console.log(`failed: ${parts.failure()}`);
-  if (ci.passed) console.log(`unit suite reused: ${ci.why}; ${localUnits.length} macOS files run locally`);
+  if (typecheckCovered) console.log(`typecheck reused: ${ci.why}`);
+  if (buildCovered) console.log(`build reused: ${ci.why} (no local parts need a build)`);
+  if (plan.checks && ci.passed) console.log(`unit suite reused: ${ci.why}; ${localUnitsWhy}`);
+  if (journeysCovered) console.log(`scripted journeys reused: ${proofs.journeys.why}`);
+  if (upgradeCovered) console.log(`upgrade path reused: ${proofs.upgrade.why}`);
   if (!upgradeSelected) console.log(targeted === null ? "upgrade path not run: no store, migration or schema changes" : "upgrade path not run: the targeted plan names none");
   for (const one of first.filter(each => each.code !== 0)) console.log(`${one.label}: exit ${one.code}`);
   for (const one of results) {
@@ -769,20 +820,27 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   }
   if (held) console.log(`browser journeys not run: ${parts.stopped() !== null ? `the check stopped first (${parts.stopped()})` : "the typecheck or build failed"}`);
   if (upgradeHeld) console.log("upgrade path not run: the build failed");
-  if (results.length === 0 && first.every(one => one.code === 0)) console.log("typecheck and build passed; nothing else to run");
+  if (results.length === 0 && first.every(one => one.code === 0)) console.log(first.length === 0 ? "exact-commit CI proved every selected part; nothing left to run locally" : "typecheck and build passed; nothing else to run");
   // The load it ran under, so a failure on a busy machine can be judged — never used to excuse one (only the plane's own
   // load record can: src/check-load.ts).
   clearInterval(sampler);
   if (limiter !== null) clearTimeout(limiter);
   console.log(loadWords(samples, cores, budget));
-  console.log(`took: ${[...first, ...results].map(one => `${one.label} ${took(one.ms)}`).join(", ")}; whole check ${took(Date.now() - started)}`);
+  const timingParts = [...first, ...results].map(one => `${one.label} ${took(one.ms)}`).join(", ");
+  console.log(`took: ${timingParts === "" ? "" : `${timingParts}; `}whole check ${took(Date.now() - started)}`);
   if (gate !== null) { console.log(gateWords(gate.facts())); gate.close(); }
   const exitCode = parts.failure() !== null || [...first, ...results].some(one => one.code !== 0) ? 1 : 0;
   process.exitCode = exitCode;
   if (handshake !== null) {
     // Every part, selected or not, with what it did; then the report as the very last line.
     const byLabel = new Map([...first, ...results].map(one => [one.label, one]));
-    const selected = new Set(["typecheck", "build", ...(unitsRun ? ["unit"] : []), ...journeyRuns.map(one => one.label), ...(upgradeSelected ? ["upgrade"] : [])]);
+    const selected = new Set([
+      ...(typecheckRunsLocally ? ["typecheck"] : []),
+      ...(buildRunsLocally ? ["build"] : []),
+      ...(unitsRun || (plan.checks && ci.passed) ? ["unit"] : []),
+      ...localJourneyRuns.map(one => one.label),
+      ...(upgradeRunsLocally ? ["upgrade"] : []),
+    ]);
     const reportParts = ["typecheck", "build", "unit", "flows", "app", "flows-real", "app-real", "upgrade"].map(part => {
       const one = byLabel.get(part);
       return { part, selected: selected.has(part), ran: one !== undefined && !one.cancelled, code: one === undefined || one.cancelled ? null : Math.min(255, Math.max(0, one.code)), timedOut: one?.timedOut === true,
@@ -790,9 +848,9 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
         // or the check's limit) and whether it could start at all.
         startedAt: one?.startedAt ?? null, signal: one?.signal ?? null, stopped: one?.stopped === true, spawnFailed: one?.spawnFailed === true };
     });
-    const ranJourneys = journeyRuns.filter(one => byLabel.has(one.label) && !byLabel.get(one.label).cancelled);
+    const ranJourneys = localJourneyRuns.filter(one => byLabel.has(one.label) && !byLabel.get(one.label).cancelled);
     const report = buildReport({ handshake, exitCode, parts: reportParts,
-      unitLines: byLabel.has("unit") && direct ? unitLines : null, reusedFromCI: ci.passed,
+      unitLines: byLabel.has("unit") && direct ? unitLines : null, reusedFromCI: plan.checks && ci.passed,
       journeyRuns: ranJourneys.map(one => ({ script: one.script, kind: one.kind, lines: journeyLines.get(one.label) })),
       upgradeLines: byLabel.has("upgrade") ? upgradeLines : null });
     // The advisory learning line goes first, on its own (docs/plans/learning-loops.md): the report never reads it.

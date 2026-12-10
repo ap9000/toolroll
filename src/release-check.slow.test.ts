@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { insidePlaneFence, journeyEnv, upgradeChanges, needsUpgrade, partRunner, planFor, releaseTagProblem, versionOnly } from "../scripts/release-check.mjs";
 import { historicalSchema, atLeast, completionProblems, FIRST_RELEASE, installPublished, lastPublished, ownedCacheDir, LONG_TEXT, missingTables, ROLLBACK_FROM, selectedVersions, upgradeLanes, upgradeVersions } from "../scripts/upgrade-path.mjs";
 import { openGate, providerCap } from "../scripts/provider-gate.mjs";
-import { ciJobNames, ciSucceeded, macUnitFiles, passedCandidateCI } from "../scripts/release-check-ci.mjs";
+import { ciCoverage, ciJobNames, ciSucceeded, codexUnitFiles, macUnitFiles, passedCandidateCI, passedCandidateProofs } from "../scripts/release-check-ci.mjs";
 import { fakePid } from "../test/fake-pid.js";
 
 const pkg = (version: string, dependencies: Record<string, string> = { zod: "^3.23.0" }) => JSON.stringify({ name: "toolroll", version, type: "module", dependencies }, null, 2) + "\n";
@@ -192,6 +192,154 @@ console.log(JSON.stringify(process.argv.at(-1).includes('/attempts/')
     const full = execFileSync(process.execPath, [script, "--base", base, "--full"], { cwd: at, env, encoding: "utf8" });
     expect(full).not.toContain("unit suite reused:");
     expect(full).toContain('LOCAL_UNITS ["--run","--reporter=dot","--maxWorkers=8"]');
+  });
+
+  test("exact-commit green CI across ci.yml, journeys.yml and upgrade-path.yml runs only what CI does not cover", () => {
+    const at = fresh();
+    const manifest = JSON.stringify({
+      name: "fixture",
+      scripts: {
+        typecheck: "node -e \"console.log('LOCAL_TYPECHECK')\"",
+        build: "node -e \"console.log('LOCAL_BUILD')\"",
+        "test:all": "node units.cjs",
+      },
+    });
+    const ciYml = [
+      "jobs:",
+      "  build-dist:",
+      "    name: build · dist",
+      "    steps:",
+      "      - run: npm run build:dist",
+      "  engine-linux:",
+      "    name: engine · linux-x64",
+      "    steps:",
+      "      - run: echo engine",
+      "  engine-macos:",
+      "    name: engine · darwin-arm64",
+      "    steps:",
+      "      - run: echo engine",
+      "  test-shard:",
+      "    name: node 24 · ubuntu-latest",
+      "    steps:",
+      "      - run: npm run typecheck",
+      "  macos:",
+      "    name: node 24 · macos-latest",
+      "    steps:",
+      "      - run: echo macos",
+    ].join("\n") + "\n";
+    const journeysYml = [
+      "jobs:",
+      "  journeys:",
+      "    name: journeys · ${{ matrix.script }} (scripted)",
+      "    strategy:",
+      "      matrix:",
+      "        script: [app, flows]",
+    ].join("\n") + "\n";
+    const upgradeYml = [
+      "jobs:",
+      "  scope:",
+      "    name: upgrade path · scope",
+      "  upgrade:",
+      "    name: upgrade path",
+    ].join("\n") + "\n";
+    const gh = `#!/usr/bin/env node
+const { execFileSync } = require('node:child_process');
+const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const path = process.argv.at(-1);
+const repo = { full_name: 'ap9000/toolroll' };
+const ok = (extra) => ({ event: 'pull_request', head_sha: sha, status: 'completed', conclusion: 'success', repository: repo, head_repository: repo, ...extra });
+const upgradeConclusion = process.env.FAKE_UPGRADE_CONCLUSION || 'success';
+if (path.includes('/workflows/ci.yml/runs')) {
+  console.log(JSON.stringify([{ workflow_runs: [ok({ id: 101, run_attempt: 1, path: '.github/workflows/ci.yml' })] }]));
+} else if (path.includes('/runs/101/attempts/1/jobs')) {
+  console.log(JSON.stringify([{ jobs: ['build · dist', 'engine · linux-x64', 'engine · darwin-arm64', 'node 24 · ubuntu-latest', 'node 24 · macos-latest'].map(name => ok({ name, run_id: 101 })) }]));
+} else if (path.includes('/workflows/journeys.yml/runs')) {
+  console.log(JSON.stringify([{ workflow_runs: [ok({ id: 102, run_attempt: 1, path: '.github/workflows/journeys.yml' })] }]));
+} else if (path.includes('/runs/102/attempts/1/jobs')) {
+  console.log(JSON.stringify([{ jobs: ['journeys · app (scripted)', 'journeys · flows (scripted)'].map(name => ok({ name, run_id: 102 })) }]));
+} else if (path.includes('/workflows/upgrade-path.yml/runs')) {
+  console.log(JSON.stringify([{ workflow_runs: [ok({ id: 103, run_attempt: 1, path: '.github/workflows/upgrade-path.yml' })] }]));
+} else if (path.includes('/runs/103/attempts/1/jobs')) {
+  console.log(JSON.stringify([{ jobs: [ok({ name: 'upgrade path · scope', run_id: 103 }), ok({ name: 'upgrade path', run_id: 103, conclusion: upgradeConclusion })] }]));
+} else {
+  console.log('[]');
+}
+`;
+    const base = repoWith(at, {
+      "package.json": manifest,
+      "units.cjs": "console.log('LOCAL_UNITS ' + JSON.stringify(process.argv.slice(2)))",
+      "scripts/flows-e2e.mjs": "",
+      "scripts/app-e2e.mjs": "",
+      "scripts/e2e-parallel.mjs": "console.log('LOCAL_JOURNEY ' + process.argv.slice(2).join(' '))",
+      "scripts/upgrade-path.mjs": "console.log('LOCAL_UPGRADE ' + process.argv.slice(2).join(' '))",
+      ".github/workflows/ci.yml": ciYml,
+      ".github/workflows/journeys.yml": journeysYml,
+      ".github/workflows/upgrade-path.yml": upgradeYml,
+      "src/native.test.ts": "// macOS-only test fixture (covered by ci.yml macos-latest)\n",
+      "src/codex-only.test.ts": "// uses codexSandbox()\n",
+      "src/store.ts": "export const v = 1;\n",
+    }, {
+      "src/store.ts": "export const v = 2;\n",
+    });
+    gitIn(at, "tag", "v0.9.5", base);
+    // Keep stand-in binaries outside the repo so `git status` stays clean.
+    const toolDir = mkdtempSync(join(tmpdir(), "so-rc-tools-"));
+    try {
+      writeFileSync(join(toolDir, "gh"), gh, { mode: 0o755 });
+      for (const bin of ["git", "sh", "env"]) {
+        const resolved = execFileSync("/bin/sh", ["-c", `command -v ${bin}`], { encoding: "utf8" }).trim();
+        symlinkSync(resolved, join(toolDir, bin));
+      }
+      symlinkSync(process.execPath, join(toolDir, "node"));
+      const npmBin = execFileSync("/bin/sh", ["-c", "command -v npm"], { encoding: "utf8" }).trim();
+      symlinkSync(npmBin, join(toolDir, "npm"));
+      const env = { ...LOCAL_TAGS, PATH: toolDir, TOOLROLL_TEST_CODEX_SANDBOX: "" };
+
+      // 1. All three CI workflows green on exact commit (non-model + store change, no local codex): nothing left to run locally.
+      const allCovered = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env, encoding: "utf8" });
+      expect(allCovered).toContain("unit suite reused:");
+      expect(allCovered).toContain("scripted journeys reused:");
+      expect(allCovered).toContain("upgrade path reused:");
+      expect(allCovered).toContain("typecheck reused:");
+      expect(allCovered).toContain("build reused:");
+      expect(allCovered).not.toContain("LOCAL_TYPECHECK");
+      expect(allCovered).not.toContain("LOCAL_BUILD");
+      expect(allCovered).not.toContain("LOCAL_UNITS");
+      expect(allCovered).not.toContain("LOCAL_JOURNEY");
+      expect(allCovered).not.toContain("LOCAL_UPGRADE");
+
+      // 2. When local `codex` IS installed, only the Codex-sandbox test files (+ local build) run locally; CI-covered parts skip.
+      writeFileSync(join(toolDir, "codex"), "#!/bin/sh\necho codex 0.0.0\n", { mode: 0o755 });
+      const withCodex = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env, encoding: "utf8" });
+      expect(withCodex).toContain("LOCAL_BUILD");
+      expect(withCodex).toContain('LOCAL_UNITS ["--run","--reporter=dot","--maxWorkers=8","src/codex-only.test.ts"]');
+      expect(withCodex).not.toContain("LOCAL_TYPECHECK");
+      expect(withCodex).not.toContain("LOCAL_JOURNEY");
+      expect(withCodex).not.toContain("LOCAL_UPGRADE");
+      rmSync(join(toolDir, "codex"));
+
+      // 3. Skipped upgrade job in upgrade-path.yml fails closed: build + upgrade run locally, rest stays reused.
+      const skippedUpgrade = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env: { ...env, FAKE_UPGRADE_CONCLUSION: "skipped" }, encoding: "utf8" });
+      expect(skippedUpgrade).toContain("LOCAL_BUILD");
+      expect(skippedUpgrade).toContain("LOCAL_UPGRADE");
+      expect(skippedUpgrade).not.toContain("LOCAL_TYPECHECK");
+      expect(skippedUpgrade).not.toContain("LOCAL_UNITS");
+      expect(skippedUpgrade).not.toContain("LOCAL_JOURNEY");
+
+      // 4. Model-facing change: real-model journeys (flows-real, app-real) and local build still run; CI-covered parts skip.
+      writeFileSync(join(at, "src/lead.ts"), "export const lead = true;\n");
+      gitIn(at, "add", "."); gitIn(at, "commit", "-qm", "model-facing");
+      const realOnly = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env, encoding: "utf8" });
+      expect(realOnly).toContain("LOCAL_BUILD");
+      expect(realOnly).toContain("LOCAL_JOURNEY scripts/flows-e2e.mjs --journeys real");
+      expect(realOnly).toContain("LOCAL_JOURNEY scripts/app-e2e.mjs --skip-build --journeys real");
+      expect(realOnly).not.toContain("--journeys scripted");
+      expect(realOnly).not.toContain("LOCAL_TYPECHECK");
+      expect(realOnly).not.toContain("LOCAL_UNITS");
+      expect(realOnly).not.toContain("LOCAL_UPGRADE");
+    } finally {
+      rmSync(toolDir, { recursive: true, force: true });
+    }
   });
 
   /** A checkout with journey scripts and a stand-in runner that logs how it is asked to run (and whether it was handed
@@ -567,15 +715,22 @@ describe("release check speed without weakening checks", () => {
   });
 
   test("CI requires every workflow job on exactly the candidate, with no skipped or pending jobs", () => {
-    const expected = ciJobNames(readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8"));
+    const ciText = readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
+    const expected = ciJobNames(ciText);
     expect(expected).toContain("node 24 · ubuntu-latest");
     expect(expected).toContain("node 24 · macos-latest");
+    expect(ciCoverage(ciText, "darwin")).toEqual({ typecheck: true, build: true, units: true, macos: true });
+    expect(ciCoverage(ciText, "linux")).toEqual({ typecheck: true, build: true, units: true, macos: true });
     const sha = "a".repeat(40);
-    const run = { event: "push", head_sha: sha, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success" };
+    const repo = { full_name: "ap9000/toolroll" };
+    const run = { event: "pull_request", head_sha: sha, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success", repository: repo, head_repository: repo };
     const jobs = expected.map(name => ({ name, head_sha: sha, status: "completed", conclusion: "success" }));
     expect(ciSucceeded(sha, run, jobs, expected)).toBe(true);
-    for (const event of ["pull_request", "pull_request_target", "workflow_dispatch", undefined])
+    expect(ciSucceeded(sha, { ...run, event: "push" }, jobs, expected)).toBe(true);
+    for (const event of ["pull_request_target", "workflow_dispatch", "schedule", undefined])
       expect(ciSucceeded(sha, { ...run, event }, jobs, expected)).toBe(false);
+    // Fork runs never count as exact-commit CI proof.
+    expect(ciSucceeded(sha, { ...run, head_repository: { full_name: "fork/toolroll" } }, jobs, expected)).toBe(false);
     expect(ciSucceeded("b".repeat(40), run, jobs, expected)).toBe(false);
     expect(ciSucceeded(sha, { ...run, path: ".github/workflows/other.yml" }, jobs, expected)).toBe(false);
     for (const conclusion of ["skipped", "failure", "cancelled", null])
@@ -589,7 +744,7 @@ describe("release check speed without weakening checks", () => {
   test("CI API is pinned by sha and latest attempt; unknown, dirty and full fall back", () => {
     const sha = "a".repeat(40), requests: string[][] = [];
     const workflow = () => "jobs:\n  test:\n    name: units\n";
-    const run = { event: "push", id: 7, run_attempt: 2, head_sha: sha, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success" };
+    const run = { event: "pull_request", id: 7, run_attempt: 2, head_sha: sha, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success" };
     const exec = (_: string, args: string[]) => {
       requests.push(args);
       return JSON.stringify(args.at(-1)!.includes("/attempts/") ? [{ jobs: [{ name: "units", head_sha: sha, status: "completed", conclusion: "success" }] }] : [{ workflow_runs: [run] }]);
@@ -598,19 +753,64 @@ describe("release check speed without weakening checks", () => {
     expect(passedCandidateCI({ git, exec, workflow }).passed).toBe(true);
     expect(requests[0]!.at(-1)).toContain(`head_sha=${sha}`);
     expect(requests[1]!.at(-1)).toContain("/runs/7/attempts/2/jobs");
-    run.event = "pull_request";
+    run.event = "workflow_dispatch";
     expect(passedCandidateCI({ git, exec, workflow }).passed).toBe(false);
     run.event = "push";
+    expect(passedCandidateCI({ git, exec, workflow }).passed).toBe(true);
     expect(passedCandidateCI({ git, exec: () => { throw Error("offline"); }, workflow }).passed).toBe(false);
     expect(passedCandidateCI({ git: () => "dirty", exec, workflow }).passed).toBe(false);
     expect(passedCandidateCI({ full: true, git, exec, workflow }).passed).toBe(false);
     expect(() => ciJobNames("jobs:\n  unit:\n    strategy:\n      matrix:\n        include: []\n")).toThrow();
   });
 
-  test("CI reuse keeps native macOS tests including sandbox and browser coverage", () => {
+  test("passedCandidateProofs proves ci.yml, journeys.yml and upgrade-path.yml on exact commit and refuses skipped upgrade", () => {
+    const sha = "c".repeat(40);
+    const repo = { full_name: "ap9000/toolroll" };
+    const workflows = {
+      ci: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8"),
+      journeys: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys.yml"), "utf8"),
+      upgrade: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/upgrade-path.yml"), "utf8"),
+    };
+    const ciNames = ciJobNames(workflows.ci());
+    const journeyNames = ciJobNames(workflows.journeys());
+    const upgradeNames = ciJobNames(workflows.upgrade());
+    const ok = (extra: Record<string, unknown>) => ({ event: "pull_request", head_sha: sha, status: "completed", conclusion: "success", repository: repo, head_repository: repo, ...extra });
+    let upgradeConclusion = "success";
+    const exec = (_: string, args: string[]) => {
+      const endpoint = args.at(-1)!;
+      if (endpoint.includes("/workflows/ci.yml/runs")) return JSON.stringify([{ workflow_runs: [ok({ id: 1, run_attempt: 1, path: ".github/workflows/ci.yml" })] }]);
+      if (endpoint.includes("/runs/1/attempts/1/jobs")) return JSON.stringify([{ jobs: ciNames.map(name => ok({ name, run_id: 1 })) }]);
+      if (endpoint.includes("/workflows/journeys.yml/runs")) return JSON.stringify([{ workflow_runs: [ok({ id: 2, run_attempt: 1, path: ".github/workflows/journeys.yml" })] }]);
+      if (endpoint.includes("/runs/2/attempts/1/jobs")) return JSON.stringify([{ jobs: journeyNames.map(name => ok({ name, run_id: 2 })) }]);
+      if (endpoint.includes("/workflows/upgrade-path.yml/runs")) return JSON.stringify([{ workflow_runs: [ok({ id: 3, run_attempt: 1, path: ".github/workflows/upgrade-path.yml" })] }]);
+      if (endpoint.includes("/runs/3/attempts/1/jobs")) return JSON.stringify([{ jobs: upgradeNames.map(name => ok({ name, run_id: 3, conclusion: name === "upgrade path" ? upgradeConclusion : "success" })) }]);
+      throw Error(`unexpected endpoint ${endpoint}`);
+    };
+    const git = (...args: string[]) => args[0] === "status" ? "" : sha;
+    const all = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: true, upgrade: true } });
+    expect(all.ci.passed).toBe(true);
+    expect(all.ci.covers).toEqual({ typecheck: true, build: true, units: true, macos: true });
+    expect(all.journeys.passed).toBe(true);
+    expect(all.upgrade.passed).toBe(true);
+    upgradeConclusion = "skipped";
+    const skipped = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: true, upgrade: true } });
+    expect(skipped.ci.passed).toBe(true);
+    expect(skipped.journeys.passed).toBe(true);
+    expect(skipped.upgrade.passed).toBe(false);
+    // --full disables every CI proof without querying GitHub.
+    const fullProofs = passedCandidateProofs({ full: true, git, exec: () => { throw Error("should not query"); }, workflows, want: { ci: true, journeys: true, upgrade: true } });
+    expect(fullProofs.ci.passed).toBe(false);
+    expect(fullProofs.journeys.passed).toBe(false);
+    expect(fullProofs.upgrade.passed).toBe(false);
+  });
+
+  test("CI reuse keeps native macOS tests and finds Codex-sandbox tests that CI runners cannot run", () => {
     const files = macUnitFiles(resolve(import.meta.dirname));
     for (const file of ["agent-fence.slow.test.ts", "boot-identity.test.ts", "scout-browser.test.ts"])
       expect(files).toContain(resolve(import.meta.dirname, file));
+    const codex = codexUnitFiles([resolve(import.meta.dirname), resolve(import.meta.dirname, "../test/attacks")]);
+    expect(codex).toContain(resolve(import.meta.dirname, "agent-fence.slow.test.ts"));
+    expect(codex).toContain(resolve(import.meta.dirname, "../test/attacks/fence-protected-storage.test.ts"));
   });
 
   test("passing unit regressions can print a synthetic journey failure without failing the outer check", async () => {
