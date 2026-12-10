@@ -77,6 +77,11 @@ const FIXTURES: &[(&str, &str)] = &[
     ("roadmap-promote-preview.json", "roadmapPromotePreview"),
     ("roadmap-promoted.json", "roadmapPromoted"),
     ("roadmap-promoted-refused.json", "roadmapPromoted"),
+    ("roadmap-views.json", "roadmapViews"),
+    ("roadmap-filter-preview.json", "roadmapFilterPreview"),
+    ("roadmap-import.json", "roadmapImport"),
+    ("roadmap-split.json", "roadmapSplit"),
+    ("roadmap-split-refused.json", "roadmapSplit"),
 ];
 
 #[test]
@@ -99,7 +104,7 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
         .collect();
     responses.sort();
     responses.dedup();
-    assert_eq!(responses.len(), 34);
+    assert_eq!(responses.len(), 38);
     let mut modelled: Vec<String> = FIXTURES.iter().map(|(_, r)| r.to_string()).collect();
     modelled.sort();
     modelled.dedup();
@@ -147,6 +152,10 @@ fn every_fixture_round_trips_exactly() {
             "roadmapMutated" => drop(round_trip::<RoadmapMutated>(name)),
             "roadmapPromotePreview" => drop(round_trip::<RoadmapPromotePreview>(name)),
             "roadmapPromoted" => drop(round_trip::<RoadmapPromoted>(name)),
+            "roadmapViews" => drop(round_trip::<RoadmapViews>(name)),
+            "roadmapFilterPreview" => drop(round_trip::<RoadmapFilterPreview>(name)),
+            "roadmapImport" => drop(round_trip::<RoadmapImportPreview>(name)),
+            "roadmapSplit" => drop(round_trip::<RoadmapSplitBoard>(name)),
             other => panic!("no model for {other}"),
         }
     }

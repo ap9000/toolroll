@@ -199,6 +199,7 @@
     "engine.roadmap.column": {"kind":"data","path":"/engine/roadmap/column/inbox","what":"one Roadmap column's cursor-paginated items (JSON, the engine API)"},
     "engine.roadmap.item": {"kind":"data","path":"/engine/roadmap/items/rm-1","what":"one Roadmap item's full detail, comments, dependencies, and activity (JSON, the engine API)"},
     "engine.roadmap.events": {"kind":"data","path":"/engine/roadmap/events","what":"ordered Roadmap board events after a sequence number (JSON, the engine API)"},
-    "engine.roadmap.schema": {"kind":"data","path":"/engine/roadmap/schema","what":"the Roadmap board's columns, schemas, allowed projects, and limits (JSON, the engine API)"}
+    "engine.roadmap.schema": {"kind":"data","path":"/engine/roadmap/schema","what":"the Roadmap board's columns, schemas, allowed projects, and limits (JSON, the engine API)"},
+    "engine.roadmap.views-list": {"kind":"data","path":"/engine/roadmap/views","what":"saved Roadmap views, default display options, visible boards, schemas, and ingest notices (JSON, the engine API)"}
   }
 }

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "prompt": "high priority bugs in Inbox",
+  "explanation": "Show items priority High · type bug@1 · in Inbox (1 matching).",
+  "filter": {
+    "columns": ["inbox"],
+    "priorities": [3],
+    "schemas": ["bug@1"]
+  },
+  "matchCount": 1,
+  "unrecognized": []
+}

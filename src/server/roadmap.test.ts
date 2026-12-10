@@ -430,4 +430,113 @@ describe("Roadmap HTTP, Engine API, and SSE", () => {
       samStream.close();
     }
   });
+
+  test("Slice 1B Engine API: views list/delete, AI filter preview (read-only), Markdown import preview/apply, project-board split, and typed board filters", async () => {
+    const h = await startHarness();
+    const alex = await h.signIn("alex");
+    const pat = await h.signIn("pat");
+    const sam = await h.signIn("sam");
+
+    // Seed typed items across repoA and repoB
+    await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "Fix webhook replay bug",
+      repo: h.repoA,
+      schemaId: "bug@1",
+      priority: 3,
+      fields: { severity: "high" },
+      labels: ["area=security"],
+    });
+    await apiJson(h.base, "POST", "/engine/roadmap/items", alex, {
+      title: "Beta feature",
+      repo: h.repoB,
+      schemaId: "feature@1",
+      priority: 1,
+    });
+
+    // 1. Extended typed filter params on GET /engine/roadmap
+    const filtered = await apiJson(h.base, "GET", "/engine/roadmap?priority=3&schema=bug@1", alex);
+    expect(filtered.status).toBe(200);
+    expect(roadmapBoardSchema.parse(filtered.json).totalCount).toBe(1);
+
+    // 2. Save views (Personal + Everyone), list via GET /engine/roadmap/views, viewer sees shared only and cannot delete
+    const putShared = await apiJson(h.base, "PUT", "/engine/roadmap/views", alex, {
+      name: "High bugs",
+      shared: true,
+      spec: { filter: { priorities: [3], schemas: ["bug@1"] }, display: { layout: "list", grouping: "priority" } },
+    });
+    expect(putShared.status).toBe(200);
+    const putPersonal = await apiJson(h.base, "PUT", "/engine/roadmap/views", alex, {
+      name: "My triage",
+      shared: false,
+      spec: { filter: { columns: ["inbox"] } },
+    });
+    expect(putPersonal.status).toBe(200);
+
+    const alexViews = await apiJson(h.base, "GET", "/engine/roadmap/views", alex);
+    expect(alexViews.status).toBe(200);
+    const avJson = alexViews.json as { views: { id: string; name: string; owner: string | null }[]; boards: unknown[]; schemas: unknown[] };
+    expect(avJson.views.map(v => v.name).sort()).toEqual(["High bugs", "My triage"]);
+    expect(avJson.schemas.length).toBeGreaterThanOrEqual(5);
+
+    const patViews = await apiJson(h.base, "GET", "/engine/roadmap/views", pat);
+    expect(patViews.status).toBe(200);
+    const pvJson = patViews.json as { views: { id: string; name: string; owner: string | null }[] };
+    expect(pvJson.views.map(v => v.name)).toEqual(["High bugs"]);
+
+    const sharedViewId = pvJson.views[0]!.id;
+    expect((await apiJson(h.base, "DELETE", `/engine/roadmap/views/${encodeURIComponent(sharedViewId)}`, pat)).status).toBe(403);
+    expect((await apiJson(h.base, "DELETE", `/engine/roadmap/views/${encodeURIComponent(sharedViewId)}`, alex)).status).toBe(200);
+
+    // 3. Read-only AI filter preview works for viewers too, never writes, and respects repo isolation
+    const aiPreview = await apiJson(h.base, "POST", "/engine/roadmap/filter-preview", pat, {
+      prompt: "high priority bugs in Inbox",
+    });
+    expect(aiPreview.status).toBe(200);
+    const aiJson = aiPreview.json as { filter: { priorities?: number[]; schemas?: string[]; columns?: string[] }; matchCount: number; explanation: string };
+    expect(aiJson.filter.priorities).toContain(3);
+    expect(aiJson.filter.schemas).toContain("bug@1");
+    expect(aiJson.matchCount).toBe(1);
+
+    // Project-limited Sam runs AI filter preview -> matchCount never includes repoB
+    const samAi = await apiJson(h.base, "POST", "/engine/roadmap/filter-preview", sam, { prompt: "features" });
+    expect(samAi.status).toBe(200);
+    expect((samAi.json as { matchCount: number }).matchCount).toBe(0);
+
+    // 4. Markdown import: preview first (no writes), then apply (external provenance); viewer refused
+    const md = "## Next up\n- Imported item one #area=docs [high]\n- Imported item two\n";
+    const impPreview = await apiJson(h.base, "POST", "/engine/roadmap/import", alex, {
+      markdown: md,
+      repo: h.repoA,
+      apply: false,
+    });
+    expect(impPreview.status).toBe(200);
+    expect((impPreview.json as { applied: boolean; validCount: number }).applied).toBe(false);
+    expect((impPreview.json as { validCount: number }).validCount).toBe(2);
+
+    expect((await apiJson(h.base, "POST", "/engine/roadmap/import", pat, { markdown: md, repo: h.repoA, apply: true })).status).toBe(403);
+
+    const impApply = await apiJson(h.base, "POST", "/engine/roadmap/import", alex, {
+      markdown: md,
+      repo: h.repoA,
+      apply: true,
+      idempotencyKey: "imp-http-1",
+    });
+    expect(impApply.status).toBe(201);
+    const impIds = (impApply.json as { createdIds: string[] }).createdIds;
+    expect(impIds).toHaveLength(2);
+    const impDetail = await apiJson(h.base, "GET", `/engine/roadmap/items/${impIds[0]}`, alex);
+    expect(roadmapItemDetailSchema.parse(impDetail.json).item.contentProvenance).toBe("external");
+
+    // 5. Project-board split: viewer refused, approver atomically splits repoA onto proj:<hash>
+    expect((await apiJson(h.base, "POST", "/engine/roadmap/split", pat, { repo: h.repoA })).status).toBe(403);
+    const splitRes = await apiJson(h.base, "POST", "/engine/roadmap/split", alex, { repo: h.repoA, name: "Alpha Board" });
+    expect(splitRes.status).toBe(201);
+    const splitJson = splitRes.json as { boardId: string; movedItems: number; name: string };
+    expect(splitJson.boardId).toMatch(/^proj:[0-9a-f]{16}$/);
+    expect(splitJson.movedItems).toBe(3);
+
+    const splitBoard = await apiJson(h.base, "GET", `/engine/roadmap?board=${encodeURIComponent(splitJson.boardId)}`, alex);
+    expect(splitBoard.status).toBe(200);
+    expect(roadmapBoardSchema.parse(splitBoard.json).totalCount).toBe(3);
+  });
 });

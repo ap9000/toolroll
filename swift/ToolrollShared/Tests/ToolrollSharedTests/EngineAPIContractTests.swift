@@ -14,7 +14,7 @@ private func engineFixture(_ name: String, file: String = #filePath) throws -> D
     throw CocoaError(.fileNoSuchFile)
 }
 
-@Test("All 51 test/fixtures/engine-api/*.json response fixtures decode cleanly")
+@Test("All 56 test/fixtures/engine-api/*.json response fixtures decode cleanly")
 func allEngineAPIFixturesDecode() throws {
     let decoder = JSONDecoder()
 
@@ -71,6 +71,11 @@ func allEngineAPIFixturesDecode() throws {
     _ = try decoder.decode(RoadmapPromotePreviewResponse.self, from: engineFixture("roadmap-promote-preview"))
     _ = try decoder.decode(RoadmapPromotedResponse.self, from: engineFixture("roadmap-promoted"))
     _ = try decoder.decode(RoadmapPromotedResponse.self, from: engineFixture("roadmap-promoted-refused"))
+    _ = try decoder.decode(RoadmapViewsResponse.self, from: engineFixture("roadmap-views"))
+    _ = try decoder.decode(RoadmapFilterPreviewResponse.self, from: engineFixture("roadmap-filter-preview"))
+    _ = try decoder.decode(RoadmapImportPreviewResponse.self, from: engineFixture("roadmap-import"))
+    _ = try decoder.decode(RoadmapSplitBoardResponse.self, from: engineFixture("roadmap-split"))
+    _ = try decoder.decode(RoadmapSplitBoardResponse.self, from: engineFixture("roadmap-split-refused"))
 }
 
 @Test("OpenWireEnum maps unknown enum strings to .other")

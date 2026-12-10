@@ -33,11 +33,14 @@ import {
   roadmapConfigRequestSchema,
   roadmapCreateRequestSchema,
   roadmapDepsRequestSchema,
+  roadmapFilterPreviewRequestSchema,
+  roadmapImportRequestSchema,
   roadmapLabelsRequestSchema,
   roadmapLinkTaskRequestSchema,
   roadmapMoveRequestSchema,
   roadmapPromoteCommitRequestSchema,
   roadmapPromotePreviewRequestSchema,
+  roadmapSplitRequestSchema,
   roadmapUpdateRequestSchema,
   roadmapViewSaveRequestSchema,
 } from "../contracts/roadmap.js";
@@ -48,6 +51,7 @@ import {
   addRoadmapComment,
   bulkUpdateRoadmapItems,
   createRoadmapItem,
+  deleteRoadmapView,
   linkRoadmapTask,
   moveRoadmapItem,
   mutateRoadmapDep,
@@ -55,25 +59,36 @@ import {
   previewRoadmapPromote,
   promoteRoadmapItem,
   saveRoadmapView,
+  splitProjectBoard,
   updateRoadmapConfig,
   updateRoadmapItem,
   type RoadmapWriteContext,
   type RoadmapWriteResult,
 } from "../roadmap.js";
+import { previewRoadmapAiFilter } from "../roadmap-filter-ai.js";
+import { applyRoadmapImport, previewRoadmapImport } from "../roadmap-import.js";
 import {
   readRoadmapBoard,
   readRoadmapColumnPage,
   readRoadmapEvents,
   readRoadmapItemDetail,
   readRoadmapSchema,
+  readRoadmapViews,
+  type ReadRoadmapBoardOptions,
   type RoadmapViewerAccess,
 } from "../roadmap-reads.js";
 import {
   parseRoadmapItemId,
+  ROADMAP_CREATED_VIA,
   ROADMAP_GLOBAL_BOARD_ID,
+  ROADMAP_PROVENANCE,
+  type RoadmapCreatedVia,
   type RoadmapLabel,
   type RoadmapMutatedRead,
+  type RoadmapPriority,
   type RoadmapPromotedRead,
+  type RoadmapProvenance,
+  type RoadmapSplitBoardRead,
 } from "../roadmap-types.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
@@ -83,6 +98,7 @@ import type { ServerRuntime } from "./runtime.js";
 
 const ENGINE_ITEM_PATH = /^\/engine\/roadmap\/items\/(rm-[1-9][0-9]{0,9})(?:\/|$)/;
 const ENGINE_COLUMN_PATH = /^\/engine\/roadmap\/column\/([A-Za-z0-9_-]{1,64})$/;
+const ENGINE_VIEW_PATH = /^\/engine\/roadmap\/views\/([A-Za-z0-9_-]{1,64})$/;
 const PAGE_ITEM_PATH = /^\/roadmap\/(rm-[1-9][0-9]{0,9})$/;
 
 export type RoadmapServerDeps = { bus: LiveBus };
@@ -112,6 +128,53 @@ function parseWhereParams(params: URLSearchParams): RoadmapLabel[] {
     if (parsed.ok) out.push(parsed.label);
   }
   return out;
+}
+
+function splitListParams(params: URLSearchParams, name: string): string[] {
+  const out: string[] = [];
+  for (const raw of params.getAll(name)) {
+    for (const part of raw.split(",")) {
+      const t = part.trim();
+      if (t !== "" && !out.includes(t)) out.push(t);
+    }
+  }
+  return out;
+}
+
+function parseTypedBoardFilterParams(params: URLSearchParams): Omit<ReadRoadmapBoardOptions, "boardId" | "repo" | "query" | "includeArchived" | "perColumnLimit" | "where"> {
+  const columns = splitListParams(params, "column");
+  const priorities: RoadmapPriority[] = [];
+  for (const raw of splitListParams(params, "priority")) {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 0 && n <= 3 && !priorities.includes(n as RoadmapPriority)) {
+      priorities.push(n as RoadmapPriority);
+    }
+  }
+  const provSet = new Set<string>(ROADMAP_PROVENANCE);
+  const provenances = splitListParams(params, "provenance").filter(v => provSet.has(v)) as RoadmapProvenance[];
+  const viaSet = new Set<string>(ROADMAP_CREATED_VIA);
+  const createdVia = splitListParams(params, "createdVia").filter(v => viaSet.has(v)) as RoadmapCreatedVia[];
+  const schemas = splitListParams(params, "schema");
+  const actor = params.get("actor")?.trim() || null;
+  const blockedRaw = params.get("blocked")?.trim();
+  const blocked = blockedRaw === "only" || blockedRaw === "unblocked" ? blockedRaw : undefined;
+  const hasSubItems = parseBoolParam(params.get("hasSubItems")) ? true : undefined;
+  const dueRaw = params.get("due")?.trim();
+  const due = dueRaw === "overdue" || dueRaw === "week" || dueRaw === "has" || dueRaw === "none" ? dueRaw : undefined;
+  const linksRaw = params.get("hasLinks")?.trim();
+  const hasLinks = linksRaw === "any" || linksRaw === "none" ? linksRaw : undefined;
+  return {
+    ...(columns.length > 0 ? { columns } : {}),
+    ...(priorities.length > 0 ? { priorities } : {}),
+    ...(provenances.length > 0 ? { provenances } : {}),
+    ...(actor !== null ? { actor } : {}),
+    ...(createdVia.length > 0 ? { createdVia } : {}),
+    ...(schemas.length > 0 ? { schemas } : {}),
+    ...(blocked !== undefined ? { blocked } : {}),
+    ...(hasSubItems !== undefined ? { hasSubItems } : {}),
+    ...(due !== undefined ? { due } : {}),
+    ...(hasLinks !== undefined ? { hasLinks } : {}),
+  };
 }
 
 /** Drop `undefined` keys so Zod's optional fields satisfy `exactOptionalPropertyTypes`. */
@@ -291,12 +354,14 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     const q = ctx.url.searchParams.get("q")?.trim() || null;
     const archived = parseBoolParam(ctx.url.searchParams.get("archived"));
     const where = parseWhereParams(ctx.url.searchParams);
+    const typedFilters = parseTypedBoardFilterParams(ctx.url.searchParams);
     const board = readRoadmapBoard(store, viewer.access, ctx.now, {
       boardId,
       repo,
       query: q,
       includeArchived: archived,
       ...(where.length > 0 ? { where } : {}),
+      ...typedFilters,
     });
     if (board === null) {
       runtime.sendScreen(ctx.response, 404, {
@@ -386,6 +451,7 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     const includeArchived = parseBoolParam(ctx.url.searchParams.get("archived"));
     const perColumnLimit = parsePositiveInt(ctx.url.searchParams.get("limit"));
     const where = parseWhereParams(ctx.url.searchParams);
+    const typedFilters = parseTypedBoardFilterParams(ctx.url.searchParams);
     const board = readRoadmapBoard(store, viewer.access, ctx.now, {
       boardId,
       repo,
@@ -393,6 +459,7 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
       includeArchived,
       ...(perColumnLimit !== undefined ? { perColumnLimit } : {}),
       ...(where.length > 0 ? { where } : {}),
+      ...typedFilters,
     });
     if (board === null) return checked(ctx, 404, "refusal", { error: "unknown-board" });
     checked(ctx, 200, "roadmapBoard", board);
@@ -451,6 +518,25 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     const schema = readRoadmapSchema(store, viewer.access, { boardId });
     if (schema === null) return checked(ctx, 404, "refusal", { error: "unknown-board" });
     checked(ctx, 200, "roadmapSchema", schema);
+  }
+
+  async function viewsListRead(ctx: HandlerContext): Promise<void> {
+    const viewer = resolveViewer(ctx);
+    if (!viewer.ok) return checked(ctx, viewer.status, "refusal", { error: viewer.error });
+    const boardId = ctx.url.searchParams.get("board")?.trim() || ROADMAP_GLOBAL_BOARD_ID;
+    const views = readRoadmapViews(store, viewer.access, ctx.now, { boardId });
+    if (views === null) return checked(ctx, 404, "refusal", { error: "unknown-board" });
+    checked(ctx, 200, "roadmapViews", views);
+  }
+
+  async function filterPreviewRead(ctx: HandlerContext): Promise<void> {
+    const viewer = resolveViewer(ctx);
+    if (!viewer.ok) return checked(ctx, viewer.status, "refusal", { error: viewer.error });
+    const parsed = parseJson(ctx, roadmapFilterPreviewRequestSchema);
+    if (!parsed.ok) return checked(ctx, parsed.status, "refusal", { error: parsed.error });
+    const preview = previewRoadmapAiFilter(store, viewer.access, ctx.now, definedOnly(parsed.data));
+    if (preview === null) return checked(ctx, 404, "refusal", { error: "unknown-board" });
+    checked(ctx, 200, "roadmapFilterPreview", preview);
   }
 
   // ---- Engine API mutations -----------------------------------------------------------------------------------------
@@ -577,6 +663,64 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     sendMutation(ctx, result, parsed.data.boardId ?? ROADMAP_GLOBAL_BOARD_ID);
   }
 
+  async function removeView(ctx: HandlerContext): Promise<void> {
+    const writer = resolveWriter(ctx, "roadmap-manage");
+    if (!writer.ok) return mutatedError(ctx, writer.status, writer.error, writer.message);
+    const viewId = ENGINE_VIEW_PATH.exec(ctx.url.pathname)?.[1] ?? "";
+    const result = deleteRoadmapView(store, writer.writeCtx, viewId);
+    sendMutation(ctx, result);
+  }
+
+  async function importMarkdown(ctx: HandlerContext): Promise<void> {
+    const writer = resolveWriter(ctx, "roadmap-manage");
+    if (!writer.ok) return checked(ctx, writer.status, "refusal", { error: writer.error });
+    const parsed = parseJson(ctx, roadmapImportRequestSchema);
+    if (!parsed.ok) return checked(ctx, parsed.status, "refusal", { error: parsed.error });
+    const { apply, ...rest } = parsed.data;
+    const cleanInput = definedOnly(rest);
+    if (apply === true) {
+      const applied = applyRoadmapImport(store, writer.writeCtx, cleanInput);
+      if (!applied.ok) return checked(ctx, applied.status, "refusal", { error: applied.error });
+      publish(applied.preview.boardId);
+      checked(ctx, 201, "roadmapImport", applied.preview);
+      return;
+    }
+    const preview = previewRoadmapImport(store, writer.access, cleanInput);
+    if (!preview.ok) return checked(ctx, preview.status, "refusal", { error: preview.error });
+    checked(ctx, 200, "roadmapImport", preview.preview);
+  }
+
+  async function splitBoard(ctx: HandlerContext): Promise<void> {
+    const writer = resolveWriter(ctx, "roadmap-manage");
+    if (!writer.ok) {
+      const payload: RoadmapSplitBoardRead = {
+        version: ENGINE_API_VERSION, ok: false, error: writer.error, message: writer.message,
+        boardId: null, repo: null, name: null, movedItems: 0, alreadyExisted: false,
+      };
+      return checked(ctx, writer.status, "roadmapSplit", payload);
+    }
+    const parsed = parseJson(ctx, roadmapSplitRequestSchema);
+    if (!parsed.ok) {
+      const payload: RoadmapSplitBoardRead = {
+        version: ENGINE_API_VERSION, ok: false, error: parsed.error, message: parsed.message,
+        boardId: null, repo: null, name: null, movedItems: 0, alreadyExisted: false,
+      };
+      return checked(ctx, parsed.status, "roadmapSplit", payload);
+    }
+    const result = splitProjectBoard(store, writer.writeCtx, definedOnly(parsed.data));
+    if (!result.ok) {
+      const payload: RoadmapSplitBoardRead = {
+        version: ENGINE_API_VERSION, ok: false, error: result.error, message: result.message,
+        boardId: null, repo: null, name: null, movedItems: 0, alreadyExisted: false,
+      };
+      return checked(ctx, result.status, "roadmapSplit", payload);
+    }
+    publish(ROADMAP_GLOBAL_BOARD_ID);
+    if (result.boardId) publish(result.boardId);
+    const { status, ...wire } = result;
+    checked(ctx, status, "roadmapSplit", wire);
+  }
+
   async function updateConfig(ctx: HandlerContext): Promise<void> {
     const writer = resolveWriter(ctx, "roadmap-manage");
     if (!writer.ok) return mutatedError(ctx, writer.status, writer.error, writer.message);
@@ -605,6 +749,10 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
       "engine.roadmap.item": itemRead,
       "engine.roadmap.events": eventsRead,
       "engine.roadmap.schema": schemaRead,
+      "engine.roadmap.views-list": viewsListRead,
+      "engine.roadmap.filter-preview": filterPreviewRead,
+      "engine.roadmap.import": importMarkdown,
+      "engine.roadmap.split": splitBoard,
       "engine.roadmap.create": createItem,
       "engine.roadmap.update": updateItem,
       "engine.roadmap.move": moveItem,
@@ -616,6 +764,7 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
       "engine.roadmap.promote-preview": promotePreview,
       "engine.roadmap.promote": promoteItem,
       "engine.roadmap.views": saveView,
+      "engine.roadmap.views-delete": removeView,
       "engine.roadmap.config": updateConfig,
     }),
   };

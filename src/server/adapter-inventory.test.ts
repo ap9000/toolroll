@@ -67,11 +67,13 @@ test("every route row is marked for the local owner; an allow names one of its a
     "engine.direct-chats.handoff=direct-chat-manage",
     "engine.directions.add=manage-directions", "engine.directions.remove=manage-directions", "engine.directions.update=manage-directions",
     "engine.lead.provider=choose-default-agent",
-    // Roadmap: managing items/views/config uses `roadmap-manage`; promote-preview is `read`; promote uses `file-task`.
+    // Roadmap: managing items/views/import/split/config uses `roadmap-manage`; filter-preview & promote-preview are `read`; promote uses `file-task`.
     "engine.roadmap.bulk=roadmap-manage", "engine.roadmap.comments=roadmap-manage", "engine.roadmap.config=roadmap-manage",
-    "engine.roadmap.create=roadmap-manage", "engine.roadmap.deps=roadmap-manage", "engine.roadmap.labels=roadmap-manage",
+    "engine.roadmap.create=roadmap-manage", "engine.roadmap.deps=roadmap-manage", "engine.roadmap.filter-preview=read",
+    "engine.roadmap.import=roadmap-manage", "engine.roadmap.labels=roadmap-manage",
     "engine.roadmap.link=roadmap-manage", "engine.roadmap.move=roadmap-manage", "engine.roadmap.promote-preview=read",
-    "engine.roadmap.promote=file-task", "engine.roadmap.update=roadmap-manage", "engine.roadmap.views=roadmap-manage",
+    "engine.roadmap.promote=file-task", "engine.roadmap.split=roadmap-manage", "engine.roadmap.update=roadmap-manage",
+    "engine.roadmap.views-delete=roadmap-manage", "engine.roadmap.views=roadmap-manage",
     "engine.tasks.handoff=change-task-agents",
     // The Mac app's Automations screen: pause, resume and run now (check or press) of an existing trigger, each its own act
     // (flows.ts triggerAct re-checks it); share, renew, secret, setup, sender, scope, remove, unshare and dropped stay denied.

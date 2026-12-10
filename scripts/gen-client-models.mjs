@@ -331,6 +331,26 @@ const PATH_TYPE_NAMES = {
 
   "responses.roadmapPromoted": { rust: "RoadmapPromoted", swift: "RoadmapPromotedResponse" },
 
+  "responses.roadmapViews": { rust: "RoadmapViews", swift: "RoadmapViewsResponse" },
+  "responses.roadmapViews.views[]": { rust: "RoadmapSavedView", swift: "RoadmapSavedView" },
+  "responses.roadmapViews.views[].spec": { rust: "RoadmapSavedViewSpec", swift: "RoadmapSavedViewSpec" },
+  "responses.roadmapViews.views[].spec.display": { rust: "RoadmapDisplayOptions", swift: "RoadmapDisplayOptions" },
+  "responses.roadmapViews.views[].spec.filter": { rust: "RoadmapFilterSpec", swift: "RoadmapFilterSpec" },
+  "responses.roadmapViews.defaultDisplay": { rust: "RoadmapDisplayOptions", swift: "RoadmapDisplayOptions" },
+  "responses.roadmapViews.boards[]": { rust: "RoadmapBoardOption", swift: "RoadmapBoardOption" },
+  "responses.roadmapViews.schemas[]": { rust: "RoadmapSchemaDef", swift: "RoadmapSchemaDef" },
+  "responses.roadmapViews.schemas[].fields[]": { rust: "RoadmapSchemaField", swift: "RoadmapSchemaField" },
+  "responses.roadmapViews.ingestNotice": { rust: "RoadmapIngestNotice", swift: "RoadmapIngestNotice" },
+
+  "responses.roadmapFilterPreview": { rust: "RoadmapFilterPreview", swift: "RoadmapFilterPreviewResponse" },
+  "responses.roadmapFilterPreview.filter": { rust: "RoadmapFilterSpec", swift: "RoadmapFilterSpec" },
+
+  "responses.roadmapImport": { rust: "RoadmapImportPreview", swift: "RoadmapImportPreviewResponse" },
+  "responses.roadmapImport.items[]": { rust: "RoadmapImportPreviewItem", swift: "RoadmapImportPreviewItem" },
+  "responses.roadmapImport.items[].labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
+
+  "responses.roadmapSplit": { rust: "RoadmapSplitBoard", swift: "RoadmapSplitBoardResponse" },
+
   "requests.roadmapCreateItem": { rust: "RoadmapCreateItemRequest", swift: "RoadmapCreateItemRequest" },
   "requests.roadmapCreateItem.links[]": { rust: "RoadmapLink", swift: "RoadmapLink" },
   "requests.roadmapUpdateItem": { rust: "RoadmapUpdateItemRequest", swift: "RoadmapUpdateItemRequest" },
@@ -346,8 +366,17 @@ const PATH_TYPE_NAMES = {
   "requests.roadmapPromote": { rust: "RoadmapPromoteRequest", swift: "RoadmapPromoteRequest" },
   "requests.roadmapPromote.acceptance[]": { rust: "RoadmapPromoteAcceptance", swift: "RoadmapPromoteAcceptance" },
   "requests.roadmapViewSave": { rust: "RoadmapViewSaveRequest", swift: "RoadmapViewSaveRequest" },
+  "requests.roadmapViewSave.spec": { rust: "RoadmapSavedViewSpec", swift: "RoadmapSavedViewSpec" },
+  "requests.roadmapViewSave.spec.display": { rust: "RoadmapDisplayOptions", swift: "RoadmapDisplayOptions" },
+  "requests.roadmapViewSave.spec.filter": { rust: "RoadmapFilterSpec", swift: "RoadmapFilterSpec" },
   "requests.roadmapConfig": { rust: "RoadmapConfigRequest", swift: "RoadmapConfigRequest" },
   "requests.roadmapConfig.columns[]": { rust: "RoadmapConfigColumn", swift: "RoadmapConfigColumn" },
+  "requests.roadmapConfig.schemas[]": { rust: "RoadmapSchemaDef", swift: "RoadmapSchemaDef" },
+  "requests.roadmapConfig.schemas[].fields[]": { rust: "RoadmapSchemaField", swift: "RoadmapSchemaField" },
+  "requests.roadmapConfig.defaultDisplay": { rust: "RoadmapDisplayOptions", swift: "RoadmapDisplayOptions" },
+  "requests.roadmapFilterPreview": { rust: "RoadmapFilterPreviewRequest", swift: "RoadmapFilterPreviewRequest" },
+  "requests.roadmapImport": { rust: "RoadmapImportRequest", swift: "RoadmapImportRequest" },
+  "requests.roadmapSplit": { rust: "RoadmapSplitRequest", swift: "RoadmapSplitRequest" },
 };
 
 // Enum paths -> Rust closed enums (where Rust models use typed enums) and Swift OpenWireEnums. A Swift `open: true` enum

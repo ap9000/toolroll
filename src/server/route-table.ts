@@ -263,7 +263,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "engine.directions.add": "manage-directions",
   "engine.directions.update": "manage-directions",
   "engine.directions.remove": "manage-directions",
-  // Roadmap: managing items, comments, labels, dependencies, links, views, and board config; promote uses `file-task`.
+  // Roadmap: managing items, comments, labels, dependencies, links, views, import, split, and board config; promote uses `file-task`.
   "engine.roadmap.create": "roadmap-manage",
   "engine.roadmap.update": "roadmap-manage",
   "engine.roadmap.move": "roadmap-manage",
@@ -273,7 +273,11 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "engine.roadmap.link": "roadmap-manage",
   "engine.roadmap.bulk": "roadmap-manage",
   "engine.roadmap.views": "roadmap-manage",
+  "engine.roadmap.views-delete": "roadmap-manage",
   "engine.roadmap.config": "roadmap-manage",
+  "engine.roadmap.import": "roadmap-manage",
+  "engine.roadmap.split": "roadmap-manage",
+  "engine.roadmap.filter-preview": "read",
   "engine.roadmap.promote-preview": "read",
   "engine.roadmap.promote": "file-task",
   // Shared Browser (`browser.v1`): open, human takeover/input and close. The 1Password fill is a credential act, so it is
@@ -579,6 +583,10 @@ get("tasks", "engine.roadmap.column", `^\\/engine\\/roadmap\\/column\\/${RM_COL}
 get("tasks", "engine.roadmap.item", `^\\/engine\\/roadmap\\/items\\/${RM_ID}$`, { ...ROADMAP_READ, sample: "/engine/roadmap/items/rm-1" });
 get("tasks", "engine.roadmap.events", "/engine/roadmap/events", ROADMAP_READ);
 get("tasks", "engine.roadmap.schema", "/engine/roadmap/schema", ROADMAP_READ);
+get("tasks", "engine.roadmap.views-list", "/engine/roadmap/views", ROADMAP_READ);
+post("tasks", "engine.roadmap.filter-preview", "/engine/roadmap/filter-preview", { ...ROADMAP_READ, jsonBody: true, viewer: true });
+post("tasks", "engine.roadmap.import", "/engine/roadmap/import", ROADMAP_ACT);
+post("tasks", "engine.roadmap.split", "/engine/roadmap/split", ROADMAP_ACT);
 post("tasks", "engine.roadmap.create", "/engine/roadmap/items", ROADMAP_ACT);
 post("tasks", "engine.roadmap.bulk", "/engine/roadmap/items/bulk", ROADMAP_ACT);
 patch("tasks", "engine.roadmap.update", `^\\/engine\\/roadmap\\/items\\/${RM_ID}$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1" });
@@ -590,6 +598,7 @@ post("tasks", "engine.roadmap.link", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/
 post("tasks", "engine.roadmap.promote-preview", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/promote-preview$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1/promote-preview" });
 post("tasks", "engine.roadmap.promote", `^\\/engine\\/roadmap\\/items\\/${RM_ID}\\/promote$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/items/rm-1/promote" });
 put("tasks", "engine.roadmap.views", "/engine/roadmap/views", ROADMAP_ACT);
+del("tasks", "engine.roadmap.views-delete", `^\\/engine\\/roadmap\\/views\\/${RM_COL}$`, { ...ROADMAP_ACT, sample: "/engine/roadmap/views/view_1" });
 patch("tasks", "engine.roadmap.config", "/engine/roadmap/config", ROADMAP_ACT);
 // Agent-to-agent task handoff API (Web + CLI/bearer + TUI engine mirror).
 get("tasks", "api.tasks.handoff-preview", `^\\/api\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/api/tasks/one/handoff-preview", ...free });

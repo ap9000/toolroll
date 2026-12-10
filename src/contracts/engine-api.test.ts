@@ -63,6 +63,11 @@ const FIXTURES: Record<string, EngineResponseName> = {
   "roadmap-promote-preview.json": "roadmapPromotePreview",
   "roadmap-promoted.json": "roadmapPromoted",
   "roadmap-promoted-refused.json": "roadmapPromoted",
+  "roadmap-views.json": "roadmapViews",
+  "roadmap-filter-preview.json": "roadmapFilterPreview",
+  "roadmap-import.json": "roadmapImport",
+  "roadmap-split.json": "roadmapSplit",
+  "roadmap-split-refused.json": "roadmapSplit",
 };
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(name, DIR), "utf8"));
 

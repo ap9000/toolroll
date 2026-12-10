@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "111a491ee74ca613b581f2d71efb9cef954515b1f79a817095bda4d50d2fe11a"
+    public static let engineContractDigest = "197d2248a1164fe884211632d47efd94c7b050c7af73d2e781e7cc8068430556"
     public static let engineAPIVersion = 1
 }
 
@@ -3577,6 +3577,236 @@ public struct RoadmapPromotedResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct RoadmapDisplayOptions: Codable, Equatable, Sendable {
+    public let layout: String
+    public let grouping: String
+    public let groupLabelKey: String
+    public let subGrouping: String
+    public let ordering: String
+    public let orderCompletedByRecency: Bool
+    public let showCompleted: String
+    public let showSubItems: Bool
+    public let showEmptyGroups: Bool
+    public let properties: [String]
+
+    public init(layout: String, grouping: String, groupLabelKey: String, subGrouping: String, ordering: String, orderCompletedByRecency: Bool, showCompleted: String, showSubItems: Bool, showEmptyGroups: Bool, properties: [String] = []) {
+        self.layout = layout
+        self.grouping = grouping
+        self.groupLabelKey = groupLabelKey
+        self.subGrouping = subGrouping
+        self.ordering = ordering
+        self.orderCompletedByRecency = orderCompletedByRecency
+        self.showCompleted = showCompleted
+        self.showSubItems = showSubItems
+        self.showEmptyGroups = showEmptyGroups
+        self.properties = properties
+    }
+}
+
+public struct RoadmapFilterSpec: Codable, Equatable, Sendable {
+    public let q: String?
+    public let columns: [String]?
+    public let priorities: [Int]?
+    public let labels: [String]?
+    public let provenances: [String]?
+    public let actor: String?
+    public let createdVia: [String]?
+    public let blocked: String?
+    public let hasSubItems: Bool?
+    public let due: String?
+    public let repo: String?
+    public let hasLinks: String?
+    public let schemas: [String]?
+    public let includeArchived: Bool?
+
+    public init(q: String? = nil, columns: [String]? = nil, priorities: [Int]? = nil, labels: [String]? = nil, provenances: [String]? = nil, actor: String? = nil, createdVia: [String]? = nil, blocked: String? = nil, hasSubItems: Bool? = nil, due: String? = nil, repo: String? = nil, hasLinks: String? = nil, schemas: [String]? = nil, includeArchived: Bool? = nil) {
+        self.q = q
+        self.columns = columns
+        self.priorities = priorities
+        self.labels = labels
+        self.provenances = provenances
+        self.actor = actor
+        self.createdVia = createdVia
+        self.blocked = blocked
+        self.hasSubItems = hasSubItems
+        self.due = due
+        self.repo = repo
+        self.hasLinks = hasLinks
+        self.schemas = schemas
+        self.includeArchived = includeArchived
+    }
+}
+
+public struct RoadmapSavedViewSpec: Codable, Equatable, Sendable {
+    public let display: RoadmapDisplayOptions
+    public let filter: RoadmapFilterSpec
+
+    public init(display: RoadmapDisplayOptions, filter: RoadmapFilterSpec) {
+        self.display = display
+        self.filter = filter
+    }
+}
+
+public struct RoadmapSavedView: Codable, Equatable, Sendable {
+    public let id: String
+    public let boardId: String
+    public let name: String
+    public let owner: String?
+    public let shared: Bool
+    public let isDefault: Bool
+    public let spec: RoadmapSavedViewSpec
+    public let updatedAt: String
+
+    public init(id: String, boardId: String, name: String, owner: String? = nil, shared: Bool, isDefault: Bool, spec: RoadmapSavedViewSpec, updatedAt: String) {
+        self.id = id
+        self.boardId = boardId
+        self.name = name
+        self.owner = owner
+        self.shared = shared
+        self.isDefault = isDefault
+        self.spec = spec
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct RoadmapBoardOption: Codable, Equatable, Sendable {
+    public let id: String
+    public let repo: String?
+    public let name: String
+    public let itemCount: Int
+
+    public init(id: String, repo: String? = nil, name: String, itemCount: Int) {
+        self.id = id
+        self.repo = repo
+        self.name = name
+        self.itemCount = itemCount
+    }
+}
+
+public struct RoadmapIngestNotice: Codable, Equatable, Sendable {
+    public let cappedCount: Int
+    public let failedCount: Int
+    public let latestNote: String?
+
+    public init(cappedCount: Int, failedCount: Int, latestNote: String? = nil) {
+        self.cappedCount = cappedCount
+        self.failedCount = failedCount
+        self.latestNote = latestNote
+    }
+}
+
+public struct RoadmapViewsResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let boardId: String
+    public let views: [RoadmapSavedView]
+    public let defaultDisplay: RoadmapDisplayOptions?
+    public let boards: [RoadmapBoardOption]
+    public let schemas: [RoadmapSchemaDef]
+    public let ingestNotice: RoadmapIngestNotice?
+
+    public init(version: Int = 1, boardId: String, views: [RoadmapSavedView] = [], defaultDisplay: RoadmapDisplayOptions? = nil, boards: [RoadmapBoardOption] = [], schemas: [RoadmapSchemaDef] = [], ingestNotice: RoadmapIngestNotice? = nil) {
+        self.version = version
+        self.boardId = boardId
+        self.views = views
+        self.defaultDisplay = defaultDisplay
+        self.boards = boards
+        self.schemas = schemas
+        self.ingestNotice = ingestNotice
+    }
+}
+
+public struct RoadmapFilterPreviewResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let prompt: String
+    public let explanation: String
+    public let filter: RoadmapFilterSpec
+    public let matchCount: Int
+    public let unrecognized: [String]
+
+    public init(version: Int = 1, prompt: String, explanation: String, filter: RoadmapFilterSpec, matchCount: Int, unrecognized: [String] = []) {
+        self.version = version
+        self.prompt = prompt
+        self.explanation = explanation
+        self.filter = filter
+        self.matchCount = matchCount
+        self.unrecognized = unrecognized
+    }
+}
+
+public struct RoadmapImportPreviewItem: Codable, Equatable, Sendable {
+    public let index: Int
+    public let title: String
+    public let body: String
+    public let columnId: String
+    public let columnName: String
+    public let priority: Int
+    public let labels: [RoadmapLabel]
+    public let schemaId: String
+    public let valid: Bool
+    public let problem: String?
+
+    public init(index: Int, title: String, body: String, columnId: String, columnName: String, priority: Int, labels: [RoadmapLabel] = [], schemaId: String, valid: Bool, problem: String? = nil) {
+        self.index = index
+        self.title = title
+        self.body = body
+        self.columnId = columnId
+        self.columnName = columnName
+        self.priority = priority
+        self.labels = labels
+        self.schemaId = schemaId
+        self.valid = valid
+        self.problem = problem
+    }
+}
+
+public struct RoadmapImportPreviewResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let boardId: String
+    public let repo: String?
+    public let applied: Bool
+    public let items: [RoadmapImportPreviewItem]
+    public let validCount: Int
+    public let invalidCount: Int
+    public let createdIds: [String]
+    public let warnings: [String]
+
+    public init(version: Int = 1, boardId: String, repo: String? = nil, applied: Bool, items: [RoadmapImportPreviewItem] = [], validCount: Int, invalidCount: Int, createdIds: [String] = [], warnings: [String] = []) {
+        self.version = version
+        self.boardId = boardId
+        self.repo = repo
+        self.applied = applied
+        self.items = items
+        self.validCount = validCount
+        self.invalidCount = invalidCount
+        self.createdIds = createdIds
+        self.warnings = warnings
+    }
+}
+
+public struct RoadmapSplitBoardResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let ok: Bool
+    public let error: String?
+    public let message: String?
+    public let boardId: String?
+    public let repo: String?
+    public let name: String?
+    public let movedItems: Int
+    public let alreadyExisted: Bool
+
+    public init(version: Int = 1, ok: Bool, error: String? = nil, message: String? = nil, boardId: String? = nil, repo: String? = nil, name: String? = nil, movedItems: Int, alreadyExisted: Bool) {
+        self.version = version
+        self.ok = ok
+        self.error = error
+        self.message = message
+        self.boardId = boardId
+        self.repo = repo
+        self.name = name
+        self.movedItems = movedItems
+        self.alreadyExisted = alreadyExisted
+    }
+}
+
 public struct LinkRedemptionRequest: Codable, Equatable, Sendable {
     public let code: String
 
@@ -3598,11 +3828,12 @@ public struct RoadmapCreateItemRequest: Codable, Equatable, Sendable {
     public let dueAt: String?
     public let links: [RoadmapLink]?
     public let labels: [String]?
+    public let fields: [String: String]?
     public let sourceRef: String?
     public let dedupeKey: String?
     public let idempotencyKey: String?
 
-    public init(boardId: String? = nil, columnId: String? = nil, parentItemId: String? = nil, repo: String? = nil, schemaId: String? = nil, title: String, body: String? = nil, priority: Int? = nil, assignee: String? = nil, dueAt: String? = nil, links: [RoadmapLink]? = nil, labels: [String]? = nil, sourceRef: String? = nil, dedupeKey: String? = nil, idempotencyKey: String? = nil) {
+    public init(boardId: String? = nil, columnId: String? = nil, parentItemId: String? = nil, repo: String? = nil, schemaId: String? = nil, title: String, body: String? = nil, priority: Int? = nil, assignee: String? = nil, dueAt: String? = nil, links: [RoadmapLink]? = nil, labels: [String]? = nil, fields: [String: String]? = nil, sourceRef: String? = nil, dedupeKey: String? = nil, idempotencyKey: String? = nil) {
         self.boardId = boardId
         self.columnId = columnId
         self.parentItemId = parentItemId
@@ -3615,6 +3846,7 @@ public struct RoadmapCreateItemRequest: Codable, Equatable, Sendable {
         self.dueAt = dueAt
         self.links = links
         self.labels = labels
+        self.fields = fields
         self.sourceRef = sourceRef
         self.dedupeKey = dedupeKey
         self.idempotencyKey = idempotencyKey
@@ -3630,10 +3862,11 @@ public struct RoadmapUpdateItemRequest: Codable, Equatable, Sendable {
     public let dueAt: String?
     public let repo: String?
     public let links: [RoadmapLink]?
+    public let fields: [String: String]?
     public let archived: Bool?
     public let archiveReason: String?
 
-    public init(version: Int? = nil, title: String? = nil, body: String? = nil, priority: Int? = nil, assignee: String? = nil, dueAt: String? = nil, repo: String? = nil, links: [RoadmapLink]? = nil, archived: Bool? = nil, archiveReason: String? = nil) {
+    public init(version: Int? = nil, title: String? = nil, body: String? = nil, priority: Int? = nil, assignee: String? = nil, dueAt: String? = nil, repo: String? = nil, links: [RoadmapLink]? = nil, fields: [String: String]? = nil, archived: Bool? = nil, archiveReason: String? = nil) {
         self.version = version
         self.title = title
         self.body = body
@@ -3642,6 +3875,7 @@ public struct RoadmapUpdateItemRequest: Codable, Equatable, Sendable {
         self.dueAt = dueAt
         self.repo = repo
         self.links = links
+        self.fields = fields
         self.archived = archived
         self.archiveReason = archiveReason
     }
@@ -3791,9 +4025,9 @@ public struct RoadmapViewSaveRequest: Codable, Equatable, Sendable {
     public let name: String
     public let shared: Bool?
     public let isDefault: Bool?
-    public let spec: [String: String]
+    public let spec: RoadmapSavedViewSpec
 
-    public init(id: String? = nil, boardId: String? = nil, name: String, shared: Bool? = nil, isDefault: Bool? = nil, spec: [String: String] = [:]) {
+    public init(id: String? = nil, boardId: String? = nil, name: String, shared: Bool? = nil, isDefault: Bool? = nil, spec: RoadmapSavedViewSpec) {
         self.id = id
         self.boardId = boardId
         self.name = name
@@ -3827,15 +4061,59 @@ public struct RoadmapConfigRequest: Codable, Equatable, Sendable {
     public let statusSync: Bool?
     public let agentInboxColumnId: String?
     public let columns: [RoadmapConfigColumn]?
+    public let schemas: [RoadmapSchemaDef]?
+    public let defaultDisplay: RoadmapDisplayOptions?
     public let migrateToColumnId: String?
 
-    public init(boardId: String? = nil, name: String? = nil, statusSync: Bool? = nil, agentInboxColumnId: String? = nil, columns: [RoadmapConfigColumn]? = nil, migrateToColumnId: String? = nil) {
+    public init(boardId: String? = nil, name: String? = nil, statusSync: Bool? = nil, agentInboxColumnId: String? = nil, columns: [RoadmapConfigColumn]? = nil, schemas: [RoadmapSchemaDef]? = nil, defaultDisplay: RoadmapDisplayOptions? = nil, migrateToColumnId: String? = nil) {
         self.boardId = boardId
         self.name = name
         self.statusSync = statusSync
         self.agentInboxColumnId = agentInboxColumnId
         self.columns = columns
+        self.schemas = schemas
+        self.defaultDisplay = defaultDisplay
         self.migrateToColumnId = migrateToColumnId
+    }
+}
+
+public struct RoadmapFilterPreviewRequest: Codable, Equatable, Sendable {
+    public let prompt: String
+    public let boardId: String?
+
+    public init(prompt: String, boardId: String? = nil) {
+        self.prompt = prompt
+        self.boardId = boardId
+    }
+}
+
+public struct RoadmapImportRequest: Codable, Equatable, Sendable {
+    public let markdown: String
+    public let boardId: String?
+    public let repo: String?
+    public let columnId: String?
+    public let schemaId: String?
+    public let apply: Bool?
+    public let idempotencyKey: String?
+
+    public init(markdown: String, boardId: String? = nil, repo: String? = nil, columnId: String? = nil, schemaId: String? = nil, apply: Bool? = nil, idempotencyKey: String? = nil) {
+        self.markdown = markdown
+        self.boardId = boardId
+        self.repo = repo
+        self.columnId = columnId
+        self.schemaId = schemaId
+        self.apply = apply
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct RoadmapSplitRequest: Codable, Equatable, Sendable {
+    public let repo: String
+    public let name: String?
+
+    public init(repo: String, name: String? = nil) {
+        self.repo = repo
+        self.name = name
     }
 }
 

@@ -45,8 +45,12 @@ import {
   ROADMAP_COLUMN_ROLES,
   ROADMAP_CREATED_VIA,
   ROADMAP_DEP_KINDS,
+  ROADMAP_DISPLAY_PROPERTIES,
   ROADMAP_EVENT_KINDS,
+  ROADMAP_GROUPING_VALUES,
+  ROADMAP_ORDERING_VALUES,
   ROADMAP_PROVENANCE,
+  ROADMAP_SUBGROUPING_VALUES,
   ROADMAP_TASK_RELATIONS,
 } from "../roadmap-types.js";
 
@@ -1262,6 +1266,121 @@ export const roadmapPromotedSchema = z.strictObject({
   replayed: z.boolean(),
 });
 
+const roadmapDisplayOptionsWireSchema = z.strictObject({
+  layout: z.enum(["board", "list"]),
+  grouping: z.enum(ROADMAP_GROUPING_VALUES),
+  groupLabelKey: z.string(),
+  subGrouping: z.enum(ROADMAP_SUBGROUPING_VALUES),
+  ordering: z.enum(ROADMAP_ORDERING_VALUES),
+  orderCompletedByRecency: z.boolean(),
+  showCompleted: z.enum(["all", "hide"]),
+  showSubItems: z.boolean(),
+  showEmptyGroups: z.boolean(),
+  properties: z.array(z.enum(ROADMAP_DISPLAY_PROPERTIES)),
+});
+
+const roadmapFilterSpecWireSchema = z.strictObject({
+  q: z.string().optional(),
+  columns: z.array(z.string()).optional(),
+  priorities: z.array(z.number().int().min(0).max(3)).optional(),
+  labels: z.array(z.string()).optional(),
+  provenances: z.array(z.enum(ROADMAP_PROVENANCE)).optional(),
+  actor: z.string().optional(),
+  createdVia: z.array(z.enum(ROADMAP_CREATED_VIA)).optional(),
+  blocked: z.enum(["only", "unblocked"]).optional(),
+  hasSubItems: z.boolean().optional(),
+  due: z.enum(["overdue", "week", "has", "none"]).optional(),
+  repo: z.string().optional(),
+  hasLinks: z.enum(["any", "needs-you", "none"]).optional(),
+  schemas: z.array(z.string()).optional(),
+  includeArchived: z.boolean().optional(),
+});
+
+const roadmapSavedViewSpecWireSchema = z.strictObject({
+  display: roadmapDisplayOptionsWireSchema,
+  filter: roadmapFilterSpecWireSchema,
+});
+
+const roadmapSavedViewWireSchema = z.strictObject({
+  id: z.string(),
+  boardId: z.string(),
+  name: z.string(),
+  owner: z.string().nullable(),
+  shared: z.boolean(),
+  isDefault: z.boolean(),
+  spec: roadmapSavedViewSpecWireSchema,
+  updatedAt: iso,
+});
+
+const roadmapBoardOptionWireSchema = z.strictObject({
+  id: z.string(),
+  repo: z.string().nullable(),
+  name: z.string(),
+  itemCount: z.number().int().nonnegative(),
+});
+
+const roadmapIngestNoticeWireSchema = z.strictObject({
+  cappedCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  latestNote: z.string().nullable(),
+});
+
+export const roadmapViewsSchema = z.strictObject({
+  version,
+  boardId: z.string(),
+  views: z.array(roadmapSavedViewWireSchema),
+  defaultDisplay: roadmapDisplayOptionsWireSchema.nullable(),
+  boards: z.array(roadmapBoardOptionWireSchema),
+  schemas: z.array(roadmapSchemaDefSchema),
+  ingestNotice: roadmapIngestNoticeWireSchema.nullable(),
+});
+
+export const roadmapFilterPreviewSchema = z.strictObject({
+  version,
+  prompt: z.string(),
+  explanation: z.string(),
+  filter: roadmapFilterSpecWireSchema,
+  matchCount: z.number().int().nonnegative(),
+  unrecognized: z.array(z.string()),
+});
+
+const roadmapImportPreviewItemWireSchema = z.strictObject({
+  index: z.number().int().positive(),
+  title: z.string(),
+  body: z.string(),
+  columnId: z.string(),
+  columnName: z.string(),
+  priority: z.number().int().min(0).max(3),
+  labels: z.array(roadmapLabelSchema),
+  schemaId: z.string(),
+  valid: z.boolean(),
+  problem: z.string().nullable(),
+});
+
+export const roadmapImportSchema = z.strictObject({
+  version,
+  boardId: z.string(),
+  repo: z.string().nullable(),
+  applied: z.boolean(),
+  items: z.array(roadmapImportPreviewItemWireSchema),
+  validCount: z.number().int().nonnegative(),
+  invalidCount: z.number().int().nonnegative(),
+  createdIds: z.array(z.string()),
+  warnings: z.array(z.string()),
+});
+
+export const roadmapSplitSchema = z.strictObject({
+  version,
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  message: z.string().nullable(),
+  boardId: z.string().nullable(),
+  repo: z.string().nullable(),
+  name: z.string().nullable(),
+  movedItems: z.number().int().nonnegative(),
+  alreadyExisted: z.boolean(),
+});
+
 // Roadmap engine request bodies (wire JSON)
 export const roadmapCreateWireRequestSchema = z.strictObject({
   boardId: z.string().optional(),
@@ -1276,6 +1395,7 @@ export const roadmapCreateWireRequestSchema = z.strictObject({
   dueAt: iso.nullable().optional(),
   links: z.array(roadmapLinkSchema).optional(),
   labels: z.array(z.string()).optional(),
+  fields: z.record(z.string(), z.string()).optional(),
   sourceRef: z.string().nullable().optional(),
   dedupeKey: z.string().nullable().optional(),
   idempotencyKey: z.string().optional(),
@@ -1290,6 +1410,7 @@ export const roadmapUpdateWireRequestSchema = z.strictObject({
   dueAt: iso.nullable().optional(),
   repo: z.string().nullable().optional(),
   links: z.array(roadmapLinkSchema).optional(),
+  fields: z.record(z.string(), z.string()).optional(),
   archived: z.boolean().optional(),
   archiveReason: z.string().nullable().optional(),
 });
@@ -1369,7 +1490,7 @@ export const roadmapViewSaveWireRequestSchema = z.strictObject({
   name: z.string(),
   shared: z.boolean().optional(),
   isDefault: z.boolean().optional(),
-  spec: z.record(z.string(), z.string()),
+  spec: roadmapSavedViewSpecWireSchema,
 });
 
 const roadmapConfigColumnWireSchema = z.strictObject({
@@ -1387,7 +1508,29 @@ export const roadmapConfigWireRequestSchema = z.strictObject({
   statusSync: z.boolean().optional(),
   agentInboxColumnId: z.string().optional(),
   columns: z.array(roadmapConfigColumnWireSchema).optional(),
+  schemas: z.array(roadmapSchemaDefSchema).optional(),
+  defaultDisplay: roadmapDisplayOptionsWireSchema.nullable().optional(),
   migrateToColumnId: z.string().optional(),
+});
+
+export const roadmapFilterPreviewWireRequestSchema = z.strictObject({
+  prompt: z.string(),
+  boardId: z.string().optional(),
+});
+
+export const roadmapImportWireRequestSchema = z.strictObject({
+  markdown: z.string(),
+  boardId: z.string().optional(),
+  repo: z.string().nullable().optional(),
+  columnId: z.string().optional(),
+  schemaId: z.string().optional(),
+  apply: z.boolean().optional(),
+  idempotencyKey: z.string().optional(),
+});
+
+export const roadmapSplitWireRequestSchema = z.strictObject({
+  repo: z.string(),
+  name: z.string().optional(),
 });
 
 /** The engine API's request bodies (JSON, a terminal client's; never a browser form). */
@@ -1405,6 +1548,9 @@ export const ENGINE_REQUESTS = {
   roadmapPromote: { route: "POST /engine/roadmap/items/<id>/promote", schema: roadmapPromoteWireRequestSchema },
   roadmapViewSave: { route: "PUT /engine/roadmap/views", schema: roadmapViewSaveWireRequestSchema },
   roadmapConfig: { route: "PATCH /engine/roadmap/config", schema: roadmapConfigWireRequestSchema },
+  roadmapFilterPreview: { route: "POST /engine/roadmap/filter-preview", schema: roadmapFilterPreviewWireRequestSchema },
+  roadmapImport: { route: "POST /engine/roadmap/import", schema: roadmapImportWireRequestSchema },
+  roadmapSplit: { route: "POST /engine/roadmap/split", schema: roadmapSplitWireRequestSchema },
 } as const;
 /** Every refusal on these routes: one word a client can branch on. */
 export const engineRefusalSchema = z.object({ error: z.string() });
@@ -1447,9 +1593,13 @@ export const ENGINE_RESPONSES = {
   roadmapItemDetail: { route: "GET /engine/roadmap/items/<id>", schema: roadmapItemDetailSchema },
   roadmapEvents: { route: "GET /engine/roadmap/events", schema: roadmapEventsSchema },
   roadmapSchema: { route: "GET /engine/roadmap/schema", schema: roadmapSchemaReadSchema },
-  roadmapMutated: { route: "POST /engine/roadmap/items, PATCH /engine/roadmap/items/<id>, POST /engine/roadmap/items/<id>/{move,labels,deps,comments,link}, POST /engine/roadmap/items/bulk, PUT /engine/roadmap/views, PATCH /engine/roadmap/config", schema: roadmapMutatedSchema },
+  roadmapMutated: { route: "POST /engine/roadmap/items, PATCH /engine/roadmap/items/<id>, POST /engine/roadmap/items/<id>/{move,labels,deps,comments,link}, POST /engine/roadmap/items/bulk, PUT /engine/roadmap/views, DELETE /engine/roadmap/views/<id>, PATCH /engine/roadmap/config", schema: roadmapMutatedSchema },
   roadmapPromotePreview: { route: "POST /engine/roadmap/items/<id>/promote-preview", schema: roadmapPromotePreviewSchema },
   roadmapPromoted: { route: "POST /engine/roadmap/items/<id>/promote", schema: roadmapPromotedSchema },
+  roadmapViews: { route: "GET /engine/roadmap/views", schema: roadmapViewsSchema },
+  roadmapFilterPreview: { route: "POST /engine/roadmap/filter-preview", schema: roadmapFilterPreviewSchema },
+  roadmapImport: { route: "POST /engine/roadmap/import", schema: roadmapImportSchema },
+  roadmapSplit: { route: "POST /engine/roadmap/split", schema: roadmapSplitSchema },
 } as const;
 export type EngineResponseName = keyof typeof ENGINE_RESPONSES;
 export type LiveSessionWindow = z.infer<typeof liveSessionWindowSchema>;
@@ -1487,6 +1637,10 @@ export type RoadmapSchemaWire = z.infer<typeof roadmapSchemaReadSchema>;
 export type RoadmapMutatedWire = z.infer<typeof roadmapMutatedSchema>;
 export type RoadmapPromotePreviewWire = z.infer<typeof roadmapPromotePreviewSchema>;
 export type RoadmapPromotedWire = z.infer<typeof roadmapPromotedSchema>;
+export type RoadmapViewsWire = z.infer<typeof roadmapViewsSchema>;
+export type RoadmapFilterPreviewWire = z.infer<typeof roadmapFilterPreviewSchema>;
+export type RoadmapImportWire = z.infer<typeof roadmapImportSchema>;
+export type RoadmapSplitWire = z.infer<typeof roadmapSplitSchema>;
 
 // ---- Toolroll's own update (docs/update-experience.md section A) --------------------------------------------------
 

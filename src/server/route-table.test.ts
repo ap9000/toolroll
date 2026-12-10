@@ -30,10 +30,11 @@ const LIMITED_ACCESS = {
   // Roadmap: pages and Engine API endpoints filter every row to the viewer's admitted repositories.
   'roadmap.page': 'unscoped', 'roadmap.item': 'unscoped', 'engine.roadmap.board': 'unscoped', 'engine.roadmap.column': 'unscoped',
   'engine.roadmap.item': 'unscoped', 'engine.roadmap.events': 'unscoped', 'engine.roadmap.schema': 'unscoped',
-  'engine.roadmap.create': 'unscoped', 'engine.roadmap.bulk': 'unscoped', 'engine.roadmap.update': 'unscoped',
+  'engine.roadmap.views-list': 'unscoped', 'engine.roadmap.filter-preview': 'unscoped', 'engine.roadmap.import': 'unscoped',
+  'engine.roadmap.split': 'unscoped', 'engine.roadmap.create': 'unscoped', 'engine.roadmap.bulk': 'unscoped', 'engine.roadmap.update': 'unscoped',
   'engine.roadmap.move': 'unscoped', 'engine.roadmap.labels': 'unscoped', 'engine.roadmap.deps': 'unscoped',
   'engine.roadmap.comments': 'unscoped', 'engine.roadmap.link': 'unscoped', 'engine.roadmap.promote-preview': 'unscoped',
-  'engine.roadmap.promote': 'unscoped', 'engine.roadmap.views': 'unscoped', 'engine.roadmap.config': 'unscoped',
+  'engine.roadmap.promote': 'unscoped', 'engine.roadmap.views': 'unscoped', 'engine.roadmap.views-delete': 'unscoped', 'engine.roadmap.config': 'unscoped',
   'task.release': 'resource', 'release.locate': 'resource', 'release.start': 'collection',
   'ledger.export': 'unscoped', 'runs': 'collection', 'menu': 'collection',
   'run.page': 'resource', 'run.evidence': 'resource',
@@ -135,7 +136,7 @@ describe("the route table", () => {
     for (const route of ROUTES.filter(one => one.limited !== "deny")) expect(route.stage, route.id).toBe("console");
     for (const route of ROUTES.filter(one => one.needsProject)) expect([route.stage, route.method], route.id).toEqual(["console", "GET"]);
     for (const route of ROUTES.filter(one => one.viewer)) expect([route.method, route.callers.includes("cookie")], route.id).toEqual(["POST", true]);
-    expect(ids(consoleRoutes.filter(one => one.viewer))).toEqual(["session.forget-password", "settings.advanced", "projects.select", "session.editor-links", "agents.seen", "agents.watch"]);
+    expect(ids(consoleRoutes.filter(one => one.viewer))).toEqual(["engine.roadmap.filter-preview", "session.forget-password", "settings.advanced", "projects.select", "session.editor-links", "agents.seen", "agents.watch"]);
     // Each limited kind names how its object is found.
     for (const route of ROUTES.filter(one => one.limited === "self")) expect(["coding", "session"], route.id).toContain(route.project);
     expect(ids(ROUTES.filter(one => one.limited === "proposal"))).toEqual(ids(ROUTES.filter(one => one.project === "proposal")));
