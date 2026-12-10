@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import { register } from "./runner.js";
 import { addApprover, approve } from "./scope.js";
 import { openStore, type Store, type TaskState } from "./store.js";
-import { workIndexPage, workIndexTask, type WorkIndexItem } from "./work-index.js";
+import { workCountsByProject, workIndexPage, workIndexTask, workOutcomeRows, workStateRows, type WorkIndexItem } from "./work-index.js";
 import { withWorkReads } from "./work-reads.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 
@@ -157,9 +157,49 @@ test("A40 a recorded send-back never puts the superseded result back in Needs yo
   const later = start();
   store.finishRun(later, { outcome: "no-change", now: T0 });
   expect(workIndexPage(store, T0, operator, { view: "needs-you" }).items.some(one => one.activeTaskId === id)).toBe(false);
+  expect(workStateRows(store, T0, operator).find(one => one.rootId === id)).toMatchObject({ code: "sent-back", needs: false, personNeed: false });
+  expect(workOutcomeRows(store, T0, operator, REPO, T0.toISOString(), 50).some(one => one.task_id === id)).toBe(false);
+  expect(workCountsByProject(store, T0, operator).find(one => one.repo === REPO)?.doneRecently).toBe(0);
 });
 
- test("A40 a database without automatic review history still projects Work", () => {
+test("A40 a recorded send-back never hides a held finding, open decision, hold, or pending review", () => {
+  const id = setup();
+  const ref = store.lookupRef(id)!.id;
+  const route = store.routeAuthorityFor(ref, "builder");
+  if (!route?.ok) throw new Error("route");
+  const run = store.startRun({ taskRef: ref, leaseId: "fixture", runner: "worker", branch: "so/old", worktree: "/unused", route: route.stamp, now: T0 });
+  store.stampRun(run, { scopeDigest: store.getScope(id)!.digest });
+  store.recordOutcomeFacts(run, { headRevision: "a".repeat(40) });
+  store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+  setState(id, "done");
+  store.handle.prepare("INSERT INTO build_review(run,task_id,repo,state,sent_back_as,queued_at,finished_at) VALUES(?,?,?,'reviewed',?,?,?)").run(run, id, REPO, "successor", T0.toISOString(), T0.toISOString());
+  expect(workIndexPage(store, T0, operator, { view: "needs-you" }).items.some(one => one.activeTaskId === id)).toBe(false);
+
+  // 1. A finding escalated to with-person stays in Needs you.
+  const fid = Number(store.handle.prepare("INSERT INTO finding(family_root,task_id,repo,source,summary,action,state,sent_by,sent_at) VALUES(?,?,?,'build-review','Needs a decision','Decide','with-person','automatic review',?)").run(id, id, REPO, T0.toISOString()).lastInsertRowid);
+  expect(workIndexPage(store, T0, operator, { view: "needs-you" }).items.some(one => one.activeTaskId === id)).toBe(true);
+  expect(workIndexTask(store, id, T0, operator)?.status.label).not.toBe("Sent back");
+  store.handle.prepare("DELETE FROM finding WHERE id = ?").run(fid);
+
+  // 2. An unanswered decision on the run stays in Needs you.
+  const did = store.saveDecision({
+    run, urgency: "blocking", recap: "Need input.", question: "Which endpoint should this call?",
+    options: [{ id: "v1", label: "v1", consequence: "Keep v1", reversible: true }, { id: "v2", label: "v2", consequence: "Use v2", reversible: true }],
+    recommendation: "v2",
+  }, T0);
+  expect(workIndexPage(store, T0, operator, { view: "needs-you" }).items.some(one => one.activeTaskId === id)).toBe(true);
+  store.handle.prepare("DELETE FROM decision WHERE id = ?").run(did);
+
+  // 3. An active operator hold stays in Needs you.
+  store.holdOwned({ taskRef: ref, ownerKind: "operator", ownerId: "alex", reason: "Check deployment window", until: null }, T0);
+  expect(workIndexPage(store, T0, operator, { view: "needs-you" }).items.some(one => one.activeTaskId === id)).toBe(true);
+  store.handle.prepare("DELETE FROM hold WHERE task_ref = ?").run(ref);
+
+  // 4. Once cleared, the durable send-back suppresses the old result again.
+  expect(workIndexPage(store, T0, operator, { view: "needs-you" }).items.some(one => one.activeTaskId === id)).toBe(false);
+});
+
+test("A40 a database without automatic review history still projects Work", () => {
   setup();
   store.handle.exec("DROP TABLE build_review");
   expect(() => workIndexPage(store, T0, operator)).not.toThrow();

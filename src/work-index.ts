@@ -155,8 +155,8 @@ const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'read
   'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'storage-blocked', 'launch-blocked'];
 /** A family's findings held for a person (findings.ts). A database not yet at v155 has no such table: see registerValidators. */
 const HELD_FINDINGS = `(SELECT COUNT(*) FROM finding fd WHERE fd.family_root=root.id AND fd.state='with-person')`;
-/** A recorded send-back supersedes every result of this version, even if its successor is later cancelled. */
-const SENT_BACK_REVIEW = `(SELECT br.sent_back_as FROM run sr JOIN build_review br ON br.run=sr.id WHERE sr.task_ref=c.ref_id AND br.sent_back_as IS NOT NULL AND br.sent_back_as<>c.id ORDER BY br.run DESC LIMIT 1)`;
+/** A recorded send-back supersedes every result of this version in the same project, even if its successor is later cancelled. */
+const SENT_BACK_REVIEW = `(SELECT br.sent_back_as FROM run sr JOIN build_review br ON br.run=sr.id WHERE sr.task_ref=c.ref_id AND (br.repo IS c.repo OR br.repo IS NULL) AND br.sent_back_as IS NOT NULL AND br.sent_back_as<>c.id ORDER BY br.run DESC LIMIT 1)`;
 /** A finished build whose automatic review is still pending. See registerValidators for older schemas. */
 const REVIEW_PENDING = `CASE WHEN c.result_id IS NULL THEN 0 ELSE EXISTS(SELECT 1 FROM build_review br WHERE br.run=c.result_id AND br.state='pending') END`;
 /** LAZY: a settled version (done, cancelled or failed) is classified before the first branch that reads a dispatch fact
@@ -443,7 +443,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
   FROM checked f
 ), claimed AS MATERIALIZED (
   SELECT c.*,CASE WHEN code IN ('cancelled','complete') THEN 0 ELSE ${LEAD_CLAIM_SQL} END lead_claim,
-    CASE WHEN state='done' AND broken=0 AND earlier_active=0 AND custody_unresolved=0 AND live_lease IS NULL AND unfinished IS NULL THEN ${SENT_BACK_REVIEW} END sent_back_to FROM classified c
+    CASE WHEN state='done' AND code IN ('ready-to-check','result-needs-attention') AND broken=0 AND earlier_active=0 AND custody_unresolved=0 AND live_lease IS NULL AND unfinished IS NULL AND stop_run IS NULL AND reviewing=0 AND held_findings=0 AND question_id IS NULL AND hold_id IS NULL THEN ${SENT_BACK_REVIEW} END sent_back_to FROM classified c
 ), ranked AS MATERIALIZED (
   -- A task the person's lead is on (lead-voice.ts) waits on nobody: it leaves Needs you until the claim ends or lapses.
   SELECT c.*,code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND lead_claim<>1 AND NOT ${ARCHIVED} AND sent_back_to IS NULL needs,
@@ -637,11 +637,11 @@ const TOTAL_NAMES = namesOf(TOTALS);
 const PAGE_TOTALS = over(`${TOTALS},${GROUP_TOTALS},${ASK_TOTALS}`, '');
 const PAGE_TOTAL_NAMES = namesOf(`${TOTALS},${GROUP_TOTALS},${ASK_TOTALS}`);
 const PROJECT_TOTALS = `${over(TOTALS, 'PARTITION BY repo', 'project_')},SUM(state='queued' AND family_running=0 AND archived=0) OVER (PARTITION BY repo) project_queued,
-  SUM(state='done' AND family_running=0 AND archived=0 AND updated_at>=$recent) OVER (PARTITION BY repo) project_done_recently`;
+  SUM(state='done' AND family_running=0 AND archived=0 AND sent_back_to IS NULL AND updated_at>=$recent) OVER (PARTITION BY repo) project_done_recently`;
 const PROJECT_TOTAL_NAMES = [...TOTAL_NAMES.map(name => `project_${name}`), 'project_queued', 'project_done_recently'];
 /** The same per-project totals as plain sums (a GROUP BY repo), for a read over a kept copy. */
 const PROJECT_SUMS = `${TOTALS.replace(/\),0\) (\w+)/g, '),0) project_$1')},SUM(state='queued' AND family_running=0 AND archived=0) project_queued,
-  SUM(state='done' AND family_running=0 AND archived=0 AND updated_at>=$recent) project_done_recently`;
+  SUM(state='done' AND family_running=0 AND archived=0 AND sent_back_to IS NULL AND updated_at>=$recent) project_done_recently`;
 function askCounts(row: Row): Record<WorkAskGroup, number> {
   return Object.fromEntries(WORK_ASK_GROUPS.map(group => [group, n(row, `ask_${group}_count`)])) as Record<WorkAskGroup, number>;
 }
@@ -805,7 +805,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
 export function workCountsByProject(store: Store, now: Date, access: WorkSummaryAccess): WorkProjectCounts[] {
   const reads = workReadsOf(store);
   return projectionRows(store, now, access, {}, custodyOf(store, reads), reads, () => ({ cached: true, sql: ` SELECT repo,${TOTALS},SUM(state='queued' AND family_running=0 AND archived=0) queued,
-    SUM(state='done' AND family_running=0 AND archived=0 AND updated_at>=$recent) done_recently FROM ranked GROUP BY repo ORDER BY repo`,
+    SUM(state='done' AND family_running=0 AND archived=0 AND sent_back_to IS NULL AND updated_at>=$recent) done_recently FROM ranked GROUP BY repo ORDER BY repo`,
     params: { $recent: new Date(now.getTime()-86_400_000).toISOString() } }))
     .map(row => ({ repo: s(row, 'repo'), totals: counts(row), queued: n(row, 'queued'), doneRecently: n(row, 'done_recently') }));
 }
@@ -831,7 +831,7 @@ export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess
   const held = prefetchedPage<WorkStateRow[]>(store, access, {}, 'states');
   if (held !== undefined) return held;
   const reads = workReadsOf(store);
-  return projectionRows(store, now, access, {}, custodyOf(store, reads), reads, () => ({ params: {}, cached: true, sql: ` SELECT repo,root_id,code,needs,person_need,lead_claim,live_run,unfinished,result_id,rank,
+  return projectionRows(store, now, access, {}, custodyOf(store, reads), reads, () => ({ params: {}, cached: true, sql: ` SELECT repo,root_id,CASE WHEN sent_back_to IS NOT NULL THEN 'sent-back' ELSE code END code,needs,person_need,lead_claim,live_run,unfinished,result_id,rank,
       code||':'||COALESCE(question_id,'')||':'||COALESCE(agent_ask,'')||':'||COALESCE(hold_id,'')||':'||COALESCE(result_id,'')||':'||COALESCE(stop_run,'')||':'||COALESCE(digest,'')||':'||COALESCE(scope_digest,'') version,
       ${ASK_AT} ask_at,
       COALESCE(live_run,(SELECT run FROM decision WHERE id=question_id),(SELECT run FROM agent_question WHERE id=agent_ask)) ask_run,
@@ -846,7 +846,7 @@ export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess
  * attempts are aggregated in SQLite, never loaded as an unbounded history. */
 export function workOutcomeRows(store: Store, now: Date, access: WorkSummaryAccess, project: string, since: string, limit: number) {
   return store.handle.prepare(`${registerValidators(store)}, selected AS MATERIALIZED (
-    SELECT * FROM ranked WHERE archived=0 AND (code='ready-to-check' OR code='history-problem'
+    SELECT * FROM ranked WHERE archived=0 AND sent_back_to IS NULL AND (code='ready-to-check' OR code='history-problem'
       OR (code='complete' AND checked_at >= $since AND checked_at <= $now))
     ORDER BY sort_at DESC,root_ref DESC LIMIT $outcomeLimit
   ) SELECT f.root_id,f.id task_id,f.root_title title,f.code,f.finished_at,f.result_id,f.result_role,
@@ -1389,6 +1389,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     evidence: 'recorded', ...(lead === 'on-it' ? { lead: leadOnIt(leadName) } : {}), ...(archived === null ? {} : { archived }) };
   const sentBackTo = s(row, 'sent_back_to');
   if (sentBackTo !== null) {
+    delete item.check;
     item.assignmentState = 'cancelled';
     item.completion = null;
     item.status = { token: 'assignment-cancelled', label: 'Sent back', detail: `Continued in ${sentBackTo}.`, tone: 'muted',
