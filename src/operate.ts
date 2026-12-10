@@ -114,6 +114,7 @@ import { scheduledTidy } from "./memory-tidy.js";
 import { CI_READ_EVERY_MS, ciCursorKey, ciRepositoriesOf, observeCiAttempts } from "./flaky-ci.js";
 import { runKnowledgeApply, runKnowledgeCommand } from "./knowledge-cli.js";
 import { FLOWS_VALUE_FLAGS, runFlowsCommand } from "./flows-cli.js";
+import { ROADMAP_LABEL_VALUE_FLAGS, runRoadmapCommand } from "./roadmap-cli.js";
 import { approvalSummaryFor, approvalSummaryOf, describeScope, summaryContextOf, summaryLines } from "./approval-summary.js";
 import type { FetchLike } from "./flow-share.js";
 import { runAssignmentCommand } from "./assignment-adapters.js";
@@ -1144,6 +1145,8 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "despite",
   // task add --builder <provider:model> --reviewer <provider:model>: per-task agent choices.
   "builder", "reviewer",
+  // roadmap: board/item filtering, fields, dependencies, links, and promotion options.
+  "board", "column", "priority", "due", "parent", "schema", "where", "q", "before", "add", "blocks", "relates", "relation", "planning", "deliverable", "inbox", "status-sync",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "plan", "just-code",
@@ -1203,6 +1206,8 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "sub",
   // card --list: list registered declarative panels.
   "list",
+  // roadmap: archived filter, unlink mode, and extra promoted-task acknowledgement.
+  "archived", "unlink", "allow-additional",
 ]);
 
 /** `project network` reads --remove <hosts> and --local any|none as values, where every other verb's --remove and
@@ -1256,8 +1261,9 @@ export function parseOperateArgs(argv: readonly string[], ownValues: ReadonlySet
     // never take a following --flag. Explicit --name=value carries arbitrary literal leading hyphens for every flag.
     const namesFlag = (one: string) => { const flag = one.slice(2).split("=")[0]!; return booleans.has(flag) || wantsValue.has(flag); };
     if (value === undefined || (equals === -1 && value.startsWith("--") && (!SECRET_VALUE_FLAGS.has(name) || namesFlag(value)))) return { error: `--${name} needs a value` };
-    // `flows import --param a=1 --param b=2`: each value kept, one per line.
-    flags.set(name, name === "param" && typeof flags.get(name) === "string" ? `${flags.get(name)}\n${value}` : value);
+    // `flows import --param a=1 --param b=2` and repeatable roadmap flags (`--label`, `--where`, `--add`, `--remove`): each value kept, one per line.
+    const repeatable = name === "param" || name === "label" || name === "where" || name === "add" || name === "remove";
+    flags.set(name, repeatable && typeof flags.get(name) === "string" ? `${flags.get(name)}\n${value}` : value);
     if (name === "repo") {
       for (const one of value.split(",").map(part => part.trim()).filter(part => part !== "")) repoList.push(one);
     }
@@ -14110,6 +14116,7 @@ export function ownValueFlags(command: string, argv: readonly string[]): Readonl
   if (command === "flows") return FLOWS_VALUE_FLAGS;
   if (command === "card") return CARD_PANEL_VALUE_FLAGS;
   if (command === "project" && argv.find(arg => !arg.startsWith("-")) === "network") return PROJECT_NETWORK_VALUE_FLAGS;
+  if (command === "roadmap" && argv.find(arg => !arg.startsWith("-")) === "label") return ROADMAP_LABEL_VALUE_FLAGS;
   return undefined;
 }
 
@@ -17979,7 +17986,7 @@ export const COMMANDS: Record<DispatchedCommand, Handler> = {
   reconcile: flagsOnly(reconcileCommand), run: runCommand, cap: capCommand, gaps: flagsOnly(gapsCommand), outbox: outboxCommand, peek: peekCommand,
   brief: (_positional, flags, context) => ["history", "local", "since", "latest-watch"].some(flag => flags.has(flag)) ? briefCommand(flags, context)
     : runAssignmentCommand(["brief"], flags, { ...context, commandName: "brief" }),
-  decide: decideCommand, incident: incidentCommand, flows: flowsCommand, thread: threadCommand,
+  decide: decideCommand, incident: incidentCommand, flows: flowsCommand, roadmap: roadmapCommand, thread: threadCommand,
   config: (positional, flags, context) => positional[0] === "unconfined-agents" ? unconfinedAgentsCommand(positional, flags, context) : configCommand(positional, flags, context),
   chat: flagsOnly(chatCommand), proposals: proposalsCommand, mode: modeCommand, "chat-approval": chatApprovalCommand, people: peopleCommand,
   tokens: (positional, flags, context) => runTokensCommand(positional, flags, {
@@ -20049,4 +20056,37 @@ function triggerBackgroundStorageScan(databaseFile: string): void {
     });
     child.unref();
   } catch { /* background scan is best-effort */ }
+}
+
+/**
+ * `toolroll roadmap …`: manage Roadmap boards, items, events, waits, and stale-safe promotion.
+ * Appended at EOF to preserve password-freshness.test.ts function ordinals.
+ */
+async function roadmapCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { store } = context;
+  const registered = await loadRepos(registryPathOf(context)).catch(() => ({ error: "unreadable" }));
+  const remote = activeRemote();
+  const projects = [...new Set([...store.knownRepos(), ...store.listProjects().map(one => one.path), ...("error" in registered ? [] : registered.repos)])]
+    .filter(one => remote === null || remote.allows(one));
+  const action = positional[0] ?? "list";
+  const isRead = action === "schema" || action === "list" || action === "show" || action === "events" || action === "wait"
+    || (action === "promote" && !flags.has("yes"));
+  const needsCreds = !isRead && !flags.has("help") && remote === null && currentLocalOwner() === null
+    && (flags.has("as") || flags.has("token") || !passwordFreeOwner(store));
+  const acting = needsCreds ? await askCredentials(flags, context) : null;
+  return runRoadmapCommand(positional, flags, {
+    store,
+    write: context.write,
+    json: context.json,
+    clock: context.clock,
+    credentials: acting,
+    projects,
+    remote: remote === null ? null : {
+      account: remote.account,
+      capability: remote.scope,
+      source: remote.source,
+      unrestricted: remote.lens === null,
+      allows: repo => remote.allows(repo),
+    },
+  });
 }

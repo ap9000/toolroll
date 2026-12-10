@@ -1040,6 +1040,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/operate.ts#taskAction@1>runTaskOutcomeCommand(action,rest,flags,_).operator@1": 1,
     "src/operate.ts#verifyApproverByPassword@1": 1,
     "src/principal.ts#verifyApproverByPassword@1": 1,
+    // toolroll roadmap: writes authenticate approver credentials via verifyApproverByPassword when not local-owner/remote.
+    "src/roadmap-cli.ts#<module>": 2,
+    "src/roadmap-cli.ts#resolveWriteAuth@1": 1,
     "src/server/chat.ts#<module>": 2,
     "src/server/chat.ts#createChatHandlers@1>leadMint@1": 1,
     // `toolroll flaky`: a read, for the projects this typed login can open.

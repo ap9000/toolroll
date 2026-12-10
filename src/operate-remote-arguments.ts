@@ -91,6 +91,21 @@ export const REMOTE_ARGUMENTS: ReadonlyMap<string, RemoteArguments> = new Map([
   ...['pause', 'resume', 'remove'].map(action => [`flows trigger ${action}`, args('flow:flow trigger:trigger')] as const),
   ['flows card add', args('flow:flow', 'title description zone')],
   ['flows archive', args('flow:flow', 'yes')],
+  // Roadmap Slice 1A: every item/board read and write enforces repo visibility and familyInReach in src/roadmap.ts.
+  ['roadmap schema', args('', 'board')],
+  ['roadmap list', args('', 'board column where q archived limit')],
+  ['roadmap show', args('id')],
+  ['roadmap events', args('', 'board since column where limit')],
+  ['roadmap wait', args('', 'board since column where timeout')],
+  ['roadmap add', args('title*', 'key board column body priority label due parent schema')],
+  ['roadmap move', args('id', 'to before after')],
+  ['roadmap label', args('id', 'add remove')],
+  ['roadmap dep', args('id', 'blocks relates remove')],
+  ['roadmap comment', args('id body*', 'key')],
+  ['roadmap archive', args('id', 'reason')],
+  ['roadmap restore', args('id')],
+  ['roadmap link', args('id task:task', 'relation unlink')],
+  ['roadmap promote', args('id', 'key title goal planning deliverable checks allow-additional digest yes')],
   ['models status', args('', 'provider')], ['models list', args('', 'provider')],
 ]);
 
