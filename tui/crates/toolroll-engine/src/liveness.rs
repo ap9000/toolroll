@@ -358,11 +358,7 @@ pub fn verify_process_liveness(
             reason: "incompatible birth identity".into(),
         };
     }
-    if observed == expected && provider == IdentityProvider::PsIso {
-        ProcessLiveness::Unknown {
-            reason: "second-resolution identity is ambiguous".into(),
-        }
-    } else if observed == expected {
+    if observed == expected {
         ProcessLiveness::Alive
     } else {
         ProcessLiveness::ProvenGone {
@@ -594,33 +590,55 @@ mod native_os {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
         };
-        if let Some(h) = run_tool(
-            "/usr/bin/plutil",
-            &[
-                "-extract",
-                "System.System.HostName",
-                "raw",
-                "-o",
-                "-",
-                PREFS,
-            ],
-        ) {
+        let extract_xml_string = |xml: &str, key: &str| -> Option<String> {
+            let needle = format!("<key>{key}</key>");
+            let after_key = xml.split_once(&needle)?.1.trim_start();
+            let after_open = after_key.strip_prefix("<string>")?;
+            let value = after_open.split_once("</string>")?.0.trim();
+            (!value.is_empty()).then(|| value.to_string())
+        };
+        // Fast path: standard macOS preferences.plist is UTF-8 XML; parse directly to avoid two
+        // extra `/usr/bin/plutil` subprocess spawns on every engine boot. Fall back to `plutil`
+        // only when the file is binary or unreadable as XML.
+        let xml_prefs = std::fs::read_to_string(PREFS).ok().filter(|s| s.contains("<plist"));
+        let host_name = xml_prefs
+            .as_deref()
+            .and_then(|xml| extract_xml_string(xml, "HostName"))
+            .or_else(|| {
+                if xml_prefs.is_some() {
+                    return None;
+                }
+                run_tool(
+                    "/usr/bin/plutil",
+                    &["-extract", "System.System.HostName", "raw", "-o", "-", PREFS],
+                )
+            });
+        if let Some(h) = host_name {
             let t = h.trim();
             if valid_host(t) {
                 hosts.push(t.to_string());
             }
         }
-        if let Some(local) = run_tool(
-            "/usr/bin/plutil",
-            &[
-                "-extract",
-                "System.Network.HostNames.LocalHostName",
-                "raw",
-                "-o",
-                "-",
-                PREFS,
-            ],
-        ) {
+        let local_host = xml_prefs
+            .as_deref()
+            .and_then(|xml| extract_xml_string(xml, "LocalHostName"))
+            .or_else(|| {
+                if xml_prefs.is_some() {
+                    return None;
+                }
+                run_tool(
+                    "/usr/bin/plutil",
+                    &[
+                        "-extract",
+                        "System.Network.HostNames.LocalHostName",
+                        "raw",
+                        "-o",
+                        "-",
+                        PREFS,
+                    ],
+                )
+            });
+        if let Some(local) = local_host {
             let t = local.trim();
             if valid_host(t) && !t.contains('.') {
                 hosts.push(format!("{t}.local"));

@@ -4277,4 +4277,132 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       }
     }
   });
+
+  test("Blocker 11: operator stop is forwarded to engine-owned hosts while behind updateActivationGated", async () => {
+    const stateDir = scratch();
+    const repoDir = join(stateDir, "repo");
+    const wtDir = join(stateDir, "wt");
+    const distDir = join(stateDir, "dist");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(wtDir, { recursive: true });
+    mkdirSync(distDir, { recursive: true });
+    const dbPath = join(stateDir, "orders.db");
+    const store = openStore(dbPath);
+    const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 10_000)"], { detached: true, stdio: "ignore" });
+    let stopFlag = false;
+    try {
+      const hostPid = sleeper.pid!;
+      const hostStarted = realProcessProbe.start(hostPid)!;
+      const t0 = new Date("2026-12-08T00:00:00.000Z");
+      const tSwitch = new Date("2026-12-08T00:01:00.000Z");
+      const tAdopt = new Date("2026-12-08T00:02:00.000Z");
+      const op = addApprover(store, "alex", t0);
+      if (!op.ok) throw Error("addApprover");
+      register(store, { name: "w-eng-stop", host: hostname(), capacity: 4, repos: [repoDir], now: tAdopt, newToken: () => "tok-eng-stop" });
+      store.createTask({ id: "T-ENG-STOP-1", title: "Engine gated stop" }, t0);
+      const taskRef = store.refFor("built-in", "T-ENG-STOP-1").id;
+      store.placeTask(taskRef, repoDir);
+      const claim = acquire(store, taskRef, "w-eng-stop", { token: "tok-eng-stop", now: t0, ttlMs: 3_600_000, newLeaseId: () => "lease-eng-stop-1" });
+      if (!claim.ok) throw Error(`acquire: ${JSON.stringify(claim)}`);
+      store.raw().prepare("UPDATE task SET state = 'running' WHERE id = 'T-ENG-STOP-1'").run();
+      store.saveWorktree({ path: wtDir, repo: repoDir, branch: "task/eng-stop-1", runner: "w-eng-stop", taskRef, createdAt: t0.toISOString(), leasedAt: t0.toISOString(), releasedAt: null, verified: true });
+      const runId = store.startRun({
+        taskRef, leaseId: "lease-eng-stop-1", runner: "w-eng-stop", branch: "task/eng-stop-1", worktree: wtDir,
+        provider: "claude", model: "claude-sonnet-4-6", ...bareLegacy("build", "claude", "claude-sonnet-4-6"), now: t0,
+      });
+      const hostDir = createRunHostDir(stateDir, runId);
+      const specPath = runHostSpecPath(hostDir);
+      const specRaw = JSON.stringify({
+        v: RUN_HOST_PROTOCOL_VERSION, runId, runtimeDist: distDir, hostDir, transport: "plain",
+        file: process.execPath, args: ["-e", "process.exit(0)"], env: {}, secretEnv: [], owner: `eng-${runId}`,
+      });
+      writeFileSync(specPath, specRaw, { mode: 0o600 });
+      const specDigest = createHash("sha256").update(specRaw).digest("hex");
+      const record: RunHostRecord = {
+        v: RUN_HOST_PROTOCOL_VERSION, runId, hostDir, specPath, specDigest, runtimeDist: distDir,
+        pid: hostPid, started: hostStarted, role: "builder", provider: "claude", model: "claude-sonnet-4-6",
+        taskRef, taskId: "T-ENG-STOP-1", leaseId: "lease-eng-stop-1", branch: "task/eng-stop-1",
+        worktree: wtDir, phase: "build", lastSeq: 1, createdAt: t0.toISOString(),
+      };
+      writeRunHostRecord(stateDir, record);
+      // Mark engine-owned durable launch binding in housekeeping_cursor (`run_launch:<runId>`).
+      store.handle.prepare("INSERT INTO housekeeping_cursor(key, value, updated_at) VALUES(?, ?, ?)").run(
+        `run_launch:${runId}`,
+        JSON.stringify({ phase: "host-launch-started", hostDirName: basename(hostDir), specDigest, pid: hostPid, started: hostStarted }),
+        t0.toISOString(),
+      );
+      expect(isEngineOwnedHost(store, runId)).toBe(true);
+      const launchDigest = hostIdentityKey(record);
+      const wsId = store.workspaceIdentity();
+      const journal: RuntimeUpdateJournal = {
+        version: 1, id: "upd-eng-stop-gated", stateDir, stageDir: join(stateDir, "stage"), kind: "update",
+        databaseFile: dbPath, from: { version: "0.9.157", dist: join(stateDir, "dist-old") },
+        to: { version: PACKAGE_VERSION, dist: distDir }, when: "now", at: null, actor: "alex",
+        phase: "health", detail: "", steps: [], startedAt: tSwitch.toISOString(), updatedAt: tSwitch.toISOString(),
+        activation: true, timing: { stoppedAt: tSwitch.toISOString() },
+        custody: [{ runId, lease: "lease-eng-stop-1", generation: 1, launch: launchDigest, workspace: wsId.id, databaseGeneration: wsId.recoveryGeneration, applied: 0 }],
+      };
+      durableJson(join(stateDir, "toolroll-update.json"), journal);
+
+      const stopCalls: Array<{ path: string; body: unknown }> = [];
+      setActiveEngineClient({
+        async request<T>(method: string, path: string, body?: unknown) {
+          if (method === "POST" && path === "/v1/supervise/reconcile") {
+            return { status: 200, body: { runs: [{ runId, started: hostStarted, specDigest, pid: hostPid, status: "alive" }] } as T };
+          }
+          if (method === "POST" && path === `/v1/supervise/runs/${runId}/stop`) {
+            stopCalls.push({ path, body });
+            return { status: 200, body: { ok: true, runId } as T };
+          }
+          return { status: 404, body: {} as T };
+        },
+        onEvent() { return () => {}; },
+      });
+      try {
+        const adoption = await adoptStartupRunsForRepo(store, {
+          stateDir, repo: repoDir, runner: "w-eng-stop", token: "tok-eng-stop", incarnation: "inc-new",
+          pool: join(stateDir, "pool"), evidenceRoot: join(stateDir, "evidence"),
+          clock: () => tAdopt, shouldStop: () => stopFlag, shouldHandoff: () => false,
+          hostProbe: realProcessProbe, progress: () => {},
+        });
+        const receiptKey = `host-accepted:${journal.id}:${launchDigest}`;
+        const deadline = Date.now() + 5_000;
+        let receiptRow: { value: string } | undefined;
+        while (Date.now() < deadline) {
+          receiptRow = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key = ?").get(receiptKey) as { value: string } | undefined;
+          if (receiptRow !== undefined) break;
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll waiting for engine host-accepted receipt
+        }
+        expect(receiptRow).toBeDefined();
+
+        // While activation gate is still up, operator stops the run -> engine stop endpoint MUST be called!
+        const stopReq = requestTaskStop(store, { taskId: "T-ENG-STOP-1", runId, by: "alex", via: "cli" }, tAdopt);
+        expect(stopReq.ok).toBe(true);
+        const stopDeadline = Date.now() + 2_500;
+        while (Date.now() < stopDeadline && stopCalls.length === 0) {
+          await new Promise(r => setTimeout(r, 25)); // guard: bound poll waiting for gated engine stop forward
+        }
+        expect(stopCalls).toHaveLength(1);
+        expect(stopCalls[0]!.body).toMatchObject({
+          launchKey: `run_host_cursor:${runId}:${launchDigest}`,
+          reason: "stopped by alex",
+          mode: "safe-point",
+        });
+        stopFlag = true;
+        await Promise.race([
+          Promise.all(adoption.tasks),
+          new Promise<never>((_, rej) => setTimeout(() => rej(Error("timed out stopping engine gated adoption job")), 5_000)), // guard: bound stop wait
+        ]);
+      } finally {
+        setActiveEngineClient(null);
+      }
+    } finally {
+      stopFlag = true;
+      if (sleeper.pid !== undefined) {
+        const real = realProcessProbe.start(sleeper.pid);
+        if (real !== null) try { process.kill(-sleeper.pid, "SIGKILL"); } catch { /* ignore */ }
+      }
+      store.close();
+    }
+  }, 20_000);
 });

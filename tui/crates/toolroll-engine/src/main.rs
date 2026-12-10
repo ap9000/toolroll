@@ -1080,6 +1080,9 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
             .map(|n| (n.get() / 2).clamp(2, 8))
             .unwrap_or(4)
     });
+    // Start OS machine-id probing concurrently with opening SQLite reader connections so macOS
+    // boot latency stays well inside the /v1/health startup probe window.
+    let machine_task = tokio::task::spawn_blocking(|| machine_context_from_os(Vec::new()));
     let db = match EngineDb::open(
         std::path::Path::new(&config.db_path),
         readers,
@@ -1110,7 +1113,7 @@ async fn run_daemon(config: toolroll_engine::guard::BootstrapConfig) -> i32 {
         .unwrap_or_else(|| PathBuf::from(&config.state_dir));
     let scheduler = Scheduler::new(db.clone(), PathBuf::from(&config.state_dir), home_dir);
 
-    let mut machine = tokio::task::spawn_blocking(|| machine_context_from_os(Vec::new()))
+    let mut machine = machine_task
         .await
         .unwrap_or_else(|_| MachineContext {
             machine_id: None,

@@ -3485,4 +3485,34 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&state_dir);
     }
+
+    #[test]
+    fn legacy_macos_ps_iso_live_host_is_adoptable_and_census_stays_ok() {
+        let state_dir = scratch_private_dir("s2wire-b10-ps-iso");
+        let started = "2026-10-29T13:00:00.000Z";
+        let probe = FakeProbe::new(Some(BOOT_A));
+        let (_host, binding) = setup_valid_host(&state_dir, 92, 4922, started, 1);
+        probe.set_alive(4922, IdentityProvider::PsIso, started);
+
+        // Matching ISO-second identity must read as alive (never storage-error), so legacy macOS hosts stay adoptable.
+        assert_eq!(
+            crate::liveness::verify_process_liveness(4922, started, &probe),
+            crate::liveness::ProcessLiveness::Alive
+        );
+        let inspected = inspect_private_run_host_json(&state_dir, 92, Some(&binding), &probe);
+        assert_eq!(inspected["status"], "alive", "got {inspected}");
+
+        let mut bindings = HashMap::new();
+        bindings.insert(92, Ok(binding));
+        let census = list_private_run_hosts_json(&state_dir, &bindings, &probe);
+        assert_eq!(census["status"], "ok", "got {census}");
+        assert_eq!(census["liveCount"], 1);
+        assert_eq!(census["livePids"], serde_json::json!([4922]));
+
+        // Mismatched ISO-second identity still proves PID reuse (crashed / gone).
+        probe.set_alive(4922, IdentityProvider::PsIso, "2026-10-29T13:00:01.000Z");
+        assert!(crate::liveness::verify_process_liveness(4922, started, &probe).is_proven_gone());
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
 }

@@ -159,7 +159,7 @@ import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { readActiveUpdateJournal, WORKER_ADOPTION_BOOT, recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { RunHostHandedOff } from "./invoke.js";
 import { confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
-import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
+import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
@@ -19060,6 +19060,31 @@ export async function adoptStartupRunsForRepo(
     };
     const job = async () => {
       let inspected: InspectedRunHost = first;
+      let forwardedEngineStopKey: string | null = null;
+      const forwardEngineOwnedStop = async (record: RunHostRecord, status: InspectedRunHost["status"]): Promise<boolean> => {
+        if (status !== "alive") return true;
+        const pendingStop = store.applicableStopFor(runId);
+        if (pendingStop === null) return true;
+        const stopKey = `${pendingStop.run}:${pendingStop.requestedAt}:${pendingStop.requestedBy}`;
+        if (forwardedEngineStopKey === stopKey) return true;
+        const engine = activeEngineClient();
+        if (!engine) return false;
+        const res = await engine.request(
+          "POST",
+          `/v1/supervise/runs/${runId}/stop`,
+          {
+            launchKey: `run_host_cursor:${runId}:${hostIdentityKey(record)}`,
+            reason: `stopped by ${pendingStop.requestedBy}`,
+            mode: "safe-point",
+          },
+          5_000,
+        );
+        if (res.status === 200) {
+          forwardedEngineStopKey = stopKey;
+          return true;
+        }
+        return false;
+      };
       while (!store.isClosed && !args.shouldStop() && !args.shouldHandoff()) {
         try {
           if (store.getRun(runId)?.outcome !== null) return;
@@ -19103,6 +19128,11 @@ export async function adoptStartupRunsForRepo(
                   writeRunHostStopBound(args.stateDir, inspected.record, `stopped by ${pendingStop.requestedBy}`, "safe-point");
                 }
               }
+            } else if (inspected.status === "alive") {
+              // Engine-owned host: deliver any pending operator stop before acknowledging supervision so stops
+              // recorded before or during an update are never delayed behind the activation gate.
+              const delivered = await forwardEngineOwnedStop(inspected.record, inspected.status);
+              if (!delivered) throw Error("Waiting for the successor engine to deliver a pending stop");
             }
             const rebindAttempt = await retryWriteOnBusy(
               store,
@@ -19149,7 +19179,11 @@ export async function adoptStartupRunsForRepo(
             // For a live legacy host (not supervised by Rust), actively supervise it here while gated so events,
             // witness custody, and operator stops stay continuously covered until activation clears.
             if (updateActivationGated(args.stateDir)) {
-              if (!bindingCheck.engineOwned && inspected.status === "alive") {
+              if (bindingCheck.engineOwned && inspected.status === "alive") {
+                // Forward any operator stop recorded in run_stop while behind the activation gate to the
+                // supervising engine so engine-owned hosts stop promptly without waiting for gate commit.
+                try { await forwardEngineOwnedStop(inspected.record, inspected.status); } catch { /* retried on next 250ms tick */ }
+              } else if (!bindingCheck.engineOwned && inspected.status === "alive") {
                 const gatedRecord = inspected.record;
                 const gateAbort = new AbortController();
                 const gateStopPoll = setInterval(() => {
