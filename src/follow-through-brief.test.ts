@@ -2,7 +2,9 @@
  * Rules only: derived on read so it is current; quoted text is data; and a capture routes nothing. */
 import { limitRecognised } from "./exhaustion.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const hoisted = vi.hoisted(() => ({ gate: new Map<number, string>() }));
@@ -48,22 +50,40 @@ describe("the task handoff brief (replaces handover-note.ts)", () => {
   });
 
   test("it is current when read: a finding's answer and a new commit show the next time", () => {
-    const run = attempt(A, 1);
-    const sent = sendFinding(store, { taskId: "t-1", source: "person", by: "alex", summary: "the cache never clears", file: "src/a.ts", line: 2 }, T0);
-    if (!sent.ok) throw new Error(sent.message);
-    expect(handoffBriefForTask(store, "/ev", "t-1", T0)).toMatchObject({ revision: { head: A, run }, nextAction: "Answer 1 open finding." });
-    expect(handoffBriefForTask(store, "/ev", "t-1", T0)!.openFindings[0]).toContain("the cache never clears");
-    const next = store.startRun({ taskRef, leaseId: "next", runner: "builder-1", branch: "feat/a", worktree: "/w", now: T0, ...legacy });
-    attachFindings(store, taskRef, next, T0);
-    saveFindingAnswer(store, next, { key: "k", finding: sent.id, answer: "accepted", detail: "cleared it on write" }, T0);
-    store.recordOutcomeFacts(next, { headRevision: B });
-    store.finishRun(next, { outcome: "built", committed: true, now: T0 });
-    settleFindingAnswers(store, next, "/w", T0);
-    const after = handoffBriefForTask(store, "/ev", "t-1", T0)!;
-    expect(after.revision?.head).toBe(B);
-    expect(after.openFindings).toEqual([]);
-    expect(after.brief.decisions.map(d => `${d.what} ${d.why}`).join(" ")).toContain("cleared it on write");
-    expect(after.verification.map(one => one.href)).toEqual([`/r/${next}`, `/r/${run}`]);
+    const repoDir = mkdtempSync(join(tmpdir(), "so-ft-brief-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, {
+        cwd: repoDir, encoding: "utf8",
+        env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+      }).trim();
+      git("init", "-q");
+      mkdirSync(join(repoDir, "src"));
+      writeFileSync(join(repoDir, "src/a.ts"), "export const cache = 1;\n");
+      git("add", "."); git("commit", "-qm", "one");
+      const shaA = git("rev-parse", "HEAD");
+      writeFileSync(join(repoDir, "src/a.ts"), "export const cache = 2;\n");
+      git("add", "."); git("commit", "-qm", "two");
+      const shaB = git("rev-parse", "HEAD");
+
+      const run = attempt(shaA, 1);
+      const sent = sendFinding(store, { taskId: "t-1", source: "person", by: "alex", summary: "the cache never clears", file: "src/a.ts", line: 2 }, T0);
+      if (!sent.ok) throw new Error(sent.message);
+      expect(handoffBriefForTask(store, "/ev", "t-1", T0)).toMatchObject({ revision: { head: shaA, run }, nextAction: "Answer 1 open finding." });
+      expect(handoffBriefForTask(store, "/ev", "t-1", T0)!.openFindings[0]).toContain("the cache never clears");
+      const next = store.startRun({ taskRef, leaseId: "next", runner: "builder-1", branch: "feat/a", worktree: repoDir, now: T0, ...legacy });
+      attachFindings(store, taskRef, next, T0);
+      saveFindingAnswer(store, next, { key: "k", finding: sent.id, answer: "accepted", detail: "cleared it on write" }, T0);
+      store.recordOutcomeFacts(next, { headRevision: shaB });
+      store.finishRun(next, { outcome: "built", committed: true, now: T0 });
+      settleFindingAnswers(store, next, repoDir, T0);
+      const after = handoffBriefForTask(store, "/ev", "t-1", T0)!;
+      expect(after.revision?.head).toBe(shaB);
+      expect(after.openFindings).toEqual([]);
+      expect(after.brief.decisions.map(d => `${d.what} ${d.why}`).join(" ")).toContain("cleared it on write");
+      expect(after.verification.map(one => one.href)).toEqual([`/r/${next}`, `/r/${run}`]);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 
   test("quoted whole for a fresh agent: every line of the brief is data, and a hostile line can't end the block", () => {

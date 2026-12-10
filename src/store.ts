@@ -24,6 +24,7 @@ import { adoptEngineBaseSchema, engineBaseShapeProblem, V205_STEPS } from "./eng
 import { adoptEngineTriggersSchema, engineTriggersShapeProblem, V206_STEPS } from "./engine-triggers-schema.js";
 import { adoptTaskAgentsSchema, taskAgentsShapeProblem, V209_STEPS } from "./task-agents-schema.js";
 import { adoptLeadStep, leadStepShapeProblem, V210_STEPS } from "./lead-step-schema.js";
+import { adoptReviewLoopV1, reviewLoopV1ShapeProblem, V212_STEPS } from "./review-loop-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -297,15 +298,15 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 210;
+export const SCHEMA_VERSION = 212;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210]);
-/** v201, v202, v204, v207 and v208 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212]);
+/** v201, v202, v204, v207, v208 and v211 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1646,7 +1647,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1698,6 +1699,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("engine-triggers", adoptEngineTriggersSchema, engineTriggersShapeProblem);
   runStep("task-agents", adoptTaskAgentsSchema, taskAgentsShapeProblem);
   runStep("lead-step", adoptLeadStep, leadStepShapeProblem);
+  runStep("review-loop-v1", adoptReviewLoopV1, reviewLoopV1ShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -5721,8 +5723,8 @@ export class Store {
    * allowance forever, one open root is the only live attempt, and the
    * third root is the last. A live request is the caller's own check.
    */
-  private rootReviewAdmissionProblem(sourceRunId: number): { reason: "already-reviewed" | "review-running" | "retries-exhausted"; detail: string } | null {
-    const roots = this.getAll("SELECT id, outcome, reason FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL ORDER BY review_attempt", sourceRunId) as { id: number | bigint; outcome: string | null; reason: string | null }[];
+  private rootReviewAdmissionProblem(sourceRunId: number, passKind: "primary" | "final" = "primary"): { reason: "already-reviewed" | "review-running" | "retries-exhausted"; detail: string } | null {
+    const roots = this.getAll("SELECT id, outcome, reason FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ? ORDER BY review_attempt", sourceRunId, passKind) as { id: number | bigint; outcome: string | null; reason: string | null }[];
     const succeeded = roots.find(one => one.outcome === "no-change");
     if (succeeded !== undefined) return { reason: "already-reviewed", detail: `run #${sourceRunId} already has its review (reviewer run #${Number(succeeded.id)}) — a successful review is never retried` };
     const live = roots.find(one => one.outcome === null);
@@ -5760,8 +5762,8 @@ export class Store {
    * or any earlier request, so a replayed build disposition never queues
    * a retry.
    */
-  requestReview(runId: number, by: string, now: Date, basis?: { kind: "mode"; digest: string }, origin: ReviewRequestOrigin = basis === undefined ? "operator" : "automatic",): ReturnType<Store["queueReviewRequest"]> {
-    return this.queueReviewRequest(runId, by, now, basis, origin, false);
+  requestReview(runId: number, by: string, now: Date, basis?: { kind: "mode"; digest: string }, origin: ReviewRequestOrigin = basis === undefined ? "operator" : "automatic", passKind: "primary" | "final" = "primary",): ReturnType<Store["queueReviewRequest"]> {
+    return this.queueReviewRequest(runId, by, now, basis, origin, false, passKind);
   }
 
   private queueReviewRequest(
@@ -5771,6 +5773,7 @@ export class Store {
     basis: { kind: "mode"; digest: string } | undefined,
     origin: ReviewRequestOrigin,
     signedRetry: boolean,
+    passKind: "primary" | "final" = "primary",
   ):
     | { ok: true; id: number; attempt: number }
     | {
@@ -5806,20 +5809,20 @@ export class Store {
       // nothing (Codex reviewer round 1, finding 5a).
       if (diff.captureStatus !== "ok") return { ok: false as const, reason: "diff-capture-failed" as const };
       if (diff.truncated) return { ok: false as const, reason: "diff-truncated" as const };
-      const allowance = this.rootReviewAdmissionProblem(runId);
+      const allowance = this.rootReviewAdmissionProblem(runId, passKind);
       if (allowance !== null) return { ok: false as const, reason: allowance.reason, detail: allowance.detail };
       // THE ONE SHOT (explicit-only retries): an automatic producer queues
       // the first attempt and nothing after it — a source run that already
       // carries a root attempt, or any earlier ask at all, takes a retry
       // only from a fresh operator act.
       if (automatic && !signedRetry) {
-        const replay = this.automaticReviewReplayProblem(runId);
+        const replay = this.automaticReviewReplayProblem(runId, undefined, passKind);
         if (replay !== null) return { ok: false as const, reason: "explicit-only" as const, detail: replay };
       }
       // A request already queued refuses at the insert below (the open
       // request index is the backstop) — after the route is proved, as it
       // always was, so a routing problem is named before a duplicate ask.
-      const attempt = this.nextRootReviewAttempt(runId);
+      const attempt = this.nextRootReviewAttempt(runId, passKind);
       // v47: the request binds the task's SEALED route — admission re-proves
       // it and runs its exact review leg. A routed task whose approval does
       // not stand, whose route cannot be read, or whose review leg the
@@ -5838,7 +5841,7 @@ export class Store {
       } else if (sealed !== null && sealed.reason === "unapproved" && this.getScope(owner!.externalId)?.routeEra != null) {
         return { ok: false as const, reason: "route-unapproved" as const, detail: `${sealed.detail} — the approval seals which reviewer runs` };
       }
-      const inserted = this.runSql(`INSERT INTO review_request (run, requested_by, basis, mode_digest, requested_at, route_digest, origin) SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM review_request WHERE run = ? AND consumed_at IS NULL)`, runId, by, basis === undefined ? "human" : "mode", basis === undefined ? null : basis.digest, now.toISOString(), routeDigest, automatic ? "automatic" : "operator", runId);
+      const inserted = this.runSql(`INSERT INTO review_request (run, requested_by, basis, mode_digest, requested_at, route_digest, origin, pass_kind) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM review_request WHERE run = ? AND pass_kind = ? AND consumed_at IS NULL)`, runId, by, basis === undefined ? "human" : "mode", basis === undefined ? null : basis.digest, now.toISOString(), routeDigest, automatic ? "automatic" : "operator", passKind, runId, passKind);
       if (Number(inserted.changes) === 0) return { ok: false as const, reason: "already-requested" as const };
       // The review-requested fact (Telegram task updates): the saved result
       // is what it was; an independent pass is queued, not run.
@@ -5926,8 +5929,8 @@ export class Store {
 
   /** The ordinal the next ROOT reviewer of a source run takes (v50): one
    * past the highest so far. The unique ordinal index backstops it. */
-  private nextRootReviewAttempt(sourceRunId: number): number {
-    const row = this.getOne("SELECT COALESCE(MAX(review_attempt), 0) AS last FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL", sourceRunId) as { last: number | bigint } | undefined;
+  private nextRootReviewAttempt(sourceRunId: number, passKind: "primary" | "final" = "primary"): number {
+    const row = this.getOne("SELECT COALESCE(MAX(review_attempt), 0) AS last FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ?", sourceRunId, passKind) as { last: number | bigint } | undefined;
     return Number(row?.last ?? 0) + 1;
   }
 
@@ -5940,13 +5943,13 @@ export class Store {
    * attempt already on record, or any earlier request at all, means the
    * producer has had its shot, and only a fresh operator act retries.
    */
-  private automaticReviewReplayProblem(sourceRunId: number, ignoringRequest?: number): string | null {
-    const root = this.getOne("SELECT id, outcome, reason, review_attempt AS attempt FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND NOT (outcome = 'failed' AND reason = 'service-stop') ORDER BY review_attempt DESC LIMIT 1", sourceRunId) as { id: number | bigint; outcome: string | null; reason: string | null; attempt: number | bigint } | undefined;
+  private automaticReviewReplayProblem(sourceRunId: number, ignoringRequest?: number, passKind: "primary" | "final" = "primary"): string | null {
+    const root = this.getOne("SELECT id, outcome, reason, review_attempt AS attempt FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ? AND NOT (outcome = 'failed' AND reason = 'service-stop') ORDER BY review_attempt DESC LIMIT 1", sourceRunId, passKind) as { id: number | bigint; outcome: string | null; reason: string | null; attempt: number | bigint } | undefined;
     if (root !== undefined) {
       const ended = root.outcome === null ? "is still open" : `ended ${root.reason ?? root.outcome}`;
       return `run #${sourceRunId}'s review attempt ${Number(root.attempt)} (reviewer run #${Number(root.id)}) ${ended} — an automatic review ask is one-shot, and a retry takes a fresh operator action: \`task review ${sourceRunId}\``;
     }
-    const earlier = this.getOne("SELECT id, consumed_reason FROM review_request WHERE run = ? AND id <> ? ORDER BY id LIMIT 1", sourceRunId, ignoringRequest ?? -1) as { id: number | bigint; consumed_reason: string | null } | undefined;
+    const earlier = this.getOne("SELECT id, consumed_reason FROM review_request WHERE run = ? AND pass_kind = ? AND id <> ? ORDER BY id LIMIT 1", sourceRunId, passKind, ignoringRequest ?? -1) as { id: number | bigint; consumed_reason: string | null } | undefined;
     if (earlier !== undefined) {
       return `run #${sourceRunId} already had its review ask (request #${Number(earlier.id)}${earlier.consumed_reason === null ? ", still queued" : `, spent as ${earlier.consumed_reason}`}) — an automatic review ask is one-shot; a person asks again with \`task review ${sourceRunId}\``;
     }
@@ -5954,14 +5957,15 @@ export class Store {
   }
 
   /** The open review asks, oldest first, with the facts the pass needs. */
-  openReviewRequests(): { id: number; run: number; requestedBy: string; basis: "human" | "mode"; origin: ReviewRequestOrigin; modeDigest: string | null; requestedAt: string; taskRef: number; taskId: string; repo: string | null; }[] {
-    return this.mapAll(`SELECT rr.id, rr.run, rr.requested_by, rr.basis, rr.origin, rr.mode_digest, rr.requested_at, run.task_ref AS taskRef, task_ref.external_id AS taskId, task_ref.repo FROM review_request rr JOIN
+  openReviewRequests(): { id: number; run: number; requestedBy: string; basis: "human" | "mode"; origin: ReviewRequestOrigin; passKind: "primary" | "final"; modeDigest: string | null; requestedAt: string; taskRef: number; taskId: string; repo: string | null; }[] {
+    return this.mapAll(`SELECT rr.id, rr.run, rr.requested_by, rr.basis, rr.origin, rr.pass_kind, rr.mode_digest, rr.requested_at, run.task_ref AS taskRef, task_ref.external_id AS taskId, task_ref.repo FROM review_request rr JOIN
                          run ON run.id = rr.run JOIN task_ref ON task_ref.id = run.task_ref WHERE rr.consumed_at IS NULL ORDER BY rr.id`, row => ({
         id: Number((row as Record<string, unknown>)["id"]),
         run: Number((row as Record<string, unknown>)["run"]),
         requestedBy: String((row as Record<string, unknown>)["requested_by"]),
         basis: String((row as Record<string, unknown>)["basis"]) as "human" | "mode",
         origin: reviewRequestOriginOf(row as Record<string, unknown>),
+        passKind: (row as Record<string, unknown>)["pass_kind"] === "final" ? "final" : "primary",
         modeDigest:
           (row as Record<string, unknown>)["mode_digest"] === null ? null : String((row as Record<string, unknown>)["mode_digest"]),
         requestedAt: String((row as Record<string, unknown>)["requested_at"]),
@@ -6006,9 +6010,10 @@ export class Store {
       // a name alone is never authority.
       const identity = runnerAuthenticate(this, spec.runner, spec.token);
       if (!identity.ok) return { ok: false as const, reason: "unauthenticated" as const, detail: identity.reason };
-      const row = this.getOne(`SELECT rr.run, rr.basis, rr.origin, rr.mode_digest, rr.route_digest, run.task_ref AS taskRef, task_ref.external_id AS taskId, task_ref.repo FROM review_request rr JOIN run ON run.id = rr.run
+      const row = this.getOne(`SELECT rr.run, rr.basis, rr.origin, rr.pass_kind, rr.mode_digest, rr.route_digest, run.task_ref AS taskRef, task_ref.external_id AS taskId, task_ref.repo FROM review_request rr JOIN run ON run.id = rr.run
                                 JOIN task_ref ON task_ref.id = run.task_ref WHERE rr.id = ? AND rr.consumed_at IS NULL`, requestId) as Record<string, unknown> | undefined;
       if (row === undefined) return { ok: false as const, reason: "gone" as const };
+      const passKind: "primary" | "final" = row["pass_kind"] === "final" ? "final" : "primary";
       const sourceRun = Number(row["run"]);
       const repo = optStr(row["repo"]);
       if (spec.watchIncarnation !== undefined && (repo === null || !this.getOne("SELECT 1 FROM watch_lease WHERE runner = ? AND repo = ? AND owner = ? AND expires_at > ?", spec.runner, repo, spec.watchIncarnation, now.toISOString()))) {
@@ -6073,7 +6078,7 @@ export class Store {
       // success, a still-open root, or the third attempt is spent unrun, in
       // words, and no fourth root ever opens. admitRun re-proves the same
       // facts in the insert; the four partial uniques backstop it.
-      const allowance = this.rootReviewAdmissionProblem(sourceRun);
+      const allowance = this.rootReviewAdmissionProblem(sourceRun, passKind);
       if (allowance !== null) {
         this.consumeReviewRequest(requestId, allowance.reason, now);
         return { ok: false as const, reason: allowance.reason, detail: allowance.detail };
@@ -6082,7 +6087,7 @@ export class Store {
       // request holds the new signed service-retry authority. Re-prove it
       // before reserving the rail or opening a run.
       if (reviewRequestOriginOf(row) === "automatic") {
-        const replay = this.automaticReviewReplayProblem(sourceRun, requestId);
+        const replay = this.automaticReviewReplayProblem(sourceRun, requestId, passKind);
         const retry = replay === null ? null : this.automaticReviewRetryAuthority(sourceRun, now, requestId);
         if (retry !== null && (!retry.ok || String(row["basis"]) !== "mode" || retry.mode.digest !== row["mode_digest"])) {
           this.consumeReviewRequest(requestId, "explicit-only", now);
@@ -8760,6 +8765,7 @@ export class Store {
     // reviewer.
     let requestToConsume: number | null = null;
     let reviewAttempt: number | null = null;
+    let passKind: "primary" | "final" = "primary";
     if (role === "reviewer") {
       if (parent === null) refuse("a review reviews a run — none was named");
       const request = run.request;
@@ -8794,21 +8800,22 @@ export class Store {
       } else {
         if (parent.role === "reviewer") refuse(`reviewer run #${parent.id} is a review already — a correction child is admitted by admitCorrection`);
         if (request === undefined) refuse(`run #${parent.id} is reviewed only through its open review request — none was presented`);
-        const open = this.getOne("SELECT basis, origin, mode_digest FROM review_request WHERE id = ? AND run = ? AND consumed_at IS NULL", request, parent.id) as Record<string, unknown> | undefined;
+        const open = this.getOne("SELECT basis, origin, pass_kind, mode_digest FROM review_request WHERE id = ? AND run = ? AND consumed_at IS NULL", request, parent.id) as Record<string, unknown> | undefined;
         if (open === undefined) refuse(`review request #${request} is not run #${parent.id}'s open request — nothing reviews without one`);
+        passKind = open["pass_kind"] === "final" ? "final" : "primary";
         // THE BOUNDED ALLOWANCE (v50): a root opens only while its source
         // has no successful review, no root still open, and fewer than
         // REVIEW_ROOT_ATTEMPTS roots — and it takes the next ordinal, in
         // this same insert. The partial uniques backstop every clause.
-        const allowance = this.rootReviewAdmissionProblem(parent.id);
+        const allowance = this.rootReviewAdmissionProblem(parent.id, passKind);
         if (allowance !== null) refuse(allowance.detail);
-        reviewAttempt = this.nextRootReviewAttempt(parent.id);
-        const spentRoots = Number((this.getOne("SELECT COUNT(*) AS n FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND NOT (outcome = 'failed' AND reason = 'service-stop')", parent.id) as { n: number }).n);
+        reviewAttempt = this.nextRootReviewAttempt(parent.id, passKind);
+        const spentRoots = Number((this.getOne("SELECT COUNT(*) AS n FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ? AND NOT (outcome = 'failed' AND reason = 'service-stop')", parent.id, passKind) as { n: number }).n);
         if (spentRoots >= REVIEW_ROOT_ATTEMPTS) refuse(`run #${parent.id} has spent all ${REVIEW_ROOT_ATTEMPTS} review attempts — nothing retries a fourth time`);
         // The raw insert also re-proves the narrow signed retry exception;
         // presenting a queued automatic row alone grants no new authority.
         if (reviewRequestOriginOf(open!) === "automatic") {
-          const replay = this.automaticReviewReplayProblem(parent.id, request);
+          const replay = this.automaticReviewReplayProblem(parent.id, request, passKind);
           if (replay !== null) {
             const retry = this.automaticReviewRetryAuthority(parent.id, run.now, request);
             if (!retry.ok) refuse(`${replay}; ${retry.detail}`);
@@ -8875,8 +8882,8 @@ export class Store {
             const row = this.getOne(`SELECT task_scope.quality_mode FROM task_ref LEFT JOIN task_scope ON task_scope.task_id = task_ref.external_id AND task_ref.backend = ? WHERE task_ref.id = ?`, BUILT_IN, run.taskRef);
             return row?.["quality_mode"] === "strict" ? "strict" : "default";
           })();
-    const inserted = this.runSql(`INSERT INTO run (task_ref, lease_id, runner, branch, worktree, model, role, provider, parent_run, session_id, quality_mode, started_at, review_attempt, planning_generation) VALUES (?1, ?2, ?3,
-                                   ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT planning_generation FROM task_ref WHERE id = ?1))`, run.taskRef, run.leaseId, run.runner, run.branch ?? null, run.worktree ?? null, model, role, provider ?? "claude", run.parentRun ?? null, run.sessionId ?? null, qualityMode, run.now.toISOString(), reviewAttempt);
+    const inserted = this.runSql(`INSERT INTO run (task_ref, lease_id, runner, branch, worktree, model, role, provider, parent_run, session_id, quality_mode, started_at, review_attempt, pass_kind, planning_generation) VALUES (?1, ?2, ?3,
+                                   ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, (SELECT planning_generation FROM task_ref WHERE id = ?1))`, run.taskRef, run.leaseId, run.runner, run.branch ?? null, run.worktree ?? null, model, role, provider ?? "claude", run.parentRun ?? null, run.sessionId ?? null, qualityMode, run.now.toISOString(), reviewAttempt, passKind);
     const id = Number(inserted.lastInsertRowid);
     // An ACP run's billing is the declaration standing for its runner and model NOW, stamped with the row it bills:
     // settlement reads this stamp, never the live declaration (docs/plans/acp-adapter.md § Billing).

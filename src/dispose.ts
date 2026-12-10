@@ -347,9 +347,11 @@ function disposeBuildOutcomeLocked(
       // proves the credential, clearing any quota stamp.
       store.resetStrikes(taskRef);
       store.clearQuota(runner, provider, model ?? "");
-      maybeRequestAutoReview(store, repo, runId, result.committed, result.noChange === true, clock(), context.evidenceRoot);
       const evRoot = context.evidenceRoot ?? evidenceRoot(homedir());
+      // Settle builder finding replies (HandoffResult.findingReplies + mailbox) BEFORE queuing automatic review
+      // so any verified answers are already recorded when the reviewer pass settles.
       followBuiltRun(store, repo, evRoot, runId, worktreePath, clock());
+      maybeRequestAutoReview(store, repo, runId, result.committed, result.noChange === true, clock(), context.evidenceRoot);
       queueReceipt("succeeded", evRoot);
       return { kind: "built", committed: result.committed, noChange: result.noChange === true };
     }

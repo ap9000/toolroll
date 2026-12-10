@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { maybeTriggerRepair, type RepairTrigger } from "./dispose.js";
 import { readingFleet } from "./fleet-schema.js";
-import { familyRootOf, settleFindingAnswers } from "./findings.js";
+import { familyRootOf, ingestRunHandoffFindingReplies, settleFindingAnswers } from "./findings.js";
 import { failingTestsOf } from "./gate-failure.js";
 import { CHECK_REPAIR_LIMIT, modeTermsFromJson } from "./modes.js";
 import { releaseCheckScope } from "./scope.js";
@@ -218,6 +218,7 @@ export function resumeParkedRepairs(store: Store, root: string, now: Date): numb
 /** A build was accepted as finished: count what it answered, then route its check if it failed. Bookkeeping that never
  * costs the build its result: a problem here leaves the finding open and the failed check on the result. */
 export function followBuiltRun(store: Store, repo: string, root: string, runId: number, worktree: string, now: Date): void {
+  try { ingestRunHandoffFindingReplies(store, root, runId, now); } catch { /* replies stay in handoff.json */ }
   try { settleFindingAnswers(store, runId, worktree, now); } catch { /* the answers stay saved */ }
   try { store.transact(() => store.savepoint(() => routeFailedCheck(store, repo, root, runId, now))); } catch { /* the failure stays on the result */ }
 }

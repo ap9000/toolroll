@@ -189,6 +189,12 @@ describe("a family's record", () => {
     store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at) VALUES (?, ?, ?, 'reviewed', ?, ?)")
       .run(run, high, REPO, JSON.stringify({ version: 1, findings: [{ severity: "HIGH", file: "a.ts", line: 1, scenario: "x" }] }), T0.toISOString());
     expect(stateOf(high, at(1))).toBe("rejected:high-finding");
+    // Unified `finding` blocker rejects even when `build_review.findings_json` is null.
+    const unified = file("unified-high");
+    const unifiedRun = build(unified);
+    store.handle.prepare("INSERT INTO finding (family_root, task_id, repo, source, source_run, severity, tier, invariant_class, file, line, summary, action, sent_by, sent_at) VALUES (?, ?, ?, 'build-review', ?, 'HIGH', 'blocker', 'trust-boundary', 'src/auth.ts', 1, 'auth bypass', 'fix it', 'automatic review', ?)")
+      .run(unified, unified, REPO, unifiedRun, T0.toISOString());
+    expect(stateOf(unified, at(1))).toBe("rejected:high-finding");
     const refuted = file("refuted");
     const proof = build(refuted);
     store.saveProofVerdict(proof, "refuted", ["the report doesn't match the changes"], T0);

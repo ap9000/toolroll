@@ -73,4 +73,11 @@ describe("the build review findings contract", () => {
       if (!parsed.ok) expect(parsed.problem).toMatch(/^findings\[0\].line:/);
     }
   });
+
+  it("carries optional invariantClass and invariantId and refuses invalid invariantClass by path", () => {
+    const classified = { severity: "HIGH", file: "src/auth.ts", line: 10, scenario: "Unauthenticated bypass.", invariantClass: "trust-boundary", invariantId: "inv-auth-1" };
+    expect(parseBuildFindings(JSON.stringify({ version: 1, findings: [classified] }))).toEqual({ ok: true, findings: [classified] });
+    const bad = parseBuildFindings(JSON.stringify({ version: 1, findings: [{ ...classified, invariantClass: "minor" }] }));
+    expect(bad).toEqual({ ok: false, problem: 'findings[0].invariantClass: must be one of "trust-boundary", "functional"' });
+  });
 });

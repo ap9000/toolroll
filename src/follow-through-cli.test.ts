@@ -40,7 +40,9 @@ describe("finding", () => {
     expect((await run("finding", "list", "--task", "t-1")).body["findings"]).toMatchObject([{ summary: "the cache never clears", state: "open", sentBy: "alex" }]);
     expect((await run("finding", "show", id)).body["finding"]).toMatchObject({ file: "src/a.ts", line: 3 });
     expect((await run("finding", "close", id, ...as())).code).toBe(2);
-    expect((await run("finding", "close", id, "--note", "fixed elsewhere", ...as())).body).toMatchObject({ ok: true, closedBy: "alex" });
+    expect((await run("finding", "close", id, "--note", "missing round", ...as())).code).toBe(2);
+    expect((await run("finding", "close", id, "--round", "99", "--note", "stale round", ...as())).body).toMatchObject({ ok: false, reason: "refused" });
+    expect((await run("finding", "close", id, "--round", "1", "--note", "fixed elsewhere", ...as())).body).toMatchObject({ ok: true, closedBy: "alex" });
     expect((await run("finding", "list")).body["findings"]).toEqual([]);
   });
 
@@ -88,7 +90,7 @@ describe("a project-limited person at the terminal", () => {
     const sent = await run_("finding", "send", "t-b", "--note", "from outside", ...as());
     const id = String(sent.body["finding"]);
     expect((await run_("finding", "send", "t-b", "--note", "nope", ...who)).body).toMatchObject({ ok: false, reason: "not-an-approver" });
-    expect((await run_("finding", "close", id, "--note", "nope", ...who)).body).toMatchObject({ ok: false, reason: "not-an-approver" });
+    expect((await run_("finding", "close", id, "--round", "1", "--note", "nope", ...who)).body).toMatchObject({ ok: false, reason: "not-an-approver" });
     expect((await run_("finding", "resend", id, ...who)).body).toMatchObject({ ok: false, reason: "not-an-approver" });
     expect((await run_("task", "before-after", "t-b", "rerun", ...who)).body).toMatchObject({ ok: false, reason: "not-an-approver" });
     expect((await run_("task", "failing-first", "t-b", "on", ...who)).body).toMatchObject({ ok: false, reason: "not-an-approver" });

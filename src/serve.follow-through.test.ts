@@ -64,14 +64,15 @@ test("a person sends a finding from the task page, it shows there as text, and t
   if (section.content.kind === "findings") {
     expect(section.content.items[0]?.line).toContain("<img src=x>");
   }
-  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(finding!.id), note: "fixed elsewhere" })).status).toBe(303);
+  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(finding!.id), round: "99", note: "stale" })).status).toBe(409);
+  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(finding!.id), round: "1", note: "fixed elsewhere" })).status).toBe(303);
   expect(findingsOfTask(store, "t-1")[0]?.state).toBe("closed");
 });
 
 test("a form can't reach another task's finding or a result it doesn't own", async () => {
   const other = sendFinding(store, { taskId: "t-2", source: "person", by: "alex", summary: "not yours" }, T0);
   if (!other.ok) throw new Error(other.message);
-  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(other.id), note: "x" })).status).toBe(409);
+  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(other.id), round: "1", note: "x" })).status).toBe(409);
   expect(findingsOfTask(store, "t-2")[0]?.state).toBe("open");
   expect((await post("/t/t-1/follow-through", { act: "repair", run: "4242" })).status).toBe(409);
   expect((await post("/t/t-1/follow-through", { act: "nonsense" })).status).toBe(409);
@@ -179,8 +180,8 @@ test("finding actions expose close+note and resend contracts by state (including
   // Submitting resend and close against the real server works; empty close note is refused.
   expect((await post("/t/t-1/follow-through", { act: "resend", finding: String(fAccepted.id) })).status).toBe(303);
   expect(findingsOfTask(store, "t-1").find(one => one.id === fAccepted.id)).toMatchObject({ state: "open", rounds: 2 });
-  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(fRejected.id), note: "   " })).status).toBe(409);
-  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(fRejected.id), note: "verified against code" })).status).toBe(303);
+  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(fRejected.id), round: "1", note: "   " })).status).toBe(409);
+  expect((await post("/t/t-1/follow-through", { act: "close", finding: String(fRejected.id), round: "1", note: "verified against code" })).status).toBe(303);
   expect(findingsOfTask(store, "t-1").find(one => one.id === fRejected.id)?.state).toBe("closed");
 
   // When only an answered finding remains non-closed, the findings section stays open for decision.

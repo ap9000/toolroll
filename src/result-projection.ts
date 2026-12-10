@@ -820,7 +820,7 @@ function personCheckItems(proof: ProofBundleView, patchText: string | null, shot
 }
 
 export function hardBlockerOf(assignment: AssignmentSnapshot | null | undefined): string | null {
-  return assignment?.readiness?.blockers.find(one => one.key === "check-failed" || one.key === "high")?.message ?? null;
+  return assignment?.readiness?.blockers.find(one => one.key === "check-failed" || one.key === "high" || one.key === "review-final" || one.key === "review-standing")?.message ?? null;
 }
 
 export function needActionOf(assignment: AssignmentSnapshot | null, status: TaskStatus | null, csrf: string, returnTo: string,

@@ -3,9 +3,9 @@
 /**
  * @param {unknown} store
  * @param {{ runId: number, head: string, evidenceRoot: string, now: Date, releaseFlow?: boolean, nightlyRefreshed?: boolean }} candidate
- * @param {{ assignmentOf?: unknown, verificationEvidence?: unknown, installedScope?: unknown, installedNightly?: unknown }} installed the installed runtime's readers; one without the nightly hold has no installedNightly
+ * @param {{ assignmentOf?: unknown, verificationEvidence?: unknown, installedScope?: unknown, installedNightly?: unknown, installedStanding?: { candidateReviewStanding?: unknown, reviewStandingBlockers?: unknown } | null }} installed the installed runtime's readers; one without the nightly hold has no installedNightly
  */
-export function deploymentCandidate(store, { runId, head, evidenceRoot, now, releaseFlow = false, nightlyRefreshed = false }, { assignmentOf, verificationEvidence, installedScope, installedNightly }) {
+export function deploymentCandidate(store, { runId, head, evidenceRoot, now, releaseFlow = false, nightlyRefreshed = false }, { assignmentOf, verificationEvidence, installedScope, installedNightly, installedStanding = null }) {
   const requireFact = (value, message) => { if (!value) throw Error(message); };
   const run = store.getRun(runId);
   const ref = run ? store.refById(run.taskRef) : null;
@@ -86,10 +86,15 @@ export function deploymentCandidate(store, { runId, head, evidenceRoot, now, rel
     assignment.completion?.digest === assignment.receipt.digest,
     'The lead or user has not marked this exact result complete.');
   // The same readiness guard as task complete, read now: a failed or missing required check, an unresolved
-  // requirement or an unresolved HIGH finding refuses (a requirement a release check covers counts as passed).
+  // requirement, an unresolved HIGH finding, or any candidate review standing failure refuses.
   const blockers = assignment.readiness?.blockers;
   requireFact(Array.isArray(blockers), 'The result\'s readiness could not be read.');
   requireFact(blockers.length === 0, `This result isn't ready to deploy: ${blockers.map(one => one.message).join(' ')}`);
+  requireFact(typeof installedStanding?.candidateReviewStanding === 'function' && typeof installedStanding?.reviewStandingBlockers === 'function',
+    "This runtime can't read the candidate's review standing; update Toolroll before deploying.");
+  const standing = installedStanding.candidateReviewStanding(store, runId, head, scope.digest);
+  const standingBlockers = installedStanding.reviewStandingBlockers(standing, { report: false });
+  requireFact(standingBlockers.length === 0, `This result isn't ready to deploy: ${standingBlockers.map(one => one.message).join(' ')}`);
   // The proofs above only read: every phase proves the candidate on a read-only handle. The reservation against being
   // put away (v145) is its own write, reserveDeployment, which the deployment makes on a writable handle right after.
   return { taskId: ref.externalId, taskRef: run.taskRef, runId, repo: ref.repo, scopeDigest: scope.digest, approvedBy: person.by,

@@ -1,22 +1,27 @@
 /**
- * Findings sent to the task that owns the code (docs/plans/fleet-follow-through.md, part 1).
+ * Unified findings model and candidate-scoped review standing (plan-v2 §2.1–2.2, §2.6).
  *
- * A finding asks the owner for an answer: accepted, with what changed, or rejected, with a reason against the code.
- * Reading one closes nothing. It stays open, and visible, until an answer counts or a person closes it, and a reviewer
- * and an implementer get FINDING_ROUND_LIMIT rounds before it goes to a person.
+ * A finding asks the owner for an answer: fixed (accepted, with a git-diff-verified code change), disagree (rejected,
+ * naming a file at the attempt's commit), or question (escalated immediately). Reading or replying to a finding closes
+ * nothing. Builder text (including `HandoffResult.findingReplies`) is untrusted for the gate: nothing a builder writes
+ * can close a finding or clear candidate review standing by itself.
  *
  * Trust: summary, action, excerpt and every answer can hold model output or repository text. They are data wherever
- * they are read: quoted with `fence` for an agent, and they decide nothing. An answer ends this finding and touches no
- * proof, check or approval, and only a signed-in person (the caller proves it) closes one.
+ * they are read: quoted with `fence` for an agent, and they decide nothing. Only a bound person closure
+ * (`closeFinding` checking `(id, expectedRound, runId, head, scopeDigest)` atomically) or a verified reviewer pass
+ * (for explicitly classified non-protected `functional` findings with a code-verified builder answer, never
+ * `trust-boundary` or unclassified findings) may close a blocker.
  */
 import { z } from "zod";
+import { protectedChanges, type ApprovalRules } from "./approval-policy.js";
 import { fence } from "./brief-fence.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { readingFleet } from "./fleet-schema.js";
 import { buildReviewOf } from "./review-switch.js";
 import { failedVerificationEvidence } from "./verification-evidence.js";
+import { parseHandoffResult } from "./result-evidence-readers.js";
 import { viewedGitSync } from "./teardown-git.js";
-import { FINDINGS_MAX, type BuildFinding } from "./contracts/review-findings.js";
+import { FINDINGS_MAX, type BuildFinding, type InvariantClass } from "./contracts/review-findings.js";
 import type { Store } from "./store.js";
 
 /** A first send and one more: then a person decides. */
@@ -32,9 +37,44 @@ const SAME_PLACE_LINES = 10;
 export const REVIEW_ACTION = "Check this against the code. Fix it and say what changed, or reject it with a reason that names the file.";
 export const CHECK_ACTION = "Find the cause of this failed check. Fix it and say what changed, or reject it with a reason that names the file.";
 
+/** Shared SQL statements so `work-index.ts` `prefetchResultRuns` seeds the exact cache keys `candidateReviewStanding` reads. */
+export const REVIEW_PASS_BY_SOURCE_SQL = "SELECT * FROM review_pass WHERE source_run = ? ORDER BY id DESC";
+export const BLOCKER_FINDINGS_BY_FAMILY_SQL = "SELECT * FROM finding WHERE family_root = ? AND source = 'build-review' AND (tier = 'blocker' OR (tier IS NULL AND severity = 'HIGH')) ORDER BY id ASC";
+export const BUILD_REVIEWS_BY_TASK_SQL = "SELECT run, task_id, state, findings_json, sent_back_as FROM build_review WHERE task_id = ? ORDER BY run ASC";
+export const FINDING_OCCURRENCES_BY_FINDING_SQL = "SELECT review_key, finding_id, source_run FROM finding_occurrence WHERE finding_id = ?";
+export const TASK_SCOPE_DIGEST_SQL = "SELECT digest FROM task_scope WHERE task_id = ?";
+export const REVISION_BRIEF_EDGE_SQL = "SELECT a.id, a.run, a.kind, r.task_ref AS run_task_ref FROM artifact a LEFT JOIN run r ON r.id = a.run WHERE a.id = ?";
+export const VERIFIED_CLOSURES_BY_FINDING_SQL = `SELECT fe.finding_id, fe.run_id AS reviewer_run, fe.sha, fe.receipt_id,
+    rp.source_run, rp.reviewed_head, rp.scope_digest, rp.state AS pass_state,
+    rcr.head AS receipt_head, rcr.status AS receipt_status, rcr.exit_code AS receipt_exit_code,
+    rcr.timed_out AS receipt_timed_out, rcr.approval_digest AS receipt_approval_digest
+  FROM finding_event fe
+  JOIN review_pass rp ON rp.reviewer_run = fe.run_id
+  JOIN review_check_receipt rcr ON rcr.id = fe.receipt_id AND rcr.reviewer_run = fe.run_id AND rcr.source_run = rp.source_run
+  WHERE fe.finding_id = ? AND fe.actor_kind = 'reviewer' AND fe.kind = 'closed'`;
+export const PERSON_WAIVERS_BY_FINDING_SQL = `SELECT fe.finding_id, fe.run_id, fe.sha, fe.verdict AS scope_digest
+  FROM finding_event fe
+  WHERE fe.finding_id = ? AND fe.actor_kind = 'person' AND fe.kind = 'closed'
+    AND fe.id > COALESCE((SELECT MAX(r.id) FROM finding_event r WHERE r.finding_id = fe.finding_id AND r.kind = 'reopened'), 0)`;
+export const APPROVAL_POLICY_BY_REPO_SQL = "SELECT * FROM approval_policy WHERE repo = ?";
+const RUN_BY_ID_SQL = "SELECT * FROM run WHERE id = ?";
+const TASK_REF_BY_ID_SQL = "SELECT id, external_id, repo FROM task_ref WHERE id = ? AND backend = ?";
+const TASK_REF_BY_EXTERNAL_SQL = "SELECT * FROM task_ref WHERE backend = ? AND external_id = ?";
+const BUILD_REVIEW_BY_RUN_SQL = "SELECT * FROM build_review WHERE run = ?";
+const BUILT_IN_BACKEND = "built-in";
+const BACKFILL_CURSOR_KEY = "review-findings-backfill";
+
+const FULL_SHA = /^[0-9a-f]{40}$/i;
+
 /** `lead`: words the lead (a model) drafted, sent only once a person confirmed them; `sent_by` is that person. They are
  * never recorded as the person's own words. */
 export type FindingSource = "build-review" | "person" | "lead" | "check-failure";
+type FindingTier = "blocker" | "follow-up";
+type FindingClosureState = "proposed-close";
+type FindingEscalation = "lead" | "person";
+export type ReviewPassKind = "primary" | "final";
+type ReviewPassMode = "full" | "incremental";
+
 type FindingState = "open" | "accepted" | "rejected" | "with-person" | "closed";
 type FindingAnswer = {
   round: number; run: number; answer: "accepted" | "rejected"; detail: string; file: string | null; line: number | null;
@@ -42,7 +82,20 @@ type FindingAnswer = {
 };
 export type Finding = {
   id: number; familyRoot: string; taskId: string; repo: string | null; source: FindingSource; sourceRun: number | null;
-  severity: "HIGH" | "MEDIUM" | "LOW" | null; file: string | null; line: number | null; summary: string; action: string;
+  severity: "HIGH" | "MEDIUM" | "LOW" | null;
+  tier: FindingTier | null;
+  invariantId: string | null;
+  invariantClass: InvariantClass | null;
+  closureState: FindingClosureState | null;
+  bounces: number;
+  escalation: FindingEscalation | null;
+  verifiedSha: string | null;
+  verifiedByRun: number | null;
+  waivedRun: number | null;
+  waivedHead: string | null;
+  waivedScopeDigest: string | null;
+  followUpTask: string | null;
+  file: string | null; line: number | null; summary: string; action: string;
   excerpt: string | null; revision: string | null; state: FindingState; rounds: number; sentBy: string; sentAt: string;
   deliveredRun: number | null; deliveredHow: "mailbox" | "brief" | null; readAt: string | null;
   closedBy: string | null; closedNote: string | null; closedAt: string | null;
@@ -50,11 +103,127 @@ export type Finding = {
   answer: FindingAnswer | null;
 };
 
-const SOURCE_WORDS: Readonly<Record<FindingSource, string>> = { "build-review": "automatic review", person: "a person", lead: "the lead, confirmed by a person", "check-failure": "the project check" };
+type FindingEventActor = "builder" | "reviewer" | "lead" | "person" | "system" | "check";
+type FindingEventKind =
+  | "opened" | "fixed" | "disagree" | "question"
+  | "close_proposed" | "closed" | "reopened" | "amended" | "escalated" | "follow_up_filed";
+
+type ReviewPassView = {
+  id: number;
+  sourceRun: number;
+  taskId: string;
+  repo: string;
+  passKind: ReviewPassKind;
+  passMode: ReviewPassMode;
+  requestId: number | null;
+  reviewerRun: number | null;
+  state: "pending" | "reviewed" | "not-reviewed";
+  baseHead: string | null;
+  reviewedHead: string | null;
+  scopeDigest: string | null;
+  priorReviewedHead: string | null;
+  comparisonGap: string | null;
+  sentBackAs: string | null;
+  reason: string | null;
+  queuedAt: string;
+  finishedAt: string | null;
+};
+
+type CandidateBlocker = {
+  id: number | null;
+  sourceKey: string | null;
+  file: string | null;
+  line: number | null;
+  summary: string;
+  state: string;
+  closureState: FindingClosureState | null;
+  sourceRun: number | null;
+};
+
+export type CandidateReviewStanding = {
+  runId: number;
+  head: string | null;
+  scopeDigest: string | null;
+  reviewState: "none" | "pending" | "reviewed" | "not-reviewed";
+  primary: ReviewPassView | null;
+  final: ReviewPassView | null;
+  sentBackAs: string | null;
+  unresolvedBlockers: CandidateBlocker[];
+  finalPassBlocker: "pending" | "not-reviewed" | null;
+  mismatchReason: string | null;
+  unreadable: boolean;
+  passed: boolean;
+};
+
+const SOURCE_WORDS: Readonly<Record<FindingSource, string>> = {
+  "build-review": "automatic review",
+  person: "a person",
+  lead: "the lead, confirmed by a person",
+  "check-failure": "the project check",
+};
 export const findingSourceWords = (source: FindingSource): string => SOURCE_WORDS[source];
 /** Who a finding's words are from, naming the person who confirmed the lead's draft: never the person as its author. */
 export const findingFromWords = (finding: Pick<Finding, "source" | "sentBy">): string =>
   finding.source === "lead" ? `the lead, confirmed by ${finding.sentBy}` : SOURCE_WORDS[finding.source];
+
+/** Paths that inherently sit on a security, approval, permission, billing, custody, or data-access trust boundary. */
+const TRUST_BOUNDARY_PATH_RE = /(?:^|\/)(?:\.github\/workflows\/|scripts\/(?:gate-|deploy-|isolated-env|release-verify)|test\/attacks\/|.*(?:auth|approv|fence|sandbox|cred|secret|token|password|session|csrf|xss|cors|oauth|oidc|saml|sso|passkey|webauthn|mfa|otp|permis|grant|policy|trust|security|sigstore|deploy-gate|deploy-candidate|teardown-git|local-owner|crypto|cipher|keychain|vault|kms|rbac|acl|iam|signing|quarantine|confinement|billing|payment|invoice|payout|refund|checkout|subscription|wallet|balance|ledger|charge|stripe|credit|debit|order|pricing|api|route|endpoint|controller|handler|middleware|guard|gate|admin|owner|tenant|org|organization|customer|account|user|member|profile|database|db|sql|query|store|repo|dao|prisma|drizzle|orm|storage|bucket|upload|download|export|import|audit|privacy|pii|webhook|proxy|egress))/i;
+
+/** Scenario language indicating a security, access-control, approval, permission, billing, or data-access defect. */
+const TRUST_BOUNDARY_TEXT_RE = /\b(?:auth(?:entic\w*|oriz\w*)?|unauthenticat\w*|unauthoriz\w*|forbidden|approv(?:al|er|ed|e)?|bypass\w*|privilege\w*|escalat\w*|credential\w*|token\w*|secret\w*|password\w*|passkey\w*|session\w*|csrf|xss|ssrf|sqli|idor|bola|bfla|rce|xxe|redos|injection|sandbox\w*|fence\w*|confinement|escape\w*|symlink\w*|traversal|grant\w*|permission\w*|role\s+check|admin|non[\s-]?admin|scope\s+widen\w*|widen\w*\s+(?:scope|grant|access|permission)|tamper\w*|forg(?:e|ery|ed)|signature\w*|impersonat\w*|spoof\w*|trust[\s-]boundar\w*|untrusted|cross[\s-]?(?:tenant|family|project|customer|user|account|org|organization|team|workspace|owner|session|site|origin)|(?:another|other)\s+(?:customer|user|account|tenant|org|organization|team|workspace|person|owner|member|client|caller|buyer|seller|project)(?:'s|s'|s)?|(?:customer|user|account|tenant|org|organization|team|workspace|owner|member|session|order|invoice|payment|billing|subscription|profile|record|document|file)[\s_-]?ids?|outside\s+(?:their|your|its)\s+(?:access|project|scope)|access\s+control|tenant\s+isolation|ownership\s+check|belonging\s+to\s+(?:another|other)|owned\s+by\s+(?:another|other)|billing|invoice\w*|payment\w*|payout\w*|refund\w*|charge\w*|credit\w*|debit\w*|balance\w*|subscription\w*|checkout|stripe|wallet|entitlement\w*|quota\w*|rate[\s-]?limit\w*|pii|gdpr|hipaa|pci|data\s+(?:access|leak\w*|expos\w*|exfiltrat\w*|breach)|leak(?:s|ed|ing)?\s+(?:data|record\w*|invoice\w*|secret\w*|token\w*|key\w*|info\w*|pii|email\w*|address\w*|private)|expos(?:e|es|ed|ing)\s+(?:private|other|another|sensitive|internal|secret|data|record\w*|invoice\w*)|private\s+(?:data|record\w*|file\w*|key\w*|note\w*|message\w*|invoice\w*|order\w*)|sensitive\s+(?:data|info\w*|field\w*|header\w*)|unrestricted|world[\s-]readable|open\s+redirect|prototype\s+pollution|deserializ\w*|without\s+(?:a\s+)?(?:person|human|approval|auth|permission|consent|password))\b/i;
+
+/**
+ * Monotonic trust-boundary classifier for review findings (fail closed).
+ * - Classification can ONLY make a finding MORE protected (`trust-boundary`), NEVER less.
+ * - Model/reviewer-supplied labels (`origin !== "host"`) can NEVER downgrade a finding to `"functional"`.
+ * - Even host-derived `"functional"` is overridden to `"trust-boundary"` whenever project approval rules or
+ *   auth/approval/permissions/billing/data-access paths or text signals match.
+ */
+function classifyReviewFinding(input: {
+  file: string | null;
+  summary: string;
+  invariantClass?: InvariantClass | null | undefined;
+  origin?: "model" | "host";
+  approvalRules?: ApprovalRules | null | undefined;
+}): InvariantClass {
+  if (input.origin !== "host") return "trust-boundary";
+  if (input.invariantClass !== "functional") return "trust-boundary";
+  if (input.approvalRules != null) {
+    if (input.approvalRules.protectProject) return "trust-boundary";
+    if (input.file !== null && protectedChanges(input.approvalRules, [input.file]).length > 0) {
+      return "trust-boundary";
+    }
+  }
+  if (input.file !== null && TRUST_BOUNDARY_PATH_RE.test(input.file.replaceAll("\\", "/"))) {
+    return "trust-boundary";
+  }
+  if (TRUST_BOUNDARY_TEXT_RE.test(input.summary)) {
+    return "trust-boundary";
+  }
+  return "functional";
+}
+
+function readApprovalRulesFromHandle(store: Pick<Store, "handle">, repo: string | null): ApprovalRules | null {
+  if (repo === null || repo === "") return null;
+  try {
+    const row = store.handle.prepare(APPROVAL_POLICY_BY_REPO_SQL).get(repo);
+    if (row === undefined) return { notRequester: false, protectProject: false, protectedPaths: [] };
+    let protectedPaths: string[] = [];
+    if (typeof row["protected_paths"] === "string") {
+      try {
+        const parsed = JSON.parse(row["protected_paths"]);
+        if (Array.isArray(parsed)) protectedPaths = parsed.filter((x): x is string => typeof x === "string");
+      } catch { /* fail closed below if needed */ }
+    }
+    return {
+      notRequester: Number(row["not_requester"]) === 1,
+      protectProject: Number(row["protect_project"]) === 1,
+      protectedPaths,
+    };
+  } catch {
+    return null;
+  }
+}
 
 /** The family a task belongs to: a broken history keeps the finding on the task it named. */
 export function familyRootOf(store: Store, taskId: string): string {
@@ -68,6 +237,9 @@ export function cleanFindingText(text: string, limit: number): string {
   return redacted.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim().slice(0, limit);
 }
 
+const optText = (value: unknown): string | null => value === null || value === undefined ? null : String(value);
+const optNumber = (value: unknown): number | null => value === null || value === undefined ? null : Number(value);
+
 const answerOf = (row: Record<string, unknown>): FindingAnswer => ({
   round: Number(row["round"]), run: Number(row["run"]), answer: String(row["answer"]) as FindingAnswer["answer"], detail: String(row["detail"]),
   file: row["file"] === null ? null : String(row["file"]), line: row["line"] === null ? null : Number(row["line"]),
@@ -75,20 +247,124 @@ const answerOf = (row: Record<string, unknown>): FindingAnswer => ({
   problem: row["problem"] === null ? null : String(row["problem"]), at: String(row["at"]),
 });
 
-function findingOf(store: Store, row: Record<string, unknown>): Finding {
-  const text = (key: string): string | null => row[key] === null || row[key] === undefined ? null : String(row[key]);
-  const number = (key: string): number | null => row[key] === null || row[key] === undefined ? null : Number(row[key]);
-  const newest = store.handle.prepare("SELECT * FROM finding_answer WHERE finding = ? ORDER BY id DESC LIMIT 1").get(Number(row["id"]));
+function findingOf(store: Pick<Store, "handle">, row: Record<string, unknown>, loadAnswer = true): Finding {
+  const text = (key: string): string | null => optText(row[key]);
+  const number = (key: string): number | null => optNumber(row[key]);
+  const newest = loadAnswer
+    ? store.handle.prepare("SELECT * FROM finding_answer WHERE finding = ? ORDER BY id DESC LIMIT 1").get(Number(row["id"]))
+    : undefined;
+  const source = String(row["source"]) as FindingSource;
+  const severity = text("severity") as Finding["severity"];
+  const rawTier = text("tier") as FindingTier | null;
+  const tier: FindingTier | null = rawTier ?? (source === "build-review" && severity !== null ? (severity === "HIGH" ? "blocker" : "follow-up") : null);
   return {
-    id: Number(row["id"]), familyRoot: String(row["family_root"]), taskId: String(row["task_id"]), repo: text("repo"), source: String(row["source"]) as FindingSource,
-    sourceRun: number("source_run"), severity: text("severity") as Finding["severity"], file: text("file"), line: number("line"), summary: String(row["summary"]), action: String(row["action"]),
+    id: Number(row["id"]), familyRoot: String(row["family_root"]), taskId: String(row["task_id"]), repo: text("repo"), source,
+    sourceRun: number("source_run"), severity, tier,
+    invariantId: text("invariant_id"),
+    invariantClass: text("invariant_class") as InvariantClass | null,
+    closureState: text("closure_state") as FindingClosureState | null,
+    bounces: number("bounces") ?? 0,
+    escalation: text("escalation") as FindingEscalation | null,
+    verifiedSha: text("verified_sha"),
+    verifiedByRun: number("verified_by_run"),
+    waivedRun: number("waived_run"),
+    waivedHead: text("waived_head"),
+    waivedScopeDigest: text("waived_scope_digest"),
+    followUpTask: text("follow_up_task"),
+    file: text("file"), line: number("line"), summary: String(row["summary"]), action: String(row["action"]),
     excerpt: text("excerpt"), revision: text("revision"), state: String(row["state"]) as FindingState, rounds: Number(row["rounds"]), sentBy: String(row["sent_by"]), sentAt: String(row["sent_at"]),
     deliveredRun: number("delivered_run"), deliveredHow: text("delivered_how") as Finding["deliveredHow"], readAt: text("read_at"),
     closedBy: text("closed_by"), closedNote: text("closed_note"), closedAt: text("closed_at"), answer: newest === undefined ? null : answerOf(newest),
   };
 }
 
-export function getFinding(store: Store, id: number): Finding | null {
+export function appendFindingEvent(
+  store: Pick<Store, "handle">,
+  event: {
+    findingId: number;
+    actorKind: FindingEventActor;
+    runId?: number | null;
+    round?: number;
+    kind: FindingEventKind;
+    sha?: string | null;
+    file?: string | null;
+    line?: number | null;
+    detail?: string | null;
+    receiptId?: number | null;
+    verdict?: string | null;
+    problem?: string | null;
+    at: string;
+  },
+): number | null {
+  return readingFleet(() => {
+    const made = store.handle.prepare(`INSERT INTO finding_event (
+      finding_id, actor_kind, run_id, round, kind, sha, file, line, detail, receipt_id, verdict, problem, at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        event.findingId,
+        event.actorKind,
+        event.runId ?? null,
+        event.round ?? 1,
+        event.kind,
+        event.sha ?? null,
+        event.file ?? null,
+        event.line ?? null,
+        event.detail ?? null,
+        event.receiptId ?? null,
+        event.verdict ?? null,
+        event.problem ?? null,
+        event.at,
+      );
+    return Number(made.lastInsertRowid);
+  }, null);
+}
+
+/** Record a `build-review:<run>:<index>` identity onto the `finding` it created, reused, or conservatively projected. */
+export function recordFindingOccurrence(
+  store: Pick<Store, "handle">,
+  reviewKey: string,
+  findingId: number,
+  sourceRun: number | null,
+  at: string,
+): void {
+  readingFleet(() => {
+    store.handle.prepare("INSERT OR IGNORE INTO finding_occurrence (review_key, finding_id, source_run, at) VALUES (?, ?, ?, ?)")
+      .run(reviewKey, findingId, sourceRun, at);
+  }, undefined);
+}
+
+function reviewPassOf(row: Record<string, unknown>): ReviewPassView {
+  return {
+    id: Number(row["id"]),
+    sourceRun: Number(row["source_run"]),
+    taskId: String(row["task_id"]),
+    repo: String(row["repo"]),
+    passKind: (row["pass_kind"] === "final" ? "final" : "primary") as ReviewPassKind,
+    passMode: (row["pass_mode"] === "incremental" ? "incremental" : "full") as ReviewPassMode,
+    requestId: optNumber(row["request_id"]),
+    reviewerRun: optNumber(row["reviewer_run"]),
+    state: String(row["state"]) as ReviewPassView["state"],
+    baseHead: optText(row["base_head"]),
+    reviewedHead: optText(row["reviewed_head"]),
+    scopeDigest: optText(row["scope_digest"]),
+    priorReviewedHead: optText(row["prior_reviewed_head"]),
+    comparisonGap: optText(row["comparison_gap"]),
+    sentBackAs: optText(row["sent_back_as"]),
+    reason: optText(row["reason"]),
+    queuedAt: String(row["queued_at"]),
+    finishedAt: optText(row["finished_at"]),
+  };
+}
+
+/** All review passes recorded for a source run, newest first. Empty on pre-v212 databases. */
+function reviewPassesOf(store: Pick<Store, "handle">, sourceRunId: number): ReviewPassView[] {
+  return readingFleet(
+    () => store.handle.prepare(REVIEW_PASS_BY_SOURCE_SQL).all(sourceRunId).map(reviewPassOf),
+    [],
+  );
+}
+
+export function getFinding(store: Pick<Store, "handle">, id: number): Finding | null {
   return readingFleet(() => {
     const row = store.handle.prepare("SELECT * FROM finding WHERE id = ?").get(id);
     return row === undefined ? null : findingOf(store, row);
@@ -144,7 +420,13 @@ export function sameFinding(a: { file: string | null; line: number | null; summa
 
 export type SendInput = {
   taskId: string; source: FindingSource; by: string; summary: string; action?: string; file?: string | null; line?: number | null;
-  severity?: Finding["severity"]; run?: number | null; excerpt?: string | null; revision?: string | null;
+  severity?: Finding["severity"];
+  tier?: FindingTier | null;
+  invariantId?: string | null;
+  invariantClass?: InvariantClass | null;
+  /** Origin of `invariantClass`: defaults to `"model"` (can never downgrade to `"functional"`). */
+  invariantClassOrigin?: "model" | "host";
+  run?: number | null; excerpt?: string | null; revision?: string | null;
   /** The source's own identity: a repeat of the same key is the same finding. */
   key?: string | null;
 };
@@ -162,14 +444,23 @@ function liveRunOf(store: Store, taskId: string, now: Date): number | null {
 }
 
 /** Tell a person a finding has used its rounds: once per round, never for a put-away task (enqueueNotification). */
-function handToPerson(store: Store, finding: Pick<Finding, "id" | "taskId" | "summary" | "file" | "rounds" | "deliveredRun" | "sourceRun">, now: Date): void {
+function handToPerson(store: Store, finding: Pick<Finding, "id" | "taskId" | "summary" | "file" | "rounds" | "deliveredRun" | "sourceRun">, now: Date, reason?: string): void {
   const taskRef = store.lookupRef(finding.taskId)?.id;
-  store.handle.prepare("UPDATE finding SET state = 'with-person' WHERE id = ?").run(finding.id);
+  store.handle.prepare("UPDATE finding SET state = 'with-person', escalation = 'person' WHERE id = ?").run(finding.id);
+  appendFindingEvent(store, {
+    findingId: finding.id,
+    actorKind: "system",
+    runId: finding.deliveredRun ?? finding.sourceRun,
+    round: finding.rounds,
+    kind: "escalated",
+    detail: reason ?? `Escalated to person after ${finding.rounds} round(s).`,
+    at: now.toISOString(),
+  });
   store.enqueueNotification({
     ...(taskRef === undefined ? {} : { source: { taskRef } }),
     dedupeKey: `finding-person:${finding.id}:${finding.rounds}`, kind: "finding", pushClass: "attention",
     subject: `Finding #${finding.id} needs you`,
-    body: `The reviewer and the agent have gone ${finding.rounds} rounds on ${finding.file ?? "this finding"} without settling it. Read both sides on ${finding.taskId} and decide.`,
+    body: reason ?? `The reviewer and the agent have gone ${finding.rounds} rounds on ${finding.file ?? "this finding"} without settling it. Read both sides on ${finding.taskId} and decide.`,
     link: `/t/${encodeURIComponent(finding.taskId)}#findings`,
   }, now);
 }
@@ -184,70 +475,328 @@ export function sendFinding(store: Store, input: SendInput, now: Date): SendAnsw
   const file = input.file == null ? null : cleanFindingText(input.file, 300) || null;
   const line = file === null || input.line == null ? null : input.line;
   if (line !== null && (!Number.isInteger(line) || line < 1 || line > 10_000_000)) return { ok: false, reason: "invalid", message: "The line must be a whole number from 1." };
+  const tier: FindingTier | null = input.tier !== undefined
+    ? input.tier
+    : input.source === "build-review" && input.severity != null
+      ? (input.severity === "HIGH" ? "blocker" : "follow-up")
+      : null;
   return store.transact((): SendAnswer => {
     const root = familyRootOf(store, input.taskId);
-    if (input.key != null) {
-      const earlier = store.handle.prepare("SELECT id, rounds FROM finding WHERE source_key = ?").get(input.key);
-      if (earlier !== undefined) return { ok: true, id: Number(earlier["id"]), standing: "already-sent", round: Number(earlier["rounds"]) };
-    }
-    const family = store.handle.prepare("SELECT * FROM finding WHERE family_root = ? AND state <> 'closed' ORDER BY id DESC").all(root).map(row => findingOf(store, row));
-    // A review's wording drifts between rounds, so nearly the same place counts. A person's note counts only word for word:
-    // two different things to say about one function are two findings.
-    const repeat = family.find(one => input.source === "build-review" ? sameFinding(one, { file, line, summary }) : one.file === file && words(one.summary) === words(summary));
-    if (repeat !== undefined) {
-      if (repeat.state === "open") return { ok: true, id: repeat.id, standing: "already-sent", round: repeat.rounds };
-      return resendLocked(store, repeat, now);
-    }
-    const live = liveRunOf(store, input.taskId, now);
     const ref = store.lookupRef(input.taskId);
-    const revision = input.revision ?? (ref === null ? null : store.lastBuilderRun(ref.id)?.headRevision ?? null);
+    const repo = ref?.repo ?? null;
+    const approvalRules = repo === null ? null : store.approvalRules(repo);
+    const invariantClass: InvariantClass | null = input.source === "build-review"
+      ? classifyReviewFinding({
+          file,
+          summary,
+          invariantClass: input.invariantClass,
+          origin: input.invariantClassOrigin ?? "model",
+          approvalRules,
+        })
+      : (input.invariantClass ?? null);
+    const runObj = input.run != null ? store.getRun(input.run) : null;
+    const revision = input.revision ?? runObj?.headRevision ?? (ref === null ? null : store.lastBuilderRun(ref.id)?.headRevision ?? null);
+
+    if (input.key != null) {
+      const earlier = store.handle.prepare("SELECT id, rounds FROM finding WHERE source_key = ?").get(input.key)
+        ?? readingFleet(() => store.handle.prepare("SELECT f.id, f.rounds FROM finding_occurrence fo JOIN finding f ON f.id = fo.finding_id WHERE fo.review_key = ?").get(input.key), undefined);
+      if (earlier !== undefined) {
+        recordFindingOccurrence(store, input.key, Number(earlier["id"]), input.run ?? null, now.toISOString());
+        return { ok: true, id: Number(earlier["id"]), standing: "already-sent", round: Number(earlier["rounds"]) };
+      }
+    }
+
+    // Reuse only findings this run can act on: a sibling's finding cannot be closed here.
+    const ownerTask = runObj === null ? input.taskId : (store.externalIdFor(runObj.taskRef) ?? input.taskId);
+    const ancestry = input.source === "build-review" ? provenAncestryOf(store, ownerTask) : null;
+    const onBranch = (one: Finding): boolean => ancestry === null || input.run == null
+      || findingAppliesToCandidate(store, one, input.run, ownerTask, ancestry);
+    const family = store.handle.prepare("SELECT * FROM finding WHERE family_root = ? AND state <> 'closed' ORDER BY id DESC").all(root)
+      .map(row => findingOf(store, row)).filter(onBranch);
+    // A review's wording drifts between rounds, so nearly the same place counts across runs of the same tier
+    // (never collapsing two distinct findings from the same review run or mixing blockers with follow-ups).
+    // A person's note counts only word for word: two different things to say about one function are two findings.
+    let repeat = family.find(one => input.source === "build-review"
+      ? one.source === "build-review"
+        && (input.run == null || one.sourceRun !== input.run)
+        && (one.tier === null || tier === null || one.tier === tier)
+        && sameFinding(one, { file, line, summary })
+      : one.file === file && words(one.summary) === words(summary));
+    // If a blocker was waived for an earlier candidate and a later run's review raises it again, reuse and reopen the
+    // same finding rather than spawning a duplicate blocker alongside the earlier unwaived-for-this-candidate row.
+    if (repeat === undefined && input.source === "build-review" && input.run != null) {
+      const earlierWaived = store.handle.prepare("SELECT * FROM finding WHERE family_root = ? AND state = 'closed' AND source = 'build-review' AND waived_run IS NOT NULL AND waived_run < ? ORDER BY id DESC")
+        .all(root, input.run).map(row => findingOf(store, row)).filter(onBranch);
+      repeat = earlierWaived.find(one => (one.tier === null || tier === null || one.tier === tier) && sameFinding(one, { file, line, summary }));
+    }
+
+    if (repeat !== undefined) {
+      // Persist the new review identity onto the reused finding so candidate standing never spawns a phantom blocker.
+      if (input.key != null) {
+        recordFindingOccurrence(store, input.key, repeat.id, input.run ?? null, now.toISOString());
+      }
+      // Monotonic upgrades only: never downgrade a trust-boundary finding or a blocker.
+      if (invariantClass === "trust-boundary" && repeat.invariantClass !== "trust-boundary") {
+        store.handle.prepare("UPDATE finding SET invariant_class = 'trust-boundary' WHERE id = ?").run(repeat.id);
+      } else if (invariantClass !== null && repeat.invariantClass === null) {
+        store.handle.prepare("UPDATE finding SET invariant_class = ? WHERE id = ?").run(invariantClass, repeat.id);
+      }
+      if (tier === "blocker" && repeat.tier !== "blocker") {
+        store.handle.prepare("UPDATE finding SET tier = 'blocker', severity = COALESCE(severity, 'HIGH') WHERE id = ?").run(repeat.id);
+      } else if (tier !== null && repeat.tier === null) {
+        store.handle.prepare("UPDATE finding SET tier = ?, severity = COALESCE(severity, ?) WHERE id = ?").run(tier, input.severity ?? null, repeat.id);
+      }
+      if (input.invariantId != null && repeat.invariantId === null) {
+        store.handle.prepare("UPDATE finding SET invariant_id = ? WHERE id = ?").run(input.invariantId, repeat.id);
+      }
+      if (repeat.state === "open") {
+        if (revision !== null && FULL_SHA.test(revision) && revision !== repeat.revision) {
+          store.handle.prepare("UPDATE finding SET revision = ? WHERE id = ?").run(revision, repeat.id);
+        }
+        return { ok: true, id: repeat.id, standing: "already-sent", round: repeat.rounds };
+      }
+      return resendLocked(store, repeat, now, input.run ?? null, revision, repeat.state === "closed" && repeat.waivedRun !== null);
+    }
+
+    const live = liveRunOf(store, input.taskId, now);
     const excerpt = input.excerpt == null ? null : cleanFindingText(input.excerpt, FINDING_EXCERPT_LIMIT) || null;
-    const made = store.handle.prepare(`INSERT INTO finding (family_root, task_id, repo, source, source_key, source_run, severity, file, line, summary, action, excerpt, revision, sent_by, sent_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(root, input.taskId, ref?.repo ?? null, input.source, input.key ?? null, input.run ?? null, input.severity ?? null, file, line, summary, action, excerpt, revision, input.by, now.toISOString());
+    const made = store.handle.prepare(`INSERT INTO finding (
+      family_root, task_id, repo, source, source_key, source_run, severity, tier, invariant_id, invariant_class,
+      file, line, summary, action, excerpt, revision, sent_by, sent_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        root, input.taskId, repo, input.source, input.key ?? null, input.run ?? null,
+        input.severity ?? null, tier, input.invariantId ?? null, invariantClass,
+        file, line, summary, action, excerpt, revision, input.by, now.toISOString(),
+      );
+    const id = Number(made.lastInsertRowid);
+    if (input.key != null) {
+      recordFindingOccurrence(store, input.key, id, input.run ?? null, now.toISOString());
+    }
+    const actorKind: FindingEventActor = input.source === "build-review" ? "reviewer" : input.source === "check-failure" ? "check" : input.source === "lead" ? "lead" : "person";
+    appendFindingEvent(store, {
+      findingId: id,
+      actorKind,
+      runId: input.run ?? null,
+      round: 1,
+      kind: "opened",
+      sha: revision,
+      file,
+      line,
+      detail: summary,
+      at: now.toISOString(),
+    });
     store.bumpWake();
-    return { ok: true, id: Number(made.lastInsertRowid), standing: live === null ? "next-attempt" : "running", round: 1 };
+    return { ok: true, id, standing: live === null ? "next-attempt" : "running", round: 1 };
   });
 }
 
-function resendLocked(store: Store, finding: Finding, now: Date): SendAnswer {
-  if (finding.state === "closed") return { ok: false, reason: "closed", message: `Finding #${finding.id} is closed.` };
+function resendLocked(store: Store, finding: Finding, now: Date, sourceRun: number | null = null, newRevision: string | null = null, allowWaivedReopen = false): SendAnswer {
+  if (finding.state === "closed" && !allowWaivedReopen) return { ok: false, reason: "closed", message: `Finding #${finding.id} is closed.` };
   if (finding.state === "with-person") return { ok: true, id: finding.id, standing: "with-person", round: finding.rounds };
   if (finding.rounds >= FINDING_ROUND_LIMIT) {
+    if (finding.state === "closed") {
+      store.handle.prepare("UPDATE finding SET state = 'with-person', closure_state = NULL, escalation = 'person', verified_sha = NULL, verified_by_run = NULL, waived_run = NULL, waived_head = NULL, waived_scope_digest = NULL WHERE id = ?")
+        .run(finding.id);
+    }
     handToPerson(store, finding, now);
     return { ok: true, id: finding.id, standing: "with-person", round: finding.rounds };
   }
   const round = finding.rounds + 1;
-  store.handle.prepare("UPDATE finding SET state = 'open', rounds = ?, delivered_run = NULL, delivered_how = NULL, delivered_at = NULL, read_at = NULL WHERE id = ?").run(round, finding.id);
+  const bounces = finding.bounces + 1;
+  const updatedRevision = newRevision !== null && FULL_SHA.test(newRevision) ? newRevision : finding.revision;
+  store.handle.prepare("UPDATE finding SET state = 'open', closure_state = NULL, rounds = ?, bounces = ?, revision = ?, delivered_run = NULL, delivered_how = NULL, delivered_at = NULL, read_at = NULL, closed_by = NULL, closed_note = NULL, closed_at = NULL, verified_sha = NULL, verified_by_run = NULL, waived_run = NULL, waived_head = NULL, waived_scope_digest = NULL WHERE id = ?")
+    .run(round, bounces, updatedRevision, finding.id);
+  appendFindingEvent(store, {
+    findingId: finding.id,
+    actorKind: finding.source === "build-review" ? "reviewer" : "person",
+    runId: sourceRun ?? finding.sourceRun,
+    round,
+    kind: "reopened",
+    sha: updatedRevision,
+    detail: `Reopened for round ${round}.`,
+    at: now.toISOString(),
+  });
   store.bumpWake();
   return { ok: true, id: finding.id, standing: liveRunOf(store, finding.taskId, now) === null ? "next-attempt" : "running", round };
 }
 
-/** Send an answered finding back to its owner: one more round, or to a person once the rounds are used. */
+/** Send an answered (or candidate-waived) finding back to its owner: one more round, or to a person once the rounds are used. */
 export function resendFinding(store: Store, id: number, now: Date): SendAnswer {
   return store.transact((): SendAnswer => {
     const finding = getFinding(store, id);
     if (finding === null) return { ok: false, reason: "unknown-task", message: `no finding #${id}` };
     if (finding.state === "open") return { ok: true, id, standing: "already-sent", round: finding.rounds };
-    return resendLocked(store, finding, now);
+    const allowCandidateReopen = finding.state === "closed" && (finding.waivedRun !== null || finding.verifiedSha !== null);
+    return resendLocked(store, finding, now, null, null, allowCandidateReopen);
   });
 }
 
-/** A person's decision on a finding. The caller has proved the person. */
-export function closeFinding(store: Store, id: number, by: string, note: string, now: Date): { ok: true } | { ok: false; message: string } {
-  const words = cleanFindingText(note, FINDING_TEXT_LIMIT);
-  if (words === "") return { ok: false, message: "Say why it can close." };
-  return store.transact(() => {
-    const closed = store.handle.prepare("UPDATE finding SET state = 'closed', closed_by = ?, closed_note = ?, closed_at = ? WHERE id = ? AND state <> 'closed'").run(by, words, now.toISOString(), id);
-    return Number(closed.changes) === 1 ? { ok: true as const } : { ok: false as const, message: `Finding #${id} is closed already, or doesn't exist.` };
+export type CloseFindingInput = {
+  id: number;
+  expectedRound: number;
+  runId: number | null;
+  head: string | null;
+  scopeDigest: string | null;
+  by: string;
+  note: string;
+};
+
+type CloseFindingResult =
+  | { ok: true }
+  | { ok: false; reason: "invalid" | "not-found" | "stale" | "unbound" | "wrong-family"; message: string };
+
+/**
+ * Bound human closure (plan-v2 §2.2): checks and writes atomically against `(id, expectedRound, runId, head, scopeDigest)`,
+ * rejecting stale cards, unbound review/blocker closures, and sibling cross-closure. The caller has proved the person.
+ */
+export function closeFinding(store: Store, input: CloseFindingInput, now: Date): CloseFindingResult {
+  const words = cleanFindingText(input.note, FINDING_TEXT_LIMIT);
+  if (words === "") return { ok: false, reason: "invalid", message: "Say why it can close." };
+  if (!Number.isSafeInteger(input.id) || input.id < 1) return { ok: false, reason: "invalid", message: "Invalid finding id." };
+  if (!Number.isSafeInteger(input.expectedRound) || input.expectedRound < 1) {
+    return { ok: false, reason: "stale", message: "Specify the exact round you reviewed before closing." };
+  }
+  return store.transact((): CloseFindingResult => {
+    const finding = getFinding(store, input.id);
+    const runId = input.runId;
+    const head = input.head?.trim() || null;
+    const scopeDigest = input.scopeDigest?.trim() || null;
+    const requiresCandidate = finding !== null && (finding.source === "build-review" || finding.tier === "blocker");
+    const alreadyWaivedExact = finding !== null
+      && finding.state === "closed"
+      && runId !== null
+      && head !== null
+      && scopeDigest !== null
+      && (
+        (finding.waivedRun === runId && finding.waivedHead === head && finding.waivedScopeDigest === scopeDigest)
+        || readingFleet(
+          () => store.handle.prepare(PERSON_WAIVERS_BY_FINDING_SQL).all(finding.id)
+            .some(r => optNumber(r["run_id"]) === runId && optText(r["sha"]) === head && optText(r["scope_digest"]) === scopeDigest),
+          false,
+        )
+      );
+    const rewaivingNewCandidate =
+      finding !== null &&
+      finding.state === "closed" &&
+      requiresCandidate &&
+      (finding.waivedRun !== null || finding.verifiedSha !== null) &&
+      runId !== null &&
+      Number.isSafeInteger(runId) &&
+      head !== null &&
+      scopeDigest !== null &&
+      !alreadyWaivedExact;
+    if (finding === null || (finding.state === "closed" && !rewaivingNewCandidate)) {
+      return { ok: false, reason: "not-found", message: `Finding #${input.id} is closed already, or doesn't exist.` };
+    }
+    if (finding.rounds !== input.expectedRound) {
+      return {
+        ok: false,
+        reason: "stale",
+        message: `Finding #${input.id} moved to round ${finding.rounds} (you saw round ${input.expectedRound}). Reload and review the latest round before closing.`,
+      };
+    }
+
+    const anyCandidateField = runId !== null || head !== null || scopeDigest !== null;
+
+    if (requiresCandidate || anyCandidateField) {
+      if (runId === null || !Number.isSafeInteger(runId) || runId < 1 || head === null || !FULL_SHA.test(head) || scopeDigest === null) {
+        return {
+          ok: false,
+          reason: "unbound",
+          message: "Closing a review finding requires the exact --round, --run, --head, and --scope-digest it was reviewed against.",
+        };
+      }
+      const run = store.getRun(runId);
+      if (run === null) {
+        return { ok: false, reason: "stale", message: `Run #${runId} no longer exists.` };
+      }
+      if (run.role !== "builder") {
+        return { ok: false, reason: "unbound", message: `Run #${runId} is not a builder candidate.` };
+      }
+      const ownerTask = store.externalIdFor(run.taskRef);
+      if (ownerTask === null || familyRootOf(store, ownerTask) !== finding.familyRoot) {
+        return {
+          ok: false,
+          reason: "wrong-family",
+          message: `Run #${runId} does not belong to finding #${input.id}'s task family.`,
+        };
+      }
+      if (finding.sourceRun !== null && run.id < finding.sourceRun) {
+        return {
+          ok: false,
+          reason: "stale",
+          message: `Run #${runId} predates finding #${input.id} (raised on run #${finding.sourceRun}).`,
+        };
+      }
+      if (!findingAppliesToCandidate(store, finding, run.id, ownerTask)) {
+        return {
+          ok: false,
+          reason: "wrong-family",
+          message: `Run #${runId} (${ownerTask}) does not descend from finding #${input.id}'s task (${finding.taskId}).`,
+        };
+      }
+      const actualHead = run.headRevision ?? run.baseRevision ?? null;
+      if (actualHead === null || actualHead !== head) {
+        return {
+          ok: false,
+          reason: "stale",
+          message: `Run #${runId} is at a different commit than the card you reviewed. Reload and review again.`,
+        };
+      }
+      const scope = store.getScope(ownerTask);
+      const actualScopeDigest = run.scopeDigest ?? scope?.digest ?? null;
+      if (actualScopeDigest === null || actualScopeDigest !== scopeDigest) {
+        return {
+          ok: false,
+          reason: "stale",
+          message: "The task's approved scope changed since you opened this card. Reload and review again.",
+        };
+      }
+    }
+
+    const closed = rewaivingNewCandidate
+      ? store.handle.prepare(`UPDATE finding
+          SET state = 'closed', closure_state = NULL, closed_by = ?, closed_note = ?, closed_at = ?,
+              verified_sha = NULL, verified_by_run = NULL,
+              waived_run = ?, waived_head = ?, waived_scope_digest = ?
+          WHERE id = ? AND state = 'closed' AND rounds = ?
+            AND waived_run IS ? AND waived_head IS ? AND waived_scope_digest IS ? AND verified_sha IS ?`)
+          .run(
+            input.by, words, now.toISOString(), runId, head, scopeDigest,
+            input.id, input.expectedRound,
+            finding.waivedRun, finding.waivedHead, finding.waivedScopeDigest, finding.verifiedSha,
+          )
+      : store.handle.prepare(`UPDATE finding
+          SET state = 'closed', closure_state = NULL, closed_by = ?, closed_note = ?, closed_at = ?,
+              verified_sha = NULL, verified_by_run = NULL,
+              waived_run = ?, waived_head = ?, waived_scope_digest = ?
+          WHERE id = ? AND state <> 'closed' AND rounds = ?`)
+          .run(input.by, words, now.toISOString(), runId, head, scopeDigest, input.id, input.expectedRound);
+    if (Number(closed.changes) !== 1) {
+      return { ok: false, reason: "stale", message: `Finding #${input.id} changed before it could close.` };
+    }
+    appendFindingEvent(store, {
+      findingId: input.id,
+      actorKind: "person",
+      runId,
+      round: input.expectedRound,
+      kind: "closed",
+      sha: head,
+      detail: words,
+      verdict: scopeDigest,
+      at: now.toISOString(),
+    });
+    store.bumpWake();
+    return { ok: true };
   });
 }
 
 const FINDING_PRIORITY: Readonly<Record<string, number>> = { HIGH: 0, MEDIUM: 2, LOW: 3 };
-const findingPriority = (finding: Pick<Finding, "severity">): number =>
-  finding.severity === null ? 1 : (FINDING_PRIORITY[finding.severity] ?? 3);
+const findingPriority = (finding: Pick<Finding, "severity" | "tier">): number =>
+  finding.tier === "blocker" ? 0 : finding.severity === null ? 1 : (FINDING_PRIORITY[finding.severity] ?? 3);
 
-/** The open findings of a run's family it has not been given yet, prioritized with HIGH blockers first. */
+/** The open findings of a run's family it has not been given yet, prioritized with blockers/HIGHs first. */
 export function undeliveredFindings(store: Store, taskRef: number, runId: number): Finding[] {
   return readingFleet(() => {
     const taskId = store.refById(taskRef)?.externalId;
@@ -279,30 +828,105 @@ export function markFindingRead(store: Store, id: number, runId: number, now: Da
 }
 
 const line = z.string().min(1).max(ANSWER_TEXT_LIMIT);
-/** An answer as an agent writes it. Its `key` proves the attempt's own folder wrote it, nothing more. */
+/** An answer as an agent writes it. Accepts legacy `accepted`/`rejected` and v2 `fixed`/`disagree`/`question`. */
 export const findingAnswerSchema = z.strictObject({
   key: z.string().min(1).max(64),
   finding: z.number().int().min(1),
-  answer: z.enum(["accepted", "rejected"]),
+  answer: z.enum(["accepted", "rejected", "fixed", "disagree", "question"]),
   detail: line,
   file: z.string().min(1).max(300).optional(),
   line: z.number().int().min(1).max(10_000_000).optional(),
 });
 export type FindingAnswerFile = z.infer<typeof findingAnswerSchema>;
 
-/** Save what an attempt answered. It counts only when that attempt settles (settleFindingAnswers). A finding this run
- * was not given, or one no longer open, takes no answer. */
+/**
+ * Save what an attempt answered. `fixed`/`disagree` alias `accepted`/`rejected` and count only when that attempt
+ * settles (`settleFindingAnswers`). `question` escalates immediately to `with-person`.
+ * A finding this run was not given, or one no longer open, takes no answer. Nothing here can close a finding.
+ */
 export function saveFindingAnswer(store: Store, runId: number, answer: FindingAnswerFile, now: Date): boolean {
   return store.transact(() => {
-    const finding = store.handle.prepare("SELECT rounds FROM finding WHERE id = ? AND delivered_run = ? AND state = 'open'").get(answer.finding, runId);
-    if (finding === undefined) return false;
+    const row = store.handle.prepare("SELECT * FROM finding WHERE id = ? AND delivered_run = ? AND state = 'open'").get(answer.finding, runId);
+    if (row === undefined) return false;
+    const finding = findingOf(store, row);
     const detail = cleanFindingText(answer.detail, ANSWER_TEXT_LIMIT);
     if (detail === "") return false;
+    if (answer.answer === "question") {
+      appendFindingEvent(store, {
+        findingId: finding.id,
+        actorKind: "builder",
+        runId,
+        round: finding.rounds,
+        kind: "question",
+        file: answer.file ?? finding.file,
+        line: answer.line ?? finding.line,
+        detail,
+        at: now.toISOString(),
+      });
+      handToPerson(store, finding, now, `Builder asked a question on finding #${finding.id} (${finding.file ?? "this finding"}): ${detail}`);
+      store.bumpWake();
+      return true;
+    }
+    const normalized: "accepted" | "rejected" = answer.answer === "fixed" || answer.answer === "accepted" ? "accepted" : "rejected";
     const saved = store.handle.prepare(`INSERT INTO finding_answer (finding, round, run, answer, detail, file, line, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (finding, round, run) DO UPDATE SET answer = excluded.answer, detail = excluded.detail, file = excluded.file, line = excluded.line, at = excluded.at WHERE state = 'saved'`)
-      .run(answer.finding, Number(finding["rounds"]), runId, answer.answer, detail, answer.file ?? null, answer.line ?? null, now.toISOString());
+      .run(answer.finding, finding.rounds, runId, normalized, detail, answer.file ?? null, answer.line ?? null, now.toISOString());
     return Number(saved.changes) === 1;
   });
+}
+
+type HandoffFindingReplyInput = {
+  findingId: number;
+  reply: "fixed" | "disagree" | "question";
+  sha?: string | undefined;
+  reason?: string | undefined;
+  file?: string | undefined;
+};
+
+/**
+ * Ingest builder `findingReplies` from a typed `HandoffResult` (plan-v2 §2.6).
+ * Security: builder text (including any claimed `sha`) is untrusted for the gate; this ONLY saves replies for open
+ * findings delivered to `runId` (or escalates `question`) and NEVER closes any finding or clears any blocker.
+ */
+function ingestHandoffFindingReplies(
+  store: Store,
+  runId: number,
+  replies: readonly HandoffFindingReplyInput[],
+  now: Date,
+): number {
+  if (replies.length === 0) return 0;
+  let saved = 0;
+  for (const one of replies) {
+    const finding = getFinding(store, one.findingId);
+    if (finding === null || finding.state !== "open" || finding.deliveredRun !== runId) continue;
+    const detail = cleanFindingText(one.reason ?? (one.reply === "fixed" ? "Fixed in this attempt." : ""), ANSWER_TEXT_LIMIT);
+    if (detail === "") continue;
+    const citedFile = one.file !== undefined ? one.file : (one.reply === "disagree" ? (finding.file ?? undefined) : undefined);
+    const ok = saveFindingAnswer(
+      store,
+      runId,
+      {
+        key: "handoff-result",
+        finding: one.findingId,
+        answer: one.reply,
+        detail,
+        ...(citedFile === undefined ? {} : { file: citedFile }),
+      },
+      now,
+    );
+    if (ok) saved++;
+  }
+  return saved;
+}
+
+/**
+ * Production reply-channel ingestion: reads the verified `handoff` artifact for `runId` and ingests any typed
+ * `HandoffResult.findingReplies` before `settleFindingAnswers` verifies them against the real git diff.
+ */
+export function ingestRunHandoffFindingReplies(store: Store, root: string, runId: number, now: Date): number {
+  const parsed = parseHandoffResult(store.artifactsFor(runId), root);
+  if (!parsed.ok || parsed.result.findingReplies === undefined || parsed.result.findingReplies.length === 0) return 0;
+  return ingestHandoffFindingReplies(store, runId, parsed.result.findingReplies, now);
 }
 
 /** A path as a repository names one: relative, inside, and never read as an option. */
@@ -310,41 +934,127 @@ const repoPath = (path: string): boolean => path !== "" && !path.startsWith("/")
 
 /** Whether the file an answer names is in the code at that commit. The checkout is the agent's: the hardened git reads it. */
 function fileAt(worktree: string, head: string, path: string): boolean {
-  if (!repoPath(path) || !/^[a-f0-9]{40}$/.test(head)) return false;
+  if (!repoPath(path) || !FULL_SHA.test(head)) return false;
   try { return viewedGitSync(worktree, ["cat-file", "-e", `${head}:${path}`], { timeoutMs: 5_000 }).status === 0; } catch { return false; }
+}
+
+/** Changed file paths between `fromSha` and `toSha`, read via hardened git. Null whenever git cannot compare them. */
+function diffChangedFiles(worktree: string, fromSha: string, toSha: string): Set<string> | null {
+  if (!FULL_SHA.test(fromSha) || !FULL_SHA.test(toSha)) return null;
+  try {
+    const res = viewedGitSync(worktree, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", `${fromSha}..${toSha}`], { timeoutMs: 5_000 });
+    if (res.status !== 0) return null;
+    return new Set(res.stdout.split("\n").map(s => s.trim()).filter(Boolean));
+  } catch {
+    return null;
+  }
 }
 
 /**
  * The attempt has settled: each answer it saved counts or is refused, against what the machine saw, not what it said.
- * Accepted needs a commit past the revision the finding was sent about. Rejected needs a file that exists at the run's
- * commit. A refused answer leaves the finding open, and the next attempt gets it again.
+ * `accepted`/`fixed` needs a committed `headRevision` past a valid `finding.revision`, a readable hardened git diff
+ * from `finding.revision..head`, and modification of the cited file (or `finding.file` if none cited). Fail closed: an
+ * unreadable diff or missing/invalid revision is ALWAYS refused.
+ * `rejected`/`disagree` needs a file that exists at the run's commit.
+ * A refused answer leaves the finding open. Nothing here ever closes a finding.
  */
-export function settleFindingAnswers(store: Store, runId: number, worktree: string, _now: Date): number {
+export function settleFindingAnswers(store: Store, runId: number, worktree: string, now: Date): number {
   return readingFleet(() => {
     const run = store.getRun(runId);
     if (run === null) return 0;
     const saved = store.handle.prepare("SELECT * FROM finding_answer WHERE run = ? AND state = 'saved'").all(runId);
     if (saved.length === 0) return 0;
-    const head = run.headRevision ?? run.baseRevision ?? null;
-    const moved = new Map<number, boolean>();
+    const committedHead = run.headRevision ?? null;
+    const checkHead = run.headRevision ?? run.baseRevision ?? null;
+    const diffCache = new Map<string, Set<string> | null>();
+    const changedSince = (fromSha: string, toSha: string): Set<string> | null => {
+      const key = `${fromSha}..${toSha}`;
+      if (!diffCache.has(key)) diffCache.set(key, diffChangedFiles(worktree, fromSha, toSha));
+      return diffCache.get(key) ?? null;
+    };
     let counted = 0;
     for (const row of saved) {
       const id = Number(row["id"]);
       const finding = getFinding(store, Number(row["finding"]));
-      const refuse = (problem: string) => store.handle.prepare("UPDATE finding_answer SET state = 'refused', problem = ?, revision = ? WHERE id = ?").run(problem, head, id);
-      if (finding === null || finding.state !== "open" || finding.rounds !== Number(row["round"])) { refuse("The finding moved on before this attempt ended."); continue; }
-      if (String(row["answer"]) === "accepted") {
-        const changed = moved.get(finding.id) ?? (run.committed === true && head !== null && head !== finding.revision);
-        moved.set(finding.id, changed);
-        if (!changed) { refuse("It said accepted, but this attempt changed no code."); continue; }
+      const ans = String(row["answer"]) as "accepted" | "rejected";
+      const eventKind: FindingEventKind = ans === "accepted" ? "fixed" : "disagree";
+      const named = row["file"] === null ? null : String(row["file"]);
+      const stampedHead = ans === "accepted" ? committedHead : checkHead;
+      const refuse = (problem: string) => {
+        store.handle.prepare("UPDATE finding_answer SET state = 'refused', problem = ?, revision = ? WHERE id = ?").run(problem, stampedHead, id);
+        if (finding !== null) {
+          appendFindingEvent(store, {
+            findingId: finding.id,
+            actorKind: "builder",
+            runId,
+            round: Number(row["round"]),
+            kind: eventKind,
+            sha: stampedHead,
+            file: named,
+            line: optNumber(row["line"]),
+            detail: String(row["detail"]),
+            verdict: "refused",
+            problem,
+            at: now.toISOString(),
+          });
+        }
+      };
+      if (finding === null || finding.state !== "open" || finding.rounds !== Number(row["round"])) {
+        refuse("The finding moved on before this attempt ended.");
+        continue;
+      }
+      if (ans === "accepted") {
+        if (run.committed !== true || committedHead === null || !FULL_SHA.test(committedHead)) {
+          refuse("It said fixed, but this attempt did not commit a verified revision.");
+          continue;
+        }
+        if (finding.revision === null || !FULL_SHA.test(finding.revision)) {
+          refuse("Cannot verify the fix because the finding has no valid commit revision to compare against.");
+          continue;
+        }
+        if (committedHead === finding.revision) {
+          refuse("It said fixed, but this attempt changed no code past the finding's revision.");
+          continue;
+        }
+        if (named !== null && !repoPath(named)) {
+          refuse(`The cited file ${cleanFindingText(named, 300)} is not a valid repository path.`);
+          continue;
+        }
+        const changed = changedSince(finding.revision, committedHead);
+        if (changed === null) {
+          refuse("Cannot verify the fix because the git diff from the finding's revision to this commit could not be read.");
+          continue;
+        }
+        const touchedTarget = named !== null
+          ? changed.has(named)
+          : finding.file !== null
+            ? changed.has(finding.file)
+            : changed.size > 0;
+        if (!touchedTarget) {
+          const expected = named ?? finding.file ?? "the repository";
+          refuse(`It said fixed, but the diff from ${finding.revision.slice(0, 7)} to ${committedHead.slice(0, 7)} did not modify ${cleanFindingText(expected, 300)}.`);
+          continue;
+        }
       } else {
-        const named = row["file"] === null ? null : String(row["file"]);
         if (named === null) { refuse("A rejection has to name the file its reason is about."); continue; }
-        if (head === null || !fileAt(worktree, head, named)) { refuse(`The rejection names ${cleanFindingText(named, 300)}, which isn't in the code at this attempt's commit.`); continue; }
+        if (checkHead === null || !fileAt(worktree, checkHead, named)) { refuse(`The rejection names ${cleanFindingText(named, 300)}, which isn't in the code at this attempt's commit.`); continue; }
       }
       store.transact(() => {
-        store.handle.prepare("UPDATE finding_answer SET state = 'counted', revision = ? WHERE id = ?").run(head, id);
-        store.handle.prepare("UPDATE finding SET state = ? WHERE id = ? AND state = 'open'").run(String(row["answer"]), finding.id);
+        store.handle.prepare("UPDATE finding_answer SET state = 'counted', revision = ? WHERE id = ?").run(stampedHead, id);
+        store.handle.prepare("UPDATE finding SET state = ? WHERE id = ? AND state = 'open'").run(ans, finding.id);
+        appendFindingEvent(store, {
+          findingId: finding.id,
+          actorKind: "builder",
+          runId,
+          round: finding.rounds,
+          kind: eventKind,
+          sha: stampedHead,
+          file: named ?? finding.file,
+          line: row["line"] === null ? finding.line : Number(row["line"]),
+          detail: String(row["detail"]),
+          verdict: "counted",
+          at: now.toISOString(),
+        });
       });
       counted++;
     }
@@ -354,22 +1064,799 @@ export function settleFindingAnswers(store: Store, runId: number, worktree: stri
 }
 
 /**
- * A finished review's HIGH findings. Sent back: each becomes a finding its revision must answer. Not sent back (a family
- * gets at most two automatic send-backs): a HIGH that repeats an answered finding is that finding's next round, and any other
- * stays where it is, for the person to decide. Never at the review's expense.
+ * Record ALL findings from a completed automatic review pass into the unified `finding` table (plan-v2 §2.1):
+ * HIGH findings become `tier = 'blocker'`; MEDIUM/LOW findings become `tier = 'follow-up'`.
+ * Every finding is classified through `classifyReviewFinding` (fail closed; model labels can never downgrade).
+ * Pass-scoped keys (`build-review:<run>:<index>` for primary, `build-review:<run>:final:<index>` for final) ensure
+ * primary and final passes never collide; repeats reuse the existing finding and record `finding_occurrence`.
  */
-export function recordReviewFindings(store: Store, input: { run: number; taskId: string; sentBackAs: string | null; high: readonly BuildFinding[] }, now: Date): void {
+export function recordReviewFindings(
+  store: Store,
+  input: {
+    run: number;
+    taskId: string;
+    sentBackAs: string | null;
+    high: readonly BuildFinding[];
+    followUps?: readonly BuildFinding[];
+    allFindings?: readonly BuildFinding[];
+    revision?: string | null;
+    reviewerRun?: number | null;
+    passKind?: ReviewPassKind;
+  },
+  now: Date,
+): void {
   try {
     store.transact(() => store.savepoint(() => {
       const owner = input.sentBackAs ?? input.taskId;
-      const family = input.sentBackAs !== null ? [] : findingsOfTask(store, input.taskId);
-      input.high.forEach((one, index) => {
-        const finding = { file: one.file, line: one.line, summary: one.scenario };
-        if (input.sentBackAs === null && !family.some(earlier => (earlier.state === "accepted" || earlier.state === "rejected") && sameFinding(earlier, finding))) return;
-        sendFinding(store, { taskId: owner, source: "build-review", by: "automatic review", summary: one.scenario, file: one.file, line: one.line, severity: one.severity, run: input.run, key: `build-review:${input.run}:${index}` }, now);
+      const sourceRunRow = store.getRun(input.run);
+      const revision = input.revision ?? sourceRunRow?.headRevision ?? sourceRunRow?.baseRevision ?? null;
+      const passKind = input.passKind ?? "primary";
+      const ordered: readonly BuildFinding[] = input.allFindings ?? [...input.high, ...(input.followUps ?? [])];
+      ordered.forEach((one, index) => {
+        const key = passKind === "final"
+          ? `build-review:${input.run}:final:${index}`
+          : `build-review:${input.run}:${index}`;
+        sendFinding(store, {
+          taskId: owner,
+          source: "build-review",
+          by: "automatic review",
+          summary: one.scenario,
+          file: one.file,
+          line: one.line,
+          severity: one.severity,
+          tier: one.severity === "HIGH" ? "blocker" : "follow-up",
+          invariantId: one.invariantId ?? null,
+          invariantClass: one.invariantClass ?? null,
+          run: input.run,
+          revision,
+          key,
+        }, now);
       });
     }));
   } catch { /* the review stands; its findings stay on the result */ }
+}
+
+/**
+ * Resolve inherited `accepted` blockers verified clean on a subsequent reviewed pass at `(reviewedHead, scopeDigest)`
+ * (plan-v2 §2.2).
+ * - Unanswered (`open`), disagreed (`rejected`), and escalated (`with-person`) findings are NEVER closed here.
+ * - Protected (`trust-boundary`, NULL, or any auth/approval/permissions/billing/data-access path/text) findings NEVER
+ *   auto-close: at most `closure_state = 'proposed-close'` is stamped so a person must close them.
+ * - Automatic closure of a host-classified `functional` finding requires ALL of:
+ *   (1) authoritative `sourceRun` head & scope match `(reviewedHead, scopeDigest)`,
+ *   (2) a matching `review_pass` bound to `(sourceRunId, reviewerRunId, reviewedHead, scopeDigest)`,
+ *   (3) a counted code-verified `finding_answer` for the current round ON THE EXACT `reviewedHead` (`!== finding.revision`),
+ *   (4) a passing broker-authored `review_check_receipt` on `(reviewerRunId, sourceRunId, reviewedHead)` (`status='passed'`, `exit_code=0`, `timed_out=0`).
+ * - Without every proof above, the finding remains `state = 'accepted'` with `closure_state = 'proposed-close'` (blocking).
+ */
+export function reconcileVerifiedBlockersOnCleanReview(
+  store: Store,
+  input: {
+    taskId: string;
+    sourceRunId: number;
+    reviewerRunId: number;
+    reviewedHead: string | null;
+    scopeDigest?: string | null;
+    currentHigh: readonly BuildFinding[];
+  },
+  now: Date,
+): void {
+  const reviewedHead = input.reviewedHead;
+  if (reviewedHead === null || !FULL_SHA.test(reviewedHead)) return;
+  readingFleet(() => {
+    const sourceRunRow = store.getRun(input.sourceRunId);
+    if (sourceRunRow === null) return;
+    const actualHead = sourceRunRow.headRevision ?? sourceRunRow.baseRevision ?? null;
+    if (actualHead !== reviewedHead) return;
+    const sourceTask = store.externalIdFor(sourceRunRow.taskRef);
+    if (sourceTask === null || sourceTask !== input.taskId) return;
+    const actualScope = sourceRunRow.scopeDigest ?? store.getScope(sourceTask)?.digest ?? null;
+    const expectedScope = input.scopeDigest === undefined ? actualScope : (input.scopeDigest?.trim() || null);
+    if (actualScope === null || expectedScope === null || actualScope !== expectedScope) return;
+
+    const matchingPassRow = store.handle.prepare(`SELECT id FROM review_pass
+      WHERE reviewer_run = ? AND source_run = ? AND state IN ('pending', 'reviewed')
+        AND reviewed_head = ? AND scope_digest = ?
+      ORDER BY id DESC LIMIT 1`).get(input.reviewerRunId, input.sourceRunId, reviewedHead, actualScope);
+    const hasMatchingPass = matchingPassRow !== undefined;
+
+    const receiptRow = store.handle.prepare(`SELECT id FROM review_check_receipt
+      WHERE reviewer_run = ? AND source_run = ? AND head = ?
+        AND status = 'passed' AND exit_code = 0 AND timed_out = 0
+        AND approval_digest <> ''
+      ORDER BY id DESC LIMIT 1`).get(input.reviewerRunId, input.sourceRunId, reviewedHead);
+    const passingReceiptId = optNumber(receiptRow?.["id"]);
+
+    const ancestry = provenAncestryOf(store, sourceTask);
+    const root = ancestry.familyRoot;
+    const rows = store.handle.prepare(`SELECT * FROM finding
+      WHERE family_root = ? AND source = 'build-review' AND (tier = 'blocker' OR (tier IS NULL AND severity = 'HIGH'))
+        AND (state = 'accepted' OR (state = 'closed' AND verified_sha IS NOT NULL))
+        AND (source_run IS NULL OR source_run < ?)
+      ORDER BY id`).all(root, input.sourceRunId);
+    for (const row of rows) {
+      const f = findingOf(store, row);
+      if (!findingAppliesToCandidate(store, f, input.sourceRunId, sourceTask, ancestry)) continue;
+      const stillRaised = input.currentHigh.some(h => sameFinding(f, { file: h.file, line: h.line, summary: h.scenario }));
+      if (stillRaised) continue;
+      if (f.revision === null || !FULL_SHA.test(f.revision) || f.revision === reviewedHead) continue;
+
+      const approvalRules = f.repo === null ? null : store.approvalRules(f.repo);
+      const effectiveClass = classifyReviewFinding({
+        file: f.file,
+        summary: f.summary,
+        invariantClass: f.invariantClass,
+        origin: "host",
+        approvalRules,
+      });
+
+      if (f.state === "closed" && f.verifiedSha !== null) {
+        // Verified closure NEVER carries onto a new head/scope without a fresh passing receipt on THIS exact candidate.
+        if (effectiveClass === "functional" && f.invariantClass === "functional" && hasMatchingPass && passingReceiptId !== null) {
+          store.handle.prepare("UPDATE finding SET verified_sha = ?, verified_by_run = ? WHERE id = ? AND state = 'closed' AND invariant_class = 'functional' AND verified_sha IS NOT NULL")
+            .run(reviewedHead, input.reviewerRunId, f.id);
+          appendFindingEvent(store, {
+            findingId: f.id,
+            actorKind: "reviewer",
+            runId: input.reviewerRunId,
+            round: f.rounds,
+            kind: "closed",
+            sha: reviewedHead,
+            receiptId: passingReceiptId,
+            verdict: actualScope,
+            detail: `Re-verified resolved on ${reviewedHead.slice(0, 7)} with receipt #${passingReceiptId}.`,
+            at: now.toISOString(),
+          });
+        }
+        continue;
+      }
+
+      // Require an accepted, code-verified builder answer for the current round before any proposal or close.
+      const anyVerifiedAnswer = store.handle.prepare(`SELECT id, revision FROM finding_answer
+        WHERE finding = ? AND round = ? AND answer = 'accepted' AND state = 'counted'
+          AND revision IS NOT NULL AND revision <> ?
+        ORDER BY id DESC LIMIT 1`).get(f.id, f.rounds, f.revision);
+      const anyAnswerRev = optText(anyVerifiedAnswer?.["revision"]);
+      if (anyAnswerRev === null || !FULL_SHA.test(anyAnswerRev)) continue;
+
+      const exactHeadAnswer = store.handle.prepare(`SELECT id, revision FROM finding_answer
+        WHERE finding = ? AND round = ? AND answer = 'accepted' AND state = 'counted'
+          AND revision = ? AND revision <> ?
+        ORDER BY id DESC LIMIT 1`).get(f.id, f.rounds, reviewedHead, f.revision);
+      const hasExactHeadAnswer = exactHeadAnswer !== undefined;
+
+      if (effectiveClass !== "functional" || f.invariantClass !== "functional") {
+        store.handle.prepare("UPDATE finding SET closure_state = 'proposed-close', invariant_class = 'trust-boundary' WHERE id = ? AND state = 'accepted'").run(f.id);
+        appendFindingEvent(store, {
+          findingId: f.id,
+          actorKind: "reviewer",
+          runId: input.reviewerRunId,
+          round: f.rounds,
+          kind: "close_proposed",
+          sha: reviewedHead,
+          detail: "Reviewer found no recurrence on this commit; protected finding requires person closure.",
+          at: now.toISOString(),
+        });
+      } else if (!hasExactHeadAnswer || !hasMatchingPass || passingReceiptId === null) {
+        const why = !hasExactHeadAnswer
+          ? `Counted fix answer was on ${anyAnswerRev.slice(0, 7)}, not reviewed head ${reviewedHead.slice(0, 7)}.`
+          : !hasMatchingPass
+            ? "Review pass identity does not match this commit and scope."
+            : "No passing review check receipt recorded on this commit.";
+        store.handle.prepare("UPDATE finding SET closure_state = 'proposed-close' WHERE id = ? AND state = 'accepted'").run(f.id);
+        appendFindingEvent(store, {
+          findingId: f.id,
+          actorKind: "reviewer",
+          runId: input.reviewerRunId,
+          round: f.rounds,
+          kind: "close_proposed",
+          sha: reviewedHead,
+          detail: `Proposed close (needs verification or person closure): ${why}`,
+          at: now.toISOString(),
+        });
+      } else {
+        const closed = store.handle.prepare(`UPDATE finding
+          SET state = 'closed', closure_state = NULL, verified_sha = ?, verified_by_run = ?,
+              closed_by = 'automatic review', closed_note = ?, closed_at = ?
+          WHERE id = ? AND state = 'accepted' AND invariant_class = 'functional'`)
+          .run(reviewedHead, input.reviewerRunId, `Verified resolved on ${reviewedHead.slice(0, 7)} (review #${input.reviewerRunId}, receipt #${passingReceiptId}).`, now.toISOString(), f.id);
+        if (Number(closed.changes) === 1) {
+          appendFindingEvent(store, {
+            findingId: f.id,
+            actorKind: "reviewer",
+            runId: input.reviewerRunId,
+            round: f.rounds,
+            kind: "closed",
+            sha: reviewedHead,
+            receiptId: passingReceiptId,
+            verdict: actualScope,
+            detail: `Verified resolved on ${reviewedHead.slice(0, 7)} with receipt #${passingReceiptId}.`,
+            at: now.toISOString(),
+          });
+        }
+      }
+    }
+  }, undefined);
+}
+
+/**
+ * Idempotently backfill historical `build_review.findings_json` rows into `finding` and `finding_occurrence`,
+ * translating legacy HIGH-only positional keys safely (never mapping a LOW/MEDIUM onto an existing HIGH key) and
+ * persisting progress in `service_cursor` (`review-findings-backfill`) so caught-up worker beats stay O(1) (plan-v2 §2.1).
+ */
+export function backfillReviewFindings(store: Store, now: Date): number {
+  return readingFleet(() => {
+    const maxRow = store.handle.prepare("SELECT MAX(run) AS max_run FROM build_review WHERE findings_json IS NOT NULL").get();
+    const maxRun = optNumber(maxRow?.["max_run"]);
+    if (maxRun === null) return 0;
+
+    let cursor = 0;
+    try { cursor = store.serviceCursor(BACKFILL_CURSOR_KEY); } catch { cursor = 0; }
+    if (maxRun <= cursor) return 0;
+
+    const candidates = store.handle.prepare(`SELECT b.run, b.task_id, b.repo, b.findings_json, b.sent_back_as, b.finished_at, b.queued_at
+      FROM build_review b
+      WHERE b.run > ?
+        AND b.findings_json IS NOT NULL
+        AND json_valid(b.findings_json)
+        AND json_type(b.findings_json, '$.findings') = 'array'
+      ORDER BY b.run ASC`).all(cursor);
+
+    return store.transact(() => {
+      let inserted = 0;
+      for (const row of candidates) {
+        const runId = Number(row["run"]);
+        const taskId = String(row["task_id"]);
+        const repo = String(row["repo"]);
+        const sentAt = row["finished_at"] === null ? String(row["queued_at"]) : String(row["finished_at"]);
+        let findings: BuildFinding[] = [];
+        try {
+          const parsed = JSON.parse(String(row["findings_json"])) as { findings?: unknown };
+          if (Array.isArray(parsed?.findings)) findings = parsed.findings as BuildFinding[];
+        } catch {
+          continue;
+        }
+        if (findings.length === 0) continue;
+        const root = familyRootOf(store, taskId);
+        const runRow = store.getRun(runId);
+        const revision = runRow?.headRevision ?? runRow?.baseRevision ?? null;
+        const approvalRules = repo === "" ? null : store.approvalRules(repo);
+        const followUpRow = store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = 'review-follow-up' ORDER BY id LIMIT 1").get(runId);
+        const followUpTask = followUpRow === undefined ? null : String(followUpRow["outcome"]);
+        const existingRunRows = store.handle.prepare("SELECT * FROM finding WHERE family_root = ? AND source = 'build-review' AND source_run = ? ORDER BY id ASC")
+          .all(root, runId)
+          .map(r => findingOf(store, r, false));
+
+        findings.forEach((one, index) => {
+          if (!one || typeof one.scenario !== "string") return;
+          const key = `build-review:${runId}:${index}`;
+          const tier: FindingTier = one.severity === "HIGH" ? "blocker" : "follow-up";
+          const summary = cleanFindingText(one.scenario, FINDING_TEXT_LIMIT) || "Review finding";
+          const file = typeof one.file === "string" ? cleanFindingText(one.file, 300) || null : null;
+          const line = typeof one.line === "number" && Number.isInteger(one.line) && one.line >= 1 ? one.line : null;
+          const severity = one.severity === "HIGH" || one.severity === "MEDIUM" || one.severity === "LOW" ? one.severity : null;
+          // Historical model-sourced review findings are always classified fail-closed (`origin: "model"`).
+          const invariantClass = classifyReviewFinding({ file, summary, invariantClass: one.invariantClass, origin: "model", approvalRules });
+
+          const matchesContent = (existing: Pick<Finding, "tier" | "file" | "line" | "summary">): boolean =>
+            (existing.tier === null || existing.tier === tier)
+            && (sameFinding(existing, { file, line, summary }) || (existing.file === null && file === null && words(existing.summary) === words(summary)));
+
+          // Check positional key ONLY when content matches (legacy pre-v212 keys numbered HIGH-only, so `:0` can belong to HIGH at full index 1).
+          const occ = store.handle.prepare("SELECT finding_id FROM finding_occurrence WHERE review_key = ?").get(key);
+          const rawByKey = occ !== undefined
+            ? store.handle.prepare("SELECT * FROM finding WHERE id = ?").get(Number(occ["finding_id"]))
+            : store.handle.prepare("SELECT * FROM finding WHERE source_key = ?").get(key);
+          const byKeyFinding = rawByKey === undefined ? null : findingOf(store, rawByKey, false);
+          const keyOccupiedByDifferent = byKeyFinding !== null && !matchesContent(byKeyFinding);
+          const matchedKey = byKeyFinding !== null && !keyOccupiedByDifferent ? byKeyFinding : null;
+
+          // Also check full-index translation key (`build-review:<run>:full:<index>`) for idempotence on re-run.
+          const fullKey = `build-review:${runId}:full:${index}`;
+          const rawByFullKey = matchedKey === null && keyOccupiedByDifferent
+            ? (store.handle.prepare("SELECT * FROM finding WHERE source_key = ?").get(fullKey)
+              ?? (() => {
+                const fullOcc = store.handle.prepare("SELECT finding_id FROM finding_occurrence WHERE review_key = ?").get(fullKey);
+                return fullOcc === undefined ? undefined : store.handle.prepare("SELECT * FROM finding WHERE id = ?").get(Number(fullOcc["finding_id"]));
+              })())
+            : undefined;
+          const matchedFullKey = rawByFullKey === undefined ? null : findingOf(store, rawByFullKey, false);
+
+          const matchedExisting = matchedKey
+            ?? matchedFullKey
+            ?? existingRunRows.find(f => matchesContent(f))
+            ?? null;
+
+          if (matchedExisting !== null) {
+            const fid = matchedExisting.id;
+            const occKey = keyOccupiedByDifferent ? fullKey : key;
+            recordFindingOccurrence(store, occKey, fid, runId, sentAt || now.toISOString());
+            if (matchedExisting.tier === null) {
+              store.handle.prepare("UPDATE finding SET tier = ? WHERE id = ?").run(tier, fid);
+            }
+            if (matchedExisting.invariantClass === null || (invariantClass === "trust-boundary" && matchedExisting.invariantClass !== "trust-boundary")) {
+              store.handle.prepare("UPDATE finding SET invariant_class = ? WHERE id = ?").run(invariantClass, fid);
+            }
+            if (tier === "follow-up" && matchedExisting.followUpTask === null && followUpTask !== null) {
+              store.handle.prepare("UPDATE finding SET follow_up_task = ? WHERE id = ?").run(followUpTask, fid);
+            }
+            return;
+          }
+
+          const insertKey = keyOccupiedByDifferent ? fullKey : key;
+          const made = store.handle.prepare(`INSERT OR IGNORE INTO finding (
+            family_root, task_id, repo, source, source_key, source_run, severity, tier, invariant_id, invariant_class, follow_up_task,
+            file, line, summary, action, revision, state, rounds, sent_by, sent_at
+          ) VALUES (?, ?, ?, 'build-review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, 'automatic review', ?)`)
+            .run(
+              root, taskId, repo, insertKey, runId, severity, tier, one.invariantId ?? null, invariantClass,
+              tier === "follow-up" ? followUpTask : null, file, line, summary, REVIEW_ACTION, revision, sentAt || now.toISOString(),
+            );
+          if (Number(made.changes) === 1) {
+            const fid = Number(made.lastInsertRowid);
+            recordFindingOccurrence(store, insertKey, fid, runId, sentAt || now.toISOString());
+            const insertedRow = store.handle.prepare("SELECT * FROM finding WHERE id = ?").get(fid);
+            if (insertedRow !== undefined) existingRunRows.push(findingOf(store, insertedRow, false));
+            inserted++;
+          }
+        });
+      }
+
+      const minPendingRow = store.handle.prepare("SELECT MIN(run) AS min_run FROM build_review WHERE state = 'pending'").get();
+      const minPending = optNumber(minPendingRow?.["min_run"]);
+      const nextCursor = minPending !== null ? Math.max(cursor, Math.min(maxRun, minPending - 1)) : maxRun;
+      if (nextCursor > cursor) {
+        try { store.setServiceCursor(BACKFILL_CURSOR_KEY, nextCursor, now); } catch { /* partial handle */ }
+      }
+      return inserted;
+    });
+  }, 0);
+}
+
+type ProvenAncestryStep = { taskId: string; refId: number; branchedFromRun: number | null };
+
+/**
+ * Walk proven revision ancestry upward from `taskId` to its family root, matching `Store.taskFamilyOf`:
+ * every parent edge must stay in the same repo and hold a `revision-brief` artifact belonging to a run of the parent.
+ * Returns steps ordered from `taskId` upward to root (`steps[0]` is `taskId`, `steps.at(-1)` is root).
+ */
+function provenAncestryOf(
+  store: Pick<Store, "handle">,
+  taskId: string,
+): { familyRoot: string; steps: ProvenAncestryStep[]; broken: boolean } {
+  const steps: ProvenAncestryStep[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = taskId;
+  let expectedRepo: string | null | undefined;
+  let broken = false;
+  try {
+    let row = store.handle.prepare(TASK_REF_BY_EXTERNAL_SQL).get(BUILT_IN_BACKEND, cursor);
+    while (cursor !== null && seen.size < 64 && !seen.has(cursor)) {
+      if (row === undefined) { broken = true; break; }
+      const refId = Number(row["id"]);
+      const repo = optText(row["repo"]);
+      if (expectedRepo === undefined) expectedRepo = repo;
+      else if (repo !== expectedRepo) { broken = true; break; }
+      seen.add(cursor);
+      const revOf = optText(row["revision_of"]);
+      if (revOf === null) {
+        steps.push({ taskId: cursor, refId, branchedFromRun: null });
+        break;
+      }
+      const briefId = optNumber(row["revision_brief_artifact"]);
+      if (briefId === null) {
+        steps.push({ taskId: cursor, refId, branchedFromRun: null });
+        broken = true;
+        break;
+      }
+      const brief = store.handle.prepare(REVISION_BRIEF_EDGE_SQL).get(briefId);
+      if (brief === undefined || String(brief["kind"]) !== "revision-brief") {
+        steps.push({ taskId: cursor, refId, branchedFromRun: null });
+        broken = true;
+        break;
+      }
+      const briefRunId = optNumber(brief["run"]);
+      const briefRunTaskRef = optNumber(brief["run_task_ref"]);
+      const parentRow = store.handle.prepare(TASK_REF_BY_EXTERNAL_SQL).get(BUILT_IN_BACKEND, revOf);
+      if (
+        briefRunId === null ||
+        briefRunTaskRef === null ||
+        parentRow === undefined ||
+        optText(parentRow["repo"]) !== expectedRepo ||
+        briefRunTaskRef !== Number(parentRow["id"])
+      ) {
+        steps.push({ taskId: cursor, refId, branchedFromRun: null });
+        broken = true;
+        break;
+      }
+      steps.push({ taskId: cursor, refId, branchedFromRun: briefRunId });
+      cursor = revOf;
+      row = parentRow;
+    }
+    if (cursor !== null && seen.size >= 64) broken = true;
+  } catch {
+    broken = true;
+  }
+  if (steps.length === 0) return { familyRoot: taskId, steps: [{ taskId, refId: 0, branchedFromRun: null }], broken: true };
+  const familyRoot = broken ? taskId : steps[steps.length - 1]!.taskId;
+  return { familyRoot, steps: broken ? [steps[0]!] : steps, broken };
+}
+
+/**
+ * Whether `finding` belongs to `(runId, ownerTask)`'s proven ancestry lineage (same task or proven descendant branched
+ * at or after `finding.sourceRun`). Sibling revisions NEVER satisfy this for each other's findings.
+ */
+export function findingAppliesToCandidate(
+  store: Pick<Store, "handle">,
+  finding: Pick<Finding, "taskId" | "sourceRun" | "familyRoot">,
+  runId: number,
+  ownerTask: string,
+  ancestry = provenAncestryOf(store, ownerTask),
+): boolean {
+  if (finding.sourceRun !== null && runId < finding.sourceRun) return false;
+  let originTask = finding.taskId;
+  if (finding.sourceRun !== null) {
+    try {
+      const srcRun = store.handle.prepare(RUN_BY_ID_SQL).get(finding.sourceRun);
+      const srcRef = srcRun === undefined ? null : optNumber(srcRun["task_ref"]);
+      if (srcRef !== null) {
+        const refRow = store.handle.prepare(TASK_REF_BY_ID_SQL).get(srcRef, BUILT_IN_BACKEND);
+        const ext = refRow === undefined ? null : optText(refRow["external_id"]);
+        if (ext !== null) originTask = ext;
+      }
+    } catch { /* partial handle */ }
+  }
+  const idx = ancestry.steps.findIndex(step => step.taskId === originTask);
+  if (idx === -1) return false;
+  if (idx === 0) return true;
+  if (finding.sourceRun === null) return true;
+  const branchedFrom = ancestry.steps[idx - 1]!.branchedFromRun;
+  return branchedFrom !== null && branchedFrom >= finding.sourceRun;
+}
+
+/**
+ * Candidate-scoped review standing (plan-v2 §2.2), feeding `completionBlockersOf`, `notGreenReason`, `work-index`,
+ * manual completion, and `deploy-candidate.mjs` through one authority:
+ * (a) validates candidate identity (`run` row, `reviewed_head === head`, and `scope_digest` on both the run and the
+ *     review passes — never manufacturing `reviewedHead` or `scopeDigest` from caller arguments);
+ * (b) resolves all blockers in `(runId, taskId)`'s proven ancestry lineage, computing verified/waived closure strictly
+ *     per `(head, scopeDigest)` (never ordering by run id, never auto-verifying protected findings);
+ * (c) enforces required `primary`/`final` pass standing (`pending`/`not-reviewed`/`reviewed`), so 0 findings never
+ *     reads as passed when a required pass is missing, pending, or reviewed against another head or scope.
+ */
+export function candidateReviewStanding(
+  store: Pick<Store, "handle"> & Partial<Pick<Store, "getRun" | "externalIdFor" | "taskFamilyOf">>,
+  runId: number,
+  head: string | null,
+  scopeDigest: string | null,
+): CandidateReviewStanding {
+  let runRow: Record<string, unknown> | undefined;
+  try { runRow = store.handle.prepare(RUN_BY_ID_SQL).get(runId); } catch { runRow = undefined; }
+  const actualRunHead = runRow === undefined ? null : (optText(runRow["head_revision"]) ?? optText(runRow["base_revision"]));
+  const runTaskRef = runRow === undefined ? null : optNumber(runRow["task_ref"]);
+  let refRow: Record<string, unknown> | undefined;
+  if (runTaskRef !== null) {
+    try { refRow = store.handle.prepare(TASK_REF_BY_ID_SQL).get(runTaskRef, BUILT_IN_BACKEND); } catch { refRow = undefined; }
+  }
+  const taskId = refRow === undefined ? null : String(refRow["external_id"]);
+  const runScopeRaw = runRow === undefined ? null : optText(runRow["scope_digest"]);
+  let actualRunScope = runScopeRaw;
+  if (actualRunScope === null && taskId !== null) {
+    try {
+      const scopeRow = store.handle.prepare(TASK_SCOPE_DIGEST_SQL).get(taskId);
+      actualRunScope = optText(scopeRow?.["digest"]);
+    } catch { /* partial handle */ }
+  }
+
+  const passes = reviewPassesOf(store, runId);
+  const legacy = buildReviewOf(store, runId);
+
+  let primary: ReviewPassView | null = passes.find(p => p.passKind === "primary") ?? null;
+  const finalPass: ReviewPassView | null = passes.find(p => p.passKind === "final") ?? null;
+  if (primary === null && legacy !== null) {
+    primary = {
+      id: 0,
+      sourceRun: runId,
+      taskId: taskId ?? "",
+      repo: refRow === undefined || refRow["repo"] === null ? "" : String(refRow["repo"]),
+      passKind: "primary",
+      passMode: "full",
+      requestId: null,
+      reviewerRun: legacy.reviewerRun,
+      state: legacy.state,
+      baseHead: runRow === undefined ? null : optText(runRow["base_revision"]),
+      // Authoritative DB facts only — never manufactured from caller arguments.
+      reviewedHead: actualRunHead,
+      scopeDigest: actualRunScope,
+      priorReviewedHead: null,
+      comparisonGap: null,
+      sentBackAs: legacy.sentBackAs,
+      reason: legacy.reason,
+      queuedAt: legacy.finishedAt ?? "",
+      finishedAt: legacy.finishedAt,
+    };
+  } else if (primary !== null && primary.state === "pending" && finalPass === null && legacy !== null && legacy.state !== "pending") {
+    // Rollback/legacy-writer compatibility: an older runtime settled `build_review` without updating `review_pass`.
+    // Keep `primary`'s authoritative `reviewedHead` and `scopeDigest` so head/scope identity checks still fail closed.
+    primary = {
+      ...primary,
+      state: legacy.state,
+      sentBackAs: legacy.sentBackAs,
+      reason: legacy.reason,
+      finishedAt: legacy.finishedAt,
+    };
+  }
+
+  let reviewState: CandidateReviewStanding["reviewState"];
+  if (primary === null && finalPass === null) {
+    reviewState = "none";
+  } else if (primary?.state === "pending" || finalPass?.state === "pending") {
+    reviewState = "pending";
+  } else if (primary?.state === "not-reviewed" || finalPass?.state === "not-reviewed") {
+    reviewState = "not-reviewed";
+  } else {
+    reviewState = "reviewed";
+  }
+
+  const sentBackAs = finalPass?.sentBackAs ?? primary?.sentBackAs ?? legacy?.sentBackAs ?? null;
+  const finalPassBlocker: "pending" | "not-reviewed" | null =
+    finalPass === null ? null : finalPass.state === "pending" ? "pending" : finalPass.state === "not-reviewed" ? "not-reviewed" : null;
+
+  const cleanScope = scopeDigest?.trim() || null;
+  let mismatchReason: string | null = null;
+  if (runRow === undefined) {
+    mismatchReason = "run-missing";
+  } else if (head === null || !FULL_SHA.test(head)) {
+    mismatchReason = "invalid-head";
+  } else if (actualRunHead === null || actualRunHead !== head) {
+    mismatchReason = "run-head-mismatch";
+  } else if (cleanScope === null) {
+    mismatchReason = "missing-scope";
+  } else if (actualRunScope === null || actualRunScope !== cleanScope) {
+    mismatchReason = "run-scope-mismatch";
+  } else if (primary !== null) {
+    if (primary.reviewedHead === null || primary.reviewedHead !== head) {
+      mismatchReason = "reviewed-head-mismatch";
+    } else if (primary.scopeDigest !== cleanScope) {
+      mismatchReason = "reviewed-scope-mismatch";
+    }
+  }
+  if (mismatchReason === null && finalPass !== null) {
+    if (finalPass.reviewedHead === null || finalPass.reviewedHead !== head) {
+      mismatchReason = "final-head-mismatch";
+    } else if (finalPass.scopeDigest !== cleanScope) {
+      mismatchReason = "final-scope-mismatch";
+    }
+  }
+
+  let unreadable = false;
+  const unresolvedBlockers: CandidateBlocker[] = [];
+
+  if (sentBackAs === null) {
+    const ancestry = taskId === null ? null : provenAncestryOf(store, taskId);
+    const familyRoot = ancestry?.familyRoot ?? null;
+    const approvalRulesCache = new Map<string, ApprovalRules | null>();
+    const rulesFor = (repo: string | null): ApprovalRules | null => {
+      if (repo === null || repo === "") return null;
+      if (!approvalRulesCache.has(repo)) approvalRulesCache.set(repo, readApprovalRulesFromHandle(store, repo));
+      return approvalRulesCache.get(repo) ?? null;
+    };
+
+    const accountedKeys = new Map<string, Finding>();
+    const familyBlockers: Finding[] = [];
+    if (familyRoot !== null && taskId !== null && ancestry !== null) {
+      const findingRows = readingFleet(
+        () => store.handle.prepare(BLOCKER_FINDINGS_BY_FAMILY_SQL).all(familyRoot),
+        [],
+      );
+      for (const row of findingRows) {
+        const sourceRun = optNumber(row["source_run"]);
+        if (sourceRun !== null && sourceRun > runId) continue;
+        const f = findingOf(store, row, false);
+        if (!findingAppliesToCandidate(store, f, runId, taskId, ancestry)) continue;
+        const key = optText(row["source_key"]);
+        if (key !== null) accountedKeys.set(key, f);
+        familyBlockers.push(f);
+        const occurrences = readingFleet(
+          () => store.handle.prepare(FINDING_OCCURRENCES_BY_FINDING_SQL).all(f.id),
+          [],
+        );
+        for (const occ of occurrences) {
+          const rKey = optText(occ["review_key"]);
+          if (rKey !== null) accountedKeys.set(rKey, f);
+        }
+
+        // Verified closure is computed strictly per `(head, scopeDigest)` with broker-authored receipt proof
+        // and NEVER applies to protected findings or via numeric run-id ordering.
+        let verifiedForCandidate = false;
+        if (
+          f.state === "closed" &&
+          f.closureState === null &&
+          f.verifiedSha !== null &&
+          f.invariantClass === "functional" &&
+          head !== null &&
+          FULL_SHA.test(head) &&
+          cleanScope !== null
+        ) {
+          const effectiveClass = classifyReviewFinding({
+            file: f.file,
+            summary: f.summary,
+            invariantClass: f.invariantClass,
+            origin: "host",
+            approvalRules: rulesFor(f.repo),
+          });
+          if (effectiveClass === "functional") {
+            const verifiedRows = readingFleet(
+              () => store.handle.prepare(VERIFIED_CLOSURES_BY_FINDING_SQL).all(f.id),
+              [],
+            );
+            verifiedForCandidate = verifiedRows.some(vr =>
+              optText(vr["pass_state"]) === "reviewed"
+              && optText(vr["sha"]) === head
+              && optText(vr["reviewed_head"]) === head
+              && optText(vr["scope_digest"]) === cleanScope
+              && optText(vr["receipt_head"]) === head
+              && optText(vr["receipt_status"]) === "passed"
+              && optNumber(vr["receipt_exit_code"]) === 0
+              && optNumber(vr["receipt_timed_out"]) === 0
+              && (optText(vr["receipt_approval_digest"]) ?? "") !== "",
+            );
+          }
+        }
+
+        let waivedForCandidate =
+          f.state === "closed" &&
+          f.closureState === null &&
+          f.waivedRun !== null &&
+          f.waivedRun === runId &&
+          head !== null &&
+          f.waivedHead === head &&
+          cleanScope !== null &&
+          f.waivedScopeDigest === cleanScope;
+        if (
+          !waivedForCandidate &&
+          f.state === "closed" &&
+          f.closureState === null &&
+          (f.waivedRun !== null || f.verifiedSha !== null) &&
+          head !== null &&
+          cleanScope !== null
+        ) {
+          const personWaivers = readingFleet(
+            () => store.handle.prepare(PERSON_WAIVERS_BY_FINDING_SQL).all(f.id),
+            [],
+          );
+          waivedForCandidate = personWaivers.some(pw =>
+            optNumber(pw["run_id"]) === runId
+            && optText(pw["sha"]) === head
+            && optText(pw["scope_digest"]) === cleanScope,
+          );
+        }
+
+        const legacyPreV212Closed =
+          f.state === "closed" &&
+          f.closureState === null &&
+          f.waivedRun === null &&
+          f.verifiedSha === null &&
+          f.closedBy !== null &&
+          f.closedBy !== "automatic review";
+        if (verifiedForCandidate || waivedForCandidate || legacyPreV212Closed) continue;
+        unresolvedBlockers.push({
+          id: f.id,
+          sourceKey: key,
+          file: f.file,
+          line: f.line,
+          summary: f.summary,
+          state: f.state,
+          closureState: f.closureState,
+          sourceRun: f.sourceRun,
+        });
+      }
+    }
+
+    // Inspect current AND proven-ancestral `build_review` rows up to the lineage branch run so historical unbackfilled
+    // HIGHs never disappear from descendant candidate standing (even on read-only handles before backfill has run).
+    const reviewRowsByRun = new Map<number, Record<string, unknown>>();
+    try {
+      if (ancestry !== null) {
+        for (let i = 0; i < ancestry.steps.length; i++) {
+          const step = ancestry.steps[i]!;
+          const maxRunForStep = i === 0 ? runId : (ancestry.steps[i - 1]!.branchedFromRun ?? runId);
+          const rows = store.handle.prepare(BUILD_REVIEWS_BY_TASK_SQL).all(step.taskId);
+          for (const r of rows) {
+            const rRun = Number(r["run"]);
+            if (rRun <= maxRunForStep) reviewRowsByRun.set(rRun, r);
+          }
+        }
+      }
+      if (!reviewRowsByRun.has(runId)) {
+        const currentRow = store.handle.prepare(BUILD_REVIEW_BY_RUN_SQL).get(runId);
+        if (currentRow !== undefined) reviewRowsByRun.set(runId, currentRow);
+      }
+    } catch (error) {
+      if (!/no such table: build_review/.test(String(error))) throw error;
+    }
+
+    for (const [revRun, bRow] of [...reviewRowsByRun.entries()].sort((a, b) => a[0] - b[0])) {
+      if (bRow["state"] !== "reviewed" || bRow["findings_json"] === null) continue;
+      if (revRun === runId && bRow["sent_back_as"] !== null) continue;
+      let parsedFindings: BuildFinding[];
+      try {
+        const parsed = JSON.parse(String(bRow["findings_json"])) as { findings?: unknown };
+        if (!Array.isArray(parsed?.findings)) { unreadable = true; continue; }
+        parsedFindings = parsed.findings as BuildFinding[];
+      } catch {
+        unreadable = true;
+        continue;
+      }
+      parsedFindings.forEach((one, index) => {
+        if (one?.severity !== "HIGH") return;
+        const key = `build-review:${revRun}:${index}`;
+        const finalKey = `build-review:${revRun}:final:${index}`;
+        const fullKey = `build-review:${revRun}:full:${index}`;
+        const summary = one.scenario ?? "Unbackfilled HIGH finding";
+        const file = one.file ?? null;
+        const line = typeof one.line === "number" ? one.line : null;
+        if (accountedKeys.has(finalKey) || accountedKeys.has(fullKey)) return;
+        const byPrimaryKey = accountedKeys.get(key);
+        if (byPrimaryKey !== undefined) {
+          // If a final pass exists on this run, don't let a primary key mask a different final-pass finding.
+          if (revRun !== runId || finalPass === null || sameFinding(byPrimaryKey, { file, line, summary })) return;
+        }
+        // Account for pre-v212 rows where `source_key` was indexed over HIGH-only instead of `allFindings`.
+        if (familyBlockers.some(f => f.sourceRun === revRun && sameFinding(f, { file, line, summary }))) return;
+        // A repeated finding can belong to this review through a differently indexed occurrence.
+        if ([...accountedKeys].some(([occKey, f]) => occKey.startsWith(`build-review:${revRun}:`)
+          && sameFinding(f, { file, line, summary }))) return;
+        unresolvedBlockers.push({
+          id: null,
+          sourceKey: key,
+          file,
+          line,
+          summary,
+          state: "open",
+          closureState: null,
+          sourceRun: revRun,
+        });
+      });
+    }
+
+    if (unreadable) {
+      unresolvedBlockers.push({
+        id: null,
+        sourceKey: `build-review:${runId}:unreadable`,
+        file: null,
+        line: null,
+        summary: "Saved review findings could not be read.",
+        state: "open",
+        closureState: null,
+        sourceRun: runId,
+      });
+    }
+  }
+
+  const passed =
+    mismatchReason === null &&
+    primary !== null &&
+    reviewState === "reviewed" &&
+    sentBackAs === null &&
+    finalPassBlocker === null &&
+    !unreadable &&
+    unresolvedBlockers.length === 0;
+
+  return {
+    runId,
+    head,
+    scopeDigest,
+    reviewState,
+    primary,
+    final: finalPass,
+    sentBackAs,
+    unresolvedBlockers,
+    finalPassBlocker,
+    mismatchReason,
+    unreadable,
+    passed,
+  };
 }
 
 export const BRIEF_FINDINGS = FINDINGS_MAX;
@@ -390,7 +1877,19 @@ export function sendReviewFinding(store: Store, taskId: string, pointer: string,
   const read = reviewFindingAt(store, taskId, pointer);
   if (!read.ok) return { ok: false, reason: "invalid", message: read.message };
   const { finding, run } = read;
-  return sendFinding(store, { taskId, source: "build-review", by, summary: finding.scenario, file: finding.file, line: finding.line, severity: finding.severity, run, key: `review-send:${pointer}` }, now);
+  return sendFinding(store, {
+    taskId,
+    source: "build-review",
+    by,
+    summary: finding.scenario,
+    file: finding.file,
+    line: finding.line,
+    severity: finding.severity,
+    invariantId: finding.invariantId ?? null,
+    invariantClass: finding.invariantClass ?? null,
+    run,
+    key: `review-send:${pointer}`,
+  }, now);
 }
 
 /** The review finding `<run>:<number>` names, on this task's family: what a send would quote, read once for both. */
@@ -422,11 +1921,11 @@ export function checkFindingAt(store: Store, root: string, taskId: string, runId
 /** The folder an attempt's answers go in, and what the brief says about writing one. Trusted words: nothing here is quoted. */
 export function findingAnswerRule(folder: string, key: string): string[] {
   return [
-    `  Answer each finding by writing ${folder}/answers/<finding id>.json, with the key ${key}:`,
-    `  {"key":"${key}","finding":<id>,"answer":"accepted","detail":"what you changed"} or`,
-    `  {"key":"${key}","finding":<id>,"answer":"rejected","detail":"why the code is right","file":"path/in/repo","line":12}.`,
-    "  Accepted only counts if this attempt commits a change. Rejected only counts if it names a file in the code. Reading a",
-    "  finding is not an answer, and an unanswered one stays open.",
+    "  Reply to each finding in your HandoffResult's findingReplies[] array:",
+    '  [{"findingId":<id>,"reply":"fixed"|"disagree"|"question","sha":"<head>","reason":"what changed or why"}]',
+    `  (or write ${folder}/answers/<finding id>.json with key ${key} and answer "fixed"|"disagree"|"question").`,
+    "  Fixed only counts if this attempt commits a change touching the finding's file (or a cited modified file).",
+    "  Disagree only counts if it names a file in the code. Question escalates immediately. Reading a finding never closes it.",
   ];
 }
 
@@ -461,14 +1960,16 @@ export function findingStandingWords(finding: Finding): string {
       if (finding.deliveredRun === null) return `Waiting for the next attempt.${refused}`;
       return `${finding.readAt === null ? `Sent to build #${finding.deliveredRun}` : `Read by build #${finding.deliveredRun}`}, no answer yet.${refused}`;
     }
-    case "accepted": return `Accepted${answer?.revision == null ? "" : ` at ${answer.revision.slice(0, 7)}`}: ${answer?.detail ?? ""}`;
+    case "accepted":
+      if (finding.closureState === "proposed-close") return `Proposed close (needs confirmation)${answer?.revision == null ? "" : ` at ${answer.revision.slice(0, 7)}`}: ${answer?.detail ?? ""}`;
+      return `Accepted${answer?.revision == null ? "" : ` at ${answer.revision.slice(0, 7)}`}: ${answer?.detail ?? ""}`;
     case "rejected": return `Rejected (${answer?.file ?? "no file"}${answer?.line == null ? "" : `:${answer.line}`}): ${answer?.detail ?? ""}`;
     case "with-person": return `Needs you: ${finding.rounds} rounds without settling it.`;
     case "closed": return `Closed by ${finding.closedBy ?? "a person"}: ${finding.closedNote ?? ""}`;
   }
 }
 
-/** Plain lines for `task show`, `finding list` and the handover note. */
+/** Plain lines for `task show`, `finding list` and the handoff brief. */
 export function findingLine(finding: Finding): string {
   const where = finding.file === null ? "" : ` ${finding.file}${finding.line === null ? "" : `:${finding.line}`}`;
   return `#${finding.id}${finding.severity === null ? "" : ` ${finding.severity}`}${where} — ${finding.summary}`;

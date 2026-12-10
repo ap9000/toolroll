@@ -46,7 +46,7 @@ import { NO_AGENT_TITLE, type DispatchDiagnosis } from "../dispatch.js";
 import { codexCommandsOffline, networkWords } from "../egress.js";
 import type { ReportView } from "../evidence.js";
 import { evidencePairsOf, evidenceWords as evidencePairWords, failingFirstOf, failingFirstWords } from "../evidence-pair.js";
-import { findingFromWords, findingLine, findingsOfTask, findingStandingWords } from "../findings.js";
+import { candidateReviewStanding, FINDING_ROUND_LIMIT, findingAppliesToCandidate, findingFromWords, findingLine, findingsOfTask, findingStandingWords } from "../findings.js";
 import { taskRoad, type RoadChecks } from "../first-run.js";
 import { starterForWork } from "../flow-starters.js";
 import type { Gap } from "../gaps.js";
@@ -118,7 +118,6 @@ export type FollowThroughData = {
 
 export function followThroughData(store: Store, root: string, taskId: string, href: string, canAct: boolean, now: Date): FollowThroughData {
   const findings = findingsOfTask(store, taskId);
-  const open = findings.filter(one => one.state !== "closed").length;
   const repairs = checkRepairsOfTask(store, taskId).filter(one => one.state !== "closed");
   const pairs = evidencePairsOf(store, root, taskId, now);
   const step = failingFirstOf(store, taskId);
@@ -129,7 +128,72 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
   const familyRuns = new Set((family?.versions.map(one => one.id) ?? [taskId]).flatMap(id => { const r = store.lookupRef(id); return r === null ? [] : store.runsFor(r.id).map(run => run.id); }));
   const captures = providerCaptures(store, null, 200).filter(one => familyRuns.has(one.run)).slice(0, 5);
   const latestFailed = repairs.find(one => one.state !== "fixed");
+  const currentBuilder = ref === null ? null : store.lastBuilderRun(ref.id);
+  const currentHead = currentBuilder === null ? null : (currentBuilder.headRevision ?? currentBuilder.baseRevision ?? null);
+  const currentScopeDigest = currentBuilder?.scopeDigest ?? store.getScope(taskId)?.digest ?? null;
+  const hasCandidateClosedFinding = currentBuilder !== null && findings.some(
+    one => one.state === "closed" && (one.source === "build-review" || one.tier === "blocker") && (one.waivedRun !== null || one.verifiedSha !== null),
+  );
+  const currentStanding = hasCandidateClosedFinding
+    ? candidateReviewStanding(store, currentBuilder.id, currentHead, currentScopeDigest)
+    : null;
+  const unresolvedOnCurrent = new Set(
+    (currentStanding?.unresolvedBlockers ?? [])
+      .map(b => b.id)
+      .filter((id): id is number => id !== null),
+  );
   const briefView = handoffBriefForTask(store, root, taskId, now);
+  const items = findings.map(one => {
+    const requiresCandidate = one.source === "build-review" || one.tier === "blocker";
+    const needsCandidateRenewal = one.state === "closed" && currentBuilder !== null && unresolvedOnCurrent.has(one.id);
+    let runId: number | null = null;
+    let head: string | null = null;
+    let scopeDigest: string | null = null;
+    if (requiresCandidate) {
+      const currentValid = currentBuilder !== null && findingAppliesToCandidate(store, one, currentBuilder.id, taskId);
+      const chosen = currentValid
+        ? currentBuilder
+        : (one.sourceRun === null ? null : store.getRun(one.sourceRun));
+      if (chosen !== null) {
+        const ownerTask = store.externalIdFor(chosen.taskRef);
+        runId = chosen.id;
+        head = chosen.headRevision ?? chosen.baseRevision ?? null;
+        scopeDigest = chosen.scopeDigest ?? (ownerTask === taskId ? currentScopeDigest : ownerTask === null ? null : store.getScope(ownerTask)?.digest ?? null);
+      }
+    }
+    const hasBoundCandidate = !requiresCandidate || (runId !== null && head !== null && scopeDigest !== null);
+    let state: string = one.state;
+    let standing = findingStandingWords(one);
+    if (needsCandidateRenewal && currentBuilder !== null) {
+      state = "needs review";
+      const curTag = `build #${currentBuilder.id}${currentHead === null ? "" : ` (${currentHead.slice(0, 7)})`}`;
+      const priorWords = one.waivedRun !== null
+        ? `Closed for earlier build #${one.waivedRun}${one.waivedHead === null ? "" : ` (${one.waivedHead.slice(0, 7)})`} by ${one.closedBy ?? "a person"}`
+        : one.verifiedSha !== null
+          ? `Verified on earlier commit ${one.verifiedSha.slice(0, 7)}`
+          : "Closed on an earlier candidate";
+      standing = hasBoundCandidate
+        ? `${priorWords}; still open for ${curTag}.`
+        : `${priorWords}; still open for ${curTag} (wait for a finished commit before closing).`;
+    }
+    const canClose = (one.state !== "closed" || needsCandidateRenewal) && hasBoundCandidate;
+    const canResend = one.state === "accepted" || one.state === "rejected" || (needsCandidateRenewal && one.rounds < FINDING_ROUND_LIMIT);
+    return {
+      id: one.id,
+      state,
+      line: findingLine(one),
+      standing,
+      from: findingFromWords(one),
+      round: one.rounds,
+      runId,
+      head,
+      scopeDigest,
+      canClose,
+      canResend,
+      ...(needsCandidateRenewal ? { closeLabel: "Close for this build" } : {}),
+    };
+  });
+  const open = items.filter(item => item.state !== "closed").length;
   return {
     findingCount: findings.length,
     openFindings: open,
@@ -137,15 +201,7 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
       kind: "findings",
       taskHref: href,
       canAct,
-      items: findings.map(one => ({
-        id: one.id,
-        state: one.state,
-        line: findingLine(one),
-        standing: findingStandingWords(one),
-        from: findingFromWords(one),
-        canClose: one.state !== "closed",
-        canResend: one.state === "accepted" || one.state === "rejected",
-      })),
+      items,
     },
     repairs: repairs.length === 0 ? null : {
       kind: "repairs",
