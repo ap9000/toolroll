@@ -47,6 +47,8 @@ import type { ServerRuntime } from "./runtime.js";
 import type { Who } from "./session.js";
 import { createAgentsLiveRooms, fileMark } from "./agents-live-room.js";
 import { leadTilesFor } from "./agents-live-lead.js";
+import { roadmapFingerprint } from "../roadmap-reads.js";
+import { ROADMAP_GLOBAL_BOARD_ID } from "../roadmap-types.js";
 
 /** A reader that sends this header (browser/live-supervisor.ts LIVE_FRAMES_HEADER) as `1` gets a `hello` first and named
  * `tick` frames instead of comment keep-alives. It chooses only the framing: every room's admission and proof is the same. */
@@ -88,7 +90,7 @@ export class PingBudget {
 
 /** A page asks for a few rooms at once: its workspace, what it shows, its conversation. */
 const LIVE_ROOMS_PER_PAGE = 6;
-const ROOM_NAME = /^(workspace|task|flow|chat|team|agent|summary|agents-live|direct-chat)(?::([^?]{1,400}))?(?:\?([^#]{0,600}))?$/;
+const ROOM_NAME = /^(workspace|task|flow|chat|team|agent|summary|agents-live|direct-chat|roadmap)(?::([^?]{1,400}))?(?:\?([^#]{0,600}))?$/;
 /** At most one workspace nudge a second: a burst of writes is one re-read, the first heard at once. */
 const WORKSPACE_SETTLE_MS = 1_000;
 /** How often a watched agent room looks at its run's log files: a log that grows with no database write is heard
@@ -128,7 +130,8 @@ export type LiveRoom =
   | { kind: "agent"; run: number }
   /** The Agents view's Live grid (agents-live-room.ts): per viewer, watching only. */
   | { kind: "agents-live" }
-  | { kind: "direct-chat"; threadId: string };
+  | { kind: "direct-chat"; threadId: string }
+  | { kind: "roadmap"; boardId: string };
 
 /** A room's name, read strictly: anything else is not a room. */
 function parseLiveRoom(name: string): LiveRoom | null {
@@ -159,6 +162,10 @@ function parseLiveRoom(name: string): LiveRoom | null {
       return key !== null && /^[1-9][0-9]{0,9}$/.test(key) && query === undefined ? { kind, run: Number(key) } : null;
     case "direct-chat":
       return key !== null && /^[0-9a-f]{32}$/.test(key) && query === undefined ? { kind, threadId: key } : null;
+    case "roadmap":
+      if (query !== undefined) return null;
+      if (key === null) return { kind, boardId: ROADMAP_GLOBAL_BOARD_ID };
+      return /^(?:[A-Za-z0-9_-]{1,64}|proj:[0-9a-f]{16})$/.test(key) ? { kind, boardId: key } : null;
   }
   return null;
 }
@@ -246,6 +253,14 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     leads: key => liveLeads.get(key)?.() ?? null,
     tokenProjects: key => liveTokenProjects.get(key) ?? null,
     forget: key => { liveLeads.delete(key); liveTokenProjects.delete(key); } });
+  // Roadmap board rooms: keyed per viewer, scope, token projects, and boardId so restricted viewers never share
+  // cached fingerprints or learn about mutations in repositories outside their access.
+  const roadmapScopes = new Map<string, { boardId: string; repos: readonly string[] | null; includeUnscoped: boolean }>();
+  const roadmapRooms = createLiveRooms<string, Viewer>(key => {
+    const scope = roadmapScopes.get(key);
+    if (scope === undefined) return null;
+    return roadmapFingerprint(store, { repos: scope.repos, includeUnscoped: scope.includeUnscoped }, scope.boardId);
+  }, null, { bus: live.bus, minIntervalMs: 250, onEmpty: key => { roadmapScopes.delete(key as string); } });
 
   /** Each open frames stream a browser session opened, keyed by that session's hash AND the stream's server-minted name:
    * a probe (GET /live/ping) looks up only under its own session, so another session's stream and a stream that never
@@ -381,7 +396,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     const names = url.searchParams.getAll("room");
     if ([...url.searchParams.keys()].some(key => key !== "room") || names.length === 0 || names.length > LIVE_ROOMS_PER_PAGE || new Set(names).size !== names.length) return json(response, 400, { error: "room" });
     const rooms = names.map(name => ({ name, room: parseLiveRoom(name) }));
-    if (rooms.some(one => one.room === null) || rooms.filter(one => one.room?.kind === "agent").length > AGENT_ROOMS_PER_STREAM || rooms.filter(one => one.room?.kind === "workspace").length > 1 || rooms.filter(one => one.room?.kind === "chat").length > 1 || rooms.filter(one => one.room?.kind === "team").length > 1 || rooms.filter(one => one.room?.kind === "summary").length > 1 || rooms.filter(one => one.room?.kind === "agents-live").length > 1) return json(response, 400, { error: "room" });
+    if (rooms.some(one => one.room === null) || rooms.filter(one => one.room?.kind === "agent").length > AGENT_ROOMS_PER_STREAM || rooms.filter(one => one.room?.kind === "workspace").length > 1 || rooms.filter(one => one.room?.kind === "chat").length > 1 || rooms.filter(one => one.room?.kind === "team").length > 1 || rooms.filter(one => one.room?.kind === "summary").length > 1 || rooms.filter(one => one.room?.kind === "agents-live").length > 1 || rooms.filter(one => one.room?.kind === "roadmap").length > 1) return json(response, 400, { error: "room" });
 
     // Admit every room before the stream opens, with the answers each page's own stream gave.
     const remoteTerminal = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
@@ -391,7 +406,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     const joins: Array<(connection: LiveConnection) => void> = [];
     let refusedJoin = false;
     for (const { name, room } of rooms as Array<{ name: string; room: LiveRoom }>) {
-      const remoteRoomAllowed = room.kind === "workspace" || room.kind === "task" || room.kind === "agent" || room.kind === "agents-live" || room.kind === "chat";
+      const remoteRoomAllowed = room.kind === "workspace" || room.kind === "task" || room.kind === "agent" || room.kind === "agents-live" || room.kind === "chat" || room.kind === "roadmap";
       if (room.kind !== "team" && who.via !== "cookie" && !(remoteTerminal && remoteRoomAllowed)) return json(response, 403, { error: "session" });
       if (room.kind === "workspace") {
         const valid = who.via === "cookie" ? sameBrowser(request, who) : remoteValid;
@@ -460,6 +475,25 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           connection,
           valid: () => signedIn() && runtime.fromThisComputer(request) && rowVisible(liveCeiling(), repo) && store.accountCanAccess(browser.name, repo),
         }));
+      } else if (room.kind === "roadmap") {
+        const accountScope = live.projectScopeFor(who.name);
+        if (accountScope === null) return json(response, 404, { error: "roadmap" });
+        const tokenProjects = remotePrincipal?.projects ?? null;
+        const tokenScope = tokenProjects === null ? "*" : [...tokenProjects].sort().join("\0");
+        const scopeAccess = requestContext.run(
+          { actor: who.name, csrf: "", returnTo: "/roadmap", ...(tokenProjects === null ? {} : { tokenProjects }) },
+          () => ({ restricted: runtime.restricted(), repos: runtime.admissionList() }),
+        );
+        const initialFp = roadmapFingerprint(store, { repos: scopeAccess.repos, includeUnscoped: !scopeAccess.restricted }, room.boardId);
+        if (initialFp === null) return json(response, 404, { error: "roadmap" });
+        const key = JSON.stringify([who.name, accountScope, tokenScope, room.boardId]);
+        const valid = who.via === "cookie"
+          ? (() => { const signedIn = sameBrowser(request, who); return () => signedIn() && live.projectScopeFor(who.name) === accountScope; })()
+          : () => remoteValid() && live.projectScopeFor(who.name) === accountScope;
+        joins.push(connection => {
+          roadmapScopes.set(key, { boardId: room.boardId, repos: scopeAccess.repos, includeUnscoped: !scopeAccess.restricted });
+          roadmapRooms.join(key, { name: who.name, room: name, connection, valid });
+        });
       } else if (room.kind === "flow") {
         const browser = who as Who & { via: "cookie" };
         const flow = store.getFlow(room.flow);
@@ -678,6 +712,8 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       teamRooms.close();
       agentRooms.close();
       directChatRooms.close();
+      roadmapRooms.close();
+      roadmapScopes.clear();
       deviceChatRooms.close();
       agentsLive.rooms.close();
       for (const viewer of [...chatViewers]) viewer.connection.close();

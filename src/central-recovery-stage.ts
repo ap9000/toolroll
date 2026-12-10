@@ -12,14 +12,14 @@ import { openStore, type Store } from "./store.js";
 import { holdAutoPublish, autoPublishHeld, PUBLISH_ALLOWED_ACTION, PUBLISH_HELD_ACTION } from "./release-auto.js";
 import { revokeCoordinator } from "./coordinator.js";
 
-// Exact fresh v212 schema, compiled from this source (884 non-internal objects).
+// Exact fresh v213 schema, compiled from this source (913 non-internal objects).
 // Variants/unknown schemas remain unsupported; no caller can supply or widen this inventory.
 // This unreachable scaffold supports backups up to128MiB; larger files require a reviewed streaming design.
 // This is an input byte bound, never an agent/model runtime deadline.
 export const MAX_STAGE_BYTES = 128 * 1024 * 1024;
-const SUPPORTED_SCHEMA = 212;
-const SCHEMA_OBJECT_COUNT = 884;
-const SCHEMA_DIGEST = "2dcf9d876de8c94ca503e7f3a4163154ca1c85be97fe380774ed98de905c1f5e";
+const SUPPORTED_SCHEMA = 213;
+const SCHEMA_OBJECT_COUNT = 913;
+const SCHEMA_DIGEST = "73e2705aa6c3f96385f6f3f73c9669067e0a229683278f912899790206b54ae9";
 const INVENTORY = [
   ["person-credentials", "store.ts:revokeApiToken", "credential", true],
   ["lead-credentials", "store.ts:revokeLeadCredentials", "credential", true],

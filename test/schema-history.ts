@@ -12,6 +12,7 @@ import { V206_ENGINE_DIRTY_TRIGGERS } from "../src/engine-triggers-schema.js";
 import { V209_TASK_AGENT_COLUMNS } from "../src/task-agents-schema.js";
 import { V210_ALL_ADDED_DDL } from "../src/lead-step-schema.js";
 import { V210_REVIEW_INDEXES, V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PASS_KIND_COLUMN, V212_REVIEW_INDEXES } from "../src/review-loop-schema.js";
+import { V213_ALL_ADDED_DDL } from "../src/roadmap-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -40,9 +41,16 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+/** The v212 baseline, before v213 added the Roadmap tables. */
+export const v212Schema = (): string => {
+  let out = BASELINE_SCHEMA;
+  for (const added of V213_ALL_ADDED_DDL) out = withoutAdded(out, added);
+  return out;
+};
+
 /** The v210 baseline, before v212 added review-loop Slice 1 tables, columns and pass_kind review indexes (v211 belongs to another branch). */
 export const v210Schema = (): string => {
-  let out = BASELINE_SCHEMA;
+  let out = v212Schema();
   for (const added of V212_ALL_ADDED_DDL) out = withoutAdded(out, added);
   for (let i = 0; i < V212_REVIEW_INDEXES.length; i++) {
     const [, after] = V212_REVIEW_INDEXES[i]!;
@@ -104,7 +112,8 @@ export const v197Schema = (): string => v198Schema().replace(V198_ACP_CHECK_REQU
 export const v196Schema = (): string => v197Schema().replace(V197_SKILL_BUNDLE_DDL, V196_SKILL_BUNDLE_DDL);
 export const v195Schema = (): string => narrowSchema(withoutAdded(withoutAdded(withoutAdded(withoutAdded(v196Schema(), V196_DIRECT_CHAT_SPEND_DDL), V196_DIRECT_CHAT_TOOLS_DDL), V196_PI_IMPORT_DDL), V196_DIRECT_CHAT_CUSTODY_DDL), V196_WIDENED);
 export const v194Schema = (): string => narrowSchema(v195Schema(), V195_WIDENED);
-/** schemaShape of each, as 0.9.132 (v194) through v210 shipped it. */
+/** schemaShape of each, as 0.9.132 (v194) through v212 shipped it. */
+export const V212_SHAPE_SHA256 = "8d9facf351b540f20cbc94d89d3fe91721672a7bd9b2f89bb74d7bdf3c185ef0";
 export const V210_SHAPE_SHA256 = "f85d32c0b5392d4d07af43176b2e417f65f8deac5f65bb9c0dcfc147b7a903db";
 export const V209_SHAPE_SHA256 = "7f29539b606f1b2c9612de5230729121d2b913924dc69ce1dbece7fab789b99e";
 export const V206_SHAPE_SHA256 = "8d616054c098c42684f2caa1250adfd687ff3795349ce186b7a7b9e63e55375f";

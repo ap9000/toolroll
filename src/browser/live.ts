@@ -47,7 +47,7 @@ export const roomName = (kind: string, id?: string | number | null, params?: Rec
 
 /** Rooms that only observe (a count, the workspace's revision, a conversation): a hidden tab may keep them a while.
  * Every other room is a watch or a presence (task, flow, agent, agents-live) and leaves the moment the tab hides. */
-const OBSERVATIONAL_ROOMS = new Set(["workspace", "summary", "chat", "team"]);
+const OBSERVATIONAL_ROOMS = new Set(["workspace", "summary", "chat", "team", "roadmap"]);
 const roomKind = (room: string): string => room.split(/[:?]/, 1)[0] ?? "";
 const roomsOf = (url: string): string[] => url === "" ? [] : new URLSearchParams(url.slice(url.indexOf("?") + 1)).getAll("room");
 /** How the page reads its stream: `stream` (fetch, supervised) where the server marks the page and the browser can. */

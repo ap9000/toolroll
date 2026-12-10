@@ -96,26 +96,33 @@ describe("the inventory", () => {
   const routes = [...Object.values(CONSOLE_FORMS).map(one => one.route), ...BODILESS_POSTS, ...Object.values(ENGINE_REQUESTS).map(one => one.route),
     ...Object.values(ENGINE_UPDATE_REQUESTS).map(one => one.route), ENGINE_UPDATE_RESPONSES.updateActed.route];
   const posts = ROUTES.filter(row => row.method === "POST");
-  /** Each address a contract names: `a, b` lists and a trailing `x|y` or `<x|y>` choice. */
-  const addresses = (route: string): string[] => route.replace(/^POST /, "").split(", ").flatMap(one => {
-    const choice = /^(.*\/)<?([a-z-]+(?:\|[a-z-]+)+)>?$/.exec(one);
-    return choice === null ? [one] : choice[2]!.split("|").map(last => choice[1] + last);
-  });
+  /** Each `(method, path)` a contract names: `a, b` lists and a trailing `x|y` or `<x|y>` choice. */
+  const addresses = (route: string): { method: string; path: string }[] => {
+    const match = /^(POST|PUT|PATCH|DELETE) (.+)$/.exec(route);
+    const method = match?.[1] ?? "POST";
+    const rest = match?.[2] ?? route;
+    return rest.split(", ").flatMap(one => {
+      const choice = /^(.*\/)<?([a-z-]+(?:\|[a-z-]+)+)>?$/.exec(one);
+      const paths = choice === null ? [one] : choice[2]!.split("|").map(last => choice[1] + last);
+      return paths.map(path => ({ method, path }));
+    });
+  };
   const named = routes.filter(route => !route.startsWith("POST (")).flatMap(addresses);
   const example: Record<string, string> = { task: "one", id: "1", run: "1", card: "2", trigger: "2", session: "a".repeat(32), provider: "codex", kit: "support", template: "triage", invite: "abcdefghijklmnop" };
   const any = (address: string) => new RegExp(`^${address.replace(/<[^>]+>/g, "[^/]+")}$`);
 
-  test("every contract names declared POST rows, once", () => {
+  test("every contract names declared write rows, once", () => {
     expect(new Set(routes).size).toBe(routes.length);
-    // An address declares itself with example ids, or (a generic `<act>`) through a row's sample of the same shape.
-    const declared = (address: string) => matchRoute("POST", address.replace(/<([a-z]+)>/g, (whole, name: string) => example[name] ?? whole)) !== null
-      || posts.some(row => any(address).test(row.sample));
-    const undeclared = named.filter(address => !declared(address));
+    // An address declares itself with example ids, or (a generic `<act>` / `rm-1`) through a row's sample of the same shape.
+    const declared = ({ method, path }: { method: string; path: string }) =>
+      matchRoute(method, path.replace(/<([a-z]+)>/g, (whole, name: string) => example[name] ?? whole)) !== null
+      || ROUTES.some(row => row.method === method && any(path).test(row.sample));
+    const undeclared = named.filter(entry => !declared(entry)).map(({ method, path }) => `${method} ${path}`);
     expect(undeclared).toEqual([]);
   });
 
   test("every POST row a browser form reaches is named by a contract", () => {
-    const patterns = named.map(any);
+    const patterns = named.filter(entry => entry.method === "POST").map(entry => any(entry.path));
     // The edge's own protocols (MCP, CLI, sessions, team, OAuth, hooks) are not console forms.
     const forms = posts.filter(row => row.stage === "console" || row.domain === "people");
     expect(forms.filter(row => !patterns.some(pattern => pattern.test(row.sample))).map(row => row.id)).toEqual([]);

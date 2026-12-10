@@ -48,6 +48,8 @@ import {
   RecipeRunView,
   ReleaseSheetView,
   ResultView,
+  RoadmapItemView,
+  RoadmapView,
   RunView,
   SearchView,
   SelectedResult,
@@ -78,6 +80,7 @@ import "./flow-view.css";
 import "./agents.css";
 import "./home.css";
 import "./work.css";
+// roadmap.css builds as its own lazy CSS chunk (scripts/browser-build.mjs LAZY_STYLES), loaded only on /roadmap and /roadmap/:id.
 
 /** The task page's Result tab: the result view's own component, one per result run (its answers and drafts are that run's). */
 const taskResult: ResultSlot = (selected, csrf, current) => <SelectedResult key={`${selected.taskId}:${selected.build ?? ""}`} selected={selected} csrf={csrf} inTask={{ current }} />;
@@ -109,6 +112,10 @@ function renderView(
       return <AgentsView view={view} LiveGrid={LiveGrid} />;
     case "work":
       return <WorkView view={view} />;
+    case "roadmap":
+      return <RoadmapView view={view} csrf={csrf} />;
+    case "roadmap-item":
+      return <RoadmapItemView view={view} csrf={csrf} />;
     case "search":
       return <SearchView view={view} workspace={workspace} />;
     case "home":
@@ -239,7 +246,7 @@ function renderView(
 /** The views that were React before M3. Every other view is a page the server used to draw, inside a
  * `.so-native-region`: it keeps that class, so the scoped preflight (tailwind.css) leaves it alone and the native
  * region's rules (workspace.css) still style it. */
-const REACT_VIEWS: ReadonlySet<BrowserView["kind"]> = new Set(["tasks", "task", "projects", "result", "flow", "agents", "work", "search", "home"]);
+const REACT_VIEWS: ReadonlySet<BrowserView["kind"]> = new Set(["tasks", "task", "projects", "result", "flow", "agents", "work", "search", "home", "roadmap", "roadmap-item"]);
 
 /** `taskChat`: the task's conversation as thread entries and its composer; `taskDetails`: false when the shell shows Details beside the page. */
 export function ViewHost({ view, csrf, taskChat = null, taskDetails = true, workspace = null }: { view: BrowserView; csrf: string; taskChat?: ThreadChat | null; taskDetails?: boolean; workspace?: BrowserWorkspace | null }) {

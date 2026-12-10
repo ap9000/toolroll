@@ -1,0 +1,1164 @@
+/**
+ * Bounded, read-only Roadmap projections for Web, Engine API, CLI, and SSE rooms.
+ *
+ * Invariants:
+ * - Strictly read-only (zero writes on GET/read paths, honoring adapter-inventory's quiet-GET contract).
+ * - Filters by admitted canonical repos BEFORE counting, grouping, windowing, event reads, or SSE fingerprinting.
+ *   Global (`repo IS NULL`) items require unrestricted access (`access.repos === null`).
+ * - Cards omit `body` and cap chips/linked tasks (≤2 + overflow count).
+ * - Linked task badges read canonical `taskWorkSummaryOf` (`workStatusOf` + `completionStands`), setting `needsYou`
+ *   only when a linked task actually waits on the viewer.
+ */
+import { projectName } from "./project.js";
+import { parseRoadmapMarkdown, safeRoadmapUrl } from "./roadmap-markdown.js";
+import { ROADMAP_BUILTIN_SCHEMAS, sanitizeRoadmapFilterSpec } from "./contracts/roadmap.js";
+import { readStoredItemFields, type RoadmapSchemaFieldHistory } from "./roadmap-schemas.js";
+import {
+  formatRoadmapItemId,
+  parseRoadmapItemId,
+  ROADMAP_DEFAULT_COLUMNS,
+  ROADMAP_DEFAULT_DISPLAY_OPTIONS,
+  ROADMAP_GLOBAL_BOARD_ID,
+  ROADMAP_LIMITS,
+  ROADMAP_SCHEMA_FIELD_KINDS,
+  type RoadmapBoardOption,
+  type RoadmapBoardRead,
+  type RoadmapBoardSummary,
+  type RoadmapCard,
+  type RoadmapColumnPageRead,
+  type RoadmapColumnRole,
+  type RoadmapColumnSummary,
+  type RoadmapColumnView,
+  type RoadmapCommentView,
+  type RoadmapCreatedVia,
+  type RoadmapDepKind,
+  type RoadmapDepView,
+  type RoadmapDisplayOptions,
+  type RoadmapEventKind,
+  type RoadmapEventView,
+  type RoadmapEventsRead,
+  type RoadmapFilterSpec,
+  type RoadmapIngestNotice,
+  type RoadmapItemDetailRead,
+  type RoadmapLabel,
+  type RoadmapLink,
+  type RoadmapLinkedTask,
+  type RoadmapPriority,
+  type RoadmapProjectOption,
+  type RoadmapProvenance,
+  type RoadmapSavedViewRead,
+  type RoadmapSavedViewSpec,
+  type RoadmapSchemaDef,
+  type RoadmapSchemaFieldKind,
+  type RoadmapSchemaRead,
+  type RoadmapStatusTone,
+  type RoadmapTaskRelation,
+  type RoadmapViewsRead,
+} from "./roadmap-types.js";
+import type { Store } from "./store.js";
+import { taskWorkSummaryOf } from "./work-summary.js";
+
+export type RoadmapViewerAccess = {
+  person: string;
+  /** `null` = unrestricted instance-wide access; array = exact canonical repo paths this viewer may see. */
+  repos: readonly string[] | null;
+  /** When `repos` is a bounded list from a server ceiling (not a project-limited account), allow `repo IS NULL` items. */
+  includeUnscoped?: boolean | undefined;
+  canEdit: boolean;
+  canPromote?: boolean;
+};
+
+type BoardConfigParsed = {
+  agentInboxColumnId: string;
+  statusSync: boolean;
+  schemas: RoadmapSchemaDef[];
+  schemaHistory: RoadmapSchemaFieldHistory;
+  defaultDisplay: RoadmapDisplayOptions | null;
+};
+
+function parseDisplayOptionsOrNull(raw: unknown): RoadmapDisplayOptions | null {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    layout: r["layout"] === "list" ? "list" : "board",
+    grouping: typeof r["grouping"] === "string" && ["column", "priority", "project", "label", "actor"].includes(r["grouping"])
+      ? (r["grouping"] as RoadmapDisplayOptions["grouping"]) : ROADMAP_DEFAULT_DISPLAY_OPTIONS.grouping,
+    groupLabelKey: typeof r["groupLabelKey"] === "string" ? r["groupLabelKey"].slice(0, 32) : ROADMAP_DEFAULT_DISPLAY_OPTIONS.groupLabelKey,
+    subGrouping: typeof r["subGrouping"] === "string" && ["none", "column", "priority", "project", "actor"].includes(r["subGrouping"])
+      ? (r["subGrouping"] as RoadmapDisplayOptions["subGrouping"]) : ROADMAP_DEFAULT_DISPLAY_OPTIONS.subGrouping,
+    ordering: typeof r["ordering"] === "string" && ["manual", "priority", "updated", "created", "due"].includes(r["ordering"])
+      ? (r["ordering"] as RoadmapDisplayOptions["ordering"]) : ROADMAP_DEFAULT_DISPLAY_OPTIONS.ordering,
+    orderCompletedByRecency: r["orderCompletedByRecency"] === true,
+    showCompleted: r["showCompleted"] === "hide" ? "hide" : "all",
+    showSubItems: r["showSubItems"] !== false,
+    showEmptyGroups: r["showEmptyGroups"] !== false,
+    properties: Array.isArray(r["properties"])
+      ? (r["properties"].filter(p => typeof p === "string") as RoadmapDisplayOptions["properties"])
+      : [...ROADMAP_DEFAULT_DISPLAY_OPTIONS.properties],
+  };
+}
+
+export function parseBoardConfig(raw: string | null | undefined, columns: readonly RoadmapColumnSummary[]): BoardConfigParsed {
+  const defaultInbox = columns.find(c => c.role === "inbox")?.id ?? columns[0]?.id ?? "inbox";
+  let parsed: Record<string, unknown> = {};
+  if (typeof raw === "string" && raw.trim() !== "") {
+    try {
+      const value = JSON.parse(raw) as unknown;
+      if (value !== null && typeof value === "object" && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+    } catch { /* fall back to defaults */ }
+  }
+  const configuredInbox = typeof parsed["agentInboxColumnId"] === "string" && columns.some(c => c.id === parsed["agentInboxColumnId"])
+    ? parsed["agentInboxColumnId"] : defaultInbox;
+  const statusSync = parsed["statusSync"] === true;
+  const schemas = Array.isArray(parsed["schemas"]) ? (parsed["schemas"] as RoadmapSchemaDef[]).slice(0, ROADMAP_LIMITS.maxSchemasPerBoard) : [];
+  const schemaHistory: RoadmapSchemaFieldHistory = {};
+  if (parsed["schemaHistory"] !== null && typeof parsed["schemaHistory"] === "object" && !Array.isArray(parsed["schemaHistory"])) {
+    for (const [sid, rawFields] of Object.entries(parsed["schemaHistory"] as Record<string, unknown>)) {
+      if (rawFields === null || typeof rawFields !== "object" || Array.isArray(rawFields)) continue;
+      const fieldsMap: Record<string, RoadmapSchemaFieldKind> = {};
+      for (const [fname, fkind] of Object.entries(rawFields as Record<string, unknown>)) {
+        if (typeof fkind === "string" && (ROADMAP_SCHEMA_FIELD_KINDS as readonly string[]).includes(fkind)) {
+          fieldsMap[fname] = fkind as RoadmapSchemaFieldKind;
+        }
+      }
+      if (Object.keys(fieldsMap).length > 0) schemaHistory[sid] = fieldsMap;
+    }
+  }
+  const defaultDisplay = parseDisplayOptionsOrNull(parsed["defaultDisplay"]);
+  return { agentInboxColumnId: configuredInbox, statusSync, schemas, schemaHistory, defaultDisplay };
+}
+
+/** Whether `repo` (null = global/unscoped) is visible under `access`. */
+export function repoVisibleTo(access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">, repo: string | null): boolean {
+  if (access.repos === null) return true;
+  if (repo === null) return access.includeUnscoped === true;
+  return access.repos.includes(repo);
+}
+
+/** SQL WHERE fragment and bind parameters enforcing repo admission BEFORE counting/pagination. */
+function repoFilterSql(access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">, columnExpr: string, extraRepo?: string | null): { clause: string; params: (string | number)[] } {
+  if (extraRepo !== undefined && extraRepo !== null && extraRepo !== "") {
+    if (!repoVisibleTo(access, extraRepo)) return { clause: "1 = 0", params: [] };
+    return { clause: `${columnExpr} = ?`, params: [extraRepo] };
+  }
+  if (access.repos === null) return { clause: "1 = 1", params: [] };
+  const allowNull = access.includeUnscoped === true;
+  if (access.repos.length === 0) return allowNull ? { clause: `${columnExpr} IS NULL`, params: [] } : { clause: "1 = 0", params: [] };
+  const placeholders = access.repos.map(() => "?").join(", ");
+  return allowNull
+    ? { clause: `(${columnExpr} IS NULL OR ${columnExpr} IN (${placeholders}))`, params: [...access.repos] }
+    : { clause: `${columnExpr} IN (${placeholders})`, params: [...access.repos] };
+}
+
+function visibleProjectsOf(store: Store, access: Pick<RoadmapViewerAccess, "repos">): RoadmapProjectOption[] {
+  const rows = store.handle.prepare("SELECT path FROM project ORDER BY path ASC").all() as { path: string }[];
+  const out: RoadmapProjectOption[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const path = String(row.path);
+    if (seen.has(path) || !repoVisibleTo(access, path)) continue;
+    seen.add(path);
+    out.push({ path, name: projectName(path) });
+  }
+  if (access.repos !== null) {
+    for (const path of access.repos) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      out.push({ path, name: projectName(path) });
+    }
+  }
+  return out;
+}
+
+function readBoardAndColumns(store: Store, boardId: string, access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">): {
+  board: RoadmapBoardSummary;
+  columns: RoadmapColumnSummary[];
+  allColumnNames: Map<string, string>;
+  customSchemas: RoadmapSchemaDef[];
+  defaultDisplay: RoadmapDisplayOptions | null;
+  latestSeq: number;
+  seeded: boolean;
+} | null {
+  const evRf = repoFilterSql(access, "re.repo");
+  const row = store.handle.prepare(
+    `SELECT id, repo, name, config_json,
+            (SELECT COALESCE(MAX(re.seq), 0) FROM roadmap_event re WHERE re.board_id = roadmap_board.id AND ${evRf.clause}) AS latest_seq
+     FROM roadmap_board WHERE id = ?`,
+  ).get(...evRf.params, boardId) as Record<string, unknown> | undefined;
+  if (row === undefined) {
+    if (boardId !== ROADMAP_GLOBAL_BOARD_ID) return null;
+    const columns: RoadmapColumnSummary[] = ROADMAP_DEFAULT_COLUMNS.map(c => ({ id: c.id, name: c.name, role: c.role, wipLimit: null, position: c.position }));
+    return {
+      board: { id: ROADMAP_GLOBAL_BOARD_ID, repo: null, name: "Roadmap", agentInboxColumnId: "inbox", statusSync: false },
+      columns,
+      allColumnNames: new Map(columns.map(c => [c.id, c.name])),
+      customSchemas: [],
+      defaultDisplay: null,
+      latestSeq: 0,
+      seeded: false,
+    };
+  }
+  const boardRepo = row["repo"] == null ? null : String(row["repo"]);
+  if (boardRepo !== null && !repoVisibleTo(access, boardRepo)) return null;
+  const colRows = store.handle.prepare(
+    "SELECT id, name, role, wip_limit, position, archived_at FROM roadmap_column WHERE board_id = ? ORDER BY position ASC, id ASC",
+  ).all(boardId) as Record<string, unknown>[];
+  const allColumnNames = new Map<string, string>();
+  const columns: RoadmapColumnSummary[] = [];
+  for (const c of colRows) {
+    const id = String(c["id"]);
+    const name = String(c["name"]);
+    allColumnNames.set(id, name);
+    if (c["archived_at"] == null) {
+      columns.push({
+        id,
+        name,
+        role: String(c["role"]) as RoadmapColumnRole,
+        wipLimit: c["wip_limit"] == null ? null : Number(c["wip_limit"]),
+        position: Number(c["position"]),
+      });
+    }
+  }
+  const cfg = parseBoardConfig(row["config_json"] == null ? null : String(row["config_json"]), columns);
+  return {
+    board: {
+      id: String(row["id"]),
+      repo: boardRepo,
+      name: String(row["name"]),
+      agentInboxColumnId: cfg.agentInboxColumnId,
+      statusSync: cfg.statusSync,
+    },
+    columns,
+    allColumnNames,
+    customSchemas: cfg.schemas,
+    defaultDisplay: cfg.defaultDisplay,
+    latestSeq: Number(row["latest_seq"] ?? 0),
+    seeded: true,
+  };
+}
+
+function mapStatusTone(workTone: string, needsYou: boolean): RoadmapStatusTone {
+  if (needsYou) return "needs";
+  switch (workTone) {
+    case "live": return "live";
+    case "done": return "done";
+    case "problem": return "failed";
+    case "attention":
+    case "ready": return "ask";
+    default: return "";
+  }
+}
+
+function hydrateCards(
+  store: Store,
+  access: RoadmapViewerAccess,
+  now: Date,
+  rawRows: readonly Record<string, unknown>[],
+  doneColumnIds: ReadonlySet<string>,
+): { cards: RoadmapCard[]; allLabelsByItem: Map<number, RoadmapLabel[]>; allTasksByItem: Map<number, RoadmapLinkedTask[]> } {
+  const allLabelsByItem = new Map<number, RoadmapLabel[]>();
+  const allTasksByItem = new Map<number, RoadmapLinkedTask[]>();
+  if (rawRows.length === 0) return { cards: [], allLabelsByItem, allTasksByItem };
+
+  const ids = rawRows.map(r => Number(r["id"]));
+  const placeholders = ids.map(() => "?").join(", ");
+
+  // 1. Batch labels
+  const labelRows = store.handle.prepare(
+    `SELECT item_id, k, v FROM roadmap_item_label WHERE item_id IN (${placeholders}) ORDER BY item_id ASC, k ASC, v ASC`,
+  ).all(...ids) as { item_id: number; k: string; v: string }[];
+  for (const row of labelRows) {
+    const id = Number(row.item_id);
+    const list = allLabelsByItem.get(id) ?? [];
+    list.push({ k: String(row.k), v: String(row.v) });
+    allLabelsByItem.set(id, list);
+  }
+
+  // 2. Batch parent titles (only repo-visible parents)
+  const parentIds = [...new Set(rawRows.map(r => r["parent_item_id"] == null ? null : Number(r["parent_item_id"])).filter((v): v is number => v !== null))];
+  const parentTitles = new Map<number, string>();
+  if (parentIds.length > 0) {
+    const pPlaceholders = parentIds.map(() => "?").join(", ");
+    const pRows = store.handle.prepare(`SELECT id, title, repo FROM roadmap_item WHERE id IN (${pPlaceholders})`).all(...parentIds) as Record<string, unknown>[];
+    for (const p of pRows) {
+      const pRepo = p["repo"] == null ? null : String(p["repo"]);
+      if (repoVisibleTo(access, pRepo)) parentTitles.set(Number(p["id"]), String(p["title"]));
+    }
+  }
+
+  // 3–5. Batch sub-item totals/done (repo-filtered), inbound blocked-by counts (repo-filtered), and comment counts in one query.
+  const subRepo = repoFilterSql(access, "repo");
+  const depRepo = repoFilterSql(access, "s.repo");
+  const doneIds = [...doneColumnIds];
+  const doneSumExpr = doneIds.length === 0
+    ? "0"
+    : `SUM(CASE WHEN column_id IN (${doneIds.map(() => "?").join(", ")}) THEN 1 ELSE 0 END)`;
+  const metricRows = store.handle.prepare(
+    `SELECT 'sub' AS kind, parent_item_id AS item_id, COUNT(*) AS n, ${doneSumExpr} AS aux
+     FROM roadmap_item
+     WHERE parent_item_id IN (${placeholders}) AND archived_at IS NULL AND ${subRepo.clause}
+     GROUP BY parent_item_id
+     UNION ALL
+     SELECT 'blocked' AS kind, d.dst_item_id AS item_id, COUNT(*) AS n, 0 AS aux
+     FROM roadmap_item_dep d
+     JOIN roadmap_item s ON s.id = d.src_item_id AND s.archived_at IS NULL AND ${depRepo.clause}
+     WHERE d.dst_item_id IN (${placeholders}) AND d.kind = 'blocks'
+     GROUP BY d.dst_item_id
+     UNION ALL
+     SELECT 'comment' AS kind, item_id, COUNT(*) AS n, 0 AS aux
+     FROM roadmap_item_comment
+     WHERE item_id IN (${placeholders}) AND archived_at IS NULL
+     GROUP BY item_id`,
+  ).all(
+    ...doneIds, ...ids, ...subRepo.params,
+    ...depRepo.params, ...ids,
+    ...ids,
+  ) as { kind: string; item_id: number; n: number; aux: number }[];
+  const subCounts = new Map<number, { total: number; done: number }>();
+  const blockedCounts = new Map<number, number>();
+  const commentCounts = new Map<number, number>();
+  for (const r of metricRows) {
+    const itemId = Number(r.item_id);
+    if (r.kind === "sub") subCounts.set(itemId, { total: Number(r.n), done: Number(r.aux) });
+    else if (r.kind === "blocked") blockedCounts.set(itemId, Number(r.n));
+    else if (r.kind === "comment") commentCounts.set(itemId, Number(r.n));
+  }
+
+  // 6. Batch linked tasks + canonical status via taskWorkSummaryOf (once per unique taskId)
+  const linkRows = store.handle.prepare(
+    `SELECT lt.item_id, lt.task_id, lt.relation, t.title, t.state, tr.repo
+     FROM roadmap_item_task lt
+     JOIN task t ON t.id = lt.task_id
+     LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id
+     WHERE lt.item_id IN (${placeholders})
+     ORDER BY lt.created_at DESC, lt.task_id ASC`,
+  ).all(...ids) as Record<string, unknown>[];
+
+  const summaryCache = new Map<string, ReturnType<typeof taskWorkSummaryOf>>();
+  const workAccess = access.repos === null
+    ? { principal: "operator" as const, repos: null }
+    : { principal: "operator" as const, repos: [...access.repos] };
+  for (const lr of linkRows) {
+    const taskId = String(lr["task_id"]);
+    const taskRepo = lr["repo"] == null ? null : String(lr["repo"]);
+    if (!repoVisibleTo(access, taskRepo)) continue;
+    let summary = summaryCache.get(taskId);
+    if (summary === undefined) {
+      summary = taskWorkSummaryOf(store, taskId, now, workAccess);
+      summaryCache.set(taskId, summary);
+    }
+    const views = summary?.status.views ?? [];
+    const needsYou = views.includes("needs-you");
+    const statusWord = summary?.status.label ?? String(lr["state"]);
+    const statusTone = mapStatusTone(summary?.status.tone ?? "", needsYou);
+    const linked: RoadmapLinkedTask = {
+      taskId,
+      title: String(lr["title"]),
+      relation: String(lr["relation"]) as RoadmapTaskRelation,
+      state: String(lr["state"]),
+      statusWord,
+      statusTone,
+      needsYou,
+      href: `/t/${encodeURIComponent(taskId)}`,
+    };
+    const itemId = Number(lr["item_id"]);
+    const list = allTasksByItem.get(itemId) ?? [];
+    list.push(linked);
+    allTasksByItem.set(itemId, list);
+  }
+
+  const cards: RoadmapCard[] = rawRows.map(row => {
+    const id = Number(row["id"]);
+    const repo = row["repo"] == null ? null : String(row["repo"]);
+    const parentIdNum = row["parent_item_id"] == null ? null : Number(row["parent_item_id"]);
+    const allLabels = allLabelsByItem.get(id) ?? [];
+    const allTasks = allTasksByItem.get(id) ?? [];
+    const shownLabels = allLabels.slice(0, ROADMAP_LIMITS.maxCardLabels);
+    const shownTasks = allTasks.slice(0, ROADMAP_LIMITS.maxCardTasks);
+    const subs = subCounts.get(id) ?? { total: 0, done: 0 };
+    return {
+      id: formatRoadmapItemId(id),
+      version: Number(row["version"]),
+      boardId: String(row["board_id"]),
+      columnId: String(row["column_id"]),
+      parentItemId: parentIdNum === null ? null : formatRoadmapItemId(parentIdNum),
+      parentTitle: parentIdNum === null ? null : (parentTitles.get(parentIdNum) ?? null),
+      repo,
+      projectName: repo === null ? null : projectName(repo),
+      schemaId: String(row["schema_id"]),
+      title: String(row["title"]),
+      priority: Number(row["priority"]) as RoadmapPriority,
+      assignee: row["assignee"] == null ? null : String(row["assignee"]),
+      dueAt: row["due_at"] == null ? null : String(row["due_at"]),
+      labels: shownLabels,
+      extraLabelsCount: Math.max(0, allLabels.length - shownLabels.length),
+      linkedTasks: shownTasks,
+      extraTasksCount: Math.max(0, allTasks.length - shownTasks.length),
+      needsYou: allTasks.some(t => t.needsYou),
+      subItemsTotal: subs.total,
+      subItemsDone: subs.done,
+      blockedByCount: blockedCounts.get(id) ?? 0,
+      commentsCount: commentCounts.get(id) ?? 0,
+      createdVia: String(row["created_via"]) as RoadmapCreatedVia,
+      contentProvenance: String(row["content_provenance"]) as RoadmapProvenance,
+      actor: {
+        person: String(row["actor_person"]),
+        agent: row["actor_agent"] == null ? null : String(row["actor_agent"]),
+      },
+      position: Number(row["position"]),
+      createdAt: String(row["created_at"]),
+      updatedAt: String(row["updated_at"]),
+      completedAt: row["completed_at"] == null ? null : String(row["completed_at"]),
+      archivedAt: row["archived_at"] == null ? null : String(row["archived_at"]),
+    };
+  });
+
+  return { cards, allLabelsByItem, allTasksByItem };
+}
+
+const START_CURSOR = Buffer.from(JSON.stringify({ s: 1 }), "utf8").toString("base64url");
+
+function encodeCursor(position: number, id: number): string {
+  return Buffer.from(JSON.stringify({ p: position, i: id }), "utf8").toString("base64url");
+}
+
+function decodeCursor(raw: string | null | undefined): { p: number; i: number } | null {
+  if (!raw || raw.length > 200) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (parsed["s"] === 1) return null;
+    if (typeof parsed["p"] === "number" && Number.isFinite(parsed["p"]) && typeof parsed["i"] === "number" && Number.isSafeInteger(parsed["i"]) && parsed["i"] > 0) {
+      return { p: parsed["p"], i: parsed["i"] };
+    }
+  } catch { /* invalid cursor */ }
+  return null;
+}
+
+export type ReadRoadmapBoardOptions = {
+  boardId?: string;
+  repo?: string | null;
+  columnId?: string | null;
+  columns?: readonly string[];
+  priorities?: readonly RoadmapPriority[];
+  provenances?: readonly RoadmapProvenance[];
+  actor?: string | null;
+  createdVia?: readonly RoadmapCreatedVia[];
+  schemas?: readonly string[];
+  blocked?: "only" | "unblocked" | null;
+  hasSubItems?: boolean;
+  due?: "overdue" | "week" | "has" | "none" | null;
+  hasLinks?: "any" | "none" | null;
+  where?: readonly { k: string; v: string }[];
+  query?: string | null;
+  includeArchived?: boolean;
+  perColumnLimit?: number;
+};
+
+function appendTypedItemFilters(
+  whereClauses: string[],
+  params: (string | number)[],
+  access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">,
+  opts: ReadRoadmapBoardOptions,
+  now: Date,
+): void {
+  if (opts.columnId) {
+    whereClauses.push("i.column_id = ?");
+    params.push(opts.columnId);
+  }
+  if (opts.columns && opts.columns.length > 0) {
+    const ph = opts.columns.map(() => "?").join(", ");
+    whereClauses.push(`i.column_id IN (${ph})`);
+    params.push(...opts.columns);
+  }
+  if (opts.priorities && opts.priorities.length > 0) {
+    const ph = opts.priorities.map(() => "?").join(", ");
+    whereClauses.push(`i.priority IN (${ph})`);
+    params.push(...opts.priorities);
+  }
+  if (opts.provenances && opts.provenances.length > 0) {
+    const ph = opts.provenances.map(() => "?").join(", ");
+    whereClauses.push(`i.content_provenance IN (${ph})`);
+    params.push(...opts.provenances);
+  }
+  if (opts.createdVia && opts.createdVia.length > 0) {
+    const ph = opts.createdVia.map(() => "?").join(", ");
+    whereClauses.push(`i.created_via IN (${ph})`);
+    params.push(...opts.createdVia);
+  }
+  if (opts.schemas && opts.schemas.length > 0) {
+    const ph = opts.schemas.map(() => "?").join(", ");
+    whereClauses.push(`i.schema_id IN (${ph})`);
+    params.push(...opts.schemas);
+  }
+  if (opts.actor && opts.actor.trim() !== "") {
+    const a = `%${opts.actor.trim().toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+    whereClauses.push("(LOWER(i.actor_person) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(i.actor_agent, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(i.assignee, '')) LIKE ? ESCAPE '\\')");
+    params.push(a, a, a);
+  }
+  if (opts.blocked === "only") {
+    const depRf = repoFilterSql(access, "s.repo");
+    whereClauses.push(`EXISTS (SELECT 1 FROM roadmap_item_dep d JOIN roadmap_item s ON s.id = d.src_item_id AND s.archived_at IS NULL AND ${depRf.clause} WHERE d.dst_item_id = i.id AND d.kind = 'blocks')`);
+    params.push(...depRf.params);
+  } else if (opts.blocked === "unblocked") {
+    const depRf = repoFilterSql(access, "s.repo");
+    whereClauses.push(`NOT EXISTS (SELECT 1 FROM roadmap_item_dep d JOIN roadmap_item s ON s.id = d.src_item_id AND s.archived_at IS NULL AND ${depRf.clause} WHERE d.dst_item_id = i.id AND d.kind = 'blocks')`);
+    params.push(...depRf.params);
+  }
+  if (opts.hasSubItems === true) {
+    const subRf = repoFilterSql(access, "sub.repo");
+    whereClauses.push(`EXISTS (SELECT 1 FROM roadmap_item sub WHERE sub.parent_item_id = i.id AND sub.archived_at IS NULL AND ${subRf.clause})`);
+    params.push(...subRf.params);
+  }
+  if (opts.due === "overdue") {
+    whereClauses.push("i.due_at IS NOT NULL AND i.due_at < ? AND i.completed_at IS NULL");
+    params.push(now.toISOString());
+  } else if (opts.due === "week") {
+    const weekIso = new Date(now.getTime() + 7 * 86_400_000).toISOString();
+    whereClauses.push("i.due_at IS NOT NULL AND i.due_at <= ? AND i.completed_at IS NULL");
+    params.push(weekIso);
+  } else if (opts.due === "has") {
+    whereClauses.push("i.due_at IS NOT NULL");
+  } else if (opts.due === "none") {
+    whereClauses.push("i.due_at IS NULL");
+  }
+  if (opts.hasLinks === "any") {
+    const taskRf = repoFilterSql(access, "tr.repo");
+    whereClauses.push(`EXISTS (SELECT 1 FROM roadmap_item_task lt JOIN task t ON t.id = lt.task_id LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id WHERE lt.item_id = i.id AND ${taskRf.clause})`);
+    params.push(...taskRf.params);
+  } else if (opts.hasLinks === "none") {
+    const taskRf = repoFilterSql(access, "tr.repo");
+    whereClauses.push(`NOT EXISTS (SELECT 1 FROM roadmap_item_task lt JOIN task t ON t.id = lt.task_id LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id WHERE lt.item_id = i.id AND ${taskRf.clause})`);
+    params.push(...taskRf.params);
+  }
+  if (opts.query && opts.query.trim() !== "") {
+    const q = `%${opts.query.trim().toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+    whereClauses.push("(LOWER(i.title) LIKE ? ESCAPE '\\' OR ('rm-' || i.id) = LOWER(?))");
+    params.push(q, opts.query.trim());
+  }
+  for (const label of opts.where ?? []) {
+    whereClauses.push("EXISTS (SELECT 1 FROM roadmap_item_label l WHERE l.item_id = i.id AND l.k = ? AND l.v = ?)");
+    params.push(label.k, label.v);
+  }
+}
+
+/** Bounded board read: filtered ROW_NUMBER() windowing (≤20/col, ≤100 total) + filtered GROUP BY counts. */
+export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now: Date, opts: ReadRoadmapBoardOptions = {}): RoadmapBoardRead | null {
+  const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
+  const meta = readBoardAndColumns(store, boardId, access);
+  if (meta === null) return null;
+  const projects = visibleProjectsOf(store, access);
+  const perCol = Math.max(1, Math.min(ROADMAP_LIMITS.maxColumnPage, Math.floor(opts.perColumnLimit ?? ROADMAP_LIMITS.maxColumnPage)));
+
+  if (!meta.seeded) {
+    return {
+      version: 1,
+      board: meta.board,
+      columns: meta.columns.map(c => ({ ...c, totalCount: 0, shownCount: 0, hasMore: false, nextCursor: null, items: [] })),
+      projects,
+      latestSeq: 0,
+      canEdit: access.canEdit,
+      totalCount: 0,
+      shownCount: 0,
+    };
+  }
+
+  const whereClauses: string[] = ["i.board_id = ?"];
+  const params: (string | number)[] = [boardId];
+  if (opts.includeArchived !== true) whereClauses.push("i.archived_at IS NULL");
+
+  const rf = repoFilterSql(access, "i.repo", opts.repo);
+  whereClauses.push(rf.clause);
+  params.push(...rf.params);
+
+  appendTypedItemFilters(whereClauses, params, access, opts, now);
+  const whereSql = whereClauses.join(" AND ");
+
+  // Filtered counts per column (GROUP BY after repo filter!)
+  const countRows = store.handle.prepare(
+    `SELECT i.column_id, COUNT(*) AS n FROM roadmap_item i WHERE ${whereSql} GROUP BY i.column_id`,
+  ).all(...params) as { column_id: string; n: number }[];
+  const totalByCol = new Map<string, number>(countRows.map(r => [String(r.column_id), Number(r.n)]));
+
+  // Filtered ROW_NUMBER() windowing (<=perCol per column, <=100 total; round-robin by rn ASC so no column starves)
+  const itemRows = store.handle.prepare(
+    `WITH ranked AS (
+       SELECT i.id, i.version, i.board_id, i.column_id, i.parent_item_id, i.repo, i.schema_id,
+              i.title, i.priority, i.assignee, i.due_at, i.created_via, i.content_provenance,
+              i.actor_person, i.actor_agent, i.position, i.created_at, i.updated_at,
+              i.completed_at, i.archived_at,
+              ROW_NUMBER() OVER (PARTITION BY i.column_id ORDER BY i.position ASC, i.id ASC) AS rn
+       FROM roadmap_item i
+       WHERE ${whereSql}
+     )
+     SELECT id, version, board_id, column_id, parent_item_id, repo, schema_id,
+            title, priority, assignee, due_at, created_via, content_provenance,
+            actor_person, actor_agent, position, created_at, updated_at,
+            completed_at, archived_at
+     FROM ranked
+     WHERE rn <= ?
+     ORDER BY rn ASC, column_id ASC, position ASC, id ASC
+     LIMIT ?`,
+  ).all(...params, perCol, ROADMAP_LIMITS.maxBoardItems) as Record<string, unknown>[];
+
+  const doneCols = new Set(meta.columns.filter(c => c.role === "done").map(c => c.id));
+  const { cards } = hydrateCards(store, access, now, itemRows, doneCols);
+  const cardsByCol = new Map<string, RoadmapCard[]>();
+  for (const card of cards) {
+    const list = cardsByCol.get(card.columnId) ?? [];
+    list.push(card);
+    cardsByCol.set(card.columnId, list);
+  }
+
+  let totalCount = 0;
+  let shownCount = 0;
+  const columns: RoadmapColumnView[] = meta.columns.map(col => {
+    const colItems = cardsByCol.get(col.id) ?? [];
+    const colTotal = totalByCol.get(col.id) ?? 0;
+    totalCount += colTotal;
+    shownCount += colItems.length;
+    const hasMore = colTotal > colItems.length;
+    const last = colItems[colItems.length - 1];
+    const lastIdNum = last ? parseRoadmapItemId(last.id) : null;
+    return {
+      ...col,
+      totalCount: colTotal,
+      shownCount: colItems.length,
+      hasMore,
+      nextCursor: hasMore ? (last && lastIdNum !== null ? encodeCursor(last.position, lastIdNum) : START_CURSOR) : null,
+      items: colItems,
+    };
+  });
+
+  return {
+    version: 1,
+    board: meta.board,
+    columns,
+    projects,
+    latestSeq: meta.latestSeq,
+    canEdit: access.canEdit,
+    totalCount,
+    shownCount,
+  };
+}
+
+export type ReadRoadmapColumnPageOptions = Omit<ReadRoadmapBoardOptions, "columnId" | "perColumnLimit"> & {
+  columnId: string;
+  cursor?: string | null;
+  limit?: number;
+};
+
+/** Cursor-paginated items for one column (GET /engine/roadmap/column/:id?cursor=...), preserving all active filters. */
+export function readRoadmapColumnPage(
+  store: Store,
+  access: RoadmapViewerAccess,
+  now: Date,
+  opts: ReadRoadmapColumnPageOptions,
+): RoadmapColumnPageRead | null {
+  const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
+  const meta = readBoardAndColumns(store, boardId, access);
+  if (meta === null || !meta.columns.some(c => c.id === opts.columnId)) return null;
+  if (!meta.seeded) {
+    return { version: 1, boardId, columnId: opts.columnId, items: [], totalCount: 0, hasMore: false, nextCursor: null };
+  }
+  const limit = Math.max(1, Math.min(ROADMAP_LIMITS.maxColumnPage, Math.floor(opts.limit ?? ROADMAP_LIMITS.maxColumnPage)));
+  const whereClauses: string[] = ["i.board_id = ?", "i.column_id = ?"];
+  const params: (string | number)[] = [boardId, opts.columnId];
+  if (opts.includeArchived !== true) whereClauses.push("i.archived_at IS NULL");
+  const rf = repoFilterSql(access, "i.repo", opts.repo);
+  whereClauses.push(rf.clause);
+  params.push(...rf.params);
+  appendTypedItemFilters(whereClauses, params, access, { ...opts, columnId: null }, now);
+  const whereSql = whereClauses.join(" AND ");
+
+  const countRow = store.handle.prepare(
+    `SELECT COUNT(*) AS n FROM roadmap_item i WHERE ${whereSql}`,
+  ).get(...params) as { n?: number } | undefined;
+  const totalCount = Number(countRow?.n ?? 0);
+
+  const cursor = decodeCursor(opts.cursor);
+  const cursorSql = cursor === null ? "" : " AND (i.position > ? OR (i.position = ? AND i.id > ?))";
+  const cursorParams: (string | number)[] = cursor === null ? [] : [cursor.p, cursor.p, cursor.i];
+
+  const rows = store.handle.prepare(
+    `SELECT i.id, i.version, i.board_id, i.column_id, i.parent_item_id, i.repo, i.schema_id,
+            i.title, i.priority, i.assignee, i.due_at, i.created_via, i.content_provenance,
+            i.actor_person, i.actor_agent, i.position, i.created_at, i.updated_at,
+            i.completed_at, i.archived_at
+     FROM roadmap_item i
+     WHERE ${whereSql}${cursorSql}
+     ORDER BY i.position ASC, i.id ASC
+     LIMIT ?`,
+  ).all(...params, ...cursorParams, limit + 1) as Record<string, unknown>[];
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const doneCols = new Set(meta.columns.filter(c => c.role === "done").map(c => c.id));
+  const { cards } = hydrateCards(store, access, now, pageRows, doneCols);
+  const last = cards[cards.length - 1];
+  const lastIdNum = last ? parseRoadmapItemId(last.id) : null;
+  return {
+    version: 1,
+    boardId,
+    columnId: opts.columnId,
+    items: cards,
+    totalCount,
+    hasMore,
+    nextCursor: hasMore && last && lastIdNum !== null ? encodeCursor(last.position, lastIdNum) : null,
+  };
+}
+
+function parseLinksJson(raw: unknown): RoadmapLink[] {
+  if (typeof raw !== "string" || raw.trim() === "") return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: RoadmapLink[] = [];
+    for (const one of parsed) {
+      if (one === null || typeof one !== "object") continue;
+      const rec = one as Record<string, unknown>;
+      const label = typeof rec["label"] === "string" ? rec["label"] : "";
+      const url = typeof rec["url"] === "string" ? safeRoadmapUrl(rec["url"]) : null;
+      if (label !== "" && url !== null) out.push({ label, url });
+    }
+    return out.slice(0, ROADMAP_LIMITS.maxLinksPerItem);
+  } catch {
+    return [];
+  }
+}
+
+function parseEventDetail(raw: unknown, columnNames?: ReadonlyMap<string, string>): Record<string, string> {
+  if (typeof raw !== "string" || raw.trim() === "") return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string") out[k] = v;
+      else if (typeof v === "number" || typeof v === "boolean") out[k] = String(v);
+    }
+    if (columnNames !== undefined) {
+      if (out["toColumnId"] && !out["toColumnName"]) {
+        const resolved = columnNames.get(out["toColumnId"]);
+        if (resolved) out["toColumnName"] = resolved;
+      }
+      if (out["fromColumnId"] && !out["fromColumnName"]) {
+        const resolved = columnNames.get(out["fromColumnId"]);
+        if (resolved) out["fromColumnName"] = resolved;
+      }
+      if (out["columnId"] && !out["columnName"]) {
+        const resolved = columnNames.get(out["columnId"]);
+        if (resolved) out["columnName"] = resolved;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function filterVisibleEventViews(
+  store: Store,
+  access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">,
+  rawRows: readonly Record<string, unknown>[],
+  columnNames: ReadonlyMap<string, string>,
+): RoadmapEventView[] {
+  const mapped: RoadmapEventView[] = rawRows.map(e => ({
+    seq: Number(e["seq"]),
+    boardId: String(e["board_id"]),
+    itemId: e["item_id"] == null ? null : formatRoadmapItemId(Number(e["item_id"])),
+    repo: e["repo"] == null ? null : String(e["repo"]),
+    kind: String(e["kind"]) as RoadmapEventKind,
+    actor: { person: String(e["actor_person"]), agent: e["actor_agent"] == null ? null : String(e["actor_agent"]) },
+    detail: parseEventDetail(e["detail_json"], columnNames),
+    createdAt: String(e["created_at"]),
+  }));
+  if (access.repos === null) return mapped;
+
+  const depTargetIds = new Set<number>();
+  const taskIds = new Set<string>();
+  for (const ev of mapped) {
+    if (ev.kind === "dep_changed") {
+      const targetRaw = ev.detail["targetItemId"] ?? ev.detail["target"];
+      const parsed = targetRaw ? parseRoadmapItemId(targetRaw) : null;
+      if (parsed !== null) depTargetIds.add(parsed);
+    } else if (ev.kind === "linked" || ev.kind === "promoted") {
+      const tid = ev.detail["taskId"];
+      if (tid) taskIds.add(tid);
+    }
+  }
+
+  const depRepoMap = new Map<number, string | null>();
+  if (depTargetIds.size > 0) {
+    const ids = [...depTargetIds];
+    const ph = ids.map(() => "?").join(", ");
+    const rows = store.handle.prepare(`SELECT id, repo FROM roadmap_item WHERE id IN (${ph})`).all(...ids) as { id: number; repo: string | null }[];
+    for (const r of rows) depRepoMap.set(Number(r.id), r.repo == null ? null : String(r.repo));
+  }
+
+  const taskRepoMap = new Map<string, string | null>();
+  if (taskIds.size > 0) {
+    const ids = [...taskIds];
+    const ph = ids.map(() => "?").join(", ");
+    const rows = store.handle.prepare(
+      `SELECT t.id, tr.repo
+       FROM task t
+       LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id
+       WHERE t.id IN (${ph})`,
+    ).all(...ids) as { id: string; repo: string | null }[];
+    for (const r of rows) taskRepoMap.set(String(r.id), r.repo == null ? null : String(r.repo));
+  }
+
+  return mapped.filter(ev => {
+    if (!repoVisibleTo(access, ev.repo)) return false;
+    if (ev.kind === "dep_changed") {
+      const targetRaw = ev.detail["targetItemId"] ?? ev.detail["target"];
+      if (targetRaw) {
+        const parsed = parseRoadmapItemId(targetRaw);
+        if (parsed === null || !depRepoMap.has(parsed)) return false;
+        if (!repoVisibleTo(access, depRepoMap.get(parsed)!)) return false;
+      }
+    } else if (ev.kind === "linked" || ev.kind === "promoted") {
+      const tid = ev.detail["taskId"];
+      if (tid) {
+        if (!taskRepoMap.has(tid)) return false;
+        if (!repoVisibleTo(access, taskRepoMap.get(tid)!)) return false;
+      }
+    }
+    return true;
+  });
+}
+
+/** Full detail view for one item (`/roadmap/:id`, `GET /engine/roadmap/items/:id`). */
+export function readRoadmapItemDetail(store: Store, access: RoadmapViewerAccess, now: Date, itemIdRaw: string): RoadmapItemDetailRead | null {
+  const idNum = parseRoadmapItemId(itemIdRaw);
+  if (idNum === null) return null;
+  const row = store.handle.prepare("SELECT * FROM roadmap_item WHERE id = ?").get(idNum) as Record<string, unknown> | undefined;
+  if (row === undefined) return null;
+  const repo = row["repo"] == null ? null : String(row["repo"]);
+  if (!repoVisibleTo(access, repo)) return null;
+
+  const boardId = String(row["board_id"]);
+  const meta = readBoardAndColumns(store, boardId, access);
+  if (meta === null) return null;
+  const doneCols = new Set(meta.columns.filter(c => c.role === "done").map(c => c.id));
+  const { cards, allLabelsByItem, allTasksByItem } = hydrateCards(store, access, now, [row], doneCols);
+  const card = cards[0]!;
+  const body = String(row["body"] ?? "");
+
+  // Sub-items (repo-filtered!)
+  const subRf = repoFilterSql(access, "repo");
+  const subRows = store.handle.prepare(
+    `SELECT * FROM roadmap_item WHERE parent_item_id = ? AND archived_at IS NULL AND ${subRf.clause} ORDER BY position ASC, id ASC LIMIT 50`,
+  ).all(idNum, ...subRf.params) as Record<string, unknown>[];
+  const { cards: subItems } = hydrateCards(store, access, now, subRows, doneCols);
+
+  // Dependencies (repo-filtered on the other end, bounded!)
+  const otherRf = repoFilterSql(access, "o.repo");
+  const outboundRows = store.handle.prepare(
+    `SELECT d.dst_item_id AS other_id, d.kind, o.title, o.column_id
+     FROM roadmap_item_dep d
+     JOIN roadmap_item o ON o.id = d.dst_item_id AND ${otherRf.clause}
+     WHERE d.src_item_id = ?
+     ORDER BY d.created_at ASC
+     LIMIT ?`,
+  ).all(...otherRf.params, idNum, ROADMAP_LIMITS.maxDepsPerItem) as Record<string, unknown>[];
+  const inboundRows = store.handle.prepare(
+    `SELECT d.src_item_id AS other_id, d.kind, o.title, o.column_id
+     FROM roadmap_item_dep d
+     JOIN roadmap_item o ON o.id = d.src_item_id AND ${otherRf.clause}
+     WHERE d.dst_item_id = ?
+     ORDER BY d.created_at ASC
+     LIMIT ?`,
+  ).all(...otherRf.params, idNum, ROADMAP_LIMITS.maxDepsPerItem) as Record<string, unknown>[];
+  const deps: RoadmapDepView[] = [
+    ...outboundRows.map(r => ({
+      itemId: formatRoadmapItemId(Number(r["other_id"])),
+      title: String(r["title"]),
+      columnId: String(r["column_id"]),
+      kind: String(r["kind"]) as RoadmapDepKind,
+      direction: "outbound" as const,
+    })),
+    ...inboundRows.map(r => ({
+      itemId: formatRoadmapItemId(Number(r["other_id"])),
+      title: String(r["title"]),
+      columnId: String(r["column_id"]),
+      kind: String(r["kind"]) as RoadmapDepKind,
+      direction: "inbound" as const,
+    })),
+  ];
+
+  // Comments (AST-parsed Markdown)
+  const commentRows = store.handle.prepare(
+    "SELECT id, body, actor_person, actor_agent, content_provenance, created_at FROM roadmap_item_comment WHERE item_id = ? AND archived_at IS NULL ORDER BY id ASC LIMIT ?",
+  ).all(idNum, ROADMAP_LIMITS.maxCommentsPerItem) as Record<string, unknown>[];
+  const comments: RoadmapCommentView[] = commentRows.map(c => {
+    const text = String(c["body"]);
+    return {
+      id: Number(c["id"]),
+      body: text,
+      blocks: parseRoadmapMarkdown(text),
+      actor: { person: String(c["actor_person"]), agent: c["actor_agent"] == null ? null : String(c["actor_agent"]) },
+      contentProvenance: String(c["content_provenance"]) as RoadmapProvenance,
+      createdAt: String(c["created_at"]),
+    };
+  });
+
+  // Activity log for this item (repo-filtered + relationship targets checked; enrich raw column ids with plain column names)
+  const evRf = repoFilterSql(access, "repo");
+  const eventRows = store.handle.prepare(
+    `SELECT seq, board_id, item_id, repo, kind, actor_person, actor_agent, detail_json, created_at
+     FROM roadmap_event WHERE item_id = ? AND ${evRf.clause} ORDER BY seq DESC LIMIT 50`,
+  ).all(idNum, ...evRf.params) as Record<string, unknown>[];
+  const activity = filterVisibleEventViews(store, access, eventRows.reverse(), meta.allColumnNames);
+
+  const { fields, retiredFieldValues } = readStoredItemFields(row["fields_json"], card.schemaId, meta.customSchemas);
+  const hasRetired = Object.keys(retiredFieldValues).length > 0;
+
+  return {
+    version: 1,
+    item: {
+      ...card,
+      body,
+      bodyBlocks: parseRoadmapMarkdown(body),
+      links: parseLinksJson(row["links_json"]),
+      allLabels: allLabelsByItem.get(idNum) ?? [],
+      allLinkedTasks: allTasksByItem.get(idNum) ?? [],
+      fields,
+      ...(hasRetired ? { retiredFieldValues } : {}),
+      sourceRef: row["source_ref"] == null ? null : String(row["source_ref"]),
+      archiveReason: row["archive_reason"] == null ? null : String(row["archive_reason"]),
+      archivedBy: row["archived_by"] == null ? null : String(row["archived_by"]),
+    },
+    columns: meta.columns,
+    subItems,
+    deps,
+    comments,
+    activity,
+    projects: visibleProjectsOf(store, access),
+    canEdit: access.canEdit,
+    canPromote: access.canPromote ?? access.canEdit,
+  };
+}
+
+/** Ordered event log read (drives Activity, CLI `events`/`wait`, and live clients). */
+export function readRoadmapEvents(
+  store: Store,
+  access: RoadmapViewerAccess,
+  opts: { boardId?: string; since?: number; where?: readonly { k: string; v: string }[]; columnId?: string | null; limit?: number } = {},
+): RoadmapEventsRead {
+  const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
+  const since = Math.max(0, Math.floor(opts.since ?? 0));
+  const limit = Math.max(1, Math.min(ROADMAP_LIMITS.maxEventsPage, Math.floor(opts.limit ?? 50)));
+  const rf = repoFilterSql(access, "e.repo");
+  const itemRf = repoFilterSql(access, "i.repo");
+  const clauses: string[] = ["e.board_id = ?", "e.seq > ?", rf.clause];
+  const params: (string | number)[] = [boardId, since, ...rf.params];
+  if (opts.columnId) {
+    clauses.push(`EXISTS (SELECT 1 FROM roadmap_item i WHERE i.id = e.item_id AND i.column_id = ? AND ${itemRf.clause})`);
+    params.push(opts.columnId, ...itemRf.params);
+  }
+  for (const label of opts.where ?? []) {
+    clauses.push(`EXISTS (SELECT 1 FROM roadmap_item_label l JOIN roadmap_item i ON i.id = l.item_id WHERE l.item_id = e.item_id AND l.k = ? AND l.v = ? AND ${itemRf.clause})`);
+    params.push(label.k, label.v, ...itemRf.params);
+  }
+  const rows = store.handle.prepare(
+    `SELECT e.seq, e.board_id, e.item_id, e.repo, e.kind, e.actor_person, e.actor_agent, e.detail_json, e.created_at
+     FROM roadmap_event e
+     WHERE ${clauses.join(" AND ")}
+     ORDER BY e.seq ASC
+     LIMIT ?`,
+  ).all(...params, limit) as Record<string, unknown>[];
+
+  const colNames = new Map<string, string>();
+  if (rows.length > 0) {
+    const colRows = store.handle.prepare("SELECT id, name FROM roadmap_column WHERE board_id = ?").all(boardId) as { id: string; name: string }[];
+    for (const c of colRows) colNames.set(String(c.id), String(c.name));
+  }
+  const events = filterVisibleEventViews(store, access, rows, colNames);
+
+  const maxRow = store.handle.prepare(
+    `SELECT COALESCE(MAX(e.seq), 0) AS seq FROM roadmap_event e WHERE e.board_id = ? AND ${rf.clause}`,
+  ).get(boardId, ...rf.params) as { seq?: number } | undefined;
+
+  return {
+    version: 1,
+    boardId,
+    events,
+    latestSeq: Math.max(since, Number(maxRow?.seq ?? 0)),
+  };
+}
+
+/** Schema discovery endpoint (`GET /engine/roadmap/schema`, `toolroll roadmap schema --json`). */
+export function readRoadmapSchema(store: Store, access: RoadmapViewerAccess, opts: { boardId?: string } = {}): RoadmapSchemaRead | null {
+  const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
+  const meta = readBoardAndColumns(store, boardId, access);
+  if (meta === null) return null;
+  const schemas: RoadmapSchemaDef[] = [...ROADMAP_BUILTIN_SCHEMAS];
+  for (const custom of meta.customSchemas) {
+    if (!schemas.some(s => s.id === custom.id)) schemas.push(custom);
+  }
+  return {
+    version: 1,
+    board: meta.board,
+    columns: meta.columns,
+    allowedRepos: visibleProjectsOf(store, access),
+    schemas,
+    labelConvention: "key=value (lowercase a-z0-9._-, 1-32 chars each; bare word maps to tag=<word>)",
+    limits: {
+      title: ROADMAP_LIMITS.title,
+      body: ROADMAP_LIMITS.body,
+      comment: ROADMAP_LIMITS.comment,
+      maxLabelsPerItem: ROADMAP_LIMITS.maxLabelsPerItem,
+      maxDepsPerItem: ROADMAP_LIMITS.maxDepsPerItem,
+      maxLinksPerItem: ROADMAP_LIMITS.maxLinksPerItem,
+      maxBulkItems: ROADMAP_LIMITS.maxBulkItems,
+    },
+  };
+}
+
+/**
+ * Fast per-viewer repo-filtered fingerprint for SSE `room=roadmap[:<boardId>]`.
+ * Never leaks existence or mutations of items in repositories outside `access.repos` —
+ * including the first lazy seed of the default global board.
+ */
+export function roadmapFingerprint(store: Store, access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">, boardId = ROADMAP_GLOBAL_BOARD_ID): string | null {
+  const meta = readBoardAndColumns(store, boardId, access);
+  if (meta === null) return null;
+  const shapeKey = JSON.stringify({
+    name: meta.board.name,
+    inbox: meta.board.agentInboxColumnId,
+    sync: meta.board.statusSync,
+    cols: meta.columns.map(c => [c.id, c.name, c.role, c.wipLimit, c.position]),
+  });
+  if (!meta.seeded) {
+    return `${shapeKey}|0:0|0:`;
+  }
+  const rf = repoFilterSql(access, "repo");
+  const ev = store.handle.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq, COUNT(*) AS n FROM roadmap_event WHERE board_id = ? AND ${rf.clause}`).get(boardId, ...rf.params) as Record<string, unknown>;
+  const it = store.handle.prepare(`SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), '') AS u FROM roadmap_item WHERE board_id = ? AND ${rf.clause}`).get(boardId, ...rf.params) as Record<string, unknown>;
+  return `${shapeKey}|${Number(ev["seq"])}:${Number(ev["n"])}|${Number(it["n"])}:${String(it["u"])}`;
+}
+
+/** List all Roadmap boards visible to `access` (always includes the Global board first). */
+export function listRoadmapBoards(store: Store, access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">): RoadmapBoardOption[] {
+  const rows = store.handle.prepare("SELECT id, repo, name FROM roadmap_board ORDER BY CASE WHEN id = 'global' THEN 0 ELSE 1 END, name ASC").all() as Record<string, unknown>[];
+  const rf = repoFilterSql(access, "repo");
+  const counts = store.handle.prepare(
+    `SELECT board_id, COUNT(*) AS n FROM roadmap_item WHERE archived_at IS NULL AND ${rf.clause} GROUP BY board_id`,
+  ).all(...rf.params) as { board_id: string; n: number }[];
+  const countMap = new Map<string, number>(counts.map(r => [String(r.board_id), Number(r.n)]));
+  const out: RoadmapBoardOption[] = [];
+  let hasGlobal = false;
+  for (const r of rows) {
+    const id = String(r["id"]);
+    const repo = r["repo"] == null ? null : String(r["repo"]);
+    if (repo !== null && !repoVisibleTo(access, repo)) continue;
+    if (id === ROADMAP_GLOBAL_BOARD_ID) hasGlobal = true;
+    out.push({ id, repo, name: String(r["name"]), itemCount: countMap.get(id) ?? 0 });
+  }
+  if (!hasGlobal) {
+    out.unshift({ id: ROADMAP_GLOBAL_BOARD_ID, repo: null, name: "Roadmap", itemCount: 0 });
+  }
+  return out;
+}
+
+function parseSavedViewSpec(raw: unknown): RoadmapSavedViewSpec {
+  const fallback: RoadmapSavedViewSpec = {
+    display: { ...ROADMAP_DEFAULT_DISPLAY_OPTIONS, properties: [...ROADMAP_DEFAULT_DISPLAY_OPTIONS.properties] },
+    filter: {},
+  };
+  if (typeof raw !== "string" || raw.trim() === "") return fallback;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return fallback;
+    const display = parseDisplayOptionsOrNull(parsed["display"]) ?? fallback.display;
+    const filter: RoadmapFilterSpec = sanitizeRoadmapFilterSpec(parsed["filter"]);
+    return { display, filter };
+  } catch {
+    return fallback;
+  }
+}
+
+/** Read visible saved views (viewer's personal + shared Everyone), board default display, boards, schemas, and recent ingest notices. */
+export function readRoadmapViews(
+  store: Store,
+  access: RoadmapViewerAccess,
+  now: Date,
+  opts: { boardId?: string } = {},
+): RoadmapViewsRead | null {
+  const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
+  const meta = readBoardAndColumns(store, boardId, access);
+  if (meta === null) return null;
+
+  const viewRows = store.handle.prepare(
+    "SELECT id, board_id, name, owner, spec_json, is_default, updated_at FROM roadmap_view WHERE board_id = ? AND (owner IS NULL OR owner = ?) ORDER BY CASE WHEN owner IS NULL THEN 0 ELSE 1 END, position ASC, name ASC",
+  ).all(boardId, access.person) as Record<string, unknown>[];
+
+  const views: RoadmapSavedViewRead[] = [];
+  for (const v of viewRows) {
+    const owner = v["owner"] == null ? null : String(v["owner"]);
+    const spec = parseSavedViewSpec(v["spec_json"]);
+    if (spec.filter.repo !== undefined && !repoVisibleTo(access, spec.filter.repo)) {
+      if (owner === null) continue;
+      delete spec.filter.repo;
+    }
+    views.push({
+      id: String(v["id"]),
+      boardId: String(v["board_id"]),
+      name: String(v["name"]),
+      owner,
+      shared: owner === null,
+      isDefault: Number(v["is_default"]) === 1,
+      spec,
+      updatedAt: String(v["updated_at"]),
+    });
+  }
+
+  const schemas: RoadmapSchemaDef[] = [...ROADMAP_BUILTIN_SCHEMAS];
+  for (const custom of meta.customSchemas) {
+    if (!schemas.some(s => s.id === custom.id)) schemas.push(custom);
+  }
+
+  // Surface recent (24h) auto-capture caps or verification failures visibly, strictly scoped to visible projects (plan §4).
+  const sinceIso = new Date(now.getTime() - 24 * 3_600_000).toISOString();
+  const noticeAccess = access.repos === null
+    ? { repos: null, includeUnscoped: true }
+    : { repos: access.repos, includeUnscoped: false };
+  const noticeRf = repoFilterSql(noticeAccess, "r.rec_repo", meta.board.repo);
+  const receiptRows = store.handle.prepare(
+    `SELECT r.status, r.note
+     FROM (
+       SELECT rec.status, rec.note, rec.created_at,
+              CASE
+                WHEN rec.source_kind = 'build_review' THEN (SELECT br.repo FROM build_review br WHERE CAST(br.run AS TEXT) = rec.source_run_id)
+                WHEN rec.source_kind = 'handoff' THEN (SELECT tr.repo FROM run rn JOIN task_ref tr ON tr.id = rn.task_ref AND tr.backend = 'built-in' WHERE CAST(rn.id AS TEXT) = rec.source_run_id)
+                ELSE NULL
+              END AS rec_repo
+       FROM roadmap_ingest_receipt rec
+       WHERE rec.status IN ('capped', 'failed') AND rec.created_at > ?
+     ) r
+     WHERE ${noticeRf.clause}
+     ORDER BY r.created_at DESC
+     LIMIT 20`,
+  ).all(sinceIso, ...noticeRf.params) as { status: string; note: string | null }[];
+  let ingestNotice: RoadmapIngestNotice | null = null;
+  if (receiptRows.length > 0) {
+    const cappedCount = receiptRows.filter(r => r.status === "capped").length;
+    const failedCount = receiptRows.filter(r => r.status === "failed").length;
+    ingestNotice = {
+      cappedCount,
+      failedCount,
+      latestNote: receiptRows.find(r => r.note)?.note ?? null,
+    };
+  }
+
+  return {
+    version: 1,
+    boardId,
+    views,
+    defaultDisplay: meta.defaultDisplay,
+    boards: listRoadmapBoards(store, access),
+    schemas,
+    ingestNotice,
+  };
+}

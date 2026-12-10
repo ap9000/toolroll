@@ -16,7 +16,7 @@ export type Crumb = { label: string; href: string | null };
 export type Chrome = {
   projectScoped?: boolean;
   active:
-    | "code" | "inbox" | "board" | "queue" | "fleet" | "workbench" | "work" | "done"
+    | "code" | "inbox" | "board" | "queue" | "fleet" | "workbench" | "work" | "done" | "roadmap"
     | "activity" | "review" | "system" | "tasks" | "runs" | "caps" | "recipes"
     | "projects" | "flows" | "settings" | "chat" | "people" | "ledger" | "spend"
     | "mode" | "menu" | "none";

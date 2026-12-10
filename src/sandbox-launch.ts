@@ -102,9 +102,18 @@ async function main(): Promise<number> {
         binShell: tools.bash.real,
         ripgrepConfig: { command: tools.rg.real },
       });
-      // bubblewrap, and the runtime's seccomp filter inside it: anything less is not this sandbox.
-      // Each by the path it was handed: the shell `which` answered with, the seccomp helper, bubblewrap itself.
-      if (!/\bbwrap\b/.test(command) || ![tools.bwrap.real, tools.seccomp.real, tools.bash.real].every(path => command.includes(path)) || !command.includes("apply-seccomp")) throw new Error("the sandbox runtime returned a command without its sandbox, its seccomp filter or the programs it was handed");
+      // bubblewrap, its PID namespace / die-with-parent isolation, and the runtime's seccomp filter inside it:
+      // anything less is not this sandbox. Each by the path it was handed: the shell, the seccomp helper, bubblewrap.
+      const bwrapPrefix = command.split(" -- ", 1)[0] ?? "";
+      if (
+        !/\bbwrap\b/.test(command) ||
+        ![tools.bwrap.real, tools.seccomp.real, tools.bash.real].every(path => command.includes(path)) ||
+        !command.includes("apply-seccomp") ||
+        !/(?:^|\s)--unshare-pid(?:\s|$)/.test(bwrapPrefix) ||
+        !/(?:^|\s)--die-with-parent(?:\s|$)/.test(bwrapPrefix)
+      ) {
+        throw new Error("the sandbox runtime returned a command without its sandbox, its PID namespace, its seccomp filter or the programs it was handed");
+      }
       if (stopping) return STOPPED;
       const run = spawn("/bin/sh", ["-c", command], { stdio: ["inherit", "inherit", "pipe", "pipe"], env: launchEnv });
       child = run;

@@ -1,0 +1,47 @@
+/** Roadmap keyboard shortcuts (Linear parity, scope: "roadmap").
+ * Kept in its own module so only the lazy Roadmap browser chunk and shared keymap tests bundle it. */
+import type { Shortcut } from "./keymap-global.js";
+
+const RM_WEB_ONLY = (why: string) => ({ none: why }) as const;
+
+export const ROADMAP_SHORTCUTS: readonly Shortcut[] = [
+  { scope: "roadmap", keys: "j", says: "next item", web: { kind: "roadmap", action: "move-down" }, tui: "roadmap-down" },
+  { scope: "roadmap", keys: "k", says: "previous item", web: { kind: "roadmap", action: "move-up" }, tui: "roadmap-up" },
+  { scope: "roadmap", keys: "Enter", says: "open selected item", web: { kind: "roadmap", action: "open" }, tui: "roadmap-open" },
+  { scope: "roadmap", keys: "Space", says: "peek selected item", web: { kind: "roadmap", action: "peek" }, tui: RM_WEB_ONLY("Peek is a browser overlay; press Enter in the terminal.") },
+  { scope: "roadmap", keys: "Escape", says: "close sheet or clear selection", web: { kind: "roadmap", action: "escape" }, tui: RM_WEB_ONLY("Esc is fixed to back/cancel in the terminal.") },
+  { scope: "roadmap", keys: "Cmd+B", says: "switch List and Board", web: { kind: "roadmap", action: "toggle-layout" }, tui: RM_WEB_ONLY("Layout switching uses V in the terminal.") },
+  { scope: "roadmap", keys: "Cmd+I", says: "toggle properties sidebar", web: { kind: "roadmap", action: "toggle-inspector" }, tui: RM_WEB_ONLY("The terminal shows properties inline in item detail.") },
+  { scope: "roadmap", keys: "Cmd+K", says: "command menu", web: { kind: "search" }, tui: RM_WEB_ONLY("The terminal command menu uses : or Ctrl-K.") },
+  { scope: "roadmap", keys: "/", says: "search roadmap", web: { kind: "roadmap", action: "search" }, tui: "roadmap-filter" },
+  { scope: "roadmap", keys: "g i", says: "go to Inbox", web: { kind: "roadmap", action: "go-inbox" }, tui: RM_WEB_ONLY("Use column navigation in the terminal.") },
+  { scope: "roadmap", keys: "g m", says: "go to My items", web: { kind: "roadmap", action: "go-mine" }, tui: RM_WEB_ONLY("Use f to filter in the terminal.") },
+  { scope: "roadmap", keys: "g b", says: "go to Next up", web: { kind: "roadmap", action: "go-next" }, tui: RM_WEB_ONLY("Use column navigation in the terminal.") },
+  { scope: "roadmap", keys: "g d", says: "go to Done", web: { kind: "roadmap", action: "go-done" }, tui: RM_WEB_ONLY("Use column navigation in the terminal.") },
+  { scope: "roadmap", keys: "g p", says: "filter by project", web: { kind: "roadmap", action: "go-project" }, tui: RM_WEB_ONLY("Use f to filter by project in the terminal.") },
+  { scope: "roadmap", keys: "g s", says: "saved views", web: { kind: "roadmap", action: "go-views" }, tui: RM_WEB_ONLY("Saved views open in the browser.") },
+  { scope: "roadmap", keys: "?", says: "these shortcuts", web: { kind: "help" }, tui: "help" },
+  { scope: "roadmap", keys: "x", says: "select item for bulk actions", web: { kind: "roadmap", action: "select" }, tui: "roadmap-select" },
+  { scope: "roadmap", keys: "c", says: "new roadmap item", web: { kind: "roadmap", action: "create" }, tui: "roadmap-create" },
+  { scope: "roadmap", keys: "s", says: "change status (column)", web: { kind: "roadmap", action: "status" }, tui: "roadmap-status" },
+  { scope: "roadmap", keys: "p", says: "change priority", web: { kind: "roadmap", action: "priority" }, tui: "roadmap-priority" },
+  { scope: "roadmap", keys: "l", says: "add label", web: { kind: "roadmap", action: "label-add" }, tui: "roadmap-label" },
+  { scope: "roadmap", keys: "Shift+L", says: "remove label", web: { kind: "roadmap", action: "label-remove" }, tui: "roadmap-label" },
+  { scope: "roadmap", keys: "a", says: "assign", web: { kind: "roadmap", action: "assign" }, tui: RM_WEB_ONLY("Assign edits open in the browser.") },
+  { scope: "roadmap", keys: "i", says: "assign to me", web: { kind: "roadmap", action: "assign-me" }, tui: RM_WEB_ONLY("Assign edits open in the browser.") },
+  { scope: "roadmap", keys: "e", says: "edit item", web: { kind: "roadmap", action: "edit" }, tui: RM_WEB_ONLY("Press w to edit item prose in the browser.") },
+  { scope: "roadmap", keys: "r", says: "rename title", web: { kind: "roadmap", action: "rename" }, tui: RM_WEB_ONLY("Press w to rename in the browser.") },
+  { scope: "roadmap", keys: "Cmd+D", says: "set due date", web: { kind: "roadmap", action: "due" }, tui: RM_WEB_ONLY("Due dates edit in the browser.") },
+  { scope: "roadmap", keys: "Shift+P", says: "set project", web: { kind: "roadmap", action: "project" }, tui: RM_WEB_ONLY("Project assignment edits in the browser.") },
+  { scope: "roadmap", keys: "Cmd+M", says: "add comment", web: { kind: "roadmap", action: "comment" }, tui: RM_WEB_ONLY("Press w to comment in the browser.") },
+  { scope: "roadmap", keys: "Cmd+Enter", says: "submit form or comment", web: { kind: "roadmap", action: "submit" }, tui: RM_WEB_ONLY("Enter confirms dialogs in the terminal.") },
+  { scope: "roadmap", keys: "Cmd+.", says: "copy item ID", web: { kind: "roadmap", action: "copy-id" }, tui: RM_WEB_ONLY("Press y to copy in the terminal.") },
+  { scope: "roadmap", keys: "Shift+Cmd+,", says: "copy item link", web: { kind: "roadmap", action: "copy-url" }, tui: RM_WEB_ONLY("Press w to open the link in the browser.") },
+  { scope: "roadmap", keys: "m r", says: "relate to item", web: { kind: "roadmap", action: "dep-relates" }, tui: RM_WEB_ONLY("Dependencies edit in the browser.") },
+  { scope: "roadmap", keys: "m x", says: "mark blocking", web: { kind: "roadmap", action: "dep-blocks" }, tui: RM_WEB_ONLY("Dependencies edit in the browser.") },
+  { scope: "roadmap", keys: "m b", says: "mark blocked by", web: { kind: "roadmap", action: "dep-blocked-by" }, tui: RM_WEB_ONLY("Dependencies edit in the browser.") },
+  { scope: "roadmap", keys: "t", says: "Turn into task", web: { kind: "roadmap", action: "promote" }, tui: "roadmap-promote" },
+  { scope: "roadmap", keys: "f", says: "filter items", web: { kind: "roadmap", action: "filter" }, tui: "roadmap-filter" },
+  { scope: "roadmap", keys: "Shift+F", says: "clear last filter", web: { kind: "roadmap", action: "filter-clear-last" }, tui: RM_WEB_ONLY("Press f in the terminal to clear filters.") },
+  { scope: "roadmap", keys: "Opt+Shift+F", says: "clear all filters", web: { kind: "roadmap", action: "filter-clear-all" }, tui: RM_WEB_ONLY("Press f in the terminal to clear filters.") },
+];

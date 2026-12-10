@@ -51,8 +51,8 @@ afterAll(async () => {
 });
 
 async function send(route: RouteDeclaration, headers: Record<string, string>, csrf: string | null): Promise<{ status: number; type: string; body: string }> {
-  // A write row (POST, PATCH, DELETE) is sent with its own method and a form; a read as GET.
-  const post = route.method === 'POST' || route.method === 'PATCH' || route.method === 'DELETE';
+  // A write row (POST, PUT, PATCH, DELETE) is sent with its own method and a form; a read as GET.
+  const post = route.method === 'POST' || route.method === 'PUT' || route.method === 'PATCH' || route.method === 'DELETE';
   const response = await fetch(base + route.sample, { method: post ? route.method : 'GET', redirect: 'manual', headers: { ...headers, ...(post ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
     ...(post ? { body: new URLSearchParams(csrf === null ? {} : { csrf }) } : {}) });
   const type = response.headers.get('content-type') ?? '';

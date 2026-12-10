@@ -121,6 +121,7 @@ function rowsOf(ws: BrowserWorkspace): { view: number; chrome: number; messages:
   else if (view?.kind === "work") viewRows = view.needs.reduce((sum, group) => sum + group.rows.length, 0) + view.list.rows.length + (view.list.board ?? []).reduce((sum, column) => sum + column.rows.length, 0);
   else if (view?.kind === "task") viewRows = (view.thread?.length ?? 0) + view.sections.length + view.lead.length + (view.result?.attempts.length ?? 0) + (view.result?.selected.mismatch?.rows.length ?? 0);
   else if (view?.kind === "result") viewRows = view.results.length;
+  else if (view?.kind === "roadmap") viewRows = view.board.columns.reduce((sum, col) => sum + col.items.length, 0);
   const chrome = ws.crew.length + ws.projects.length + (ws.chats?.length ?? 0) + ws.navigation.length + (ws.projectStates?.length ?? 0)
     + ((ws as { needsYouByProject?: unknown[] }).needsYouByProject?.length ?? 0) + ws.notices.length;
   const messages = (ws.conversation?.messages.length ?? 0) + (ws.conversation?.previous?.messages.length ?? 0);
@@ -149,6 +150,7 @@ const PAGES = [
   { name: "Work", path: "/" },
   { name: "Work (state filter: failed)", path: "/?state=failed" },
   { name: "Work (board)", path: "/?view=board" },
+  { name: "Roadmap", path: "/roadmap" },
   { name: "Result", path: "" /* filled from the world */ },
   { name: "Chat", path: "/chat" },
 ] as const;
@@ -203,8 +205,8 @@ test("wire budgets: what the browser receives today stays within its committed c
   // ---- every page, as the operator; Work and its board as the project-limited viewer ----
   const viewers: [string, string, readonly (typeof PAGES)[number][]][] = [
     ["alex", "operator", PAGES],
-    // A project-limited viewer's Work and its board (their own project's rows only).
-    ["sam", "project-limited viewer", PAGES.filter(page => page.name === "Work" || page.name === "Work (board)")],
+    // A project-limited viewer's Work, its board, and Roadmap (their own project's rows only).
+    ["sam", "project-limited viewer", PAGES.filter(page => page.name === "Work" || page.name === "Work (board)" || page.name === "Roadmap")],
   ];
   const opened: Record<string, BrowserWorkspace> = {};
   for (const [who, label, pages] of viewers) {
@@ -253,6 +255,11 @@ test("wire budgets: what the browser receives today stays within its committed c
   expect(opened["alex Chat"]!.conversation?.messages.length).toBeGreaterThanOrEqual(40);
   const samWork = opened["sam Work"]!.view;
   expect(samWork?.kind === "work" && samWork.list.rows.length > 0 && samWork.list.rows.every(row => row.project === null || row.project === world.samProject.split("/").pop())).toBe(true);
+  const alexRoadmap = opened["alex Roadmap"]!.view;
+  expect(alexRoadmap?.kind === "roadmap" && alexRoadmap.board.totalCount).toBe(120);
+  expect(alexRoadmap?.kind === "roadmap" && alexRoadmap.board.shownCount).toBe(80);
+  const samRoadmap = opened["sam Roadmap"]!.view;
+  expect(samRoadmap?.kind === "roadmap" && samRoadmap.board.columns.flatMap(c => c.items).every(card => card.repo === world.samProject)).toBe(true);
 
   // ---- the engine API's reads (solo-workbench plan A0): what a terminal client reads instead of a page ----
   // Cheap by design: each reads the fast reads it needs, never the page it mirrors (the Result document above is 2 MB).
@@ -268,11 +275,23 @@ test("wire budgets: what the browser receives today stays within its committed c
     ["alex", "operator", `/t/${task}/diff`],
     ["alex", "operator", `/t/${task}/diff?run=${resultRun}&file=0`],
     ["alex", "operator", `/agents/live/run/${resultRun}?file=main`],
+    ["alex", "operator", "/engine/roadmap"],
+    ["sam", "project-limited viewer", "/engine/roadmap"],
+    ["alex", "operator", "/engine/roadmap/items/rm-1"],
   ];
   const ENGINE_SERVER_MS = 300;
-  const ENGINE_NAMES: Record<string, string> = { "/work/rows": "work rows", "/work/rows?view=completed": "completed work rows", steps: "step cards", diff: "result files", file: "one result file", live: "live session" };
+  const ENGINE_NAMES: Record<string, string> = {
+    "/work/rows": "work rows",
+    "/work/rows?view=completed": "completed work rows",
+    "/engine/roadmap": "roadmap board",
+    "/engine/roadmap/items/rm-1": "roadmap item detail",
+    steps: "step cards",
+    diff: "result files",
+    file: "one result file",
+    live: "live session",
+  };
   for (const [who, label, path] of engine) {
-    const name = path.startsWith("/work/rows") ? ENGINE_NAMES[path]! : path.includes("file=0") ? ENGINE_NAMES["file"]! : path.endsWith("/diff") ? ENGINE_NAMES["diff"]! : path.endsWith("/steps") ? ENGINE_NAMES["steps"]! : ENGINE_NAMES["live"]!;
+    const name = ENGINE_NAMES[path] ?? (path.includes("file=0") ? ENGINE_NAMES["file"]! : path.endsWith("/diff") ? ENGINE_NAMES["diff"]! : path.endsWith("/steps") ? ENGINE_NAMES["steps"]! : ENGINE_NAMES["live"]!);
     const scenario = `${label} · Engine · ${name}`;
     bump();
     const answer = await send(path, { cookie: cookies[who]!, accept: "application/json" });
@@ -297,13 +316,36 @@ test("wire budgets: what the browser receives today stays within its committed c
   // ---- one live-room change: four open pages, one task moves ----
   await liveChange(opened);
 
+  // ---- Roadmap live room fingerprint SQL cost (isolated from workspace/task writes) ----
+  const { roadmapFingerprint } = await import("../../src/roadmap-reads.js");
+  const fpTally = newTally();
+  const fp = withTally(fpTally, () => roadmapFingerprint(store, { repos: null, includeUnscoped: true }));
+  expect(fp).not.toBeNull();
+  gate("Live change · Roadmap · fingerprint", "SQL statements", "count", fpTally.statements);
+
+  // ---- Roadmap phone SSR timing (reported, matching other pages; Engine API reads carry the 300 ms bar) ----
+  const phoneFirst = await send("/roadmap", { cookie: cookies["alex"]!, accept: "text/html", "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148" });
+  const phoneSecond = await send("/roadmap", { cookie: cookies["alex"]!, accept: "text/html", "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148" });
+  expect(phoneFirst.status).toBe(200);
+  const phoneBestMs = Math.min(phoneFirst.ms, phoneSecond.ms);
+  info("operator · Roadmap (phone) · document", "server time, better of two", "ms", phoneBestMs);
+
   // ---- the browser bundle every page loads ----
   const manifest = join(ROOT, "dist", "browser", "manifest.json");
   expect(existsSync(manifest), "the build's browser bundle (test/ensure-build.ts builds it)").toBe(true);
-  const bundle = join(ROOT, "dist", "browser", (JSON.parse(readFileSync(manifest, "utf8")) as { assets: Record<string, { file: string }> }).assets["workspace.js"]!.file);
+  const manifestJson = JSON.parse(readFileSync(manifest, "utf8")) as {
+    assets: Record<string, { file: string }>;
+    chunks?: Record<string, { bytes: number; gzip?: { bytes: number } }>;
+  };
+  const bundle = join(ROOT, "dist", "browser", manifestJson.assets["workspace.js"]!.file);
   const bytes = readFileSync(bundle);
   gate("Browser bundle · workspace.js", "gzip bytes", "bytes", gzipSync(bytes, { level: 9 }).length);
   info("Browser bundle · workspace.js", "raw bytes", "bytes", bytes.length);
+  const roadmapChunk = Object.keys(manifestJson.chunks ?? {}).find(name => name.startsWith("chunk-roadmap-view.") && name.endsWith(".js"));
+  expect(roadmapChunk, "lazy Roadmap chunk in manifest.json").toBeDefined();
+  const roadmapBytes = readFileSync(join(ROOT, "dist", "browser", roadmapChunk!));
+  gate("Browser bundle · chunk-roadmap-view.js", "gzip bytes", "bytes", gzipSync(roadmapBytes, { level: 9 }).length);
+  info("Browser bundle · chunk-roadmap-view.js", "raw bytes", "bytes", roadmapBytes.length);
 
   // ---- ceilings ----
   const ceilings: Record<string, number> = existsSync(CEILINGS_FILE) ? JSON.parse(readFileSync(CEILINGS_FILE, "utf8")).ceilings : {};

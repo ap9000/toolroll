@@ -99,6 +99,8 @@ const REQUESTS: Record<ChatActionOperation, Record<string, unknown>> = {
       { title: "Review the footer", agent: "codex", role: "review", instructions: "Review it and add tests.", handoffFromPrevious: true },
     ],
   },
+  roadmap_update: { item: "rm-1", title: "Tighten webhook TTL", priority: 3 },
+  roadmap_promote: { item: "rm-1", repo: "/work/app", planning: "auto" },
 };
 
 /** Values the 0.9.36 preparation branches ignored, defaulted or delegated to their owning reader. */

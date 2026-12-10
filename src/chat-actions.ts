@@ -1,3 +1,7 @@
+import { validateTaskAgentChoice } from "./agentconfig.js";
+import { isCheckLevel } from "./check-levels.js";
+import { mutateRoadmapLabels, previewRoadmapPromote, previewRoadmapUpdate, promoteRoadmapItem, updateRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
+import type { RoadmapPriority } from "./roadmap-types.js";
 import { currentLibrary, fetchGithubSkillBundle, parseGithubBundleUrl, saveFetchedSkillBundle, assessBundleUpdateSuspicion, enabledLibrarySkills, listSkillBundles, type FetchedSkillBundle } from "./skill-library.js";
 import { ignoredPluginLine } from "./plugin-bundle-source.js";
 /** Shared, exact-state actions. Models may prepare; only the existing human
@@ -240,6 +244,8 @@ export const CHAT_ACTIONS = {
   task_handoff: { label: "Hand off task", protected: false, password: false },
   workflow_orchestrate: { label: "Orchestrate workflow", protected: false, password: false },
   release_start: { label: "Start release", protected: false, password: false },
+  roadmap_update: { label: "Update roadmap item", protected: false, password: false },
+  roadmap_promote: { label: "Turn roadmap item into task", protected: false, password: false },
 } as const;
 /** Shared actions that add what builds run or reach (a tool, a flow's browser): credential acts. Their secure screen
  * takes a password typed now or a one-use identity-provider re-check, never the session (solo or Passwordless). */
@@ -256,7 +262,7 @@ export const APPROVAL_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["s
 export const APPROVAL_TERM_CHARS = 3000;
 export const CHALLENGE_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["result_accept", ...APPROVAL_ACTIONS]);
 /** Actions about the person themselves, in no project: their card carries no project (repo ""). */
-export const OWNER_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["lead_about_you", "provider_resume", "worker_note", "lead_identity"]);
+export const OWNER_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["lead_about_you", "provider_resume", "worker_note", "lead_identity", "roadmap_update"]);
 /** Actions the console refuses a project-limited account (route table: limited "deny"): the same here. */
 const INSTANCE_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["plugin_install", "mode_revoke", "flow_unattended_off", "flow_unattended", "provider_resume", "worker_note", "lead_identity", "incident_resolve", "memory_decide"]);
 export function isChatAction(value: unknown): value is ChatAction {
@@ -1876,6 +1882,8 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
   task_handoff: taskHandoffAction(),
   workflow_orchestrate: workflowOrchestrateAction(),
   release_start: releaseStartActionSpec(),
+  roadmap_update: roadmapUpdateActionSpec(),
+  roadmap_promote: roadmapPromoteActionSpec(),
 };
 
 /** No writes, including at preview. Store-derived snapshots are never accepted
@@ -2724,6 +2732,216 @@ function releaseStartActionSpec(): ActionSpec {
       const started = startReleaseAction(store, { repo, actor, version, branch, full, now }, options.releaseStart);
       if (!started.ok) throw Error(started.message);
       return actionDone(started.message, "/work");
+    },
+  };
+}
+
+/** Slice 1B: confirm a Lead-proposed edit to a Roadmap item (bound to live itemVersion). Kept last to preserve ordinals. */
+function roadmapUpdateActionSpec(): ActionSpec {
+  return {
+    prepare: ({ store, who, input, now }) => {
+      const itemId = text(input, "item", 32);
+      const acct = store.accountOf(who.name);
+      const ctx: RoadmapWriteContext = {
+        actor: { person: who.name, agent: null },
+        createdVia: "console",
+        provenance: "lead",
+        repos: [...who.repos],
+        includeUnscoped: acct?.projects === null,
+        role: "approver",
+        now,
+      };
+      const fields = input["fields"] !== undefined && input["fields"] !== null && typeof input["fields"] === "object" && !Array.isArray(input["fields"])
+        ? (input["fields"] as Record<string, string | number | boolean | null>)
+        : undefined;
+      const checked = previewRoadmapUpdate(store, ctx, itemId, {
+        ...(typeof input["title"] === "string" ? { title: input["title"] } : {}),
+        ...(typeof input["body"] === "string" ? { body: input["body"] } : {}),
+        ...(typeof input["priority"] === "number" ? { priority: input["priority"] as RoadmapPriority } : {}),
+        ...(input["dueAt"] !== undefined ? { dueAt: input["dueAt"] as string | null } : {}),
+        ...(fields !== undefined ? { fields } : {}),
+        ...(Array.isArray(input["labelsAdd"]) ? { labelsAdd: input["labelsAdd"] as string[] } : {}),
+        ...(Array.isArray(input["labelsRemove"]) ? { labelsRemove: input["labelsRemove"] as string[] } : {}),
+      });
+      if (!checked.ok) throw Error(checked.message);
+      const p = checked.preview;
+      const parts: string[] = [`Item: ${p.itemId} — ${p.itemTitle}`];
+      if (p.title !== undefined) parts.push(`New title: ${p.title}`);
+      if (p.body !== undefined) {
+        parts.push(p.body === "" ? "Description: (cleared)" : `Description:\n${p.body}`);
+      }
+      if (p.priority !== undefined) parts.push(`Priority: ${p.priority}`);
+      if (p.dueAt !== undefined) {
+        const dueText = p.dueAt === null ? "(cleared)" : String(input["dueAt"]).trim();
+        parts.push(`Due date: ${dueText}`);
+      }
+      if (p.fields !== undefined) {
+        const entries = Object.entries(p.fields)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        for (const [k, v] of entries) {
+          parts.push(`Field ${k}: ${v === null ? "(cleared)" : String(v)}`);
+        }
+      }
+      if (p.labelsAdd.length > 0) parts.push(`Add labels: ${p.labelsAdd.map(l => `${l.k}=${l.v}`).join(", ")}`);
+      if (p.labelsRemove.length > 0) parts.push(`Remove labels: ${p.labelsRemove.map(l => `${l.k}=${l.v}`).join(", ")}`);
+      return {
+        state: { itemId: p.itemId, itemVersion: p.itemVersion },
+        title: `Update ${p.itemId}`,
+        terms: parts,
+      };
+    },
+    run: ({ store, who, actor, payload, req, now }) => {
+      const state = payload.state;
+      const itemId = String(state["itemId"] ?? req["item"] ?? "");
+      const itemVersion = Number(state["itemVersion"] ?? 0);
+      const acct = store.accountOf(actor);
+      const ctx: RoadmapWriteContext = {
+        actor: { person: actor, agent: null },
+        createdVia: "console",
+        provenance: "lead",
+        repos: [...who.repos],
+        includeUnscoped: acct?.projects === null,
+        role: "approver",
+        now,
+      };
+      store.transact(() => {
+        const hasFieldPatch = req["title"] !== undefined || req["body"] !== undefined || req["priority"] !== undefined || req["dueAt"] !== undefined || req["fields"] !== undefined;
+        if (hasFieldPatch) {
+          const res = updateRoadmapItem(store, ctx, itemId, {
+            version: itemVersion,
+            ...(typeof req["title"] === "string" ? { title: req["title"] } : {}),
+            ...(typeof req["body"] === "string" ? { body: req["body"] } : {}),
+            ...(typeof req["priority"] === "number" ? { priority: req["priority"] as RoadmapPriority } : {}),
+            ...(req["dueAt"] !== undefined ? { dueAt: req["dueAt"] as string | null } : {}),
+            ...(req["fields"] !== undefined ? { fields: req["fields"] as Record<string, string | number | boolean | null> } : {}),
+          });
+          if (!res.ok) throw Error(res.message);
+        }
+        const add = Array.isArray(req["labelsAdd"]) ? (req["labelsAdd"] as string[]) : [];
+        const remove = Array.isArray(req["labelsRemove"]) ? (req["labelsRemove"] as string[]) : [];
+        if (add.length > 0 || remove.length > 0) {
+          const lbl = mutateRoadmapLabels(store, ctx, itemId, {
+            ...(add.length > 0 ? { add } : {}),
+            ...(remove.length > 0 ? { remove } : {}),
+          });
+          if (!lbl.ok) throw Error(lbl.message);
+        }
+      });
+      return actionDone(`Updated Roadmap item ${itemId}.`, `/roadmap/${encodeURIComponent(itemId)}`);
+    },
+  };
+}
+
+/** Slice 1B: stale-safe, digest-bound Lead promotion proposal (`propose_roadmap_task`). Kept last to preserve ordinals. */
+function roadmapPromoteActionSpec(): ActionSpec {
+  return {
+    prepare: ({ store, who, repo, project, input }) => {
+      const itemId = text(input, "item", 32);
+      const acct = store.accountOf(who.name);
+      const access = {
+        person: who.name,
+        repos: [...who.repos],
+        includeUnscoped: acct?.projects === null,
+        canEdit: true,
+        canPromote: true,
+      };
+      let builderAgent: { provider: string; model: string } | null = null;
+      let reviewerAgent: { provider: string; model: string } | null = null;
+      if (typeof input["builder"] === "string" && input["builder"].trim() !== "") {
+        const chk = validateTaskAgentChoice(store, repo, "builder", input["builder"].trim());
+        if (!chk.ok) throw Error(chk.problem);
+        builderAgent = chk.spec;
+      }
+      if (typeof input["reviewer"] === "string" && input["reviewer"].trim() !== "") {
+        const chk = validateTaskAgentChoice(store, repo, "reviewer", input["reviewer"].trim());
+        if (!chk.ok) throw Error(chk.problem);
+        reviewerAgent = chk.spec;
+      }
+      const planning = input["planning"] === "required" || input["planning"] === "skip" || input["planning"] === "auto" ? input["planning"] : undefined;
+      const deliverable = input["deliverable"] === "report" || input["deliverable"] === "branch" ? input["deliverable"] : undefined;
+      const checks = input["checks"] === null ? null : typeof input["checks"] === "string" && isCheckLevel(input["checks"]) ? input["checks"] : undefined;
+      const prev = previewRoadmapPromote(store, access, itemId, {
+        repo,
+        ...(typeof input["title"] === "string" ? { title: input["title"] } : {}),
+        ...(typeof input["goal"] === "string" ? { goal: input["goal"] } : {}),
+        ...(planning !== undefined ? { planning } : {}),
+        ...(deliverable !== undefined ? { deliverable } : {}),
+        ...(checks !== undefined ? { checks } : {}),
+        ...(builderAgent !== null ? { builderAgent } : {}),
+        ...(reviewerAgent !== null ? { reviewerAgent } : {}),
+        ...(input["allowAdditionalTask"] === true ? { allowAdditionalTask: true } : {}),
+        proposerProvenance: "lead",
+      });
+      if (!prev.ok) throw Error(prev.message);
+      const p = prev.preview;
+      if (p.repo === null) throw Error("Choose a project before turning this Roadmap item into a task.");
+      return {
+        state: {
+          itemId: p.itemId,
+          itemVersion: p.itemVersion,
+          proposalDigest: p.proposalDigest,
+          title: p.title,
+          goal: p.goal,
+          outOfScope: p.outOfScope,
+          touches: p.touches,
+          acceptance: p.acceptance,
+          planning: p.planning,
+          deliverable: p.deliverable,
+          checks: p.checks,
+          builderAgent,
+          reviewerAgent,
+          allowAdditionalTask: p.allowAdditionalTask,
+        },
+        title: `Turn ${p.itemId} into task in ${project}`,
+        terms: [
+          `Roadmap item: ${p.itemId} (v${p.itemVersion})`,
+          `Project: ${project}`,
+          `Task title: ${p.title}`,
+          `Goal:\n${p.goal}`,
+          ...(p.outOfScope !== null ? [`Out of scope:\n${p.outOfScope}`] : []),
+          ...(p.touches.length > 0 ? [`Touches: ${p.touches.join(", ")}`] : []),
+          ...(p.acceptance.length > 0 ? [`Acceptance:\n${p.acceptance.map(a => `- ${a.statement}${a.how ? ` (${a.how})` : ""}`).join("\n")}`] : []),
+          `Planning: ${p.planning}`,
+          `Deliverable: ${p.deliverable}`,
+          `Checks: ${p.checks ?? "project default"}`,
+          ...(builderAgent !== null ? [`Builder: ${builderAgent.provider}:${builderAgent.model}`] : []),
+          ...(reviewerAgent !== null ? [`Reviewer: ${reviewerAgent.provider}:${reviewerAgent.model}`] : []),
+          ...(p.allowAdditionalTask ? ["Additional task: allowed"] : []),
+          ...(p.quarantined ? ["Contains agent or external text — approving the task still requires your explicit review."] : []),
+          ...(p.requiresAdditionalAck ? [`Already linked to: ${p.existingTaskIds.join(", ")}`] : []),
+        ],
+      };
+    },
+    run: ({ store, who, actor, repo, now, payload }) => {
+      const state = payload.state;
+      const acct = store.accountOf(actor);
+      const ctx: RoadmapWriteContext = {
+        actor: { person: actor, agent: null },
+        createdVia: "console",
+        provenance: "lead",
+        repos: [...who.repos],
+        includeUnscoped: acct?.projects === null,
+        role: "approver",
+        now,
+      };
+      const res = promoteRoadmapItem(store, ctx, String(state["itemId"] ?? ""), {
+        itemVersion: Number(state["itemVersion"] ?? 0),
+        proposalDigest: String(state["proposalDigest"] ?? ""),
+        repo,
+        title: String(state["title"] ?? ""),
+        goal: String(state["goal"] ?? ""),
+        outOfScope: (state["outOfScope"] as string | null | undefined) ?? null,
+        touches: (state["touches"] as string[] | undefined) ?? [],
+        acceptance: (state["acceptance"] as { id: string; statement: string; how?: string | null; evidence: string[] }[] | undefined) ?? [],
+        planning: (state["planning"] as "auto" | "required" | "skip" | undefined) ?? "auto",
+        deliverable: (state["deliverable"] as "branch" | "report" | undefined) ?? "branch",
+        checks: (state["checks"] as "full" | "quick" | "off" | null | undefined) ?? null,
+        builderAgent: (state["builderAgent"] as { provider: string; model: string } | null | undefined) ?? null,
+        reviewerAgent: (state["reviewerAgent"] as { provider: string; model: string } | null | undefined) ?? null,
+        allowAdditionalTask: state["allowAdditionalTask"] === true,
+      });
+      if (!res.ok) throw Error(res.message);
+      return actionDone(`Created task ${res.taskId} from ${res.itemId}. Approve its plan to start.`, res.taskHref ?? `/t/${encodeURIComponent(res.taskId ?? "")}`, res.taskId);
     },
   };
 }

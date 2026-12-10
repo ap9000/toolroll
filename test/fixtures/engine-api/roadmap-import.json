@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "boardId": "global",
+  "repo": "/repo/demo",
+  "applied": false,
+  "items": [
+    {
+      "index": 1,
+      "title": "Audit webhook signature TTL",
+      "body": "Ensure replay windows stay bounded.",
+      "columnId": "next_up",
+      "columnName": "Next up",
+      "priority": 3,
+      "labels": [{ "k": "area", "v": "security" }],
+      "schemaId": "item@1",
+      "valid": true,
+      "problem": null
+    }
+  ],
+  "validCount": 1,
+  "invalidCount": 0,
+  "createdIds": [],
+  "warnings": []
+}

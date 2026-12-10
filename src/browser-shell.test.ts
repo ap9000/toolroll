@@ -5,7 +5,7 @@ import { createServer, request as httpRequest, type IncomingHttpHeaders, type Se
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
-import { browserAssetPath, browserAssetsAvailable, browserPreloadPaths, browserWorkspaceDocument, retainBrowserAssets, RETAINED_BUILDS, serveBrowserAsset, type RetainedBrowserAssets } from "./browser-shell.js";
+import { browserAssetPath, browserAssetsAvailable, browserPreloadPaths, browserStylePaths, browserWorkspaceDocument, retainBrowserAssets, RETAINED_BUILDS, serveBrowserAsset, type RetainedBrowserAssets } from "./browser-shell.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
 import { html, htmlString, reactMarkup } from "./html.js";
 
@@ -180,8 +180,46 @@ describe("the browser bundles", () => {
     expect([...seen].some(file => file.startsWith("chunk-flow-view."))).toBe(true);
     // A chunk name this build doesn't list is not served; a name not shaped like one is not this function's.
     expect((await get(base, `/assets/chunk-flow-view.${"0".repeat(64)}.js`)).status).toBe(404);
-    for (const path of [`/assets/chunk-flow-view.${"A".repeat(64)}.js`, "/assets/chunk-flow-view.js", `/assets/chunk-../x.${"0".repeat(64)}.js`])
+    for (const path of [`/assets/chunk-flow-view.${"A".repeat(64)}.js`, "/assets/chunk-flow-view.js", `/assets/chunk-../x.${"0".repeat(64)}.js`,
+      `/assets/chunk-roadmap.${"A".repeat(64)}.css`, "/assets/chunk-roadmap.css"])
       expect((await get(base, path)).status, path).toBe(418);
+  });
+
+  test("lazy view CSS (Roadmap) stays out of shared workspace.css and links only on /roadmap and /roadmap/:id", async () => {
+    expect(browserStylePaths([])).toEqual([]);
+    expect(browserStylePaths(["views"])).toEqual([]);
+    const roadmapStyles = browserStylePaths(["roadmap"]);
+    expect(roadmapStyles).toHaveLength(1);
+    expect(roadmapStyles[0]).toMatch(/^\/assets\/chunk-roadmap\.[0-9a-f]{64}\.css$/);
+    expect(browserStylePaths(["roadmap-item"])).toEqual(roadmapStyles);
+
+    const sheetCss = brotliDecompressSync((await get(base, browserAssetPath("workspace.css"), { "accept-encoding": "br" })).body).toString("utf8");
+    expect(sheetCss).not.toContain(".rm-page");
+    expect(sheetCss).not.toContain(".rm-board");
+
+    const rmAsset = await get(base, roadmapStyles[0]!, { "accept-encoding": "br" });
+    expect([rmAsset.status, rmAsset.headers["content-encoding"], rmAsset.headers["content-type"], rmAsset.headers["cache-control"]]).toEqual([
+      200, "br", "text/css; charset=utf-8", "public, max-age=31536000, immutable",
+    ]);
+    const rmCss = brotliDecompressSync(rmAsset.body).toString("utf8");
+    expect(roadmapStyles[0]).toBe(`/assets/chunk-roadmap.${sha(rmCss)}.css`);
+    expect(rmCss).toContain(".rm-page");
+    expect((await get(base, `/assets/chunk-roadmap.${"0".repeat(64)}.css`)).status).toBe(404);
+
+    const env = { now: 1, zone: "UTC", locale: "en-US", width: 390 };
+    const drawn = { markup: reactMarkup('<div class="so-workspace">drawn</div>'), env };
+    const workDoc = htmlString(browserWorkspaceDocument(html`<html><head><meta charset="utf-8"><title>Work</title></head><body><main>x</main></body></html>`,
+      { sensitive: false, view: { kind: "work" } } as unknown as BrowserWorkspace, "n0nce", "", html``, drawn));
+    expect(workDoc).not.toContain(roadmapStyles[0]!);
+
+    for (const kind of ["roadmap", "roadmap-item"] as const) {
+      const rmDoc = htmlString(browserWorkspaceDocument(html`<html><head><meta charset="utf-8"><title>Roadmap</title></head><body><main>x</main></body></html>`,
+        { sensitive: false, view: { kind } } as unknown as BrowserWorkspace, "n0nce", "", html``, drawn));
+      const head = rmDoc.slice(0, rmDoc.indexOf("</head>"));
+      const sheetTag = `<link rel="stylesheet" href="${roadmapStyles[0]!}">`;
+      expect(head, kind).toContain(sheetTag);
+      expect(head.indexOf(sheetTag), `${kind} stylesheet before FETCH_NOW`).toBeLessThan(head.indexOf("window.__soFetchScripts()"));
+    }
   });
 
   test("only a build manifest's own files are served; the fixed names stay uncached", async () => {

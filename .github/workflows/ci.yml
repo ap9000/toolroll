@@ -1,8 +1,8 @@
 name: CI
 
 # Every pull request (docs/plans/test-matrix.md, docs/plans/ci-speed.md): the full unit suite on Ubuntu with Node 24 in
-# six timing-balanced shards, and the macOS lane of it (every file that can behave differently on a Mac, plus a smoke
-# set; scripts/ci-shards.mjs LANES) on macOS in three, each joined by one required job per OS, plus the area lanes: Linux cgroup containment, the Linux fence,
+# twelve timing-balanced shards, and the macOS lane of it (every file that can behave differently on a Mac, plus a smoke
+# set; scripts/ci-shards.mjs LANES) on macOS in five, each joined by one required job per OS, plus the area lanes: Linux cgroup containment, the Linux fence,
 # Windows Job Object containment (each run by native-lanes.yml, and waited for here) and the git lanes. Node 22 (the engines floor) runs before each release instead, in
 # release-candidate.yml; nightly.yml runs everything on main every night; main-push.yml runs this whole workflow on a
 # push to main whose merge commit it can't prove tested (it calls it, so its runs never stand in for these).
@@ -42,12 +42,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Build the native Rust `toolroll-engine` binary once per OS (cached on Cargo.lock + engine sources) and hand it
-  # to the unit shards and git lanes before `ci-candidate.mjs prepare`, so every shard and Debian git container runs
-  # against the exact candidate engine without compiling Rust 13 times per pull request.
+  # Build (or restore and verify from exact-source-hash cache) the native Rust `toolroll-engine` binary once per OS in
+  # parallel with `scope`, and hand it to the unit shards and git lanes before `ci-candidate.mjs prepare`, so every
+  # shard and Debian git container runs against the exact candidate engine without waiting serially on scope or
+  # compiling Rust per shard.
   engine-linux:
     name: engine · linux-x64
-    needs: scope
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -55,22 +55,36 @@ jobs:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v5
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
           ref: ${{ env.TESTED_SHA }}
           persist-credentials: false
       - name: Tested commit
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$TESTED_SHA" || { echo "checked out $(git rev-parse HEAD), expected $TESTED_SHA" >&2; exit 1; }
           echo "tested commit: $TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v5
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
           node-version: "24.22"
+      - name: Host toolroll-engine binary (exact source hash)
+        id: engine-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dist/engine
+          key: toolroll-engine-host-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/rust-toolchain', 'rust-toolchain.toml', 'rust-toolchain', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/.cargo/**', '.cargo/**', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
+      - name: Verify cached host engine binary
+        id: engine-cached
+        if: ${{ steps.engine-cache.outputs.cache-hit == 'true' }}
+        shell: bash
+        run: |
+          if node scripts/engine-build.mjs --verify-host dist/engine; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::cached host engine failed verification; rebuilding from source"
+            rm -rf dist/engine
+          fi
       - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ steps.engine-cached.outputs.ok != 'true' }}
         shell: bash
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' tui/rust-toolchain.toml)"
@@ -78,7 +92,7 @@ jobs:
           rustup toolchain install "$toolchain" --profile minimal
           cd tui && cargo --version && rustc --version
       - name: Cargo downloads (checked against tui/Cargo.lock)
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ steps.engine-cached.outputs.ok != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -88,31 +102,25 @@ jobs:
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
       - name: Cargo build output (CI engine cache)
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ steps.engine-cached.outputs.ok != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: tui/target
-          key: cargo-target-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-engine/**') }}
+          key: cargo-target-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/rust-toolchain', 'rust-toolchain.toml', 'rust-toolchain', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/.cargo/**', '.cargo/**', 'tui/crates/toolroll-engine/**') }}
           restore-keys: |
             cargo-target-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock') }}-
       - name: Build and self-check host engine binary
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
-        run: node scripts/engine-build.mjs --bundle-host "$RUNNER_TEMP/engine" --profile ci
+        if: ${{ steps.engine-cached.outputs.ok != 'true' }}
+        run: node scripts/engine-build.mjs --bundle-host dist/engine --profile ci
       - uses: actions/upload-artifact@v4
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
           name: engine-24-linux-x64-a${{ github.run_attempt }}
-          path: ${{ runner.temp }}/engine
+          path: dist/engine
           if-no-files-found: error
           retention-days: 7
-      - name: Reused from proven base commit
-        if: ${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}
-        shell: bash
-        run: echo "Reused from proven base commit; no engine rebuild needed."
 
   engine-macos:
     name: engine · darwin-arm64
-    needs: scope
     runs-on: macos-latest
     timeout-minutes: 25
     env:
@@ -120,22 +128,36 @@ jobs:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v5
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
           ref: ${{ env.TESTED_SHA }}
           persist-credentials: false
       - name: Tested commit
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$TESTED_SHA" || { echo "checked out $(git rev-parse HEAD), expected $TESTED_SHA" >&2; exit 1; }
           echo "tested commit: $TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v5
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
           node-version: "24.22"
+      - name: Host toolroll-engine binary (exact source hash)
+        id: engine-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dist/engine
+          key: toolroll-engine-host-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/rust-toolchain', 'rust-toolchain.toml', 'rust-toolchain', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/.cargo/**', '.cargo/**', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
+      - name: Verify cached host engine binary
+        id: engine-cached
+        if: ${{ steps.engine-cache.outputs.cache-hit == 'true' }}
+        shell: bash
+        run: |
+          if node scripts/engine-build.mjs --verify-host dist/engine; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::cached host engine failed verification; rebuilding from source"
+            rm -rf dist/engine
+          fi
       - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ steps.engine-cached.outputs.ok != 'true' }}
         shell: bash
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' tui/rust-toolchain.toml)"
@@ -143,7 +165,7 @@ jobs:
           rustup toolchain install "$toolchain" --profile minimal
           cd tui && cargo --version && rustc --version
       - name: Cargo downloads (checked against tui/Cargo.lock)
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ steps.engine-cached.outputs.ok != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -153,33 +175,28 @@ jobs:
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
       - name: Cargo build output (CI engine cache)
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ steps.engine-cached.outputs.ok != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: tui/target
-          key: cargo-target-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-engine/**') }}
+          key: cargo-target-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/rust-toolchain', 'rust-toolchain.toml', 'rust-toolchain', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/.cargo/**', '.cargo/**', 'tui/crates/toolroll-engine/**') }}
           restore-keys: |
             cargo-target-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock') }}-
       - name: Build, sign and self-check host engine binary
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
-        run: node scripts/engine-build.mjs --bundle-host "$RUNNER_TEMP/engine" --profile ci
+        if: ${{ steps.engine-cached.outputs.ok != 'true' }}
+        run: node scripts/engine-build.mjs --bundle-host dist/engine --profile ci
       - uses: actions/upload-artifact@v4
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
           name: engine-24-darwin-arm64-a${{ github.run_attempt }}
-          path: ${{ runner.temp }}/engine
+          path: dist/engine
           if-no-files-found: error
           retention-days: 7
-      - name: Reused from proven base commit
-        if: ${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}
-        shell: bash
-        run: echo "Reused from proven base commit; no engine rebuild needed."
 
-  # The unit suite (`npm run test:all`) in shards: six on Node 24, run side by side (docs/plans/pipeline-speed.md: one
+  # The unit suite (`npm run test:all`) in shards: twelve on Node 24, run side by side (docs/plans/pipeline-speed.md: one
   # job ran it in 14–21 minutes). `--shard=i/K` takes the files test/timings.json's plan gives shard i, slowest first
   # (test/shard-sequencer.ts), so the shards end together. Each shard records the files it ran on the tested commit.
   test-shard:
-    name: node ${{ matrix.node }} · shard ${{ matrix.shard }}/8
+    name: node ${{ matrix.node }} · shard ${{ matrix.shard }}/12
     needs: [scope, engine-linux]
     # Pinned: ubuntu-latest moved to 26.04 (2026-10-21), where bubblewrap runs
     # unprivileged, so the agent-fence and ACP tests take the Linux fence road
@@ -192,7 +209,7 @@ jobs:
       fail-fast: false
       matrix:
         node: ["24"]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@v5
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
@@ -303,7 +320,7 @@ jobs:
       # TOOLROLL_REQUIRE_NATIVE: a native attack that can't run here fails instead of skipping (a skip is not evidence);
       # the join's verifier runs with the same --native policy.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
-        run: '"$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=linux --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/8'
+        run: '"$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=linux --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/12'
       - uses: actions/upload-artifact@v4
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
@@ -393,7 +410,7 @@ jobs:
         run: |
           verifier=.trusted-base/scripts/ci-shards.mjs
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
-          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${{ matrix.node }} --shards 8 --native linux
+          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${{ matrix.node }} --shards 12 --native linux
 
   # The unit suite on macOS (docs/plans/pipeline-speed.md, item 3a): it runs on the candidate itself, before anything
   # merges, sharded like the Linux suite, beside it; the release tag no longer runs it again (test-matrix.md). On a pull
@@ -580,7 +597,7 @@ jobs:
           verifier=.trusted-base/scripts/ci-shards.mjs
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
           if ! grep -q "export function linuxSkipsProblem" "$verifier"; then echo "::warning::the base revision's shard verifier has no macOS lane yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
-          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${{ matrix.node }} --shards 5 --native darwin --lane "$LANE" --linux-reports "$RUNNER_TEMP/linux-shards" --linux-shards 8
+          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${{ matrix.node }} --shards 5 --native darwin --lane "$LANE" --linux-reports "$RUNNER_TEMP/linux-shards" --linux-shards 12
 
   # The newest Node (docs/plans/test-matrix.md): what a person installs today, whose bundled SQLite can refuse what the
   # suite's Node 24 takes (0.9.105: SQLite 3.54.1, bundled from Node 22.23, 24.22 and 26.13 on, refused the Tasks list).

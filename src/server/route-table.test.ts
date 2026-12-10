@@ -11,7 +11,7 @@ const consoleRoutes = ROUTES.filter(route => route.stage === "console");
 const edgeRoutes = ROUTES.filter(route => route.stage === "edge");
 const ids = (routes: readonly RouteDeclaration[]): string[] => routes.map(route => route.id);
 const methodOf = (route: RouteDeclaration): string => route.method === "GET,HEAD" ? "GET" : route.method;
-const isWriteMethod = (method: RouteDeclaration["method"]): boolean => method === "POST" || method === "PATCH" || method === "DELETE";
+const isWriteMethod = (method: RouteDeclaration["method"]): boolean => method === "POST" || method === "PATCH" || method === "PUT" || method === "DELETE";
 
 // Hand-kept access decisions, independent of ROUTES. Equality catches additions and policy changes as well as removals;
 // a deny row must not disappear from the HTTP refusal matrix by silently becoming unscoped/collection/resource.
@@ -27,6 +27,14 @@ const LIMITED_ACCESS = {
   // The engine API (solo-workbench plan A0): each read admitted as the page it mirrors (Work, the task page, the Live grid).
   'work.rows': 'collection', 'task.steps': 'resource', 'task.approval': 'resource', 'task.diff': 'resource', 'task.result': 'resource', 'agents.live.run': 'unscoped', 'agents.live.run.diff': 'unscoped', 'agents.live.thread': 'unscoped', 'agents.live.thread.diff': 'unscoped', 'agents.live.threads': 'unscoped', 'agents.live.thread.answer': 'unscoped', 'agents.live.thread.start': 'unscoped', 'agents.live.thread.turn': 'unscoped', 'agents.live.thread.stop': 'unscoped', 'agents.live.thread.end': 'unscoped', 'agents.live.thread.ship': 'unscoped', 'agents.live.thread.ship-cancel': 'unscoped', 'agents.live.thread.ship-send-back': 'unscoped', 'agents.live.thread.save': 'unscoped', 'engine.hello': 'unscoped', 'engine.agents': 'unscoped', 'engine.agents-attest': 'unscoped', 'engine.agents-check': 'unscoped', 'engine.models': 'unscoped', 'api.panels.list': 'unscoped', 'engine.panels.list': 'unscoped', 'api.directions.list': 'unscoped', 'api.directions.add': 'unscoped', 'api.directions.update': 'unscoped', 'api.directions.remove': 'unscoped', 'engine.directions.list': 'unscoped', 'engine.directions.add': 'unscoped', 'engine.directions.update': 'unscoped', 'engine.directions.remove': 'unscoped', 'api.tasks.handoff-preview': 'unscoped', 'engine.tasks.handoff-preview': 'unscoped', 'api.tasks.overview': 'unscoped', 'engine.tasks.overview': 'unscoped', 'api.tasks.handoff': 'unscoped', 'engine.tasks.handoff': 'unscoped', 'engine.chat': 'conversation',
   // One-tap release approval: the sheet and the push's locator are each one task's own page, admitted by its project.
+  // Roadmap: pages and Engine API endpoints filter every row to the viewer's admitted repositories.
+  'roadmap.page': 'unscoped', 'roadmap.item': 'unscoped', 'engine.roadmap.board': 'unscoped', 'engine.roadmap.column': 'unscoped',
+  'engine.roadmap.item': 'unscoped', 'engine.roadmap.events': 'unscoped', 'engine.roadmap.schema': 'unscoped',
+  'engine.roadmap.views-list': 'unscoped', 'engine.roadmap.filter-preview': 'unscoped', 'engine.roadmap.import': 'unscoped',
+  'engine.roadmap.split': 'unscoped', 'engine.roadmap.create': 'unscoped', 'engine.roadmap.bulk': 'unscoped', 'engine.roadmap.update': 'unscoped',
+  'engine.roadmap.move': 'unscoped', 'engine.roadmap.labels': 'unscoped', 'engine.roadmap.deps': 'unscoped',
+  'engine.roadmap.comments': 'unscoped', 'engine.roadmap.link': 'unscoped', 'engine.roadmap.promote-preview': 'unscoped',
+  'engine.roadmap.promote': 'unscoped', 'engine.roadmap.views': 'unscoped', 'engine.roadmap.views-delete': 'unscoped', 'engine.roadmap.config': 'unscoped',
   'task.release': 'resource', 'release.locate': 'resource', 'release.start': 'collection',
   'ledger.export': 'unscoped', 'runs': 'collection', 'menu': 'collection',
   'run.page': 'resource', 'run.evidence': 'resource',
@@ -128,7 +136,7 @@ describe("the route table", () => {
     for (const route of ROUTES.filter(one => one.limited !== "deny")) expect(route.stage, route.id).toBe("console");
     for (const route of ROUTES.filter(one => one.needsProject)) expect([route.stage, route.method], route.id).toEqual(["console", "GET"]);
     for (const route of ROUTES.filter(one => one.viewer)) expect([route.method, route.callers.includes("cookie")], route.id).toEqual(["POST", true]);
-    expect(ids(consoleRoutes.filter(one => one.viewer))).toEqual(["session.forget-password", "settings.advanced", "projects.select", "session.editor-links", "agents.seen", "agents.watch"]);
+    expect(ids(consoleRoutes.filter(one => one.viewer))).toEqual(["engine.roadmap.filter-preview", "session.forget-password", "settings.advanced", "projects.select", "session.editor-links", "agents.seen", "agents.watch"]);
     // Each limited kind names how its object is found.
     for (const route of ROUTES.filter(one => one.limited === "self")) expect(["coding", "session"], route.id).toContain(route.project);
     expect(ids(ROUTES.filter(one => one.limited === "proposal"))).toEqual(ids(ROUTES.filter(one => one.project === "proposal")));

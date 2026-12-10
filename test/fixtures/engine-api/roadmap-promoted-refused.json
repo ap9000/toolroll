@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "ok": false,
+  "error": "stale-proposal",
+  "message": "This item changed while you were reviewing the preview. Reload the preview and try again.",
+  "itemId": "rm-2",
+  "taskId": null,
+  "taskHref": null,
+  "replayed": false
+}

@@ -116,9 +116,9 @@ describe("with Advanced off, never hidden", () => {
     expect(off).not.toContain('id="models-providers"');
     expect(on).toContain('id="models-providers"');
   });
-  test("the rail is Work with its count, Chat and Settings; Flows' and Agents' pages sit under Settings", () => {
+  test("the rail is Work with its count, Roadmap, Chat and Settings; Flows' and Agents' pages sit under Settings", () => {
     const off = browserNavigationOf("/flows", 3);
-    expect(off.map(one => one.label)).toEqual(["Work", "Chat", "Settings"]);
+    expect(off.map(one => one.label)).toEqual(["Work", "Roadmap", "Chat", "Settings"]);
     expect(off[0]).toMatchObject({ count: 3 });
     expect(off.find(one => one.label === "Settings")?.active).toBe(true);
     expect(browserNavigationOf("/agents", 0).find(one => one.label === "Settings")?.active).toBe(true);

@@ -16,11 +16,12 @@
 //! text box are the dialog's own and are not remapped: a remap never skips a pin or a confirm.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-/// Where a key means an action: everywhere (Global), or in the Diff tab, whose keys come first there.
+/// Where a key means an action: everywhere (Global), in the Diff tab, or in the Roadmap view, whose keys come first there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Scope {
     Global,
     Diff,
+    Roadmap,
 }
 
 /// What the palette files an action under.
@@ -153,6 +154,16 @@ actions! {
     MoreAbove = "more-above", Diff, Diff, "More lines above the hunk", ["e"];
     MoreBelow = "more-below", Diff, Diff, "More lines below the hunk", ["E"];
     SideBySide = "side-by-side", Diff, Diff, "Side by side (on a wide window)", ["v"];
+    RoadmapDown = "roadmap-down", Roadmap, Move, "Next roadmap item", ["j", "down"];
+    RoadmapUp = "roadmap-up", Roadmap, Move, "Previous roadmap item", ["k", "up"];
+    RoadmapOpen = "roadmap-open", Roadmap, Act, "Open roadmap item", ["enter"];
+    RoadmapSelect = "roadmap-select", Roadmap, Act, "Select roadmap item", ["x"];
+    RoadmapStatus = "roadmap-status", Roadmap, Act, "Change roadmap status", ["s"];
+    RoadmapPriority = "roadmap-priority", Roadmap, Act, "Change roadmap priority", ["p"];
+    RoadmapLabel = "roadmap-label", Roadmap, Act, "Edit roadmap labels", ["l"];
+    RoadmapCreate = "roadmap-create", Roadmap, Act, "New roadmap item", ["c"];
+    RoadmapPromote = "roadmap-promote", Roadmap, Act, "Turn roadmap item into task", ["t"];
+    RoadmapFilter = "roadmap-filter", Roadmap, Filter, "Filter roadmap items", ["f"];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -968,6 +979,52 @@ mod tests {
         assert!(
             w.iter().any(|l| l.contains("accept on j clashes with")),
             "{w:?}"
+        );
+    }
+
+    #[test]
+    fn roadmap_scope_holds_linear_keys_without_clashing_with_global() {
+        let map = Keymap::default();
+        let none = KeyModifiers::NONE;
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Char('j'), none)),
+            Some(Action::RoadmapDown)
+        );
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Char('k'), none)),
+            Some(Action::RoadmapUp)
+        );
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Enter, none)),
+            Some(Action::RoadmapOpen)
+        );
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Char('x'), none)),
+            Some(Action::RoadmapSelect)
+        );
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Char('s'), none)),
+            Some(Action::RoadmapStatus)
+        );
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Char('p'), none)),
+            Some(Action::RoadmapPriority)
+        );
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Char('l'), none)),
+            Some(Action::RoadmapLabel)
+        );
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Char('c'), none)),
+            Some(Action::RoadmapCreate)
+        );
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Char('t'), none)),
+            Some(Action::RoadmapPromote)
+        );
+        assert_eq!(
+            map.lookup(Scope::Roadmap, &k(KeyCode::Char('f'), none)),
+            Some(Action::RoadmapFilter)
         );
     }
 }

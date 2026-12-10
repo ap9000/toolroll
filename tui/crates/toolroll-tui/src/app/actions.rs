@@ -832,6 +832,22 @@ impl App {
                 self.rerow();
                 vec![]
             }
+            Action::RoadmapDown
+            | Action::RoadmapUp
+            | Action::RoadmapOpen
+            | Action::RoadmapSelect
+            | Action::RoadmapStatus
+            | Action::RoadmapPriority
+            | Action::RoadmapLabel
+            | Action::RoadmapCreate
+            | Action::RoadmapPromote
+            | Action::RoadmapFilter => {
+                self.say(
+                    Tone::Said,
+                    "Roadmap in the terminal comes next; press w to open Roadmap in your browser.",
+                );
+                vec![]
+            }
         }
     }
 

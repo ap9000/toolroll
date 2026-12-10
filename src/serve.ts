@@ -20,7 +20,8 @@ import { signInsUnavailableWords } from "./check-access.js";
 import { LIVE_VIEW_CONSENT, liveCommandsShown, liveViewConsentDigest } from "./live-detail.js";
 import { html, htmlString, textHtml, type Html } from "./html.js";
 import type { RunActivity } from "./activity-line.js";
-import { browserAssetPath,browserAssetsAvailable,browserWorkspaceDocument,WORKSPACE_STYLE } from './browser-shell.js';
+import { browserAssetPath, browserAssetsAvailable, browserStylePaths, browserWorkspaceDocument, WORKSPACE_STYLE } from './browser-shell.js';
+import { lazyPartsOf } from './browser-lazy-parts.js';
 import { drawView, drawWorkspace, viewerOf } from './workspace-ssr.js';
 import { presenceSeedOf } from './multiplayer-presence.js';
 import { accessKey, countsKey, indexKey, projectSummaryOf, RevisionCache, summaryKey } from './console-chrome.js';
@@ -61,6 +62,7 @@ import { isEdgeAddress,refuseEdge } from "./server/edge-refusal.js";
 import { announcePasswordBearer, isPasswordBearer, PASSWORD_BEARER_REFUSED, passwordBearerAccepted } from "./password-bearer.js";
 import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
+import { createRoadmapHandlers } from "./server/roadmap.js";
 import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
 import { createTaskOverviewHandlers } from "./server/task-overview.js";
@@ -1026,9 +1028,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       response.setHeader("x-toolroll-refused", "local-owner-elsewhere");
       return respond(response, 403, "text/plain; charset=utf-8", LOCAL_OWNER_ELSEWHERE);
     }
-    // PATCH and DELETE are spoken only where a row declares them (Standing Directions); anywhere else they are refused
+    // PATCH, PUT and DELETE are spoken only where a row declares them (Standing Directions, Roadmap); anywhere else they are refused
     // outright as any other method is, never read as a form.
-    const isWriteMethod = method === "POST" || ((method === "PATCH" || method === "DELETE") && matchedRoute?.method === method);
+    const isWriteMethod = method === "POST" || ((method === "PATCH" || method === "PUT" || method === "DELETE") && matchedRoute?.method === method);
     if (refusedToken.principal !== undefined) {
       if (refuseBudget(requestBudget.admit(refusedToken.principal.tokenId, "api"))) return;
       if (isWriteMethod) {
@@ -1962,7 +1964,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const drawn = requestFacts.viewer === undefined ? null : drawWorkspace(workspace, requestFacts.viewer);
       // The stylesheets the first paint waits on, named with the answer's headers: the browser asks for them as the
       // headers arrive, a round trip's worth of the document sooner than its head would have it (phone speed).
-      response.setHeader('Link', `<${WORKSPACE_STYLE.path}>; rel=preload; as=style, <${browserAssetPath('workspace.css')}>; rel=preload; as=style`);
+      const preloadStyles = [WORKSPACE_STYLE.path, browserAssetPath('workspace.css'), ...browserStylePaths(lazyPartsOf(workspace))];
+      response.setHeader('Link', preloadStyles.map(href => `<${href}>; rel=preload; as=style`).join(', '));
       return page(response, status, browserWorkspaceDocument(document, workspace, nonce,
         functional + MOBILE_VIEWPORT_SCRIPT + keyFill, html``, drawn), nonce, true, compression);
     }
@@ -2652,6 +2655,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...remoteHandlers.registrations, ...phoneSettingsHandlers.registrations, ...liveHandlers.registrations, ...terminalHandlers.registrations, ...directChatHandlers.registrations, ...createSweepHandlers(handlerRuntime).registrations,
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
     ...createDirectionHandlers(handlerRuntime).registrations,
+    ...createRoadmapHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createTaskOverviewHandlers(handlerRuntime).registrations,

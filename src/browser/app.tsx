@@ -76,7 +76,7 @@ function scopeOf(workspace: BrowserWorkspace): DraftScope | null {
 
 function canRefreshWorkspace(): boolean { return !document.hidden && navigator.onLine !== false; }
 
-const FULL_WIDTH_PAGES = new Set(["/tasks", "/tasks/archive", "/agents", "/code"]);
+const FULL_WIDTH_PAGES = new Set(["/tasks", "/tasks/archive", "/agents", "/code", "/roadmap"]);
 
 /** The page's message box as it starts: the draft saved for its conversation, or the words a link started. A server or
  * hydrating render (render-env.ts) reads no browser storage: the saved draft is restored once the page has hydrated. */

@@ -3,7 +3,10 @@
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { brotliCompressSync, constants as zlib, gzipSync } from "node:zlib";
+import { brotliCompress, constants as zlib, gzip } from "node:zlib";
+import { promisify } from "node:util";
+const brotliCompressAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,9 +17,43 @@ const outdir = join(root, "dist", "browser");
 const development = process.argv.includes("--development");
 const mode = { minify: !development, define: { "process.env.NODE_ENV": development ? '"development"' : '"production"' } };
 
+// Split views whose stylesheet stays out of shared workspace.css: built with esbuild into a content-hashed CSS chunk
+// (`chunk-<name>.<sha256>.css`), linked in <head> and preloaded only on pages showing one of `parts` (browser-shell.ts),
+// and attached before render on in-place loads (e.g. roadmap-shared.tsx ensureRoadmapStyles).
+const LAZY_STYLES = {
+  roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },
+};
+
 // Remove stale bundles produced by an earlier entry point or compiler config.
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
+const lazyStyleChunks = {};
+const lazyStyles = {};
+const lazyStyleDefines = {};
+for (const [name, spec] of Object.entries(LAZY_STYLES)) {
+  const cssBuild = await build({
+    absWorkingDir: root,
+    entryPoints: { [name]: spec.source },
+    outdir,
+    bundle: true,
+    preserveSymlinks: true,
+    minify: mode.minify,
+    sourcemap: false,
+    charset: "utf8",
+    legalComments: "eof",
+    external: ["/fonts/*"],
+    write: false,
+    logLevel: "info",
+  });
+  const out = cssBuild.outputFiles.find(file => file.path.endsWith(".css"));
+  if (out === undefined) throw new Error(`browser build: lazy stylesheet ${name} (${spec.source}) produced no CSS output`);
+  const bytes = Buffer.from(out.contents);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const file = `chunk-${name}.${sha256}.css`;
+  lazyStyleChunks[file] = { name: `${name}.css`, bytes, sha256 };
+  lazyStyleDefines[spec.define] = JSON.stringify(`/assets/${file}`);
+  for (const part of spec.parts) (lazyStyles[part] ??= []).push(file);
+}
 const browserOptions = {
   absWorkingDir: root,
   outdir,
@@ -36,7 +73,7 @@ const browserOptions = {
   metafile: true,
   // Typefaces are the console's own pre-auth assets (pages-assets.ts), never bundled.
   external: ["/fonts/*"],
-  define: mode.define,
+  define: { ...mode.define, ...lazyStyleDefines },
   banner: { js: "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */" },
   logLevel: "info",
 };
@@ -56,7 +93,7 @@ for (const built of [result, terminalBuild]) {
 // the server serves a file only under the name its bytes prove. A file's bytes name the chunks it imports, so a chunk is
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
-const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/more-views.ts": "more-views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat" };
+const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/more-views.ts": "more-views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat", "src/browser/views/roadmap-view.tsx": "roadmap", "src/browser/views/roadmap-detail.tsx": "roadmap-item" };
 const chunks = {};
 const lazy = {};
 let workspaceImports = [];
@@ -145,8 +182,9 @@ async function joinAtOnce(built) {
     chunks[file] = { name, bytes, sha256 };
     return file;
   };
-  for (const name of files.keys()) if (name.startsWith("chunk-") && name.endsWith(".css")) throw new Error(`browser build: a split chunk has its own stylesheet (${name}); import its CSS from a module the workspace loads at once`);
+  for (const name of files.keys()) if (name.startsWith("chunk-") && name.endsWith(".css")) throw new Error(`browser build: a split chunk has its own stylesheet (${name}); import shared CSS from the entry or register page-only CSS in LAZY_STYLES`);
   for (const name of joined.keys()) if (name.startsWith("chunk-")) nameOf(name);
+  Object.assign(chunks, lazyStyleChunks);
   // The workspace entry, its chunk names final.
   await writeFile(join(outdir, "workspace.js"), rewrite("workspace.js"));
   await writeFile(join(outdir, "workspace.css"), Buffer.from(files.get("workspace.css").contents));
@@ -190,7 +228,7 @@ const ssr = await build({
   mainFields: ["module", "main"],
   loader: { ".css": "empty" },
   external: ["/fonts/*"],
-  define: mode.define,
+  define: { ...mode.define, ...Object.fromEntries(Object.values(LAZY_STYLES).map(spec => [spec.define, '""'])) },
   // React's Node server renderer requires Node built-ins (util, stream), which an ESM bundle has no `require` for.
   banner: { js: 'import { createRequire as __ssrCreateRequire } from "node:module"; const require = __ssrCreateRequire(import.meta.url); /*! Third-party notices: browser/THIRD_PARTY_NOTICES.txt */' },
   logLevel: "info",
@@ -212,33 +250,41 @@ const ssr = await build({
 // serves these from.
 {
   const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-  const assets = {};
-  for (const name of ["workspace.js", "workspace.css", "terminal.js", "terminal.css"]) {
-    const bytes = await readFile(join(outdir, name));
-    const sha256 = digest(bytes);
-    // The full digest: the server serves a file under this name only when its bytes (decoded, for a compressed copy)
-    // hash to it, so the name, not the manifest, says what the content is.
-    const file = name.replace(/\.(js|css)$/, `.${sha256}.$1`);
-    const br = brotliCompressSync(bytes, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length } });
-    const gzip = gzipSync(bytes, { level: 9 });
-    await writeFile(join(outdir, file), bytes);
-    await writeFile(join(outdir, `${file}.br`), br);
-    await writeFile(join(outdir, `${file}.gz`), gzip);
-    await rm(join(outdir, name));
-    assets[name] = { file, sha256, bytes: bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gzip), bytes: gzip.length } };
-  }
-  // The chunks, each pre-compressed the same way; `imports`: what the workspace bundle imports at once (a page preloads
-  // these with it); `lazy`: each split view's chunks (a page that shows it preloads them too).
-  const chunkEntries = {};
-  for (const [file, chunk] of Object.entries(chunks).sort(([a], [b]) => a.localeCompare(b))) {
-    const br = brotliCompressSync(chunk.bytes, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: chunk.bytes.length } });
-    const gzip = gzipSync(chunk.bytes, { level: 9 });
-    await writeFile(join(outdir, file), chunk.bytes);
-    await writeFile(join(outdir, `${file}.br`), br);
-    await writeFile(join(outdir, `${file}.gz`), gzip);
-    chunkEntries[file] = { sha256: chunk.sha256, bytes: chunk.bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gzip), bytes: gzip.length } };
-  }
-  await writeFile(join(outdir, "manifest.json"), `${JSON.stringify({ schemaVersion: 1, assets, chunks: chunkEntries, imports: workspaceImports, lazy }, null, 2)}\n`);
+  const compress = async bytes => Promise.all([
+    brotliCompressAsync(bytes, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length } }),
+    gzipAsync(bytes, { level: 9 }),
+  ]);
+  const assetNames = ["workspace.js", "workspace.css", "terminal.js", "terminal.css"];
+  const sortedChunks = Object.entries(chunks).sort(([a], [b]) => a.localeCompare(b));
+  const [assetResults, chunkResults] = await Promise.all([
+    Promise.all(assetNames.map(async name => {
+      const bytes = await readFile(join(outdir, name));
+      const sha256 = digest(bytes);
+      // The full digest: the server serves a file under this name only when its bytes (decoded, for a compressed copy)
+      // hash to it, so the name, not the manifest, says what the content is.
+      const file = name.replace(/\.(js|css)$/, `.${sha256}.$1`);
+      const [br, gz] = await compress(bytes);
+      await Promise.all([
+        writeFile(join(outdir, file), bytes),
+        writeFile(join(outdir, `${file}.br`), br),
+        writeFile(join(outdir, `${file}.gz`), gz),
+        rm(join(outdir, name)),
+      ]);
+      return [name, { file, sha256, bytes: bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gz), bytes: gz.length } }];
+    })),
+    Promise.all(sortedChunks.map(async ([file, chunk]) => {
+      const [br, gz] = await compress(chunk.bytes);
+      await Promise.all([
+        writeFile(join(outdir, file), chunk.bytes),
+        writeFile(join(outdir, `${file}.br`), br),
+        writeFile(join(outdir, `${file}.gz`), gz),
+      ]);
+      return [file, { sha256: chunk.sha256, bytes: chunk.bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gz), bytes: gz.length } }];
+    })),
+  ]);
+  const assets = Object.fromEntries(assetResults);
+  const chunkEntries = Object.fromEntries(chunkResults);
+  await writeFile(join(outdir, "manifest.json"), `${JSON.stringify({ schemaVersion: 1, assets, chunks: chunkEntries, imports: workspaceImports, lazy, lazyStyles }, null, 2)}\n`);
 }
 
 // Browser dependencies are bundled, so their package LICENSE files would

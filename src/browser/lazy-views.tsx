@@ -26,6 +26,8 @@ const loaders = {
   "agents-live": () => import("./views/agents-live-view.js"),
   "team-chat": () => import("./team-chat.js"),
   chat: () => import("./chat-parts.js"),
+  roadmap: () => import("./views/roadmap-view.js"),
+  "roadmap-item": () => import("./views/roadmap-detail.js"),
 } as const satisfies Record<LazyPart, () => Promise<unknown>>;
 export type Modules = { [P in LazyPart]: Awaited<ReturnType<(typeof loaders)[P]>> };
 
@@ -33,11 +35,15 @@ export type Modules = { [P in LazyPart]: Awaited<ReturnType<(typeof loaders)[P]>
 const loaded: Partial<Modules> = {};
 const loading = new Map<LazyPart, Promise<unknown>>();
 const failed = new Set<LazyPart>();
-/** One part's chunk, fetched once. A failed fetch resolves to null (the view says so until the next page asks again). */
+/** One part's chunk, fetched once (together with any page-only stylesheet it exports). A failed fetch resolves to null (the view says so until the next page asks again). */
 function load<P extends LazyPart>(part: P): Promise<Modules[P] | null> {
   let held = loading.get(part) as Promise<Modules[P] | null> | undefined;
   if (held === undefined) {
-    held = (loaders[part]() as Promise<Modules[P]>).then(module => { loaded[part] = module; return module; }, () => { failed.add(part); return null; });
+    held = (loaders[part]() as Promise<Modules[P]>).then(async module => {
+      if ("ensureStyles" in module) await module.ensureStyles();
+      loaded[part] = module;
+      return module;
+    }, () => { failed.add(part); return null; });
     loading.set(part, held);
   }
   return held;
@@ -71,6 +77,8 @@ function lazily<P extends LazyPart, K extends keyof Modules[P]>(part: P, name: K
 }
 
 export const WorkView = lazily("views", "WorkView");
+export const RoadmapView = lazily("roadmap", "RoadmapView");
+export const RoadmapItemView = lazily("roadmap-item", "RoadmapItemView");
 export const TasksView = lazily("views", "TasksView");
 export const TaskView = lazily("task", "TaskView");
 export const TaskDetails = lazily("task", "TaskDetails");

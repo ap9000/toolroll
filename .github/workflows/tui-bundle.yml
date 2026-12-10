@@ -68,6 +68,8 @@ jobs:
     name: workbench bundle
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     # Not on a release-* pull request (it reports one skipped "workbench bundle" check, advisory): the tag's publish.yml
     # runs this same build before anything is published.
     if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-')) }}
@@ -116,8 +118,16 @@ jobs:
           have || { echo "::error::Linux tools could not be installed: Ubuntu's package servers did not answer"; exit 1; }
           bwrap --version && rg --version | head -1
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Host toolroll-engine binary (exact source hash)
+        id: engine-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dist/engine
+          key: toolroll-engine-host-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/rust-toolchain', 'rust-toolchain.toml', 'rust-toolchain', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/.cargo/**', '.cargo/**', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
       - run: npm ci
       - run: npm run build
+        env:
+          TOOLROLL_ENGINE_CACHE_HIT: ${{ steps.engine-cache.outputs.cache-hit }}
       - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' tui/rust-toolchain.toml)"

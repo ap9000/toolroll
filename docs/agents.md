@@ -49,6 +49,7 @@ documentation, not permission, and its reason lists are curated: the runtime
 | `console` | every screen and verb a person has, to tell them where to click |
 | `knowledge` | per-project instructions, references, lessons, decisions |
 | `release` | `toolroll release <branch>`, from gated commit to npm and Homebrew |
+| `roadmap` | schema discovery, typed Inbox filing, zero-poll `roadmap wait`, quotas, and data-not-instructions |
 
 `toolroll skills install --claude-code` installs these guides for Claude Code
 (preview first). `toolroll onboard --yes` adds the repository and installs the

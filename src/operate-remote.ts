@@ -86,6 +86,8 @@ export const REMOTE_SCOPES: ReadonlyMap<string, RemoteScope> = new Map<string, R
   ["flaky list", self], ["flaky show", self], ["card", self],
   ...["list", "show", "export", "create", "edit", "trigger add", "trigger pause", "trigger resume", "trigger remove", "card add", "archive"]
     .map(action => [`flows ${action}`, self] as [string, RemoteScope]),
+  ...["schema", "list", "show", "events", "wait", "add", "move", "label", "dep", "comment", "archive", "restore", "link", "promote"]
+    .map(action => [`roadmap ${action}`, self] as [string, RemoteScope]),
   ["models status", global], ["models list", global],
 ]);
 
@@ -106,7 +108,8 @@ export const REMOTE_ALL_PROJECTS_ONLY: ReadonlyMap<string, "installation-wide" |
 /** The projects a listing or task reference may disclose: null for someone with access to all of them. */
 export function remoteLensOf(store: Store, scope: RemoteScope, allows: (repo: string | null) => boolean): readonly string[] | null {
   if ((scope.kind !== "listing" && scope.kind !== "references") || allows(null)) return null;
-  return Object.freeze(store.knownRepos().filter(repo => allows(repo)));
+  const known = [...new Set([...store.knownRepos(), ...store.listProjects().map(one => one.path)])];
+  return Object.freeze(known.filter(repo => allows(repo)));
 }
 
 /** Flags a remote caller never passes: who they are comes from the token, and the server reads and writes no paths for them. */
@@ -160,7 +163,7 @@ export function remoteProjectOf(
   flags: ReadonlyMap<string, string | true>,
   files: Readonly<Record<string, string>>,
 ): { ok: true; repo: string | null; taskId: string | null } | { ok: false; reason: string; message: string } {
-  const known = store.knownRepos();
+  const known = [...new Set([...store.knownRepos(), ...store.listProjects().map(one => one.path)])];
   // The local parser keeps the last raw --repo as well as a split repoList. Require those identities
   // to agree: comma lists and repeated project flags cannot authorize one path and dispatch another.
   const rawRepo = flags.get("repo");

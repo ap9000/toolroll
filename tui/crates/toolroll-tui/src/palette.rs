@@ -43,6 +43,7 @@ fn applies(app: &App, action: Action) -> bool {
     let thread = app.selected_item().is_some_and(|i| i.thread);
     match action.scope() {
         Scope::Diff => app.effective_focus() == Focus::Detail && app.tab == Tab::Diff && !thread,
+        Scope::Roadmap => false,
         Scope::Global => match action {
             Action::Palette => false,
             Action::FilterThisProject => app.project.is_some(),

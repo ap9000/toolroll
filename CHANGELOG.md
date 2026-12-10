@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.160 — 2026-12-10
+
+The Roadmap: plan, triage, and turn items into tasks across a Linear-style board, list, CLI, Lead chat, and MCP.
+
+### New
+- **Roadmap** (`/roadmap`, `/roadmap/:id`, `toolroll roadmap`): Linear-style board and grouped-list views, detail sheet
+  with sub-items, dependencies, typed schemas, drag-and-drop with Undo, bulk actions, and full keyboard shortcuts.
+- **Turn into task** (`t` on any Roadmap item or `toolroll roadmap promote`) previews and files a task with linked
+  status badges and stale-change protection, plus opt-in per-board status sync that updates items as tasks finish.
+- Agents can file Roadmap items into **Inbox** from Lead chat, Person MCP, and Coordinator MCP under shared hourly
+  quotas, and automatic review and handoff follow-ups capture into **Inbox** (redacted and recursion-guarded).
+- **Display** options (board/list, grouping, swimlanes, properties), **+ Filter** with Lead natural-language filter
+  preview, personal and shared **Saved views**, preview-first Markdown **Import**, and per-project board split.
+
+### Changed
+- Global shortcut `c` now opens New task (alias of `n`, retiring legacy `c` accept), `g r` opens **Roadmap** from
+  anywhere (including **⌘K** and the terminal workbench), and Lead task proposals accept per-task builder/reviewer picks.
+
 ## 0.9.159 — 2026-12-09
 
 Warm Lead and builder sessions across steps and retries, and a unified candidate-bound review findings gate.

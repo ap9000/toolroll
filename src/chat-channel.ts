@@ -1029,6 +1029,31 @@ export const CHAT_ACTION_PARITY: Record<
     how: "Drafts one card for a 2 to 8 stage workflow, each stage naming its agent, through the shared confirm door; confirming files every stage as a task routed to its agent (a sequential stage waits on the one before), and building still follows the approval policy.",
     gap: null,
   },
+  roadmap_schema: {
+    support: "direct",
+    how: "Read during a turn: reads the Roadmap board's columns, agent inbox, allowed projects, typed schemas, label conventions, and limits.",
+    gap: null,
+  },
+  list_roadmap: {
+    support: "direct",
+    how: "Read during a turn: lists bounded Roadmap items across admitted projects with untrusted item text and labels fenced.",
+    gap: null,
+  },
+  roadmap_add: {
+    support: "direct",
+    how: "Runs during a turn: files a schema-validated Roadmap item into the agent Inbox (20/hr Lead quota; cannot move or promote).",
+    gap: null,
+  },
+  roadmap_update: {
+    support: "direct",
+    how: "Edits the Lead's own unpromoted Inbox item directly, or drafts a confirmation card through the shared confirm door for any other Roadmap item.",
+    gap: null,
+  },
+  propose_roadmap_task: {
+    support: "direct",
+    how: "Drafts a stale-safe confirmation card through the shared confirm door to turn a Roadmap item into a Toolroll task; never promotes directly.",
+    gap: null,
+  },
 };
 
 /** Every tool the model can call, mapped; a new tool must name its phone road. */

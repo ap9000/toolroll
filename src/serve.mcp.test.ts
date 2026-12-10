@@ -110,8 +110,8 @@ describe("people over /mcp", () => {
 
     const discover = await alex.rpc("server/discover");
     expect(discover.body!["result"]).toMatchObject({ protocolVersion: MODERN, resultType: "complete", ttlMs: 0, cacheScope: "private" });
-    expect(await alex.tools()).toEqual(["status", "list_tasks", "task_show", "task_review", "review_findings", "file_task"]);
-    expect(await sam.tools()).toEqual(["status", "list_tasks", "task_show", "task_review", "review_findings"]);
+    expect(await alex.tools()).toEqual(["status", "list_tasks", "task_show", "task_review", "review_findings", "file_task", "roadmap_schema", "roadmap_list", "roadmap_show", "roadmap_events", "roadmap_add", "roadmap_label"]);
+    expect(await sam.tools()).toEqual(["status", "list_tasks", "task_show", "task_review", "review_findings", "roadmap_schema", "roadmap_list", "roadmap_show", "roadmap_events"]);
     // No approval, answer, people or policy verbs exist for a person, and no coordinator tool leaks in.
     for (const name of await alex.tools()) expect(name).not.toMatch(/approve|answer|decide|propose|mint|grant/);
 
