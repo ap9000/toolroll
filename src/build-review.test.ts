@@ -1,4 +1,5 @@
 import { stubReviewRemote } from "../test/review-remotes.js";
+import { RemoteMains } from "./remote-main.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { validateNote } from "./decision.js";
 /**
@@ -1173,7 +1174,7 @@ describe("BLOCKER 7 — bounded explicit retry for failed automatic reviews", ()
   });
 });
 
- test("A1 review uses the fetched-main merge-base diff rather than saved main changes", async () => {
+test("A1 review uses the fetched-main merge-base diff rather than saved main changes", async () => {
   fileTask("own-change");
   const run = finishedBuild("own-change", 0, PATCH + "\n+unrelated-main-change");
   reviewPatch = PATCH + "\n+task-only-change";
@@ -1186,6 +1187,50 @@ describe("BLOCKER 7 — bounded explicit retry for failed automatic reviews", ()
     ["--no-replace-objects", "merge-base", BASE, HEAD],
     ["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", BASE, HEAD, "--"],
   ]);
+});
+
+test("A1 offline or unreachable remote fails closed with a clear message and never spawns a reviewer", async () => {
+  fileTask("offline-change");
+  const run = finishedBuild("offline-change");
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const calls: { args: string[] }[] = [];
+  const reports = await buildReviewPass(store, {
+    runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now,
+    agent: reviewer([], calls),
+    remotes: { read: async () => ({ ok: false, why: "Toolroll couldn't read the project's remote main" }), close: async () => {} },
+  });
+  expect(calls).toHaveLength(0);
+  expect(reports).toEqual([{ run, outcome: "not-reviewed", detail: expect.stringContaining("remote main couldn't be fetched") }]);
+  expect(buildReviewOf(store, run)?.state).toBe("not-reviewed");
+});
+
+test("A1 buildReviewPass reuses one remote-main read per repo across multiple queued reviews", async () => {
+  fileTask("batch-a");
+  fileTask("batch-b");
+  const runA = finishedBuild("batch-a");
+  const runB = finishedBuild("batch-b");
+  maybeRequestAutoReview(store, REPO, runA, true, false, now(), root);
+  maybeRequestAutoReview(store, REPO, runB, true, false, now(), root);
+  vi.restoreAllMocks();
+  let readCalls = 0;
+  const spy = vi.spyOn(RemoteMains.prototype, "read").mockImplementation(async () => {
+    readCalls++;
+    return {
+      ok: true,
+      remote: {
+        url: "https://example.com/repo", gitDir: "/unused", main: BASE, bring: async () => true,
+        git: async args => ({ code: 0, stdout: args.includes("merge-base") ? BASE : PATCH, stderr: "", timedOut: false, notFound: false }),
+      },
+    };
+  });
+  try {
+    const reports = await pass(reviewer([]));
+    expect(reports).toHaveLength(2);
+    expect(reports.every(one => one.outcome === "reviewed")).toBe(true);
+    expect(readCalls).toBe(1);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test("A47 a clean reply missing large-diff part coverage is incomplete", async () => {

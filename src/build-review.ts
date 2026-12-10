@@ -35,9 +35,10 @@ import { defaultEffortFor, type EffortLevel } from "./provider.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
-import { RemoteMains } from "./remote-main.js";
-import { scanPatchForSecrets, redactSecretLines } from "./evidence.js";
-import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
+import { RemoteMains, type RemoteMainRead } from "./remote-main.js";
+import { canonicalProject } from "./project.js";
+import type { Runner as WorktreeRunner } from "./worktree.js";
+import { scanPatchForSecrets, redactSecretLines, readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
 import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type ReviewPassKind } from "./findings.js";
@@ -59,6 +60,8 @@ const AUTOMATIC_REVIEWER = "automatic review";
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 const INLINE_DIFF_BYTES = 256 * 1024;
+const OWN_DIFF_MAX_BYTES = 16 * 1024 * 1024;
+const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 const NOTE_LIMIT = TEXT_LIMITS.note;
 
 /** The build's approved check passed, or the build used checks Off (check-levels.ts) and finished. */
@@ -667,36 +670,80 @@ export function reviewParts(patch: string, budget = INLINE_DIFF_BYTES): ReviewPa
 
 type ReviewOutcome = { ok: true; findings: BuildFinding[] } | { ok: false; outcome: "failed" | "refused"; reason: string; words: string };
 
-/** Read only the recorded candidate's change; shared checkout refs/config never choose main. */
-async function ownReviewPatch(store: Store, root: string, repo: string, head: string): Promise<string> {
-  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("invalid candidate revision");
-  const remotes = new RemoteMains(store, undefined, root);
+export type ReviewRemotes = Pick<RemoteMains, "read" | "close">;
+
+type OwnReviewDiff =
+  | { ok: true; patch: string; base: string }
+  | { ok: false; problem: string; tooLarge?: true };
+
+/** Share one remote-main check per repo within a single review pass so batch reviews avoid redundant ls-remote calls. */
+function memoizeReviewRemotes(remotes: ReviewRemotes): ReviewRemotes {
+  const reads = new Map<string, Promise<RemoteMainRead>>();
+  return {
+    read: repo => {
+      let cached = reads.get(repo);
+      if (cached === undefined) {
+        cached = remotes.read(repo);
+        reads.set(repo, cached);
+      }
+      return cached;
+    },
+    close: () => remotes.close(),
+  };
+}
+
+/** Read only the recorded candidate's change against fetched remote main; shared checkout refs/config never choose main. */
+async function ownReviewDiff(
+  store: Store,
+  remotes: Pick<RemoteMains, "read">,
+  repo: string,
+  head: string,
+  options: { maxBytes?: number } = {},
+): Promise<OwnReviewDiff> {
+  if (!repo || !COMMIT_SHA.test(head)) return { ok: false, problem: "missing repository or invalid candidate revision" };
+  const maxBytes = options.maxBytes ?? OWN_DIFF_MAX_BYTES;
+  const remoteRepo = store.projectRemote(repo) !== null ? repo : (canonicalProject(repo) ?? repo);
   try {
-    const read = await remotes.read(repo);
-    if (!read.ok) throw new Error(`could not fetch remote main: ${read.why}`);
+    const read = await remotes.read(remoteRepo);
+    if (!read.ok) {
+      return {
+        ok: false,
+        problem: read.reason === "moved"
+          ? read.why
+          : `the project's remote main couldn't be fetched (${read.why})`,
+      };
+    }
     const remote = read.remote;
-    if (!await remote.bring(repo, head)) throw new Error("could not fetch candidate");
+    if (!COMMIT_SHA.test(remote.main)) return { ok: false, problem: "the project's remote main revision was invalid" };
+    if (!await remote.bring(remoteRepo, head)) return { ok: false, problem: "could not fetch the candidate commit from the project" };
     const base = await remote.git(["--no-replace-objects", "merge-base", remote.main, head]);
-    if (base.code !== 0 || !/^[0-9a-f]{40}$/.test(base.stdout.trim())) throw new Error("could not resolve candidate merge base");
-    const diff = await remote.git(["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", base.stdout.trim(), head, "--"]);
-    if (diff.code !== 0 || diff.timedOut) throw new Error("could not read candidate diff");
-    if (Buffer.byteLength(diff.stdout) > 16 * 1024 * 1024) throw new Error("candidate diff exceeds the 16 MiB review limit");
-    return redactSecretLines(diff.stdout, scanPatchForSecrets(diff.stdout));
-  } finally {
-    await remotes.close();
+    const baseSha = base.stdout.trim();
+    if (base.code !== 0 || base.timedOut || !COMMIT_SHA.test(baseSha)) {
+      return { ok: false, problem: base.timedOut ? "git merge-base timed out" : "could not resolve candidate merge base with remote main" };
+    }
+    const diff = await remote.git(["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", baseSha, head, "--"]);
+    if (diff.code !== 0 || diff.timedOut) {
+      return { ok: false, problem: diff.timedOut ? "git diff timed out" : "could not read candidate diff" };
+    }
+    if (Buffer.byteLength(diff.stdout, "utf8") > maxBytes) {
+      const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.floor(maxBytes / (1024 * 1024))} MiB` : `${maxBytes}-byte`;
+      return { ok: false, tooLarge: true, problem: `candidate diff exceeds the ${limitLabel} review limit` };
+    }
+    const hits = scanPatchForSecrets(diff.stdout);
+    return { ok: true, patch: hits.length > 0 ? redactSecretLines(diff.stdout, hits) : diff.stdout, base: baseSha };
+  } catch (error) {
+    return { ok: false, problem: error instanceof Error ? error.message.slice(0, 200) : "unknown error" };
   }
 }
 
 async function runReviewer(store: Store, options: {
   reviewerRunId: number; sourceRunId: number; requestId: number; taskId: string; provider: string; model: string | null; effort?: EffortLevel; root: string;
-  runner: string; token: string; clock: () => Date; agent?: Runner; idleTimeoutMs?: number; timeoutMs?: number; maxTurns?: number;
+  runner: string; token: string; clock: () => Date; remotes: Pick<RemoteMains, "read">; agent?: Runner; idleTimeoutMs?: number; timeoutMs?: number; maxTurns?: number;
+  ownDiffMaxBytes?: number;
   shouldHandoff?: () => boolean; shouldStop?: () => boolean; hostProbe?: ProcessProbe;
   adoptRunHost?: { record: RunHostRecord; context: RunAdoptionContext | null };
 }): Promise<ReviewOutcome> {
   const fail = (reason: string, words: string, outcome: "failed" | "refused" = "failed"): ReviewOutcome => ({ ok: false, outcome, reason, words });
-  const diffArtifact = store.artifactsFor(options.sourceRunId).find(one => one.kind === "terminal-diff");
-  const read = diffArtifact === undefined ? null : readVerifiedArtifact(options.root, diffArtifact);
-  if (read === null || !read.ok) return fail("evidence", "the saved diff could not be read");
   const scope = store.getScope(options.taskId);
   const title = store.getTask(options.taskId)?.title ?? options.taskId;
   const repo = store.lookupRef(options.taskId)?.repo ?? undefined;
@@ -720,7 +767,10 @@ async function runReviewer(store: Store, options: {
       });
       patch = parts.map(part => part.text).join("");
     } else {
-      patch = await ownReviewPatch(store, options.root, repo ?? "", store.getRun(options.sourceRunId)?.headRevision ?? "");
+      const own = await ownReviewDiff(store, options.remotes, repo ?? "", store.getRun(options.sourceRunId)?.headRevision ?? "",
+        options.ownDiffMaxBytes === undefined ? {} : { maxBytes: options.ownDiffMaxBytes });
+      if (!own.ok) return own.tooLarge === true ? fail("too-large", own.problem, "refused") : fail("evidence", `the task's own diff could not be read (${own.problem})`);
+      patch = own.patch;
       parts = reviewParts(patch);
       for (const part of parts) storeEvidence(store, options.root, options.reviewerRunId, "terminal-diff", part.id, Buffer.from(part.text), part.id, options.clock());
       const manifestBytes = Buffer.from(JSON.stringify({ head: store.getRun(options.sourceRunId)?.headRevision, parts: parts.map(({ text: _text, ...part }) => part) }));
@@ -821,12 +871,15 @@ export type BuildReviewOptions = {
   clock: () => Date;
   watchIncarnation?: string;
   agent?: Runner;
+  remotes?: ReviewRemotes;
+  gitRunner?: WorktreeRunner;
   shouldStop?: () => boolean;
   shouldHandoff?: () => boolean;
   hostProbe?: ProcessProbe;
   idleTimeoutMs?: number;
   timeoutMs?: number;
   maxTurns?: number;
+  ownDiffMaxBytes?: number;
 };
 
 /**
@@ -974,11 +1027,13 @@ async function runAdmittedReview(
   options: BuildReviewOptions,
 ): Promise<BuildReviewReport> {
   const { clock } = options;
+  const ownedRemotes = options.remotes === undefined ? new RemoteMains(store, options.gitRunner, options.root) : null;
+  const remotes = options.remotes ?? ownedRemotes!;
   try {
     const reviewed = await runReviewer(store, {
       reviewerRunId: admitted.reviewerRunId, sourceRunId: request.run, requestId: request.id, taskId: request.taskId,
       provider: admitted.spec.provider, model: admitted.spec.model, effort: admitted.effort,
-      root: options.root, runner: options.runner, token: options.token, clock,
+      root: options.root, runner: options.runner, token: options.token, clock, remotes,
       ...(options.agent === undefined ? {} : { agent: options.agent }),
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
       ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
@@ -986,6 +1041,7 @@ async function runAdmittedReview(
       ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       ...(options.maxTurns === undefined ? {} : { maxTurns: options.maxTurns }),
+      ...(options.ownDiffMaxBytes === undefined ? {} : { ownDiffMaxBytes: options.ownDiffMaxBytes }),
     });
     if (!reviewed.ok) {
       if (options.shouldStop?.() === true && store.applicableStopFor(admitted.reviewerRunId) === null) {
@@ -1014,6 +1070,8 @@ async function runAdmittedReview(
       return { run: request.run, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };
     }
     return settleUnexpectedError(store, request, clock, error);
+  } finally {
+    try { await ownedRemotes?.close(); } catch { /* ignore */ }
   }
 }
 
@@ -1044,6 +1102,8 @@ export async function adoptReviewHost(
     repo: repo || null,
   };
   const { clock } = options;
+  const ownedRemotes = options.remotes === undefined ? new RemoteMains(store, options.gitRunner, rev.evidenceRoot ?? options.root) : null;
+  const remotes = options.remotes ?? ownedRemotes!;
   try {
     const reviewed = await runReviewer(store, {
       reviewerRunId: run.id,
@@ -1056,6 +1116,7 @@ export async function adoptReviewHost(
       runner: options.runner,
       token: options.token,
       clock,
+      remotes,
       ...(options.agent === undefined ? {} : { agent: options.agent }),
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
       ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
@@ -1085,6 +1146,8 @@ export async function adoptReviewHost(
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };
     }
     return settleUnexpectedError(store, request, clock, error);
+  } finally {
+    try { await ownedRemotes?.close(); } catch { /* ignore */ }
   }
 }
 
@@ -1209,11 +1272,17 @@ export async function buildReviewPass(store: Store, options: BuildReviewOptions)
   const reports: BuildReviewReport[] = [];
   const mine = (repo: string | null) => repo !== null && options.repos.includes(repo);
   sweepStaleReviews(store, options.repos, options.clock);
-  for (const request of store.openReviewRequests()) {
-    if (!mine(request.repo)) continue;
-    const one = await reviewBuildRequest(store, request, options);
-    if (one.report !== null) reports.push(one.report);
-    if (one.status === "stop") break;
+  const ownedRemotes = options.remotes === undefined ? new RemoteMains(store, options.gitRunner, options.root) : null;
+  const passOptions = ownedRemotes === null ? options : { ...options, remotes: memoizeReviewRemotes(ownedRemotes) };
+  try {
+    for (const request of store.openReviewRequests()) {
+      if (!mine(request.repo)) continue;
+      const one = await reviewBuildRequest(store, request, passOptions);
+      if (one.report !== null) reports.push(one.report);
+      if (one.status === "stop") break;
+    }
+  } finally {
+    try { await ownedRemotes?.close(); } catch { /* ignore */ }
   }
   return reports;
 }
