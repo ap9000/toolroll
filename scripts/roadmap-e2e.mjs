@@ -20,6 +20,18 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+
+/** page.goto, tolerating the page's own live update navigating it at the same moment: the interrupted visit is made once
+ * more, so a journey checks the page rather than a race between two navigations. */
+async function gotoSettled(target, url, options) {
+  try {
+    return await target.goto(url, options);
+  } catch (error) {
+    if (!String(error?.message ?? error).includes("interrupted by another navigation")) throw error;
+    await target.waitForLoadState("domcontentloaded").catch(() => {});
+    return await target.goto(url, options);
+  }
+}
 import { flag, groupList, option, SCRIPTED, world } from "./e2e-kit.mjs";
 
 const GROUPS = {
@@ -116,12 +128,12 @@ async function assertRoadmapCssLoaded(on, label, selector, expectedDisplay) {
 
 await journey("board", "Roadmap empty state at desktop viewport", [], async () => {
   // Non-Roadmap page must not load the lazy Roadmap CSS chunk.
-  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/`, { waitUntil: "domcontentloaded" });
   const workHasRoadmapCss = await page.evaluate(() =>
     [...document.querySelectorAll('link[rel="stylesheet"]')].some(link => (link.getAttribute("href") ?? "").includes("chunk-roadmap.")));
   assert(!workHasRoadmapCss, "Work page (/) unexpectedly linked lazy Roadmap stylesheet");
 
-  await page.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/roadmap`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(".rm-page", { timeout: 15_000 });
   await assertRoadmapCssLoaded(page, "desktop /roadmap", ".rm-page", "flex");
   const text = await page.locator(".rm-page").innerText();
@@ -235,7 +247,7 @@ await journey("board", "Inspect detail sheet, add sub-item/dep/comment, and chec
   // Create a typed bug@1 item via CLI, move it to Next up, and inspect its typed fields + Activity.
   cli(["roadmap", "add", "Duplicate webhook receipt on retry timeout", "--repo", w.repo, "--column", "inbox", "--priority", "3", "--schema", "bug@1", "--field", "severity=high", "--field", "repro=Trigger retry twice within 1s", "--label", "area=api", ...auth]);
   cli(["roadmap", "move", "rm-7", "--to", "next_up", ...auth]);
-  await page.goto(`${base}/roadmap/rm-7`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/roadmap/rm-7`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-roadmap-detail="rm-7"]', { timeout: 10_000 });
   const bugText = await page.locator('[data-roadmap-detail="rm-7"]').innerText();
   assert(bugText.includes("bug@1") && bugText.includes("Trigger retry twice within 1s"), `typed bug@1 fields missing: ${bugText}`);
@@ -243,7 +255,7 @@ await journey("board", "Inspect detail sheet, add sub-item/dep/comment, and chec
   await saveShot(page, "12-desktop-typed-detail-activity");
 
   // Open standalone long-content item page (/roadmap/rm-5).
-  await page.goto(`${base}/roadmap/rm-5`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/roadmap/rm-5`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-roadmap-detail="rm-5"]', { timeout: 10_000 });
   await assertRoadmapCssLoaded(page, "desktop /roadmap/rm-5", ".rm-detail-grid", "grid");
   await assertNoHorizontalOverflow(page, "desktop long-content item");
@@ -253,7 +265,7 @@ await journey("board", "Inspect detail sheet, add sub-item/dep/comment, and chec
 // ---- 5b. Slice 1B + 0.9.163: Server grouping/sorting, Linear shortcuts, filters, saved views, import, project split -
 
 await journey("board", "Slice 1B: Display options, + Filter AI preview, Saved views Revert/Save, Markdown import, and project split", ["Inspect detail sheet, add sub-item/dep/comment, and check long-content standalone page"], async () => {
-  await page.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/roadmap`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-roadmap-card="rm-7"]', { timeout: 15_000 });
 
   // 1. Display options popover: Grouping + Swimlanes + Property toggles + Reset + Set default for everyone
@@ -498,7 +510,7 @@ function mathFiles({ negative = false } = {}) {
 }
 
 async function approveTaskOnPage(id) {
-  await page.goto(`${base}/t/${encodeURIComponent(id)}`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/t/${encodeURIComponent(id)}`, { waitUntil: "domcontentloaded" });
   const form = page.locator("form[data-task-approval]");
   await form.waitFor({ timeout: 15_000 });
   const navigated = page.waitForNavigation({ timeout: 20_000 }).then(() => true, () => false);
@@ -548,7 +560,7 @@ await journey("promote", "Stale 409 promote reloads preview, turns item into tas
   assert(addedRow?.id != null, "failed to create roadmap item for promotion");
   promotedItemId = `rm-${addedRow.id}`;
 
-  await page.goto(`${base}/roadmap/${promotedItemId}`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/roadmap/${promotedItemId}`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(`[data-roadmap-detail="${promotedItemId}"]`, { timeout: 10_000 });
   await page.locator(`[data-roadmap-detail="${promotedItemId}"] button:has-text("Turn into task")`).first().click();
 
@@ -583,7 +595,7 @@ await journey("promote", "Stale 409 promote reloads preview, turns item into tas
   const mathSrc = branchFile(run.branch, "src/math.js");
   assert(mathSrc.includes("subtract"), `expected subtract in built branch src/math.js, got: ${mathSrc}`);
 
-  await page.goto(`${base}/t/${encodeURIComponent(promotedTaskId)}`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/t/${encodeURIComponent(promotedTaskId)}`, { waitUntil: "domcontentloaded" });
   await until("Ready result panel on promoted task page", async () => (await page.locator("[data-task-outcome] [data-result-panel]").count()) > 0, { timeoutMs: 15_000, everyMs: 200 });
   await assertNoHorizontalOverflow(page, "desktop promoted task result");
   await saveShot(page, "08-desktop-promoted-result");
@@ -611,7 +623,7 @@ await journey("promote", "Leave feedback on promoted task result and Send back c
 
   const firstRun = latestBuild(promotedTaskId);
   assert(firstRun !== null, "missing initial build run");
-  await page.goto(`${base}/t/${encodeURIComponent(promotedTaskId)}?tab=result&run=${firstRun.id}`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/t/${encodeURIComponent(promotedTaskId)}?tab=result&run=${firstRun.id}`, { waitUntil: "domcontentloaded" });
   await page.locator("[data-result-panel]").first().waitFor({ state: "visible", timeout: 15_000 });
   // Inspect the Changes tab on the Ready result before leaving feedback.
   const changesTab = page.locator('[role="tab"]:has-text("Changes"), button[data-result-tab="changes"]').first();
@@ -646,7 +658,7 @@ await journey("promote", "Leave feedback on promoted task result and Send back c
   const revTest = branchFile(revRun.branch, "test/math.test.js");
   assert(revTest.includes("-3"), `expected revision test to verify -3, got: ${revTest}`);
 
-  await page.goto(`${base}/t/${encodeURIComponent(revisionId)}`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/t/${encodeURIComponent(revisionId)}`, { waitUntil: "domcontentloaded" });
   await until("Ready result panel on revision", async () => (await page.locator("[data-task-outcome] [data-result-panel]").count()) > 0, { timeoutMs: 15_000, everyMs: 200 });
   await assertNoHorizontalOverflow(page, "desktop promoted revision result");
   await saveShot(page, "23-desktop-promoted-revision");
@@ -659,7 +671,7 @@ await journey("promote", "Leave feedback on promoted task result and Send back c
   await saveShot(phone, "24-phone-promoted-revision");
 
   // Return to Roadmap item detail and verify linked task badge is present.
-  await page.goto(`${base}/roadmap/${promotedItemId}`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/roadmap/${promotedItemId}`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(`[data-roadmap-detail="${promotedItemId}"]`, { timeout: 10_000 });
   const detailText = await page.locator(`[data-roadmap-detail="${promotedItemId}"]`).innerText();
   assert(detailText.includes("Linked tasks") && detailText.includes(promotedTaskId), `expected linked task ${promotedTaskId} on ${promotedItemId}: ${detailText}`);
