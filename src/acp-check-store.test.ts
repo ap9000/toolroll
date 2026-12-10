@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { runAcpChecks, settleStrandedAcpCheck } from "./acp-check.js";
 import { acquire } from "./claim.js";
 import { intersectNetworks, type NetworkProfile } from "./egress.js";
@@ -645,4 +645,30 @@ test("releasing an untouched unnamed ACP check without thread-local state preser
     state: "running",
     watch: { repo: otherRepo, owner: "watch-b" },
   });
+});
+
+test("A41 failed and expired checks each notify once with recovery, without changing settled checks", () => {
+  const failed = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "m", by: "alex", repo: REPO }, T0);
+  expect(store.failAcpCheck(failed, "Provider refused the check", T0)).toBe(true);
+  expect(store.failAcpCheck(failed, "duplicate", T0)).toBe(false);
+  const expired = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "m", by: "alex" }, T0);
+  expect(store.expireAcpChecks(at(31))).toBe(1);
+  expect(store.expireAcpChecks(at(32))).toBe(0);
+  const rows = store.handle.prepare("SELECT dedupe_key, push_class, link, body, provenance_scope, project FROM notification WHERE kind='agent-check-failed' ORDER BY id").all();
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toMatchObject({ dedupe_key: `acp-check:${failed}`, push_class: "attention", link: "/settings/agents#check-agent", provenance_scope: "project", project: REPO });
+  expect(rows[1]).toMatchObject({ dedupe_key: `acp-check:${expired}`, push_class: "attention", link: "/settings/agents#check-agent", provenance_scope: "installation" });
+  expect(String(rows[0]!["body"])).toContain("try again");
+  expect(store.acpCheck(expired)?.result).toContain("expired");
+});
+
+test.each(["failed", "expired"] as const)("A41 %s state rolls back when its notification cannot be saved", state => {
+  const id = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "m", by: "alex" }, T0);
+  const wake = store.wakeSeq();
+  const notification = vi.spyOn(store, "enqueueNotification").mockImplementation(() => { throw new Error("notification write failed"); });
+  try {
+    expect(() => state === "failed" ? store.failAcpCheck(id, "failure", T0) : store.expireAcpChecks(at(31))).toThrow("notification write failed");
+    expect(store.acpCheck(id)?.state).toBe("pending");
+    expect(store.wakeSeq()).toBe(wake);
+  } finally { notification.mockRestore(); }
 });

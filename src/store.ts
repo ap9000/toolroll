@@ -9452,7 +9452,14 @@ export class Store {
 
   /** Fail a check that hasn't finished, with its words. */
   failAcpCheck(id: number, words: string, now: Date): boolean {
-    return this.changedOne("UPDATE acp_check_request SET state = 'failed', result = ?, finished_at = ? WHERE id = ? AND state IN ('pending','running')", words.slice(0, 2000), now.toISOString(), id);
+    return this.transact(() => {
+      const changed = this.changedOne("UPDATE acp_check_request SET state = 'failed', result = ?, finished_at = ? WHERE id = ? AND state IN ('pending','running')", words.slice(0, 2000), now.toISOString(), id);
+      if (changed) {
+        notifyAcpCheckFailure(this, this.acpCheck(id)!, words, now);
+        this.bumpWake();
+      }
+      return changed;
+    });
   }
 
   /** Running checks on this runner no live watch holds any more, or past their time: the ones recovery may close. */
@@ -9489,8 +9496,16 @@ export class Store {
                              NOT EXISTS (SELECT 1 FROM worktree w WHERE w.task_ref = acp_check_request.task_ref AND w.branch = ?)`, now.toISOString(), id, attempt, now.toISOString(), branch);
   }
 
-  /** Pending checks past their time are expired, untouched. */
-  expireAcpChecks(now: Date): number { return Number(this.runSql("UPDATE acp_check_request SET state = 'expired', finished_at = ? WHERE state = 'pending' AND expires_at <= ?", now.toISOString(), now.toISOString()).changes); }
+  /** Expire pending checks with their recovery notice in the same transaction. */
+  expireAcpChecks(now: Date): number {
+    return this.transact(() => {
+      const words = "The agent check expired before a worker could run it.";
+      const expired = this.handle.prepare("UPDATE acp_check_request SET state = 'expired', result = ?, finished_at = ? WHERE state = 'pending' AND expires_at <= ? RETURNING id").all(words, now.toISOString(), now.toISOString());
+      for (const row of expired) notifyAcpCheckFailure(this, this.acpCheck(Number(row["id"]))!, words, now);
+      if (expired.length > 0) this.bumpWake();
+      return expired.length;
+    });
+  }
 
   /** Revoke an ACP agent's live attestation on a runner; whether there was one. */
   revokeAcpAttestation(provider: string, runner: string, by: string, now: Date): boolean {
@@ -18824,4 +18839,15 @@ export function bindPersonRevisionResume(store: Store, runId: number, sourceRunI
     }
     return { ok: true as const };
   });
+}
+
+/** The terminal transition and its one recovery notice commit together; repeated settlement is quiet. */
+function notifyAcpCheckFailure(store: Store, request: AcpCheckRequest, words: string, now: Date): void {
+  store.enqueueNotification({
+    dedupeKey: `acp-check:${request.id}`, kind: "agent-check-failed", pushClass: "attention",
+    subject: lifecycleWords(`${request.provider} check ${request.state} on ${request.runner}`, 120),
+    body: `${lifecycleWords(words, 400)} Open Check agent in Settings → Agents to try again.`,
+    link: "/settings/agents#check-agent",
+    source: request.repo === null ? { installation: true } : { project: request.repo },
+  }, now);
 }
