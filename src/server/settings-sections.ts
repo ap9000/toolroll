@@ -146,7 +146,7 @@ export function sessionProjectCheck(posted: readonly string[], session: string |
 // ---- what a section is given ----------------------------------------------------------------------------------------
 
 /** A person's own view preferences, as their request carries them (presentation only). */
-type SectionPrefs = { readonly theme: "system" | "light" | "dark"; readonly accent: string; readonly advanced: boolean };
+type SectionPrefs = { readonly theme: "system" | "light" | "dark"; readonly accent: string; readonly advanced: boolean; readonly swipeDecide?: boolean };
 
 type SectionContext = {
   readonly person: SectionPerson;
@@ -384,6 +384,25 @@ function appearanceSection(): SectionImpl<SectionPrefs> {
                 },
               },
             ],
+          },
+          {
+            type: "form",
+            form: {
+              id: "swipe-decide",
+              action: "/settings/appearance",
+              hidden: { return: back },
+              fields: [
+                {
+                  kind: "segment",
+                  name: "swipeDecide",
+                  label: "Swipe to decide",
+                  hint: "Triage what needs you and Roadmap Inbox as cards on this device.",
+                  current: prefs.swipeDecide === true ? "on" : "off",
+                  items: [["off", "Off"], ["on", "On"]],
+                },
+              ],
+              save: null,
+            },
           },
         ],
       };

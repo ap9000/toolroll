@@ -170,6 +170,34 @@ struct SettingsView: View {
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 12)
+
+                            divider
+
+                            HStack(alignment: .center, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Swipe to decide")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(ToolrollTheme.ink)
+                                    Text("Review decisions and Roadmap Inbox as a deck on this \(CompanionDeviceName.current).")
+                                        .font(.footnote)
+                                        .foregroundStyle(ToolrollTheme.muted)
+                                }
+                                Spacer(minLength: 8)
+                                Toggle(
+                                    "Swipe to decide",
+                                    isOn: Binding(
+                                        get: { appearance.swipeToDecide },
+                                        set: { appearance.swipeToDecide = $0 }
+                                    )
+                                )
+                                .labelsHidden()
+                                .tint(appearance.toggleTint)
+                                .accessibilityLabel("Swipe to decide")
+                                .accessibilityIdentifier("appearance.swipeToDecide")
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .sensoryFeedback(.selection, trigger: appearance.swipeToDecide)
                         }
                     }
 

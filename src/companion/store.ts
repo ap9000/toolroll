@@ -381,7 +381,9 @@ const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.crea
   "decision.answer", "task.unhold", "task.requeue", "task.plan", "task.steer", "task.stop", "chat.card.confirm", "chat.card.dismiss",
   "task.replan", "task.decline",
   // task.resume (Codex final #6): its receipt commits with the resume and lasts for the pairing.
-  "task.resume"]);
+  "task.resume",
+  // Roadmap Inbox triage from Swipe to decide (Slice 1C): idempotent per tap.
+  "roadmap.move", "roadmap.archive", "roadmap.promote"]);
 /** The most lasting receipts one phone holds. Past it the phone's new filings and send-backs are refused (pairing it
  * again starts afresh); none is ever evicted, so every receipt it holds keeps a retry from filing twice. */
 export const DURABLE_RECEIPTS_PER_DEVICE = 10_000;

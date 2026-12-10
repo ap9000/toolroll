@@ -28,6 +28,7 @@ const loaders = {
   chat: () => import("./chat-parts.js"),
   roadmap: () => import("./views/roadmap-view.js"),
   "roadmap-item": () => import("./views/roadmap-detail.js"),
+  "decide-deck": () => import("./views/decide-deck.js"),
 } as const satisfies Record<LazyPart, () => Promise<unknown>>;
 export type Modules = { [P in LazyPart]: Awaited<ReturnType<(typeof loaders)[P]>> };
 
@@ -77,6 +78,7 @@ function lazily<P extends LazyPart, K extends keyof Modules[P]>(part: P, name: K
 }
 
 export const WorkView = lazily("views", "WorkView");
+export const DecideDeckView = lazily("decide-deck", "DecideDeckView");
 export const RoadmapView = lazily("roadmap", "RoadmapView");
 export const RoadmapItemView = lazily("roadmap-item", "RoadmapItemView");
 export const TasksView = lazily("views", "TasksView");

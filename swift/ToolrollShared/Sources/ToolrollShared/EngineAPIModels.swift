@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "197d2248a1164fe884211632d47efd94c7b050c7af73d2e781e7cc8068430556"
+    public static let engineContractDigest = "930b8f7c632ea99c95cfd3fac6dd11256e06dd441342336de092342f2d37e41b"
     public static let engineAPIVersion = 1
 }
 
@@ -3804,6 +3804,154 @@ public struct RoadmapSplitBoardResponse: Codable, Equatable, Sendable {
         self.name = name
         self.movedItems = movedItems
         self.alreadyExisted = alreadyExisted
+    }
+}
+
+public struct DecideChoice: Codable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let consequence: String?
+    public let tone: String
+    public let destructive: Bool
+    public let swipeAllowed: Bool
+    public let blockCode: String?
+    public let reason: String?
+    public let requiresAuth: String
+    public let opensPrompt: String
+    public let actKind: String
+    public let endpoint: String?
+    public let taskId: String?
+    public let runId: Int?
+    public let decisionId: Int?
+    public let optionId: String?
+    public let holdId: Int?
+    public let incidentId: Int?
+    public let roadmapItemId: String?
+    public let roadmapVersion: Int?
+    public let targetColumnId: String?
+    public let digest: String?
+    public let batch: String?
+    public let source: String?
+    public let withAcceptance: Bool
+
+    public init(id: String, label: String, consequence: String? = nil, tone: String, destructive: Bool, swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, opensPrompt: String, actKind: String, endpoint: String? = nil, taskId: String? = nil, runId: Int? = nil, decisionId: Int? = nil, optionId: String? = nil, holdId: Int? = nil, incidentId: Int? = nil, roadmapItemId: String? = nil, roadmapVersion: Int? = nil, targetColumnId: String? = nil, digest: String? = nil, batch: String? = nil, source: String? = nil, withAcceptance: Bool) {
+        self.id = id
+        self.label = label
+        self.consequence = consequence
+        self.tone = tone
+        self.destructive = destructive
+        self.swipeAllowed = swipeAllowed
+        self.blockCode = blockCode
+        self.reason = reason
+        self.requiresAuth = requiresAuth
+        self.opensPrompt = opensPrompt
+        self.actKind = actKind
+        self.endpoint = endpoint
+        self.taskId = taskId
+        self.runId = runId
+        self.decisionId = decisionId
+        self.optionId = optionId
+        self.holdId = holdId
+        self.incidentId = incidentId
+        self.roadmapItemId = roadmapItemId
+        self.roadmapVersion = roadmapVersion
+        self.targetColumnId = targetColumnId
+        self.digest = digest
+        self.batch = batch
+        self.source = source
+        self.withAcceptance = withAcceptance
+    }
+}
+
+public struct DecideCard: Codable, Equatable, Sendable {
+    public let id: String
+    public let kind: String
+    public let source: String
+    public let title: String
+    public let summary: String?
+    public let project: String?
+    public let repo: String?
+    public let age: String
+    public let at: String?
+    public let href: String
+    public let chip: String
+    public let chipTone: String
+    public let facts: [String]
+    public let caveats: [String]
+    public let swipeAllowed: Bool
+    public let blockCode: String?
+    public let reason: String?
+    public let requiresAuth: String
+    public let mainChoice: DecideChoice?
+    public let otherChoices: [DecideChoice]
+    public let upChoice: DecideChoice?
+    public let taskId: String?
+    public let roadmapItemId: String?
+    public let roadmapBoardId: String?
+    public let roadmapVersion: Int?
+    public let isPaid: Bool
+    public let hasSecurityFinding: Bool
+    public let alreadyAnswered: Bool
+    public let hasUnansweredRequiredQuestion: Bool
+
+    public init(id: String, kind: String, source: String, title: String, summary: String? = nil, project: String? = nil, repo: String? = nil, age: String, at: String? = nil, href: String, chip: String, chipTone: String, facts: [String] = [], caveats: [String] = [], swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, mainChoice: DecideChoice? = nil, otherChoices: [DecideChoice] = [], upChoice: DecideChoice? = nil, taskId: String? = nil, roadmapItemId: String? = nil, roadmapBoardId: String? = nil, roadmapVersion: Int? = nil, isPaid: Bool, hasSecurityFinding: Bool, alreadyAnswered: Bool, hasUnansweredRequiredQuestion: Bool) {
+        self.id = id
+        self.kind = kind
+        self.source = source
+        self.title = title
+        self.summary = summary
+        self.project = project
+        self.repo = repo
+        self.age = age
+        self.at = at
+        self.href = href
+        self.chip = chip
+        self.chipTone = chipTone
+        self.facts = facts
+        self.caveats = caveats
+        self.swipeAllowed = swipeAllowed
+        self.blockCode = blockCode
+        self.reason = reason
+        self.requiresAuth = requiresAuth
+        self.mainChoice = mainChoice
+        self.otherChoices = otherChoices
+        self.upChoice = upChoice
+        self.taskId = taskId
+        self.roadmapItemId = roadmapItemId
+        self.roadmapBoardId = roadmapBoardId
+        self.roadmapVersion = roadmapVersion
+        self.isPaid = isPaid
+        self.hasSecurityFinding = hasSecurityFinding
+        self.alreadyAnswered = alreadyAnswered
+        self.hasUnansweredRequiredQuestion = hasUnansweredRequiredQuestion
+    }
+}
+
+public struct DecideDeckResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let generatedAt: String
+    public let project: String?
+    public let projectName: String
+    public let totalCount: Int
+    public let needsYouCount: Int
+    public let roadmapInboxCount: Int
+    public let canAct: Bool
+    public let undoWindowMs: Int
+    public let room: String
+    public let cards: [DecideCard]
+
+    public init(version: Int = 1, generatedAt: String, project: String? = nil, projectName: String, totalCount: Int, needsYouCount: Int, roadmapInboxCount: Int, canAct: Bool, undoWindowMs: Int, room: String, cards: [DecideCard] = []) {
+        self.version = version
+        self.generatedAt = generatedAt
+        self.project = project
+        self.projectName = projectName
+        self.totalCount = totalCount
+        self.needsYouCount = needsYouCount
+        self.roadmapInboxCount = roadmapInboxCount
+        self.canAct = canAct
+        self.undoWindowMs = undoWindowMs
+        self.room = room
+        self.cards = cards
     }
 }
 

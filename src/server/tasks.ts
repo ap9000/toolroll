@@ -467,6 +467,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     // The list reads its own keys: Board is its layout, every project its roll-up, Finished its completed view.
     const read = new URL(url.href);
     if (view === "board") { read.searchParams.delete("view"); read.searchParams.set("layout", "board"); }
+    if (view === "deck") read.searchParams.set("view", "needs-you");
     if (view === "done") read.searchParams.set("view", "completed");
     if (read.searchParams.get("scope") === "all") { read.searchParams.delete("scope"); read.searchParams.set("all", "1"); }
     return workListOf({ ...ctx, url: read });

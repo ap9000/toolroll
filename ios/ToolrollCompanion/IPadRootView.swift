@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 enum IPadSelection: Hashable {
     case task(String)
     case thread(ChatThread)
+    case deck
     case allMacs
 }
 
@@ -210,6 +211,13 @@ struct IPadRootView: View {
             NavigationStack {
                 AllMacsView(appState: appState)
             }
+        case .deck:
+            NavigationStack {
+                DecideDeckView(
+                    appState: appState,
+                    onOpenTask: { taskId in select(.task(taskId)) }
+                )
+            }
         case nil:
             IPadEmptyDetail(appState: appState, newTask: { showNewTask = true })
         }
@@ -222,7 +230,7 @@ struct IPadRootView: View {
         case .thread(let thread):
             if chat.thread != thread { chat.open(thread) }
             chat.tab = .lead
-        case .task, .allMacs:
+        case .task, .deck, .allMacs:
             chat.tab = .work
         }
     }
@@ -306,6 +314,7 @@ private struct IPadSidebar: View {
     let remove: () -> Void
     let watchLive: (String, Int, String) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.toolrollAppearance) private var appearance
 
     private var page: Loadable<InboxPage> { appState.inbox(filter.view) }
 
@@ -323,6 +332,34 @@ private struct IPadSidebar: View {
                     terminalCard
                 } else {
                     if appState.hasSeveralMacs { allMacsRow }
+                    if appearance.swipeToDecide {
+                        Button {
+                            selection = .deck
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "rectangle.stack")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Swipe to decide")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                            }
+                            .foregroundStyle(selection == .deck ? appearance.onSignal : ToolrollTheme.ink)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(
+                                selection == .deck ? appearance.signal : ToolrollTheme.surface,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
+                            .overlay {
+                                if selection != .deck {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(ToolrollTheme.border, lineWidth: 1)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("work.openDeck")
+                    }
                     if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
                     if !appState.isOffline {
                         // Newest / Oldest first beside the filters while two or more wait (never a row of its own).

@@ -37,6 +37,8 @@ struct CompanionCache {
     var liveFleetByTask: [String: LiveFleetTile] = [:]
     /// Live in-progress worktree diffs keyed by runId (`run.diff`).
     var liveRunDiffs: [Int: Loadable<LiveRunDiff>] = [:]
+    /// "Swipe to decide" deck (`decide.deck`).
+    var decideDeck: Loadable<DecideDeckResponse> = Loadable()
     /// When each task was last opened (what the offline snapshot keeps).
     var opened: [String: Date] = [:]
 }
@@ -1734,6 +1736,181 @@ final class CompanionAppState {
                 setNotice(.init(kind: .failed, text: failure.message), for: task)
             }
             return false
+        }
+    }
+
+    // MARK: Swipe to decide (`decide.deck` + Roadmap Inbox triage)
+
+    var decideDeckState: Loadable<DecideDeckResponse> { cache.decideDeck }
+
+    func loadDecideDeck(quiet: Bool = false) async {
+        if !quiet { cache.decideDeck.phase = .loading }
+        do {
+            let deck = try await fetch { try await $0.decideDeck() }
+            var c = cache
+            c.decideDeck = Loadable(value: deck, phase: .loaded)
+            cache = c
+            noteSuccess()
+        } catch {
+            guard !quiet else { return }
+            let existing = cache.decideDeck
+            cache.decideDeck.phase = failurePhase(error, keeping: existing)
+        }
+    }
+
+    /// Executes one Swipe to decide choice strictly through existing Mac RPCs and passkey ceremonies (zero new authority).
+    func executeDeckChoice(card: DecideCard, choice: DecideChoice, idempotencyKey: String, note: String? = nil) async -> (ok: Bool, message: String) {
+        guard !choice.destructive else {
+            return (false, "Destructive actions can't be sent from the deck.")
+        }
+        guard canRunActions || isDemoMode else {
+            return (false, "Your Mac isn't connected. Nothing was sent.")
+        }
+
+        switch choice.actKind {
+        case "approve-plan":
+            guard let taskId = choice.taskId else { return (false, "Missing task details.") }
+            if card.kind == "release" {
+                await loadReleaseCard(taskId)
+                guard let releaseCard = releaseCards[taskId] else {
+                    return (false, "Approve this release on your Mac.")
+                }
+                let ok = await approveRelease(releaseCard)
+                if ok { await loadDecideDeck(quiet: true) }
+                return (ok, ok ? "Release approved." : (taskNotices[taskId]?.text ?? "Couldn't approve release."))
+            }
+            guard let digest = choice.digest else { return (false, "Open the card to approve this plan.") }
+            let ok = await perform(.approve(task: taskId, digest: digest))
+            if ok { await loadDecideDeck(quiet: true) }
+            return (ok, ok ? "Approved." : (taskNotices[taskId]?.text ?? "Approval was not completed."))
+
+        case "accept-result":
+            guard let taskId = choice.taskId, let digest = choice.digest else {
+                return (false, "Open the card to accept this result.")
+            }
+            let ok = await perform(.accept(task: taskId, runId: choice.runId, receiptDigest: digest, note: nil, publish: false))
+            if ok { await loadDecideDeck(quiet: true) }
+            return (ok, ok ? "Accepted." : (taskNotices[taskId]?.text ?? "Result was not accepted."))
+
+        case "replan":
+            guard let taskId = choice.taskId else { return (false, "Missing task id.") }
+            let clean = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return (false, "Write a short note explaining what should change.") }
+            let ok = await runWorkControl(
+                task: taskId,
+                action: .replan(task: taskId, note: clean),
+                confirmMessage: "Sent back for a new plan."
+            ) { source, key in
+                _ = try await source.replanTask(TaskReplanRequest(task: taskId, note: clean, idempotencyKey: key))
+            }
+            if ok { await loadDecideDeck(quiet: true) }
+            return (ok, ok ? "Sent back for a new plan." : (taskNotices[taskId]?.text ?? "Couldn't send back this plan."))
+
+        case "send-back-result":
+            guard let taskId = choice.taskId, let runId = choice.runId else {
+                return (false, "Open the result to send it back.")
+            }
+            let clean = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return (false, "Write a short note explaining what should change.") }
+            guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+            let sourceKey = choice.source ?? ""
+            do {
+                _ = try await owner.source.reviseTask(
+                    TaskReviseRequest(task: taskId, run: runId, source: sourceKey, comments: [], note: clean, idempotencyKey: idempotencyKey)
+                )
+                if !isDemoMode { await refreshAfterAction(taskId) }
+                await loadDecideDeck(quiet: true)
+                return (true, "Sent back for revision.")
+            } catch {
+                return (false, error.localizedDescription)
+            }
+
+        case "answer-decision":
+            guard let taskId = choice.taskId, let decisionId = choice.decisionId, let optionId = choice.optionId else {
+                return (false, "Open the question to answer.")
+            }
+            let ok = await answerDecision(taskId: taskId, decisionId: decisionId, choice: optionId, label: choice.label, note: nil, confirm: false)
+            if ok { await loadDecideDeck(quiet: true) }
+            return (ok, ok ? "Answered: \(choice.label)." : (taskNotices[taskId]?.text ?? "Couldn't save your answer."))
+
+        case "unhold-task":
+            guard let taskId = choice.taskId else { return (false, "Missing task id.") }
+            let ok = await unholdTask(taskId: taskId, holdId: choice.holdId)
+            if ok { await loadDecideDeck(quiet: true) }
+            return (ok, ok ? "Hold released." : (taskNotices[taskId]?.text ?? "Couldn't release the hold."))
+
+        case "retry-task":
+            guard let taskId = choice.taskId else { return (false, "Missing task id.") }
+            let ok = await requeueTask(taskId: taskId, run: choice.runId, digest: choice.digest, note: nil)
+            if ok { await loadDecideDeck(quiet: true) }
+            return (ok, ok ? "Retrying build." : (taskNotices[taskId]?.text ?? "Couldn't retry the build."))
+
+        case "roadmap-move":
+            guard let itemId = choice.roadmapItemId, let targetCol = choice.targetColumnId else {
+                return (false, "Missing target column.")
+            }
+            guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+            do {
+                _ = try await owner.source.roadmapMove(
+                    CompanionRoadmapMoveRequest(itemId: itemId, columnId: targetCol, version: choice.roadmapVersion, idempotencyKey: idempotencyKey)
+                )
+                await loadDecideDeck(quiet: true)
+                return (true, "Moved to \(choice.label).")
+            } catch {
+                return (false, error.localizedDescription)
+            }
+
+        case "roadmap-archive":
+            guard let itemId = choice.roadmapItemId else { return (false, "Missing Roadmap item id.") }
+            guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+            do {
+                _ = try await owner.source.roadmapArchive(
+                    CompanionRoadmapArchiveRequest(itemId: itemId, version: choice.roadmapVersion, fromSwipe: true, idempotencyKey: idempotencyKey)
+                )
+                await loadDecideDeck(quiet: true)
+                return (true, "Archived from Inbox.")
+            } catch {
+                return (false, error.localizedDescription)
+            }
+
+        case "roadmap-promote":
+            guard let itemId = choice.roadmapItemId else { return (false, "Missing Roadmap item id.") }
+            guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+            do {
+                let preview = try await owner.source.roadmapPromotePreview(itemId: itemId, repo: choice.digest ?? card.repo)
+                guard let repo = preview.repo, !repo.isEmpty else {
+                    return (false, "Choose a project on your Mac before turning this into a task.")
+                }
+                if let expectedVersion = choice.roadmapVersion, preview.itemVersion != expectedVersion {
+                    await loadDecideDeck(quiet: true)
+                    return (false, "This Roadmap item changed. Review it again before turning it into a task.")
+                }
+                let promoted = try await owner.source.roadmapPromote(
+                    CompanionRoadmapPromoteRequest(
+                        itemId: itemId,
+                        itemVersion: preview.itemVersion,
+                        proposalDigest: preview.proposalDigest,
+                        repo: repo,
+                        title: preview.title,
+                        goal: preview.goal,
+                        acceptance: preview.acceptance,
+                        planning: preview.planning,
+                        deliverable: preview.deliverable,
+                        checks: preview.checks,
+                        allowAdditionalTask: preview.allowAdditionalTask,
+                        idempotencyKey: idempotencyKey
+                    )
+                )
+                await loadDecideDeck(quiet: true)
+                await loadInbox(.needsYou, quiet: true)
+                let label = promoted.taskId.map { "Created unapproved task \($0)." } ?? "Created unapproved task."
+                return (true, label)
+            } catch {
+                return (false, error.localizedDescription)
+            }
+
+        default:
+            return (false, "Open the card to finish this decision.")
         }
     }
 

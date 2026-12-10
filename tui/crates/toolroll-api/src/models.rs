@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "197d2248a1164fe884211632d47efd94c7b050c7af73d2e781e7cc8068430556";
+    "930b8f7c632ea99c95cfd3fac6dd11256e06dd441342336de092342f2d37e41b";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
     "automations",
+    "decideDeck",
     "directChatAttached",
     "directChatDetail",
     "directChatMutated",
@@ -2175,6 +2176,86 @@ pub struct RoadmapSplitBoard {
     pub name: Option<String>,
     pub moved_items: i64,
     pub already_existed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DecideChoice {
+    pub id: String,
+    pub label: String,
+    pub consequence: Option<String>,
+    pub tone: String,
+    pub destructive: bool,
+    pub swipe_allowed: bool,
+    pub block_code: Option<String>,
+    pub reason: Option<String>,
+    pub requires_auth: String,
+    pub opens_prompt: String,
+    pub act_kind: String,
+    pub endpoint: Option<String>,
+    pub task_id: Option<String>,
+    pub run_id: Option<i64>,
+    pub decision_id: Option<i64>,
+    pub option_id: Option<String>,
+    pub hold_id: Option<i64>,
+    pub incident_id: Option<i64>,
+    pub roadmap_item_id: Option<String>,
+    pub roadmap_version: Option<i64>,
+    pub target_column_id: Option<String>,
+    pub digest: Option<String>,
+    pub batch: Option<String>,
+    pub source: Option<String>,
+    pub with_acceptance: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DecideCard {
+    pub id: String,
+    pub kind: String,
+    pub source: String,
+    pub title: String,
+    pub summary: Option<String>,
+    pub project: Option<String>,
+    pub repo: Option<String>,
+    pub age: String,
+    pub at: Option<String>,
+    pub href: String,
+    pub chip: String,
+    pub chip_tone: String,
+    pub facts: Vec<String>,
+    pub caveats: Vec<String>,
+    pub swipe_allowed: bool,
+    pub block_code: Option<String>,
+    pub reason: Option<String>,
+    pub requires_auth: String,
+    pub main_choice: Option<DecideChoice>,
+    pub other_choices: Vec<DecideChoice>,
+    pub up_choice: Option<DecideChoice>,
+    pub task_id: Option<String>,
+    pub roadmap_item_id: Option<String>,
+    pub roadmap_board_id: Option<String>,
+    pub roadmap_version: Option<i64>,
+    pub is_paid: bool,
+    pub has_security_finding: bool,
+    pub already_answered: bool,
+    pub has_unanswered_required_question: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DecideDeck {
+    pub version: u32,
+    pub generated_at: String,
+    pub project: Option<String>,
+    pub project_name: String,
+    pub total_count: i64,
+    pub needs_you_count: i64,
+    pub roadmap_inbox_count: i64,
+    pub can_act: bool,
+    pub undo_window_ms: i64,
+    pub room: String,
+    pub cards: Vec<DecideCard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

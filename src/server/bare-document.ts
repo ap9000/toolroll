@@ -26,6 +26,11 @@ export function pinnedTheme(cookieHeader: string | undefined): "light" | "dark" 
   return value === "light" || value === "dark" ? value : null;
 }
 
+/** Per-browser opt-in for "Swipe to decide" deck mode (Settings → Appearance). Off by default. */
+export function pinnedSwipeDecide(cookieHeader: string | undefined): boolean {
+  return /(?:^|;\s*)so-swipe-decide=1(?:;|$)/.test(cookieHeader ?? "");
+}
+
 function themeAttribute(): Html {
   return attributes({ "data-theme": requestContext.getStore()?.theme ?? null });
 }
