@@ -676,16 +676,14 @@ function DisplayOptionsPopover({
     <KOverlay kind="popover" title="Display" trigger={trigger} onClose={() => onClose()}>
       <div className="rm-pop-body" data-roadmap-display-popover="">
         {note && <KInfoLine>{note}</KInfoLine>}
-        <div className="rm-pop-row">
+        <div className="rm-pop-grid">
+          <span className="rm-prop-label">Layout</span>
           <KSeg
             label="Layout"
             current={display.layout}
             items={[{ key: "list", label: "List" }, { key: "board", label: "Board" }]}
             onChange={key => onChange({ ...display, layout: key === "list" ? "list" : "board" })}
           />
-        </div>
-
-        <div className="rm-pop-grid">
           <span className="rm-prop-label">Grouping</span>
           <KSelect
             sm

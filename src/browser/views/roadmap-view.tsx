@@ -846,7 +846,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
   const sheetIndex = sheetDetail ? flatItems.findIndex(i => i.id === sheetDetail.item.id) : -1;
   const isFiltered = filterChips.length > 0;
   const defaultBaseline = normalizeDisplay(viewsMeta?.defaultDisplay ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS);
-  const displayCustomized = JSON.stringify(display) !== JSON.stringify(defaultBaseline);
+  const displayCustomized = JSON.stringify({ ...display, layout: defaultBaseline.layout }) !== JSON.stringify(defaultBaseline);
   const modalPrimaryActive = overlay !== null || sheetDetail !== null;
   const ingestNotice = viewsMeta?.ingestNotice;
 

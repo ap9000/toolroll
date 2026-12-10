@@ -1,14 +1,18 @@
 #!/usr/bin/env node
 /**
- * Scripted end-to-end web journey for Roadmap Slice 1A (`scripts/e2e-kit.mjs`):
+ * Scripted end-to-end web journey for Roadmap Slices 1A + 1B (`scripts/e2e-kit.mjs`):
  * Desktop (1440x900) and Phone (390x844) covering:
- * - Empty state, New item sheet + secret refusal preserving draft, long-content (200-char title / 8,000-char body)
+ * - Empty state, New item sheet + secret refusal preserving draft, typed schema (`bug@1`), long-content
  * - Drag-and-drop column move + Undo bar
  * - Board <-> Grouped List switch, multi-select + floating Bulk action bar
- * - Detail sheet (labels, sub-items, dependencies, comments, Activity) + standalone `/roadmap/:id`
- * - Failure states: stale `409` promote -> Reload preview, read-only viewer isolation
+ * - Detail sheet (labels, sub-items, dependencies, comments, typed fields, Activity with plain column names) + `/roadmap/:id`
+ * - Display options popover (List|Board, grouping, swimlanes, property toggles, Reset, Set default for everyone)
+ * - `+ Filter` menu + Lead AI filter preview -> Apply preview + removable filter chips + URL sync
+ * - Saved views (Personal / Everyone) + unsaved-changes banner (Revert / Save as / Save)
+ * - Preview-first Markdown import (external provenance) + Board settings + Project-board split + board switcher
+ * - Failure states: stale `409` promote -> Reload preview, read-only viewer isolation (can preview filters, cannot edit)
  * - Turn into task -> `/t/:id` task page + linked badge back on `/roadmap`
- * - Phone 390x844 `KSeg` column pager, >=44px tap targets, >=16px inputs, `KDock`, zero horizontal overflow
+ * - Phone 390x844 `KSeg` pager, Display/Filter bottom sheets, >=44px tap targets, >=16px inputs, `KDock`, zero overflow
  *
  * Usage:
  *   node scripts/roadmap-e2e.mjs --journeys scripted --skip-build [--shots-dir <dir>] [--output <dir>]
@@ -154,13 +158,135 @@ await w.check("Inspect detail sheet, add sub-item/dep/comment, and check long-co
   await detail.locator('textarea[aria-label="Add a comment"]').fill("Confirmed retry caps with the billing team; ready to promote once metrics land.");
   await detail.locator('button:has-text("Comment")').click();
   await detail.locator('.rm-comment:has-text("Confirmed retry caps")').waitFor({ state: "visible", timeout: 10_000 });
+
+  // Verify Activity shows plain column names ("moved to Next up", never raw "next_up").
+  const detailText = await detail.innerText();
+  assert(detailText.includes("moved to Next up"), `Activity missing plain column name 'moved to Next up': ${detailText}`);
+  assert(!detailText.includes("moved to next_up"), `Activity leaked raw column id 'next_up': ${detailText}`);
   await saveShot(page, "05-desktop-detail-sheet");
+
+  // Create a typed bug@1 item via CLI, move it to Next up, and inspect its typed fields + Activity.
+  cli(["roadmap", "add", "Duplicate webhook receipt on retry timeout", "--repo", w.repo, "--column", "inbox", "--priority", "3", "--schema", "bug@1", "--field", "severity=high", "--field", "repro=Trigger retry twice within 1s", "--label", "area=api", ...auth]);
+  cli(["roadmap", "move", "rm-7", "--to", "next_up", ...auth]);
+  await page.goto(`${base}/roadmap/rm-7`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-roadmap-detail="rm-7"]', { timeout: 10_000 });
+  const bugText = await page.locator('[data-roadmap-detail="rm-7"]').innerText();
+  assert(bugText.includes("bug@1") && bugText.includes("Trigger retry twice within 1s"), `typed bug@1 fields missing: ${bugText}`);
+  assert(bugText.includes("moved to Next up") && !bugText.includes("moved to next_up"), `plain column name failed on rm-7: ${bugText}`);
+  await saveShot(page, "12-desktop-typed-detail-activity");
 
   // Open standalone long-content item page (/roadmap/rm-5).
   await page.goto(`${base}/roadmap/rm-5`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-roadmap-detail="rm-5"]', { timeout: 10_000 });
   await assertNoHorizontalOverflow(page, "desktop long-content item");
   await saveShot(page, "06-desktop-long-content");
+}, { mode: SCRIPTED });
+
+// ---- 5b. Slice 1B: Display options, + Filter + AI filter preview, Saved views, Markdown import, Project split -------
+
+await w.check("Slice 1B: Display options, + Filter AI preview, Saved views Revert/Save, Markdown import, and project split", ["Inspect detail sheet, add sub-item/dep/comment, and check long-content standalone page"], async () => {
+  await page.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-roadmap-card="rm-7"]', { timeout: 15_000 });
+
+  // 1. Display options popover: Grouping + Swimlanes + Property toggles + Reset + Set default for everyone
+  await page.locator('.rm-toolbar button:has-text("Display")').click();
+  const displayPop = page.locator("[data-roadmap-display-popover]");
+  await displayPop.waitFor({ state: "visible", timeout: 10_000 });
+  await saveShot(page, "13-desktop-display-popover");
+
+  await displayPop.locator('select[aria-label="Grouping"]').selectOption("priority");
+  await displayPop.locator('select[aria-label="Sub-grouping"]').selectOption("project");
+  await displayPop.getByRole("button", { name: "ID", exact: true }).click();
+  await page.waitForSelector('[data-roadmap-swimlanes="project"]', { timeout: 10_000 });
+  const idCountOff = await page.locator('[data-roadmap-card="rm-7"] .rm-id').count();
+  assert(idCountOff === 0, "expected ID property toggle to hide .rm-id on cards");
+  await assertNoHorizontalOverflow(page, "desktop grouped swimlanes");
+  await saveShot(page, "14-desktop-grouped-swimlanes");
+
+  await displayPop.locator('button:has-text("Reset")').click();
+  await page.waitForSelector('[data-roadmap-card="rm-7"] .rm-id', { timeout: 10_000 });
+  await displayPop.locator('button:has-text("Set default for everyone")').click();
+  await displayPop.locator('.k-notice.info:has-text("Saved as default")').waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator(".k-pop [data-k-close]").click();
+  await displayPop.waitFor({ state: "hidden", timeout: 10_000 });
+
+  // 2. + Filter menu + Lead AI filter preview -> Apply preview + removable filter chips + URL sync
+  await page.locator('.rm-toolbar button:has-text("Filter")').click();
+  const filterPop = page.locator("[data-roadmap-filter-popover]");
+  await filterPop.waitFor({ state: "visible", timeout: 10_000 });
+  await filterPop.locator("[data-roadmap-ai-filter-input]").fill("high priority bugs in Next up");
+  await filterPop.getByRole("button", { name: "Preview", exact: true }).click();
+  const aiPreview = filterPop.locator("[data-roadmap-ai-preview]");
+  await aiPreview.waitFor({ state: "visible", timeout: 10_000 });
+  assert((await aiPreview.innerText()).includes("matching"), "AI filter preview missing match count");
+  await saveShot(page, "15-desktop-filter-ai-preview");
+
+  await aiPreview.locator('button:has-text("Apply preview")').click();
+  await filterPop.waitFor({ state: "hidden", timeout: 10_000 });
+  await page.waitForSelector("[data-roadmap-active-filters]", { timeout: 10_000 });
+  assert(page.url().includes("priority=3") && page.url().includes("schema=bug"), `URL did not sync applied filter: ${page.url()}`);
+  await assertNoHorizontalOverflow(page, "desktop filtered chips");
+  await saveShot(page, "16-desktop-filtered-chips");
+
+  // 3. Saved view (Everyone) -> modify layout -> Unsaved changes banner (Revert / Save as / Save) -> Revert
+  await page.locator('[data-roadmap-views-bar] button:has-text("Save view")').click();
+  const saveViewPop = page.locator("[data-roadmap-save-view]");
+  await saveViewPop.waitFor({ state: "visible", timeout: 10_000 });
+  await saveViewPop.getByLabel("View name").fill("High bugs");
+  await saveViewPop.locator('[aria-label="View visibility"] button:has-text("Everyone")').click();
+  await saveViewPop.locator('button[type="submit"]').click();
+  await saveViewPop.waitFor({ state: "hidden", timeout: 10_000 });
+
+  const savedBtn = page.locator('[data-roadmap-views-bar] button:has-text("High bugs")');
+  await savedBtn.waitFor({ state: "visible", timeout: 10_000 });
+  await savedBtn.click();
+  await page.locator('[aria-label="Layout"] button:has-text("List")').click();
+  const dirtyBanner = page.locator("[data-roadmap-view-dirty]");
+  await dirtyBanner.waitFor({ state: "visible", timeout: 10_000 });
+  const dirtyText = await dirtyBanner.innerText();
+  assert(dirtyText.includes("Revert") && dirtyText.includes("Save as") && dirtyText.includes("Save"), `unsaved banner incomplete: ${dirtyText}`);
+  await saveShot(page, "17-desktop-saved-view-dirty");
+
+  await dirtyBanner.locator('button:has-text("Revert")').click();
+  await dirtyBanner.waitFor({ state: "hidden", timeout: 10_000 });
+  await page.locator('[data-roadmap-views-bar] button:has-text("All items")').click();
+  await page.waitForSelector('[data-roadmap-card="rm-1"]', { timeout: 10_000 });
+
+  // 4. Preview-first Markdown import -> Apply -> external provenance
+  await page.locator('.rm-toolbar button[aria-label="Board actions"]').click();
+  await page.locator('.k-menu button:has-text("Import Markdown")').click();
+  const importSheet = page.locator("[data-roadmap-import-sheet]");
+  await importSheet.waitFor({ state: "visible", timeout: 10_000 });
+  await importSheet.getByLabel("Markdown").fill("## Next up\n- Verify webhook TLS pinning #area=security [high]\n- Add backup checksum alert #area=ops [medium]");
+  await importSheet.locator('button:has-text("Preview import")').click();
+  const importPreview = importSheet.locator("[data-roadmap-import-preview]");
+  await importPreview.waitFor({ state: "visible", timeout: 10_000 });
+  assert((await importPreview.innerText()).includes("2 valid, 0 invalid"), "import preview did not show 2 valid items");
+  await saveShot(page, "18-desktop-import-preview");
+
+  await importSheet.locator('button:has-text("Import 2 items")').click();
+  await importSheet.waitFor({ state: "hidden", timeout: 10_000 });
+  const importedProv = rows("SELECT content_provenance, created_via FROM roadmap_item WHERE title = 'Verify webhook TLS pinning'")[0];
+  assert(importedProv?.content_provenance === "external" && importedProv?.created_via === "import", `expected external/import provenance, got ${JSON.stringify(importedProv)}`);
+
+  // 5. Board settings + Project-board split + board switcher
+  await page.locator('.rm-toolbar button[aria-label="Board actions"]').click();
+  await page.locator('.k-menu button:has-text("Board settings")').click();
+  const settingsSheet = page.locator("[data-roadmap-board-settings]");
+  await settingsSheet.waitFor({ state: "visible", timeout: 10_000 });
+  await saveShot(page, "19-desktop-board-settings");
+
+  await settingsSheet.locator('button:has-text("Split project board")').click();
+  await settingsSheet.waitFor({ state: "hidden", timeout: 10_000 });
+  const boardSwitcher = page.locator('select[aria-label="Switch board"]');
+  await boardSwitcher.waitFor({ state: "visible", timeout: 10_000 });
+  assert(page.url().includes("board=proj%3A") || page.url().includes("board=proj:"), `expected split board URL, got ${page.url()}`);
+  await assertNoHorizontalOverflow(page, "desktop split board");
+  await saveShot(page, "20-desktop-split-board");
+
+  // Switch back to global board so subsequent journeys see rm-1 cleanly
+  await boardSwitcher.selectOption("global");
+  await page.waitForSelector('[data-roadmap-board="global"]', { timeout: 10_000 });
 }, { mode: SCRIPTED });
 
 // ---- 6. Stale 409 promote + Turn into task -> /t/:id -> linked badge on /roadmap ------------------------------------
@@ -194,16 +320,18 @@ await w.check("Stale 409 promote reloads preview and Turn into task files a link
 
   // Return to /roadmap and verify linked task badge appears on rm-1.
   await page.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector('[data-roadmap-card="rm-1"]', { timeout: 10_000 });
+  await page.waitForSelector(".rm-page", { timeout: 10_000 });
   const linkedCount = rows("SELECT COUNT(*) AS n FROM roadmap_item_task WHERE item_id = 1 AND relation = 'promoted'")[0]?.n ?? 0;
   assert(Number(linkedCount) === 1, `expected 1 promoted link in DB, got ${linkedCount}`);
 }, { mode: SCRIPTED });
 
-// ---- 7. Phone viewport (390x844): KSeg pager, 44px targets, 16px inputs, KDock, zero overflow -----------------------
+// ---- 7. Phone viewport (390x844): KSeg pager, Display/Filter sheets, 44px targets, 16px inputs, KDock ---------------
 
-await w.check("Phone 390x844 viewport: KSeg pager, tap targets, 16px inputs, and item detail", ["Stale 409 promote reloads preview and Turn into task files a linked task"], async () => {
+await w.check("Phone 390x844 viewport: KSeg pager, Display/Filter bottom sheets, tap targets, 16px inputs, and item detail", ["Stale 409 promote reloads preview and Turn into task files a linked task"], async () => {
   const phone = await signIn("alex", { width: 390, height: 844 });
-  await phone.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
+  // Navigate to the split board (or global) where items live after project split
+  const projBoard = rows("SELECT id FROM roadmap_board WHERE id != 'global' LIMIT 1")[0]?.id ?? "global";
+  await phone.goto(`${base}/roadmap?board=${encodeURIComponent(projBoard)}`, { waitUntil: "domcontentloaded" });
   await phone.waitForSelector(".rm-phone-pager", { timeout: 15_000 });
   await assertNoHorizontalOverflow(phone, "phone board pager");
 
@@ -222,6 +350,24 @@ await w.check("Phone 390x844 viewport: KSeg pager, tap targets, 16px inputs, and
   assert(metrics.visibleCols === 1, `expected 1 active column in phone pager, saw ${metrics.visibleCols}`);
   await saveShot(phone, "09-phone-board-pager");
 
+  // Open Display options bottom sheet on phone
+  await phone.locator('.rm-toolbar button:has-text("Display")').click();
+  const phoneDisplay = phone.locator("[data-roadmap-display-popover]");
+  await phoneDisplay.waitFor({ state: "visible", timeout: 10_000 });
+  await assertNoHorizontalOverflow(phone, "phone display sheet");
+  await saveShot(phone, "21-phone-display-sheet");
+  await phone.locator(".k-pop [data-k-close]").click();
+  await phoneDisplay.waitFor({ state: "hidden", timeout: 10_000 });
+
+  // Open + Filter bottom sheet on phone
+  await phone.locator('.rm-toolbar button:has-text("Filter")').click();
+  const phoneFilter = phone.locator("[data-roadmap-filter-popover]");
+  await phoneFilter.waitFor({ state: "visible", timeout: 10_000 });
+  await assertNoHorizontalOverflow(phone, "phone filter sheet");
+  await saveShot(phone, "22-phone-filter-sheet");
+  await phone.locator(".k-pop [data-k-close]").click();
+  await phoneFilter.waitFor({ state: "hidden", timeout: 10_000 });
+
   // Switch column via KSeg pager, then switch to List view.
   await phone.locator('.rm-phone-pager button:has-text("Next up")').click();
   await phone.locator('.rm-col[aria-label="Next up"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -237,16 +383,30 @@ await w.check("Phone 390x844 viewport: KSeg pager, tap targets, 16px inputs, and
   await saveShot(phone, "11-phone-detail");
 }, { mode: SCRIPTED });
 
-// ---- 8. Read-only viewer isolation ----------------------------------------------------------------------------------
+// ---- 8. Read-only viewer isolation (can preview filters, cannot edit/import/split/promote) --------------------------
 
-await w.check("Read-only viewer sees Roadmap without edit or promote controls", ["Stale 409 promote reloads preview and Turn into task files a linked task"], async () => {
-  // Demote sam to viewer in the throwaway test DB (simulating an invited read-only viewer).
+await w.check("Read-only viewer can preview filters without seeing edit, import, or promote controls", ["Stale 409 promote reloads preview and Turn into task files a linked task"], async () => {
   w.sql("UPDATE approver SET role = 'viewer' WHERE name = 'sam'");
   const viewerPage = await signIn("sam", { width: 1440, height: 900 });
   await viewerPage.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
   await viewerPage.waitForSelector(".rm-page", { timeout: 15_000 });
   const newItemButtons = await viewerPage.locator('button:has-text("New item")').count();
   assert(newItemButtons === 0, `read-only viewer saw ${newItemButtons} New item button(s)`);
+
+  // Viewer CAN use read-only AI filter preview
+  await viewerPage.locator('.rm-toolbar button:has-text("Filter")').click();
+  const viewerFilter = viewerPage.locator("[data-roadmap-filter-popover]");
+  await viewerFilter.waitFor({ state: "visible", timeout: 10_000 });
+  await viewerFilter.locator("[data-roadmap-ai-filter-input]").fill("high priority bugs");
+  await viewerFilter.getByRole("button", { name: "Preview", exact: true }).click();
+  await viewerFilter.locator("[data-roadmap-ai-preview]").waitFor({ state: "visible", timeout: 10_000 });
+  await viewerPage.locator(".k-pop [data-k-close]").click();
+
+  // Viewer does NOT see Import Markdown or Board settings in Board actions menu
+  await viewerPage.locator('.rm-toolbar button[aria-label="Board actions"]').click();
+  const menuText = await viewerPage.locator(".k-menu").innerText();
+  assert(!menuText.includes("Import Markdown") && !menuText.includes("Board settings"), `viewer saw admin menu items: ${menuText}`);
+
   await viewerPage.goto(`${base}/roadmap/rm-1`, { waitUntil: "domcontentloaded" });
   await viewerPage.waitForSelector('[data-roadmap-detail="rm-1"]', { timeout: 10_000 });
   const promoteButtons = await viewerPage.locator('button:has-text("Turn into task")').count();

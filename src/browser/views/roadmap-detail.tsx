@@ -275,8 +275,12 @@ export function ItemDetailBody({
   return (
     <div data-roadmap-detail={item.id}>
       <div className="rm-detail-header">
-        <span className="rm-id">{item.id}</span>
-        {currentCol && <ColumnGlyph role={currentCol.role} />}
+        {currentCol && (
+          <>
+            <ColumnGlyph role={currentCol.role} />
+            <span className="rm-col-name">{currentCol.name}</span>
+          </>
+        )}
         {item.archivedAt && <KChip word="Archived" tone="" dot={false} />}
         {stepInfo && stepInfo.total > 1 && (
           <>

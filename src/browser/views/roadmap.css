@@ -509,12 +509,25 @@
   z-index: 2;
 }
 
+.k-pop:not(.as-sheet):has([data-roadmap-display-popover]),
+.k-pop:not(.as-sheet):has([data-roadmap-filter-popover]),
+.k-pop:not(.as-sheet):has([data-roadmap-save-view]) {
+  width: min(360px, calc(100vw - 24px));
+  max-height: min(76vh, 620px);
+}
+
 .k-pop:has([data-roadmap-display-popover]),
 .k-pop:has([data-roadmap-filter-popover]),
 .k-pop:has([data-roadmap-save-view]) {
-  width: min(360px, calc(100vw - 24px));
-  max-height: min(76vh, 620px);
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.k-pop:has([data-roadmap-display-popover]) .k-pop-h,
+.k-pop:has([data-roadmap-filter-popover]) .k-pop-h,
+.k-pop:has([data-roadmap-save-view]) .k-pop-h {
+  flex-shrink: 0;
 }
 
 .rm-detail-main {
@@ -769,6 +782,9 @@
   flex-direction: column;
   gap: var(--so-space-md);
   padding: var(--so-space-sm) var(--so-space-md) var(--so-space-md);
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .rm-pop-row {
