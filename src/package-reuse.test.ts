@@ -463,4 +463,46 @@ describe("package-reuse end-to-end tryReuseKind & materializeAndVerify", () => {
     expect(existsSync(join(badDir, "bin", "linux-x64", "toolroll-tui"))).toBe(false);
     expect(existsSync(join(badDir, "reports", "linux-x64.json"))).toBe(false);
   });
+
+  test("Class 2 PR reuse checks binary job presence before fetching extra squash-merge proof endpoints", async () => {
+    const dir = tempDir();
+    const called: string[] = [];
+    const prRun = {
+      id: 777, run_attempt: 1, status: "completed", conclusion: "success",
+      path: ".github/workflows/tui-bundle.yml", event: "pull_request",
+      head_sha: SHA_C, head_branch: "release-0.9.160",
+      repository: { full_name: REPO }, head_repository: { full_name: REPO },
+      pull_requests: [{
+        number: 590,
+        base: { ref: "main", repo: { url: `https://api.github.com/repos/${REPO}` } },
+        head: { sha: SHA_C, ref: "release-0.9.160", repo: { url: `https://api.github.com/repos/${REPO}` } },
+      }],
+    };
+    const api = async (path: string) => {
+      called.push(path);
+      if (path === `repos/${REPO}/pulls/590`) {
+        return {
+          number: 590, merged_at: "2026-12-10T15:40:00Z", merge_commit_sha: SHA_A,
+          base: { ref: "main", repo: { full_name: REPO } },
+          head: { sha: SHA_C, ref: "release-0.9.160", repo: { full_name: REPO } },
+        };
+      }
+      if (path.includes("/runs/777/attempts/1/jobs")) {
+        // release-* PR skipped binaries: only smoke job exists, no binary job.
+        return { total_count: 1, jobs: [{ id: 1, run_id: 777, head_sha: SHA_C, name: "workbench bundle · ubuntu-24.04", status: "completed", conclusion: "success" }] };
+      }
+      throw new Error(`should not fetch heavy proof endpoint when binary job is absent: ${path}`);
+    };
+    const res = await tryReuseKind({
+      kind: "tui", platform: "darwin-x64", repo: REPO, ref: SHA_A,
+      ancestors: new Set([SHA_A]),
+      wantedFingerprint: "fp-match",
+      fingerprintOfCommit: () => "fp-match",
+      publishRuns: [], bundleRuns: [prRun],
+      outBinDir: join(dir, "bin"), outReportsDir: join(dir, "reports"),
+      api, downloadZip: async () => { throw new Error("should not download"); },
+    });
+    expect(res.ok).toBe(false);
+    expect(called.some(p => p.includes("/compare/") || p.includes("/timeline") || p.includes("/git/commits/"))).toBe(false);
+  });
 });

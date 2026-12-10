@@ -583,12 +583,27 @@ export async function tryReuseKind({
       // Check local tree fingerprint on the merged commit BEFORE doing the rest of the squash-merge API calls.
       const fp = fingerprintOfCommit(mergeSha, kind);
       if (fp === null || fp !== wantedFingerprint) continue;
-      const commitM = await api(`repos/${repo}/git/commits/${mergeSha}`);
-      const pullsM = await fetchApiPages(api, `repos/${repo}/commits/${mergeSha}/pulls`, undefined, "number");
-      const headCommit = await api(`repos/${repo}/git/commits/${run.head_sha}`);
-      const comparison = await api(`repos/${repo}/compare/${run.head_sha}...${mergeSha}`);
-      const timeline = await fetchApiPages(api, `repos/${repo}/issues/${pr.number}/timeline`);
+      // Check the binary job first (1 API call) before fetching the 5 squash-merge proof endpoints: release-* PR runs
+      // skip tui-bundle.yml's binaries call, so checking jobs first avoids wasted API round-trips while keeping the
+      // full mergedPrRunProblem proof mandatory before any download or reuse.
       const jobs = await fetchApiPages(api, `repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, "jobs", "id");
+      const earlyJobProblem = binaryJobProblem(jobs, {
+        runId: run.id,
+        headSha: run.head_sha,
+        jobName: `${WORKFLOW_META.bundle.jobPrefix}${platform}`,
+        completedBefore: timestamp(pr.merged_at),
+      });
+      if (earlyJobProblem !== null) {
+        console.error(`package-reuse (${kind}): skipping PR run ${run.id}: ${earlyJobProblem}`);
+        continue;
+      }
+      const [commitM, pullsM, headCommit, comparison, timeline] = await Promise.all([
+        api(`repos/${repo}/git/commits/${mergeSha}`),
+        fetchApiPages(api, `repos/${repo}/commits/${mergeSha}/pulls`, undefined, "number"),
+        api(`repos/${repo}/git/commits/${run.head_sha}`),
+        api(`repos/${repo}/compare/${run.head_sha}...${mergeSha}`),
+        fetchApiPages(api, `repos/${repo}/issues/${pr.number}/timeline`),
+      ]);
       const problem = mergedPrRunProblem({
         repo, run, mergeSha, ancestors, commitM, pullsM, pr, headCommit, comparison, timeline, branchPulls, jobs, platform,
       });
@@ -665,29 +680,39 @@ async function runCli(args) {
     };
     const tuiFp = fingerprintOfCommit(ref, "tui");
     const engineFp = fingerprintOfCommit(ref, "engine");
+    const apiCache = new Map();
+    const memoApi = path => {
+      let pending = apiCache.get(path);
+      if (pending === undefined) {
+        pending = fetchApiJson(path);
+        apiCache.set(path, pending);
+      }
+      return pending;
+    };
     const [publishBody, bundleBody] = await Promise.all([
-      fetchApiJson(`repos/${repo}/actions/workflows/${WORKFLOW_META.publish.apiPath}/runs?status=success&per_page=20`),
-      fetchApiJson(`repos/${repo}/actions/workflows/${WORKFLOW_META.bundle.apiPath}/runs?status=success&per_page=30`),
+      memoApi(`repos/${repo}/actions/workflows/${WORKFLOW_META.publish.apiPath}/runs?status=success&per_page=20`),
+      memoApi(`repos/${repo}/actions/workflows/${WORKFLOW_META.bundle.apiPath}/runs?status=success&per_page=30`),
     ]);
     const publishRuns = Array.isArray(publishBody?.workflow_runs) ? publishBody.workflow_runs : [];
     const bundleRuns = Array.isArray(bundleBody?.workflow_runs) ? bundleBody.workflow_runs : [];
 
-    const tuiRes = tuiFp === null
-      ? { ok: false, why: "could not fingerprint tui inputs" }
-      : await tryReuseKind({
-          kind: "tui", platform, repo, ref, ancestors, wantedFingerprint: tuiFp, fingerprintOfCommit,
-          publishRuns, bundleRuns, outBinDir: resolve(tuiBin), outReportsDir: resolve(tuiReports),
-        });
+    const [tuiRes, engineRes] = await Promise.all([
+      tuiFp === null
+        ? Promise.resolve({ ok: false, why: "could not fingerprint tui inputs" })
+        : tryReuseKind({
+            kind: "tui", platform, repo, ref, ancestors, wantedFingerprint: tuiFp, fingerprintOfCommit,
+            publishRuns, bundleRuns, outBinDir: resolve(tuiBin), outReportsDir: resolve(tuiReports), api: memoApi,
+          }),
+      engineFp === null
+        ? Promise.resolve({ ok: false, why: "could not fingerprint engine inputs" })
+        : tryReuseKind({
+            kind: "engine", platform, repo, ref, ancestors, wantedFingerprint: engineFp, fingerprintOfCommit,
+            publishRuns, bundleRuns, outBinDir: resolve(engineBin), outReportsDir: resolve(engineReports), api: memoApi,
+          }),
+    ]);
     console.error(tuiRes.ok
       ? `package-reuse (tui): reused ${platform} from ${tuiRes.workflow} run ${tuiRes.runId} (${tuiRes.sha.slice(0, 7)}, sha256 ${tuiRes.report.sha256.slice(0, 12)}…)`
       : `package-reuse (tui): building from source (${tuiRes.why})`);
-
-    const engineRes = engineFp === null
-      ? { ok: false, why: "could not fingerprint engine inputs" }
-      : await tryReuseKind({
-          kind: "engine", platform, repo, ref, ancestors, wantedFingerprint: engineFp, fingerprintOfCommit,
-          publishRuns, bundleRuns, outBinDir: resolve(engineBin), outReportsDir: resolve(engineReports),
-        });
     console.error(engineRes.ok
       ? `package-reuse (engine): reused ${platform} from ${engineRes.workflow} run ${engineRes.runId} (${engineRes.sha.slice(0, 7)}, sha256 ${engineRes.report.sha256.slice(0, 12)}…)`
       : `package-reuse (engine): building from source (${engineRes.why})`);
