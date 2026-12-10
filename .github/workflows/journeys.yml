@@ -88,8 +88,16 @@ jobs:
           have || { echo "::error::Linux tools could not be installed: Ubuntu's package servers did not answer"; exit 1; }
           bwrap --version && socat -V | head -2 | tail -1 && rg --version | head -1
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Host toolroll-engine binary (exact source hash)
+        id: engine-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dist/engine
+          key: toolroll-engine-host-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
       - run: npm ci
       - run: npm run build
+        env:
+          TOOLROLL_ENGINE_CACHE_HIT: ${{ steps.engine-cache.outputs.cache-hit }}
       # Playwright isn't a dependency (scripts/e2e-kit.mjs loadPlaywright finds npx's copy): pinned, with its Chromium.
       - name: Playwright's system dependencies, waiting for apt's lock
         timeout-minutes: 9
@@ -127,7 +135,7 @@ jobs:
           TOOLROLL_RELEASE_NO_RETRY: "1"
           TOOLROLL_CHECK_KEEP_GOING: "1"
           TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS: "90"
-        run: node scripts/e2e-parallel.mjs "scripts/$SCRIPT-e2e.mjs" --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys"
+        run: node scripts/e2e-parallel.mjs "scripts/$SCRIPT-e2e.mjs" --skip-build --journeys scripted --at-once 4 --output "$RUNNER_TEMP/journeys"
       - if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
